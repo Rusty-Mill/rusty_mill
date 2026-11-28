@@ -98,49 +98,61 @@ pub enum Existing {
 /// overwritten; with [`Existing::KeepIfMatching`] a matching one is kept.
 pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::Result<()> {
     let mut tree = Tree::open(root)?;
-    let mut reopened: Vec<PathBuf> = Vec::new();
-    if existing == Existing::KeepIfMatching {
-        // A run that got as far as locking left entries this run must read
-        // again; they are locked once more at the end, or on failure.
-        for kind in [Kind::UnreadableDir, Kind::Unreadable] {
-            let changed =
-                set_locks(&mut tree, entries, kind, false).map_err(|err| relock(&reopened, err))?;
-            reopened.extend(changed);
-        }
-    }
-    write_all(&mut tree, entries, existing).map_err(|err| relock(&reopened, err))
+    let mut reopened: Changed = Vec::new();
+    attempt(&mut tree, entries, existing, &mut reopened).map_err(|err| restore(&reopened, err))
 }
 
-/// After a failed attempt, locks again every path this attempt reopened. A
-/// path that cannot be locked again is named in the returned error.
-fn relock(paths: &[PathBuf], err: io::Error) -> io::Error {
-    let failed: Vec<String> = paths
+/// Paths whose permissions this attempt changed, each with its permissions
+/// from before the change.
+type Changed = Vec<(PathBuf, fs::Permissions)>;
+
+fn attempt(
+    tree: &mut Tree,
+    entries: &[Entry],
+    existing: Existing,
+    reopened: &mut Changed,
+) -> io::Result<()> {
+    if existing == Existing::KeepIfMatching {
+        // A run that got as far as locking left entries this run must read
+        // again; they are locked once more at the end, or restored on failure.
+        set_locks(tree, entries, Kind::UnreadableDir, false, reopened)?;
+        set_locks(tree, entries, Kind::Unreadable, false, reopened)?;
+    }
+    write_all(tree, entries, existing)
+}
+
+/// After a failed attempt, gives every path this attempt reopened its
+/// permissions back, newest first. A path that cannot be restored is named in
+/// the returned error.
+fn restore(changed: &[(PathBuf, fs::Permissions)], err: io::Error) -> io::Error {
+    let failed: Vec<String> = changed
         .iter()
-        .filter_map(|p| lock_path(p).err().map(|e| format!("{}: {e}", p.display())))
+        .rev()
+        .filter_map(|(p, before)| {
+            restore_one(p, before)
+                .err()
+                .map(|e| format!("{}: {e}", p.display()))
+        })
         .collect();
     if failed.is_empty() {
         return err;
     }
     io::Error::new(
         err.kind(),
-        format!("{err}; could not lock again: {}", failed.join("; ")),
+        format!(
+            "{err}; could not restore permissions of: {}",
+            failed.join("; ")
+        ),
     )
 }
 
-/// Sets mode 000 on `path` if it is still a file or directory and not a link.
-#[cfg(unix)]
-fn lock_path(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
+/// Sets `before` on `path` if it is still a file or directory and not a link.
+fn restore_one(path: &Path, before: &fs::Permissions) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) {
         return Err(io::Error::other("no longer the planned file or directory"));
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o000))
-}
-
-#[cfg(not(unix))]
-fn lock_path(_path: &Path) -> io::Result<()> {
-    Ok(())
+    fs::set_permissions(path, before.clone())
 }
 
 fn write_all(tree: &mut Tree, entries: &[Entry], existing: Existing) -> io::Result<()> {
@@ -168,9 +180,10 @@ fn write_all(tree: &mut Tree, entries: &[Entry], existing: Existing) -> io::Resu
         };
         made?;
     }
-    set_locks(tree, entries, Kind::Unreadable, true)?;
-    set_locks(tree, entries, Kind::UnreadableDir, true)?;
-    Ok(())
+    // Locking is the final state; nothing needs restoring from it.
+    let mut locked = Vec::new();
+    set_locks(tree, entries, Kind::Unreadable, true, &mut locked)?;
+    set_locks(tree, entries, Kind::UnreadableDir, true, &mut locked)
 }
 
 /// With [`Existing::KeepIfMatching`], whether `path` already holds `e`.
@@ -178,7 +191,7 @@ fn keep(tree: &mut Tree, path: &Path, e: &Entry, existing: Existing) -> io::Resu
     if existing == Existing::Refuse || fs::symlink_metadata(path).is_err() {
         return Ok(false);
     }
-    check(tree, e).map_err(|err| {
+    check(tree, e, Modes::Ignored).map_err(|err| {
         at(
             &e.path,
             io::Error::other(format!(
@@ -240,21 +253,22 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 /// Makes the existing entries of `kind` unreadable (`locked`) or readable
 /// again, after checking each is still the planned file or directory and not
 /// a link (permissions follow links). Entries not written yet are skipped
-/// when unlocking. Returns the paths it changed.
+/// when unlocking. Each change is recorded in `changed`, with the permissions
+/// it replaced, as soon as it is made.
 #[cfg(unix)]
 fn set_locks(
     tree: &mut Tree,
     entries: &[Entry],
     kind: Kind,
     locked: bool,
-) -> io::Result<Vec<PathBuf>> {
+    changed: &mut Changed,
+) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = match (locked, kind == Kind::UnreadableDir) {
         (true, _) => 0o000,
         (false, true) => 0o755,
         (false, false) => 0o644,
     };
-    let mut changed = Vec::new();
     for e in entries.iter().filter(|e| e.kind == kind) {
         let found = tree
             .path(&e.path, false)
@@ -276,9 +290,9 @@ fn set_locks(
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))
             .map_err(|err| at(&e.path, err))?;
-        changed.push(path);
+        changed.push((path, meta.permissions()));
     }
-    Ok(changed)
+    Ok(())
 }
 
 /// Windows has no mode bits; ACL denial is out of scope, so entries stay readable.
@@ -288,8 +302,9 @@ fn set_locks(
     _entries: &[Entry],
     _kind: Kind,
     _locked: bool,
-) -> io::Result<Vec<PathBuf>> {
-    Ok(Vec::new())
+    _changed: &mut Changed,
+) -> io::Result<()> {
+    Ok(())
 }
 
 /// What [`verify`] found.
@@ -320,7 +335,7 @@ pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Report> {
     let mut report = Report::default();
     for e in entries {
         let inside_locked = locked.iter().any(|d| e.path.starts_with(&format!("{d}/")));
-        match check(&mut tree, e) {
+        match check(&mut tree, e, Modes::Required) {
             Ok(()) => {}
             Err(err) if inside_locked && err.kind() == io::ErrorKind::PermissionDenied => {
                 report.opaque += 1;
@@ -390,7 +405,16 @@ fn shown(rel: &str) -> &str {
     if rel.is_empty() { "." } else { rel }
 }
 
-fn check(tree: &mut Tree, e: &Entry) -> io::Result<()> {
+/// Whether [`check`] requires an unreadable fixture's mode to be 000: final
+/// verification does; resume does not, because it reopens those fixtures
+/// before checking and locks them again at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Modes {
+    Required,
+    Ignored,
+}
+
+fn check(tree: &mut Tree, e: &Entry, modes: Modes) -> io::Result<()> {
     let path = tree.path(&e.path, false)?;
     let meta = fs::symlink_metadata(&path)?;
     let mismatch = |what: &str| Err(io::Error::other(what.to_owned()));
@@ -410,13 +434,15 @@ fn check(tree: &mut Tree, e: &Entry) -> io::Result<()> {
             if !meta.is_dir() || meta.file_type().is_symlink() {
                 return mismatch("not a directory");
             }
-            locked_mode(&meta)?;
+            if modes == Modes::Required {
+                locked_mode(&meta)?;
+            }
         }
         Kind::File | Kind::Unreadable => {
             if !meta.is_file() || meta.len() != e.size {
                 return mismatch(&format!("size {} (expected {})", meta.len(), e.size));
             }
-            if e.kind == Kind::Unreadable {
+            if e.kind == Kind::Unreadable && modes == Modes::Required {
                 locked_mode(&meta)?;
             }
             if e.kind == Kind::File {
@@ -689,7 +715,13 @@ mod tests {
             .expect("a random file");
         let path = under(root, &victim.path);
         fs::write(&path, b"short").expect("truncate");
-        assert!(write_entries(root, tree.entries(), Existing::KeepIfMatching).is_err());
+        let err = write_entries(root, tree.entries(), Existing::KeepIfMatching)
+            .expect_err("the truncated file is refused");
+        let msg = err.to_string();
+        assert!(
+            msg.starts_with(&format!("{}: ", victim.path)) && msg.contains("remove it to resume"),
+            "failed elsewhere: {msg}"
+        );
         let mode = |p: &str| {
             let meta = fs::symlink_metadata(root.join(p)).expect("stat");
             meta.permissions().mode() & 0o7777
@@ -718,6 +750,29 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("locked.bin") && p.contains("mode 644")),
             "{problems:?}"
+        );
+    }
+
+    /// Resume over a finished tree reopens its locked fixtures, keeps every
+    /// entry, and locks them again: the strict verification still passes.
+    #[cfg(unix)]
+    #[test]
+    fn resume_over_a_completed_locked_tree_succeeds() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new("resume-done");
+        let root = &scratch.0;
+        let tree = plan(10, 0.00004, &tiny_profile()).expect("plan");
+        write_entries(root, tree.entries(), Existing::Refuse).expect("write");
+        write_entries(root, tree.entries(), Existing::KeepIfMatching).expect("resume");
+        for p in ["local/edge/lockeddir", "local/edge/locked.bin"] {
+            let meta = fs::symlink_metadata(root.join(p)).expect("stat");
+            assert_eq!(meta.permissions().mode() & 0o7777, 0, "{p} locked again");
+        }
+        assert!(
+            verify(root, tree.entries())
+                .expect("root")
+                .problems
+                .is_empty()
         );
     }
 }
