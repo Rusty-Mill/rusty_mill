@@ -50,7 +50,12 @@ pub enum IndexError {
     Truncated,
     /// The trailing SHA-1 checksum didn't match the file's actual content.
     ChecksumMismatch,
+    /// The file is longer than [`MAX_INDEX_BYTES`]; it is not read.
+    TooLarge,
 }
+
+/// Largest index file read (256 MiB, about two million entries).
+pub const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 
 impl core::fmt::Display for IndexError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -60,6 +65,7 @@ impl core::fmt::Display for IndexError {
             }
             IndexError::Truncated => write!(f, "index file truncated"),
             IndexError::ChecksumMismatch => write!(f, "index checksum mismatch"),
+            IndexError::TooLarge => write!(f, "index file larger than {MAX_INDEX_BYTES} bytes"),
         }
     }
 }
@@ -288,8 +294,13 @@ impl Index {
             Err(_) => return Ok(Index::new()),
         };
         let mut data = Vec::new();
-        file.read_to_end(&mut data)
+        (&mut file)
+            .take(MAX_INDEX_BYTES + 1)
+            .read_to_end(&mut data)
             .map_err(|_| IndexError::Truncated)?;
+        if data.len() as u64 > MAX_INDEX_BYTES {
+            return Err(IndexError::TooLarge);
+        }
         Self::from_bytes(&data)
     }
 

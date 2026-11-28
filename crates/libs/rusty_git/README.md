@@ -35,7 +35,11 @@ which shell out to the system `git` binary to prove `cat-file`, `log`, and
   budget (`zlib::MAX_INFLATED_BYTES`, 256 MiB; `read_object_limited` takes
   another). `src/pack.rs` reads packed objects (idx v2, OFS/REF deltas,
   chain depth 64) and `objects/info/alternates` (depth 5); a packed object
-  is accepted only if it hashes to the requested id. The index reads
+  is accepted only if it hashes to the requested id. A lookup has a total
+  budget (bytes read, bytes inflated across a delta chain, files opened, at
+  most 16 object directories and 1024 packs a directory); running out is
+  `ObjectError::LimitExceeded`, not a partial read. Pack indexes are read by
+  seeking (fanout, then a few bytes a probe), never loaded whole. The index reads
   versions 2 to 4.
 - **Index stat-cache fields are always zero** (`src/index.rs`): `ctime`/
   `mtime`/`dev`/`ino`/`uid`/`gid` are real git's perf heuristic for

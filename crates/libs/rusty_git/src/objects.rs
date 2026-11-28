@@ -65,6 +65,10 @@ pub enum ObjectError {
     /// The object inflates past the read's byte budget (see
     /// [`read_object_limited`]).
     TooLarge(String),
+    /// Finding the object took more than one lookup is allowed: too many
+    /// bytes read or inflated, files opened, packs, or alternates. The
+    /// object may exist; the read is refused rather than cut short.
+    LimitExceeded(String),
     /// Underlying filesystem I/O failure.
     Io(String),
     /// A recursive walk (e.g. tree flattening) exceeded its maximum depth
@@ -79,6 +83,9 @@ impl fmt::Display for ObjectError {
             ObjectError::NotFound(h) => write!(f, "object {h} not found"),
             ObjectError::Corrupt(h) => write!(f, "object {h} is corrupt or unreadable"),
             ObjectError::TooLarge(h) => write!(f, "object {h} is larger than the read budget"),
+            ObjectError::LimitExceeded(h) => {
+                write!(f, "object {h}: lookup exceeded its read budget")
+            }
             ObjectError::Io(e) => write!(f, "I/O error: {e}"),
             ObjectError::TooDeep(h) => {
                 write!(f, "object {h}: recursion exceeded the maximum tree depth")
@@ -154,30 +161,38 @@ pub fn read_object_limited(
     oid_hex: &str,
     max_inflated: usize,
 ) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
-    let corrupt = || ObjectError::Corrupt(oid_hex.to_string());
+    let fail = |f: pack::Fail| match f {
+        pack::Fail::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
+        pack::Fail::Corrupt => ObjectError::Corrupt(oid_hex.to_string()),
+        pack::Fail::Limit => ObjectError::LimitExceeded(oid_hex.to_string()),
+        pack::Fail::Io(e) => ObjectError::Io(e),
+    };
     let oid = parse_hex(oid_hex).ok_or_else(|| ObjectError::NotFound(oid_hex.to_string()))?;
+    let mut budget = pack::Budget::new(max_inflated);
+    // A loose file may be a little larger than what it inflates to.
+    let loose_cap = (max_inflated as u64).saturating_add(max_inflated as u64 / 4 + 256);
     // The common case first: a loose object of this repository.
-    if let Ok(compressed) = fs::read(object_path(git_dir, oid_hex)) {
+    let own = git_dir.join("objects");
+    let loose =
+        pack::read_capped(&object_path(git_dir, oid_hex), loose_cap, &mut budget).map_err(fail)?;
+    if let Some(compressed) = loose {
         return parse_loose(&compressed, oid_hex, max_inflated);
     }
     // Then its packs, and the loose objects and packs of its alternates.
-    let own = git_dir.join("objects");
-    for dir in pack::object_dirs(&own) {
+    for dir in pack::object_dirs(&own, &mut budget).map_err(fail)? {
         if dir != own {
-            if let Ok(compressed) = fs::read(object_path_in(&dir, oid_hex)) {
+            let loose = pack::read_capped(&object_path_in(&dir, oid_hex), loose_cap, &mut budget)
+                .map_err(fail)?;
+            if let Some(compressed) = loose {
                 return parse_loose(&compressed, oid_hex, max_inflated);
             }
         }
-        for p in pack::packs(&dir) {
-            let found = p.read(&oid, max_inflated).map_err(|f| match f {
-                pack::Fail::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
-                pack::Fail::Corrupt => corrupt(),
-                pack::Fail::Io(e) => ObjectError::Io(e),
-            })?;
+        for p in pack::packs(&dir).map_err(fail)? {
+            let found = p.read(&oid, max_inflated, &mut budget).map_err(fail)?;
             if let Some((kind, content)) = found {
                 // A packed object is trusted only if it is the one asked for.
                 if hash(kind, &content) != oid {
-                    return Err(corrupt());
+                    return Err(ObjectError::Corrupt(oid_hex.to_string()));
                 }
                 return Ok((kind, content));
             }
@@ -481,6 +496,24 @@ mod tests {
         );
         assert!(ObjectError::TooLarge(oid).to_string().contains("budget"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loose_file_longer_than_the_budget_allows_is_not_read_whole() {
+        let dir = std::env::temp_dir().join(format!("rusty_git_loose_cap_{}", std::process::id()));
+        let git_dir = dir.join(".git");
+        let oid = "ab".repeat(20);
+        let path = object_path(&git_dir, &oid);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        assert_eq!(
+            read_object_limited(&git_dir, &oid, 16),
+            Err(ObjectError::LimitExceeded(oid.clone()))
+        );
+        assert!(ObjectError::LimitExceeded(oid)
+            .to_string()
+            .contains("budget"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
