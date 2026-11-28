@@ -116,7 +116,7 @@ fn cmd_write(dir: &Path, out: &Path) -> Result<()> {
     let base = load(dir, "manifest")?;
     guard_apart(dir, out)?;
     fs::create_dir(out).map_err(|e| format!("create {}: {e}", out.display()))?;
-    fsio::write_entries(out, &base.entries())?;
+    fsio::write_entries(out, base.entries())?;
     println!(
         "wrote {} entries, {} bytes",
         base.entries().len(),
@@ -141,7 +141,7 @@ fn cmd_delta(dir: &Path, out: &Path) -> Result<()> {
             ("delta.sha256", sum.as_bytes()),
         ],
     )?;
-    fsio::write_entries(out, &delta.entries())?;
+    fsio::write_entries(out, delta.entries())?;
     println!(
         "added {} entries, {} bytes; delta sha256 {digest}",
         delta.entries().len(),
