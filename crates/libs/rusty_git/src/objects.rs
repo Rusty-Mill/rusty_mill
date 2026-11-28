@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use crate::pack;
 use crate::sha1::{hex, sha1, SHA1_DIGEST_LEN};
 use crate::zlib;
 
@@ -104,8 +105,14 @@ pub fn hash(kind: ObjectKind, content: &[u8]) -> [u8; SHA1_DIGEST_LEN] {
 
 /// Where a loose object with hex object-id `oid` lives under `git_dir`.
 pub fn object_path(git_dir: &Path, oid_hex: &str) -> std::path::PathBuf {
+    object_path_in(&git_dir.join("objects"), oid_hex)
+}
+
+/// Where a loose object lives under an `objects` directory (this
+/// repository's, or one an alternate names).
+fn object_path_in(objects_dir: &Path, oid_hex: &str) -> std::path::PathBuf {
     let (dir, file) = oid_hex.split_at(2);
-    git_dir.join("objects").join(dir).join(file)
+    objects_dir.join(dir).join(file)
 }
 
 /// Writes `content` as a loose object of `kind`, returning its hex object id.
@@ -130,8 +137,9 @@ pub fn write_object(
     Ok(oid)
 }
 
-/// Reads and parses a loose object by hex object id, returning its kind and
-/// raw content (the header stripped off). The object may inflate to at most
+/// Reads an object by hex object id, returning its kind and raw content (the
+/// header stripped off). It is found loose in this repository, then in its
+/// packs, then in its alternates. The object may inflate to at most
 /// [`zlib::MAX_INFLATED_BYTES`]; a larger one is [`ObjectError::TooLarge`].
 pub fn read_object(git_dir: &Path, oid_hex: &str) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
     read_object_limited(git_dir, oid_hex, zlib::MAX_INFLATED_BYTES)
@@ -146,9 +154,45 @@ pub fn read_object_limited(
     oid_hex: &str,
     max_inflated: usize,
 ) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
-    let path = object_path(git_dir, oid_hex);
-    let compressed = fs::read(&path).map_err(|_| ObjectError::NotFound(oid_hex.to_string()))?;
-    let framed = zlib::decompress_limited(&compressed, max_inflated).map_err(|e| match e {
+    let corrupt = || ObjectError::Corrupt(oid_hex.to_string());
+    let oid = parse_hex(oid_hex).ok_or_else(|| ObjectError::NotFound(oid_hex.to_string()))?;
+    // The common case first: a loose object of this repository.
+    if let Ok(compressed) = fs::read(object_path(git_dir, oid_hex)) {
+        return parse_loose(&compressed, oid_hex, max_inflated);
+    }
+    // Then its packs, and the loose objects and packs of its alternates.
+    let own = git_dir.join("objects");
+    for dir in pack::object_dirs(&own) {
+        if dir != own {
+            if let Ok(compressed) = fs::read(object_path_in(&dir, oid_hex)) {
+                return parse_loose(&compressed, oid_hex, max_inflated);
+            }
+        }
+        for p in pack::packs(&dir) {
+            let found = p.read(&oid, max_inflated).map_err(|f| match f {
+                pack::Fail::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
+                pack::Fail::Corrupt => corrupt(),
+                pack::Fail::Io(e) => ObjectError::Io(e),
+            })?;
+            if let Some((kind, content)) = found {
+                // A packed object is trusted only if it is the one asked for.
+                if hash(kind, &content) != oid {
+                    return Err(corrupt());
+                }
+                return Ok((kind, content));
+            }
+        }
+    }
+    Err(ObjectError::NotFound(oid_hex.to_string()))
+}
+
+/// Parses one loose object file's bytes.
+fn parse_loose(
+    compressed: &[u8],
+    oid_hex: &str,
+    max_inflated: usize,
+) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
+    let framed = zlib::decompress_limited(compressed, max_inflated).map_err(|e| match e {
         zlib::ZlibError::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
         _ => ObjectError::Corrupt(oid_hex.to_string()),
     })?;
@@ -173,6 +217,18 @@ pub fn read_object_limited(
         return Err(ObjectError::Corrupt(oid_hex.to_string()));
     }
     Ok((kind, content))
+}
+
+/// A 40-digit hex object id as raw bytes.
+fn parse_hex(hex: &str) -> Option<[u8; SHA1_DIGEST_LEN]> {
+    if hex.len() != 2 * SHA1_DIGEST_LEN || !hex.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; SHA1_DIGEST_LEN];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// One entry in a tree object: a file/directory mode, a name, and the raw

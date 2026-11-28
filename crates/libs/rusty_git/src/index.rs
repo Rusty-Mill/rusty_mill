@@ -44,7 +44,7 @@ pub struct IndexEntry {
 /// Errors reading an index file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexError {
-    /// Missing/bad `DIRC` magic, or an unsupported version.
+    /// Missing/bad `DIRC` magic, or a version other than 2, 3 or 4.
     BadHeader,
     /// An entry's fixed fields or name ran past the end of the file.
     Truncated,
@@ -55,7 +55,9 @@ pub enum IndexError {
 impl core::fmt::Display for IndexError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            IndexError::BadHeader => write!(f, "not a version-2 git index (bad DIRC header)"),
+            IndexError::BadHeader => {
+                write!(f, "not a version 2, 3 or 4 git index (bad DIRC header)")
+            }
             IndexError::Truncated => write!(f, "index file truncated"),
             IndexError::ChecksumMismatch => write!(f, "index checksum mismatch"),
         }
@@ -154,7 +156,7 @@ impl Index {
         out
     }
 
-    /// Parses a real git index-v2 file's bytes.
+    /// Parses a real git index file's bytes (versions 2, 3 and 4).
     pub fn from_bytes(data: &[u8]) -> Result<Self, IndexError> {
         if data.len() < 12 + SHA1_DIGEST_LEN {
             return Err(IndexError::Truncated);
@@ -163,9 +165,9 @@ impl Index {
             return Err(IndexError::BadHeader);
         }
         let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-        if version != 2 {
-            // Versions 3/4 add extensions/path-compression this parser
-            // doesn't implement; only v2 is supported.
+        // 3 adds extended flags to an entry; 4 also drops the padding and
+        // stores each path as a suffix of the one before it.
+        if !(2..=4).contains(&version) {
             return Err(IndexError::BadHeader);
         }
         let count = u32::from_be_bytes([data[8], data[9], data[10], data[11]]) as usize;
@@ -192,6 +194,7 @@ impl Index {
 
         let mut entries = Vec::with_capacity(count);
         let mut cursor = 12;
+        let mut prev_path = String::new();
         for _ in 0..count {
             if cursor + ENTRY_FIXED_LEN > content_len {
                 return Err(IndexError::Truncated);
@@ -213,21 +216,57 @@ impl Index {
             let flags_off = cursor + 40 + SHA1_DIGEST_LEN;
             let flags = u16::from_be_bytes([data[flags_off], data[flags_off + 1]]);
             let name_len = (flags & 0x0FFF) as usize;
-
-            let name_start = flags_off + 2;
-            if name_start + name_len > content_len {
+            // Version 3 and 4 entries with the extended bit carry two more
+            // flag bytes before the name.
+            let extended = version >= 3 && flags & 0x4000 != 0;
+            let name_start = flags_off + 2 + if extended { 2 } else { 0 };
+            if name_start > content_len {
                 return Err(IndexError::Truncated);
             }
-            let path = std::str::from_utf8(&data[name_start..name_start + name_len])
-                .map_err(|_| IndexError::Truncated)?
-                .to_string();
 
-            let unpadded = ENTRY_FIXED_LEN + name_len;
-            let mut pad = 8 - (unpadded % 8);
-            if pad == 0 {
-                pad = 8;
-            }
-            cursor += unpadded + pad;
+            let (path, next) = if version == 4 {
+                // A varint of bytes to cut from the previous path's end, then
+                // the new tail up to a NUL; no padding.
+                let mut at = name_start;
+                let cut = usize::try_from(
+                    crate::pack::offset_varint(&data[..content_len], &mut at)
+                        .ok_or(IndexError::Truncated)?,
+                )
+                .map_err(|_| IndexError::Truncated)?;
+                let nul = data[at..content_len]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .ok_or(IndexError::Truncated)?;
+                let keep = prev_path
+                    .len()
+                    .checked_sub(cut)
+                    .ok_or(IndexError::Truncated)?;
+                let mut path = prev_path
+                    .get(..keep)
+                    .ok_or(IndexError::Truncated)?
+                    .to_string();
+                path.push_str(
+                    std::str::from_utf8(&data[at..at + nul]).map_err(|_| IndexError::Truncated)?,
+                );
+                (path, at + nul + 1)
+            } else {
+                if name_start + name_len > content_len {
+                    return Err(IndexError::Truncated);
+                }
+                let path = std::str::from_utf8(&data[name_start..name_start + name_len])
+                    .map_err(|_| IndexError::Truncated)?
+                    .to_string();
+                // The entry is padded with NULs to a multiple of 8 bytes,
+                // at least one.
+                let unpadded = name_start - cursor + name_len;
+                let mut pad = 8 - (unpadded % 8);
+                if pad == 0 {
+                    pad = 8;
+                }
+                (path, cursor + unpadded + pad)
+            };
+            cursor = next;
+            prev_path.clone_from(&path);
 
             entries.push(IndexEntry {
                 mode,

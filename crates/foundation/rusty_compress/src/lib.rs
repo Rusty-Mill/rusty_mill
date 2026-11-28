@@ -100,6 +100,14 @@ pub fn decompress_deflate(data: &[u8]) -> Result<Vec<u8>, Error> {
 /// the output would pass `max_out` bytes, so a small hostile stream cannot
 /// grow without bound.
 pub fn decompress_deflate_limited(data: &[u8], max_out: usize) -> Result<Vec<u8>, Error> {
+    decompress_deflate_prefix(data, max_out).map(|(out, _)| out)
+}
+
+/// As [`decompress_deflate_limited`], and also returns how many input bytes
+/// the DEFLATE stream took (up to the byte its final block ends in), so a
+/// caller can find what follows it: a zlib trailer, or the next entry of a
+/// packfile.
+pub fn decompress_deflate_prefix(data: &[u8], max_out: usize) -> Result<(Vec<u8>, usize), Error> {
     let mut r = Bits {
         data,
         pos: 0,
@@ -121,7 +129,8 @@ pub fn decompress_deflate_limited(data: &[u8], max_out: usize) -> Result<Vec<u8>
             _ => return Err(Error::CorruptData),
         }
         if last {
-            return Ok(out);
+            r.align();
+            return Ok((out, r.pos));
         }
     }
 }
@@ -433,6 +442,21 @@ mod tests {
             decompress_deflate_limited(&stored, 9),
             Err(Error::OutputLimit)
         );
+    }
+
+    #[test]
+    fn the_prefix_form_reports_the_bytes_the_stream_took() {
+        let mut raw = vec![0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00];
+        let own = raw.len();
+        raw.extend_from_slice(&[0xde, 0xad]);
+        assert_eq!(
+            decompress_deflate_prefix(&raw, usize::MAX).unwrap(),
+            (b"hello".to_vec(), own)
+        );
+        let stored = compress_deflate(b"abc", CompressionLevel::Fast);
+        let n = stored.len();
+        let (out, used) = decompress_deflate_prefix(&stored, usize::MAX).unwrap();
+        assert_eq!((out.as_slice(), used), (&b"abc"[..], n));
     }
 
     #[test]
