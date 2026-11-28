@@ -168,6 +168,18 @@ fn cmd_delta(dir: &Path, out: &Path, existing: Existing) -> Result<()> {
     validate::entries(base.plan.entries().iter().chain(delta.entries()))?;
     let bytes = manifest::render_delta(&delta, &base.sha256)?;
     let digest = manifest::digest(&bytes);
+    // The delta goes on top of the written base, so OUT must hold it first
+    // (metadata only; `verify` does the byte check).
+    let base_on_disk = fsio::present(out, base.plan.entries())?;
+    if let Some(first) = base_on_disk.problems.first() {
+        return Err(format!(
+            "{} does not hold the written base ({} entries missing or different, first: {first}); \
+             run `write` first",
+            out.display(),
+            base_on_disk.problems.len()
+        )
+        .into());
+    }
     fsio::write_entries(out, delta.entries(), existing)?;
     // Recorded last: a delta is in DIR only once all of it is in the tree.
     let sum = format!("{digest}  delta.jsonl\n");
@@ -345,6 +357,7 @@ fn write_new(path: &Path, bytes: &[u8], created: &mut Vec<PathBuf>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lel_treegen::plan::Kind;
 
     /// A scratch parent this test run created exclusively; dropping it removes
     /// only that parent, never a path some other process made.
@@ -478,5 +491,60 @@ mod tests {
         let err = cmd_write(&dir, &out, Existing::Refuse).expect_err("refused");
         assert!(err.to_string().contains("is not under"), "{err}");
         assert!(!out.exists(), "nothing was created");
+    }
+
+    /// Every path under `dir`, not following links (a locked dir counts as one).
+    fn count_paths(dir: &Path) -> usize {
+        let Ok(listing) = fs::read_dir(dir) else {
+            return 0;
+        };
+        listing
+            .map(|item| {
+                let item = item.expect("entry");
+                let real_dir = item
+                    .file_type()
+                    .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+                1 + if real_dir {
+                    count_paths(&item.path())
+                } else {
+                    0
+                }
+            })
+            .sum()
+    }
+
+    #[test]
+    fn delta_refuses_an_empty_or_incomplete_base() {
+        let scratch = Scratch::new("nobase");
+        let dir = scratch.0.join("m");
+        cmd_plan(5, 0.00002, None, &dir).expect("plan");
+        let out = scratch.0.join("t");
+        fs::create_dir(&out).expect("empty tree dir");
+        let err = cmd_delta(&dir, &out, Existing::Refuse).expect_err("empty base");
+        assert!(
+            err.to_string().contains("does not hold the written base"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_dir(&out).expect("list").count(),
+            0,
+            "no delta files"
+        );
+        assert!(!dir.join("delta.jsonl").exists() && !dir.join("delta.sha256").exists());
+
+        let scratch = Scratch::new("partbase");
+        let (dir, out) = written(&scratch);
+        let base = load_base(&dir).expect("base").plan;
+        let victim = base
+            .entries()
+            .iter()
+            .find(|e| e.kind == Kind::File && e.path.starts_with("local/d"))
+            .expect("a random file");
+        fs::remove_file(out.join(&victim.path)).expect("remove one base file");
+        let before = count_paths(&out);
+        let err = cmd_delta(&dir, &out, Existing::Refuse).expect_err("incomplete base");
+        assert!(err.to_string().contains(&victim.path), "{err}");
+        assert_eq!(count_paths(&out), before, "no delta files");
+        assert!(!dir.join("delta.jsonl").exists());
     }
 }

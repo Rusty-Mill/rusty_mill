@@ -191,7 +191,7 @@ fn keep(tree: &mut Tree, path: &Path, e: &Entry, existing: Existing) -> io::Resu
     if existing == Existing::Refuse || fs::symlink_metadata(path).is_err() {
         return Ok(false);
     }
-    check(tree, e, Modes::Ignored).map_err(|err| {
+    check(tree, e, Level::Resume).map_err(|err| {
         at(
             &e.path,
             io::Error::other(format!(
@@ -327,15 +327,39 @@ pub struct Report {
 /// Only if `root` is not a directory.
 pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Report> {
     let mut tree = Tree::open(root)?;
-    let locked: Vec<&str> = entries
+    let mut report = inspect(&mut tree, entries, Level::Full);
+    report
+        .problems
+        .extend(extras(&tree.root, entries, &locked_dirs(entries)));
+    Ok(report)
+}
+
+/// Checks that every entry is present under `root` with its planned type,
+/// size and link target, reading no file contents and checking no modes: a
+/// cheap preflight that `root` holds a written tree before adding to it.
+/// Entries inside an unreadable directory count as opaque.
+///
+/// # Errors
+/// Only if `root` is not a directory.
+pub fn present(root: &Path, entries: &[Entry]) -> io::Result<Report> {
+    let mut tree = Tree::open(root)?;
+    Ok(inspect(&mut tree, entries, Level::Shape))
+}
+
+fn locked_dirs(entries: &[Entry]) -> Vec<&str> {
+    entries
         .iter()
         .filter(|e| e.kind == Kind::UnreadableDir)
         .map(|e| e.path.as_str())
-        .collect();
+        .collect()
+}
+
+fn inspect(tree: &mut Tree, entries: &[Entry], level: Level) -> Report {
+    let locked = locked_dirs(entries);
     let mut report = Report::default();
     for e in entries {
         let inside_locked = locked.iter().any(|d| e.path.starts_with(&format!("{d}/")));
-        match check(&mut tree, e, Modes::Required) {
+        match check(tree, e, level) {
             Ok(()) => {}
             Err(err) if inside_locked && err.kind() == io::ErrorKind::PermissionDenied => {
                 report.opaque += 1;
@@ -343,8 +367,7 @@ pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Report> {
             Err(err) => report.problems.push(format!("{}: {err}", e.path)),
         }
     }
-    report.problems.extend(extras(&tree.root, entries, &locked));
-    Ok(report)
+    report
 }
 
 /// Paths under `root` that are neither an entry nor a directory an entry
@@ -405,16 +428,19 @@ fn shown(rel: &str) -> &str {
     if rel.is_empty() { "." } else { rel }
 }
 
-/// Whether [`check`] requires an unreadable fixture's mode to be 000: final
-/// verification does; resume does not, because it reopens those fixtures
-/// before checking and locks them again at the end.
+/// How much [`check`] verifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Modes {
-    Required,
-    Ignored,
+enum Level {
+    /// Metadata only: type, size, link target, hard-link identity. No bytes
+    /// read, no modes checked.
+    Shape,
+    /// Shape plus contents; modes are not checked, because resume reopens the
+    /// unreadable fixtures before checking and locks them again at the end.
+    Resume,
+    /// Contents plus the mode-000 rule for unreadable fixtures.
+    Full,
 }
-
-fn check(tree: &mut Tree, e: &Entry, modes: Modes) -> io::Result<()> {
+fn check(tree: &mut Tree, e: &Entry, level: Level) -> io::Result<()> {
     let path = tree.path(&e.path, false)?;
     let meta = fs::symlink_metadata(&path)?;
     let mismatch = |what: &str| Err(io::Error::other(what.to_owned()));
@@ -434,7 +460,7 @@ fn check(tree: &mut Tree, e: &Entry, modes: Modes) -> io::Result<()> {
             if !meta.is_dir() || meta.file_type().is_symlink() {
                 return mismatch("not a directory");
             }
-            if modes == Modes::Required {
+            if level == Level::Full {
                 locked_mode(&meta)?;
             }
         }
@@ -442,10 +468,10 @@ fn check(tree: &mut Tree, e: &Entry, modes: Modes) -> io::Result<()> {
             if !meta.is_file() || meta.len() != e.size {
                 return mismatch(&format!("size {} (expected {})", meta.len(), e.size));
             }
-            if e.kind == Kind::Unreadable && modes == Modes::Required {
+            if e.kind == Kind::Unreadable && level == Level::Full {
                 locked_mode(&meta)?;
             }
-            if e.kind == Kind::File {
+            if e.kind == Kind::File && level != Level::Shape {
                 compare(&path, e)?;
             }
         }
