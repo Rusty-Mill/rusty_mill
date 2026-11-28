@@ -83,8 +83,9 @@ pub enum Existing {
     /// Refuse it: a fresh write.
     Refuse,
     /// Keep it if it already matches the manifest, refuse it otherwise: resumes
-    /// a write that stopped part way. A partial file never matches; remove it
-    /// and resume again.
+    /// a write that stopped part way. Entries an earlier run locked are made
+    /// readable again first and locked once more at the end. A partial file
+    /// never matches; remove it and resume again.
     KeepIfMatching,
 }
 
@@ -97,6 +98,12 @@ pub enum Existing {
 /// overwritten; with [`Existing::KeepIfMatching`] a matching one is kept.
 pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::Result<()> {
     let mut tree = Tree::open(root)?;
+    if existing == Existing::KeepIfMatching {
+        // A run that got as far as locking left entries this run must read
+        // again; they are locked once more at the end.
+        set_locks(&mut tree, entries, Kind::UnreadableDir, false)?;
+        set_locks(&mut tree, entries, Kind::Unreadable, false)?;
+    }
     for e in entries
         .iter()
         .filter(|e| matches!(e.kind, Kind::File | Kind::Unreadable))
@@ -123,8 +130,8 @@ pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::
         };
         made?;
     }
-    lock(&mut tree, entries, Kind::Unreadable)?;
-    lock(&mut tree, entries, Kind::UnreadableDir)
+    set_locks(&mut tree, entries, Kind::Unreadable, true)?;
+    set_locks(&mut tree, entries, Kind::UnreadableDir, true)
 }
 
 /// With [`Existing::KeepIfMatching`], whether `path` already holds `e`.
@@ -191,14 +198,26 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(target, link)
 }
 
-/// Makes entries of `kind` unreadable, after checking each is still the
-/// planned file or directory and not a link (permissions follow links).
+/// Makes the existing entries of `kind` unreadable (`locked`) or readable
+/// again, after checking each is still the planned file or directory and not
+/// a link (permissions follow links). Entries not written yet are skipped
+/// when unlocking.
 #[cfg(unix)]
-fn lock(tree: &mut Tree, entries: &[Entry], kind: Kind) -> io::Result<()> {
+fn set_locks(tree: &mut Tree, entries: &[Entry], kind: Kind, locked: bool) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
+    let mode = match (locked, kind == Kind::UnreadableDir) {
+        (true, _) => 0o000,
+        (false, true) => 0o755,
+        (false, false) => 0o644,
+    };
     for e in entries.iter().filter(|e| e.kind == kind) {
-        let path = tree.path(&e.path, false).map_err(|err| at(&e.path, err))?;
-        let meta = fs::symlink_metadata(&path).map_err(|err| at(&e.path, err))?;
+        let found = tree
+            .path(&e.path, false)
+            .and_then(|path| fs::symlink_metadata(&path).map(|meta| (path, meta)));
+        let (path, meta) = match found {
+            Err(err) if !locked && err.kind() == io::ErrorKind::NotFound => continue,
+            other => other.map_err(|err| at(&e.path, err))?,
+        };
         let planned = if kind == Kind::UnreadableDir {
             meta.is_dir()
         } else {
@@ -207,10 +226,10 @@ fn lock(tree: &mut Tree, entries: &[Entry], kind: Kind) -> io::Result<()> {
         if !planned || meta.file_type().is_symlink() {
             return Err(at(
                 &e.path,
-                io::Error::other("not the planned type; not locking it"),
+                io::Error::other("not the planned type; not changing its permissions"),
             ));
         }
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))
             .map_err(|err| at(&e.path, err))?;
     }
     Ok(())
@@ -218,7 +237,7 @@ fn lock(tree: &mut Tree, entries: &[Entry], kind: Kind) -> io::Result<()> {
 
 /// Windows has no mode bits; ACL denial is out of scope, so entries stay readable.
 #[cfg(not(unix))]
-fn lock(_tree: &mut Tree, _entries: &[Entry], _kind: Kind) -> io::Result<()> {
+fn set_locks(_tree: &mut Tree, _entries: &[Entry], _kind: Kind, _locked: bool) -> io::Result<()> {
     Ok(())
 }
 
