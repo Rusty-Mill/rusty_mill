@@ -1,6 +1,7 @@
 //! The only code that touches the filesystem: materialising entries and
 //! checking a materialised tree against them.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -11,59 +12,155 @@ use crate::plan::{Content, Entry, Kind};
 
 const CHUNK: usize = 1 << 20;
 
-/// A `/`-separated manifest path under `root`.
-#[must_use]
-pub fn under(root: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c))
+/// A tree root and the directories below it already proven to be real
+/// directories. Every path is reached component by component, and an ancestor
+/// that is a symbolic link, junction or other reparse point, or not a
+/// directory, is refused rather than followed. Run against a root no other
+/// process is changing: the checks are not atomic with the operations.
+struct Tree {
+    root: PathBuf,
+    dirs: HashSet<PathBuf>,
+}
+
+impl Tree {
+    fn open(root: &Path) -> io::Result<Self> {
+        let root = fs::canonicalize(root)?;
+        if !fs::metadata(&root)?.is_dir() {
+            return Err(io::Error::other(format!(
+                "{} is not a directory",
+                root.display()
+            )));
+        }
+        Ok(Self {
+            root,
+            dirs: HashSet::new(),
+        })
+    }
+
+    /// The full path of `rel`, after checking (and with `create`, making) each
+    /// directory between the root and it.
+    fn path(&mut self, rel: &str, create: bool) -> io::Result<PathBuf> {
+        let mut parts: Vec<&str> = rel.split('/').collect();
+        let last = parts.pop().unwrap_or_default();
+        let mut dir = self.root.clone();
+        for part in parts {
+            dir.push(part);
+            self.real_dir(&dir, create)?;
+        }
+        Ok(dir.join(last))
+    }
+
+    /// `rel` as a real directory (made when `create` and missing).
+    fn dir(&mut self, rel: &str, create: bool) -> io::Result<PathBuf> {
+        let path = self.path(rel, create)?;
+        self.real_dir(&path, create)?;
+        Ok(path)
+    }
+
+    fn real_dir(&mut self, dir: &Path, create: bool) -> io::Result<()> {
+        if self.dirs.contains(dir) {
+            return Ok(());
+        }
+        match fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is a link or not a directory; refusing to follow it",
+                    dir.display()
+                )));
+            }
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => fs::create_dir(dir)?,
+            Err(e) => return Err(e),
+        }
+        self.dirs.insert(dir.to_path_buf());
+        Ok(())
+    }
+}
+
+/// How [`write_entries`] treats an entry that already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// Refuse it: a fresh write.
+    Refuse,
+    /// Keep it if it already matches the manifest, refuse it otherwise: resumes
+    /// a write that stopped part way. A partial file never matches; remove it
+    /// and resume again.
+    KeepIfMatching,
 }
 
 /// Writes `entries` under `root` (which must exist): files and directories
 /// first, then hard and symbolic links, then the unreadable permissions.
+/// Validate the entries first ([`crate::validate::entries`]).
 ///
 /// # Errors
-/// Any I/O failure, with the path it happened on. A file that already exists
-/// is never overwritten.
-pub fn write_entries(root: &Path, entries: &[Entry]) -> io::Result<()> {
+/// Any I/O failure, with the path it happened on. An existing file is never
+/// overwritten; with [`Existing::KeepIfMatching`] a matching one is kept.
+pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::Result<()> {
+    let mut tree = Tree::open(root)?;
     for e in entries
         .iter()
         .filter(|e| matches!(e.kind, Kind::File | Kind::Unreadable))
     {
-        write_file(&under(root, &e.path), e).map_err(|err| at(&e.path, err))?;
+        let path = tree.path(&e.path, true).map_err(|err| at(&e.path, err))?;
+        if keep(&mut tree, &path, e, existing)? {
+            continue;
+        }
+        write_file(&path, e).map_err(|err| at(&e.path, err))?;
     }
     for e in entries.iter().filter(|e| e.kind == Kind::UnreadableDir) {
-        fs::create_dir_all(under(root, &e.path)).map_err(|err| at(&e.path, err))?;
+        tree.dir(&e.path, true).map_err(|err| at(&e.path, err))?;
     }
     for e in entries {
-        match &e.kind {
-            Kind::Hardlink { target } => link(root, e, |p| fs::hard_link(under(root, target), p)),
-            Kind::Symlink { target } => link(root, e, |p| symlink(Path::new(target), p)),
+        let made = match &e.kind {
+            Kind::Hardlink { target } => {
+                let from = tree.path(target, false).map_err(|err| at(&e.path, err))?;
+                link(&mut tree, e, existing, |p| fs::hard_link(&from, p))
+            }
+            Kind::Symlink { target } => {
+                link(&mut tree, e, existing, |p| symlink(Path::new(target), p))
+            }
             _ => Ok(()),
-        }?;
+        };
+        made?;
     }
-    lock(root, entries, Kind::Unreadable)?;
-    lock(root, entries, Kind::UnreadableDir)
+    lock(&mut tree, entries, Kind::Unreadable)?;
+    lock(&mut tree, entries, Kind::UnreadableDir)
+}
+
+/// With [`Existing::KeepIfMatching`], whether `path` already holds `e`.
+fn keep(tree: &mut Tree, path: &Path, e: &Entry, existing: Existing) -> io::Result<bool> {
+    if existing == Existing::Refuse || fs::symlink_metadata(path).is_err() {
+        return Ok(false);
+    }
+    check(tree, e).map_err(|err| {
+        at(
+            &e.path,
+            io::Error::other(format!(
+                "exists and does not match ({err}); remove it to resume"
+            )),
+        )
+    })?;
+    Ok(true)
 }
 
 fn at(path: &str, err: io::Error) -> io::Error {
     io::Error::new(err.kind(), format!("{path}: {err}"))
 }
 
-fn parent_dirs(path: &Path) -> io::Result<()> {
-    match path.parent() {
-        Some(dir) => fs::create_dir_all(dir),
-        None => Ok(()),
+fn link(
+    tree: &mut Tree,
+    e: &Entry,
+    existing: Existing,
+    make: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let path = tree.path(&e.path, true).map_err(|err| at(&e.path, err))?;
+    if keep(tree, &path, e, existing)? {
+        return Ok(());
     }
-}
-
-fn link(root: &Path, e: &Entry, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    let path = under(root, &e.path);
-    parent_dirs(&path)
-        .and_then(|()| make(&path))
-        .map_err(|err| at(&e.path, err))
+    make(&path).map_err(|err| at(&e.path, err))
 }
 
 fn write_file(path: &Path, e: &Entry) -> io::Result<()> {
-    parent_dirs(path)?;
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -94,11 +191,26 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::windows::fs::symlink_file(target, link)
 }
 
+/// Makes entries of `kind` unreadable, after checking each is still the
+/// planned file or directory and not a link (permissions follow links).
 #[cfg(unix)]
-fn lock(root: &Path, entries: &[Entry], kind: Kind) -> io::Result<()> {
+fn lock(tree: &mut Tree, entries: &[Entry], kind: Kind) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     for e in entries.iter().filter(|e| e.kind == kind) {
-        fs::set_permissions(under(root, &e.path), fs::Permissions::from_mode(0o000))
+        let path = tree.path(&e.path, false).map_err(|err| at(&e.path, err))?;
+        let meta = fs::symlink_metadata(&path).map_err(|err| at(&e.path, err))?;
+        let planned = if kind == Kind::UnreadableDir {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        };
+        if !planned || meta.file_type().is_symlink() {
+            return Err(at(
+                &e.path,
+                io::Error::other("not the planned type; not locking it"),
+            ));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))
             .map_err(|err| at(&e.path, err))?;
     }
     Ok(())
@@ -106,50 +218,54 @@ fn lock(root: &Path, entries: &[Entry], kind: Kind) -> io::Result<()> {
 
 /// Windows has no mode bits; ACL denial is out of scope, so entries stay readable.
 #[cfg(not(unix))]
-fn lock(_root: &Path, _entries: &[Entry], _kind: Kind) -> io::Result<()> {
+fn lock(_tree: &mut Tree, _entries: &[Entry], _kind: Kind) -> io::Result<()> {
     Ok(())
 }
 
 /// Checks every entry under `root`; returns one line per problem. Contents of
 /// unreadable entries are not read: their size and type are checked when the
-/// process may stat them.
-#[must_use]
-pub fn verify(root: &Path, entries: &[Entry]) -> Vec<String> {
+/// process may stat them. Validate the entries first.
+///
+/// # Errors
+/// Only if `root` is not a directory.
+pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Vec<String>> {
+    let mut tree = Tree::open(root)?;
     let locked: Vec<&str> = entries
         .iter()
         .filter(|e| e.kind == Kind::UnreadableDir)
         .map(|e| e.path.as_str())
         .collect();
-    entries
+    Ok(entries
         .iter()
         .filter_map(|e| {
             let inside_locked = locked.iter().any(|d| e.path.starts_with(&format!("{d}/")));
-            match check(root, e) {
+            match check(&mut tree, e) {
                 Ok(()) => None,
                 Err(err) if inside_locked && err.kind() == io::ErrorKind::PermissionDenied => None,
                 Err(err) => Some(format!("{}: {err}", e.path)),
             }
         })
-        .collect()
+        .collect())
 }
 
-fn check(root: &Path, e: &Entry) -> io::Result<()> {
-    let path = under(root, &e.path);
+fn check(tree: &mut Tree, e: &Entry) -> io::Result<()> {
+    let path = tree.path(&e.path, false)?;
     let meta = fs::symlink_metadata(&path)?;
     let mismatch = |what: &str| Err(io::Error::other(what.to_owned()));
     match &e.kind {
         Kind::Symlink { target } => {
-            if fs::read_link(&path)? != Path::new(target) {
+            if !meta.file_type().is_symlink() || fs::read_link(&path)? != Path::new(target) {
                 return mismatch("link target differs");
             }
         }
         Kind::Hardlink { target } => {
-            if !same_file(&meta, &fs::symlink_metadata(under(root, target))?) {
+            let other = fs::symlink_metadata(tree.path(target, false)?)?;
+            if !meta.is_file() || !same_file(&meta, &other) {
                 return mismatch("not a hard link to its target");
             }
         }
         Kind::UnreadableDir => {
-            if !meta.is_dir() {
+            if !meta.is_dir() || meta.file_type().is_symlink() {
                 return mismatch("not a directory");
             }
         }
@@ -213,6 +329,11 @@ mod tests {
     use crate::Profile;
     use crate::plan::plan;
 
+    /// A `/`-separated manifest path under `root`.
+    fn under(root: &Path, rel: &str) -> PathBuf {
+        rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c))
+    }
+
     /// Small files only, so a full tree fits in a temp dir.
     fn tiny_profile() -> Profile {
         Profile {
@@ -269,8 +390,11 @@ mod tests {
         let scratch = Scratch::new("verify");
         let root = &scratch.0;
         let tree = plan(3, 0.00004, &tiny_profile()).expect("plan");
-        write_entries(root, tree.entries()).expect("write");
-        assert_eq!(verify(root, tree.entries()), Vec::<String>::new());
+        write_entries(root, tree.entries(), Existing::Refuse).expect("write");
+        assert_eq!(
+            verify(root, tree.entries()).expect("root"),
+            Vec::<String>::new()
+        );
 
         let victim = tree
             .entries()
@@ -281,7 +405,7 @@ mod tests {
         let mut b = fs::read(&path).expect("read");
         b[50] ^= 1;
         fs::write(&path, b).expect("write");
-        let problems = verify(root, tree.entries());
+        let problems = verify(root, tree.entries()).expect("root");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("byte 50"));
     }
@@ -291,7 +415,7 @@ mod tests {
         let scratch = Scratch::new("links");
         let root = &scratch.0;
         let tree = plan(4, 0.00004, &tiny_profile()).expect("plan");
-        write_entries(root, tree.entries()).expect("write");
+        write_entries(root, tree.entries(), Existing::Refuse).expect("write");
         let link = tree
             .entries()
             .iter()
@@ -312,7 +436,62 @@ mod tests {
         let root = &scratch.0;
         let tree = plan(5, 0.00004, &tiny_profile()).expect("plan");
         let first = &tree.entries()[..1];
-        write_entries(root, first).expect("write");
-        assert!(write_entries(root, first).is_err());
+        write_entries(root, first, Existing::Refuse).expect("write");
+        assert!(write_entries(root, first, Existing::Refuse).is_err());
+    }
+
+    #[test]
+    fn resume_keeps_matching_entries_and_refuses_others() {
+        let scratch = Scratch::new("resume");
+        let root = &scratch.0;
+        let tree = plan(6, 0.00004, &tiny_profile()).expect("plan");
+        let (head, _) = tree.entries().split_at(tree.entries().len() / 2);
+        let files: Vec<Entry> = head
+            .iter()
+            .filter(|e| e.kind == Kind::File)
+            .cloned()
+            .collect();
+        write_entries(root, &files, Existing::Refuse).expect("first half");
+        write_entries(root, tree.entries(), Existing::KeepIfMatching).expect("resume");
+        assert_eq!(
+            verify(root, tree.entries()).expect("root"),
+            Vec::<String>::new()
+        );
+
+        let victim = tree
+            .entries()
+            .iter()
+            .find(|e| e.kind == Kind::File && e.size > 100 && e.path.starts_with("local/d"))
+            .expect("a random file");
+        let path = under(root, &victim.path);
+        let full = fs::read(&path).expect("read");
+        fs::write(&path, &full[..full.len() / 2]).expect("truncate");
+        let err = write_entries(root, tree.entries(), Existing::KeepIfMatching)
+            .expect_err("a partial file is refused");
+        assert!(err.to_string().contains("remove it to resume"), "{err}");
+        assert_eq!(
+            fs::read(&path).expect("read").len(),
+            full.len() / 2,
+            "never overwritten"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_ancestor_is_never_followed() {
+        let scratch = Scratch::new("ancestor");
+        let elsewhere = Scratch::new("elsewhere");
+        let root = &scratch.0;
+        std::os::unix::fs::symlink(&elsewhere.0, root.join("local")).expect("plant link");
+        let tree = plan(7, 0.00004, &tiny_profile()).expect("plan");
+        let err = write_entries(root, tree.entries(), Existing::Refuse).expect_err("refused");
+        assert!(err.to_string().contains("refusing to follow"), "{err}");
+        assert_eq!(
+            fs::read_dir(&elsewhere.0).expect("list").count(),
+            0,
+            "nothing written through it"
+        );
+        let problems = verify(root, tree.entries()).expect("root");
+        assert!(problems.iter().any(|p| p.contains("refusing to follow")));
     }
 }

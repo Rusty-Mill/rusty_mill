@@ -25,5 +25,6 @@ pub mod manifest;
 pub mod plan;
 pub mod profile;
 pub mod rng;
+pub mod validate;
 
 pub use profile::{Profile, ProfileError};

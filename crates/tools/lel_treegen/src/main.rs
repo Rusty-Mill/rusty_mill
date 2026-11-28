@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use lel_treegen::delta::plan_delta;
+use lel_treegen::fsio::{self, Existing};
 use lel_treegen::plan::{Plan, plan};
-use lel_treegen::{Profile, fsio, manifest};
+use lel_treegen::{Profile, manifest, validate};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -44,13 +45,23 @@ enum Command {
         manifest: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Finish a write that stopped part way: OUT must exist, and entries
+        /// already there are kept only if they match (a partial file never does;
+        /// remove it first).
+        #[arg(long)]
+        resume: bool,
     },
-    /// Add the seeded delta (50 GB x scale) to a written tree; records `delta.jsonl` in DIR.
+    /// Add the seeded delta (50 GB x scale) to a written tree, then record
+    /// `delta.jsonl` and `delta.sha256` in DIR once every entry is written.
     Delta {
         #[arg(long)]
         manifest: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// Finish a delta that stopped part way (nothing was recorded in DIR):
+        /// entries already in OUT are kept only if they match.
+        #[arg(long)]
+        resume: bool,
     },
     /// Re-read the tree (and the delta, if recorded) and check every entry.
     Verify {
@@ -79,8 +90,16 @@ fn run(cli: Cli) -> Result<()> {
             profile,
             manifest,
         } => cmd_plan(seed, scale, profile.as_deref(), &manifest),
-        Command::Write { manifest, out } => cmd_write(&manifest, &out),
-        Command::Delta { manifest, out } => cmd_delta(&manifest, &out),
+        Command::Write {
+            manifest,
+            out,
+            resume,
+        } => cmd_write(&manifest, &out, existing(resume)),
+        Command::Delta {
+            manifest,
+            out,
+            resume,
+        } => cmd_delta(&manifest, &out, existing(resume)),
         Command::Verify { manifest, out } => cmd_verify(&manifest, &out),
     }
 }
@@ -112,11 +131,22 @@ fn cmd_plan(seed: u64, scale: f64, profile: Option<&Path>, dir: &Path) -> Result
     Ok(())
 }
 
-fn cmd_write(dir: &Path, out: &Path) -> Result<()> {
-    let base = load(dir, "manifest")?;
+fn existing(resume: bool) -> Existing {
+    if resume {
+        Existing::KeepIfMatching
+    } else {
+        Existing::Refuse
+    }
+}
+
+fn cmd_write(dir: &Path, out: &Path, existing: Existing) -> Result<()> {
     guard_apart(dir, out)?;
-    fs::create_dir(out).map_err(|e| format!("create {}: {e}", out.display()))?;
-    fsio::write_entries(out, base.entries())?;
+    let base = load_base(dir)?.plan;
+    validate::entries(base.entries())?;
+    if existing == Existing::Refuse {
+        fs::create_dir(out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    }
+    fsio::write_entries(out, base.entries(), existing)?;
     println!(
         "wrote {} entries, {} bytes",
         base.entries().len(),
@@ -125,14 +155,21 @@ fn cmd_write(dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn cmd_delta(dir: &Path, out: &Path) -> Result<()> {
+fn cmd_delta(dir: &Path, out: &Path, existing: Existing) -> Result<()> {
     guard_apart(dir, out)?;
-    let base = load(dir, "manifest")?;
+    let base = load_base(dir)?;
+    for name in ["delta.jsonl", "delta.sha256"] {
+        if fs::symlink_metadata(dir.join(name)).is_ok() {
+            return Err(format!("{name} exists: the delta was already applied").into());
+        }
+    }
     let profile: Profile = serde_json::from_slice(&fs::read(dir.join("profile.json"))?)?;
-    let delta = plan_delta(&base, &profile)?;
-    let base_digest = manifest::digest(&fs::read(dir.join("manifest.jsonl"))?);
-    let bytes = manifest::render_delta(&delta, &base_digest)?;
+    let delta = plan_delta(&base.plan, &profile)?;
+    validate::entries(base.plan.entries().iter().chain(delta.entries()))?;
+    let bytes = manifest::render_delta(&delta, &base.sha256)?;
     let digest = manifest::digest(&bytes);
+    fsio::write_entries(out, delta.entries(), existing)?;
+    // Recorded last: a delta is in DIR only once all of it is in the tree.
     let sum = format!("{digest}  delta.jsonl\n");
     publish_into(
         dir,
@@ -141,7 +178,6 @@ fn cmd_delta(dir: &Path, out: &Path) -> Result<()> {
             ("delta.sha256", sum.as_bytes()),
         ],
     )?;
-    fsio::write_entries(out, delta.entries())?;
     println!(
         "added {} entries, {} bytes; delta sha256 {digest}",
         delta.entries().len(),
@@ -152,11 +188,13 @@ fn cmd_delta(dir: &Path, out: &Path) -> Result<()> {
 
 fn cmd_verify(dir: &Path, out: &Path) -> Result<()> {
     guard_apart(dir, out)?;
-    let mut entries = load(dir, "manifest")?.entries().to_vec();
-    if dir.join("delta.jsonl").exists() {
-        entries.extend_from_slice(load(dir, "delta")?.entries());
+    let base = load_base(dir)?;
+    let mut entries = base.plan.entries().to_vec();
+    if let Some(delta) = load_delta(dir, &base)? {
+        entries.extend_from_slice(delta.entries());
     }
-    let problems = fsio::verify(out, &entries);
+    validate::entries(&entries)?;
+    let problems = fsio::verify(out, &entries)?;
     for p in problems.iter().take(20) {
         eprintln!("{p}");
     }
@@ -172,15 +210,60 @@ fn cmd_verify(dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads `<name>.jsonl`, checks it against `<name>.sha256` and parses it.
-fn load(dir: &Path, name: &str) -> Result<Plan> {
+/// A manifest read from DIR, checked against its sidecar.
+struct Loaded {
+    plan: Plan,
+    /// The sha256 of the exact bytes parsed.
+    sha256: String,
+}
+
+/// Reads `<name>.jsonl` once, checks those bytes against `<name>.sha256` and
+/// parses them.
+fn load(dir: &Path, name: &str) -> Result<(manifest::Parsed, String)> {
     let bytes = fs::read(dir.join(format!("{name}.jsonl")))?;
     let recorded = fs::read_to_string(dir.join(format!("{name}.sha256")))?;
     let want = recorded.split_whitespace().next().unwrap_or_default();
-    if manifest::digest(&bytes) != want {
+    let got = manifest::digest(&bytes);
+    if got != want {
         return Err(format!("{name}.jsonl does not match {name}.sha256").into());
     }
-    Ok(manifest::parse(&bytes)?)
+    Ok((manifest::parse(&bytes)?, got))
+}
+
+/// The base manifest; refused if it is a delta.
+fn load_base(dir: &Path) -> Result<Loaded> {
+    let (parsed, sha256) = load(dir, "manifest")?;
+    if parsed.delta_of.is_some() {
+        return Err("manifest.jsonl is a delta manifest, not a base".into());
+    }
+    Ok(Loaded {
+        plan: parsed.plan,
+        sha256,
+    })
+}
+
+/// The recorded delta, if any: it must name `base` by the digest of the bytes
+/// just read, and share its seed, scale and profile.
+fn load_delta(dir: &Path, base: &Loaded) -> Result<Option<Plan>> {
+    let recorded =
+        ["delta.jsonl", "delta.sha256"].map(|n| fs::symlink_metadata(dir.join(n)).is_ok());
+    match recorded {
+        [false, false] => return Ok(None),
+        [true, true] => {}
+        _ => return Err("only one of delta.jsonl and delta.sha256 exists".into()),
+    }
+    let (parsed, _) = load(dir, "delta")?;
+    if parsed.delta_of.as_deref() != Some(base.sha256.as_str()) {
+        return Err("delta.jsonl does not name this manifest.jsonl in delta_of".into());
+    }
+    let (d, b) = (&parsed.plan, &base.plan);
+    if d.seed() != b.seed()
+        || d.scale().to_bits() != b.scale().to_bits()
+        || d.profile() != b.profile()
+    {
+        return Err("delta.jsonl has another seed, scale or profile than its base".into());
+    }
+    Ok(Some(parsed.plan))
 }
 
 /// The manifest is the answer key: it must never sit inside the tree, nor the tree inside it.
@@ -284,6 +367,16 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
+            #[cfg(unix)]
+            for p in ["t/local/edge/lockeddir", "t/local/edge/locked.bin"] {
+                use std::os::unix::fs::PermissionsExt as _;
+                let path = self.0.join(p);
+                if path.symlink_metadata().is_ok()
+                    && let Err(e) = fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                {
+                    eprintln!("could not unlock {}: {e}", path.display());
+                }
+            }
             if let Err(e) = fs::remove_dir_all(&self.0) {
                 eprintln!("could not remove {}: {e}", self.0.display());
             }
@@ -316,5 +409,69 @@ mod tests {
         fs::write(dir.join("keep"), b"caller").expect("write");
         assert!(publish(&dir, &[("keep", b"new")]).is_err());
         assert_eq!(fs::read(dir.join("keep")).expect("read"), b"caller");
+    }
+
+    /// Plans and writes a small tree; returns (manifest dir, tree dir).
+    fn written(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let (dir, out) = (scratch.0.join("m"), scratch.0.join("t"));
+        cmd_plan(5, 0.00002, None, &dir).expect("plan");
+        cmd_write(&dir, &out, Existing::Refuse).expect("write");
+        (dir, out)
+    }
+
+    /// Replaces `<name>.jsonl` with `edit(text)` and re-signs its sidecar, so
+    /// only the content checks can catch it.
+    fn tamper(dir: &Path, name: &str, edit: impl Fn(&str) -> String) {
+        let path = dir.join(format!("{name}.jsonl"));
+        let text = edit(&fs::read_to_string(&path).expect("read"));
+        fs::write(&path, &text).expect("write");
+        let sum = format!("{}  {name}.jsonl\n", manifest::digest(text.as_bytes()));
+        fs::write(dir.join(format!("{name}.sha256")), sum).expect("sign");
+    }
+
+    #[test]
+    fn delta_round_trip_binds_to_its_base() {
+        let scratch = Scratch::new("delta");
+        let (dir, out) = written(&scratch);
+        cmd_delta(&dir, &out, Existing::Refuse).expect("delta");
+        cmd_verify(&dir, &out).expect("verify");
+        let again = cmd_delta(&dir, &out, Existing::Refuse).expect_err("applied once");
+        assert!(again.to_string().contains("already applied"), "{again}");
+
+        let base = load_base(&dir).expect("base").sha256;
+        tamper(&dir, "delta", |t| t.replacen(&base, &"0".repeat(64), 1));
+        let err = cmd_verify(&dir, &out).expect_err("unbound delta");
+        assert!(err.to_string().contains("delta_of"), "{err}");
+    }
+
+    /// A delta that stopped before it was recorded is finished with resume.
+    #[test]
+    fn interrupted_delta_resumes() {
+        let scratch = Scratch::new("resume");
+        let (dir, out) = written(&scratch);
+        cmd_delta(&dir, &out, Existing::Refuse).expect("delta");
+        for name in ["delta.jsonl", "delta.sha256"] {
+            fs::remove_file(dir.join(name)).expect("simulate a stop before recording");
+        }
+        assert!(
+            cmd_delta(&dir, &out, Existing::Refuse).is_err(),
+            "no clobber"
+        );
+        cmd_delta(&dir, &out, Existing::KeepIfMatching).expect("resume");
+        cmd_verify(&dir, &out).expect("verify");
+    }
+
+    #[test]
+    fn hostile_manifest_paths_are_refused_before_writing() {
+        let scratch = Scratch::new("hostile");
+        let dir = scratch.0.join("m");
+        cmd_plan(5, 0.00002, None, &dir).expect("plan");
+        tamper(&dir, "manifest", |t| {
+            t.replacen("\"path\":\"local/", "\"path\":\"../../", 1)
+        });
+        let out = scratch.0.join("t");
+        let err = cmd_write(&dir, &out, Existing::Refuse).expect_err("refused");
+        assert!(err.to_string().contains("is not under"), "{err}");
+        assert!(!out.exists(), "nothing was created");
     }
 }

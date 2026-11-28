@@ -95,14 +95,23 @@ fn line(out: &mut Vec<u8>, value: &impl Serialize) -> Result<(), ProfileError> {
     Ok(())
 }
 
+/// A manifest read back: the plan, and for a delta the sha256 of the base
+/// manifest its header names in `delta_of`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Parsed {
+    pub plan: Plan,
+    pub delta_of: Option<String>,
+}
+
 /// Parses manifest bytes written by [`render`] (or a delta written by
 /// [`render_delta`], whose header has the same shape) back into the plan,
-/// with the profile identity its header names.
+/// with the profile identity and `delta_of` its header names. Paths are not
+/// checked here: run [`crate::validate::entries`] before using them.
 ///
 /// # Errors
 /// A line that is not JSON, an unknown record, a missing or repeated header,
 /// another schema, a missing header field, or counts that disagree with the header.
-pub fn parse(bytes: &[u8]) -> Result<Plan, ProfileError> {
+pub fn parse(bytes: &[u8]) -> Result<Parsed, ProfileError> {
     let text = std::str::from_utf8(bytes).map_err(|e| ProfileError(format!("manifest: {e}")))?;
     let mut header: Option<serde_json::Value> = None;
     let mut entries: Vec<Entry> = Vec::new();
@@ -135,7 +144,15 @@ pub fn parse(bytes: &[u8]) -> Result<Plan, ProfileError> {
         source: text_field("profile_source")?,
         sha256: text_field("profile_sha256")?,
     };
-    Ok(Plan::new(seed, scale, profile, entries, groups))
+    let delta_of = match &h["delta_of"] {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(d) => Some(d.clone()),
+        _ => return Err(field("delta_of as a string")),
+    };
+    Ok(Parsed {
+        plan: Plan::new(seed, scale, profile, entries, groups),
+        delta_of,
+    })
 }
 
 /// The canonical delta manifest: a header naming the base manifest's digest
@@ -214,8 +231,12 @@ mod tests {
         let tree = plan(14, 0.001, &profile).expect("plan");
         let bytes = render(&tree).expect("render");
         let parsed = parse(&bytes).expect("parse");
-        assert_eq!(parsed, tree);
-        assert_eq!(parsed.profile().sha256, profile.digest().expect("digest"));
+        assert_eq!(parsed.plan, tree);
+        assert_eq!(parsed.delta_of, None);
+        assert_eq!(
+            parsed.plan.profile().sha256,
+            profile.digest().expect("digest")
+        );
         let text = String::from_utf8(bytes).expect("utf-8");
         let dropped: String = text.lines().take(3).map(|l| format!("{l}\n")).collect();
         assert!(
@@ -235,6 +256,11 @@ mod tests {
         let header: serde_json::Value =
             serde_json::from_str(first.lines().next().expect("header")).expect("json");
         assert_eq!(header["delta_of"], "abc");
+        let bytes = render_delta(&tree, "abc").expect("render");
+        assert_eq!(
+            parse(&bytes).expect("parse").delta_of.as_deref(),
+            Some("abc")
+        );
     }
 
     #[test]
