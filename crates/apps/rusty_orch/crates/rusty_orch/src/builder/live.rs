@@ -201,7 +201,7 @@ impl<'a> Live<'a> {
         let file = token::acquire(&token::path(&self.o.state, &claim, self.session.n))?;
         // Held from here, so a failed write still removes what acquire made.
         let file = self.token.insert(file);
-        file.write(&minted.token)?;
+        file.write(&minted)?;
         eprintln!(
             "rusty_orch builder: token jti={} sub={}",
             minted.jti, minted.sub

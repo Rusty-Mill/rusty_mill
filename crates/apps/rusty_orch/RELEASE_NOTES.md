@@ -4,6 +4,16 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Builder sessions revoke their token when they end
+**2026-11-28**
+
+- When a builder session ends, orch adds its token's `jti` and expiry to
+  `<state>/tokens/revoked.jsonl`. A gateway with `lelPolicy.revoked` pointed
+  at that file refuses the token from then on and closes its sessions.
+- Only the `jti` and expiry are written, never the token.
+
+---
+
 ## Builder sessions carry a gateway token
 **2026-11-28**
 
