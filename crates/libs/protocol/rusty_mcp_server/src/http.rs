@@ -193,6 +193,30 @@ impl HttpHandler {
     }
 }
 
+impl HttpHandler {
+    /// End every classic session `principal` opened, as a `DELETE` from it
+    /// would: requests still running under them are cancelled, their push
+    /// streams close, and the server hears
+    /// [`session_ended`](crate::ToolSource::session_ended) for each. Returns
+    /// how many ended.
+    ///
+    /// For a host that revokes a credential: sessions are bound to `iss` and
+    /// `sub`, not to one token, so without this a revoked token's sessions
+    /// would stay open until they went idle. Sessions opened with no
+    /// principal are never matched.
+    pub fn end_sessions_of(&self, principal: &Value) -> usize {
+        let Some(owner) = owner_of(Some(principal)) else {
+            return 0;
+        };
+        let gone = self.sessions.end_owned_by(&owner);
+        for session in &gone {
+            session.cancel_all();
+            session.push.close();
+        }
+        gone.len()
+    }
+}
+
 impl SharedHandler for HttpHandler {
     fn handle(&self, request: &Request<'_>) -> Response {
         self.handle_with(request, None)
@@ -478,6 +502,20 @@ impl Sessions {
         });
         map.insert(id.clone(), Arc::clone(&session));
         Ok((id, session))
+    }
+
+    /// Remove every session `owner` opened.
+    fn end_owned_by(&self, owner: &str) -> Vec<Arc<Session>> {
+        let mut map = lock(&self.map);
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, s)| s.owner.as_deref() == Some(owner))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let gone: Vec<Arc<Session>> = ids.iter().filter_map(|id| map.remove(id)).collect();
+        drop(map);
+        self.ended(gone.clone());
+        gone
     }
 
     /// Remove session `id` if `owner` opened it.
@@ -1328,6 +1366,70 @@ mod owner_tests {
         let id = open(&h, None);
         assert_eq!(list(&h, &id, None), 200);
         assert_eq!(list(&h, &id, claims(A)), 404, "a token can't adopt it");
+    }
+
+    #[test]
+    fn ending_a_principal_s_sessions_ends_only_theirs() {
+        let h = handler();
+        let first = open(&h, claims(A));
+        let refreshed = r#"{"iss":"orch","sub":"p/c/lens/1","jti":"two"}"#;
+        let second = open(&h, claims(refreshed));
+        let b = r#"{"iss":"orch","sub":"p/c/lens/2"}"#;
+        let theirs = open(&h, claims(b));
+        let anonymous = open(&h, None);
+
+        assert_eq!(
+            h.end_sessions_of(&claims(A).unwrap()),
+            2,
+            "both of its sessions"
+        );
+        assert_eq!(list(&h, &first, claims(A)), 404);
+        assert_eq!(list(&h, &second, claims(A)), 404);
+        assert_eq!(
+            list(&h, &theirs, claims(b)),
+            200,
+            "another subject is untouched"
+        );
+        assert_eq!(
+            list(&h, &anonymous, None),
+            200,
+            "so is a session with no principal"
+        );
+        assert_eq!(
+            h.end_sessions_of(&claims(A).unwrap()),
+            0,
+            "nothing left to end"
+        );
+    }
+
+    #[test]
+    fn ending_sessions_tells_the_server() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counting(Arc<AtomicUsize>);
+        impl crate::ToolSource for Counting {
+            fn tools(&self) -> Vec<Tool> {
+                Vec::new()
+            }
+            fn call(
+                &self,
+                _ctx: &crate::CallContext,
+                _call: &rusty_mcp_proto::CallToolParams,
+            ) -> Option<Result<CallToolResult, rusty_mcp_proto::ErrorData>> {
+                None
+            }
+            fn session_ended(&self, _session: &str) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let ended = Arc::new(AtomicUsize::new(0));
+        let server = Server::builder("owner", "1")
+            .tool_source(Counting(Arc::clone(&ended)))
+            .build()
+            .unwrap();
+        let h = HttpHandler::new(Arc::new(server), HttpConfig::default());
+        open(&h, claims(A));
+        assert_eq!(h.end_sessions_of(&claims(A).unwrap()), 1);
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
     }
 
     #[test]
