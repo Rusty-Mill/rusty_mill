@@ -77,11 +77,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Creates `dir` and writes every file into it, or leaves nothing behind.
+/// Creates `dir` and writes every file into it, with best-effort rollback.
 ///
-/// `dir` must not exist. If a write fails, the files this call created and
-/// then `dir` itself are removed, so the same path can be retried; nothing
-/// that was there before is touched (`remove_dir` refuses a non-empty dir).
+/// `dir` must not exist. This is not atomic: `dir` is visible before every
+/// file is written. If a write fails, the files this call created and then
+/// `dir` itself are removed so the same path can be retried, and any removal
+/// that fails is reported. Nothing that was there before is touched
+/// (`remove_dir` refuses a non-empty dir).
 fn publish(dir: &Path, files: &[(&str, &[u8])]) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let mut created: Vec<PathBuf> = Vec::new();
@@ -130,37 +132,63 @@ fn write_new(
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lel-treegen-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    /// A scratch parent this test run created exclusively; dropping it removes
+    /// only that parent, never a path some other process made.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let base = std::env::temp_dir();
+            for n in 0u32.. {
+                let dir = base.join(format!("lel-treegen-{name}-{}-{n}", std::process::id()));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => panic!("create {}: {e}", dir.display()),
+                }
+            }
+            unreachable!("u32 scratch names exhausted")
+        }
+
+        /// An absent child path to publish into.
+        fn child(&self) -> PathBuf {
+            self.0.join("manifest")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Err(e) = fs::remove_dir_all(&self.0) {
+                eprintln!("could not remove {}: {e}", self.0.display());
+            }
+        }
     }
 
     #[test]
     fn publish_writes_every_file() {
-        let dir = scratch("ok");
+        let scratch = Scratch::new("ok");
+        let dir = scratch.child();
         publish(&dir, &[("a", b"1"), ("b", b"2")]).expect("publish");
         assert_eq!(fs::read(dir.join("b")).expect("read"), b"2");
-        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
-    /// A failed second write leaves no directory, so the same path can be retried.
+    /// A failed second write is rolled back, so the same path can be retried.
     #[test]
-    fn failed_publish_leaves_nothing() {
-        let dir = scratch("fail");
+    fn failed_publish_is_rolled_back() {
+        let scratch = Scratch::new("fail");
+        let dir = scratch.child();
         assert!(publish(&dir, &[("a", b"1"), ("a", b"2")]).is_err());
         assert!(!dir.exists());
         publish(&dir, &[("a", b"1")]).expect("retry");
-        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]
     fn publish_never_touches_an_existing_dir() {
-        let dir = scratch("exists");
+        let scratch = Scratch::new("exists");
+        let dir = scratch.child();
         fs::create_dir(&dir).expect("mkdir");
         fs::write(dir.join("keep"), b"caller").expect("write");
         assert!(publish(&dir, &[("keep", b"new")]).is_err());
         assert_eq!(fs::read(dir.join("keep")).expect("read"), b"caller");
-        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }
