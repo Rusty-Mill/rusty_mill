@@ -241,30 +241,103 @@ fn set_locks(_tree: &mut Tree, _entries: &[Entry], _kind: Kind, _locked: bool) -
     Ok(())
 }
 
-/// Checks every entry under `root`; returns one line per problem. Contents of
-/// unreadable entries are not read: their size and type are checked when the
-/// process may stat them. Validate the entries first.
+/// What [`verify`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// One line per problem: a missing or different entry, or one on disk the
+    /// manifest does not list.
+    pub problems: Vec<String>,
+    /// Entries inside an unreadable directory this process cannot enter: they
+    /// are neither read nor listed, so their presence is not verified.
+    pub opaque: usize,
+}
+
+/// Checks every entry under `root`, and that `root` holds nothing else: every
+/// path on disk must be an entry or a directory one implies. Links are listed,
+/// never followed. Contents of unreadable entries are not read; their size and
+/// type are checked when the process may stat them. Validate the entries first.
 ///
 /// # Errors
 /// Only if `root` is not a directory.
-pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Vec<String>> {
+pub fn verify(root: &Path, entries: &[Entry]) -> io::Result<Report> {
     let mut tree = Tree::open(root)?;
     let locked: Vec<&str> = entries
         .iter()
         .filter(|e| e.kind == Kind::UnreadableDir)
         .map(|e| e.path.as_str())
         .collect();
-    Ok(entries
-        .iter()
-        .filter_map(|e| {
-            let inside_locked = locked.iter().any(|d| e.path.starts_with(&format!("{d}/")));
-            match check(&mut tree, e) {
-                Ok(()) => None,
-                Err(err) if inside_locked && err.kind() == io::ErrorKind::PermissionDenied => None,
-                Err(err) => Some(format!("{}: {err}", e.path)),
+    let mut report = Report::default();
+    for e in entries {
+        let inside_locked = locked.iter().any(|d| e.path.starts_with(&format!("{d}/")));
+        match check(&mut tree, e) {
+            Ok(()) => {}
+            Err(err) if inside_locked && err.kind() == io::ErrorKind::PermissionDenied => {
+                report.opaque += 1;
             }
-        })
-        .collect())
+            Err(err) => report.problems.push(format!("{}: {err}", e.path)),
+        }
+    }
+    report.problems.extend(extras(&tree.root, entries, &locked));
+    Ok(report)
+}
+
+/// Paths under `root` that are neither an entry nor a directory an entry
+/// implies. Directories are entered only if real (never through a link); an
+/// unreadable planned directory is left unlisted.
+fn extras(root: &Path, entries: &[Entry], locked: &[&str]) -> Vec<String> {
+    let mut expected: HashSet<&str> = HashSet::with_capacity(entries.len() * 2);
+    for e in entries {
+        let p = e.path.as_str();
+        expected.insert(p);
+        expected.extend(p.match_indices('/').map(|(i, _)| &p[..i]));
+    }
+    let mut problems = Vec::new();
+    let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let listing = match fs::read_dir(&dir) {
+            Ok(listing) => listing,
+            Err(err)
+                if err.kind() == io::ErrorKind::PermissionDenied
+                    && locked.contains(&rel.as_str()) =>
+            {
+                continue;
+            }
+            Err(err) => {
+                problems.push(format!("{}: cannot list: {err}", shown(&rel)));
+                continue;
+            }
+        };
+        for item in listing {
+            let item = match item {
+                Ok(item) => item,
+                Err(err) => {
+                    problems.push(format!("{}: cannot list: {err}", shown(&rel)));
+                    continue;
+                }
+            };
+            let name = item.file_name().to_string_lossy().into_owned();
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if !expected.contains(child.as_str()) {
+                problems.push(format!("{child}: not in the manifest"));
+                continue;
+            }
+            let is_real_dir = item
+                .file_type()
+                .is_ok_and(|t| t.is_dir() && !t.is_symlink());
+            if is_real_dir {
+                stack.push((item.path(), child));
+            }
+        }
+    }
+    problems
+}
+
+fn shown(rel: &str) -> &str {
+    if rel.is_empty() { "." } else { rel }
 }
 
 fn check(tree: &mut Tree, e: &Entry) -> io::Result<()> {
@@ -411,7 +484,7 @@ mod tests {
         let tree = plan(3, 0.00004, &tiny_profile()).expect("plan");
         write_entries(root, tree.entries(), Existing::Refuse).expect("write");
         assert_eq!(
-            verify(root, tree.entries()).expect("root"),
+            verify(root, tree.entries()).expect("root").problems,
             Vec::<String>::new()
         );
 
@@ -424,7 +497,7 @@ mod tests {
         let mut b = fs::read(&path).expect("read");
         b[50] ^= 1;
         fs::write(&path, b).expect("write");
-        let problems = verify(root, tree.entries()).expect("root");
+        let problems = verify(root, tree.entries()).expect("root").problems;
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("byte 50"));
     }
@@ -473,7 +546,7 @@ mod tests {
         write_entries(root, &files, Existing::Refuse).expect("first half");
         write_entries(root, tree.entries(), Existing::KeepIfMatching).expect("resume");
         assert_eq!(
-            verify(root, tree.entries()).expect("root"),
+            verify(root, tree.entries()).expect("root").problems,
             Vec::<String>::new()
         );
 
@@ -510,7 +583,24 @@ mod tests {
             0,
             "nothing written through it"
         );
-        let problems = verify(root, tree.entries()).expect("root");
+        let problems = verify(root, tree.entries()).expect("root").problems;
         assert!(problems.iter().any(|p| p.contains("refusing to follow")));
+    }
+
+    #[test]
+    fn an_extra_file_fails_verification() {
+        let scratch = Scratch::new("extra");
+        let root = &scratch.0;
+        let tree = plan(8, 0.00004, &tiny_profile()).expect("plan");
+        write_entries(root, tree.entries(), Existing::Refuse).expect("write");
+        assert!(
+            verify(root, tree.entries())
+                .expect("root")
+                .problems
+                .is_empty()
+        );
+        fs::write(root.join("local").join("stray.bin"), b"x").expect("plant");
+        let report = verify(root, tree.entries()).expect("root");
+        assert_eq!(report.problems, ["local/stray.bin: not in the manifest"]);
     }
 }

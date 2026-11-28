@@ -194,19 +194,24 @@ fn cmd_verify(dir: &Path, out: &Path) -> Result<()> {
         entries.extend_from_slice(delta.entries());
     }
     validate::entries(&entries)?;
-    let problems = fsio::verify(out, &entries)?;
-    for p in problems.iter().take(20) {
+    let report = fsio::verify(out, &entries)?;
+    for p in report.problems.iter().take(20) {
         eprintln!("{p}");
     }
-    if !problems.is_empty() {
+    if !report.problems.is_empty() {
         return Err(format!(
-            "{} of {} entries do not match",
-            problems.len(),
+            "{} problems across {} entries (missing, different or not in the manifest)",
+            report.problems.len(),
             entries.len()
         )
         .into());
     }
-    println!("all {} entries match", entries.len());
+    println!(
+        "all {} entries match and nothing else is there; {} opaque (inside unreadable \
+         directories: neither read nor listed)",
+        entries.len(),
+        report.opaque
+    );
     Ok(())
 }
 
