@@ -1678,3 +1678,26 @@ fn lel_policy_parses_and_without_jwt_auth_lint_says_it_denies_everything() {
         "{findings:?}"
     );
 }
+
+#[test]
+fn lel_policy_revoked_is_optional_and_read_when_set() {
+    let config = Config::from_yaml(LENS_ROUTE).expect("fixture parses");
+    let unset = config.binds[0].listeners[0].routes[0]
+        .policies
+        .as_ref()
+        .and_then(|p| p.lel_policy.as_ref())
+        .and_then(|p| p.revoked.clone());
+    assert_eq!(unset, None);
+
+    let with = LENS_ROUTE.replace(
+        "dir: /srv/lel/policies",
+        "dir: /srv/lel/policies\n                revoked: /srv/lel/revoked.jsonl",
+    );
+    let config = Config::from_yaml(&with).expect("parses with `revoked`");
+    let revoked = config.binds[0].listeners[0].routes[0]
+        .policies
+        .as_ref()
+        .and_then(|p| p.lel_policy.as_ref())
+        .and_then(|p| p.revoked.clone());
+    assert_eq!(revoked.as_deref(), Some("/srv/lel/revoked.jsonl"));
+}
