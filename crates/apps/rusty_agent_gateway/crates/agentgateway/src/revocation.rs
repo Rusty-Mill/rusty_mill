@@ -65,7 +65,7 @@ fn tick(list: &Weak<RevokedList>, handler: Option<&Weak<HttpHandler>>, at: &str)
     };
     let handler = handler.and_then(Weak::upgrade);
     for (jti, claims) in list.reload(now()) {
-        let ended = handler.as_ref().map_or(0, |h| h.end_sessions_of(&claims));
+        let ended = handler.as_ref().map_or(0, |h| h.revoke(&claims));
         rusty_log::info!(route = %at, %jti, ended, "revoked token; its sessions ended");
     }
     true

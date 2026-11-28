@@ -18,8 +18,9 @@
 //! A revoked token's MCP sessions must end as well, or its per-session
 //! upstreams would live on until they went idle. The list remembers the
 //! claims of every token it let through, by `jti`; [`RevokedList::reload`]
-//! hands back those that are now listed, so the caller can end the sessions
-//! they opened. Remembered claims are dropped once the token expires.
+//! hands back those that are now listed, so the caller can revoke them in its
+//! MCP handler (`HttpHandler::revoke`): their sessions end and they can open
+//! no more. Remembered claims are dropped once the token expires.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
