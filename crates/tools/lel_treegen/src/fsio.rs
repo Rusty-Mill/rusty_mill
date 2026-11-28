@@ -84,7 +84,7 @@ pub enum Existing {
     Refuse,
     /// Keep it if it already matches the manifest, refuse it otherwise: resumes
     /// a write that stopped part way. Entries an earlier run locked are made
-    /// readable again first and locked once more at the end. A partial file
+    /// readable again first and locked once more at the end, or on failure. A partial file
     /// never matches; remove it and resume again.
     KeepIfMatching,
 }
@@ -98,18 +98,58 @@ pub enum Existing {
 /// overwritten; with [`Existing::KeepIfMatching`] a matching one is kept.
 pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::Result<()> {
     let mut tree = Tree::open(root)?;
+    let mut reopened: Vec<PathBuf> = Vec::new();
     if existing == Existing::KeepIfMatching {
         // A run that got as far as locking left entries this run must read
-        // again; they are locked once more at the end.
-        set_locks(&mut tree, entries, Kind::UnreadableDir, false)?;
-        set_locks(&mut tree, entries, Kind::Unreadable, false)?;
+        // again; they are locked once more at the end, or on failure.
+        for kind in [Kind::UnreadableDir, Kind::Unreadable] {
+            let changed =
+                set_locks(&mut tree, entries, kind, false).map_err(|err| relock(&reopened, err))?;
+            reopened.extend(changed);
+        }
     }
+    write_all(&mut tree, entries, existing).map_err(|err| relock(&reopened, err))
+}
+
+/// After a failed attempt, locks again every path this attempt reopened. A
+/// path that cannot be locked again is named in the returned error.
+fn relock(paths: &[PathBuf], err: io::Error) -> io::Error {
+    let failed: Vec<String> = paths
+        .iter()
+        .filter_map(|p| lock_path(p).err().map(|e| format!("{}: {e}", p.display())))
+        .collect();
+    if failed.is_empty() {
+        return err;
+    }
+    io::Error::new(
+        err.kind(),
+        format!("{err}; could not lock again: {}", failed.join("; ")),
+    )
+}
+
+/// Sets mode 000 on `path` if it is still a file or directory and not a link.
+#[cfg(unix)]
+fn lock_path(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) {
+        return Err(io::Error::other("no longer the planned file or directory"));
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000))
+}
+
+#[cfg(not(unix))]
+fn lock_path(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn write_all(tree: &mut Tree, entries: &[Entry], existing: Existing) -> io::Result<()> {
     for e in entries
         .iter()
         .filter(|e| matches!(e.kind, Kind::File | Kind::Unreadable))
     {
         let path = tree.path(&e.path, true).map_err(|err| at(&e.path, err))?;
-        if keep(&mut tree, &path, e, existing)? {
+        if keep(tree, &path, e, existing)? {
             continue;
         }
         write_file(&path, e).map_err(|err| at(&e.path, err))?;
@@ -121,17 +161,16 @@ pub fn write_entries(root: &Path, entries: &[Entry], existing: Existing) -> io::
         let made = match &e.kind {
             Kind::Hardlink { target } => {
                 let from = tree.path(target, false).map_err(|err| at(&e.path, err))?;
-                link(&mut tree, e, existing, |p| fs::hard_link(&from, p))
+                link(tree, e, existing, |p| fs::hard_link(&from, p))
             }
-            Kind::Symlink { target } => {
-                link(&mut tree, e, existing, |p| symlink(Path::new(target), p))
-            }
+            Kind::Symlink { target } => link(tree, e, existing, |p| symlink(Path::new(target), p)),
             _ => Ok(()),
         };
         made?;
     }
-    set_locks(&mut tree, entries, Kind::Unreadable, true)?;
-    set_locks(&mut tree, entries, Kind::UnreadableDir, true)
+    set_locks(tree, entries, Kind::Unreadable, true)?;
+    set_locks(tree, entries, Kind::UnreadableDir, true)?;
+    Ok(())
 }
 
 /// With [`Existing::KeepIfMatching`], whether `path` already holds `e`.
@@ -201,15 +240,21 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 /// Makes the existing entries of `kind` unreadable (`locked`) or readable
 /// again, after checking each is still the planned file or directory and not
 /// a link (permissions follow links). Entries not written yet are skipped
-/// when unlocking.
+/// when unlocking. Returns the paths it changed.
 #[cfg(unix)]
-fn set_locks(tree: &mut Tree, entries: &[Entry], kind: Kind, locked: bool) -> io::Result<()> {
+fn set_locks(
+    tree: &mut Tree,
+    entries: &[Entry],
+    kind: Kind,
+    locked: bool,
+) -> io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::PermissionsExt as _;
     let mode = match (locked, kind == Kind::UnreadableDir) {
         (true, _) => 0o000,
         (false, true) => 0o755,
         (false, false) => 0o644,
     };
+    let mut changed = Vec::new();
     for e in entries.iter().filter(|e| e.kind == kind) {
         let found = tree
             .path(&e.path, false)
@@ -231,14 +276,20 @@ fn set_locks(tree: &mut Tree, entries: &[Entry], kind: Kind, locked: bool) -> io
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(mode))
             .map_err(|err| at(&e.path, err))?;
+        changed.push(path);
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Windows has no mode bits; ACL denial is out of scope, so entries stay readable.
 #[cfg(not(unix))]
-fn set_locks(_tree: &mut Tree, _entries: &[Entry], _kind: Kind, _locked: bool) -> io::Result<()> {
-    Ok(())
+fn set_locks(
+    _tree: &mut Tree,
+    _entries: &[Entry],
+    _kind: Kind,
+    _locked: bool,
+) -> io::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
 }
 
 /// What [`verify`] found.
@@ -325,11 +376,10 @@ fn extras(root: &Path, entries: &[Entry], locked: &[&str]) -> Vec<String> {
                 problems.push(format!("{child}: not in the manifest"));
                 continue;
             }
-            let is_real_dir = item
-                .file_type()
-                .is_ok_and(|t| t.is_dir() && !t.is_symlink());
-            if is_real_dir {
-                stack.push((item.path(), child));
+            match item.file_type() {
+                Ok(t) if t.is_dir() && !t.is_symlink() => stack.push((item.path(), child)),
+                Ok(_) => {}
+                Err(err) => problems.push(format!("{child}: cannot read its type: {err}")),
             }
         }
     }
@@ -360,16 +410,36 @@ fn check(tree: &mut Tree, e: &Entry) -> io::Result<()> {
             if !meta.is_dir() || meta.file_type().is_symlink() {
                 return mismatch("not a directory");
             }
+            locked_mode(&meta)?;
         }
         Kind::File | Kind::Unreadable => {
             if !meta.is_file() || meta.len() != e.size {
                 return mismatch(&format!("size {} (expected {})", meta.len(), e.size));
+            }
+            if e.kind == Kind::Unreadable {
+                locked_mode(&meta)?;
             }
             if e.kind == Kind::File {
                 compare(&path, e)?;
             }
         }
     }
+    Ok(())
+}
+
+/// An unreadable fixture must have no permission bits at all.
+#[cfg(unix)]
+fn locked_mode(meta: &fs::Metadata) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    match meta.permissions().mode() & 0o7777 {
+        0 => Ok(()),
+        mode => Err(io::Error::other(format!("mode {mode:o} (expected 000)"))),
+    }
+}
+
+/// Windows has no mode bits to check.
+#[cfg(not(unix))]
+fn locked_mode(_meta: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
@@ -602,5 +672,52 @@ mod tests {
         fs::write(root.join("local").join("stray.bin"), b"x").expect("plant");
         let report = verify(root, tree.entries()).expect("root");
         assert_eq!(report.problems, ["local/stray.bin: not in the manifest"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_resume_leaves_fixtures_locked_and_verify_checks_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = Scratch::new("relock");
+        let root = &scratch.0;
+        let tree = plan(9, 0.00004, &tiny_profile()).expect("plan");
+        write_entries(root, tree.entries(), Existing::Refuse).expect("write");
+        let victim = tree
+            .entries()
+            .iter()
+            .find(|e| e.kind == Kind::File && e.size > 100 && e.path.starts_with("local/d"))
+            .expect("a random file");
+        let path = under(root, &victim.path);
+        fs::write(&path, b"short").expect("truncate");
+        assert!(write_entries(root, tree.entries(), Existing::KeepIfMatching).is_err());
+        let mode = |p: &str| {
+            let meta = fs::symlink_metadata(root.join(p)).expect("stat");
+            meta.permissions().mode() & 0o7777
+        };
+        assert_eq!(
+            mode("local/edge/lockeddir"),
+            0,
+            "locked again after the failure"
+        );
+        assert_eq!(
+            mode("local/edge/locked.bin"),
+            0,
+            "locked again after the failure"
+        );
+        let problems = verify(root, tree.entries()).expect("root").problems;
+        assert_eq!(problems.len(), 1, "{problems:?}");
+
+        fs::set_permissions(
+            root.join("local/edge/locked.bin"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .expect("chmod");
+        let problems = verify(root, tree.entries()).expect("root").problems;
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("locked.bin") && p.contains("mode 644")),
+            "{problems:?}"
+        );
     }
 }

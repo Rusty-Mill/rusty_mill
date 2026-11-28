@@ -207,9 +207,9 @@ fn cmd_verify(dir: &Path, out: &Path) -> Result<()> {
         .into());
     }
     println!(
-        "all {} entries match and nothing else is there; {} opaque (inside unreadable \
-         directories: neither read nor listed)",
-        entries.len(),
+        "{} accessible entries verified and nothing unlisted found; {} opaque entries not \
+         checked (inside unreadable directories)",
+        entries.len() - report.opaque,
         report.opaque
     );
     Ok(())
