@@ -31,7 +31,9 @@ which shell out to the system `git` binary to prove `cat-file`, `log`, and
   "stored" DEFLATE blocks wrapped in a real zlib header/Adler-32 trailer, so
   real git reads them. It *reads* every DEFLATE block type
   ([`rusty_compress`](../rusty_compress) inflates fixed and dynamic Huffman),
-  so a loose object real git wrote reads back too. Packfiles, alternates and
+  so a loose object real git wrote reads back too, within an inflation
+  budget (`zlib::MAX_INFLATED_BYTES`, 256 MiB; `read_object_limited` takes
+  another). Packfiles, alternates and
   index v3/v4 are not read yet.
 - **Index stat-cache fields are always zero** (`src/index.rs`): `ctime`/
   `mtime`/`dev`/`ino`/`uid`/`gid` are real git's perf heuristic for
