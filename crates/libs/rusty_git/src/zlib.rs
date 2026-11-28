@@ -1,16 +1,10 @@
 //! zlib (RFC 1950) framing around `rusty_compress`'s DEFLATE, for git's
 //! loose-object storage format.
 //!
-//! **Read/write asymmetry, stated plainly:** [`compress`] produces a real,
-//! valid zlib stream — real `git`/`zlib` can decompress it, verified in this
-//! crate's interop tests by shelling out to the system `git cat-file`.
-//! [`decompress`] can only read back zlib streams whose DEFLATE payload is
-//! in "stored" (uncompressed) blocks — which is all [`compress`] ever
-//! produces, but is *not* true of an arbitrary object in a real git
-//! repository written by real git, which uses actual Huffman-coded blocks
-//! `rusty_compress` doesn't implement yet. This crate can therefore write
-//! objects real git can read, but cannot yet read arbitrary objects a real
-//! git repository wrote.
+//! [`compress`] produces a real, valid zlib stream (stored DEFLATE blocks)
+//! that real `git`/`zlib` can decompress, verified in this crate's interop
+//! tests by shelling out to the system `git cat-file`. [`decompress`] reads
+//! any DEFLATE block type, so it also reads a loose object real git wrote.
 
 use rusty_compress::{compress_deflate, decompress_deflate, CompressionLevel};
 
@@ -22,8 +16,7 @@ pub enum ZlibError {
     /// The 2-byte `CMF`/`FLG` header failed the mod-31 check or isn't
     /// DEFLATE (`CM != 8`).
     BadHeader,
-    /// The DEFLATE payload itself is corrupt or uses a block type this
-    /// crate's decompressor doesn't support (see the module doc).
+    /// The DEFLATE payload itself is corrupt or truncated.
     BadDeflate,
     /// The trailing Adler-32 checksum didn't match the decompressed data.
     ChecksumMismatch,
@@ -34,10 +27,7 @@ impl core::fmt::Display for ZlibError {
         match self {
             ZlibError::Truncated => write!(f, "zlib stream truncated"),
             ZlibError::BadHeader => write!(f, "zlib header invalid or not DEFLATE"),
-            ZlibError::BadDeflate => write!(
-                f,
-                "DEFLATE payload corrupt or uses an unsupported block type"
-            ),
+            ZlibError::BadDeflate => write!(f, "DEFLATE payload corrupt or truncated"),
             ZlibError::ChecksumMismatch => write!(f, "zlib Adler-32 checksum mismatch"),
         }
     }
@@ -72,8 +62,7 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decompresses a zlib stream produced by [`compress`] (see the module doc
-/// for why this can't read arbitrary real-git-written objects yet).
+/// Decompresses a zlib stream: one [`compress`] wrote, or real zlib's.
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>, ZlibError> {
     if data.len() < 6 {
         return Err(ZlibError::Truncated);
