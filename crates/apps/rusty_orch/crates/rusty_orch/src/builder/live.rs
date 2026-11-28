@@ -127,6 +127,9 @@ struct Live<'a> {
     signer: Option<Signer>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
+    /// The session's Claude config dir once made; removed when the ports
+    /// drop, after the end path (D251).
+    config: Option<ClaudeConfig>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -174,6 +177,7 @@ impl<'a> Live<'a> {
             exited: false,
             signer: None,
             token: None,
+            config: None,
         }
     }
 
@@ -413,7 +417,10 @@ impl Ports for Live<'_> {
         let status = self.paths.run.join("status");
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
-        let config = claude_config(&self.paths.run, Path::new(&home))?;
+        let config = self
+            .config
+            .insert(claude_config(&self.paths.run, Path::new(&home))?);
+        let config = config.path().to_owned();
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
@@ -640,7 +647,11 @@ const CREDENTIALS: &str = ".credentials.json";
 /// which stays a read-only root (D166). Holds one symlink to
 /// `~/.claude/.credentials.json`, so the login is read in place and nothing
 /// is copied. Fails when there is no login file to link.
-pub fn claude_config(run: &Path, home: &Path) -> Result<PathBuf, String> {
+///
+/// The dir lives only as long as the guard: dropping it removes the dir and
+/// whatever the CLI left there, so no login or session state outlives the
+/// session in its retained run dir.
+pub fn claude_config(run: &Path, home: &Path) -> Result<ClaudeConfig, String> {
     use std::os::unix::fs::{symlink, DirBuilderExt};
 
     let login = home.join(".claude").join(CREDENTIALS);
@@ -655,9 +666,39 @@ pub fn claude_config(run: &Path, home: &Path) -> Result<PathBuf, String> {
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let link = dir.join(CREDENTIALS);
+    // Guard first, so a failed link still removes the dir.
+    let config = ClaudeConfig { dir };
+    let link = config.dir.join(CREDENTIALS);
     symlink(&login, &link).map_err(|e| format!("{}: {e}", link.display()))?;
-    Ok(dir)
+    Ok(config)
+}
+
+/// A session's Claude config dir, owned by it alone: [`claude_config`]
+/// created it exclusively, and dropping the guard removes it on every end,
+/// stored, failed or aborted. The removal unlinks the login symlink and never
+/// follows it, so `~/.claude` is untouched. Only an orch that dies without
+/// unwinding leaves one behind; a later session never reuses it.
+#[derive(Debug)]
+pub struct ClaudeConfig {
+    dir: PathBuf,
+}
+
+impl ClaudeConfig {
+    /// The dir's path, for `CLAUDE_CONFIG_DIR` and the jail's write roots.
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for ClaudeConfig {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+            eprintln!(
+                "rusty_orch builder: Claude config dir {} not removed: {e}",
+                self.dir.display()
+            );
+        }
+    }
 }
 
 /// The descriptor number `slot-hold --slots` printed as its first line.
@@ -1159,7 +1200,8 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).expect(".claude");
         let login = home.join(".claude/.credentials.json");
         std::fs::write(&login, "{}").expect("login");
-        let dir = claude_config(&run, &home).expect("config dir");
+        let config = claude_config(&run, &home).expect("config dir");
+        let dir = config.path().to_owned();
         assert_eq!(dir, run.join("claude"));
         let link = dir.join(".credentials.json");
         assert_eq!(std::fs::read_link(&link).expect("a symlink"), login);
@@ -1169,6 +1211,37 @@ mod tests {
         let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         assert!(claude_config(&run, &home).is_err(), "never reuses a dir");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropping_the_claude_config_removes_its_state_and_spares_the_login() {
+        let root = std::env::temp_dir().join(format!("orch-claude-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, run) = (root.join("home"), root.join("run"));
+        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
+        std::fs::create_dir_all(&run).expect("run");
+        let login = home.join(".claude/.credentials.json");
+        std::fs::write(&login, "synthetic-login").expect("login");
+        std::fs::write(run.join("acp.log"), "kept").expect("acp.log");
+
+        let config = claude_config(&run, &home).expect("config dir");
+        // What the CLI may leave: a debug log, session state, a refreshed login.
+        let dir = config.path().to_owned();
+        std::fs::create_dir_all(dir.join("debug")).expect("debug");
+        std::fs::write(dir.join("debug/s1.txt"), "log").expect("debug log");
+        std::fs::write(dir.join("projects.json"), "{}").expect("state");
+        drop(config);
+
+        assert!(!dir.exists(), "no session state outlives the session");
+        assert_eq!(
+            std::fs::read_to_string(&login).expect("login"),
+            "synthetic-login"
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.join("acp.log")).expect("acp.log"),
+            "kept"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

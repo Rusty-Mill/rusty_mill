@@ -222,6 +222,8 @@ echo "=== 7. read back $(date -u +%FT%TZ)"
 "$BIN/bbp" why    --dir "$D" --task "$TASK" --claim "$CLAIM" | tee "$OUT/why-claim.json"
 "$BIN/bbp" verify --dir "$D" --task "$TASK"                  | tee "$OUT/verify-after.txt"
 cp -r "$STATE/builders" "$OUT/" 2>/dev/null || true
+# D251: orch removes each session's Claude config dir; drop any an aborted orch left, so no login state is kept.
+find "$OUT/builders" -mindepth 3 -maxdepth 3 -type d -name claude -exec rm -rf {} + 2>/dev/null || true
 fail=0
 # The stdout rows alone prove nothing: a row is printed even when its final save failed.
 sessions >"$OUT/sessions.jsonl" 2>"$OUT/sessions.err" || { echo "FAIL: rusty_orch builder sessions failed: see $OUT/sessions.err"; fail=1; }

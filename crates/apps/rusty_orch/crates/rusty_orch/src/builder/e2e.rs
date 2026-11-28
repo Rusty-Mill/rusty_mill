@@ -54,6 +54,10 @@ def probe():
     try: out["login"] = open(os.path.join(cfg, ".credentials.json")).read()
     except OSError as e: out["login"] = "refused: %s" % e
     try:
+        open(os.path.join(cfg, ".credentials.json"), "a").close(); out["login_write"] = "allowed"
+    except OSError as e:
+        out["login_write"] = "refused: %s" % e
+    try:
         open(os.path.join(os.environ["HOME"], ".claude", "x"), "w").close(); out["claude_write"] = "allowed"
     except OSError as e:
         out["claude_write"] = "refused: %s" % e
@@ -274,6 +278,17 @@ impl World {
             .join("1")
     }
 
+    /// D251 disposal: the session's Claude config dir is gone with all it
+    /// held, and the host login is unchanged.
+    fn assert_config_disposed(&self) {
+        assert!(
+            !self.run_dir().join("claude").exists(),
+            "Claude config dir outlived the session"
+        );
+        let login = std::fs::read_to_string(self.home.join(".claude/.credentials.json"));
+        assert_eq!(login.expect("login"), "fake-login", "host login changed");
+    }
+
     /// The claim's card as the builder's seat sees it.
     fn card(&self) -> orch_lens::card::Card {
         let config = LensConfig::parse(LENS_CONFIG).expect("config");
@@ -481,7 +496,12 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     // through its link; ~/.claude itself stays read-only (D166).
     assert_eq!(probe["config_write"], Value::from("allowed"));
     assert_eq!(probe["login"], Value::from("fake-login"));
-    for k in ["unix_socket", "write_outside", "claude_write"] {
+    for k in [
+        "unix_socket",
+        "write_outside",
+        "claude_write",
+        "login_write",
+    ] {
         let v = probe[k].as_str().unwrap_or("");
         assert!(v.starts_with("refused"), "{k}: {v}");
     }
@@ -499,6 +519,7 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
         "the slot is released once the cgroup is empty"
     );
     assert!(!populated(&w.cgroup_parent));
+    w.assert_config_disposed();
     println!("BBP_ACCEPTANCE PASS builder-stored");
 }
 
@@ -540,6 +561,7 @@ fn a_mux_restart_aborts_the_turn_and_debits_nothing() {
     assert_eq!((card.current, card.spent), (None, 0), "nothing debited");
     assert!(w.slot_free());
     assert!(!populated(&w.cgroup_parent));
+    w.assert_config_disposed();
     println!("BBP_ACCEPTANCE PASS builder-mux-restart");
 }
 

@@ -8,11 +8,13 @@ Run inside a delegated user scope (1318-toy-run.sh does it):
       LEL_JAIL WORKDIR [READ_ROOT]...
 It makes a child cgroup below its own, a scratch worktree in WORKDIR and a
 jail.json shaped like orch's (`builder/live.rs` `jail_file`), then kills the
-jail and removes both. Exit 0 and "handshake ok" on success.
+jail and removes its cgroup and the Claude config dir with whatever the CLI
+wrote in it (D251: no login or session state is kept). Exit 0 and "handshake ok" on success.
 """
 import json
 import os
 import select
+import shutil
 import socket
 import subprocess
 import sys
@@ -134,6 +136,9 @@ def main() -> None:
                 break
             except OSError:
                 time.sleep(0.1)
+        # D251: the CLI's state goes with the session; rmtree unlinks the
+        # login symlink and never follows it.
+        shutil.rmtree(cfg, ignore_errors=True)
 
 
 if __name__ == "__main__":
