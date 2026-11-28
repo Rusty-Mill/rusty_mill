@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 
 use crate::plan::{
-    Content, Entry, FULL_TREE_BYTES, Group, ImageSpec, Kind, MatchKind, Plan, Tables, file, place,
-    random_unit,
+    Content, Entry, FULL_TREE_BYTES, Group, ImageSpec, Kind, MAX_ENTRIES, MatchKind, Plan, Tables,
+    file, place, random_unit,
 };
 use crate::profile::{Profile, ProfileError};
 use crate::rng::Rng;
@@ -21,11 +21,25 @@ pub const DELTA_BASE: u64 = 1 << 40;
 const COPY_SHARE: f64 = 0.25;
 const VARIANT_SHARE: f64 = 0.15;
 
-/// Plans the delta for `base`, which must be the plan of the same seed, scale and profile.
+/// Plans the delta for `base`, which must be the plan of the same seed, scale
+/// and profile, refusing a delta over [`MAX_ENTRIES`].
 ///
 /// # Errors
-/// An invalid profile.
+/// An invalid or mismatched profile, or too many entries.
 pub fn plan_delta(base: &Plan, profile: &Profile) -> Result<Plan, ProfileError> {
+    plan_delta_limited(base, profile, MAX_ENTRIES)
+}
+
+/// [`plan_delta`] with an explicit entry budget: planning stops with an error
+/// as soon as the delta holds more than `max_entries` entries.
+///
+/// # Errors
+/// An invalid or mismatched profile, or more than `max_entries` entries.
+pub fn plan_delta_limited(
+    base: &Plan,
+    profile: &Profile,
+    max_entries: usize,
+) -> Result<Plan, ProfileError> {
     profile.validate()?;
     if profile.digest()? != base.profile().sha256 {
         return Err(ProfileError(
@@ -90,6 +104,12 @@ pub fn plan_delta(base: &Plan, profile: &Profile) -> Result<Plan, ProfileError> 
         }
         apply(change, &mut groups, &mut index_of);
         i += 1;
+        if added.len() > max_entries {
+            return Err(ProfileError(format!(
+                "delta exceeds {max_entries} entries before reaching {target} bytes; \
+                 lower the scale or use a profile with larger files"
+            )));
+        }
     }
     Ok(Plan::new(
         base.seed(),
@@ -243,6 +263,14 @@ mod tests {
         let base = plan(seed, scale, &p).expect("plan");
         let delta = plan_delta(&base, &p).expect("delta");
         (base, delta)
+    }
+
+    #[test]
+    fn delta_stops_at_its_entry_budget() {
+        let p = Profile::default();
+        let base = plan(23, 0.001, &p).expect("plan");
+        let err = plan_delta_limited(&base, &p, 3).expect_err("over budget");
+        assert!(err.0.contains("exceeds 3 entries"), "{}", err.0);
     }
 
     #[test]

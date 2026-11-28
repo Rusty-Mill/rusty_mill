@@ -9,7 +9,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::plan::{Entry, Group, Plan, ProfileId};
+use crate::plan::{Entry, Group, MAX_ENTRIES, Plan, ProfileId};
 use crate::profile::{ProfileError, hex};
 
 /// Manifest schema and generator version.
@@ -110,8 +110,17 @@ pub struct Parsed {
 ///
 /// # Errors
 /// A line that is not JSON, an unknown record, a missing or repeated header,
-/// another schema, a missing header field, or counts that disagree with the header.
+/// another schema, a missing header field, counts that disagree with the
+/// header, or more than [`MAX_ENTRIES`] entries or groups.
 pub fn parse(bytes: &[u8]) -> Result<Parsed, ProfileError> {
+    parse_limited(bytes, MAX_ENTRIES)
+}
+
+/// [`parse`] with an explicit bound on entries and on groups.
+///
+/// # Errors
+/// As [`parse`], with `max` in place of [`MAX_ENTRIES`].
+pub fn parse_limited(bytes: &[u8], max: usize) -> Result<Parsed, ProfileError> {
     let text = std::str::from_utf8(bytes).map_err(|e| ProfileError(format!("manifest: {e}")))?;
     let mut header: Option<serde_json::Value> = None;
     let mut entries: Vec<Entry> = Vec::new();
@@ -124,6 +133,9 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, ProfileError> {
             (Some("entry"), true) => entries.push(serde_json::from_value(v).map_err(|e| bad(&e))?),
             (Some("group"), true) => groups.push(serde_json::from_value(v).map_err(|e| bad(&e))?),
             _ => return Err(bad(&"unexpected record")),
+        }
+        if entries.len() > max || groups.len() > max {
+            return Err(bad(&format!("more than {max} entries or groups")));
         }
     }
     let h = header.ok_or_else(|| ProfileError("manifest has no header".into()))?;
@@ -243,6 +255,7 @@ mod tests {
             parse(dropped.as_bytes()).is_err(),
             "counts disagree with the header"
         );
+        assert!(parse_limited(text.as_bytes(), 3).is_err(), "over the bound");
         let headless: String = text.lines().skip(1).map(|l| format!("{l}\n")).collect();
         assert!(parse(headless.as_bytes()).is_err(), "no header");
     }
