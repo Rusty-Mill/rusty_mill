@@ -96,7 +96,7 @@ pub struct LelPolicy {
     /// The policy directory.
     pub dir: String,
 
-    /// orch's revoked-token list (#1382 slice 3, D234): one JSON line per
+    /// orch's revoked-token list (#1382 slice 3, D249, D250): one JSON line per
     /// revoked token, `{"jti": "<hex>", "exp": <unix secs>}`. A listed token
     /// is refused and its sessions end. Fails closed: a missing or malformed
     /// file stops startup, and one that breaks later refuses every token on

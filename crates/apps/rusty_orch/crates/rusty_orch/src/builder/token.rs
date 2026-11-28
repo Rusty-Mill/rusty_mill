@@ -9,7 +9,7 @@
 //!
 //! When the session ends, however it ends, the guard appends
 //! `{"jti":"<hex>","exp":<unix secs>}` to `<state>/tokens/revoked.jsonl`
-//! before removing the file (#1382 slice 3, D234). The gateway's
+//! before removing the file (#1382 slice 3, D249, D250). The gateway's
 //! `lelPolicy.revoked` names that list; it refuses the token from then on and
 //! ends its sessions. The list is only appended to: a line past its `exp`
 //! names a token that is dead anyway, so nothing prunes it yet.

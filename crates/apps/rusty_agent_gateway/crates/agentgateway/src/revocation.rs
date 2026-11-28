@@ -1,5 +1,5 @@
 //! Keeps a route's revoked-token list current (`lelPolicy.revoked`, Let Em
-//! Loose #1382 slice 3, D234).
+//! Loose #1382 slice 3, D249, D250).
 //!
 //! One thread per route that has a list. Every [`POLL`] it re-reads the file
 //! if it changed and ends the MCP sessions of every token now revoked. It

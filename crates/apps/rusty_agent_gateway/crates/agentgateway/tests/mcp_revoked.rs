@@ -1,5 +1,5 @@
 //! End-to-end tests for `lelPolicy.revoked` (Let Em Loose #1382 slice 3,
-//! D234).
+//! D249, D250).
 //!
 //! `agentgateway-auth` covers the list itself and `rusty_mcp_server` covers
 //! ending a principal's sessions. These cover the wiring: the list loads at

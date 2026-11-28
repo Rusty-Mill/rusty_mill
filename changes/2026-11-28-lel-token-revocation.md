@@ -4,7 +4,7 @@ changelog: Early token revocation for Let Em Loose: orch lists each ended builde
 ---
 ## 2026-11-28 - Let Em Loose: revoked tokens are refused and their sessions end
 
-- **Added:** `lelPolicy.revoked` in rusty_agent_gateway (Let Em Loose #1382 slice 3, D234). It names orch's revoked-token list, one `{"jti": "<hex>", "exp": <unix secs>}` line per token.
+- **Added:** `lelPolicy.revoked` in rusty_agent_gateway (Let Em Loose #1382 slice 3, D249, D250). It names orch's revoked-token list, one `{"jti": "<hex>", "exp": <unix secs>}` line per token.
   - A listed token is refused with `401 invalid_token`, right after `jwtAuth` verifies it. A token with no `jti` is refused too on such a route, since it could never be revoked.
   - The gateway re-reads the list within about a second of a change. It then ends the MCP sessions each newly revoked token opened, closing their per-session upstreams and stdio children.
   - **It fails closed.** A missing or malformed list stops startup. One that breaks or disappears later answers `503` to every token on the route until it reads cleanly again.

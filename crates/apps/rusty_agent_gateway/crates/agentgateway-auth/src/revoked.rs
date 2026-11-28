@@ -1,5 +1,5 @@
 //! A route's revoked-token list: `lelPolicy.revoked` (Let Em Loose #1382
-//! slice 3, D234).
+//! slice 3, D249, D250).
 //!
 //! orch appends one JSON line per ended session, `{"jti":"<hex>","exp":<unix
 //! secs>}`. A token whose `jti` is listed is refused, whatever its `exp`.
