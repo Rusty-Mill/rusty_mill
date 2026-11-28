@@ -10,7 +10,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::plan::{Entry, Group, Plan};
-use crate::profile::{Profile, ProfileError, hex};
+use crate::profile::{ProfileError, hex};
 
 /// Manifest schema and generator version.
 pub const SCHEMA: &str = "lel-treegen/1";
@@ -22,7 +22,7 @@ struct Header<'a> {
     seed: u64,
     scale: f64,
     profile_source: &'a str,
-    profile_sha256: String,
+    profile_sha256: &'a str,
     entries: usize,
     groups: usize,
     bytes: u64,
@@ -42,25 +42,26 @@ struct GroupLine<'a> {
     group: &'a Group,
 }
 
-/// The canonical manifest bytes.
+/// The canonical manifest bytes. The header's seed, scale and profile
+/// identity come from the plan itself, never from the caller.
 ///
 /// # Errors
 /// Only if serialization fails, which a plan from [`crate::plan`] never does.
-pub fn render(plan: &Plan, profile: &Profile) -> Result<Vec<u8>, ProfileError> {
+pub fn render(plan: &Plan) -> Result<Vec<u8>, ProfileError> {
     let header = Header {
         record: "header",
         schema: SCHEMA,
-        seed: plan.seed,
-        scale: plan.scale,
-        profile_source: &profile.source,
-        profile_sha256: profile.digest()?,
-        entries: plan.entries.len(),
-        groups: plan.groups.len(),
+        seed: plan.seed(),
+        scale: plan.scale(),
+        profile_source: &plan.profile().source,
+        profile_sha256: &plan.profile().sha256,
+        entries: plan.entries().len(),
+        groups: plan.groups().len(),
         bytes: plan.bytes(),
     };
     let mut out = Vec::new();
     line(&mut out, &header)?;
-    for entry in &plan.entries {
+    for entry in plan.entries() {
         line(
             &mut out,
             &EntryLine {
@@ -69,7 +70,7 @@ pub fn render(plan: &Plan, profile: &Profile) -> Result<Vec<u8>, ProfileError> {
             },
         )?;
     }
-    for group in &plan.groups {
+    for group in plan.groups() {
         line(
             &mut out,
             &GroupLine {
@@ -96,11 +97,16 @@ pub fn digest(manifest: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Profile;
     use crate::plan::plan;
 
     fn manifest(seed: u64, scale: f64) -> Vec<u8> {
-        let profile = Profile::default();
-        render(&plan(seed, scale, &profile).expect("plan"), &profile).expect("render")
+        render(&plan(seed, scale, &Profile::default()).expect("plan")).expect("render")
+    }
+
+    fn header(m: &[u8]) -> serde_json::Value {
+        let first = m.split(|&b| b == b'\n').next().expect("header line");
+        serde_json::from_slice(first).expect("json")
     }
 
     #[test]
@@ -150,8 +156,30 @@ mod tests {
             nas_share: 0.5,
             ..Profile::default()
         };
-        let a = render(&plan(1, 0.001, &base).expect("plan"), &base).expect("render");
-        let b = render(&plan(1, 0.001, &other).expect("plan"), &other).expect("render");
+        let a = render(&plan(1, 0.001, &base).expect("plan")).expect("render");
+        let b = render(&plan(1, 0.001, &other).expect("plan")).expect("render");
         assert_ne!(digest(&a), digest(&b));
+    }
+
+    /// The header names the profile the plan was made from, whatever profile
+    /// the caller has in hand when rendering.
+    #[test]
+    fn header_carries_the_plan_profile() {
+        let other = Profile {
+            nas_share: 0.5,
+            ..Profile::default()
+        };
+        let tree = plan(1, 0.001, &other).expect("plan");
+        let h = header(&render(&tree).expect("render"));
+        assert_eq!(h["profile_source"], other.source.as_str());
+        assert_eq!(
+            h["profile_sha256"],
+            other.digest().expect("digest").as_str()
+        );
+        assert_ne!(
+            h["profile_sha256"],
+            Profile::default().digest().expect("digest").as_str()
+        );
+        assert_eq!(tree.profile().sha256, other.digest().expect("digest"));
     }
 }

@@ -11,7 +11,7 @@
 //! use lel_treegen::{Profile, manifest, plan::plan};
 //! let profile = Profile::default();
 //! let tree = plan(42, 0.0001, &profile)?;
-//! let bytes = manifest::render(&tree, &profile)?;
+//! let bytes = manifest::render(&tree)?;
 //! assert_eq!(manifest::digest(&bytes).len(), 64);
 //! # Ok::<(), lel_treegen::ProfileError>(())
 //! ```

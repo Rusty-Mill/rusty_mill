@@ -141,16 +141,56 @@ pub struct Group {
     pub keeper: Option<String>,
 }
 
+/// The profile a plan was made from: its source label and canonical sha256.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileId {
+    pub source: String,
+    pub sha256: String,
+}
+
 /// The pure plan: every entry and every expected group.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Fields are private so a plan only comes from [`plan`]: the manifest renders
+/// its seed, scale and profile identity from here, and no caller can relabel
+/// one tree with another's inputs.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
-    pub seed: u64,
-    pub scale: f64,
-    pub entries: Vec<Entry>,
-    pub groups: Vec<Group>,
+    seed: u64,
+    scale: f64,
+    profile: ProfileId,
+    entries: Vec<Entry>,
+    groups: Vec<Group>,
 }
 
 impl Plan {
+    #[must_use]
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    #[must_use]
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// The profile this plan was made from.
+    #[must_use]
+    pub fn profile(&self) -> &ProfileId {
+        &self.profile
+    }
+
+    /// Every entry, in plan order.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// Every expected group, in plan order.
+    #[must_use]
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+
     /// Total bytes of regular files.
     #[must_use]
     pub fn bytes(&self) -> u64 {
@@ -206,6 +246,10 @@ pub fn plan_limited(
     let mut out = Plan {
         seed,
         scale,
+        profile: ProfileId {
+            source: profile.source.clone(),
+            sha256: profile.digest()?,
+        },
         entries: Vec::new(),
         groups: Vec::new(),
     };
