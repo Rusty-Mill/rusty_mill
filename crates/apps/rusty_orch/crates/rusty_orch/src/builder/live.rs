@@ -413,12 +413,14 @@ impl Ports for Live<'_> {
         let status = self.paths.run.join("status");
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
+        let config = claude_config(&self.paths.run, Path::new(&home))?;
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
             status: &status,
             worktree: &self.paths.worktree,
             home: Path::new(&home),
+            config: &config,
             extra: &self.o.read,
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
@@ -582,6 +584,8 @@ pub struct JailInputs<'a> {
     pub status: &'a Path,
     pub worktree: &'a Path,
     pub home: &'a Path,
+    /// The session's own Claude config dir, from [`claude_config`].
+    pub config: &'a Path,
     pub extra: &'a [PathBuf],
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
@@ -589,9 +593,9 @@ pub struct JailInputs<'a> {
     pub token: Option<FileToken>,
 }
 
-/// The builder's `jail.json` (D107, D166, D187, D189): the worktree is the
-/// only write root; the system roots that exist, `~/.claude` and `extra`
-/// are read roots; the token slot only when orch minted one (D232, D233;
+/// The builder's `jail.json` (D107, D166, D187, D189): the worktree and the
+/// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
+/// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
 /// fd 4 so the agent's tools can't reach it.
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
@@ -603,12 +607,15 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     read.push(i.home.join(".claude").display().to_string());
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
     let worktree = i.worktree.display().to_string();
+    let config = i.config.display().to_string();
+    let mut env = i.env.clone();
+    env.insert(CONFIG_VAR.to_owned(), config.clone());
     JailFile {
         cgroup: i.cgroup.display().to_string(),
         status: i.status.display().to_string(),
         cwd: worktree.clone(),
         read,
-        write: vec![worktree],
+        write: vec![worktree, config],
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
             memory_bytes: 16 << 30,
@@ -616,11 +623,41 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
             open_files: 4096,
             processes: 512,
         },
-        env: i.env.clone(),
+        env,
         token: i.token.clone(),
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
+}
+
+/// Where the Claude CLI keeps its state, read by it from the environment.
+const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
+/// The login file the CLI reads from its config dir.
+const CREDENTIALS: &str = ".credentials.json";
+
+/// The session's writable Claude config dir, `<run>/claude` (D251). The CLI
+/// writes its debug log and session state there, never under `~/.claude`,
+/// which stays a read-only root (D166). Holds one symlink to
+/// `~/.claude/.credentials.json`, so the login is read in place and nothing
+/// is copied. Fails when there is no login file to link.
+pub fn claude_config(run: &Path, home: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{symlink, DirBuilderExt};
+
+    let login = home.join(".claude").join(CREDENTIALS);
+    if !login.is_file() {
+        return Err(format!(
+            "{}: no Claude login to read (log in with `claude` first)",
+            login.display()
+        ));
+    }
+    let dir = run.join("claude");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let link = dir.join(CREDENTIALS);
+    symlink(&login, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    Ok(dir)
 }
 
 /// The descriptor number `slot-hold --slots` printed as its first line.
@@ -1085,12 +1122,19 @@ mod tests {
             status: Path::new("/s/builders/7/1/status"),
             worktree: Path::new("/s/wt/7/1"),
             home: Path::new("/home/nano"),
+            config: Path::new("/s/builders/7/1/claude"),
             extra: &extra,
             cpu_secs: 10_800,
             env,
             token: None,
         });
-        assert_eq!(file.write, ["/s/wt/7/1"]);
+        assert_eq!(file.write, ["/s/wt/7/1", "/s/builders/7/1/claude"]);
+        assert_eq!(
+            file.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/s/builders/7/1/claude"),
+            "the CLI writes its state there, not under ~/.claude (D251)"
+        );
+        assert_eq!(file.env.get("PATH").map(String::as_str), Some("/usr/bin"));
         assert_eq!(file.cwd, "/s/wt/7/1");
         assert!(file.read.contains(&"/home/nano/.claude".to_owned()));
         assert!(file.read.contains(&"/opt/node".to_owned()));
@@ -1099,6 +1143,33 @@ mod tests {
         assert_eq!(file.program, "/bin/sh");
         assert_eq!(file.args[1], "exec claude-code-acp <&4 >&4 4>&-");
         JailSpec::validate(file).expect("lel-jail accepts it");
+    }
+
+    #[test]
+    fn the_claude_config_links_the_login_and_copies_nothing() {
+        let root = std::env::temp_dir().join(format!("orch-claude-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, run) = (root.join("home"), root.join("run"));
+        std::fs::create_dir_all(&run).expect("run");
+
+        let e = claude_config(&run, &home).expect_err("no login yet");
+        assert!(e.contains("no Claude login"), "{e}");
+        assert!(!run.join("claude").exists(), "nothing made without a login");
+
+        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
+        let login = home.join(".claude/.credentials.json");
+        std::fs::write(&login, "{}").expect("login");
+        let dir = claude_config(&run, &home).expect("config dir");
+        assert_eq!(dir, run.join("claude"));
+        let link = dir.join(".credentials.json");
+        assert_eq!(std::fs::read_link(&link).expect("a symlink"), login);
+        let names: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
+        assert_eq!(names.len(), 1, "only the link");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(claude_config(&run, &home).is_err(), "never reuses a dir");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

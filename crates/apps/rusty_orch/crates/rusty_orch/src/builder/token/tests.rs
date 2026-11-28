@@ -240,7 +240,7 @@ fn the_jail_file_with_the_slot_resolves_and_keeps_the_token_out_of_every_root() 
     let worktree = state.join("wt/42/3");
     let run = state.join("builders/42/3");
     std::fs::create_dir_all(&worktree).expect("wt");
-    std::fs::create_dir_all(&run).expect("run");
+    std::fs::create_dir_all(run.join("claude")).expect("run");
     let home = state.join("home");
     std::fs::create_dir_all(home.join(".claude")).expect("home");
     let file = path(&state, "42", 3);
@@ -250,6 +250,7 @@ fn the_jail_file_with_the_slot_resolves_and_keeps_the_token_out_of_every_root() 
         status: &run.join("status"),
         worktree: &worktree,
         home: &home,
+        config: &run.join("claude"),
         extra: &[],
         cpu_secs: 60,
         env: BTreeMap::new(),
@@ -277,6 +278,7 @@ fn a_read_root_over_the_state_dir_refuses_the_jail() {
         status: &state.join("status"),
         worktree: &worktree,
         home: Path::new("/nonexistent-home"),
+        config: &state.join("builders/42/3/claude"),
         extra: &extra,
         cpu_secs: 60,
         env: BTreeMap::new(),
