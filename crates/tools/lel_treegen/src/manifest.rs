@@ -9,7 +9,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::plan::{Entry, Group, Plan};
+use crate::plan::{Entry, Group, Plan, ProfileId};
 use crate::profile::{ProfileError, hex};
 
 /// Manifest schema and generator version.
@@ -26,6 +26,8 @@ struct Header<'a> {
     entries: usize,
     groups: usize,
     bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta_of: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -48,6 +50,10 @@ struct GroupLine<'a> {
 /// # Errors
 /// Only if serialization fails, which a plan from [`crate::plan`] never does.
 pub fn render(plan: &Plan) -> Result<Vec<u8>, ProfileError> {
+    render_with(plan, None)
+}
+
+fn render_with(plan: &Plan, delta_of: Option<&str>) -> Result<Vec<u8>, ProfileError> {
     let header = Header {
         record: "header",
         schema: SCHEMA,
@@ -58,6 +64,7 @@ pub fn render(plan: &Plan) -> Result<Vec<u8>, ProfileError> {
         entries: plan.entries().len(),
         groups: plan.groups().len(),
         bytes: plan.bytes(),
+        delta_of,
     };
     let mut out = Vec::new();
     line(&mut out, &header)?;
@@ -86,6 +93,58 @@ fn line(out: &mut Vec<u8>, value: &impl Serialize) -> Result<(), ProfileError> {
     serde_json::to_writer(&mut *out, value).map_err(|e| ProfileError(e.to_string()))?;
     out.push(b'\n');
     Ok(())
+}
+
+/// Parses manifest bytes written by [`render`] (or a delta written by
+/// [`render_delta`], whose header has the same shape) back into the plan,
+/// with the profile identity its header names.
+///
+/// # Errors
+/// A line that is not JSON, an unknown record, a missing or repeated header,
+/// another schema, a missing header field, or counts that disagree with the header.
+pub fn parse(bytes: &[u8]) -> Result<Plan, ProfileError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| ProfileError(format!("manifest: {e}")))?;
+    let mut header: Option<serde_json::Value> = None;
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let bad = |e: &dyn std::fmt::Display| ProfileError(format!("manifest line {}: {e}", n + 1));
+        let v: serde_json::Value = serde_json::from_str(line).map_err(|e| bad(&e))?;
+        match (v["record"].as_str(), header.is_some()) {
+            (Some("header"), false) => header = Some(v),
+            (Some("entry"), true) => entries.push(serde_json::from_value(v).map_err(|e| bad(&e))?),
+            (Some("group"), true) => groups.push(serde_json::from_value(v).map_err(|e| bad(&e))?),
+            _ => return Err(bad(&"unexpected record")),
+        }
+    }
+    let h = header.ok_or_else(|| ProfileError("manifest has no header".into()))?;
+    if h["schema"] != SCHEMA {
+        return Err(ProfileError(format!("manifest schema must be {SCHEMA}")));
+    }
+    let count = |k: &str| h[k].as_u64().and_then(|n| usize::try_from(n).ok());
+    if count("entries") != Some(entries.len()) || count("groups") != Some(groups.len()) {
+        return Err(ProfileError(
+            "manifest counts disagree with its header".into(),
+        ));
+    }
+    let field = |k: &str| ProfileError(format!("manifest header has no {k}"));
+    let text_field = |k: &str| h[k].as_str().map(str::to_owned).ok_or_else(|| field(k));
+    let seed = h["seed"].as_u64().ok_or_else(|| field("seed"))?;
+    let scale = h["scale"].as_f64().ok_or_else(|| field("scale"))?;
+    let profile = ProfileId {
+        source: text_field("profile_source")?,
+        sha256: text_field("profile_sha256")?,
+    };
+    Ok(Plan::new(seed, scale, profile, entries, groups))
+}
+
+/// The canonical delta manifest: a header naming the base manifest's digest
+/// in `delta_of`, the added entries, then every expected group after the delta.
+///
+/// # Errors
+/// Only if serialization fails.
+pub fn render_delta(delta: &Plan, base_sha256: &str) -> Result<Vec<u8>, ProfileError> {
+    render_with(delta, Some(base_sha256))
 }
 
 /// Lowercase hex sha256 of manifest bytes.
@@ -147,6 +206,35 @@ mod tests {
             serde_json::from_str(m.lines().next().expect("header")).expect("json");
         assert_eq!(header["schema"], SCHEMA);
         assert_eq!(header["entries"].as_u64(), Some(first_group as u64 - 1));
+    }
+
+    #[test]
+    fn parse_round_trips_and_refuses_tampering() {
+        let profile = Profile::default();
+        let tree = plan(14, 0.001, &profile).expect("plan");
+        let bytes = render(&tree).expect("render");
+        let parsed = parse(&bytes).expect("parse");
+        assert_eq!(parsed, tree);
+        assert_eq!(parsed.profile().sha256, profile.digest().expect("digest"));
+        let text = String::from_utf8(bytes).expect("utf-8");
+        let dropped: String = text.lines().take(3).map(|l| format!("{l}\n")).collect();
+        assert!(
+            parse(dropped.as_bytes()).is_err(),
+            "counts disagree with the header"
+        );
+        let headless: String = text.lines().skip(1).map(|l| format!("{l}\n")).collect();
+        assert!(parse(headless.as_bytes()).is_err(), "no header");
+    }
+
+    #[test]
+    fn delta_header_names_its_base() {
+        let profile = Profile::default();
+        let tree = plan(15, 0.001, &profile).expect("plan");
+        let bytes = render_delta(&tree, "abc").expect("render");
+        let first = String::from_utf8(bytes).expect("utf-8");
+        let header: serde_json::Value =
+            serde_json::from_str(first.lines().next().expect("header")).expect("json");
+        assert_eq!(header["delta_of"], "abc");
     }
 
     #[test]

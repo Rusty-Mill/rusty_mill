@@ -2,10 +2,11 @@
 //! #1319 (design `docs/projects/let-em-loose/1319-synthetic-tree-design.md`,
 //! D240–D243, D246).
 //!
-//! This crate is the pure core: [`plan`] turns `(seed, scale, profile)` into
-//! every entry and every expected group with no I/O, and [`manifest`] renders
-//! that as canonical JSON Lines whose sha256 names the tree. Writing the tree
-//! comes in a later slice.
+//! [`plan`] turns `(seed, scale, profile)` into every entry and every expected
+//! group with no I/O, [`delta`] adds the seeded 50 GB x scale delta, and
+//! [`manifest`] renders either as canonical JSON Lines whose sha256 names the
+//! tree. File bytes are a pure function of an entry ([`bytes`], [`image`]);
+//! [`fsio`] is the only module that touches the filesystem.
 //!
 //! ```
 //! use lel_treegen::{Profile, manifest, plan::plan};
@@ -16,6 +17,10 @@
 //! # Ok::<(), lel_treegen::ProfileError>(())
 //! ```
 
+pub mod bytes;
+pub mod delta;
+pub mod fsio;
+pub mod image;
 pub mod manifest;
 pub mod plan;
 pub mod profile;
