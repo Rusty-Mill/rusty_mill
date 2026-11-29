@@ -184,6 +184,8 @@ jobs:
       - run: bash docs/projects/let-em-loose/1092-board-lib.test.sh
       # The #1645 Funnel helpers (path list, issuer, ts.net name) against fixtures (bash and jq only).
       - run: bash docs/projects/let-em-loose/1645-funnel-lib.test.sh
+      # The #1646 end-to-end read-back checks against fixture JSON (bash and jq only).
+      - run: bash docs/projects/let-em-loose/1646-e2e-lib.test.sh
       # The #1318 toy-run launch verdict against fixture rows (bash and jq only).
       - run: bash docs/projects/let-em-loose/1318-toy-verdict.test.sh
       # The #1319 drive-stats script on temporary synthetic fixtures only: no real drive or NAS
