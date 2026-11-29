@@ -843,15 +843,16 @@ impl Gateway {
                 // put here, so a rule cannot be fooled by a header a caller
                 // set itself.
                 Ok(token) => match TokenClaims::from_json(&token.claims) {
-                    // A revoked token is refused like an expired one, before
-                    // its claims reach any rule or backend.
-                    Ok(_)
-                        if let Some(revoked) = &state.revoked
-                            && let Err(rejection) = revoked.check(&token.claims) =>
-                    {
-                        return Ok(with_cors(reject(&rejection), cors_headers));
-                    }
                     Ok(claims) => {
+                        // A revoked token is refused like an expired one, before
+                        // its claims reach any rule or backend. A let chain, not
+                        // an `if let` match guard: guards need a newer Rust than
+                        // this crate's declared rust-version (1.88).
+                        if let Some(revoked) = &state.revoked
+                            && let Err(rejection) = revoked.check(&token.claims)
+                        {
+                            return Ok(with_cors(reject(&rejection), cors_headers));
+                        }
                         request.extensions_mut().insert(claims);
                     }
                     // Claims that cannot reach the rules must not be dropped:
