@@ -10,8 +10,11 @@ D246 calls for. The manifest digests go on #600. The measurement protocol stays 
 - **A clean checkout of `main`** that includes `lel_treegen` slices 1 and 2 (#1971, #1972).
 - **A directory on the data disk** with about 620 GB free: 560 GB for the full tree, 60 GB for the slice.
   The script refuses to start with less. For the slice alone, run with `LEL_SCALES=0.1`, which needs 60 GB.
+  `LEL_SCALES` accepts only `0.1` and `1.0`, each at most once.
 - **No sudo.** The script writes only new directories, `DATA/lel-1319/` and `~/lel-1319/`, and refuses
-  to touch anything that already exists. It never deletes.
+  to touch anything that already exists or is a link. It never deletes.
+- **Its pre-flight is read-only.** It doesn't fetch, so pull first, as the command below does. To run the
+  pre-flight alone and write nothing, prefix the command with `LEL_CHECK_ONLY=1`.
 
 ## Run (on BaileyAi, as your user)
 ```bash
@@ -36,7 +39,8 @@ Paste this into a Claude Code session started in `~/rusty_mill`:
 - commit, kernel, OS, CPU model and threads, RAM;
 - the data mount's filesystem, mount options and disk model;
 - free space before and after;
-- for each scale: entry, group and byte counts, `manifest.sha256`, and the write and verify times.
+- for each scale: entry, group and byte counts, `manifest.sha256`, the profile identity (source and
+  sha256), and the plan, write and verify times.
 
 The verify times are information only, because they're taken with a warm page cache.
 
