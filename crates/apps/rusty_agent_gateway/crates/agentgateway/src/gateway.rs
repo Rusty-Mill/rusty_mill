@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use agentgateway_a2a::{A2aGateway, Decision};
 use agentgateway_agui::{AguiGateway, AuditedBody, Decision as AguiDecision, RunRequest, audit};
-use agentgateway_auth::{AuthRejection, Authorization, ExtAuthz, JwtAuthenticator};
+use agentgateway_auth::{AuthRejection, Authorization, ExtAuthz, JwtAuthenticator, RevokedList};
 use agentgateway_config::{BackendTarget, Config};
 use agentgateway_core::{
     CorsDecision, CorsMatcher, RateLimiter, Registry, Router, resolve_backends,
@@ -360,6 +360,8 @@ struct RouteState {
     cors: Option<CorsMatcher>,
     rate_limit: Option<RateLimiter>,
     jwt: Option<JwtAuthenticator>,
+    /// `lelPolicy.revoked`: checked after `jwt` lets a token through.
+    revoked: Option<Arc<RevokedList>>,
     ext_authz: Option<ExtAuthz>,
     /// Budget for producing a response on this route.
     timeout: Option<Duration>,
@@ -463,6 +465,7 @@ impl Gateway {
             cors: None,
             rate_limit: None,
             jwt: None,
+            revoked: None,
             ext_authz: None,
             timeout: None,
             response_headers: None,
@@ -485,6 +488,13 @@ impl Gateway {
                 Some(policy) => Some(JwtAuthenticator::new(policy, &at)?),
                 None => None,
             };
+
+            // Loaded here for the same reason: a missing or malformed list
+            // stops startup rather than refusing every request.
+            let revoked = crate::revocation::load(route.policies.lel_policy.as_ref(), &at)?;
+            // The MCP handler, so the list's watcher can end revoked tokens'
+            // sessions.
+            let mut mcp_handler: Option<Arc<HttpHandler>> = None;
 
             let ext_authz = match route.policies.ext_authz.as_ref() {
                 Some(policy) => Some(ExtAuthz::new(policy, &at)?),
@@ -562,6 +572,7 @@ impl Gateway {
                             ..HttpConfig::default()
                         },
                     ));
+                    mcp_handler = Some(Arc::clone(&handler));
                     BackendState::Mcp {
                         service: McpService::new(handler, MCP_PATH, MAX_MCP_BODY, principal_of),
                         metrics,
@@ -702,10 +713,15 @@ impl Gateway {
                 None => None,
             };
 
+            if let Some(list) = &revoked {
+                crate::revocation::watch(list, mcp_handler.as_ref(), &at)?;
+            }
+
             routes[route.id] = RouteState {
                 cors,
                 rate_limit,
                 jwt,
+                revoked,
                 ext_authz,
                 timeout,
                 response_headers,
@@ -827,6 +843,14 @@ impl Gateway {
                 // put here, so a rule cannot be fooled by a header a caller
                 // set itself.
                 Ok(token) => match TokenClaims::from_json(&token.claims) {
+                    // A revoked token is refused like an expired one, before
+                    // its claims reach any rule or backend.
+                    Ok(_)
+                        if let Some(revoked) = &state.revoked
+                            && let Err(rejection) = revoked.check(&token.claims) =>
+                    {
+                        return Ok(with_cors(reject(&rejection), cors_headers));
+                    }
                     Ok(claims) => {
                         request.extensions_mut().insert(claims);
                     }

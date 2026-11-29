@@ -11,6 +11,7 @@ pub mod body;
 mod convert;
 pub mod gateway;
 mod mcp_service;
+mod revocation;
 pub mod serve;
 pub mod telemetry;
 

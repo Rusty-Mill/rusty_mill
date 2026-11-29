@@ -218,6 +218,7 @@ policies:
   lelPolicy:
     dir: /srv/lel/lens-policies     # every <lens>.toml in it
     factory: /srv/lel/factory       # optional: skill packs from its domains.json
+    revoked: /srv/lel/revoked.jsonl # optional: orch's revoked tokens
 ```
 
 ```toml
@@ -256,6 +257,16 @@ root. Sizes are bounded before anything is read: the map at 1 MiB, a file at
 link that leaves the checkout, or an unreadable, non-UTF-8 or oversize file
 stops startup; no partial catalog is served. `factory` is trusted config like
 `dir`: it must not change while the gateway starts. Restart to reload.
+
+`revoked` names orch's revoked-token list, one `{"jti": ..., "exp": ...}` line
+per revoked token. The gateway re-reads it within about a second of a change,
+refuses a listed token with `401 invalid_token`, and ends the MCP sessions that
+token opened or used, closing their per-session upstreams; a session can't be
+opened or resumed with it afterwards, even by a request already in flight.
+Another token for the same subject keeps its own sessions. A token with no `jti` is
+refused on such a route. **It fails closed:** a missing or malformed list stops
+startup, and one that breaks later answers `503` to every token on the route
+until it reads cleanly again.
 
 ### Degraded operation
 
