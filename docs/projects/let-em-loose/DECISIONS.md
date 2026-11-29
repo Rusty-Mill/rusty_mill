@@ -244,6 +244,8 @@ Precise contracts used by this guide:
 | D249 | #1382 slice 3: early revocation approved, fail closed: gateway `lelPolicy.revoked` and a `rusty_mcp_server` call to end a revoked token's sessions | [stated] 2026-11-28 (1382) |
 | D250 | #1382 slice 3: revocation implementation defaults (`revoked.jsonl` format, 401/503 split, 1 s poll thread, `HttpHandler::revoke` ends the revoked credential's sessions only, orch appends at every session end) | [default] 2026-11-28 (1382) |
 | D251 | #1318: jailed Claude builders get writable CLI state from a per-session `CLAUDE_CONFIG_DIR` in the run dir, with only `.credentials.json` linked read-only; amends how D166 delivers the login | [stated] 2026-11-28 (1318, 600) |
+| D270 | #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`; absent, no skills are served | [stated] 2026-11-28 (1381) |
+| D271 | #1381: a gateway skill pack is a Factory `domains.json` token; its files are the knowledge and standards files the map lists; URI `skill://<token>/<path>` | [stated] 2026-11-29 (1381) |
 | D252 | #1642: claude.ai, voice and rusty_term reach the inbox through the existing BaileyAi inbox board, exposed over HTTPS with OAuth as a second connector; the exposure still needs host authorisation | [stated] 2026-11-28 (1642) |
 | D253 | #1642: the end-to-end run is a separate $0 run that seeds an escalation in `/srv/lel/bbp` with `1166-seed-inbox.sh`, approved by Nano from claude.ai; #1318 and the D132 guard unchanged | [stated] 2026-11-28 (1642, 1646) |
 | D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
@@ -2423,6 +2425,24 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [stated] (per-session config dir) · [default] (disposal) · remind-me: mem_425c61589a554cd79dcd93949bee0acf, mem_f2d5653bf71e4ac38094938f4932d088 (disposal)
 **Key.** lel:1318:jail-claude-config-dir; disposal lel:1318:jail-claude-config-dir-disposal
 **Source.** Nano tapped option A "Per-session config dir (b)" ("CLAUDE_CONFIG_DIR in the run dir, your .credentials.json linked read-only, ~/.claude untouched. Builders skip your settings, CLAUDE.md and MCP servers.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX5P5QtLGLfUdK28WRmwuPrKE` ("How should jailed builders get writable Claude CLI state?") in the #1318 toy-run thread `cmsg_014AqbZs58L565hMV2pFkCX5U3MxEPisbtPvB4aZZbXVtN`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX52G2vhbghVu19nunQFceTwZ` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, the account behind Nano's own messages in that thread, at 2026-11-28T22:33:49Z. The card was the expert's escalation from that thread. It amends D166 (delivery only), keeps D101's exception scope (D161) and does not change D167's approval: the paid run still waits for a passing free handshake. Numbered D251 because open PRs #1964, #1966, #1967 and #1974 add D244 to D250. The disposal sentence is the expert's `[default]` (2026-11-28), prompted by a PR #1977 review comment under the shared `baileyrd` login, taken as review input and not as an owner decision.
+
+## D270. #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`
+
+**Decision.** The gateway learns where the skill catalog lives from an optional key `factory` inside the `lelPolicy` config block: the root of a Factory checkout. The gateway reads `<factory>/domains.json` and the files it lists. With no `factory` key, no skills are served and nothing else changes. This extends the `lelPolicy: {dir}` config item that D223 approved.
+**Why.** It keeps all Let Em Loose gateway config in one block, and leaving the key out changes nothing. A new config field is ask-first under `726-sandbox-design.md` §11, so it needed Nano's yes.
+**Rejected.** A separate route field `skills: {dir}`, outside the Let Em Loose config block.
+**Tag.** [stated] · remind-me: mem_7bd2872e86bb42b786341baa8979f7e6
+**Key.** lel:1381:catalog-config-key
+**Source.** Nano tapped option "Optional key inside lelPolicy" ("lelPolicy gets an optional factory path (Factory checkout root). Left out, no skills are served and nothing changes.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4SZc3C3uCe1pk9i43UhNDSA` ("How should the gateway be told where the skill catalog lives?") in the Let Em Loose thread "Work card 1381 skill libraries" (`cmsg_01WgyiM31RsSnZTgNuPX2VE4W6qBJ21twaXczUmKSJuGqF`), at 2026-11-28T13:20:03Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE B in `1381-skill-libraries.md`. It extends D223 and reverses nothing. Review, CI and merge rules still apply. Numbered D270 because open branches hold D230, D232, D233 and D240-D269.
+
+## D271. #1381: a gateway skill pack is a Factory `domains.json` token
+
+**Decision.** For the gateway, a skill pack is a token of Factory's `domains.json` (#723). A pack's files are the knowledge and standards files the map lists for that token, served as `skill://<token>/<path>`. This amends the layout line of `726-sandbox-design.md` §8 ("Knowledge packs (Factory `knowledge/<pack>/`)"): Factory `knowledge/` is flat, and packs are not folders. No real pack is served until Factory's `domains.json` lands.
+**Why.** One catalog for orch and the gateway, as D207 set, and it matches the pack names in the §5.1 policy example. It is reversible.
+**Rejected.** One flat knowledge file per pack (`knowledge/rust-expert.md`): works today, but standards are not served and it diverges from #723. Restructuring Factory `knowledge/` into `knowledge/<pack>/` folders, as §8 assumed: a Factory base change.
+**Tag.** [stated] · remind-me: mem_ac98c8807fb442869bab217204cce943
+**Key.** lel:1381:pack-is-domain-token
+**Source.** Nano tapped option "A domains.json token" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M6zM6WxLgxzostvxHPcVBM` ("What is a skill pack for the gateway (Factory knowledge is flat files)?") in the same thread, at 2026-11-29T02:43:32Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE A in `1381-skill-libraries.md`. It confirms D207, amends `726-sandbox-design.md` §8 as above, and reverses no [stated] or [agreed] entry.
 
 ## D252. #1642: the inbox is reached through the existing BaileyAi inbox board, exposed as a second claude.ai connector
 

@@ -266,3 +266,21 @@ fn a_lens_defined_twice_is_refused() {
     .unwrap_err();
     assert!(err.reason.contains("twice"), "{err}");
 }
+
+#[test]
+fn packs_a_policy_names_but_the_catalog_lacks_are_reported() {
+    let skills = SkillCatalog::from_files([(
+        "rust".to_owned(),
+        "knowledge/rust-expert.md".to_owned(),
+        b"# Rust".to_vec(),
+    )])
+    .unwrap();
+    let text =
+        "schema = 1\nlens = \"x\"\nrole = \"builder\"\n[skills]\npacks = [\"rust\", \"go\"]\n";
+    let p = LensPolicies::from_files([("x.toml".to_owned(), text.as_bytes().to_vec())])
+        .unwrap()
+        .with_skills(skills);
+    assert_eq!(p.missing_skill_packs(), [("x", "go")]);
+    assert_eq!(p.skills().len(), 1);
+    assert!(loaded().skills().is_empty(), "no catalog unless given one");
+}
