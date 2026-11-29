@@ -457,20 +457,87 @@ pub(crate) fn object_dirs(objects_dir: &Path, budget: &mut Budget) -> Result<Vec
 }
 
 /// The directories one `objects/info/alternates` file lists. A relative path
-/// is taken from the `objects` directory; blank lines, comments and quoted
-/// paths are skipped.
+/// is taken from the `objects` directory; blank lines and `#` comments are
+/// skipped. A line starting with `"` is a C-style quoted path, as git reads
+/// it (see [`unquote`]); a malformed one is [`Fail::Corrupt`], never skipped.
 fn alternates(objects_dir: &Path, budget: &mut Budget) -> Result<Vec<PathBuf>, Fail> {
     let path = objects_dir.join("info").join("alternates");
     let Some(bytes) = read_capped(&path, MAX_ALTERNATES_BYTES, budget)? else {
         return Ok(Vec::new());
     };
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('"'))
-        .map(|l| objects_dir.join(l))
-        .collect())
+    let mut out = Vec::new();
+    for line in bytes.split(|&b| b == b'\n') {
+        let line = line.trim_ascii();
+        if line.is_empty() || line[0] == b'#' {
+            continue;
+        }
+        let raw = if line[0] == b'"' {
+            unquote(line).ok_or(Fail::Corrupt)?
+        } else {
+            line.to_vec()
+        };
+        out.push(objects_dir.join(path_from(raw)?));
+    }
+    Ok(out)
+}
+
+#[cfg(unix)]
+fn path_from(raw: Vec<u8>) -> Result<PathBuf, Fail> {
+    use std::os::unix::ffi::OsStringExt;
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(raw)))
+}
+
+#[cfg(not(unix))]
+fn path_from(raw: Vec<u8>) -> Result<PathBuf, Fail> {
+    String::from_utf8(raw)
+        .map(PathBuf::from)
+        .map_err(|_| Fail::Corrupt)
+}
+
+/// Decodes one C-style quoted string (`"..."`) the way git does: the escapes
+/// `\a \b \f \n \r \t \v \\ \"` and three-digit octal `\ooo` (up to `\377`).
+/// Only whitespace may follow the closing quote. `None` for an unterminated
+/// string, an unknown escape, a NUL, or trailing text.
+fn unquote(line: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 1;
+    loop {
+        let c = *line.get(i)?;
+        i += 1;
+        match c {
+            b'"' => {
+                return line[i..].iter().all(u8::is_ascii_whitespace).then_some(out);
+            }
+            b'\\' => {
+                let e = *line.get(i)?;
+                i += 1;
+                out.push(match e {
+                    b'a' => 7,
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'v' => 11,
+                    b'\\' | b'"' => e,
+                    b'0'..=b'3' => {
+                        let rest = line.get(i..i + 2)?;
+                        if !rest.iter().all(|d| (b'0'..=b'7').contains(d)) {
+                            return None;
+                        }
+                        i += 2;
+                        let v = (e - b'0') * 64 + (rest[0] - b'0') * 8 + (rest[1] - b'0');
+                        if v == 0 {
+                            return None;
+                        }
+                        v
+                    }
+                    _ => return None,
+                });
+            }
+            _ => out.push(c),
+        }
+    }
 }
 
 /// The packs in `objects_dir/pack`, in name order. Only names are listed;
@@ -560,7 +627,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             object_dirs(&objects, &mut Budget::new(1 << 20)),
-            Ok(vec![objects.clone(), objects.join("../other/objects")])
+            Ok(vec![
+                objects.clone(),
+                objects.join("../other/objects"),
+                objects.join("quoted")
+            ])
         );
         let _ = fs::remove_dir_all(&dir);
     }
@@ -637,6 +708,38 @@ mod tests {
         fs::write(pack.join("a.idx"), b"junk").unwrap();
         fs::write(pack.join("a.pack"), b"junk").unwrap();
         assert_eq!(packs(&dir).unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quoted_paths_decode_like_gits_c_style_quoting() {
+        assert_eq!(unquote(b"\"a b\""), Some(b"a b".to_vec()));
+        assert_eq!(unquote(b"\"a\\040b\" "), Some(b"a b".to_vec()));
+        assert_eq!(
+            unquote(b"\"t\\tn\\n\\\\q\\\"\""),
+            Some(b"t\tn\n\\q\"".to_vec())
+        );
+        assert_eq!(unquote(b"\"\\303\\251\""), Some("é".as_bytes().to_vec()));
+        // Unterminated, unknown escape, short octal, NUL, trailing text.
+        for bad in [
+            &b"\"abc"[..],
+            b"\"\\q\"",
+            b"\"\\04\"",
+            b"\"\\000\"",
+            b"\"a\"b",
+        ] {
+            assert_eq!(unquote(bad), None, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn a_malformed_quoted_alternate_is_an_error_not_a_skip() {
+        let dir = scratch("alt_bad_quote");
+        let objects = dir.join("objects");
+        fs::create_dir_all(objects.join("info")).unwrap();
+        fs::write(objects.join("info/alternates"), "\"unterminated\n").unwrap();
+        let mut b = Budget::new(1 << 20);
+        assert_eq!(object_dirs(&objects, &mut b), Err(Fail::Corrupt));
         let _ = fs::remove_dir_all(&dir);
     }
 }

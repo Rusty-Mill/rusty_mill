@@ -516,4 +516,30 @@ mod tests {
             .contains("budget"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn an_object_only_in_a_quoted_alternate_is_found() {
+        let root =
+            std::env::temp_dir().join(format!("rusty_git_quoted_alt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The base's directory name needs quoting: it holds a space.
+        let base = root.join("a b");
+        let clone = root.join("clone");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(clone.join("objects/info")).unwrap();
+        let oid = write_object(&base, ObjectKind::Blob, b"only in the alternate").unwrap();
+        assert!(matches!(
+            read_object(&clone, &oid),
+            Err(ObjectError::NotFound(_))
+        ));
+        std::fs::write(
+            clone.join("objects/info/alternates"),
+            "# unquoted and comment lines still work\n\"../../a\\040b/objects\"\n",
+        )
+        .unwrap();
+        let (kind, content) = read_object(&clone, &oid).unwrap();
+        assert_eq!(kind, ObjectKind::Blob);
+        assert_eq!(content, b"only in the alternate");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
