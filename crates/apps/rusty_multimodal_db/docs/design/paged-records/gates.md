@@ -10,13 +10,15 @@ before phase 3 merges.
 
 ## Status
 
-**The reference numbers are not recorded yet.** The read gate (G2) drops the
-page cache with `posix_fadvise(DONTNEED)` and the RAM gate (G4) is defined on
-Linux RSS, so the reference run belongs on a Linux machine with a real disk.
-Which machine is the owner's call (asked in the project thread; serv is the
-recommendation). The table at the end holds smoke numbers from a Windows
-workstation. They show that the harness works, and they are not the gate
-reference.
+**The reference machine is serv** (owner decision, 2026-11-29, project
+thread). The read gate (G2) drops the page cache with
+`posix_fadvise(DONTNEED)` and the RAM gate (G4) is defined on Linux RSS, so
+the reference run belongs on Linux with a real disk, and phase 3's segment
+numbers are measured on the same machine.
+
+**The reference numbers are not recorded yet.** The table at the end holds
+smoke numbers from a Windows workstation. They show that the harness works,
+and they are not the gate reference.
 
 ## Harness
 
@@ -39,27 +41,31 @@ Elsewhere G2 rounds are reported as warm and G4 as unavailable.
 
 ## Running the reference baseline
 
-On the reference machine, from the repository root, with
-`PAGED_BENCH_DIR` on a real disk (not tmpfs):
+On serv, from a checkout of this branch (or `main` once it merges), with
+`PAGED_BENCH_DIR` on a real disk (not tmpfs). Run it in `tmux` or under
+`nohup`: G1 at a million records takes hours. Each command appends to
+`gates-run.txt`, which is what gets pasted below:
 
 ```sh
 export PAGED_BENCH_DIR=/path/on/real/disk
 # G1: about 1,000,000 fsyncs per store at `sync`, so expect hours.
 VS_SQLITE_SIZES=10000,100000,1000000 VS_SQLITE_RUNS=5 \
-  cargo bench -p rusty_multimodal_db_engine --bench vs_sqlite
+  cargo bench -p rusty_multimodal_db_engine --bench vs_sqlite 2>&1 | tee -a gates-run.txt
 # G2: pick PAGED_G2_RECORDS so 1 KiB x records exceeds RAM (SQLite only;
 # the map layout cannot hold a working set larger than RAM).
 PAGED_GATES=g2 PAGED_G2_STORES=sqlite PAGED_G2_RECORDS=<n> PAGED_G2_GETS=10000 PAGED_RUNS=5 \
-  cargo bench -p rusty_multimodal_db_engine --bench paged_gates
+  cargo bench -p rusty_multimodal_db_engine --bench paged_gates 2>&1 | tee -a gates-run.txt
 # G3 and G4.
 PAGED_GATES=g3,g4 PAGED_G3_SIZES=15000,1000000 PAGED_G4_RECORDS=1000000 PAGED_RUNS=5 \
-  cargo bench -p rusty_multimodal_db_engine --bench paged_gates
+  cargo bench -p rusty_multimodal_db_engine --bench paged_gates 2>&1 | tee -a gates-run.txt
 PAGED_G3_SIZES=15000,1000000 PAGED_RUNS=5 \
-  cargo run --release -p rusty_multimodal_db --example paged_gate_memory_open
+  cargo run --release -p rusty_multimodal_db --example paged_gate_memory_open 2>&1 | tee -a gates-run.txt
+{ git rev-parse --short HEAD; df -T "$PAGED_BENCH_DIR" | tail -1; free -g | head -2; date -u; } | tee -a gates-run.txt
 ```
 
-Record the output below with the machine line each run prints, the commit
-(`git rev-parse --short HEAD`), the filesystem, and the date.
+The last line records the commit, filesystem, RAM and date. For G2, pick
+`<n>` from the RAM `free -g` shows: records x 1 KiB must exceed it (for
+64 GiB, about 70,000,000).
 
 ## Reference baseline (map layout)
 
