@@ -1,7 +1,7 @@
 # #1236: re-create dedup-manager with INTENT.md 0.1.1-stage1 (self-contained)
 
 Paste everything below into Claude Code on BaileyAi. Nano approved the 0.1.1-stage1
-text and the #1236 design on 2026-11-29 (D265 to D268), and chose to replace the root
+text and the #1236 design on 2026-11-29 (D265 to D267 and D273), and chose to replace the root
 commit (D266).
 
 ---
