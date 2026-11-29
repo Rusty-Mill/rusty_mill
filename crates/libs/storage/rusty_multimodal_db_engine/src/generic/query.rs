@@ -15,6 +15,72 @@ pub trait GetById<R: Record> {
     fn get(&self, id: R::Id) -> Option<R>;
 }
 
+/// Look up a record by id where the read itself can fail (paged-records
+/// design §8.4, `PAGED-FR-004`, ADR-0139). A read error is always `Err`:
+/// never `None`, never a panic. `Ok(None)` means the id has no record.
+///
+/// There is deliberately no blanket impl from [`GetById`] and no default
+/// that calls `get`: a store whose reads cannot fail implements both
+/// (its `try_get` is `Ok(self.get(id))`, which is exact), and a store
+/// whose reads can fail (phase 3's segment store) implements only this
+/// one. Every layer forwards `try_get` whenever its inner store has it,
+/// so a stack over a fallible store exposes no infallible `get` at all.
+pub trait TryGetById<R: Record> {
+    /// The record with `id`, `Ok(None)` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the store's read failed with; a store whose reads cannot
+    /// fail never returns `Err`.
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, crate::durability::DurabilityError>;
+}
+
+/// One sequential pass over every live record, each overlaid with every
+/// slot-backed value the stack holds: exactly what [`TryGetById::try_get`]
+/// through the same stack would return for each id (paged-records design
+/// §7.7). Layer constructors build from it (`from_inner`, `try_new`), so
+/// each layer sees what its inner stack returns, and a store can serve it
+/// without a lookup per id.
+pub trait ForEachRecord<R: Record> {
+    /// Call `f` once for every live record, in unspecified order. The
+    /// first `Err`, from a read or from `f`, stops the pass and is
+    /// returned.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the store, or whatever `f` returned.
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), crate::durability::DurabilityError>,
+    ) -> Result<(), crate::durability::DurabilityError>;
+}
+
+/// The default [`ForEachRecord`] pass: [`AllIds::all_ids`], then
+/// [`TryGetById::try_get`] for each (paged-records design §7.7). A store
+/// with a cheaper sequential pass overrides it.
+///
+/// # Errors
+///
+/// As [`ForEachRecord::for_each_overlaid`].
+pub fn for_each_by_id<S, R>(
+    store: &S,
+    f: &mut dyn FnMut(R) -> Result<(), crate::durability::DurabilityError>,
+) -> Result<(), crate::durability::DurabilityError>
+where
+    R: Record,
+    S: AllIds<R> + TryGetById<R> + ?Sized,
+{
+    for id in store.all_ids() {
+        // `&self` holds the store still, so an id `all_ids` returned has
+        // a record; `None` here would mean a racing writer, which the
+        // borrow rules out.
+        if let Some(record) = store.try_get(id)? {
+            f(record)?;
+        }
+    }
+    Ok(())
+}
+
 /// Add one record to the store at runtime (`INS-FR-001`, ADR-0046,
 /// `docs/design/SERVER-INSERT-DESIGN.md`) — the first mutation of the
 /// record *set* this library has ever had; every earlier write changed
