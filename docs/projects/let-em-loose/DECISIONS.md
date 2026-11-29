@@ -245,6 +245,7 @@ Precise contracts used by this guide:
 | D253 | #1642: the end-to-end run is a separate $0 run that seeds an escalation in `/srv/lel/bbp` with `1166-seed-inbox.sh`, approved by Nano from claude.ai; #1318 and the D132 guard unchanged | [stated] 2026-11-28 (1642, 1646) |
 | D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
 | D266 | #1642: the D252 exposure is authorised as Tailscale Funnel on BaileyAi (loopback board; only `/mcp`, `/health` and OAuth routes published) plus the `claims` guard; `verify` (D213) and the anchor timer (D214) not covered | [stated] 2026-11-29 (1642) |
+| D267 | #1646: `1646-e2e-run.sh` calls `1166-seed-inbox.sh` unchanged and sources `1092-board-lib.sh` with its own task `lel-1646-e2e` and marker; `--check` is a read-only read-back | [default] 2026-11-29 (1646) |
 
 ## D1. Lenses, not stages
 
@@ -2421,3 +2422,12 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [stated] · remind-me: mem_fea5841be4894537b5cf347c56a9d80d
 **Key.** lel:1642:host-exposure-funnel-authorised
 **Source.** Nano tapped "Go: Tailscale Funnel on BaileyAi" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VZjsnuvshs5iuACLRECSk8` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:22:32Z. The card (read by the expert) asked "Go ahead with exposing the BaileyAi inbox board to claude.ai, and how?". The option's consequence read "Board stays on loopback; Funnel publishes only /mcp, /health and the OAuth routes at baileyai's ts.net name. Also installs the claims guard. You run the script." The coordinator relayed the tap as a verified platform tap. Satisfies D252's host authorisation; D128; D213, D214 and D224 stay open for `verify` and the timer. Numbered D266 because the other open branches (PRs #1966 and #1967) take D255-D265 after renumbering.
+
+## D267. #1646: the seeded end-to-end script reuses the 1166 seed and 1092 fixture library without editing them
+
+**Decision.** `1646-e2e-run.sh` runs on BaileyAi under its own task `lel-1646-e2e` in `/srv/lel/bbp` (D253). It calls `1166-seed-inbox.sh DIR TASK BRIEF` unchanged. It sources `1092-board-lib.sh` and sets `FIXTURE_TASK=lel-1646-e2e` after the source, with its own marker file, so the 1092 fixture and its marker are untouched. It prints its own instruction (Approve A2 from claude.ai) in place of the seed script's "Tap Reject" line. `--check` writes nothing. It confirms through `bbp why --claim` that A2 has a human approve by Nano's principal and is Accepted, that no budget was added (D35, irreversible approval), and that A2 has left `bbp inbox`.
+**Why.** It reuses tested code without editing approved runbooks, and a per-run task and marker keep the 1092 library's one-task guarantee. It is the most reversible choice.
+**Rejected.** Editing `1166-seed-inbox.sh` or `1092-board-lib.sh` (both belong to approved runbooks); reusing the `lel-1092-fixture` task.
+**Tag.** [default] · remind-me: mem_4f62036fd52a40c39b1c06bb117c35ed
+**Key.** lel:1646:e2e-script-reuse
+**Source.** let-em-loose-expert, 2026-11-29, for the coordinator's #1646 script plan; `1092-board-lib.sh` (`FIXTURE_TASK`, `fixture_plan`), `1166-seed-inbox.sh` (args, A2), D35, D253.
