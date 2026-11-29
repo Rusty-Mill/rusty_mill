@@ -32,6 +32,20 @@ no lc 'LISTEN 0 128 0.0.0.0:8787 0.0.0.0:*'
 no lc $'LISTEN 0 128 127.0.0.1:8787 0.0.0.0:*\nLISTEN 0 128 100.64.0.7:8787 0.0.0.0:*'
 no lc ''
 
+# ---- agent_state: the real settings_get classification
+as_() { agent_state "$1" <<<"$2"; }
+eq "$(as_ no '{"agents":[{"actor":"first-admin"}]}')" absent "a successful lookup without the agent is absent"
+eq "$(as_ no '{"agents":[]}')" absent "an empty agents list is absent"
+eq "$(as_ yes '{"agents":[{"actor":"lel-inbox"}]}')" present "agent and token file is present"
+eq "$(as_ no '{"agents":[{"actor":"lel-inbox"}]}')" orphan "agent without token file is orphan"
+eq "$(as_ empty '{"agents":[{"actor":"lel-inbox"}]}')" orphan "agent with an empty token file is orphan"
+eq "$(as_ yes '{"agents":[]}')" stale "token file without agent is stale"
+no as_ no '{"error":"forbidden"}'
+no as_ no '{"agents":null}'
+no as_ no 'not json'
+no as_ no ''
+no as_ maybe '{"agents":[]}'
+
 # ---- serve_state: the full config, not just the handler paths
 cfg() {   # cfg PATHS... -> the config this script makes for those mounts
   local p h='{}'
@@ -72,9 +86,10 @@ hook_guard()         { CALLS+=(guard); [ -z "$FAIL_GUARD" ]; }
 hook_issuer_append() { CALLS+=(issuer); ENV_ISSUER=$1; }
 hook_restart()       { CALLS+=(restart); }
 hook_meta()          { jq -nc --arg i "$ENV_ISSUER" '{issuer: $i}'; }
-hook_agent_state() {
+hook_agent_state() {   # the real classifier over a settings_get-shaped body
   [ -z "$LOOKUP_FAIL" ] || return 1
-  case $AGENT$TOK in 11) echo present ;; 00) echo absent ;; 10) echo orphan ;; 01) echo stale ;; esac
+  local a='[{"actor":"first-admin"}]'; [ "$AGENT" = 0 ] || a='[{"actor":"first-admin"},{"actor":"lel-inbox"}]'
+  agent_state "$([ "$TOK" = 1 ] && echo yes || echo no)" <<<"{\"agents\":$a}"
 }
 hook_agent_add() { CALLS+=(agent); AGENT=1; [ -n "$ADD_NOFILE" ] || TOK=1; [ -z "$ADD_FAIL" ]; }
 hook_mount() {   # MOUNT_THEN_FAIL: the mount lands but exits non-zero; STATUS_DOWN after it: status unreadable
@@ -156,7 +171,7 @@ for k in LOOKUP_FAIL orphan stale ADD_FAIL ADD_NOFILE; do
   case $k in orphan) AGENT=1 ;; stale) TOK=1 ;; *) printf -v "$k" 1 ;; esac
   no run
   eq "${#MOUNTED[@]}" 0 "credential case $k publishes nothing"
-  case $k in LOOKUP_FAIL|orphan|stale) eq "$(mints)" 0 "credential case $k mints nothing" ;; esac
+  case $k in LOOKUP_FAIL|orphan|stale) eq "$(writes)" 0 "credential case $k refuses before any write" ;; esac
 done
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

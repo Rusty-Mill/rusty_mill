@@ -51,15 +51,11 @@ hook_restart() {
   sudo journalctl -u mill-board -n 30 --no-pager; return 1
 }
 hook_meta() { curl -fsS -m 5 -H "Host: $NAME" "http://$BOARD_ADDR/.well-known/oauth-authorization-server"; }
-hook_agent_state() {   # present | absent | orphan | stale; exit 1 when either lookup fails (never a guess)
-  local agents has file
+hook_agent_state() {   # agent_state over settings_get and the token file; exit 1 when either read fails
+  local agents file
   agents=$(api settings_get '{}') || return 1
-  has=$(jq -er --arg a "$CONNECTOR_AGENT" 'if (.agents | type) == "array" then any(.agents[]; .actor == $a) else error end' \
-    <<<"$agents") || return 1
   file=$(sudo sh -c "if test -s '$TOKEN_FILE'; then echo yes; elif test -e '$TOKEN_FILE'; then echo empty; else echo no; fi") || return 1
-  case $has/$file in
-    true/yes) echo present ;; false/no) echo absent ;; true/*) echo orphan ;; false/*) echo stale ;; *) return 1 ;;
-  esac
+  agent_state "$file" <<<"$agents"
 }
 hook_agent_add() {   # an admin-role agent (inbox_list/inbox_act need admin); its token goes to a mill-board 0600 file
   local body
@@ -74,7 +70,7 @@ hook_code() {
   echo "$c"
 }
 
-expose_run || die "nothing this run published is left public (see above)"
+expose_run || die "the run stopped; the lines above say what, if anything, is still public"
 cat <<EOF
 
 Published: https://$NAME/mcp  (the UI, /api and settings stay on loopback)
