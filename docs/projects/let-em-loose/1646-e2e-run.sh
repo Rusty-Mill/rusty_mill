@@ -41,8 +41,8 @@ host_check "$(hostname)" "$LEL_HOST" || die "wrong host"
 [ "$(basename "$(readlink -f /opt/lel/current)")" = "$SHA" ] || die "/opt/lel/current is not this checkout ($SHA)"
 curl -fsS -m 2 "http://$HTTP/health" >/dev/null || die "the inbox board is not answering on $HTTP"
 sudo grep -q '^MILL_BOARD_ISSUER=https://' "$STATE/board.env" || die "no OAuth issuer: run 1645-expose-inbox.sh first"
-TOKEN=${MB_TOKEN:-$(sudo cat "$STATE/settings/first-admin.token" 2>/dev/null || true)}
-[ -n "$TOKEN" ] || die "no admin token: set MB_TOKEN to an admin token of this board"
+TOKEN=${MB_TOKEN-}   # the connector's own credential, never the bootstrap admin token (#1645)
+[ -n "$TOKEN" ] || die "set MB_TOKEN to the lel-inbox token: MB_TOKEN=\$(sudo cat $STATE/settings/lel-inbox.token) bash $0"
 hook_api() {   # hook_api OP JSON -> the result body; the token stays in a header file descriptor
   curl -fsS -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
     -H 'Content-Type: application/json' -d "$2" "http://$HTTP/api/$1"

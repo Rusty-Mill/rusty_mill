@@ -5,13 +5,13 @@ Status: 2026-11-29, ready once this PR is merged and `1645-expose-inbox.sh` has 
 ## Before you start (Nano)
 - `1645-expose-inbox.sh` passed and the **LEL inbox** connector is added in claude.ai.
 - `/opt/lel/current` is built from this checkout, and the toy tree from `1166-smoke-run.sh` is in `/srv/lel/toy`.
-- The board's admin token is in `/var/lib/mill-board/settings/first-admin.token`, or you set `MB_TOKEN`.
+- The script uses the connector's own `lel-inbox` credential from #1645, never the bootstrap admin token: start each command below with `MB_TOKEN=$(sudo cat /var/lib/mill-board/settings/lel-inbox.token)`.
 
 ## Run (on BaileyAi as baileyrd)
-1. **Seed:** `bash docs/projects/let-em-loose/1646-e2e-run.sh`
+1. **Seed:** `MB_TOKEN=$(sudo cat /var/lib/mill-board/settings/lel-inbox.token) bash docs/projects/let-em-loose/1646-e2e-run.sh`
    It opens task `lel-1646-e2e` from the toy intent, assigns the toy roster, seeds A2 (it escalates "Irreversible"), adds a card on the inbox board and links it, and prints the inbox row. A rerun picks up where it stopped (`/var/lib/lel-deploy/1646-e2e.json`).
 2. **Approve, from claude.ai** (phone or desktop, no SSH): ask Claude to run `inbox_list` on the LEL inbox connector, then `inbox_act` on the `lel-1646-e2e` row with action `approve`: first with `dry_run: true`, then the same `rev` for real. If it answers `stale_rev`, re-read the list and start again; never resend.
-3. **Check:** `bash docs/projects/let-em-loose/1646-e2e-run.sh --check`
+3. **Check:** `MB_TOKEN=$(sudo cat /var/lib/mill-board/settings/lel-inbox.token) bash docs/projects/let-em-loose/1646-e2e-run.sh --check`
    Read-only apart from its marker: the board and `bbp inbox` show nothing open for the task, and `bbp why --claim` shows A2's last step as a human accept with its budget unchanged.
 
 ## Done when
