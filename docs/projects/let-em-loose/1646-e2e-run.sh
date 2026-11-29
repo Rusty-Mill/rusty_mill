@@ -62,7 +62,7 @@ if [ "$MODE" = --check ]; then
   hook_marker() { marker; }
   hook_board_list() { hook_api inbox_list '{}'; }
   hook_bbp_rows() { bbp_inbox_rows; }
-  hook_why_claims() { $R "$BIN/bbp" why --dir "$D" --task "$TASK" --claim "$1"; echo; $R "$BIN/bbp" claims --dir "$D" --task "$TASK"; }
+  hook_why_claims() { $R "$BIN/bbp" why --dir "$D" --task "$TASK" --claim "$1" && echo && $R "$BIN/bbp" claims --dir "$D" --task "$TASK"; }
   check_run || die "the read-back failed (see above)"
   exit 0
 fi

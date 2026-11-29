@@ -27,18 +27,21 @@ eq "$(task_rows lel-1646-e2e <<<'[{"task":"lel-1646-e2e"},{"task":"other"}]')" 1
 eq "$(task_rows lel-1646-e2e <<<'[]')" 0 "task_rows on an empty inbox"
 
 # ---- check_run: read-only, and it claims only what it read
+SENT=$(mktemp); trap 'rm -f "$SENT"' EXIT
 reset() {
   MK='{"task":"lel-1646-e2e","a2":7,"budget":8,"card":12,"state":"linked"}'; BOARD='[]'; BROWS=0
-  WHY=$(why "$(step Accepted '{"Human":{"accept":true}}')"); CL=$(claims Accepted 8); WRITES=0
+  WHY=$(why "$(step Accepted '{"Human":{"accept":true}}')"); CL=$(claims Accepted 8)
+  FAIL_BOARD=; FAIL_BBP=; FAIL_WHY=; : >"$SENT"
 }
 hook_marker() { echo "$MK"; }
-hook_board_list() { echo "$BOARD"; }
-hook_bbp_rows() { echo "$BROWS"; }
-hook_why_claims() { printf '%s\n%s\n' "$WHY" "$CL"; }
-hook_marker_write() { WRITES=$((WRITES + 1)); }   # must never be called by --check
-hook_api() { WRITES=$((WRITES + 1)); }
+hook_board_list() { echo "$BOARD"; [ -z "$FAIL_BOARD" ]; }
+hook_bbp_rows() { echo "$BROWS"; [ -z "$FAIL_BBP" ]; }
+hook_why_claims() { printf '%s\n%s\n' "$WHY" "$CL"; [ -z "$FAIL_WHY" ]; }
+# Any write from --check lands in a file, so it survives the $(...) subshell; none must happen.
+hook_marker_write() { echo "marker_write" >>"$SENT"; return 1; }
+hook_api() { echo "api $1" >>"$SENT"; return 1; }
 reset; out=$(check_run 2>&1) && echo "ok   check_run passes on an approved A2" || { echo "FAIL check_run: $out"; fails=$((fails + 1)); }
-eq "$WRITES" 0 "check_run writes nothing (no marker write, no board call)"
+eq "$(wc -l <"$SENT" | tr -d ' ')" 0 "check_run writes nothing (no marker write, no board call)"
 grep -q '^=== READ-BACK OK' <<<"$out" && echo "ok   it reports a read-back, not a PASS" || { echo "FAIL no READ-BACK line"; fails=$((fails + 1)); }
 grep -q 'Not checked: who approved, or that it went through the claude.ai connector' <<<"$out" \
   && echo "ok   it names the actor and claude.ai path as not checked" || { echo "FAIL actor/path not named"; fails=$((fails + 1)); }
@@ -51,5 +54,10 @@ reset; BOARD='[{"task":"lel-1646-e2e"}]'; no cr
 reset; BROWS=1; no cr
 reset; WHY=$(why "$(step Accepted '{"AcceptLine":{"accept_at":12,"support_authors":2,"min_authors":2}}')"); no cr
 reset; CL=$(claims Accepted 9); no cr
+# A read that fails after printing a plausible body is refused, not trusted.
+reset; FAIL_BOARD=1; no cr
+reset; FAIL_BBP=1; no cr
+reset; FAIL_WHY=1; no cr
+reset; BOARD='not json'; no cr
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

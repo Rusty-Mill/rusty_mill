@@ -19,20 +19,25 @@ approved_check() {
 # task_rows TASK < inbox_list JSON: how many open rows the board shows for TASK.
 task_rows() { jq --arg t "$1" '[.[] | select(.task == $t)] | length'; }
 
-# check_run: the --check read-back. Read hooks only (the caller defines them; there is no write hook):
+# check_run: the --check read-back. Read hooks only (the caller defines them; there is no write hook). A read that
+# exits non-zero is refused even if it printed something that parses:
 #   hook_marker (the seed marker JSON), hook_board_list (inbox_list JSON), hook_bbp_rows (bbp inbox row count),
 #   hook_why_claims A2 (`bbp why --claim A2`, a newline, `bbp claims`).
 # It reports exactly what it read. BBP records that the task's human principal accepted A2, not who or through
 # which client, so the actor and the claude.ai path are named as not checked: they need the operator's evidence.
 check_run() {
-  local m a2 budget task card
+  local m a2 budget task card list rows body
   m=$(hook_marker) && [ -n "$m" ] || { echo "refused: no seed marker: run the seed step first" >&2; return 1; }
   a2=$(jq -er .a2 <<<"$m" 2>/dev/null) && budget=$(jq -er .budget <<<"$m") && task=$(jq -er .task <<<"$m") \
     || { echo "refused: the seed marker lacks task, a2 or budget" >&2; return 1; }
   card=$(jq -r '.card // "none"' <<<"$m")
-  [ "$(hook_board_list | task_rows "$task")" = 0 ] || { echo "refused: the board still shows an open row for $task" >&2; return 1; }
-  [ "$(hook_bbp_rows)" = 0 ] || { echo "refused: bbp inbox still has an escalation for $task" >&2; return 1; }
-  hook_why_claims "$a2" | approved_check "$a2" "$budget" || return 1
+  list=$(hook_board_list) || { echo "refused: inbox_list failed" >&2; return 1; }
+  rows=$(task_rows "$task" <<<"$list" 2>/dev/null) || { echo "refused: inbox_list is not a JSON list" >&2; return 1; }
+  [ "$rows" = 0 ] || { echo "refused: the board still shows an open row for $task" >&2; return 1; }
+  rows=$(hook_bbp_rows) || { echo "refused: bbp inbox failed" >&2; return 1; }
+  [ "$rows" = 0 ] || { echo "refused: bbp inbox still has an escalation for $task" >&2; return 1; }
+  body=$(hook_why_claims "$a2") || { echo "refused: bbp why or bbp claims failed" >&2; return 1; }
+  approved_check "$a2" "$budget" <<<"$body" || return 1
   cat <<EOT
 === READ-BACK OK (card #$card, task $task, A2 msg $a2)
 Checked: no open row for $task on the inbox board or in bbp inbox; A2's last step is a BBP Human accept
