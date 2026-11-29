@@ -85,8 +85,8 @@
 
 use super::mmap_field::MmapFieldValue;
 use super::query::{
-    AllIds, Children, Compact, Delete, FilterEq, GetById, Insert, Link, Neighbors, Replace,
-    ScanField, UpdateField,
+    AllIds, Children, Compact, Delete, FilterEq, ForEachRecord, GetById, Insert, Link, Neighbors,
+    Replace, ScanField, TryGetById, UpdateField,
 };
 use super::slot_file::SlotFile;
 use super::store::Flush;
@@ -166,16 +166,20 @@ where
     /// Returns [`DurabilityError::Io`] if the parent can't be created, the
     /// file can't be created/sized/mapped, or the initial flush fails.
     pub fn create(inner: S, records: &[R], path: &Path) -> Result<Self, DurabilityError> {
-        let file = SlotFile::create(
-            path,
-            records
-                .iter()
-                .map(|record| (record.id(), record.scannable_value())),
-        )?;
-        let position_index = records
+        Self::create_from_pairs(inner, &slot_pairs(records), path)
+    }
+
+    /// [`Self::create`] from the `(id, value)` pairs to seed, in slot order.
+    fn create_from_pairs(
+        inner: S,
+        pairs: &[(R::Id, R::ScanValue)],
+        path: &Path,
+    ) -> Result<Self, DurabilityError> {
+        let file = SlotFile::create(path, pairs.iter().copied())?;
+        let position_index = pairs
             .iter()
             .enumerate()
-            .map(|(position, record)| (record.id(), position))
+            .map(|(position, (id, _))| (*id, position))
             .collect();
         Ok(Self {
             inner,
@@ -201,6 +205,16 @@ where
     /// if the slot data isn't a whole number of this layer's slots. Every
     /// failure returns before any slot is appended.
     pub fn open(inner: S, records: &[R], path: &Path) -> Result<Self, DurabilityError> {
+        Self::open_from_pairs(inner, &slot_pairs(records), path)
+    }
+
+    /// [`Self::open`] reconciling against `(id, value)` pairs: each pair
+    /// is a live record and the value that seeds a slot it lacks.
+    fn open_from_pairs(
+        inner: S,
+        records: &[(R::Id, R::ScanValue)],
+        path: &Path,
+    ) -> Result<Self, DurabilityError> {
         let mut file = SlotFile::open(path)?;
         if file.trailing_partial_bytes() != 0 {
             return Err(DurabilityError::SlotWidthMismatch {
@@ -212,23 +226,19 @@ where
         let persisted = file.committed_pairs();
 
         let mut position_index = HashMap::with_capacity(records.len());
-        let mut missing: Vec<&R> = Vec::new();
-        for record in records {
-            match persisted.get(&record.id()) {
+        let mut missing: Vec<(R::Id, R::ScanValue)> = Vec::new();
+        for &(id, value) in records {
+            match persisted.get(&id) {
                 Some(&(position, _)) => {
-                    position_index.insert(record.id(), position);
+                    position_index.insert(id, position);
                 }
-                None => missing.push(record),
+                None => missing.push((id, value)),
             }
         }
         if !missing.is_empty() {
-            let positions = file.append_committed_slots(
-                missing
-                    .iter()
-                    .map(|record| (record.id(), record.scannable_value())),
-            )?;
-            for (record, position) in missing.iter().zip(positions) {
-                position_index.insert(record.id(), position);
+            let positions = file.append_committed_slots(missing.iter().copied())?;
+            for ((id, _), position) in missing.iter().zip(positions) {
+                position_index.insert(*id, position);
             }
         }
 
@@ -237,6 +247,106 @@ where
             position_index,
             file,
             _marker: PhantomData,
+        })
+    }
+}
+
+/// The file constructors over the inner store's own records
+/// ([`ForEachRecord::for_each_overlaid`], paged-records design §7.7)
+/// instead of a caller's slice. Only `(id, value)` pairs are kept while
+/// building, never the records.
+impl<S, R, Marker> MmapScanned<S, R, Marker>
+where
+    R: ScannableField<Marker> + SchemaTag,
+    R::Id: MmapFieldValue,
+    R::ScanValue: MmapFieldValue,
+    S: ForEachRecord<R>,
+{
+    /// [`Self::create`], seeded from `inner`'s records in pass order.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store, or as [`Self::create`].
+    pub fn create_from_inner(inner: S, path: &Path) -> Result<Self, DurabilityError> {
+        let pairs = inner_pairs(&inner)?;
+        Self::create_from_pairs(inner, &pairs, path)
+    }
+
+    /// [`Self::open`], reconciled against `inner`'s records.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store, or as [`Self::open`].
+    pub fn open_from_inner(inner: S, path: &Path) -> Result<Self, DurabilityError> {
+        let pairs = inner_pairs(&inner)?;
+        Self::open_from_pairs(inner, &pairs, path)
+    }
+}
+
+/// `(id, value for Marker)` pairs, the only thing the file constructors need.
+type SlotPairs<R, Marker> = Vec<(<R as Record>::Id, <R as ScannableField<Marker>>::ScanValue)>;
+
+/// Each record's id and its value for `Marker`, in slice order.
+fn slot_pairs<R, Marker>(records: &[R]) -> SlotPairs<R, Marker>
+where
+    R: ScannableField<Marker>,
+{
+    records
+        .iter()
+        .map(|record| (record.id(), record.scannable_value()))
+        .collect()
+}
+
+/// [`slot_pairs`] over `inner`'s pass.
+fn inner_pairs<S, R, Marker>(inner: &S) -> Result<SlotPairs<R, Marker>, DurabilityError>
+where
+    R: ScannableField<Marker>,
+    S: ForEachRecord<R>,
+{
+    let mut pairs = Vec::new();
+    inner.for_each_overlaid(&mut |record| {
+        pairs.push((record.id(), record.scannable_value()));
+        Ok(())
+    })?;
+    Ok(pairs)
+}
+
+// Forwarding impl with this layer's overlay, exactly as `GetById` below.
+impl<S, R, Marker> TryGetById<R> for MmapScanned<S, R, Marker>
+where
+    R: ScannableField<Marker>,
+    R::Id: MmapFieldValue,
+    R::ScanValue: MmapFieldValue,
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        let Some(mut record) = self.inner.try_get(id)? else {
+            return Ok(None);
+        };
+        if let Some(&position) = self.position_index.get(&id) {
+            record.set_scannable_value(self.file.read_value(position));
+        }
+        Ok(Some(record))
+    }
+}
+
+// The inner pass with this layer's own overlay applied (design §7.7).
+impl<S, R, Marker> ForEachRecord<R> for MmapScanned<S, R, Marker>
+where
+    R: ScannableField<Marker>,
+    R::Id: MmapFieldValue,
+    R::ScanValue: MmapFieldValue,
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(&mut |mut record| {
+            if let Some(&position) = self.position_index.get(&record.id()) {
+                record.set_scannable_value(self.file.read_value(position));
+            }
+            f(record)
         })
     }
 }
