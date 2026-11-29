@@ -63,7 +63,8 @@ digests and hardware facts are also on #1319 and #600.
 - OS: Fedora Linux 44 (Server Edition), kernel 7.3.6-200.fc44.x86_64.
 - Data disk: xfs on the LVM root volume, a single 1.9T SSD (non-rotational). The only I/O option is
   `relatime`. Disk model: pending. The report left it blank because the LVM volume has no model of
-  its own; the script now looks up the physical disk under the mount.
+  its own; the script now looks up the physical disk under the mount, and reports `unknown` for any fact
+  lsblk can't give.
 - Free space: 1,139,785,269,248 bytes before and 586,380,484,608 after. That is 553,404,784,640 bytes
   used against 552,975,188,401 planned, so filesystem overhead was about 0.4 GB.
 
@@ -76,7 +77,7 @@ digests and hardware facts are also on #1319 and #600.
 | `seed1319-scale1.0` | 78,377 | 8,902 | 502,685,355,413 | `4bb65c3775c0f7983e860ffd9f7260d55192d83e166bd4076b6144a3d22f2219` | 4,080 s | 996 s |
 
 Plan time rounded to 0 s for both. Verify ran with a warm page cache, so its times are information
-only. Write times are generation cost, not a `perf` measurement: the full tree wrote at about
-123 MB/s against about 347 MB/s for the slice, which is expected once the writes exceed the
-31 GiB of RAM. The delta has not been applied, and both trees and their manifests stay in place for
+only. Write times are generation cost, not a `perf` measurement. The full tree wrote at about
+123 MB/s and the slice at about 347 MB/s. Both trees are larger than the 31 GiB of RAM, and one write
+per size does not isolate why the rates differ, so no cause is claimed. The delta has not been applied, and both trees and their manifests stay in place for
 the `perf` runs.

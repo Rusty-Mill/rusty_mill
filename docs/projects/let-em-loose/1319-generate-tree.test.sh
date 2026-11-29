@@ -77,13 +77,15 @@ cat >"$B/findmnt" <<'STUB'
 case $2 in SOURCE) echo /dev/stubdisk1 ;; TARGET) echo /mnt/secret-share ;; FSTYPE) echo nfs4 ;;
   OPTIONS) echo rw,noatime,addr=10.9.8.7,username=someone,compress=zstd:3 ;; esac
 STUB
-# An LVM root, as on BaileyAi: only the physical disk at the bottom of the chain has a model.
+# lsblk modes: an LVM root as on BaileyAi (only the physical disk at the bottom has a model), a source
+# with no physical ancestor and no model, or lsblk failing outright.
 cat >"$B/lsblk" <<'STUB'
 #!/bin/sh
+case "${STUB_LSBLK:-lvm}" in fail) exit 1 ;; none) case "$*" in *-dnPo*) echo 'MODEL="" SIZE="1T" ROTA="0" TRAN=""' ;; esac; exit 0 ;; esac
 case "$*" in
   *-slnpo*) printf '/dev/mapper/vg-root lvm\n/dev/nvme0n1p3 part\n/dev/nvme0n1 disk\n' ;;
-  *-dno*/dev/nvme0n1) echo "StubModel 1T 0 nvme" ;;
-  *-dno*) echo " 1T 0 " ;;
+  *-dnPo*/dev/nvme0n1) echo 'MODEL="StubModel   " SIZE="1T" ROTA="0" TRAN="nvme"' ;;
+  *-dnPo*) echo 'MODEL="" SIZE="1T" ROTA="0" TRAN=""' ;;
 esac
 STUB
 cat >"$R/target/release/lel-treegen" <<'STUB'
@@ -102,17 +104,26 @@ stubbed() { # NAME FREE BYTES WANT_SUBSTRING WANT_WRITE(yes|no)
   if [[ $out == *"$4"* ]] && [ "$wrote" = "$5" ] && [ ! -e "$W/data/lel-1319/seed1319-scale0.1" ]; then echo "ok   $1"
   else echo "FAIL $1: want '$4' and write=$5, got write=$wrote"; sed 's/^/       /' <<<"$out"; bad=1; fi
 }
-report_case() { # NAME: the report from the last stubbed run keeps only role and I/O options
+report_case() { # NAME WANT_DATA_DISK: the last stubbed run's report keeps only role and I/O options
   r=$(cat "$W"/home/lel-1319/report-*.txt 2>/dev/null)
   if [ -n "$r" ] && [[ $r != *secret-share* && $r != *10.9.8.7* && $r != *someone* && $r != *"$W"* ]] \
     && [[ $r == *"data_mount: the data disk"* && $r == *"data_fstype: nfs4"* ]] \
-    && [[ $r == *"data_mount_io_options: noatime,compress=zstd:3"* && $r == *"data_disk: StubModel 1T 0 nvme"* ]]; then echo "ok   $1"
+    && [[ $r == *"data_mount_io_options: noatime,compress=zstd:3"* ]] \
+    && grep -qxF "data_disk: $2" <<<"$r"; then echo "ok   $1"
   else echo "FAIL $1"; sed 's/^/       /' <<<"$r"; bad=1; fi
 }
 stubbed "nominal check refuses first"                 50000000000 1 "STOP: $W/data has 50000000000 bytes free" no
 stubbed "nominal pass, actual plan too big: no tree" 100000000000 90000000000 "STOP: the plans hold 90000000000 bytes" no
 stubbed "nominal pass, actual plan fits: writes"     100000000000 50000000000 "need_with_delta_and_margin: 60500000000" yes
-report_case "report holds no mount path, address, user or local path"
+report_case "report holds no mount path, address, user or local path" "model=StubModel size=1T rota=0 tran=nvme"
+# Hardware facts are informational: when lsblk finds no disk or fails, the report says so and the run goes on.
+export STUB_LSBLK=none
+stubbed "lsblk finds no physical disk: still writes"  100000000000 50000000000 "need_with_delta_and_margin" yes
+report_case "no physical disk: model reads unknown" "model=unknown size=1T rota=0 tran=unknown"
+export STUB_LSBLK=fail
+stubbed "lsblk fails: still writes"                   100000000000 50000000000 "need_with_delta_and_margin" yes
+report_case "lsblk failing: every disk fact reads unknown" "model=unknown size=unknown rota=unknown tran=unknown"
+unset STUB_LSBLK
 
 # The pre-flight is read-only: whatever it concludes here (CI checkouts are not on origin/main),
 # it creates nothing under HOME or the data dir and does not fetch.

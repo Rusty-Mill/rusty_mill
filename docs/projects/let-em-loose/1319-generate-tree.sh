@@ -103,12 +103,18 @@ done
 (set -o noclobber && : >"$REPORT") || die "$REPORT appeared since the pre-flight"
 src=$(findmnt -no SOURCE -T "$DATA")
 # The physical disk(s) under the mount: a partition, LVM or dm-crypt source has no model of its own.
-disks=$(lsblk -slnpo NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort -u)
-disk_facts() {
-  local d out=""
-  for d in ${disks:-$src}; do out+="${out:+; }$(lsblk -dno MODEL,SIZE,ROTA,TRAN "$d" 2>/dev/null | tr -s ' ' | sed 's/^ //')"; done
-  echo "${out:-unknown}"
+# These facts are informational: if lsblk fails or finds nothing, the report says unknown and the run goes on.
+disks=$(lsblk -slnpo NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort -u) || disks=""
+disk_fact() { # DEVICE: model, size, rotational flag and transport, each "unknown" when lsblk can't say
+  local pairs key value out=""
+  pairs=$(lsblk -dnPo MODEL,SIZE,ROTA,TRAN "$1" 2>/dev/null) || pairs=""
+  for key in MODEL SIZE ROTA TRAN; do
+    value=$(sed -n "s/.*$key=\"\([^\"]*\)\".*/\1/p" <<<"$pairs" | sed 's/ *$//')
+    out+="${out:+ }${key,,}=${value:-unknown}"
+  done
+  echo "$out"
 }
+disk_facts() { local d out=""; for d in ${disks:-$src}; do out+="${out:+; }$(disk_fact "$d")"; done; echo "$out"; }
 # The mount path stays on this terminal. The report names the mount by its role, and keeps only mount
 # options that change I/O behaviour: raw options can carry hosts, addresses or user names.
 echo "data mount (shown here only, not in the report): $(findmnt -no TARGET -T "$DATA")"
