@@ -246,6 +246,12 @@ Precise contracts used by this guide:
 | D251 | #1318: jailed Claude builders get writable CLI state from a per-session `CLAUDE_CONFIG_DIR` in the run dir, with only `.credentials.json` linked read-only; amends how D166 delivers the login | [stated] 2026-11-28 (1318, 600) |
 | D270 | #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`; absent, no skills are served | [stated] 2026-11-28 (1381) |
 | D271 | #1381: a gateway skill pack is a Factory `domains.json` token; its files are the knowledge and standards files the map lists; URI `skill://<token>/<path>` | [stated] 2026-11-29 (1381) |
+| D252 | #1642: claude.ai, voice and rusty_term reach the inbox through the existing BaileyAi inbox board, exposed over HTTPS with OAuth as a second connector; the exposure still needs host authorisation | [stated] 2026-11-28 (1642) |
+| D253 | #1642: the end-to-end run is a separate $0 run that seeds an escalation in `/srv/lel/bbp` with `1166-seed-inbox.sh`, approved by Nano from claude.ai; #1318 and the D132 guard unchanged | [stated] 2026-11-28 (1642, 1646) |
+| D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
+| D268 | #1642: the D252 exposure is authorised as Tailscale Funnel on BaileyAi (loopback board; only `/mcp`, `/health` and OAuth routes published) plus the `claims` guard; `verify` (D213) and the anchor timer (D214) not covered | [stated] 2026-11-29 (1642) |
+| D269 | #1646: `1646-e2e-run.sh` calls `1166-seed-inbox.sh` unchanged and sources `1092-board-lib.sh` with its own task `lel-1646-e2e` and marker; `--check` is a read-only read-back | [default] 2026-11-29 (1646) |
+| D272 | #1642: the inbox connector signs in as a named agent `lel-inbox` (role human, holds admin) minted over loopback; first-admin.token stays bootstrap-only; #1646 requires `MB_TOKEN` | [default] 2026-11-29 (1642, 1645, 1646) |
 
 ## D1. Lenses, not stages
 
@@ -2437,3 +2443,57 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [stated] · remind-me: mem_ac98c8807fb442869bab217204cce943
 **Key.** lel:1381:pack-is-domain-token
 **Source.** Nano tapped option "A domains.json token" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M6zM6WxLgxzostvxHPcVBM` ("What is a skill pack for the gateway (Factory knowledge is flat files)?") in the same thread, at 2026-11-29T02:43:32Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE A in `1381-skill-libraries.md`. It confirms D207, amends `726-sandbox-design.md` §8 as above, and reverses no [stated] or [agreed] entry.
+
+## D252. #1642: the inbox is reached through the existing BaileyAi inbox board, exposed as a second claude.ai connector
+
+**Decision.** claude.ai, voice and rusty_term reach the Let Em Loose inbox through the existing inbox Mill Board on BaileyAi (`127.0.0.1:8787`, D175). It gets HTTPS (Tailscale Funnel or a reverse proxy), OAuth and `MILL_BOARD_ALLOWED_HOSTS`, and is added as a second claude.ai connector. rusty_term may reach it over the tailnet. This needs no code change. Cards stay on the live board, and D175's two boards, D35 and D132's guard stand. The tap chooses the route. It does not authorise the exposure: putting BaileyAi's board on the internet is a host change, ask-first under D128, and it waits for Nano to authorise it by name (as in D224). The live board's "no BBP host" refusal may point to the inbox connector; that wording is a later default.
+**Why.** It adds no code and no new trust path into `orch-runner`; only the exposure is a host change. claude.ai connectors are called from Anthropic's cloud, so tailnet-only access is not enough for them.
+**Rejected.** b) The live board on remindme proxying to BaileyAi (a remote BBP path, a new design and a public API change, close to D175's rejected option a). c) Moving the live board to BaileyAi (reverses D175).
+**Tag.** [stated] · remind-me: mem_dd3449d7e08545d99f156b57408776b2
+**Key.** lel:1642:inbox-reach-baileyai-connector
+**Source.** Nano tapped "Expose BaileyAi inbox as connector" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4WtYrC4dBqRQ8fMJb5vJ9Zy` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-28T04:59:30Z. The card (read by the expert) asked "How should claude.ai, voice and rusty_term reach the Let Em Loose inbox?". The option's consequence read "No code change; inbox board on BaileyAi gets HTTPS (Funnel or proxy) plus OAuth as a second claude.ai connector. Host change you authorise." The coordinator relayed the tap as a verified platform tap; the expert did not see the tap itself. Answers the expert's #1642 escalation. Design note `1642-end-to-end-wiring.md`, PR #1964. Within D175; no D-entry reversed. Renumbered D228, then D244, then D252: each earlier number was also used by another open branch (#1236, #1380 and others); open branches held up to D251 on 2026-11-29.
+
+## D253. #1642: the end-to-end run is a separate $0 run, with an escalation seeded in `/srv/lel/bbp`
+
+**Decision.** #1642's end-to-end run gets its real escalation from a separate $0 run. An escalation is seeded in `/srv/lel/bbp` with `1166-seed-inbox.sh`, and Nano approves it from claude.ai through the inbox connector (`inbox_act`, with the D35 fence and `dry_run` first). The #1318 toy run stays as written in its own BBP dir (D167). The D132 guard keeps its single `--dir`. The run waits for the D252 exposure, which still needs host authorisation. The seeding and every other step on BaileyAi go to Nano as a paste-ready prompt (D94). It makes no paid call.
+**Why.** It costs nothing, leaves the approved #1318 runbook and the guard alone, and still proves a real approval through `inbox_act` from claude.ai.
+**Rejected.** b) Amending the #1318 runbook so the paid toy task opens in `/srv/lel/bbp`. c) Widening the D132 guard to accept the toy run's dir.
+**Tag.** [stated] · remind-me: mem_d0bc58be65bf4acbb08ae5ecd4d11e83
+**Key.** lel:1642:e2e-run-seeded-zero-cost
+**Source.** Nano tapped "Separate $0 run in /srv/lel/bbp" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4HYs5CFAzPB8Gw89Y1qCyNU` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-28T13:19:56Z. The card (read by the expert) asked "How should the end-to-end run get a real escalation into the inbox?". The option's consequence read "Leave #1318 as written; seed an escalation in /srv/lel/bbp with 1166-seed-inbox.sh and you approve it from claude.ai. No cost." The coordinator relayed the tap as a verified platform tap. Answers the expert's #1642 run escalation. Cards #1642 and #1646; PR #1964. Within D35, D132, D167 and D252; reverses nothing.
+
+## D254. #1642: the end-to-end wiring design note is approved
+
+**Decision.** Nano approved `1642-end-to-end-wiring.md` (PR #1964, head 11790e85e) as written, which satisfies D25 for #1642 and its slices. That approval does not authorise exposing the BaileyAi inbox board over HTTPS. D252 keeps that host change separate, so it still waits for Nano's go-ahead naming it (D128, D224). Other ask-first items (paid calls, schema or API changes) and the review and merge rules are unchanged. The D253 run stays $0 and goes to Nano as a paste-ready prompt (D94).
+**Why.** He answered a request for "your design approval of the note"; the note itself says the pick of route does not authorise the exposure.
+**Rejected.** Reading "approved" as also authorising the BaileyAi exposure.
+**Tag.** [stated] · remind-me: mem_b4beaea8195e4bd3bf046a45875cd9af
+**Key.** lel:1642:design-approved
+**Source.** Nano, "approved", message `cmsg_01WgyiM31RsSnZTgNuPX2VE4XJLmeEgLpB8SQ4NK9Md7rp` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:21:09Z. The expert read the message: its author is Nano. It answered the coordinator's request for "your design approval of the note". Numbered D254 because open branches hold up to D251 and D252-D253 are this thread's #1642 entries.
+
+## D268. #1642: the BaileyAi inbox exposure is authorised as Tailscale Funnel, with the `claims` guard; `verify` and the anchor timer are not
+
+**Decision.** Nano authorises the host change D252 kept separate. The BaileyAi inbox board keeps its `127.0.0.1:8787` bind. Tailscale Funnel publishes only `/mcp`, `/health` and the OAuth routes claude.ai sign-in needs, at BaileyAi's `ts.net` name. The same deploy installs the guard line admitting `claims` (D220). Nano runs the script, which is a paste-ready prompt (D94). Not covered: the D213 `verify` line and the D214 anchor timer (`MILL_BOARD_BBP_ANCHOR_SECS`). Each still needs his own authorisation, which D224 kept separate. So the guard this deploy installs admits `inbox|human|claims` only. If the script reinstalls the repo's guard, it must strip `verify`, until Nano authorises that line by name.
+**Why.** It has the fewest moving parts: no Cloudflare configuration, the board keeps its loopback bind, and the path mounts expose only what claude.ai sign-in needs. The card named Funnel and the `claims` guard and nothing else. D213 and D214 each require an explicit authorisation.
+**Rejected.** b) A Cloudflare Tunnel hostname (`inbox` under the existing domain via cloudflared, with board.baileyfam.us's path allowlist; needs dashboard steps). c) Not yet (script and PR only).
+**Tag.** [stated] · remind-me: mem_fea5841be4894537b5cf347c56a9d80d
+**Key.** lel:1642:host-exposure-funnel-authorised
+**Source.** Nano tapped "Go: Tailscale Funnel on BaileyAi" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VZjsnuvshs5iuACLRECSk8` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:22:32Z. The card (read by the expert) asked "Go ahead with exposing the BaileyAi inbox board to claude.ai, and how?". The option's consequence read "Board stays on loopback; Funnel publishes only /mcp, /health and the OAuth routes at baileyai's ts.net name. Also installs the claims guard. You run the script." The coordinator relayed the tap as a verified platform tap. Satisfies D252's host authorisation; D128; D213, D214 and D224 stay open for `verify` and the timer. Renumbered from D266 to D268: #1966 holds D261-D266 under the cross-thread split, and #1967 holds D255-D260.
+
+## D269. #1646: the seeded end-to-end script reuses the 1166 seed and 1092 fixture library without editing them
+
+**Decision.** `1646-e2e-run.sh` runs on BaileyAi under its own task `lel-1646-e2e` in `/srv/lel/bbp` (D253). It calls `1166-seed-inbox.sh DIR TASK BRIEF` unchanged. It sources `1092-board-lib.sh` and sets `FIXTURE_TASK=lel-1646-e2e` after the source, with its own marker file, so the 1092 fixture and its marker are untouched. It prints its own instruction (Approve A2 from claude.ai) in place of the seed script's "Tap Reject" line. `--check` writes nothing. It confirms through `bbp why --claim` that A2 has a human approve by Nano's principal and is Accepted, that no budget was added (D35, irreversible approval), and that A2 has left `bbp inbox`.
+**Why.** It reuses tested code without editing approved runbooks, and a per-run task and marker keep the 1092 library's one-task guarantee. It is the most reversible choice.
+**Rejected.** Editing `1166-seed-inbox.sh` or `1092-board-lib.sh` (both belong to approved runbooks); reusing the `lel-1092-fixture` task.
+**Tag.** [default] · remind-me: mem_4f62036fd52a40c39b1c06bb117c35ed
+**Key.** lel:1646:e2e-script-reuse
+**Source.** let-em-loose-expert, 2026-11-29, for the coordinator's #1646 script plan; `1092-board-lib.sh` (`FIXTURE_TASK`, `fixture_plan`), `1166-seed-inbox.sh` (args, A2), D35, D253. Renumbered from D267 to D269 (D266 collision with #1966).
+
+## D272. #1642: the inbox connector uses a named `lel-inbox` agent credential, not the bootstrap admin token
+
+**Decision.** The claude.ai inbox connector on the BaileyAi board (D252, D268) signs in as a named agent, `lel-inbox`. Its role is `human`, which holds `admin`, because `inbox_list` and `inbox_act` need the admin capability. `1645-expose-inbox.sh` mints it over loopback `/api/settings_agent_add` and writes the token to `/var/lib/mill-board/settings/lel-inbox.token` (mill-board 0600). `first-admin.token` stays bootstrap-only: the script never deletes it, because deletion is ask-first and the choice is Nano's, and nothing in ordinary use reads it. `1646-e2e-run.sh` requires `MB_TOKEN` and has no bootstrap default. The credential can still change non-secret settings over MCP. The secret-bearing ops (`agent_add`, rotate, `github_set`) stay HTTP-only, and `/api` is not published on Funnel. Narrowing it further is Q69.
+**Why.** It answers the PR #1964 review ("Clarify the approved credential scope and avoid requiring a persistent bootstrap admin credential for ordinary connector use") with no code or API change, inside the D268 authorised deploy. A named agent can be removed and rotated.
+**Rejected.** Signing in with `first-admin.token`. A narrow `inbox` capability now: that is a public API and roles change (ask-first, new card; Q69). Deleting `first-admin.token` from the script.
+**Tag.** [default] · remind-me: mem_3876330b858c43f19173f45edf342842
+**Key.** lel:1642:connector-credential
+**Source.** let-em-loose-expert, 2026-11-29. Review comment 7250045510 on PR #1964 (2026-11-29T03:26Z, under the `baileyrd` login; author not established, D227 note). Built in 7b1a691f4 (#1645) and 0ac51fa98 (#1980). `rusty_mill_board` `api.rs` (the admin check on inbox ops), `settings.rs` `tools()` (HTTP-only secret ops).

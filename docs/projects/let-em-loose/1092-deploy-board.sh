@@ -156,6 +156,12 @@ for a in "$@"; do   # walks the args the way bbp's parser does: every --key take
 done
 exec /opt/lel/current/bin/bbp "$verb" --dir /srv/lel/bbp "$@"
 EOF
+# LEL_GUARD_VERIFY=0 installs the guard without `verify` (#1551): its host change needs Nano's own
+# authorisation (D213, D224), which the #1645 Funnel go-ahead does not give (D268).
+if [ "${LEL_GUARD_VERIFY:-1}" = 0 ]; then
+  sed -i 's/^case "${1-}" in inbox|human|claims|verify) ;;/case "${1-}" in inbox|human|claims) ;;/' "$TMP/guard"
+  grep -q '^case "${1-}" in inbox|human|claims) ;;' "$TMP/guard" || die "could not drop verify from the guard"
+fi
 printf '#!/bin/sh\nexec sudo -n -u orch-runner %s/mill-board-bbp-guard "$@"\n' "$LIBEXEC" >"$TMP/wrapper"
 printf 'mill-board ALL=(orch-runner) NOPASSWD: %s/mill-board-bbp-guard\n' "$LIBEXEC" >"$TMP/sudoers"
 sudo visudo -cf "$TMP/sudoers"
