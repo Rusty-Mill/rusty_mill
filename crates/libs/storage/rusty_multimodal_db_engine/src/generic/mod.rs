@@ -112,6 +112,10 @@ pub mod production;
 pub mod query;
 #[doc(hidden)]
 pub mod record_blob;
+// Paged-records phase 1 (ADR-0139): built and tested on its own, used by
+// no store until phase 3's `SegmentHeap`, hence the dead-code allowance.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod segment_log;
 #[doc(hidden)]
 pub mod slot_file;
 pub mod store;

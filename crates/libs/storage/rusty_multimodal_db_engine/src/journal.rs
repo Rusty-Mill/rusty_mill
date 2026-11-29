@@ -42,6 +42,7 @@
 //! before the last entry is corruption, and open refuses the journal.
 
 use crate::codec;
+use crate::durability::crc::crc32;
 use crate::durability::sync_parent_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -442,32 +443,6 @@ fn merge_max(into: &mut BTreeMap<String, u64>, from: &BTreeMap<String, u64>) {
     }
 }
 
-/// CRC-32 (IEEE 802.3, reflected), as zlib computes it.
-fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0u32; 256];
-        let mut n = 0;
-        while n < 256 {
-            let mut c = n as u32;
-            let mut k = 0;
-            while k < 8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-                k += 1;
-            }
-            table[n] = c;
-            n += 1;
-        }
-        table
-    };
-    !bytes.iter().fold(!0u32, |c, b| {
-        TABLE[((c ^ u32::from(*b)) & 0xFF) as usize] ^ (c >> 8)
-    })
-}
-
 /// Read a journal file whole, for tests that inspect its bytes.
 #[cfg(test)]
 fn read_all(path: &Path) -> Vec<u8> {
@@ -493,12 +468,6 @@ mod tests {
             .put("outbox", vec![n], vec![n])
             .delete("tags", vec![n]);
         batch
-    }
-
-    #[test]
-    fn crc32_matches_the_standard_check_value() {
-        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(crc32(b""), 0);
     }
 
     #[test]
