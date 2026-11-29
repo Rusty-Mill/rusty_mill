@@ -189,6 +189,8 @@ jobs:
       # The #1319 drive-stats script on temporary synthetic fixtures only: no real drive or NAS
       # (pwsh is preinstalled on GitHub-hosted Ubuntu; Windows path forms are tested as strings).
       - run: pwsh -NoProfile -File docs/projects/let-em-loose/1319-drive-stats.test.ps1
+      # The #1319 tree generation script's read-only pre-flight refusals (bash only: no build or tree).
+      - run: bash docs/projects/let-em-loose/1319-generate-tree.test.sh
 
   claude-hooks:
     # The remind-me cloud capture hook (.claude/hooks) is stdlib-only Python and its
