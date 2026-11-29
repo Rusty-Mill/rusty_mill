@@ -107,15 +107,24 @@ fn open_map(path: &Path) -> Result<(MemoryProductionStack, Index), DurabilityErr
 
 fn main() -> Result<(), DurabilityError> {
     let sizes = env_list("PAGED_G3_SIZES", &[15_000]);
-    let runs = env_list("PAGED_RUNS", &[1]).first().copied().unwrap_or(1).max(1);
+    let runs = env_list("PAGED_RUNS", &[1])
+        .first()
+        .copied()
+        .unwrap_or(1)
+        .max(1);
     println!(
         "machine: {} {}, {} logical CPUs",
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |n| n.get())
     );
-    println!("G3 open: server Memory stack + full-text (content, tags), median of {runs} clean open(s)");
-    println!("{:>9} {:<6} {:>9} {:>9}", "records", "store", "open ms", "docs");
+    println!(
+        "G3 open: server Memory stack + full-text (content, tags), median of {runs} clean open(s)"
+    );
+    println!(
+        "{:>9} {:<6} {:>9} {:>9}",
+        "records", "store", "open ms", "docs"
+    );
     for n in sizes {
         let dir = scratch(n);
         let path = dir.join("memories.mmap");
