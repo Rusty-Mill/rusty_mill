@@ -1,7 +1,8 @@
 # #1236 design: the dedup stage-1 holdout suite and protected test paths
 
-Status: **design for Nano's review**, 2026-11-28 (card #1236, epic #600). Nothing
-is built, generated or frozen until Nano approves this on the card (D25).
+Status: **approved by Nano 2026-11-29 (D268)**, with the intent text
+`1236/INTENT-0.1.1-stage1.draft.yaml` (sha256 `20928a70…`) and label `0.1.1-stage1`
+(D267). Card #1236, epic #600.
 Inputs: INTENT.md v0.1-stage1 (sha256 `79f66e7d…`, repo `dedup-manager`, HEAD
 `c0c83a95`, D179), D18, D37, D56, D63–D66, D134, D178, the #597 ground-truth
 design, `600-builder-session-design.md` (D66), `600-build-plan.md`, and
@@ -177,15 +178,11 @@ No Rust code changes. Slice 1 and 3 hand Nano paste-ready prompts in
 `/mnt/project-files/let-em-loose/1236/`; anything he types is bash (BaileyAi runs
 Fedora).
 
-## 9. For Nano
+## 9. Settled with Nano
 
-Settled: test seam (D265), toolchain (D263), holdout model (D264). Still open:
-
-1. **Approve the intent text** in `1236/INTENT-0.1.1-stage1.draft.yaml`.
-2. **Label.** a) `0.2-stage1` as on the card, with the deferred-scope intent becoming
-   v0.3; **b) `0.1.1-stage1`, keeping v0.2 for the deferred scope (recommended)**.
-3. **How it lands in `dedup-manager`.** Decided (D266, Nano 2026-11-29): replace the
-   root commit, so the repo again holds one commit with only the new INTENT.md.
+Test seam (D265), toolchain (D263), holdout model (D264), label `0.1.1-stage1` (D267),
+replace the root commit (D266), design and intent text approved (D268). The repo
+re-creation is `1236/recreate-repo-prompt.md`, which Nano runs on BaileyAi.
 
 Still open elsewhere: `taste: pending` in the intent, Q4 (golden sign-off, #1238)
 and Q37 (cleanup holdouts).

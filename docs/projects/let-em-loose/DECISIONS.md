@@ -247,6 +247,8 @@ Precise contracts used by this guide:
 | D264 | #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen3.6 fallback; the other model does the D261 leak review | [stated] 2026-11-28 (1236) |
 | D265 | #1236: tests reach the dedup app through a CLI line added in a new stage-1 intent version, which replaces v0.1-stage1 (supersedes D179's INTENT.md contents) | [stated] 2026-11-29 (1236) |
 | D266 | #1236: the new INTENT.md lands by re-creating dedup-manager with one commit holding only it; the v0.1-stage1 commit is deleted | [stated] 2026-11-29 (1236) |
+| D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
+| D268 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 
 ## D1. Lenses, not stages
 
@@ -1881,7 +1883,7 @@ The first three were approved first. The last three were added to Q35 after that
 **Rejected.** `~/repos/dedup-manager` (`orch-runner` may not be able to read it). Reusing `/srv/lel/experiment`. Adding a licence, .gitignore or README. Committing the fenced block.
 **Tag.** [stated] · remind-me: mem_422d9f277cd5480abbf0af36166202aa
 **Key.** lel:1234:experiment-repo-setup
-**Superseded in part.** D265 (2026-11-29): `INTENT.md` becomes a new stage-1 intent version (label still open). D266 (2026-11-29): the repo is re-created with one commit holding only that file, so the HEAD and sha256 above no longer apply once it lands. The rest of D179 stands.
+**Superseded in part.** D265 (2026-11-29): `INTENT.md` becomes intent 0.1.1-stage1 (D267, text approved in D268). D266 (2026-11-29): the repo is re-created with one commit holding only that file, so the HEAD and sha256 above no longer apply once it lands. The rest of D179 stands.
 **Source.** Nano tapped "Approve as proposed" on decision card cmsg_01WgyiM31RsSnZTgNuPX2VE43HJnfjiZdhexUAAkyR3gfC, 2026-11-25T15:51:36Z; proposal in the #1234 card comment of 2026-11-25.
 ## D177. #1404 build defaults from the recovered #600 design
 
@@ -2426,12 +2428,12 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 
 ## D265. #1236: the test seam is a CLI line in a new stage-1 intent version
 
-**Decision.** Holdout and golden tests reach the #600 stage-1 dedup app through one scriptable CLI line (scan, quarantine, purge, JSON output) plus its contract. Both go into a new stage-1 intent version, which replaces the 1872-byte v0.1-stage1 `INTENT.md`. D263's Rust line goes into the same revision. Builders still get the intent only (D18). This supersedes D179's repo contents only; the rest of D179 stands (repo name, path, owner, local-only, nothing else in the repo). Its label (0.1.1-stage1 or 0.2-stage1) and its text are still open with Nano; the text needs Nano's approval before anything is committed on BaileyAi.
+**Decision.** Holdout and golden tests reach the #600 stage-1 dedup app through one scriptable CLI line (scan, quarantine, purge, JSON output) plus its contract. Both go into a new stage-1 intent version, which replaces the 1872-byte v0.1-stage1 `INTENT.md`. D263's Rust line goes into the same revision. Builders still get the intent only (D18). This supersedes D179's repo contents only; the rest of D179 stands (repo name, path, owner, local-only, nothing else in the repo). Its label is 0.1.1-stage1 (D267), and Nano approved its text in D268.
 **Why.** It keeps D18 literal, keeps the words Nano's, and costs nothing while no task is open. v0.1 named no interface, so the tests had nothing to call.
 **Rejected.** A separate frozen `tests/frozen/SEAM.md` commit: it gives builders a second input and stretches D18. Testing through the web UI's HTTP API: that API is unspecified too, so the tests would have to guess at it.
 **Tag.** `[stated]` · `remind-me: mem_fc80655a40944fbeb597c0c9613165cb`
 **Key.** lel:1236:test-seam-intent-v0.2
-**Source.** Nano tapped option 0 "Intent v0.2 adds a CLI line" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4Ucj47bAUntXhEa9YQELeAd` ("How should holdout and golden tests reach the dedup app?"), 2026-11-29T02:20:22Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4LmHhsunHeBbwBezZZn6nh4`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 (`INTENT.md` contents); settles D263's placement. Before a task exists, the version label is a human label for the frozen input, not BBP's `intent_version` (D86 fold: 1 at `task_opened`, plus one per `intent_revised`). The first `bbp open` records `intent_version` 1 and emits no `intent_revised`. D178's line-keyed mapping file must be keyed to the new version's lines. The approved `600-builder-session-design.md` §1 ("first commit: v0.1-stage1 ... the `base`") is now read as "the new version's commit is the `base`". The label is open with Nano because #600's stage-1 comment of 2026-11-02 already reserved "intent v0.2" for the deferred scope (near-duplicates, merged files, cloud) as the intent-change test. How the file lands is D266.
+**Source.** Nano tapped option 0 "Intent v0.2 adds a CLI line" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4Ucj47bAUntXhEa9YQELeAd` ("How should holdout and golden tests reach the dedup app?"), 2026-11-29T02:20:22Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4LmHhsunHeBbwBezZZn6nh4`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 (`INTENT.md` contents); settles D263's placement. Before a task exists, the version label is a human label for the frozen input, not BBP's `intent_version` (D86 fold: 1 at `task_opened`, plus one per `intent_revised`). The first `bbp open` records `intent_version` 1 and emits no `intent_revised`. D178's line-keyed mapping file must be keyed to the new version's lines. The approved `600-builder-session-design.md` §1 ("first commit: v0.1-stage1 ... the `base`") is now read as "the new version's commit is the `base`". The label was settled in D267, because #600's stage-1 comment of 2026-11-02 already reserved "intent v0.2" for the deferred scope (near-duplicates, merged files, cloud) as the intent-change test. How the file lands is D266.
 
 ## D266. #1236: the new INTENT.md replaces the root commit of dedup-manager
 
@@ -2441,3 +2443,25 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** `[stated]` · `remind-me: mem_281ed2f8834947e3a33f14e08d573d2d`
 **Key.** lel:1236:intent-replaces-root-commit
 **Source.** Nano tapped option 0 "Replace the root commit" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4AKGY2La5KuuqZw1tg9vCVR` ("How should the new INTENT.md land in the dedup-manager repo?"), 2026-11-29T02:23:47Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4Cg6LMmQ7VmT4G73Pp4gLpM`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 in part (the commit and its digest). This is the approval the deletion needed under the ask-first rule.
+
+## D267. #1236: the seam revision of the intent is labelled 0.1.1-stage1
+
+**Decision.** The D265 revision of the dedup intent (CLI line, its contract, and D263's Rust line) is labelled `version: 0.1.1-stage1`. v0.2 stays reserved for the deferred scope (near-duplicates, merged files, cloud) that #600 planned on 2026-11-02 as the intent-change test. The label belongs to the frozen input. It is not BBP's `intent_version` (D86).
+**Why.** It keeps #600's 2026-11-02 numbering: this is a fix to stage 1 before any task exists, not the planned scope change.
+**Rejected.** 0.2-stage1, which would have pushed the deferred-scope intent to v0.3.
+**Tag.** `[stated]` · `remind-me: mem_d72178beb2a648458373dacd0c915f16`
+**Key.** lel:1236:intent-label-0.1.1-stage1
+**Source.** Nano tapped option 0 "0.1.1-stage1" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PcTeA1xn4LCAHVLWj8B9aU` ("Which version label does the seam revision of the intent get?"), 2026-11-29T02:44:01Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4NHzB12Nfe5irjbEA9rtLjW`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Settles the label left open in D265.
+
+## D268. #1236: the intent 0.1.1-stage1 text and the holdout suite design are approved
+
+**Decision.** Nano approved two documents, both at commit `b378a24d97a2954611b9c37b66cdebf26657a031`, which was pushed at 02:25:42Z, before the card was posted:
+- the intent 0.1.1-stage1 text, `docs/projects/let-em-loose/1236/INTENT-0.1.1-stage1.draft.yaml` (2555 bytes, sha256 `20928a7036f24e74e08a73fa8108ed582aed06e7382dfbc2dcda0a5101014bab`);
+- the #1236 holdout suite design, `docs/projects/let-em-loose/1236-holdout-suite-design.md` (sha256 `7b185d149dd42cc44ee7847e626f014415b30b368aa938a72f99bdea128dbd56`).
+
+This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt re-creates `dedup-manager` with that `INTENT.md` (D266); record the resulting bytes, HEAD and sha256 on #600 and #1234. Then comes the gpt-oss generator prompt (D264), and PR #1966 leaves draft. Review and merge rules still apply. Any change to the intent text after this is a new intent version.
+**Why.** D261 to D267 settled every #1236 design question. The approval fixes the exact intent bytes before the repo is re-created.
+**Rejected.** "Changes needed".
+**Tag.** `[stated]` · `remind-me: mem_6885fdfaa7b4414dab5c634735efd5ca`
+**Key.** lel:1236:intent-and-design-approved
+**Source.** Nano tapped option 0 "Approve both" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M7AftD5DZRrv2sBHFWAzT9` ("Approve the intent 0.1.1-stage1 text and the #1236 design?"), 2026-11-29T02:44:21Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4S1XvgMJZyZY9ir9v8yArgB`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. The byte count and sha256 were checked against `b378a24d`.
