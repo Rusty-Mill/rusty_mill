@@ -6,6 +6,13 @@
 //! the value to the agent (D107). The file sits outside every jail root, which
 //! `JailSpec::validate` checks again on the paths that are written. Only the
 //! `jti` and `sub` are ever logged.
+//!
+//! When the session ends, however it ends, the guard appends
+//! `{"jti":"<hex>","exp":<unix secs>}` to `<state>/tokens/revoked.jsonl`
+//! before removing the file (#1382 slice 3, D249, D250). The gateway's
+//! `lelPolicy.revoked` names that list; it refuses the token from then on and
+//! ends its sessions. The list is only appended to: a line past its `exp`
+//! names a token that is dead anyway, so nothing prunes it yet.
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::Write;
@@ -19,6 +26,9 @@ use rusty_codec::toml::TomlValue;
 
 /// The variable the agent receives the token in.
 pub const VAR: &str = "LEL_TOKEN";
+
+/// The revoked-token list's name, in `<state>/tokens/`.
+pub const REVOKED: &str = "revoked.jsonl";
 
 /// A lens policy file as far as the token needs it: its lens and digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +111,8 @@ pub struct Minted {
     pub token: String,
     pub jti: String,
     pub sub: String,
+    /// `exp`, Unix seconds: how long the revocation must be honoured.
+    pub exp: u64,
 }
 
 /// Mint the token for one builder session starting at `now` (Unix seconds)
@@ -136,6 +148,7 @@ pub fn mint_for(
         token,
         jti: claims.jti(),
         sub: claims.subject(),
+        exp: claims.expires_at(),
     })
 }
 
@@ -150,12 +163,16 @@ pub fn path(state: &Path, claim: &str, n: u32) -> PathBuf {
 }
 
 /// A session's token directory and file, created by this process and owned
-/// by it alone: dropping it removes exactly what [`acquire`] made, and
-/// nothing that was there before.
+/// by it alone: dropping it revokes the token written through it, then
+/// removes exactly what [`acquire`] made, and nothing that was there before.
 #[derive(Debug)]
 pub struct TokenFile {
     dir: PathBuf,
     file: PathBuf,
+    /// `<state>/tokens/revoked.jsonl`.
+    revoked: PathBuf,
+    /// The `jti` and `exp` of the token written, revoked on drop.
+    minted: Option<(String, u64)>,
     /// The handle `create_new` returned: writes go to the inode this guard
     /// created, never to whatever the path names later.
     handle: File,
@@ -167,19 +184,48 @@ impl TokenFile {
         &self.file
     }
 
-    /// Write the token through the handle this guard created.
-    pub fn write(&mut self, token: &str) -> Result<(), String> {
+    /// Write the token through the handle this guard created. It is marked
+    /// for revocation first, so even a failed write is revoked on drop.
+    pub fn write(&mut self, minted: &Minted) -> Result<(), String> {
+        self.minted = Some((minted.jti.clone(), minted.exp));
         self.handle
-            .write_all(token.as_bytes())
+            .write_all(minted.token.as_bytes())
             .and_then(|()| self.handle.sync_all())
             .map_err(|e| format!("{}: {e}", self.file.display()))
     }
 }
 
 impl TokenFile {
+    /// Revoke the token, then remove the file and directory. Both are tried
+    /// whatever the other does.
+    fn release(&self) -> Result<(), String> {
+        let errors: Vec<String> = [self.revoke(), self.remove()]
+            .into_iter()
+            .filter_map(Result::err)
+            .collect();
+        match errors.is_empty() {
+            true => Ok(()),
+            false => Err(errors.join("; ")),
+        }
+    }
+
+    /// Append the written token to the revoked list, in one write.
+    fn revoke(&self) -> Result<(), String> {
+        let Some((jti, exp)) = &self.minted else {
+            return Ok(());
+        };
+        let line = format!("{{\"jti\":\"{jti}\",\"exp\":{exp}}}\n");
+        let fail =
+            |e: std::io::Error| format!("{}: jti {jti} not revoked: {e}", self.revoked.display());
+        let mut list = open_revoked(&self.revoked).map_err(fail)?;
+        list.write_all(line.as_bytes())
+            .and_then(|()| list.sync_all())
+            .map_err(fail)
+    }
+
     /// Remove the file only if the path still names the inode this guard
     /// created, then the (then empty) directory.
-    fn release(&self) -> Result<(), String> {
+    fn remove(&self) -> Result<(), String> {
         let ours = self
             .handle
             .metadata()
@@ -211,6 +257,8 @@ impl Drop for TokenFile {
 }
 
 /// Claim the session's token directory and create an empty 0600 file in it.
+/// The revoked list beside the claim directories is created too, empty, so
+/// a gateway pointed at it can start before any token is revoked.
 ///
 /// The session directory (`<n>`, 0700) is created exclusively, so two
 /// attempts can never share it. One that already exists is never removed or
@@ -219,6 +267,15 @@ impl Drop for TokenFile {
 /// with its path. Nothing is cleaned up unless this call created it.
 pub fn acquire(file: &Path) -> Result<TokenFile, String> {
     acquire_with(file, create_token_file)
+}
+
+/// The revoked list, opened to append; created 0600 if missing.
+fn open_revoked(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
 }
 
 /// The 0600 `create_new` open [`acquire`] uses.
@@ -247,6 +304,11 @@ fn acquire_with(
         .mode(0o700)
         .create(claim_dir)
         .map_err(|e| format!("{}: {e}", claim_dir.display()))?;
+    let revoked = claim_dir
+        .parent()
+        .ok_or_else(|| format!("{}: no tokens directory", claim_dir.display()))?
+        .join(REVOKED);
+    open_revoked(&revoked).map_err(|e| format!("{}: {e}", revoked.display()))?;
     DirBuilder::new()
         .mode(0o700)
         .create(dir)
@@ -272,6 +334,8 @@ fn acquire_with(
     Ok(TokenFile {
         dir: dir.to_owned(),
         file: file.to_owned(),
+        revoked,
+        minted: None,
         handle,
     })
 }

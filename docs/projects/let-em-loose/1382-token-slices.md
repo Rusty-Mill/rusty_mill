@@ -50,6 +50,8 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    #1377 `session_ended` hook for their sessions. Entries past `exp` are ignored and can be pruned.
    **Ask-first:** the gateway needs a new config field naming the file, which is public API under §11
    but missing from §11's list. This slice brings it to Nano through the expert before any code.
+   *Answered:* Nano approved `lelPolicy.revoked` and a `rusty_mcp_server` call to end a revoked
+   token's sessions, failing closed (DECISIONS.md D249); implementation defaults are D250.
 4. **End-to-end** (after #1378, #1379, #1412's egress). A toy agent in `lel-jail` with a minted token:
    a tool call through the gateway succeeds; the same call with no token, a wrong-`aud` token, an
    expired token and a revoked token is refused; a direct connection to any other address fails
@@ -63,7 +65,7 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
 
 ## 3. Deltas from the design
 
-- **Revocation config field** (slice 3): ask-first, not listed in §11.
+- **Revocation config field** (slice 3): ask-first, not listed in §11. Answered by D249 (fail closed).
 - **No keygen code.** The key is a P-256 PKCS#8 PEM made with `openssl genpkey -algorithm EC
   -pkeyopt ec_paramgen_curve:P-256`; orch derives the JWKS entry with `jwk()`. Writing the key file on
   BaileyAi is a §11 host write and needs Nano's yes, given as a paste-ready prompt.

@@ -58,12 +58,12 @@ use rusty_mcp_proto::{
     ProtocolVersion, RequestId, RequestMeta, Wire,
 };
 use rusty_serve::{HeaderMap, Limits, Request, Response, SharedHandler};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The revision assumed when a request names none, per the 2025-06-18 spec.
 const FALLBACK_VERSION: &str = ProtocolVersion::V_2025_03_26;
@@ -190,6 +190,40 @@ impl HttpHandler {
         };
         self.respond(request, caller)
             .unwrap_or_else(|rejection| rejection)
+    }
+}
+
+impl HttpHandler {
+    /// Revoke the credential `principal` (a verified token's claims): end
+    /// every classic session it opened or sent a request on, and refuse it
+    /// any session from now on. Returns how many sessions ended.
+    ///
+    /// A credential is one token: its `jti` with its `iss`, else its whole
+    /// claims ([`credential_of`]). Sessions are bound to `iss` and `sub`, so a
+    /// refreshed token for the same subject is another credential: sessions
+    /// only it used stay open, and it may open more.
+    ///
+    /// Ending a session is what a `DELETE` does: requests still running under
+    /// it are cancelled, its push stream closes, and the server hears
+    /// [`session_ended`](crate::ToolSource::session_ended). Teardown and
+    /// admission agree: from the moment this takes the session table, a
+    /// session can be neither opened nor resumed with this credential, so a
+    /// request admitted before the revocation can't leave one behind.
+    /// Anonymous sessions are never matched.
+    pub fn revoke(&self, principal: &Value) -> usize {
+        let Some(credential) = credential_of(Some(principal)) else {
+            return 0;
+        };
+        let exp = principal
+            .get("exp")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX);
+        let gone = self.sessions.revoke(credential, exp);
+        for session in &gone {
+            session.cancel_all();
+            session.push.close();
+        }
+        gone.len()
     }
 }
 
@@ -325,6 +359,9 @@ struct Session {
     handle: ClassicSession,
     /// Who opened it ([`owner_of`]); only the same owner may use it.
     owner: Option<String>,
+    /// Every credential that opened it or sent a request on it
+    /// ([`credential_of`]), so revoking one ends it.
+    used_by: Mutex<HashSet<String>>,
     version: ProtocolVersion,
     client_info: Option<Implementation>,
     client_capabilities: Option<ClientCapabilities>,
@@ -385,11 +422,46 @@ fn owner_of(principal: Option<&Value>) -> Option<String> {
     }
 }
 
+/// The key of one credential: a token's `jti` (with its `iss`, which scopes
+/// it) when it has one, otherwise its whole claims. `None` when the host ran
+/// no auth. Prefixed like [`owner_of`], so the two forms never collide.
+fn credential_of(principal: Option<&Value>) -> Option<String> {
+    let principal = principal?;
+    match principal.get("jti").and_then(Value::as_str) {
+        Some(jti) => {
+            let iss = principal.get("iss").and_then(Value::as_str).unwrap_or("");
+            Some(format!("jti:{}:{iss}:{jti}", iss.len()))
+        }
+        None => Some(format!("claims:{}", principal.to_json_string())),
+    }
+}
+
+/// Who a request comes from, as sessions see it.
+struct Who {
+    /// [`owner_of`]: whose sessions it may use.
+    owner: Option<String>,
+    /// [`credential_of`]: which token it carries.
+    credential: Option<String>,
+}
+
+impl Who {
+    fn of(principal: Option<&Value>) -> Self {
+        Who {
+            owner: owner_of(principal),
+            credential: credential_of(principal),
+        }
+    }
+}
+
 /// The open classic sessions. Every way a session ends (`DELETE`, going
 /// idle) tells the server, so a source holding per-session state upstream can
 /// let it go ([`crate::ToolSource::session_ended`]).
 struct Sessions {
     map: Mutex<HashMap<String, Arc<Session>>>,
+    /// Revoked credentials and their `exp` (Unix seconds), refused any
+    /// session. Taken only while `map` is held, so a revocation and a lookup
+    /// never interleave.
+    revoked: Mutex<HashMap<String, u64>>,
     server: Arc<Server>,
 }
 
@@ -397,12 +469,14 @@ struct Sessions {
 enum OpenError {
     Full,
     NoRandom,
+    Revoked,
 }
 
 impl Sessions {
     fn new(server: Arc<Server>) -> Self {
         Sessions {
             map: Mutex::new(HashMap::new()),
+            revoked: Mutex::new(HashMap::new()),
             server,
         }
     }
@@ -419,10 +493,10 @@ impl Sessions {
     /// The live session `id`, refreshed; `None` if unknown, idle too long, or
     /// opened by another owner. The last looks exactly like the first, so a
     /// caller holding someone else's id learns nothing from it.
-    fn get(&self, id: &str, idle: Duration, owner: Option<&str>) -> Option<Arc<Session>> {
+    fn get(&self, id: &str, idle: Duration, who: &Who) -> Option<Arc<Session>> {
         let mut map = lock(&self.map);
         let session = map.get(id)?;
-        if session.owner.as_deref() != owner {
+        if session.owner != who.owner || self.is_revoked(who) {
             return None;
         }
         if session.idle_for() > idle {
@@ -432,7 +506,17 @@ impl Sessions {
             return None;
         }
         session.touch();
+        if let Some(credential) = &who.credential {
+            lock(&session.used_by).insert(credential.clone());
+        }
         Some(Arc::clone(session))
+    }
+
+    /// Whether `who`'s credential is revoked. Call with `map` held.
+    fn is_revoked(&self, who: &Who) -> bool {
+        who.credential
+            .as_ref()
+            .is_some_and(|c| lock(&self.revoked).contains_key(c))
     }
 
     fn open(
@@ -440,11 +524,14 @@ impl Sessions {
         version: ProtocolVersion,
         client: Option<InitializeParams>,
         push: Arc<Push>,
-        owner: Option<String>,
+        who: &Who,
         max: usize,
         idle: Duration,
     ) -> Result<(String, Arc<Session>), OpenError> {
         let mut map = lock(&self.map);
+        if self.is_revoked(who) {
+            return Err(OpenError::Revoked);
+        }
         if map.len() >= max {
             let expired: Vec<String> = map
                 .iter()
@@ -455,6 +542,10 @@ impl Sessions {
             drop(map);
             self.ended(gone);
             map = lock(&self.map);
+        }
+        // The sweep above let go of the lock: look again.
+        if self.is_revoked(who) {
+            return Err(OpenError::Revoked);
         }
         if map.len() >= max {
             return Err(OpenError::Full);
@@ -468,7 +559,8 @@ impl Sessions {
         };
         let session = Arc::new(Session {
             handle: ClassicSession::new(&id),
-            owner,
+            owner: who.owner.clone(),
+            used_by: Mutex::new(who.credential.iter().cloned().collect()),
             version,
             client_info,
             client_capabilities,
@@ -478,6 +570,30 @@ impl Sessions {
         });
         map.insert(id.clone(), Arc::clone(&session));
         Ok((id, session))
+    }
+
+    /// Refuse `credential` from now on, until its `exp` passes, and remove
+    /// every session it used.
+    fn revoke(&self, credential: String, exp: u64) -> Vec<Arc<Session>> {
+        let mut map = lock(&self.map);
+        {
+            let mut revoked = lock(&self.revoked);
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            // An expired token is refused by its host anyway.
+            revoked.retain(|_, exp| *exp >= now);
+            revoked.insert(credential.clone(), exp);
+        }
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, s)| lock(&s.used_by).contains(&credential))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let gone: Vec<Arc<Session>> = ids.iter().filter_map(|id| map.remove(id)).collect();
+        drop(map);
+        self.ended(gone.clone());
+        gone
     }
 
     /// Remove session `id` if `owner` opened it.
@@ -566,15 +682,14 @@ impl HttpHandler {
                 "not found",
             ));
         }
-        let owner = owner_of(caller.principal.as_ref());
-        let owner = owner.as_deref();
+        let who = Who::of(caller.principal.as_ref());
         if request.method == &Method::Delete {
             self.check_origin(request.headers)?;
-            return self.end_session(request.headers, owner);
+            return self.end_session(request.headers, who.owner.as_deref());
         }
         if request.method == &Method::Get {
             self.check_origin(request.headers)?;
-            return self.open_push_stream(request.headers, owner);
+            return self.open_push_stream(request.headers, &who);
         }
         if request.method != &Method::Post {
             let mut refusal = reject(
@@ -607,27 +722,24 @@ impl HttpHandler {
         }
         let header_version = self.header_version(headers)?;
         let message = parse_body(request.body)?;
-        let looked_up = self.session_of(headers, owner);
+        let looked_up = self.session_of(headers, &who);
         let has_session = matches!(looked_up, Ok(Some(_)));
         let modern =
             self.check_version_rules(headers, header_version.as_ref(), &message, has_session)?;
         // 2026-07-28 `_meta` requests are stateless: any session id is ignored.
         let session = if modern { None } else { looked_up? };
-        self.dispatch(message, header_version, modern, session, caller, owner)
+        self.dispatch(message, header_version, modern, session, caller, &who)
     }
 
     /// The session a request names, refused with `404` when it is unknown,
-    /// ended or another owner's (the spec's cue for a client to start over).
-    fn session_of(
-        &self,
-        headers: &HeaderMap,
-        owner: Option<&str>,
-    ) -> Result<Option<Arc<Session>>, Response> {
+    /// ended, another owner's or its credential is revoked (the spec's cue
+    /// for a client to start over).
+    fn session_of(&self, headers: &HeaderMap, who: &Who) -> Result<Option<Arc<Session>>, Response> {
         let Some(id) = headers.get("mcp-session-id") else {
             return Ok(None);
         };
         self.sessions
-            .get(id, self.config.session_idle, owner)
+            .get(id, self.config.session_idle, who)
             .map(Some)
             .ok_or_else(|| {
                 reject(
@@ -641,11 +753,7 @@ impl HttpHandler {
     /// `GET`: the standalone stream of the session's own notifications.
     /// `405` where there is nothing to push (no sessions, or a server that
     /// announces no changes), as the spec allows.
-    fn open_push_stream(
-        &self,
-        headers: &HeaderMap,
-        owner: Option<&str>,
-    ) -> Result<Response, Response> {
+    fn open_push_stream(&self, headers: &HeaderMap, who: &Who) -> Result<Response, Response> {
         if let (Some(replay), Some(id)) = (&self.replay, headers.get("last-event-id")) {
             if id.starts_with('s') {
                 return self.resume(replay, headers, id);
@@ -680,7 +788,7 @@ impl HttpHandler {
                 "the stream needs an Mcp-Session-Id header",
             ));
         }
-        let Some(session) = self.session_of(headers, owner)? else {
+        let Some(session) = self.session_of(headers, who)? else {
             return Err(not_offered());
         };
         let last = headers
@@ -863,7 +971,7 @@ impl HttpHandler {
         &self,
         reply: &Message,
         client: Option<InitializeParams>,
-        owner: Option<String>,
+        who: &Who,
     ) -> Result<Option<String>, Response> {
         let Message::Response { result, .. } = reply else {
             return Ok(None);
@@ -883,7 +991,7 @@ impl HttpHandler {
             ProtocolVersion::new(version),
             client,
             push,
-            owner,
+            who,
             self.config.max_sessions,
             self.config.session_idle,
         );
@@ -898,6 +1006,11 @@ impl HttpHandler {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ErrorCode::INTERNAL_ERROR,
                 "could not make a session id",
+            )),
+            Err(OpenError::Revoked) => Err(reject(
+                StatusCode::FORBIDDEN,
+                ErrorCode::INVALID_REQUEST,
+                "this credential has been revoked",
             )),
         }
     }
@@ -1042,7 +1155,7 @@ impl HttpHandler {
         modern: bool,
         session: Option<Arc<Session>>,
         caller: Caller,
-        owner: Option<&str>,
+        who: &Who,
     ) -> Result<Response, Response> {
         // What a request without `_meta` is taken to speak: its header, else
         // its session's revision, else the oldest revision that has no header.
@@ -1102,9 +1215,7 @@ impl HttpHandler {
                     _ => json_reply(status, &reply),
                 };
                 if is_initialize && !modern {
-                    if let Some(id) =
-                        self.open_session(&reply, init_params, owner.map(str::to_owned))?
-                    {
+                    if let Some(id) = self.open_session(&reply, init_params, who)? {
                         response = response.with_header(SESSION_HEADER, &id).map_err(|_| {
                             reject(
                                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1328,6 +1439,119 @@ mod owner_tests {
         let id = open(&h, None);
         assert_eq!(list(&h, &id, None), 200);
         assert_eq!(list(&h, &id, claims(A)), 404, "a token can't adopt it");
+    }
+
+    const REFRESHED: &str = r#"{"iss":"orch","sub":"p/c/lens/1","jti":"two"}"#;
+
+    #[test]
+    fn revoking_a_token_ends_the_sessions_it_used_and_no_others() {
+        let h = handler();
+        let opened = open(&h, claims(A));
+        let refreshed = open(&h, claims(REFRESHED));
+        let shared = open(&h, claims(REFRESHED));
+        assert_eq!(list(&h, &shared, claims(A)), 200, "A sends a request on it");
+        let b = r#"{"iss":"orch","sub":"p/c/lens/2","jti":"b"}"#;
+        let theirs = open(&h, claims(b));
+        let anonymous = open(&h, None);
+
+        assert_eq!(
+            h.revoke(&claims(A).unwrap()),
+            2,
+            "the one it opened, the one it used"
+        );
+        assert_eq!(list(&h, &opened, claims(REFRESHED)), 404);
+        assert_eq!(list(&h, &shared, claims(REFRESHED)), 404);
+        assert_eq!(
+            list(&h, &refreshed, claims(REFRESHED)),
+            200,
+            "same subject, another token: untouched"
+        );
+        assert_eq!(
+            list(&h, &theirs, claims(b)),
+            200,
+            "another subject is untouched"
+        );
+        assert_eq!(
+            list(&h, &anonymous, None),
+            200,
+            "so is a session with no principal"
+        );
+        assert_eq!(h.revoke(&claims(A).unwrap()), 0, "nothing left to end");
+    }
+
+    #[test]
+    fn a_revoked_token_can_neither_open_nor_resume_a_session() {
+        let h = handler();
+        let refreshed = open(&h, claims(REFRESHED));
+        h.revoke(&claims(A).unwrap());
+        let opened = send(&h, Method::Post, None, INIT, claims(A));
+        assert_eq!(
+            opened.status.as_u16(),
+            403,
+            "a request admitted earlier opens nothing"
+        );
+        assert!(opened.headers.get(SESSION_HEADER).is_none());
+        assert_eq!(
+            list(&h, &refreshed, claims(A)),
+            404,
+            "nor joins another's session"
+        );
+        assert_eq!(
+            list(&h, &refreshed, claims(REFRESHED)),
+            200,
+            "which stays open"
+        );
+        let stream = send(&h, Method::Get, Some(&refreshed), "", claims(A));
+        assert_eq!(stream.status.as_u16(), 404, "nor its stream");
+    }
+
+    #[test]
+    fn a_token_without_a_jti_is_revoked_by_its_whole_claims() {
+        let h = handler();
+        let board = r#"{"actor":"claude-cli","role":"builder"}"#;
+        let id = open(&h, claims(board));
+        assert_eq!(h.revoke(&claims(board).unwrap()), 1);
+        assert_eq!(list(&h, &id, claims(board)), 404);
+    }
+
+    #[test]
+    fn the_credential_forms_never_collide() {
+        assert_eq!(credential_of(None), None);
+        let a = credential_of(claims(r#"{"iss":"a:b","jti":"c"}"#).as_ref()).unwrap();
+        let b = credential_of(claims(r#"{"iss":"a","jti":"b:c"}"#).as_ref()).unwrap();
+        assert_ne!(a, b, "the issuer's length is part of the key");
+        let whole = credential_of(claims(r#"{"iss":"a"}"#).as_ref()).unwrap();
+        assert!(a.starts_with("jti:") && whole.starts_with("claims:"));
+    }
+
+    #[test]
+    fn ending_sessions_tells_the_server() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counting(Arc<AtomicUsize>);
+        impl crate::ToolSource for Counting {
+            fn tools(&self) -> Vec<Tool> {
+                Vec::new()
+            }
+            fn call(
+                &self,
+                _ctx: &crate::CallContext,
+                _call: &rusty_mcp_proto::CallToolParams,
+            ) -> Option<Result<CallToolResult, rusty_mcp_proto::ErrorData>> {
+                None
+            }
+            fn session_ended(&self, _session: &str) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let ended = Arc::new(AtomicUsize::new(0));
+        let server = Server::builder("owner", "1")
+            .tool_source(Counting(Arc::clone(&ended)))
+            .build()
+            .unwrap();
+        let h = HttpHandler::new(Arc::new(server), HttpConfig::default());
+        open(&h, claims(A));
+        assert_eq!(h.revoke(&claims(A).unwrap()), 1);
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
     }
 
     #[test]
