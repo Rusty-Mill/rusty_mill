@@ -61,10 +61,11 @@ digests and hardware facts are also on #1319 and #600.
 - CPU: AMD Ryzen AI Max+ 395 w/ Radeon 8060S, 32 threads.
 - RAM: 33,252,855,808 bytes (31 GiB).
 - OS: Fedora Linux 44 (Server Edition), kernel 7.3.6-200.fc44.x86_64.
-- Data disk: xfs on the LVM root volume, a single 1.9T SSD (non-rotational). The only I/O option is
-  `relatime`. Disk model: pending. The report left it blank because the LVM volume has no model of
-  its own; the script now looks up the physical disk under the mount, and reports `unknown` for any fact
-  lsblk can't give.
+- Data disk: xfs on the LVM root volume, on one NVMe SSD: KINGSTON OM8PGP42048N-A0, 1.9T,
+  non-rotational (`nvme0n1`, partition 3). The only I/O option is `relatime`. The report left the
+  model blank because the LVM volume has no model of its own; Nano read it with `lsblk -s` on
+  2026-11-29. The script now looks up the physical disk under the mount, and reports `unknown` for
+  any fact lsblk can't give.
 - Free space: 1,139,785,269,248 bytes before and 586,380,484,608 after. That is 553,404,784,640 bytes
   used against 552,975,188,401 planned, so filesystem overhead was about 0.4 GB.
 
