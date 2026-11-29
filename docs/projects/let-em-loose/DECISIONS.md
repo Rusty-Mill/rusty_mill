@@ -244,6 +244,7 @@ Precise contracts used by this guide:
 | D252 | #1642: claude.ai, voice and rusty_term reach the inbox through the existing BaileyAi inbox board, exposed over HTTPS with OAuth as a second connector; the exposure still needs host authorisation | [stated] 2026-11-28 (1642) |
 | D253 | #1642: the end-to-end run is a separate $0 run that seeds an escalation in `/srv/lel/bbp` with `1166-seed-inbox.sh`, approved by Nano from claude.ai; #1318 and the D132 guard unchanged | [stated] 2026-11-28 (1642, 1646) |
 | D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
+| D266 | #1642: the D252 exposure is authorised as Tailscale Funnel on BaileyAi (loopback board; only `/mcp`, `/health` and OAuth routes published) plus the `claims` guard; `verify` (D213) and the anchor timer (D214) not covered | [stated] 2026-11-29 (1642) |
 
 ## D1. Lenses, not stages
 
@@ -2411,3 +2412,12 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [stated] · remind-me: mem_b4beaea8195e4bd3bf046a45875cd9af
 **Key.** lel:1642:design-approved
 **Source.** Nano, "approved", message `cmsg_01WgyiM31RsSnZTgNuPX2VE4XJLmeEgLpB8SQ4NK9Md7rp` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:21:09Z. The expert read the message: its author is Nano. It answered the coordinator's request for "your design approval of the note". Numbered D254 because open branches hold up to D251 and D252-D253 are this thread's #1642 entries.
+
+## D266. #1642: the BaileyAi inbox exposure is authorised as Tailscale Funnel, with the `claims` guard; `verify` and the anchor timer are not
+
+**Decision.** Nano authorises the host change D252 kept separate. The BaileyAi inbox board keeps its `127.0.0.1:8787` bind. Tailscale Funnel publishes only `/mcp`, `/health` and the OAuth routes claude.ai sign-in needs, at BaileyAi's `ts.net` name. The same deploy installs the guard line admitting `claims` (D220). Nano runs the script, which is a paste-ready prompt (D94). Not covered: the D213 `verify` line and the D214 anchor timer (`MILL_BOARD_BBP_ANCHOR_SECS`). Each still needs his own authorisation, which D224 kept separate. So the guard this deploy installs admits `inbox|human|claims` only. If the script reinstalls the repo's guard, it must strip `verify`, until Nano authorises that line by name.
+**Why.** It has the fewest moving parts: no Cloudflare configuration, the board keeps its loopback bind, and the path mounts expose only what claude.ai sign-in needs. The card named Funnel and the `claims` guard and nothing else. D213 and D214 each require an explicit authorisation.
+**Rejected.** b) A Cloudflare Tunnel hostname (`inbox` under the existing domain via cloudflared, with board.baileyfam.us's path allowlist; needs dashboard steps). c) Not yet (script and PR only).
+**Tag.** [stated] · remind-me: mem_fea5841be4894537b5cf347c56a9d80d
+**Key.** lel:1642:host-exposure-funnel-authorised
+**Source.** Nano tapped "Go: Tailscale Funnel on BaileyAi" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VZjsnuvshs5iuACLRECSk8` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:22:32Z. The card (read by the expert) asked "Go ahead with exposing the BaileyAi inbox board to claude.ai, and how?". The option's consequence read "Board stays on loopback; Funnel publishes only /mcp, /health and the OAuth routes at baileyai's ts.net name. Also installs the claims guard. You run the script." The coordinator relayed the tap as a verified platform tap. Satisfies D252's host authorisation; D128; D213, D214 and D224 stay open for `verify` and the timer. Numbered D266 because the other open branches (PRs #1966 and #1967) take D255-D265 after renumbering.
