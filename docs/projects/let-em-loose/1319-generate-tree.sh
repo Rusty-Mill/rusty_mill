@@ -11,7 +11,7 @@
 # The report (~/lel-1319/report-<UTC>.txt) holds hardware facts, digests, counts and timings only (D243).
 #
 # Environment: LEL_SEED (default 1319), LEL_SCALES (default "0.1 1.0": the 1/10 slice and the one full
-# calibration tree, D246; only 0.1 and 1.0, each at most once), LEL_HOST (default baileyai), LEL_PROFILE
+# calibration tree, D246; only 0.1 and 1.0, each at most once), LEL_HOST (default ai, BaileyAi's `hostname -s`), LEL_PROFILE
 # (a lel-drive-stats/2 file; default profile otherwise), LEL_CHECK_ONLY=1 (run the pre-flight and stop).
 #
 # Step 0 is read-only: it creates, fetches and changes nothing, so pull before running (the runbook does).
@@ -43,7 +43,7 @@ for s in "${SCALES[@]}"; do
   seen="$seen$s "
 done
 [ "$(id -u)" != 0 ] || die "run as your user, not root"
-[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" = "${LEL_HOST:-baileyai}" ] || die "not on BaileyAi (set LEL_HOST if its short name differs)"
+[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" = "${LEL_HOST:-ai}" ] || die "not on BaileyAi (set LEL_HOST if its short name differs)"
 
 REPO_ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 SHA=$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)
