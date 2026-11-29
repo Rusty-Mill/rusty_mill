@@ -1,0 +1,289 @@
+#!/usr/bin/python3 -I
+"""#1236 slice 2: write the dedup stage-1 holdout suite with a local model.
+
+The author model (gpt-oss-120b, D264) writes the four holdout scripts from
+INTENT.md alone. A second local model (Qwen, D261) reviews them for
+implementation hints by category only, and the author rewrites what it flags.
+Nobody edits a test body. If the author keeps failing (HTTP 5xx, D145), the
+two models swap roles.
+
+Run on BaileyAi as the user that owns OUT:
+  LLAMA_SWAP=<host>:<port> python3 -I holdout_gen.py \
+      --intent /srv/lel/dedup-manager/INTENT.md \
+      --out /srv/lel/dedup-manager-holdout --log /srv/lel/holdout-gen-log
+
+Stdout shows only file names, sizes, hashes, round numbers and flag counts,
+never test text (D261): whoever reads it can't learn the tests. The model
+replies are kept under --log (mode 0700), on the host only.
+Exit 0 when a clean suite is written, 1 otherwise.
+"""
+import argparse
+import ast
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FILES = ("match.py", "image.py", "safety.py", "resume.py")
+CATEGORIES = ("internal-structure", "prescribes-method", "beyond-contract", "one-design", "other-hint")
+MAX_FILE_BYTES = 64 * 1024
+STDLIB = frozenset(sys.stdlib_module_names)
+FILE_RE = re.compile(r"^=== FILE: (\S+) ===\n(.*?)\n=== END FILE ===$", re.M | re.S)
+
+
+@dataclass(frozen=True)
+class Models:
+    author: str
+    reviewer: str
+
+    def swapped(self) -> "Models":
+        return Models(author=self.reviewer, reviewer=self.author)
+
+
+class ModelDown(Exception):
+    """The model kept failing at the transport level."""
+
+
+# ------------------------------------------------------------------ pure
+
+
+def parse_files(reply: str) -> dict[str, str]:
+    """The files in an author reply, by name. Later duplicates win."""
+    return {m.group(1): m.group(2) + "\n" for m in FILE_RE.finditer(reply)}
+
+
+def problems(files: dict[str, str]) -> list[str]:
+    """Why a parsed suite can't be used; empty when it can. Never quotes code."""
+    out = []
+    missing = [f for f in FILES if f not in files]
+    extra = sorted(set(files) - set(FILES))
+    if missing:
+        out.append(f"missing files: {', '.join(missing)}")
+    if extra:
+        out.append(f"unexpected files: {', '.join(extra)}")
+    for name in FILES:
+        if name in files:
+            out += [f"{name}: {p}" for p in file_problems(files[name])]
+    return out
+
+
+def file_problems(text: str) -> list[str]:
+    if len(text.encode()) > MAX_FILE_BYTES:
+        return [f"over {MAX_FILE_BYTES} bytes"]
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        return [f"syntax error at line {e.lineno}"]
+    out = [f"imports non-stdlib module {m}" for m in sorted(imported(tree) - STDLIB)]
+    if "seam/run" not in text:
+        out.append("never calls seam/run")
+    return out
+
+
+def imported(tree: ast.AST) -> set[str]:
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def parse_flags(reply: str) -> list[tuple[str, str]] | None:
+    """(file, category) flags from a review reply; None when it is malformed."""
+    lines = [l.strip() for l in reply.strip().splitlines() if l.strip()]
+    if lines == ["CLEAN"]:
+        return []
+    flags = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 3 or parts[0] != "FLAG" or parts[1] not in FILES or parts[2] not in CATEGORIES:
+            return None
+        flags.append((parts[1], parts[2]))
+    return flags or None
+
+
+def feedback(flags: list[tuple[str, str]], previous: dict[str, str]) -> str:
+    """The author's next-round note: its own last files and the flagged categories."""
+    if not flags:
+        return ""
+    by_file: dict[str, list[str]] = {}
+    for f, c in flags:
+        by_file.setdefault(f, []).append(c)
+    notes = "\n".join(f"- {f}: {', '.join(sorted(set(c)))}" for f, c in sorted(by_file.items()))
+    last = "".join(f"=== FILE: {f} ===\n{previous[f].rstrip(chr(10))}\n=== END FILE ===\n" for f in FILES)
+    return (
+        "# Your previous suite\n\n" + last + "\n# Review\n\nA reviewer flagged these files, by category "
+        "(see the categories: internal-structure, prescribes-method, beyond-contract, one-design, "
+        "other-hint):\n" + notes + "\n\nRewrite the flagged files so the flags no longer apply. "
+        "Return all four files; keep unflagged files unchanged."
+    )
+
+
+def render(template: str, **fields: str) -> str:
+    for k, v in fields.items():
+        template = template.replace("{" + k + "}", v)
+    return template
+
+
+def profile_set(read_roots: list[str], env: list[tuple[str, str]]) -> dict:
+    """The holdout ProfileSet (rusty_bbp_host profiles.rs), one profile per file."""
+    return {
+        "profiles": [
+            {
+                "name": "holdout:" + f.removesuffix(".py"),
+                "program": "/bin/sh",
+                "args": ["-c", f'exec python3 -I "$BBP_HOLDOUT/{f}"'],
+            }
+            for f in FILES
+        ],
+        "read_roots": ["/bin", "/usr", "/lib", "/lib64", *read_roots],
+        "env": [["PATH", "/usr/bin:/bin"], *[[k, v] for k, v in env]],
+        "limits": {
+            "cpu_secs": 900,
+            "wall_secs": 900,
+            "memory_bytes": 4 << 30,
+            "file_bytes": 1 << 28,
+            "open_files": 256,
+            "processes": 4096,
+        },
+        "tree": "sha256(git write-tree id)",
+    }
+
+
+# -------------------------------------------------------------------- io
+
+
+class Log:
+    def __init__(self, root: Path):
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(root, 0o700)
+        self.path = root / f"holdout-gen-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.jsonl"
+
+    def write(self, **record: object) -> None:
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(record) + "\n")
+
+
+def chat(base: str, model: str, prompt: str, log: Log, role: str, tries: int = 3) -> str:
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2}
+    if model.startswith("gpt-oss"):
+        body["reasoning_effort"] = "high"
+    data = json.dumps(body).encode()
+    for attempt in range(1, tries + 1):
+        req = urllib.request.Request(f"http://{base}/v1/chat/completions", data, {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                reply = json.load(r)["choices"][0]["message"]["content"] or ""
+            log.write(role=role, model=model, attempt=attempt, prompt=prompt, reply=reply)
+            return reply
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as e:
+            log.write(role=role, model=model, attempt=attempt, error=repr(e))
+            print(f"{role} {model}: attempt {attempt} failed ({type(e).__name__})")
+            time.sleep(10 * attempt)
+    raise ModelDown(model)
+
+
+def author_round(base: str, models: Models, prompt: str, log: Log, tries: int = 3) -> dict[str, str]:
+    """A valid suite from the author, retrying with its validation problems."""
+    note = ""
+    for attempt in range(1, tries + 1):
+        files = parse_files(chat(base, models.author, prompt + note, log, "author"))
+        issues = problems(files)
+        if not issues:
+            return files
+        print(f"author {models.author}: attempt {attempt} unusable ({len(issues)} problems)")
+        note = "\n\n# Your last reply could not be used\n\n" + "\n".join(f"- {i}" for i in issues)
+    raise ModelDown(models.author)
+
+
+def review(base: str, models: Models, intent: str, files: dict[str, str], log: Log) -> list[tuple[str, str]]:
+    suite = "".join(f"=== FILE: {f} ===\n{files[f]}=== END FILE ===\n" for f in FILES)
+    prompt = render((HERE / "holdout-review-prompt.md").read_text(), intent=intent, files=suite)
+    for _ in range(3):
+        flags = parse_flags(chat(base, models.reviewer, prompt, log, "reviewer"))
+        if flags is not None:
+            return flags
+        print(f"reviewer {models.reviewer}: malformed reply, asking again")
+    raise ModelDown(models.reviewer)
+
+
+def generate(base: str, models: Models, intent: str, rounds: int, log: Log) -> dict[str, str] | None:
+    template = (HERE / "holdout-author-prompt.md").read_text()
+    files: dict[str, str] = {}
+    flags: list[tuple[str, str]] = []
+    for n in range(1, rounds + 1):
+        prompt = render(template, intent=intent.rstrip("\n"), feedback=feedback(flags, files))
+        files = author_round(base, models, prompt, log)
+        flags = review(base, models, intent, files, log)
+        counts = {c: sum(1 for _, x in flags if x == c) for c in CATEGORIES if any(x == c for _, x in flags)}
+        print(f"round {n}: author {models.author}, reviewer {models.reviewer}, flags {json.dumps(counts)}")
+        log.write(role="round", n=n, models=[models.author, models.reviewer], flags=flags)
+        if not flags:
+            return files
+    return None
+
+
+def write_suite(out: Path, files: dict[str, str], profiles: dict) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise SystemExit(f"{out} is not empty; refusing to overwrite a suite")
+    for f in FILES:
+        (out / f).write_text(files[f])
+        os.chmod(out / f, 0o644)
+    (out.parent / f"{out.name}.profiles.json").write_text(json.dumps(profiles, indent=2) + "\n")
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--intent", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True, help="holdout root; must be empty or absent")
+    ap.add_argument("--log", type=Path, required=True, help="host-only log dir (mode 0700)")
+    ap.add_argument("--author", default="gpt-oss-120b")
+    ap.add_argument("--reviewer", default="qwen3.6-35b-a3b")
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--read-root", action="append", default=[], help="extra read root for the profiles (toolchain, mirror)")
+    ap.add_argument("--env", action="append", default=[], help="extra KEY=VALUE for the profiles")
+    a = ap.parse_args(argv)
+    base = os.environ.get("LLAMA_SWAP", "")
+    if not base:
+        print("set LLAMA_SWAP=<host>:<port>", file=sys.stderr)
+        return 1
+    env = [tuple(e.split("=", 1)) for e in a.env]
+    if any(len(e) != 2 for e in env):
+        print("--env takes KEY=VALUE", file=sys.stderr)
+        return 1
+    intent = a.intent.read_text()
+    print(f"intent {a.intent} sha256 {hashlib.sha256(intent.encode()).hexdigest()}")
+    log, models = Log(a.log), Models(a.author, a.reviewer)
+    try:
+        files = generate(base, models, intent, a.rounds, log)
+    except ModelDown as e:
+        print(f"{e} kept failing; swapping author and reviewer (D264)")
+        try:
+            files = generate(base, models.swapped(), intent, a.rounds, log)
+        except ModelDown as e2:
+            print(f"{e2} kept failing too; no suite written")
+            return 1
+    if files is None:
+        print(f"still flagged after {a.rounds} rounds; no suite written. Log: {log.path}")
+        return 1
+    write_suite(a.out, files, profile_set(a.read_root, env))
+    for f in FILES:
+        b = files[f].encode()
+        print(f"{f} {len(b)} bytes sha256 {hashlib.sha256(b).hexdigest()}")
+    print(f"profiles {a.out.parent / (a.out.name + '.profiles.json')}; log {log.path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
