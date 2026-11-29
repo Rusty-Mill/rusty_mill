@@ -1,6 +1,6 @@
 #!/bin/bash
 # Offline refusal checks for 1319-generate-tree.sh: no build, no generation, no host, no network.
-# Every case stops in the read-only pre-flight; the last checks that the pre-flight wrote nothing.
+# Most cases stop in the read-only pre-flight; two run past it on stubs to the actual-plan space check.
 #   bash docs/projects/let-em-loose/1319-generate-tree.test.sh
 set -uo pipefail
 GEN=$(cd "$(dirname "$0")" && pwd)/1319-generate-tree.sh
@@ -44,6 +44,34 @@ fresh; ln -s "$W/nowhere" "$W/data/lel-1319"
 case_ "tree parent is a link"           "symbolic link"            "$W/data"
 fresh
 case_ "data dir holds the manifests"    "contains ~/lel-1319"      "$W"
+
+# Past the pre-flight, with stubs only (a throwaway git repo, cargo, df and lel-treegen): the nominal
+# check passes, then the plans' actual bytes decide whether any tree is written.
+R=$W/repo; B=$W/bin; mkdir -p "$R/docs/projects/let-em-loose" "$R/crates/tools/lel_treegen/src" "$R/target/release" "$B"
+cp "$GEN" "$R/docs/projects/let-em-loose/"; : >"$R/crates/tools/lel_treegen/src/fsio.rs"; echo target/ >"$R/.gitignore"
+git -C "$R" init -q && git -C "$R" add -A && git -C "$R" -c user.name=t -c user.email=t@t commit -qm stub \
+  && git -C "$R" update-ref refs/remotes/origin/main HEAD
+printf '#!/bin/sh\nexit 0\n' >"$B/cargo"
+printf '#!/bin/sh\necho Avail; echo "$STUB_FREE"\n' >"$B/df"
+cat >"$R/target/release/lel-treegen" <<'STUB'
+#!/bin/bash
+[ "$1" = plan ] || { : >"$STUB_MARK"; exit 1; }
+while [ $# -gt 0 ]; do [ "$1" = --manifest ] && m=$2; shift; done
+mkdir "$m" && echo "{\"record\":\"header\",\"profile_source\":\"default\",\"bytes\":$STUB_BYTES}" >"$m/manifest.jsonl"
+echo "x  manifest.jsonl" >"$m/manifest.sha256"; echo "stub plan, $STUB_BYTES bytes"
+STUB
+chmod +x "$B/cargo" "$B/df" "$R/target/release/lel-treegen"
+stubbed() { # NAME FREE BYTES WANT_SUBSTRING WANT_WRITE(yes|no)
+  fresh; rm -f "$W/mark"
+  out=$(HOME=$W/home LEL_HOST=$HOST LEL_SCALES=0.1 STUB_FREE=$2 STUB_BYTES=$3 STUB_MARK=$W/mark PATH="$B:$PATH" \
+    bash "$R/docs/projects/let-em-loose/1319-generate-tree.sh" "$W/data" 2>&1)
+  wrote=no; [ -e "$W/mark" ] && wrote=yes
+  if [[ $out == *"$4"* ]] && [ "$wrote" = "$5" ] && [ ! -e "$W/data/lel-1319/seed1319-scale0.1" ]; then echo "ok   $1"
+  else echo "FAIL $1: want '$4' and write=$5, got write=$wrote"; sed 's/^/       /' <<<"$out"; bad=1; fi
+}
+stubbed "nominal check refuses first"                 50000000000 1 "STOP: $W/data has 50000000000 bytes free" no
+stubbed "nominal pass, actual plan too big: no tree" 100000000000 90000000000 "STOP: the plans hold 90000000000 bytes" no
+stubbed "nominal pass, actual plan fits: writes"     100000000000 50000000000 "need_with_delta_and_margin: 60500000000" yes
 
 # The pre-flight is read-only: whatever it concludes here (CI checkouts are not on origin/main),
 # it creates nothing under HOME or the data dir and does not fetch.

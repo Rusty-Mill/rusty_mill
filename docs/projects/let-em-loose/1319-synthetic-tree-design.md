@@ -106,8 +106,8 @@ says.
 
 | Scale | Tree | Delta | Free space needed | Write time at 500 MB/s |
 |---|---|---|---|---|
-| 0.1 | 50 GB | 5 GB | ~60 GB | ~2 min |
-| 1.0 | 500 GB | 50 GB | ~560 GB | ~19 min |
+| 0.1 | 50 GB | 5 GB | ~61 GB | ~2 min |
+| 1.0 | 500 GB | 50 GB | ~605 GB | ~19 min |
 
 ## 4. Reference hardware: decided (D246)
 

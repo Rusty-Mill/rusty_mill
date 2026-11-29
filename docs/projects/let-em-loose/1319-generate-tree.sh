@@ -74,10 +74,16 @@ git -C "$REPO_ROOT" rev-parse -q --verify origin/main >/dev/null || die "no orig
 git -C "$REPO_ROOT" merge-base --is-ancestor HEAD origin/main || die "HEAD $SHA is not on origin/main: run merged code only"
 [ -f "$REPO_ROOT/crates/tools/lel_treegen/src/fsio.rs" ] || die "lel_treegen slice 2 (write, verify) is not merged at $SHA"
 
-# Space: tree + delta + 10% headroom per scale (1.1 x 560 GB at most), against free space on the data disk.
-need=0
-for s in "${SCALES[@]}"; do need=$(awk -v n="$need" -v s="$s" 'BEGIN { printf "%.0f", n + s * 560e9 }'); done
-free=$(df -B1 --output=avail "$DATA" | tail -1 | tr -d ' ')
+# Space, nominal: the tree, the delta reserve and the margin (space_need) for 500 GB x scale. Step 3
+# checks again against the bytes the plans actually hold, before any tree is written.
+space_need() { awk -v b="$1" -v d="$DELTA_RESERVE" -v m="$MARGIN" 'BEGIN { printf "%.0f", b * (1 + d) * (1 + m) }'; }
+free_bytes() { df -B1 --output=avail "$DATA" | tail -1 | tr -d ' '; }
+DELTA_RESERVE=0.1 # the delta adds 50 GB x scale, a tenth of the tree (design section 2)
+MARGIN=0.1        # filesystem overhead and plan variance
+nominal=0
+for s in "${SCALES[@]}"; do nominal=$(awk -v n="$nominal" -v s="$s" 'BEGIN { printf "%.0f", n + s * 500e9 }'); done
+need=$(space_need "$nominal")
+free=$(free_bytes)
 [ "$free" -ge "$need" ] || die "$DATA has $free bytes free; scales ${SCALES[*]} need about $need"
 if [ "${LEL_CHECK_ONLY:-0}" = 1 ]; then echo "=== pre-flight passed; nothing was written"; exit 0; fi
 
@@ -115,16 +121,33 @@ disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
   echo "seed: $SEED"
 } | tee -a "$REPORT"
 
-# ---- 3. Plan, write and verify each scale
+# ---- 3. Plan every scale, then check space against the plans' actual bytes
 header_field() { head -1 "$1/manifest.jsonl" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
+header_number() { head -1 "$1/manifest.jsonl" | sed -n "s/.*\"$2\":\([0-9][0-9]*\).*/\1/p"; }
+declare -A PLAN_OUT PLAN_SECONDS
+planned=0
+for s in "${SCALES[@]}"; do
+  m=$MANIFESTS/seed$SEED-scale$s
+  echo "=== 3. plan seed$SEED-scale$s"
+  t0=$(date +%s)
+  PLAN_OUT[$s]=$("$BIN" plan --seed "$SEED" --scale "$s" "${PROFILE_ARGS[@]}" --manifest "$m")
+  PLAN_SECONDS[$s]=$(($(date +%s) - t0))
+  echo "${PLAN_OUT[$s]}"
+  b=$(header_number "$m" bytes)
+  [ -n "$b" ] || die "$m/manifest.jsonl has no byte count in its header"
+  planned=$((planned + b))
+done
+need=$(space_need "$planned")
+free=$(free_bytes)
+echo "planned_bytes: $planned, need_with_delta_and_margin: $need, data_free_bytes: $free" | tee -a "$REPORT"
+[ "$free" -ge "$need" ] || die "the plans hold $planned bytes and need $need with the delta reserve and margin, but $DATA has $free free. No tree was written; the manifests in $MANIFESTS are plans only, so move them before a rerun"
+
+# ---- 4. Write and verify each scale
 for s in "${SCALES[@]}"; do
   name=seed$SEED-scale$s
   m=$MANIFESTS/$name
   t=$TREES/$name
-  echo "=== 3. $name"
-  t0=$(date +%s)
-  plan_out=$("$BIN" plan --seed "$SEED" --scale "$s" "${PROFILE_ARGS[@]}" --manifest "$m")
-  echo "$plan_out"
+  echo "=== 4. write and verify $name"
   t1=$(date +%s)
   "$BIN" write --manifest "$m" --out "$t"
   sync -f "$t"
@@ -133,16 +156,16 @@ for s in "${SCALES[@]}"; do
   t3=$(date +%s)
   {
     echo "[$name]"
-    echo "plan: $plan_out"
+    echo "plan: ${PLAN_OUT[$s]}"
     echo "manifest_sha256: $(cut -d' ' -f1 "$m/manifest.sha256")"
     echo "profile_source: $(header_field "$m" profile_source)"
     echo "profile_sha256: $(header_field "$m" profile_sha256)"
-    echo "plan_seconds: $((t1 - t0))"
+    echo "plan_seconds: ${PLAN_SECONDS[$s]}"
     echo "write_seconds: $((t2 - t1))"
     echo "verify_seconds: $((t3 - t2)) (page cache warm, information only)"
   } | tee -a "$REPORT"
 done
-echo "data_free_bytes_after: $(df -B1 --output=avail "$DATA" | tail -1 | tr -d ' ')" | tee -a "$REPORT"
+echo "data_free_bytes_after: $(free_bytes)" | tee -a "$REPORT"
 
 echo "=== done. Send Claude $REPORT (aggregates only: no file names or contents from your disks)."
 echo "    The delta is NOT applied: the protocol applies it after a complete first scan (section 5)."

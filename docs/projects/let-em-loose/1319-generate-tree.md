@@ -8,8 +8,10 @@ D246 calls for. The manifest digests go on #600. The measurement protocol stays 
 
 ## Before you start (Nano)
 - **A clean checkout of `main`** that includes `lel_treegen` slices 1 and 2 (#1971, #1972).
-- **A directory on the data disk** with about 620 GB free: 560 GB for the full tree, 60 GB for the slice.
-  The script refuses to start with less. For the slice alone, run with `LEL_SCALES=0.1`, which needs 60 GB.
+- **A directory on the data disk** with about 670 GB free: 605 GB for the full tree, 61 GB for the slice.
+  Each is the tree, a 10% reserve for the later delta, and a 10% margin. The script refuses to start with
+  less, and checks again against the plans' actual bytes before it writes any tree. For the slice alone,
+  run with `LEL_SCALES=0.1`, which needs 61 GB.
   `LEL_SCALES` accepts only `0.1` and `1.0`, each at most once.
 - **No sudo.** The script writes only new directories, `DATA/lel-1319/` and `~/lel-1319/`, and refuses
   to touch anything that already exists or is a link. It never deletes.
@@ -29,7 +31,7 @@ Paste this into a Claude Code session started in `~/rusty_mill`:
 
 > Run Let Em Loose #1319 slice 3. Read `docs/projects/let-em-loose/1319-generate-tree.md` and
 > `1319-generate-tree.sh`. Make sure the checkout is clean, on `main` and up to date. Then find the data
-> disk: the largest non-root mount with at least 620 GB free. Show me that mount and wait for my yes
+> disk: the largest non-root mount with at least 670 GB free. Show me that mount and wait for my yes
 > before writing anything. Run the script inside tmux on a new directory there, for example
 > `<mount>/lel`. Don't change the script, and don't delete or move any existing file. If it stops,
 > show me the STOP line and wait. When it's done, show me the report file it names, in full.
