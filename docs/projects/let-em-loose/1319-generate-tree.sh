@@ -103,6 +103,10 @@ done
 (set -o noclobber && : >"$REPORT") || die "$REPORT appeared since the pre-flight"
 src=$(findmnt -no SOURCE -T "$DATA")
 disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+# The mount path stays on this terminal. The report names the mount by its role, and keeps only mount
+# options that change I/O behaviour: raw options can carry hosts, addresses or user names.
+echo "data mount (shown here only, not in the report): $(findmnt -no TARGET -T "$DATA")"
+io_options() { tr ',' '\n' | grep -E '^(noatime|relatime|strictatime|lazytime|nodiratime|discard|ssd|nobarrier|sync|async|compress(-force)?=[a-z0-9:]+)$' | paste -sd, -; }
 {
   echo "lel-1319 generation report"
   echo "date_utc: $(date -u +%FT%TZ)"
@@ -113,9 +117,9 @@ disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
   echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1)"
   echo "cpu_threads: $(nproc)"
   echo "ram_bytes: $(free -b | awk '/^Mem:/ { print $2 }')"
-  echo "data_mount: $(findmnt -no TARGET -T "$DATA")"
+  echo "data_mount: the data disk"
   echo "data_fstype: $(findmnt -no FSTYPE -T "$DATA")"
-  echo "data_mount_options: $(findmnt -no OPTIONS -T "$DATA")"
+  echo "data_mount_io_options: $(findmnt -no OPTIONS -T "$DATA" | io_options)"
   echo "data_disk: $(lsblk -dno MODEL,SIZE,ROTA,TRAN "/dev/${disk:-${src#/dev/}}" 2>/dev/null | tr -s ' ' || echo unknown)"
   echo "data_free_bytes_before: $free"
   echo "seed: $SEED"

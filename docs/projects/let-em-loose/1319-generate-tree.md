@@ -39,7 +39,7 @@ Paste this into a Claude Code session started in `~/rusty_mill`:
 ## What it records
 `~/lel-1319/report-<UTC>.txt` holds aggregates only (D243):
 - commit, kernel, OS, CPU model and threads, RAM;
-- the data mount's filesystem, mount options and disk model;
+- the data mount's filesystem, disk model, and only the mount options that change I/O (`noatime`, `discard`, `compress=`…). The mount path is shown on the terminal and kept out of the report, which names the mount by role;
 - free space before and after;
 - for each scale: entry, group and byte counts, `manifest.sha256`, the profile identity (source and
   sha256), and the plan, write and verify times.
