@@ -96,6 +96,12 @@ pub struct LelPolicy {
     /// The policy directory.
     pub dir: String,
 
+    /// A Factory checkout whose `domains.json` names the skill packs this
+    /// route serves as `skill://` resources (#1381, D270). Absent, it serves
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<String>,
+
     /// orch's revoked-token list (#1382 slice 3, D249, D250): one JSON line per
     /// revoked token, `{"jti": "<hex>", "exp": <unix secs>}`. A listed token
     /// is refused and its sessions end. Fails closed: a missing or malformed
