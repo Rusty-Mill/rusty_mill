@@ -20,12 +20,16 @@
 //! - **A file-backed JWKS.** `JwtValidator` fetches over HTTP only, and our
 //!   config also accepts `jwks: {file: ...}`. See [`FileJwks`].
 //!
+//! It also holds [`RevokedList`], a Let Em Loose route's revoked-token list
+//! (`lelPolicy.revoked`), checked after a token verifies.
+//!
 //! It also holds [`ExtAuthz`], the `extAuthz` policy — a different mechanism
 //! with the same job, which fails closed for the same reason the JWT path
 //! denies on an unrecognized error.
 
 mod extauthz;
 mod file_jwks;
+mod revoked;
 
 use std::sync::Arc;
 
@@ -35,6 +39,7 @@ use rusty_mcp_middleware::auth::{JwtValidator, TokenError, TokenValidator, Verif
 
 pub use extauthz::{Authorization, ExtAuthz, ExtAuthzError};
 pub use file_jwks::{FileJwks, FileJwksError};
+pub use revoked::{RevokedError, RevokedList, parse as parse_revoked};
 
 /// Failure to build an authenticator from configuration.
 #[derive(Debug, thiserror::Error)]

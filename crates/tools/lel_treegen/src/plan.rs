@@ -163,6 +163,23 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// A plan from parts; only this crate's planners and parser build one.
+    pub(crate) fn new(
+        seed: u64,
+        scale: f64,
+        profile: ProfileId,
+        entries: Vec<Entry>,
+        groups: Vec<Group>,
+    ) -> Self {
+        Self {
+            seed,
+            scale,
+            profile,
+            entries,
+            groups,
+        }
+    }
+
     #[must_use]
     pub fn seed(&self) -> u64 {
         self.seed
@@ -200,9 +217,9 @@ impl Plan {
 
 /// What one unit adds.
 #[derive(Debug, Default)]
-struct Unit {
-    entries: Vec<Entry>,
-    group: Option<Group>,
+pub(crate) struct Unit {
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) group: Option<Group>,
 }
 
 /// Most entries a plan may hold. The plan and its rendered manifest live in
@@ -273,14 +290,14 @@ pub fn plan_limited(
 }
 
 /// Cumulative tables for weighted draws, built once per plan.
-struct Tables {
+pub(crate) struct Tables {
     sizes: Weighted<u32>,
     depth: Weighted<u32>,
     exts: Weighted<String>,
 }
 
 impl Tables {
-    fn new(p: &Profile) -> Self {
+    pub(crate) fn new(p: &Profile) -> Self {
         Self {
             sizes: Weighted::new(p.size_log2_files.iter().map(|(&k, &w)| (k, w))),
             depth: Weighted::new(p.depth.iter().map(|(&k, &w)| (k, w))),
@@ -434,7 +451,7 @@ fn edge_unit(rng: &mut Rng) -> Unit {
 
 /// Root and directory for one entry, drawn per entry so copies spread across
 /// folders and across the local/NAS split.
-fn place(index: u64, p: &Profile, t: &Tables, rng: &mut Rng) -> String {
+pub(crate) fn place(index: u64, p: &Profile, t: &Tables, rng: &mut Rng) -> String {
     let root = if rng.chance(p.nas_share) {
         "nas"
     } else {
@@ -453,7 +470,7 @@ fn draw_size(t: &Tables, rng: &mut Rng) -> u64 {
     rng.range(lo, (2 * lo - 1).min(MAX_FILE_BYTES))
 }
 
-fn file(path: String, size: u64, content: Content, group: Option<u64>) -> Entry {
+pub(crate) fn file(path: String, size: u64, content: Content, group: Option<u64>) -> Entry {
     Entry {
         path,
         size,
@@ -463,7 +480,7 @@ fn file(path: String, size: u64, content: Content, group: Option<u64>) -> Entry 
     }
 }
 
-fn random_unit(index: u64, p: &Profile, t: &Tables, rng: &mut Rng) -> Unit {
+pub(crate) fn random_unit(index: u64, p: &Profile, t: &Tables, rng: &mut Rng) -> Unit {
     let pick = rng.unit();
     let ext = t.exts.draw(rng);
     if pick < p.identical_rate {

@@ -58,10 +58,12 @@ impl fmt::Display for ObjectKind {
 pub enum ObjectError {
     /// No loose object file exists for the requested hash.
     NotFound(String),
-    /// The zlib framing around the object was corrupt (or, for an object
-    /// this crate didn't write itself, used a DEFLATE block type this
-    /// crate's decompressor doesn't support — see `zlib`'s module doc).
+    /// The zlib framing around the object was corrupt or truncated, or its
+    /// header disagrees with its content.
     Corrupt(String),
+    /// The object inflates past the read's byte budget (see
+    /// [`read_object_limited`]).
+    TooLarge(String),
     /// Underlying filesystem I/O failure.
     Io(String),
     /// A recursive walk (e.g. tree flattening) exceeded its maximum depth
@@ -74,10 +76,8 @@ impl fmt::Display for ObjectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ObjectError::NotFound(h) => write!(f, "object {h} not found"),
-            ObjectError::Corrupt(h) => write!(
-                f,
-                "object {h} is corrupt or unreadable: see zlib module docs"
-            ),
+            ObjectError::Corrupt(h) => write!(f, "object {h} is corrupt or unreadable"),
+            ObjectError::TooLarge(h) => write!(f, "object {h} is larger than the read budget"),
             ObjectError::Io(e) => write!(f, "I/O error: {e}"),
             ObjectError::TooDeep(h) => {
                 write!(f, "object {h}: recursion exceeded the maximum tree depth")
@@ -131,12 +131,27 @@ pub fn write_object(
 }
 
 /// Reads and parses a loose object by hex object id, returning its kind and
-/// raw content (the header stripped off).
+/// raw content (the header stripped off). The object may inflate to at most
+/// [`zlib::MAX_INFLATED_BYTES`]; a larger one is [`ObjectError::TooLarge`].
 pub fn read_object(git_dir: &Path, oid_hex: &str) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
+    read_object_limited(git_dir, oid_hex, zlib::MAX_INFLATED_BYTES)
+}
+
+/// As [`read_object`], with the whole inflated object (header and content)
+/// held to `max_inflated` bytes. The stream is cut off at the budget, before
+/// the header's size field is read, so the header cannot be used to ask for
+/// more.
+pub fn read_object_limited(
+    git_dir: &Path,
+    oid_hex: &str,
+    max_inflated: usize,
+) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
     let path = object_path(git_dir, oid_hex);
     let compressed = fs::read(&path).map_err(|_| ObjectError::NotFound(oid_hex.to_string()))?;
-    let framed =
-        zlib::decompress(&compressed).map_err(|_| ObjectError::Corrupt(oid_hex.to_string()))?;
+    let framed = zlib::decompress_limited(&compressed, max_inflated).map_err(|e| match e {
+        zlib::ZlibError::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
+        _ => ObjectError::Corrupt(oid_hex.to_string()),
+    })?;
 
     let nul = framed
         .iter()
@@ -390,6 +405,25 @@ mod tests {
         let (kind, content) = read_object(&git_dir, &oid).unwrap();
         assert_eq!(kind, ObjectKind::Blob);
         assert_eq!(content, b"hello world");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_object_limited_refuses_an_object_over_budget() {
+        let dir =
+            std::env::temp_dir().join(format!("rusty_git_budget_test_{}", std::process::id()));
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+
+        let oid = write_object(&git_dir, ObjectKind::Blob, &[1u8; 100]).unwrap();
+        // "blob 100\0" is 9 bytes, so the whole framed object is 109.
+        assert!(read_object_limited(&git_dir, &oid, 109).is_ok());
+        assert_eq!(
+            read_object_limited(&git_dir, &oid, 108),
+            Err(ObjectError::TooLarge(oid.clone()))
+        );
+        assert!(ObjectError::TooLarge(oid).to_string().contains("budget"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
