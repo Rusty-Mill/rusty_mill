@@ -11098,6 +11098,7 @@ dependencies = [
  "rusty_base64",
  "rusty_conhost",
  "rusty_crypto_key",
+ "rusty_git",
  "rusty_http",
  "rusty_libc",
  "rusty_multimodal_db_engine",

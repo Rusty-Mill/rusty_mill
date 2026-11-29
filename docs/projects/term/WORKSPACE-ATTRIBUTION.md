@@ -1,6 +1,6 @@
 # Workspace explorer: which agent changed which file (card #1573)
 
-Status: design note only. No code, no `Features` bit and no wire change until Nano's later go and the owner gate on the PR that builds it. Scope is Nano's, project thread, 2026-11-28 (decision card on card #1573: per-agent badges wait for server-side per-block attribution; D372's refusal stays; remind-me mem_660f21b1). The pack row for it is the rusty-term-expert's to write; this note carries no D or Q number.
+Status: candidate A is built (card #1573 slice 3): `terminal.workspace-touched-by`, `Features::WORKSPACE_ATTRIBUTION` (bit 59). B and D are not started. Read the sections below as the design it was built from; the built shape is in `rusty-mux-ctl terminal.workspace-touched-by --help` and the schema doc. Scope is Nano's, project thread, 2026-11-28 (decision card on card #1573: per-agent badges wait for server-side per-block attribution; D372's refusal stays; remind-me mem_660f21b1). The pack row for it is the rusty-term-expert's to write; this note carries no D or Q number.
 
 ## The problem
 

@@ -10,6 +10,7 @@
 //! no remotes.
 
 pub mod gitignore;
+pub mod head;
 pub mod index;
 pub mod objects;
 pub mod pack;

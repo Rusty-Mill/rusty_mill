@@ -1,0 +1,435 @@
+//! `terminal.workspace-touched-by` (card #1573, D381): what differs in a
+//! block's own workspace from its `HEAD`, read as data.
+//!
+//! Nothing here runs `git` or anything the tree names, so an agent's block is
+//! answered where `terminal.workspace-touched` is refused (D372). Every
+//! directory is opened from its parent's descriptor with `O_NOFOLLOW`
+//! ([`Workspace::anchor`], D344, D345) and every file with `O_NOFOLLOW` too, so
+//! a link swapped in after the walk started is never followed.
+//!
+//! A file `HEAD` has is hashed and compared with `HEAD`'s blob, whatever its
+//! size or time says: those can be set to anything, so they are never a reason
+//! to skip it. The work tree's own index is read for one thing, whether a file
+//! `HEAD` lacks was staged (`A`); the rest is `HEAD`, which a commit moves, as
+//! `git status` is moved. Untracked files are not shown. The tree is held to
+//! [`Bounds`]; past one the answer is a refusal, never a partial list.
+
+use crate::listing::{NOT_A_WORK_TREE, UNSUPPORTED, Workspace};
+
+#[cfg(target_os = "linux")]
+pub(crate) fn touched_by(root: &Workspace) -> Result<String, String> {
+    linux::touched_by(root, linux::Bounds::DEFAULT)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn touched_by(_: &Workspace) -> Result<String, String> {
+    let _ = NOT_A_WORK_TREE;
+    Err(UNSUPPORTED.into())
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ffi::{OsStr, OsString};
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use rusty_git::head::{Limits, TreeFile, head_files};
+    use rusty_git::index::Index;
+    use rusty_git::sha1::{SHA1_DIGEST_LEN, Sha1};
+    use rusty_libc::fd::{O_NOFOLLOW, O_NONBLOCK};
+
+    use super::{NOT_A_WORK_TREE, UNSUPPORTED, Workspace};
+    use crate::process::escape;
+
+    const TOO_BIG: &str = "the workspace is too large to compare";
+    const NO_HEAD: &str = "the workspace's HEAD cannot be read";
+    const NOT_READ: &str = "the workspace cannot be read";
+
+    /// What one call may spend. Past any of them the call is refused.
+    #[derive(Clone, Copy)]
+    pub(super) struct Bounds {
+        /// Wall time for the whole call.
+        pub deadline: Duration,
+        /// Entries read from `HEAD`'s tree and from the work tree, each.
+        pub entries: usize,
+        /// Bytes of file content hashed in all.
+        pub hashed: u64,
+        /// Bytes of reply.
+        pub reply: usize,
+        /// Bytes one `HEAD` object may inflate to.
+        pub object: usize,
+    }
+
+    impl Bounds {
+        /// Under the listing deadline (5 s), so a slot is never held after the
+        /// client gave up; the reply cap is `terminal.workspace-touched`'s.
+        pub(super) const DEFAULT: Bounds = Bounds {
+            deadline: Duration::from_secs(4),
+            entries: 200_000,
+            hashed: 128 * 1024 * 1024,
+            reply: 256 * 1024,
+            object: 16 * 1024 * 1024,
+        };
+    }
+
+    /// One call's running totals.
+    struct Spent {
+        started: Instant,
+        entries: usize,
+        hashed: u64,
+        bounds: Bounds,
+    }
+
+    impl Spent {
+        fn check_time(&self) -> Result<(), String> {
+            if self.started.elapsed() > self.bounds.deadline {
+                return Err(TOO_BIG.into());
+            }
+            Ok(())
+        }
+
+        fn entry(&mut self) -> Result<(), String> {
+            self.entries += 1;
+            if self.entries > self.bounds.entries {
+                return Err(TOO_BIG.into());
+            }
+            if self.entries.is_multiple_of(256) {
+                self.check_time()?;
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn touched_by(root: &Workspace, bounds: Bounds) -> Result<String, String> {
+        let mut spent = Spent {
+            started: Instant::now(),
+            entries: 0,
+            hashed: 0,
+            bounds,
+        };
+        let unsupported = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::Unsupported => UNSUPPORTED.to_owned(),
+            _ => NOT_A_WORK_TREE.to_owned(),
+        };
+        // `.git` opened from the workspace's descriptor without following a
+        // link: a link there, or none, is not the work tree's own.
+        let (git_dir, _git) = root.anchor(&[OsStr::new(".git")]).map_err(unsupported)?;
+        let limits = Limits {
+            max_entries: bounds.entries,
+            max_object: bounds.object,
+        };
+        let head = head_files(&git_dir, limits).map_err(|e| match e {
+            rusty_git::head::HeadError::TooMany => TOO_BIG.to_owned(),
+            _ => NO_HEAD.to_owned(),
+        })?;
+        spent.check_time()?;
+        let index = Index::read(&git_dir).map_err(|_| NO_HEAD.to_owned())?;
+
+        let mut changes: BTreeMap<String, char> = BTreeMap::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut unread = 0_usize;
+        let mut pending: Vec<Vec<OsString>> = vec![Vec::new()];
+        while let Some(names) = pending.pop() {
+            let refs: Vec<&OsStr> = names.iter().map(OsString::as_os_str).collect();
+            let (dir, _hold) = root.anchor(&refs).map_err(|_| NOT_READ.to_owned())?;
+            let read = fs::read_dir(&dir).map_err(|_| NOT_READ.to_owned())?;
+            for item in read {
+                spent.entry()?;
+                let Ok(item) = item else {
+                    unread += 1;
+                    continue;
+                };
+                let name = item.file_name();
+                // The work tree's own `.git`, at the top only.
+                if names.is_empty() && name == ".git" {
+                    continue;
+                }
+                let Ok(kind) = item.file_type() else {
+                    unread += 1;
+                    continue;
+                };
+                if kind.is_dir() {
+                    let mut below = names.clone();
+                    below.push(name);
+                    pending.push(below);
+                    continue;
+                }
+                let Some(rel) = rel_path(&names, &name) else {
+                    unread += 1;
+                    continue;
+                };
+                let theirs = head.get(&rel);
+                let here = if kind.is_symlink() {
+                    Here::Link(fs::read_link(item.path()).ok())
+                } else if kind.is_file() {
+                    Here::File
+                } else {
+                    Here::Other
+                };
+                match theirs {
+                    None => {
+                        // Not in `HEAD`: shown only if it was staged.
+                        if index.get(&rel).is_some() {
+                            changes.insert(rel, 'A');
+                        }
+                    }
+                    Some(want) => {
+                        seen.insert(rel.clone());
+                        if differs(&item.path(), here, want, &mut spent)? {
+                            changes.insert(rel, 'M');
+                        }
+                    }
+                }
+            }
+        }
+        for path in head.keys().filter(|p| !seen.contains(*p)) {
+            changes.insert(path.clone(), 'D');
+        }
+        render(&changes, unread, bounds.reply)
+    }
+
+    /// What is at a path of `HEAD`, as the walk found it.
+    enum Here {
+        /// A regular file, to be hashed.
+        File,
+        /// A link and where it points (`None` if that could not be read).
+        Link(Option<std::path::PathBuf>),
+        /// A device, pipe or socket: never opened.
+        Other,
+    }
+
+    /// `parent/name` as text; `None` for a name that is not UTF-8.
+    fn rel_path(parent: &[OsString], name: &OsStr) -> Option<String> {
+        let mut out = String::new();
+        for part in parent.iter().map(OsString::as_os_str).chain([name]) {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(part.to_str()?);
+        }
+        Some(out)
+    }
+
+    /// Whether the thing at `path` is not the blob `want` names.
+    fn differs(
+        path: &Path,
+        here: Here,
+        want: &TreeFile,
+        spent: &mut Spent,
+    ) -> Result<bool, String> {
+        match (here, want.link) {
+            (Here::Link(Some(target)), true) => {
+                Ok(blob_hash(target.as_os_str().as_bytes()) != want.hash)
+            }
+            // A link that cannot be read, or a kind that changed: different.
+            (Here::Link(None), _) | (Here::Link(_), false) | (Here::Other, _) => Ok(true),
+            (Here::File, true) => Ok(true),
+            (Here::File, false) => file_differs(path, want, spent),
+        }
+    }
+
+    fn blob_hash(content: &[u8]) -> [u8; SHA1_DIGEST_LEN] {
+        let mut sha = Sha1::new();
+        sha.update(format!("blob {}\0", content.len()).as_bytes());
+        sha.update(content);
+        sha.finish()
+    }
+
+    /// Hashes the file as git hashes a blob and compares it with `want`. The
+    /// open does not follow a link nor wait on a pipe, and what it opened must
+    /// still be a regular file. A file that is not the size it was read as
+    /// changed under the read, so it differs.
+    fn file_differs(path: &Path, want: &TreeFile, spent: &mut Spent) -> Result<bool, String> {
+        let Ok(mut file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW | O_NONBLOCK)
+            .open(path)
+        else {
+            return Ok(true);
+        };
+        let Ok(meta) = file.metadata() else {
+            return Ok(true);
+        };
+        if !meta.is_file() {
+            return Ok(true);
+        }
+        let len = meta.size();
+        spent.hashed = spent.hashed.saturating_add(len);
+        if spent.hashed > spent.bounds.hashed {
+            return Err(TOO_BIG.into());
+        }
+        spent.check_time()?;
+        let mut sha = Sha1::new();
+        sha.update(format!("blob {len}\0").as_bytes());
+        let (mut left, mut buf) = (len, [0u8; 64 * 1024]);
+        while left > 0 {
+            let want_now = usize::try_from(left.min(buf.len() as u64)).unwrap_or(buf.len());
+            match File::read(&mut file, &mut buf[..want_now]) {
+                Ok(0) | Err(_) => return Ok(true),
+                Ok(n) => {
+                    sha.update(&buf[..n]);
+                    left -= n as u64;
+                }
+            }
+        }
+        // More than it said: it grew while read.
+        if matches!(file.read(&mut buf[..1]), Ok(n) if n > 0) {
+            return Ok(true);
+        }
+        Ok(sha.finish() != want.hash)
+    }
+
+    /// The reply: `.`, then `.Y<TAB>PATH` in path order.
+    fn render(
+        changes: &BTreeMap<String, char>,
+        unread: usize,
+        cap: usize,
+    ) -> Result<String, String> {
+        let mut out = String::from(".");
+        for (path, y) in changes {
+            out.push_str(&format!("\n.{y}\t{}", escape(path)));
+            if out.len() > cap {
+                return Err("too many changes to list".into());
+            }
+        }
+        if unread > 0 {
+            out.push_str(&format!("\n!\t{unread}"));
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use rusty_git::repository::Repository;
+
+        fn scratch(name: &str) -> std::path::PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("rusty-mux-attr-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        /// A work tree with `a.txt` and `sub/b.txt` committed.
+        fn committed(name: &str) -> (std::path::PathBuf, Repository) {
+            let dir = scratch(name);
+            let repo = Repository::init(&dir).unwrap();
+            fs::create_dir_all(dir.join("sub")).unwrap();
+            fs::write(dir.join("a.txt"), "aaaa").unwrap();
+            fs::write(dir.join("sub/b.txt"), "bbbb").unwrap();
+            repo.add(&["a.txt".into(), "sub/b.txt".into()]).unwrap();
+            repo.create_commit("c", "t <t@example.com>").unwrap();
+            (dir, repo)
+        }
+
+        fn run(dir: &Path) -> Result<String, String> {
+            touched_by(&Workspace::open(dir), Bounds::DEFAULT)
+        }
+
+        #[test]
+        fn a_clean_tree_lists_nothing() {
+            let (dir, _) = committed("clean");
+            assert_eq!(run(&dir).unwrap(), ".");
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn modified_deleted_and_staged_files_are_told_apart() {
+            let (dir, repo) = committed("kinds");
+            fs::write(dir.join("a.txt"), "changed").unwrap();
+            fs::remove_file(dir.join("sub/b.txt")).unwrap();
+            fs::write(dir.join("new.txt"), "n").unwrap();
+            repo.add(&["new.txt".into()]).unwrap();
+            fs::write(dir.join("untracked.txt"), "u").unwrap();
+            assert_eq!(
+                run(&dir).unwrap(),
+                ".\n.M\ta.txt\n.A\tnew.txt\n.D\tsub/b.txt"
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn an_edit_of_the_same_size_and_time_is_still_seen() {
+            let (dir, _) = committed("sametime");
+            let file = dir.join("a.txt");
+            let mtime = fs::metadata(&file).unwrap().modified().unwrap();
+            fs::write(&file, "zzzz").unwrap();
+            File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+            assert_eq!(run(&dir).unwrap(), ".\n.M\ta.txt");
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_commit_hides_what_it_holds() {
+            let (dir, repo) = committed("recommit");
+            fs::write(dir.join("a.txt"), "changed").unwrap();
+            repo.add(&["a.txt".into()]).unwrap();
+            repo.create_commit("d", "t <t@example.com>").unwrap();
+            assert_eq!(run(&dir).unwrap(), ".");
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn a_link_is_never_followed() {
+            let (dir, _) = committed("links");
+            // `sub` becomes a link to a directory holding the same file.
+            let out = scratch("links-out");
+            fs::write(out.join("b.txt"), "bbbb").unwrap();
+            fs::remove_dir_all(dir.join("sub")).unwrap();
+            std::os::unix::fs::symlink(&out, dir.join("sub")).unwrap();
+            // And `a.txt` becomes a link to a file with its content.
+            fs::remove_file(dir.join("a.txt")).unwrap();
+            std::os::unix::fs::symlink(out.join("b.txt"), dir.join("a.txt")).unwrap();
+            assert_eq!(run(&dir).unwrap(), ".\n.M\ta.txt\n.D\tsub/b.txt");
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(out);
+        }
+
+        #[test]
+        fn a_tree_without_its_own_git_dir_is_refused() {
+            let dir = scratch("nogit");
+            assert_eq!(run(&dir), Err(NOT_A_WORK_TREE.to_owned()));
+            let (dir2, _) = committed("gitlink");
+            let real = dir2.join("real-git");
+            fs::rename(dir2.join(".git"), &real).unwrap();
+            std::os::unix::fs::symlink(&real, dir2.join(".git")).unwrap();
+            assert_eq!(run(&dir2), Err(NOT_A_WORK_TREE.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(dir2);
+        }
+
+        #[test]
+        fn past_a_bound_the_answer_is_a_refusal_not_a_partial_list() {
+            let (dir, _) = committed("bounds");
+            fs::write(dir.join("a.txt"), "changed").unwrap();
+            fs::write(dir.join("sub/b.txt"), "changed").unwrap();
+            let tight = |f: fn(&mut Bounds)| {
+                let mut b = Bounds::DEFAULT;
+                f(&mut b);
+                touched_by(&Workspace::open(&dir), b)
+            };
+            assert_eq!(tight(|b| b.entries = 1), Err(TOO_BIG.to_owned()));
+            assert_eq!(tight(|b| b.hashed = 3), Err(TOO_BIG.to_owned()));
+            assert_eq!(
+                tight(|b| b.deadline = Duration::ZERO),
+                Err(TOO_BIG.to_owned())
+            );
+            assert_eq!(
+                tight(|b| b.reply = 5),
+                Err("too many changes to list".to_owned())
+            );
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}

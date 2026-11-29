@@ -59,6 +59,9 @@ ts-types = { workspace = true }
 ts-hub = { workspace = true, optional = true }
 platform-linux = { workspace = true }
 rusty_libc = { workspace = true }
+# `terminal.workspace-touched-by` (D381, D382): `HEAD`'s tree, the index and
+# object ids read as data, so no `git` runs on an agent's tree.
+rusty_git = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 platform-windows = { workspace = true }

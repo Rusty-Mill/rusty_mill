@@ -30,6 +30,7 @@ use rusty_uuid::Uuid;
 
 use crate::Config;
 use crate::archive;
+use crate::attribution;
 use crate::checkpoint::validate_size;
 use crate::datagram::Registry;
 use crate::download;
@@ -160,6 +161,7 @@ const UNIX_ONLY: Features = Features::SIGNAL_RELEASE
     .union(Features::DOWNLOAD)
     .union(Features::WORKSPACE)
     .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION)
     .union(Features::LAUNCH_IN_WORKSPACE);
 #[cfg(not(target_os = "linux"))]
 const UNIX_ONLY: Features = Features::NONE;
@@ -2290,6 +2292,23 @@ impl State {
                         }
                         _ => listing::touched(&root),
                     }),
+                });
+            }
+            "terminal.workspace-touched-by" => {
+                // No `git` runs and nothing the agent wrote is executed, so
+                // an agent's block is answered (D381); the lease and the held
+                // launch directory are as for the other workspace calls.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let root = rt
+                    .started
+                    .workspace()
+                    .ok_or("the workspace root is unknown after a server restart")?
+                    .clone();
+                return Ok(Outcome::Blocking {
+                    method: "terminal.workspace-touched-by",
+                    work: Box::new(move || attribution::touched_by(&root)),
                 });
             }
             "terminal.list-dir" => {
