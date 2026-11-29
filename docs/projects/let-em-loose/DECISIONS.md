@@ -248,6 +248,7 @@ Precise contracts used by this guide:
 | D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
 | D268 | #1642: the D252 exposure is authorised as Tailscale Funnel on BaileyAi (loopback board; only `/mcp`, `/health` and OAuth routes published) plus the `claims` guard; `verify` (D213) and the anchor timer (D214) not covered | [stated] 2026-11-29 (1642) |
 | D269 | #1646: `1646-e2e-run.sh` calls `1166-seed-inbox.sh` unchanged and sources `1092-board-lib.sh` with its own task `lel-1646-e2e` and marker; `--check` is a read-only read-back | [default] 2026-11-29 (1646) |
+| D272 | #1642: the inbox connector signs in as a named agent `lel-inbox` (role human, holds admin) minted over loopback; first-admin.token stays bootstrap-only; #1646 requires `MB_TOKEN` | [default] 2026-11-29 (1642, 1645, 1646) |
 
 ## D1. Lenses, not stages
 
@@ -2457,3 +2458,12 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [default] · remind-me: mem_4f62036fd52a40c39b1c06bb117c35ed
 **Key.** lel:1646:e2e-script-reuse
 **Source.** let-em-loose-expert, 2026-11-29, for the coordinator's #1646 script plan; `1092-board-lib.sh` (`FIXTURE_TASK`, `fixture_plan`), `1166-seed-inbox.sh` (args, A2), D35, D253. Renumbered from D267 to D269 (D266 collision with #1966).
+
+## D272. #1642: the inbox connector uses a named `lel-inbox` agent credential, not the bootstrap admin token
+
+**Decision.** The claude.ai inbox connector on the BaileyAi board (D252, D268) signs in as a named agent, `lel-inbox`. Its role is `human`, which holds `admin`, because `inbox_list` and `inbox_act` need the admin capability. `1645-expose-inbox.sh` mints it over loopback `/api/settings_agent_add` and writes the token to `/var/lib/mill-board/settings/lel-inbox.token` (mill-board 0600). `first-admin.token` stays bootstrap-only: the script never deletes it, because deletion is ask-first and the choice is Nano's, and nothing in ordinary use reads it. `1646-e2e-run.sh` requires `MB_TOKEN` and has no bootstrap default. The credential can still change non-secret settings over MCP. The secret-bearing ops (`agent_add`, rotate, `github_set`) stay HTTP-only, and `/api` is not published on Funnel. Narrowing it further is Q69.
+**Why.** It answers the PR #1964 review ("Clarify the approved credential scope and avoid requiring a persistent bootstrap admin credential for ordinary connector use") with no code or API change, inside the D268 authorised deploy. A named agent can be removed and rotated.
+**Rejected.** Signing in with `first-admin.token`. A narrow `inbox` capability now: that is a public API and roles change (ask-first, new card; Q69). Deleting `first-admin.token` from the script.
+**Tag.** [default] · remind-me: mem_3876330b858c43f19173f45edf342842
+**Key.** lel:1642:connector-credential
+**Source.** let-em-loose-expert, 2026-11-29. Review comment 7250045510 on PR #1964 (2026-11-29T03:26Z, under the `baileyrd` login; author not established, D227 note). Built in 7b1a691f4 (#1645) and 0ac51fa98 (#1980). `rusty_mill_board` `api.rs` (the admin check on inbox ops), `settings.rs` `tools()` (HTTP-only secret ops).
