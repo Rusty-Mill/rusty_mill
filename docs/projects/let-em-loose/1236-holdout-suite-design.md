@@ -1,6 +1,6 @@
 # #1236 design: the dedup stage-1 holdout suite and protected test paths
 
-Status: **approved by Nano 2026-11-29 (D268)**, with the intent text
+Status: **approved by Nano 2026-11-29 (D273)**, with the intent text
 `1236/INTENT-0.1.1-stage1.draft.yaml` (sha256 `20928a70…`) and label `0.1.1-stage1`
 (D267). Card #1236, epic #600.
 Inputs: INTENT.md v0.1-stage1 (sha256 `79f66e7d…`, repo `dedup-manager`, HEAD
@@ -181,7 +181,7 @@ Fedora).
 ## 9. Settled with Nano
 
 Test seam (D265), toolchain (D263), holdout model (D264), label `0.1.1-stage1` (D267),
-replace the root commit (D266), design and intent text approved (D268). The repo
+replace the root commit (D266), design and intent text approved (D273). The repo
 re-creation is `1236/recreate-repo-prompt.md`, which Nano runs on BaileyAi.
 
 Still open elsewhere: `taste: pending` in the intent, Q4 (golden sign-off, #1238)
