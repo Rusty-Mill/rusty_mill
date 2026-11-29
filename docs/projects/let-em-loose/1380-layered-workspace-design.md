@@ -38,7 +38,8 @@ listed for the record (§9). Everything else is detail inside §7. Code also wai
     cache/target/              reflinked from base/target, CARGO_TARGET_DIR: write root
     seal.git/                  orch's git dir for the candidate diff: outside every root
     run/                       jail.json, status, logs (as today)
-  lock                         flock for base refresh and GC
+    state                      the session's reservation (§6.1), written only under `lock`
+  lock                         flock for base refresh, reservations and GC
 ```
 
 `<project>` may not be one of the names already under `/srv/lel/` (`bbp`, `work`, `orch-state`,
@@ -54,7 +55,7 @@ I/O; the git and filesystem calls stay in `builder/live.rs`'s adapter.
 - **First creation** is `git clone --bare --no-local <--repo>`, so nothing hardlinks back into Nano's repo.
 - **Never prune.** Builder clones borrow base objects through alternates, so a prune in the base could
   delete an object a live clone needs. The base gets `gc.pruneExpire=never` and
-  `gc.auto=0`; orch runs `git repack -a -d --keep-unreachable` only from GC (§6), when no session is live.
+  `gc.auto=0`; orch runs `git repack -a -d --keep-unreachable` only from GC (§6.2), when no reservation exists.
 - **Toolchain** is installed by Nano's host setup (ask-first host write), not by orch.
 
 ## 3. Builder clone and the candidate diff
@@ -120,13 +121,48 @@ reflink (Fedora's default is btrfs; Q68 checks the box). Without reflink, orch f
 
 ## 6. Cleanup and disk budget
 
-- **Session end:** after the witness hashes the diff and the candidate (if any) is posted, orch deletes
-  `sessions/<claim>/<n>/`. A crashed session's dir is removed by the next GC once its cgroup is empty.
-- **Views:** created on first use per commit, removed by GC when no critic session names them and older
-  than 24 h (D259).
-- **GC** (a `rusty_orch workspace gc` verb, run by hand or at the start of each builder admission; a
-  systemd timer would be a host write, ask-first): sessions with no live
-  cgroup, unused views, then the base repack (§2) when no session is live.
+An empty cgroup does not tell a crash from a session still being prepared before launch or being
+finalized after its agent exited, so GC never decides from the cgroup alone. It decides from a
+reservation that the session holds from before its first file until after its witness is recorded.
+
+### 6.1 Session reservation
+
+`sessions/<claim>/<n>/state` is one small JSON record:
+`{state, owner: {pid, start_ticks, boot_id}, commit, view, since_ms}`. It is created and changed only
+while holding `lock`, each write an atomic rename, so GC (which holds `lock` for its whole pass) never
+sees a half-made session or a half-written state.
+
+| state | set when | GC |
+|---|---|---|
+| `reserved` | admission, under `lock`, **before** any file of the session exists (the session dir is created with `state` as its first file) | keeps |
+| `running` | the jail is launched | keeps |
+| `finalizing` | the agent's cgroup is empty; orch is taking the diff, posting the candidate, hashing the witness | keeps |
+| `finished` | the witness digest and candidate (or "no candidate") are recorded in orch's builder session row | collects |
+
+- **Owner** is the orch process that reserved the session: its pid, its start time from
+  `/proc/<pid>/stat` field 22 and the kernel `boot_id`, so a reused pid or a reboot never passes for the
+  owner. Admission, the builder's normal path and GC are the only writers.
+- **Stale** means the owner is gone (no process with that pid and start time on this boot) **and** the
+  session's cgroup is empty or was never created. A session that is not stale is kept, whatever its state.
+- **Recoverably stale** means stale **and** orch's builder session row for `(claim, n)` is ended (or
+  never saved, for a session still `reserved`). GC collects those. A stale session whose row is not ended
+  (the owner died mid-run or mid-finalizing) is kept and listed in GC's report, because its diff may be
+  the only copy of the work; recovering or discarding it is a separate, explicit act.
+- **Normal end:** the owner sets `finished` and deletes the session dir itself; GC is the fallback.
+
+### 6.2 GC and the shared parts
+
+`rusty_orch workspace gc`, run by hand or at the start of each builder admission (a systemd timer would
+be a host write, ask-first), takes `lock` and, in one pass:
+
+1. collects sessions that are `finished` or recoverably stale, and reports the rest;
+2. collects a view only when no remaining reservation names its commit and it has been unused for 24 h
+   (D259); admission records `view` in the reservation before it creates or reuses the view;
+3. repacks the base (§2) only when no reservation exists at all. Base refresh also takes `lock`, so a
+   fetch never runs under a repack.
+
+The lock is held only for these quick metadata steps and the deletes; preparing files, running the agent
+and finalizing happen outside it, protected by the reservation.
 - **Budget:** a per-project config `free_floor_bytes`. Admission refuses a new session when the
   filesystem's free space is under the floor (`statvfs`), and the refusal is a session error, not a crash.
   Provisional default 40 GiB (D258), to be checked against BaileyAi's real free space (Q68).
@@ -148,8 +184,16 @@ reflink (Fedora's default is btrfs; Q68 checks the box). Without reflink, orch f
 4. **S4 build cache** (D256): orch's trusted `base/target` build, the per-session reflink copy, the cold
    fallback. Tests: the session's writes never reach `base/target`; a non-reflink filesystem gives a
    cold, logged start, not a full copy.
-5. **S5 cleanup + budget.** `workspace gc`, the admission floor. Tests: a live session is never collected;
-   the base is not repacked while a session is live; admission under the floor is refused.
+5. **S5 cleanup + budget.** The reservation (§6.1), `workspace gc`, the admission floor. Offline,
+   deterministic tests (temp dirs, a fake cgroup dir and an injected process table, no jail):
+   - **GC during preparation:** a session `reserved` by a live owner with half its files made, no
+     cgroup yet; GC keeps it and the owner finishes preparing.
+   - **GC after child exit, before finalization:** a session `finalizing` by a live owner, cgroup empty,
+     no witness recorded; GC keeps it and the owner finishes.
+   - a stale session whose row is ended is collected; one whose row is not ended is kept and reported;
+     a reused pid with another start time counts as gone;
+   - the base is not repacked while any reservation exists; a view named by a reservation is kept past
+     24 h; admission under the floor is refused.
 
 Done-when witness (card): S2's concurrent-session test plus, on BaileyAi, two toy sessions run by the
 #1318 toy script against one base, with their two diff digests compared.
