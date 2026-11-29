@@ -286,7 +286,12 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
           tool: cargo-deny
-      - run: cargo deny --workspace check
+      # The RUSTSEC-2026-0620 ignore is per advisory: allow only curve25519-dalek 4.1.3
+      # and stable >= 5.1.0 in the committed lock, read before anything can resolve
+      # (fixtures and this ordering: test_check_dalek_lock.py).
+      - run: python3 .github/scripts/check_dalek_lock.py Cargo.lock
+      # --locked: check the committed graph; fail rather than rewrite Cargo.lock.
+      - run: cargo deny --locked --workspace check
 
   cargo-shear:
     # Unused dependencies (ADR-0009). Source-scan based, so it can be wrong
