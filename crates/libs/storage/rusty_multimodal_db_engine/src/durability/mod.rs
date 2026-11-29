@@ -4,6 +4,7 @@
 //! that crate; they use these through `rusty_multimodal_db::durability`,
 //! which re-exports them, so its paths did not change.
 
+pub(crate) mod crc;
 pub mod record_blob;
 
 use thiserror::Error;
