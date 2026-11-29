@@ -2,10 +2,12 @@
 
 [![CI](https://github.com/baileyrd/rusty_compress/actions/workflows/ci.yml/badge.svg)](https://github.com/baileyrd/rusty_compress/actions/workflows/ci.yml)
 
-A sans-IO stream compression and decompression abstraction crate. It currently
-implements only raw stored-block (non-compressed) RFC 1951 DEFLATE; the
-`CompressionLevel` parameter has no effect, and Gzip/Zlib wrapper support is
-not yet implemented.
+A sans-IO stream compression and decompression crate. `decompress_deflate`
+reads every RFC 1951 block type (stored, fixed and dynamic Huffman), with a
+`decompress_deflate_limited` form that stops at an output cap for untrusted
+input. `compress_deflate` still emits only stored blocks, and
+`CompressionLevel` has no effect. Gzip and Zlib framing is not implemented
+here.
 
 `rusty_compress` provides clean, safe `compress_deflate` and `decompress_deflate` primitives.
 

@@ -25,8 +25,8 @@ use super::edge_blob::{self, EdgeBlob};
 use super::insert_log;
 use super::insert_log::LogEntry;
 use super::query::{
-    AllIds, Children, Compact, Delete, Detach, FilterEq, GetById, Insert, Link, MultiLink,
-    Neighbors, PageBy, Parent, RangeBy, Replace, ScanField, UpdateField,
+    AllIds, Children, Compact, Delete, Detach, FilterEq, ForEachRecord, GetById, Insert, Link,
+    MultiLink, Neighbors, PageBy, Parent, RangeBy, Replace, ScanField, TryGetById, UpdateField,
 };
 use super::record_blob::{encode_tagged_image, parse_tagged_header, TAGGED_HEADER_LEN};
 use super::traits::{
@@ -2816,6 +2816,351 @@ where
         b: R::Id,
     ) -> Result<LinkOutcome, LinkError<R::Id>> {
         self.inner.link(relation, a, b)
+    }
+}
+
+// ---------------------------------------------------------------------
+// The fallible read path (paged-records design §8.4 and §7.7, phase 2).
+//
+// Every layer implements `TryGetById` and `ForEachRecord` whenever its
+// inner store does, forwarding them; a layer that owns a slot-backed
+// value (`Scanned`) overlays it exactly as its `get` does. The `from_inner`
+// and `try_new` constructors build a layer from its inner store's
+// `for_each_overlaid` pass instead of a caller's `&[R]`, so the layer sees
+// what its inner stack returns. The `new` constructors are unchanged.
+// ---------------------------------------------------------------------
+
+impl<R: Record + Clone> TryGetById<R> for BaseStore<R> {
+    /// Exact: an in-memory read cannot fail.
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        Ok(self.get(id))
+    }
+}
+
+impl<R: Record + Clone> ForEachRecord<R> for BaseStore<R> {
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.records
+            .values()
+            .try_for_each(|record| f(record.clone()))
+    }
+}
+
+impl<S, R, Marker> TryGetById<R> for Indexed<S, R, Marker>
+where
+    R: IndexedField<Marker>,
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, R, Marker> ForEachRecord<R> for Indexed<S, R, Marker>
+where
+    R: IndexedField<Marker>,
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, R, Marker> Indexed<S, R, Marker>
+where
+    R: IndexedField<Marker>,
+    S: ForEachRecord<R>,
+{
+    /// Wrap `inner`, building the index from its own records
+    /// ([`ForEachRecord::for_each_overlaid`]) rather than a caller's
+    /// slice. Reads every record once; writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store.
+    pub fn from_inner(inner: S) -> Result<Self, DurabilityError> {
+        let mut index: HashMap<R::IndexValue, Vec<R::Id>> = HashMap::new();
+        inner.for_each_overlaid(&mut |record| {
+            index
+                .entry(record.indexed_value().clone())
+                .or_default()
+                .push(record.id());
+            Ok(())
+        })?;
+        Ok(Self {
+            inner,
+            index,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<S, R, Marker> TryGetById<R> for Scanned<S, R, Marker>
+where
+    R: ScannableField<Marker>,
+    S: TryGetById<R>,
+{
+    /// Overlays this layer's cached value, as [`GetById::get`] does.
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        let Some(mut record) = self.inner.try_get(id)? else {
+            return Ok(None);
+        };
+        if let Some(&position) = self.position_index.get(&id) {
+            record.set_scannable_value(self.cache[position]);
+        }
+        Ok(Some(record))
+    }
+}
+
+impl<S, R, Marker> ForEachRecord<R> for Scanned<S, R, Marker>
+where
+    R: ScannableField<Marker>,
+    S: ForEachRecord<R>,
+{
+    /// The inner pass, each record overlaid with this layer's cached value.
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(&mut |mut record| {
+            if let Some(&position) = self.position_index.get(&record.id()) {
+                record.set_scannable_value(self.cache[position]);
+            }
+            f(record)
+        })
+    }
+}
+
+impl<S, R, Marker> Scanned<S, R, Marker>
+where
+    R: ScannableField<Marker>,
+    S: ForEachRecord<R>,
+{
+    /// Wrap `inner`, seeding the cache from its own records
+    /// ([`ForEachRecord::for_each_overlaid`]) rather than a caller's
+    /// slice. Cache positions follow the pass's order. Reads every record
+    /// once; writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store.
+    pub fn from_inner(inner: S) -> Result<Self, DurabilityError> {
+        let mut position_index = HashMap::new();
+        let mut cache = Vec::new();
+        inner.for_each_overlaid(&mut |record| {
+            position_index.insert(record.id(), cache.len());
+            cache.push(record.scannable_value());
+            Ok(())
+        })?;
+        Ok(Self {
+            inner,
+            position_index,
+            cache,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<S, R, Marker> TryGetById<R> for Symmetric<S, R, Marker>
+where
+    R: SymmetricRelation<Marker>,
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, R, Marker> ForEachRecord<R> for Symmetric<S, R, Marker>
+where
+    R: SymmetricRelation<Marker>,
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, R: Record> TryGetById<R> for MultiSymmetric<S, R>
+where
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, R: Record> ForEachRecord<R> for MultiSymmetric<S, R>
+where
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, R: super::query::NameIndexed> TryGetById<R> for NameIndex<S, R>
+where
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, R: super::query::NameIndexed> ForEachRecord<R> for NameIndex<S, R>
+where
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, R> NameIndex<S, R>
+where
+    R: super::query::NameIndexed,
+    S: ForEachRecord<R>,
+{
+    /// [`NameIndex::new`] through the fallible pass: builds the key map
+    /// from [`ForEachRecord::for_each_overlaid`], so a read error is
+    /// returned instead of the record being skipped.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store.
+    pub fn try_new(inner: S) -> Result<Self, DurabilityError> {
+        let mut index: HashMap<String, Vec<R::Id>> = HashMap::new();
+        inner.for_each_overlaid(&mut |record| {
+            let id = record.id();
+            for key in record.index_keys() {
+                let bucket = index.entry(normalize(&key)).or_default();
+                if !bucket.contains(&id) {
+                    bucket.push(id);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Self { inner, index })
+    }
+}
+
+impl<S, P, C, Marker> TryGetById<C> for Reversed<S, P, C, Marker>
+where
+    P: Record,
+    C: ChildOf<Marker, ParentId = P::Id>,
+    S: TryGetById<C>,
+{
+    fn try_get(&self, id: C::Id) -> Result<Option<C>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, P, C, Marker> ForEachRecord<C> for Reversed<S, P, C, Marker>
+where
+    P: Record,
+    C: ChildOf<Marker, ParentId = P::Id>,
+    S: ForEachRecord<C>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(C) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, P, C, Marker> Reversed<S, P, C, Marker>
+where
+    P: Record,
+    C: ChildOf<Marker, ParentId = P::Id>,
+    S: ForEachRecord<C>,
+{
+    /// Wrap `inner`, building the reverse index from its own records
+    /// ([`ForEachRecord::for_each_overlaid`]) rather than a caller's
+    /// slice. A record with no parent is skipped, as in
+    /// [`Reversed::new`].
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store.
+    pub fn from_inner(inner: S) -> Result<Self, DurabilityError> {
+        let mut children_of: HashMap<P::Id, Vec<C::Id>> = HashMap::new();
+        inner.for_each_overlaid(&mut |child| {
+            if let Some(parent_id) = child.parent_id() {
+                children_of.entry(parent_id).or_default().push(child.id());
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            inner,
+            children_of,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<S, R, Marker> TryGetById<R> for Ordered<S, R, Marker>
+where
+    R: OrderedField<Marker>,
+    S: TryGetById<R>,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        self.inner.try_get(id)
+    }
+}
+
+impl<S, R, Marker> ForEachRecord<R> for Ordered<S, R, Marker>
+where
+    R: OrderedField<Marker>,
+    S: ForEachRecord<R>,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        self.inner.for_each_overlaid(f)
+    }
+}
+
+impl<S, R, Marker> Ordered<S, R, Marker>
+where
+    R: OrderedField<Marker>,
+    R::Id: Ord,
+    S: ForEachRecord<R>,
+{
+    /// [`Ordered::new`] through the fallible pass: builds the sorted
+    /// index from [`ForEachRecord::for_each_overlaid`], so a read error
+    /// is returned instead of the record being skipped.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the inner store.
+    pub fn try_new(inner: S) -> Result<Self, DurabilityError> {
+        let mut index = BTreeSet::new();
+        inner.for_each_overlaid(&mut |record| {
+            index.insert((record.order_key(), record.id()));
+            Ok(())
+        })?;
+        Ok(Self {
+            inner,
+            index,
+            _marker: PhantomData,
+        })
     }
 }
 

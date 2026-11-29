@@ -30,8 +30,8 @@
 //! real implementation strategy (take the lock, delegate).
 
 use super::query::{
-    AllIds, Children, Compact, Delete, Detach, FilterEq, GetById, Insert, Link, MultiLink,
-    Neighbors, PageBy, Parent, RangeBy, Replace, ScanField, UpdateField,
+    AllIds, Children, Compact, Delete, Detach, FilterEq, ForEachRecord, GetById, Insert, Link,
+    MultiLink, Neighbors, PageBy, Parent, RangeBy, Replace, ScanField, TryGetById, UpdateField,
 };
 use super::store::Flush;
 use super::traits::{
@@ -187,6 +187,46 @@ impl<S> GenericProductionStore<S> {
         self.inner.read().expect(LOCK_POISONED).get(id)
     }
 
+    /// The record with `id` through the fallible read path
+    /// ([`TryGetById`], paged-records design §8.4): a read error is `Err`,
+    /// never `None`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the store's read failed with.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the lock is poisoned — see `LOCK_POISONED`.
+    pub fn try_get<R>(&self, id: R::Id) -> Result<Option<R>, DurabilityError>
+    where
+        R: Record,
+        S: TryGetById<R>,
+    {
+        self.inner.read().expect(LOCK_POISONED).try_get(id)
+    }
+
+    /// Every live record once, overlaid ([`ForEachRecord`]), under one
+    /// read lock held for the whole pass.
+    ///
+    /// # Errors
+    ///
+    /// A read error from the store, or whatever `f` returned.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the lock is poisoned — see `LOCK_POISONED`.
+    pub fn for_each_overlaid<R>(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError>
+    where
+        R: Record,
+        S: ForEachRecord<R>,
+    {
+        self.inner.read().expect(LOCK_POISONED).for_each_overlaid(f)
+    }
+
     /// Every id this store holds for `R`, unspecified order —
     /// `SQL-FR-005`, ADR-0034, the same "for `R`" shape every other
     /// method here already takes.
@@ -338,6 +378,34 @@ impl<S> GenericProductionStore<S> {
         }
         inner.replace(record)?;
         Ok(GuardedReplace::Replaced)
+    }
+
+    /// Replace one record whole and return the version it replaced, both
+    /// under one acquisition of the write lock (paged-records design §7.5):
+    /// the old record is read once, through the fallible path, so a caller
+    /// that needs it (rusty_tick's batch recovery view) does not read it
+    /// again with a separate `get`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplaceError::NotFound`] if the id has no record,
+    /// [`ReplaceError::Durability`] if reading the old version failed or
+    /// the durable core could not persist the new one. Nothing is written
+    /// when reading the old version fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the lock is poisoned — see `LOCK_POISONED`.
+    pub fn replace_with_old<R>(&self, record: R) -> Result<R, ReplaceError<R::Id>>
+    where
+        R: Record,
+        S: Replace<R> + TryGetById<R>,
+    {
+        let mut inner = self.inner.write().expect(LOCK_POISONED);
+        let id = record.id();
+        let old = inner.try_get(id)?.ok_or(ReplaceError::NotFound(id))?;
+        inner.replace(record)?;
+        Ok(old)
     }
 
     /// Remove one record at runtime (`DEL-FR-004`, ADR-0051) under the

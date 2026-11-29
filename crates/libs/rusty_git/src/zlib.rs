@@ -1,18 +1,22 @@
 //! zlib (RFC 1950) framing around `rusty_compress`'s DEFLATE, for git's
 //! loose-object storage format.
 //!
-//! **Read/write asymmetry, stated plainly:** [`compress`] produces a real,
-//! valid zlib stream — real `git`/`zlib` can decompress it, verified in this
-//! crate's interop tests by shelling out to the system `git cat-file`.
-//! [`decompress`] can only read back zlib streams whose DEFLATE payload is
-//! in "stored" (uncompressed) blocks — which is all [`compress`] ever
-//! produces, but is *not* true of an arbitrary object in a real git
-//! repository written by real git, which uses actual Huffman-coded blocks
-//! `rusty_compress` doesn't implement yet. This crate can therefore write
-//! objects real git can read, but cannot yet read arbitrary objects a real
-//! git repository wrote.
+//! [`compress`] produces a real, valid zlib stream (stored DEFLATE blocks)
+//! that real `git`/`zlib` can decompress, verified in this crate's interop
+//! tests by shelling out to the system `git cat-file`. [`decompress`] reads
+//! any DEFLATE block type, so it also reads a loose object real git wrote.
 
-use rusty_compress::{compress_deflate, decompress_deflate, CompressionLevel};
+use rusty_compress::{
+    compress_deflate, decompress_deflate_limited, decompress_deflate_prefix, CompressionLevel,
+    Error as DeflateError,
+};
+
+/// The most bytes [`decompress`] will inflate: 256 MiB, half of git's own
+/// default `core.bigFileThreshold` (512 MiB). A stream that would inflate to
+/// more is refused with [`ZlibError::TooLarge`] before it is held in memory,
+/// so a small hostile object cannot grow without bound. Use
+/// [`decompress_limited`] for a different budget.
+pub const MAX_INFLATED_BYTES: usize = 256 * 1024 * 1024;
 
 /// Errors from unwrapping a zlib stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,11 +26,12 @@ pub enum ZlibError {
     /// The 2-byte `CMF`/`FLG` header failed the mod-31 check or isn't
     /// DEFLATE (`CM != 8`).
     BadHeader,
-    /// The DEFLATE payload itself is corrupt or uses a block type this
-    /// crate's decompressor doesn't support (see the module doc).
+    /// The DEFLATE payload itself is corrupt or truncated.
     BadDeflate,
     /// The trailing Adler-32 checksum didn't match the decompressed data.
     ChecksumMismatch,
+    /// The stream would inflate past the caller's byte budget.
+    TooLarge,
 }
 
 impl core::fmt::Display for ZlibError {
@@ -34,11 +39,9 @@ impl core::fmt::Display for ZlibError {
         match self {
             ZlibError::Truncated => write!(f, "zlib stream truncated"),
             ZlibError::BadHeader => write!(f, "zlib header invalid or not DEFLATE"),
-            ZlibError::BadDeflate => write!(
-                f,
-                "DEFLATE payload corrupt or uses an unsupported block type"
-            ),
+            ZlibError::BadDeflate => write!(f, "DEFLATE payload corrupt or truncated"),
             ZlibError::ChecksumMismatch => write!(f, "zlib Adler-32 checksum mismatch"),
+            ZlibError::TooLarge => write!(f, "zlib stream inflates past the byte budget"),
         }
     }
 }
@@ -72,30 +75,65 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decompresses a zlib stream produced by [`compress`] (see the module doc
-/// for why this can't read arbitrary real-git-written objects yet).
+/// Decompresses a zlib stream, one [`compress`] wrote or real zlib's, within
+/// [`MAX_INFLATED_BYTES`].
 pub fn decompress(data: &[u8]) -> Result<Vec<u8>, ZlibError> {
+    decompress_limited(data, MAX_INFLATED_BYTES)
+}
+
+/// As [`decompress`], but refuses with [`ZlibError::TooLarge`] as soon as the
+/// output would pass `max_out` bytes.
+pub fn decompress_limited(data: &[u8], max_out: usize) -> Result<Vec<u8>, ZlibError> {
     if data.len() < 6 {
         return Err(ZlibError::Truncated);
     }
-    let cmf = data[0];
-    let flg = data[1];
-    if (cmf & 0x0F) != 8 {
-        return Err(ZlibError::BadHeader);
-    }
-    if (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
-        return Err(ZlibError::BadHeader);
-    }
-
+    check_header(data[0], data[1])?;
     let deflate = &data[2..data.len() - 4];
     let trailer = &data[data.len() - 4..];
     let expected_adler = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
-
-    let decompressed = decompress_deflate(deflate).map_err(|_| ZlibError::BadDeflate)?;
-    if adler32(&decompressed) != expected_adler {
+    let out = decompress_deflate_limited(deflate, max_out).map_err(map_deflate)?;
+    if adler32(&out) != expected_adler {
         return Err(ZlibError::ChecksumMismatch);
     }
-    Ok(decompressed)
+    Ok(out)
+}
+
+/// Decompresses the zlib stream at the start of `data`, ignoring what
+/// follows it (the next entry of a packfile, say), and returns the output
+/// with the number of input bytes the stream took, trailer included. The
+/// output is held to `max_out` bytes and its Adler-32 is checked.
+pub fn decompress_prefix(data: &[u8], max_out: usize) -> Result<(Vec<u8>, usize), ZlibError> {
+    if data.len() < 6 {
+        return Err(ZlibError::Truncated);
+    }
+    check_header(data[0], data[1])?;
+    let (out, used) = decompress_deflate_prefix(&data[2..], max_out).map_err(map_deflate)?;
+    let end = 2 + used + 4;
+    let trailer = data.get(2 + used..end).ok_or(ZlibError::Truncated)?;
+    let expected = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+    if adler32(&out) != expected {
+        return Err(ZlibError::ChecksumMismatch);
+    }
+    Ok((out, end))
+}
+
+fn check_header(cmf: u8, flg: u8) -> Result<(), ZlibError> {
+    // CM must be 8 (DEFLATE), and CMF*256+FLG a multiple of 31 (RFC 1950).
+    if (cmf & 0x0F) != 8 || (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
+        return Err(ZlibError::BadHeader);
+    }
+    // A preset dictionary (FDICT) is not something git writes.
+    if flg & 0x20 != 0 {
+        return Err(ZlibError::BadHeader);
+    }
+    Ok(())
+}
+
+fn map_deflate(e: DeflateError) -> ZlibError {
+    match e {
+        DeflateError::OutputLimit => ZlibError::TooLarge,
+        _ => ZlibError::BadDeflate,
+    }
 }
 
 #[cfg(test)]
@@ -131,5 +169,38 @@ mod tests {
         let mut z = compress(b"hello");
         z[0] = 0x00;
         assert_eq!(decompress(&z), Err(ZlibError::BadHeader));
+    }
+
+    #[test]
+    fn the_budget_refuses_an_oversized_stream_with_a_clear_error() {
+        let z = compress(&[7u8; 100]);
+        assert_eq!(decompress_limited(&z, 100).unwrap(), vec![7u8; 100]);
+        assert_eq!(decompress_limited(&z, 99), Err(ZlibError::TooLarge));
+        // Real zlib's Huffman stream for "aaaaaa" copies 5 bytes by reference.
+        let huff = [
+            0x78, 0x9c, 0x4b, 0x4c, 0x04, 0x01, 0x00, 0x07, 0xfb, 0x02, 0x47,
+        ];
+        assert_eq!(decompress_limited(&huff, 6).unwrap(), b"aaaaaa");
+        assert_eq!(decompress_limited(&huff, 5), Err(ZlibError::TooLarge));
+    }
+
+    #[test]
+    fn the_prefix_form_stops_at_the_trailer_and_checks_it() {
+        let huff = [
+            0x78, 0x9c, 0x4b, 0x4c, 0x04, 0x01, 0x00, 0x07, 0xfb, 0x02, 0x47,
+        ];
+        let mut data = huff.to_vec();
+        data.extend_from_slice(b"next entry");
+        assert_eq!(
+            decompress_prefix(&data, 6),
+            Ok((b"aaaaaa".to_vec(), huff.len()))
+        );
+        assert_eq!(decompress_prefix(&data, 5), Err(ZlibError::TooLarge));
+        data[huff.len() - 1] ^= 1;
+        assert_eq!(
+            decompress_prefix(&data, 6),
+            Err(ZlibError::ChecksumMismatch)
+        );
+        assert_eq!(decompress_prefix(&huff[..8], 6), Err(ZlibError::Truncated));
     }
 }
