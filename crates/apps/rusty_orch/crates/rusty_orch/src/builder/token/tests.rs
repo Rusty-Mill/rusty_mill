@@ -75,6 +75,7 @@ fn the_token_names_the_seat_lens_and_policy() {
     );
     assert_eq!(minted.sub, "bbp_factory/42/builder-rust/3");
     assert_eq!(minted.jti, "07".repeat(16));
+    assert_eq!(minted.exp, 1_000 + 2_700 + 300);
 }
 
 #[test]
@@ -96,6 +97,17 @@ fn a_policy_without_a_lens_or_not_utf8_is_refused() {
     assert!(policy("x.toml", &[0xff, 0xfe]).is_err());
 }
 
+/// A minted token as `write` takes it; only the token, `jti` and `exp` are
+/// read.
+fn minted(token: &str) -> Minted {
+    Minted {
+        token: token.to_owned(),
+        jti: "ab".repeat(16),
+        sub: "bbp_factory/42/builder-rust/3".to_owned(),
+        exp: 4_000,
+    }
+}
+
 fn mode(p: &Path) -> u32 {
     std::fs::metadata(p).expect("meta").permissions().mode() & 0o777
 }
@@ -108,7 +120,7 @@ fn acquire_makes_a_0600_file_in_a_0700_dir_and_drop_removes_both() {
     let dir = file.parent().expect("dir").to_owned();
     {
         let mut held = acquire(&file).expect("acquires");
-        held.write("secret").expect("writes");
+        held.write(&minted("secret")).expect("writes");
         assert_eq!(std::fs::read_to_string(&file).expect("reads"), "secret");
         assert_eq!(mode(&file), 0o600);
         assert_eq!(mode(&dir), 0o700);
@@ -190,7 +202,7 @@ fn a_failed_write_is_reported_and_the_guard_removes_its_file_and_dir() {
     let mut held = acquire(&file).expect("acquires");
     // A read-only handle on the same inode: the write fails, deterministically.
     held.handle = std::fs::File::open(&file).expect("read-only handle");
-    let err = held.write("secret").expect_err("write fails");
+    let err = held.write(&minted("secret")).expect_err("write fails");
     assert!(err.contains("token"), "{err}");
     drop(held);
     assert!(
@@ -209,7 +221,7 @@ fn the_write_goes_to_the_created_file_not_a_swapped_path() {
     let moved = state.join("moved-token");
     std::fs::rename(&file, &moved).expect("move the created file");
     std::fs::write(&file, "planted").expect("plant a file at the path");
-    held.write("secret").expect("writes");
+    held.write(&minted("secret")).expect("writes");
     assert_eq!(std::fs::read_to_string(&moved).expect("ours"), "secret");
     assert_eq!(std::fs::read_to_string(&file).expect("planted"), "planted");
     drop(held);
@@ -228,7 +240,7 @@ fn a_guard_dropped_before_or_after_a_write_cleans_up() {
     drop(acquire(&file).expect("acquires"));
     assert!(!dir.exists(), "an aborted launch leaves nothing");
     let mut held = acquire(&file).expect("the session dir is free again");
-    held.write("t").expect("writes");
+    held.write(&minted("t")).expect("writes");
     drop(held);
     assert!(!dir.exists(), "a finished launch leaves nothing");
     let _ = std::fs::remove_dir_all(&state);
@@ -287,6 +299,88 @@ fn a_read_root_over_the_state_dir_refuses_the_jail() {
     assert!(
         JailSpec::validate(jail).is_err(),
         "a --read over the token is refused"
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+fn revoked(state: &Path) -> String {
+    std::fs::read_to_string(state.join("tokens").join(REVOKED)).expect("revoked list")
+}
+
+#[test]
+fn acquire_creates_an_empty_0600_revoked_list() {
+    let state = scratch("list");
+    let _held = acquire(&path(&state, "42", 3)).expect("acquires");
+    assert_eq!(revoked(&state), "");
+    assert_eq!(mode(&state.join("tokens").join(REVOKED)), 0o600);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn dropping_a_written_guard_revokes_its_token_in_one_line() {
+    let state = scratch("revoke");
+    let mut held = acquire(&path(&state, "42", 3)).expect("acquires");
+    held.write(&minted("secret")).expect("writes");
+    drop(held);
+    let line = format!("{{\"jti\":\"{}\",\"exp\":4000}}\n", "ab".repeat(16));
+    assert_eq!(revoked(&state), line);
+    let parsed = Value::parse(line.trim_end()).expect("one JSON object");
+    assert_eq!(text(&parsed, "jti"), "ab".repeat(16));
+    assert!(
+        !revoked(&state).contains("secret"),
+        "never the token itself"
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_guard_dropped_before_its_write_revokes_nothing() {
+    let state = scratch("unwritten");
+    drop(acquire(&path(&state, "42", 3)).expect("acquires"));
+    assert_eq!(revoked(&state), "", "no token was handed out");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_failed_write_is_still_revoked() {
+    let state = scratch("write-fails-revoked");
+    let file = path(&state, "42", 3);
+    let mut held = acquire(&file).expect("acquires");
+    held.handle = std::fs::File::open(&file).expect("read-only handle");
+    held.write(&minted("secret")).expect_err("write fails");
+    drop(held);
+    assert!(
+        revoked(&state).contains(&"ab".repeat(16)),
+        "part of it may be out"
+    );
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn every_session_s_revocation_is_appended() {
+    let state = scratch("append");
+    for n in [3, 4] {
+        let mut held = acquire(&path(&state, "42", n)).expect("acquires");
+        held.write(&minted("t")).expect("writes");
+    }
+    assert_eq!(revoked(&state).lines().count(), 2);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_revoked_list_that_cannot_be_written_still_removes_the_token() {
+    let state = scratch("revoke-fails");
+    let file = path(&state, "42", 3);
+    let dir = file.parent().expect("dir").to_owned();
+    let mut held = acquire(&file).expect("acquires");
+    held.write(&minted("secret")).expect("writes");
+    let list = state.join("tokens").join(REVOKED);
+    std::fs::remove_file(&list).expect("remove the list");
+    std::fs::create_dir(&list).expect("a directory where the list was");
+    assert!(held.release().is_err(), "the failed revocation is reported");
+    assert!(
+        !file.exists() && !dir.exists(),
+        "the token is gone regardless"
     );
     let _ = std::fs::remove_dir_all(&state);
 }

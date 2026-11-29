@@ -27,13 +27,14 @@ which shell out to the system `git` binary to prove `cat-file`, `log`, and
 
 ## Known, deliberate gaps
 
-- **Read/write asymmetry** (`src/zlib.rs`): this crate can *write* objects
-  real git reads (spec-legal "stored" DEFLATE blocks, wrapped in a real
-  zlib header/Adler-32 trailer), but can only *read back* objects it wrote
-  itself — real git's Huffman-coded compressed objects use a DEFLATE block
-  type [`rusty_compress`](../rusty_compress) doesn't implement yet. Once
-  `rusty_compress` gains real Huffman decoding, this crate's `read_object`
-  gets arbitrary-real-repo compatibility for free.
+- **Writes are stored blocks** (`src/zlib.rs`): this crate *writes* spec-legal
+  "stored" DEFLATE blocks wrapped in a real zlib header/Adler-32 trailer, so
+  real git reads them. It *reads* every DEFLATE block type
+  ([`rusty_compress`](../rusty_compress) inflates fixed and dynamic Huffman),
+  so a loose object real git wrote reads back too, within an inflation
+  budget (`zlib::MAX_INFLATED_BYTES`, 256 MiB; `read_object_limited` takes
+  another). Packfiles, alternates and
+  index v3/v4 are not read yet.
 - **Index stat-cache fields are always zero** (`src/index.rs`): `ctime`/
   `mtime`/`dev`/`ino`/`uid`/`gid` are real git's perf heuristic for
   skipping a full content hash comparison, not a correctness requirement —

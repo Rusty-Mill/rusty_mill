@@ -217,6 +217,7 @@ policies:
   jwtAuth: { ... }
   lelPolicy:
     dir: /srv/lel/lens-policies     # every <lens>.toml in it
+    revoked: /srv/lel/revoked.jsonl # optional: orch's revoked tokens
 ```
 
 ```toml
@@ -237,6 +238,16 @@ no token sees no tools and can call none**, and a lens-policy route serves no
 prompts or resources. The check runs on the listing and again on every call,
 alongside `mcpAuthorization`. A bad file stops startup. `[workspace]`,
 `[skills]` and `[grants]` are read by orch and the sandbox, not by this gate.
+
+`revoked` names orch's revoked-token list, one `{"jti": ..., "exp": ...}` line
+per revoked token. The gateway re-reads it within about a second of a change,
+refuses a listed token with `401 invalid_token`, and ends the MCP sessions that
+token opened or used, closing their per-session upstreams; a session can't be
+opened or resumed with it afterwards, even by a request already in flight.
+Another token for the same subject keeps its own sessions. A token with no `jti` is
+refused on such a route. **It fails closed:** a missing or malformed list stops
+startup, and one that breaks later answers `503` to every token on the route
+until it reads cleanly again.
 
 ### Degraded operation
 

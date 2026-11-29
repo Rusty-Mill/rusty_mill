@@ -54,6 +54,36 @@ mod real_git_interop_tests {
     }
 
     #[test]
+    fn reads_a_loose_object_real_git_wrote() {
+        if !git_available() {
+            eprintln!("skipping: git not on PATH");
+            return;
+        }
+        let dir = temp_dir("read_real_loose");
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        // Repetitive text, so real zlib picks Huffman codes and back-references.
+        let body = "the quick brown fox jumps over the lazy dog\n".repeat(200);
+        let file = dir.join("f.txt");
+        std::fs::write(&file, &body).unwrap();
+        let hash = git(&["hash-object", "-w", "f.txt"]);
+        let path = dir.join(".git/objects").join(&hash[..2]).join(&hash[2..]);
+        let raw = zlib::decompress(&std::fs::read(path).unwrap()).unwrap();
+        let (header, content) = raw.split_at(raw.iter().position(|&b| b == 0).unwrap() + 1);
+        assert_eq!(header, format!("blob {}\0", body.len()).as_bytes());
+        assert_eq!(content, body.as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn real_git_cat_file_reads_a_blob_this_crate_wrote() {
         if !git_available() {
             eprintln!("skipping: git not on PATH");
