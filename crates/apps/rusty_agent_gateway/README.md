@@ -249,9 +249,13 @@ lists is the resource `skill://<token>/<path>`, text, at most 64 KiB. A token
 lists and reads only the packs its verified policy names in `[skills].packs`; a
 read outside them looks like a missing file. Each listing carries the pack's
 sha256 digest in `_meta` as `lel.pack_digest`. A pack a policy names but the
-map lacks serves nothing and is logged once. A missing or bad map, a path that
-leaves the checkout, or an unreadable, non-UTF-8 or oversize file stops
-startup. Restart to reload.
+map lacks serves nothing and is logged once. The map and every listed file
+must resolve, links followed, to a regular file inside the canonical `factory`
+root. Sizes are bounded before anything is read: the map at 1 MiB, a file at
+64 KiB, the catalog at 4096 files and 16 MiB. A missing or bad map, a path or
+link that leaves the checkout, or an unreadable, non-UTF-8 or oversize file
+stops startup; no partial catalog is served. `factory` is trusted config like
+`dir`: it must not change while the gateway starts. Restart to reload.
 
 ### Degraded operation
 

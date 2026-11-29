@@ -356,3 +356,77 @@ async fn a_bad_skill_catalog_stops_startup() {
         assert!(err.contains("lelPolicy"), "{why}: {err}");
     }
 }
+
+/// Builds the gateway over a Factory checkout changed by `edit` after
+/// `setup` wrote it, and returns startup's error.
+async fn startup_error(domains: &str, edit: impl FnOnce(&std::path::Path)) -> String {
+    let (config, _port, dir) = setup(domains);
+    edit(&dir.path().join("factory"));
+    let Err(err) = common::build(&config, None).await else {
+        panic!("startup should fail");
+    };
+    format!("{err:#}")
+}
+
+#[rusty_tokio::test]
+async fn a_skill_file_over_its_size_limit_stops_startup() {
+    let one = r#"{"rust": {"knowledge": ["knowledge/big.md"]}}"#;
+    let err = startup_error(one, |factory| {
+        let big = vec![b'a'; agentgateway_mcp::MAX_SKILL_FILE_BYTES + 1];
+        std::fs::write(factory.join("knowledge/big.md"), big).expect("should write");
+    })
+    .await;
+    assert!(err.contains("over 65536 bytes"), "{err}");
+
+    let padded = format!(
+        "{DOMAINS}{}",
+        " ".repeat(agentgateway_mcp::MAX_DOMAIN_MAP_BYTES)
+    );
+    let err = startup_error(&padded, |_| {}).await;
+    assert!(
+        err.contains("domains.json") && err.contains("over"),
+        "{err}"
+    );
+}
+
+#[rusty_tokio::test]
+async fn a_listed_directory_stops_startup() {
+    let dir = r#"{"rust": {"knowledge": ["knowledge"]}}"#;
+    let err = startup_error(dir, |_| {}).await;
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[cfg(unix)]
+#[rusty_tokio::test]
+async fn a_link_out_of_the_factory_root_stops_startup() {
+    use std::os::unix::fs::symlink;
+
+    let linked = r#"{"rust": {"knowledge": ["knowledge/escape.md"]}}"#;
+    let err = startup_error(linked, |factory| {
+        let outside = factory.parent().expect("has a parent").join("outside.md");
+        std::fs::write(&outside, "secret").expect("should write");
+        symlink(&outside, factory.join("knowledge/escape.md")).expect("should link");
+    })
+    .await;
+    assert!(err.contains("outside the Factory root"), "{err}");
+
+    // The map itself, linked from outside, is refused the same way.
+    let err = startup_error(DOMAINS, |factory| {
+        let outside = factory.parent().expect("has a parent").join("domains.json");
+        std::fs::write(&outside, DOMAINS).expect("should write");
+        std::fs::remove_file(factory.join("domains.json")).expect("should remove");
+        symlink(&outside, factory.join("domains.json")).expect("should link");
+    })
+    .await;
+    assert!(err.contains("outside the Factory root"), "{err}");
+
+    // A link that stays inside the root is fine.
+    let (config, _port, dir) = setup(r#"{"rust": {"knowledge": ["knowledge/alias.md"]}}"#);
+    let factory = dir.path().join("factory");
+    symlink(
+        factory.join("knowledge/rust-expert.md"),
+        factory.join("knowledge/alias.md"),
+    )
+    .expect("should link");
+    assert!(common::build(&config, None).await.is_ok());
+}

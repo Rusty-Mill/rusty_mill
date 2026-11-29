@@ -128,31 +128,105 @@ fn lens_policies(
 /// each domain token (#1381, D271).
 ///
 /// Like the policies, any missing, unreadable or refused file stops startup:
-/// a lens told it has knowledge it can't read is worse than one that has none.
+/// a lens told it has knowledge it can't read is worse than one that has none,
+/// and no partial catalog is ever served.
+///
+/// # Containment
+/// The map and every listed file must resolve, links followed, to a regular
+/// file inside the canonical `factory` root, and every size is bounded before
+/// anything is read into memory. The root is trusted config, as the policy
+/// directory is: it must not change under a starting gateway, since a link
+/// swapped between the check and the open is not caught.
 fn skill_catalog(factory: &str, at: &str) -> anyhow::Result<agentgateway_mcp::SkillCatalog> {
+    use agentgateway_mcp::{MAX_DOMAIN_MAP_BYTES, MAX_SKILL_CATALOG_BYTES, MAX_SKILL_FILE_BYTES};
     use anyhow::Context as _;
 
-    let root = std::path::Path::new(factory);
-    let map = root.join("domains.json");
-    let bytes =
-        std::fs::read(&map).with_context(|| format!("{at}: reading `{}`", map.display()))?;
+    let root = std::fs::canonicalize(factory)
+        .with_context(|| format!("{at}: resolving the Factory root `{factory}`"))?;
+    let map = contained(&root, "domains.json", at)?;
+    let bytes = read_bounded(&map, MAX_DOMAIN_MAP_BYTES, at)?;
     let pairs = agentgateway_mcp::domain_files(&bytes)
         .with_context(|| format!("{at}: `{}`", map.display()))?;
     let mut files = Vec::with_capacity(pairs.len());
+    let mut total = 0_usize;
     for (pack, path) in pairs {
-        // Check the names before reading, so a hostile map can't make
-        // startup read outside the checkout.
+        // Names first, so a hostile map can't even make us resolve a path
+        // outside the checkout.
         agentgateway_mcp::check_location(&pack, &path)
             .with_context(|| format!("{at}: `{}`", map.display()))?;
-        let file = root.join(&path);
-        let bytes =
-            std::fs::read(&file).with_context(|| format!("{at}: reading `{}`", file.display()))?;
+        let file = contained(&root, &path, at)?;
+        let budget = MAX_SKILL_FILE_BYTES.min(MAX_SKILL_CATALOG_BYTES.saturating_sub(total));
+        let bytes = read_bounded(&file, budget, at).with_context(|| {
+            format!("{at}: skill packs are capped at {MAX_SKILL_FILE_BYTES} bytes a file and {MAX_SKILL_CATALOG_BYTES} in all")
+        })?;
+        total += bytes.len();
         files.push((pack, path, bytes));
     }
     let catalog =
         agentgateway_mcp::SkillCatalog::from_files(files).with_context(|| at.to_owned())?;
     rusty_log::info!(route = %at, packs = catalog.len(), "skill packs loaded");
     Ok(catalog)
+}
+
+/// `root/relative`, resolved with links followed, if it is a regular file
+/// inside `root` (itself canonical).
+fn contained(
+    root: &std::path::Path,
+    relative: &str,
+    at: &str,
+) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context as _;
+
+    let joined = root.join(relative);
+    let real = std::fs::canonicalize(&joined)
+        .with_context(|| format!("{at}: resolving `{}`", joined.display()))?;
+    anyhow::ensure!(
+        real.starts_with(root),
+        "{at}: `{}` resolves to `{}`, outside the Factory root `{}`",
+        joined.display(),
+        real.display(),
+        root.display()
+    );
+    let meta =
+        std::fs::metadata(&real).with_context(|| format!("{at}: reading `{}`", real.display()))?;
+    anyhow::ensure!(
+        meta.is_file(),
+        "{at}: `{}` is not a regular file",
+        real.display()
+    );
+    Ok(real)
+}
+
+/// The bytes of `path`, refused before allocation when the open file is not a
+/// regular file or holds more than `limit` bytes; the read itself stops at
+/// `limit + 1`, so a file that grows after the check is still refused.
+fn read_bounded(path: &std::path::Path, limit: usize, at: &str) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context as _;
+    use std::io::Read as _;
+
+    let file =
+        std::fs::File::open(path).with_context(|| format!("{at}: opening `{}`", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("{at}: reading `{}`", path.display()))?;
+    anyhow::ensure!(
+        meta.is_file(),
+        "{at}: `{}` is not a regular file",
+        path.display()
+    );
+    let too_big = || anyhow::anyhow!("{at}: `{}` is over {limit} bytes", path.display());
+    if usize::try_from(meta.len()).map_or(true, |len| len > limit) {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("{at}: reading `{}`", path.display()))?;
+    if bytes.len() > limit {
+        return Err(too_big());
+    }
+    Ok(bytes)
 }
 
 /// Resolve a route's `urlRewrite` into the parts of a single MCP target's

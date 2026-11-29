@@ -30,6 +30,16 @@ pub const SKILL_SCHEME: &str = "skill://";
 /// context; a file past this is a mistake, not a pack.
 pub const MAX_SKILL_FILE_BYTES: usize = 64 * 1024;
 
+/// The most files a catalog holds. Far above any real map; it bounds what a
+/// broken one can make the gateway read and keep.
+pub const MAX_SKILL_FILES: usize = 4096;
+
+/// The most bytes a catalog holds in all.
+pub const MAX_SKILL_CATALOG_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest `domains.json` a loader should read.
+pub const MAX_DOMAIN_MAP_BYTES: usize = 1024 * 1024;
+
 /// A skill catalog that can't be loaded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("skill `{pack}/{path}`: {reason}")]
@@ -75,12 +85,30 @@ impl SkillCatalog {
     ///
     /// # Errors
     /// The first file whose pack name, path or contents is refused, or
-    /// that appears twice.
+    /// that appears twice, or the file past [`MAX_SKILL_FILES`] or
+    /// [`MAX_SKILL_CATALOG_BYTES`].
     pub fn from_files(
         files: impl IntoIterator<Item = (String, String, Vec<u8>)>,
     ) -> Result<Self, SkillError> {
         let mut contents: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let (mut count, mut total) = (0_usize, 0_usize);
         for (pack, path, bytes) in files {
+            count += 1;
+            total = total.saturating_add(bytes.len());
+            if count > MAX_SKILL_FILES {
+                return Err(fail(
+                    &pack,
+                    &path,
+                    format!("over the {MAX_SKILL_FILES}-file limit"),
+                ));
+            }
+            if total > MAX_SKILL_CATALOG_BYTES {
+                return Err(fail(
+                    &pack,
+                    &path,
+                    format!("over the {MAX_SKILL_CATALOG_BYTES}-byte catalog limit"),
+                ));
+            }
             let text = check(&pack, &path, bytes)?;
             let files = contents.entry(pack.clone()).or_default();
             if files.insert(path.clone(), text).is_some() {
@@ -237,11 +265,18 @@ const DOMAIN_KEYS: &[&str] = &["knowledge", "standards"];
 /// checked when the files are loaded into a [`SkillCatalog`].
 ///
 /// # Errors
-/// Bytes that are not a JSON object of objects of string lists, or an entry
-/// key other than `knowledge` and `standards`: a map this gateway misreads
-/// would serve the wrong knowledge, so it stops startup instead.
+/// Bytes over [`MAX_DOMAIN_MAP_BYTES`], not a JSON object of objects of string
+/// lists, an entry key other than `knowledge` and `standards`, or more than
+/// [`MAX_SKILL_FILES`] files: a map this gateway misreads would serve the
+/// wrong knowledge, so it stops startup instead.
 pub fn domain_files(bytes: &[u8]) -> Result<Vec<(String, String)>, DomainMapError> {
     let wrong = |what: String| DomainMapError(what);
+    if bytes.len() > MAX_DOMAIN_MAP_BYTES {
+        return Err(wrong(format!(
+            "{} bytes, over the {MAX_DOMAIN_MAP_BYTES}-byte limit",
+            bytes.len()
+        )));
+    }
     let doc: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|e| wrong(format!("not JSON: {e}")))?;
     let domains = doc
@@ -269,6 +304,12 @@ pub fn domain_files(bytes: &[u8]) -> Result<Vec<(String, String)>, DomainMapErro
     }
     pairs.sort();
     pairs.dedup();
+    if pairs.len() > MAX_SKILL_FILES {
+        return Err(wrong(format!(
+            "{} files, over the {MAX_SKILL_FILES}-file limit",
+            pairs.len()
+        )));
+    }
     Ok(pairs)
 }
 

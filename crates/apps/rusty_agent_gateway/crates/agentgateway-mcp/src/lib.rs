@@ -38,7 +38,8 @@ pub use lens_policy::{LensPolicies, LensPolicyError, policy_digest};
 pub use naming::{Resolution, ToolNamer};
 pub use rules::{Call, RuleError, RuleSet, Subject};
 pub use skills::{
-    DomainMapError, MAX_SKILL_FILE_BYTES, SKILL_SCHEME, SkillCatalog, SkillEntry, SkillError,
-    check_location, domain_files,
+    DomainMapError, MAX_DOMAIN_MAP_BYTES, MAX_SKILL_CATALOG_BYTES, MAX_SKILL_FILE_BYTES,
+    MAX_SKILL_FILES, SKILL_SCHEME, SkillCatalog, SkillEntry, SkillError, check_location,
+    domain_files,
 };
 pub use target::{Override, SESSION_IDLE, SessionKey, Target, TargetError};

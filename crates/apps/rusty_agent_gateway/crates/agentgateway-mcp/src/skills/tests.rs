@@ -213,3 +213,50 @@ fn a_location_is_checked_before_anything_is_read() {
     assert!(check_location("rust", "/etc/passwd").is_err());
     assert!(check_location("..", "x.md").is_err());
 }
+
+#[test]
+fn a_catalog_past_its_file_or_byte_limits_is_refused() {
+    let many = (0..=MAX_SKILL_FILES).map(|i| ("p".to_owned(), format!("f{i}.md"), b"x".to_vec()));
+    let err = SkillCatalog::from_files(many).unwrap_err();
+    assert!(err.reason.contains("file limit"), "{err}");
+    let at_count = (0..MAX_SKILL_FILES).map(|i| ("p".to_owned(), format!("f{i}.md"), Vec::new()));
+    assert!(SkillCatalog::from_files(at_count).is_ok());
+
+    let per_file = MAX_SKILL_CATALOG_BYTES / MAX_SKILL_FILE_BYTES;
+    let full = |n: usize| {
+        (0..n).map(|i| {
+            (
+                "p".to_owned(),
+                format!("f{i}.md"),
+                vec![b'a'; MAX_SKILL_FILE_BYTES],
+            )
+        })
+    };
+    assert!(
+        SkillCatalog::from_files(full(per_file)).is_ok(),
+        "exactly at the limit"
+    );
+    let err = SkillCatalog::from_files(full(per_file + 1)).unwrap_err();
+    assert!(err.reason.contains("catalog limit"), "{err}");
+}
+
+#[test]
+fn a_domain_map_past_its_limits_is_refused() {
+    let big = format!("{{}}{}", " ".repeat(MAX_DOMAIN_MAP_BYTES));
+    assert!(
+        domain_files(big.as_bytes())
+            .unwrap_err()
+            .0
+            .contains("byte limit")
+    );
+    let paths: Vec<String> = (0..=MAX_SKILL_FILES)
+        .map(|i| format!("\"k/{i}.md\""))
+        .collect();
+    let map = format!(r#"{{"p": {{"knowledge": [{}]}}}}"#, paths.join(","));
+    assert!(
+        domain_files(map.as_bytes())
+            .unwrap_err()
+            .0
+            .contains("file limit")
+    );
+}
