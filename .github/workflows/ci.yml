@@ -287,8 +287,9 @@ jobs:
         with:
           tool: cargo-deny
       - run: cargo deny --workspace check
-      # Fixture lockfiles: the RUSTSEC-2026-0620 bans pass 4.1.3 and 5.1.0 only.
-      - run: bash .github/scripts/test_deny_dalek_guard.sh
+      # The RUSTSEC-2026-0620 ignore is per advisory: allow only curve25519-dalek 4.1.3
+      # and stable >= 5.1.0 in the lock (fixtures: test_check_dalek_lock.py).
+      - run: python3 .github/scripts/check_dalek_lock.py Cargo.lock
 
   cargo-shear:
     # Unused dependencies (ADR-0009). Source-scan based, so it can be wrong
