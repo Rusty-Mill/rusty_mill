@@ -161,6 +161,25 @@ pub fn read_object_limited(
     oid_hex: &str,
     max_inflated: usize,
 ) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
+    read_object_in(
+        git_dir,
+        oid_hex,
+        max_inflated,
+        &mut pack::Budget::new(max_inflated),
+    )
+}
+
+/// As [`read_object_limited`], reading through `budget`: its file system, and
+/// a total of bytes read, bytes inflated, files opened and time that it
+/// shares with every other read made with it. A walk over many objects of a
+/// repository it does not trust uses one [`pack::Budget::shared`] for all of
+/// them. Running the budget out is [`ObjectError::LimitExceeded`].
+pub fn read_object_in(
+    git_dir: &Path,
+    oid_hex: &str,
+    max_inflated: usize,
+    budget: &mut pack::Budget<'_>,
+) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
     let fail = |f: pack::Fail| match f {
         pack::Fail::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
         pack::Fail::Corrupt => ObjectError::Corrupt(oid_hex.to_string()),
@@ -168,27 +187,26 @@ pub fn read_object_limited(
         pack::Fail::Io(e) => ObjectError::Io(e),
     };
     let oid = parse_hex(oid_hex).ok_or_else(|| ObjectError::NotFound(oid_hex.to_string()))?;
-    let mut budget = pack::Budget::new(max_inflated);
     // A loose file may be a little larger than what it inflates to.
     let loose_cap = (max_inflated as u64).saturating_add(max_inflated as u64 / 4 + 256);
     // The common case first: a loose object of this repository.
     let own = git_dir.join("objects");
     let loose =
-        pack::read_capped(&object_path(git_dir, oid_hex), loose_cap, &mut budget).map_err(fail)?;
+        pack::read_capped(&object_path(git_dir, oid_hex), loose_cap, budget).map_err(fail)?;
     if let Some(compressed) = loose {
         return parse_loose(&compressed, oid_hex, max_inflated);
     }
     // Then its packs, and the loose objects and packs of its alternates.
-    for dir in pack::object_dirs(&own, &mut budget).map_err(fail)? {
+    for dir in pack::object_dirs(&own, budget).map_err(fail)? {
         if dir != own {
-            let loose = pack::read_capped(&object_path_in(&dir, oid_hex), loose_cap, &mut budget)
+            let loose = pack::read_capped(&object_path_in(&dir, oid_hex), loose_cap, budget)
                 .map_err(fail)?;
             if let Some(compressed) = loose {
                 return parse_loose(&compressed, oid_hex, max_inflated);
             }
         }
-        for p in pack::packs(&dir).map_err(fail)? {
-            let found = p.read(&oid, max_inflated, &mut budget).map_err(fail)?;
+        for p in pack::packs(&dir, budget).map_err(fail)? {
+            let found = p.read(&oid, max_inflated, budget).map_err(fail)?;
             if let Some((kind, content)) = found {
                 // A packed object is trusted only if it is the one asked for.
                 if hash(kind, &content) != oid {

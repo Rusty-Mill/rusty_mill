@@ -29,19 +29,24 @@ pub(crate) fn touched_by(_: &Workspace) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::cell::Cell;
     use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File, OpenOptions};
     use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Path;
+    use std::path::{Component, Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use rusty_git::head::{Limits, TreeFile, head_files};
-    use rusty_git::index::Index;
+    use rusty_git::fs::Fs;
+    use rusty_git::head::{HeadError, Limits, TreeFile, head_files};
+    use rusty_git::index::{Index, IndexError};
+    use rusty_git::objects::ObjectError;
+    use rusty_git::pack::Budget;
     use rusty_git::sha1::{SHA1_DIGEST_LEN, Sha1};
-    use rusty_libc::fd::{O_NOFOLLOW, O_NONBLOCK};
+    use rusty_libc::fd::{O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK};
 
     use super::{NOT_A_WORK_TREE, UNSUPPORTED, Workspace};
     use crate::process::escape;
@@ -49,6 +54,84 @@ mod linux {
     const TOO_BIG: &str = "the workspace is too large to compare";
     const NO_HEAD: &str = "the workspace's HEAD cannot be read";
     const NOT_READ: &str = "the workspace cannot be read";
+    const OUTSIDE: &str = "the repository reaches outside the workspace, which is not read";
+
+    /// The repository's files as the Git reader sees them: only what lies
+    /// under the held `.git` directory, every component opened from its
+    /// parent's descriptor with `O_NOFOLLOW`, regular files only and never
+    /// waited on. An external alternate, a `..`, a link or a name outside the
+    /// directory is refused (and remembered, so the refusal can say so).
+    struct Confined<'a> {
+        base: &'a Path,
+        outside: Cell<bool>,
+    }
+
+    impl Confined<'_> {
+        /// `path` below the base as plain names, or `None` (and `outside`).
+        fn names(&self, path: &Path) -> Option<Vec<OsString>> {
+            let names = path.strip_prefix(self.base).ok().and_then(|rel| {
+                rel.components()
+                    .map(|c| match c {
+                        Component::Normal(n) => Some(n.to_os_string()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            });
+            if names.is_none() {
+                self.outside.set(true);
+            }
+            names
+        }
+
+        /// Opens `names` below the base, each directory from its parent's
+        /// descriptor; `last` is how the final one is opened. The directories
+        /// are returned so their descriptors outlive the open of the next.
+        fn walk(&self, names: &[OsString], last: i32) -> std::io::Result<(File, Vec<File>)> {
+            let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+            let open = |at: &Path, flags: i32| {
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(flags | O_NOFOLLOW)
+                    .open(at)
+            };
+            let mut held: Vec<File> = Vec::new();
+            let mut at = self.base.to_path_buf();
+            let Some((tail, dirs)) = names.split_last() else {
+                return open(&at, last).map(|f| (f, held));
+            };
+            for name in dirs {
+                let dir = open(&at.join(name), O_DIRECTORY)?;
+                at = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+                held.push(dir);
+            }
+            let file = open(&at.join(tail), last)?;
+            if last == O_NONBLOCK && !file.metadata()?.is_file() {
+                return Err(denied());
+            }
+            Ok((file, held))
+        }
+    }
+
+    impl Fs for Confined<'_> {
+        fn open(&self, path: &Path) -> std::io::Result<File> {
+            let names = self
+                .names(path)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+            self.walk(&names, O_NONBLOCK).map(|(f, _)| f)
+        }
+
+        fn list(&self, dir: &Path, max: usize) -> std::io::Result<Vec<PathBuf>> {
+            let names = self
+                .names(dir)
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+            let (d, _held) = self.walk(&names, O_DIRECTORY)?;
+            let at = format!("/proc/self/fd/{}", d.as_raw_fd());
+            fs::read_dir(at)?
+                .take(max.saturating_add(1))
+                .map(|e| e.map(|e| dir.join(e.file_name())))
+                .collect()
+        }
+    }
 
     /// What one call may spend. Past any of them the call is refused.
     #[derive(Clone, Copy)]
@@ -123,12 +206,38 @@ mod linux {
             max_entries: bounds.entries,
             max_object: bounds.object,
         };
-        let head = head_files(&git_dir, limits).map_err(|e| match e {
-            rusty_git::head::HeadError::TooMany => TOO_BIG.to_owned(),
-            _ => NO_HEAD.to_owned(),
+        // One budget and one deadline for every read of the repository's own
+        // files: HEAD, refs, objects, packs and the index.
+        let confined = Confined {
+            base: &git_dir,
+            outside: Cell::new(false),
+        };
+        let object = bounds.object as u64;
+        let mut budget = Budget::shared(
+            &confined,
+            object.saturating_mul(4),
+            object.saturating_mul(8),
+            spent.started + bounds.deadline,
+        );
+        let refused = |limit: bool| {
+            if confined.outside.get() {
+                OUTSIDE.to_owned()
+            } else if limit {
+                TOO_BIG.to_owned()
+            } else {
+                NO_HEAD.to_owned()
+            }
+        };
+        let head = head_files(&git_dir, limits, &mut budget).map_err(|e| {
+            let limit = matches!(
+                e,
+                HeadError::TooMany | HeadError::Object(ObjectError::LimitExceeded(_))
+            );
+            refused(limit)
         })?;
         spent.check_time()?;
-        let index = Index::read(&git_dir).map_err(|_| NO_HEAD.to_owned())?;
+        let index = Index::read_in(&git_dir, &mut budget)
+            .map_err(|e| refused(matches!(e, IndexError::TooLarge)))?;
 
         let mut changes: BTreeMap<String, char> = BTreeMap::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -407,6 +516,58 @@ mod linux {
             assert_eq!(run(&dir2), Err(NOT_A_WORK_TREE.to_owned()));
             let _ = fs::remove_dir_all(dir);
             let _ = fs::remove_dir_all(dir2);
+        }
+
+        #[test]
+        fn an_alternate_outside_the_workspace_is_refused() {
+            let (dir, _) = committed("alt");
+            let out = scratch("alt-out");
+            fs::remove_dir_all(&out).unwrap();
+            fs::rename(dir.join(".git/objects"), &out).unwrap();
+            fs::create_dir_all(dir.join(".git/objects/info")).unwrap();
+            fs::write(
+                dir.join(".git/objects/info/alternates"),
+                format!("{}\n", out.display()),
+            )
+            .unwrap();
+            assert_eq!(run(&dir), Err(OUTSIDE.to_owned()));
+            // A relative one that climbs out is no different.
+            fs::write(
+                dir.join(".git/objects/info/alternates"),
+                format!(
+                    "../../../{}/objects\n",
+                    out.file_name().unwrap().to_str().unwrap()
+                ),
+            )
+            .unwrap();
+            assert_eq!(run(&dir), Err(OUTSIDE.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(out);
+        }
+
+        #[test]
+        fn a_linked_repository_file_is_not_followed() {
+            let (dir, _) = committed("gitlinks");
+            let out = scratch("gitlinks-out");
+            fs::remove_dir_all(&out).unwrap();
+            fs::rename(dir.join(".git/objects"), &out).unwrap();
+            std::os::unix::fs::symlink(&out, dir.join(".git/objects")).unwrap();
+            assert_eq!(run(&dir), Err(NO_HEAD.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(out);
+        }
+
+        #[test]
+        fn a_pipe_where_head_should_be_does_not_block() {
+            let (dir, _) = committed("fifo");
+            let head = dir.join(".git/HEAD");
+            fs::remove_file(&head).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(&head).status();
+            if !matches!(made, Ok(s) if s.success()) {
+                return;
+            }
+            assert_eq!(run(&dir), Err(NO_HEAD.to_owned()));
+            let _ = fs::remove_dir_all(dir);
         }
 
         #[test]

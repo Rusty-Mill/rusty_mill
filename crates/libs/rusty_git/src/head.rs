@@ -3,17 +3,18 @@
 //!
 //! Nothing here runs git or anything the repository names. `HEAD` and the ref
 //! it points to are read as small capped files, the commit and trees through
-//! [`objects::read_object_limited`] (so packs and alternates are read within
-//! their own lookup budgets), and the walk is cut off at [`Limits`]. Past a
-//! limit the answer is [`HeadError::TooMany`], never a partial tree.
+//! [`objects::read_object_in`], and every read goes through the caller's
+//! [`Budget`]: its file system (a confining one for an untrusted repository),
+//! one total of bytes, files and time for the whole walk, and the walk is also
+//! cut off at [`Limits`]. Past a limit the answer is [`HeadError::TooMany`],
+//! never a partial tree.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use crate::objects::{self, ObjectError, ObjectKind};
+use crate::pack::Budget;
 use crate::sha1::{hex, SHA1_DIGEST_LEN};
 
 /// Largest `HEAD` file read.
@@ -75,17 +76,13 @@ impl From<ObjectError> for HeadError {
 
 /// The text of the file at `path`, if it is at most `cap` bytes. `None` when
 /// it is absent; longer is [`HeadError::Unreadable`], read no further.
-fn read_small(path: &Path, cap: u64) -> Result<Option<String>, HeadError> {
-    let Ok(file) = File::open(path) else {
-        return Ok(None);
+fn read_small(path: &Path, cap: u64, budget: &mut Budget<'_>) -> Result<Option<String>, HeadError> {
+    let buf = match crate::pack::read_capped(path, cap, budget) {
+        Ok(Some(buf)) => buf,
+        Ok(None) => return Ok(None),
+        Err(crate::pack::Fail::Limit) => return Err(HeadError::TooMany),
+        Err(_) => return Err(HeadError::Unreadable),
     };
-    let mut buf = Vec::new();
-    file.take(cap + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| HeadError::Unreadable)?;
-    if buf.len() as u64 > cap {
-        return Err(HeadError::Unreadable);
-    }
     String::from_utf8(buf)
         .map(Some)
         .map_err(|_| HeadError::Unreadable)
@@ -105,8 +102,8 @@ fn is_plain_ref(name: &str) -> bool {
 }
 
 /// The commit `HEAD` names: `None` for a branch with no commit yet.
-fn head_commit(git_dir: &Path) -> Result<Option<String>, HeadError> {
-    let head = read_small(&git_dir.join("HEAD"), HEAD_MAX)?.ok_or(HeadError::Unreadable)?;
+fn head_commit(git_dir: &Path, budget: &mut Budget<'_>) -> Result<Option<String>, HeadError> {
+    let head = read_small(&git_dir.join("HEAD"), HEAD_MAX, budget)?.ok_or(HeadError::Unreadable)?;
     let head = head.trim();
     let Some(name) = head.strip_prefix("ref:").map(str::trim) else {
         return is_hex_id(head)
@@ -117,7 +114,7 @@ fn head_commit(git_dir: &Path) -> Result<Option<String>, HeadError> {
     if !is_plain_ref(name) {
         return Err(HeadError::Unreadable);
     }
-    if let Some(id) = read_small(&git_dir.join(name), REF_MAX)? {
+    if let Some(id) = read_small(&git_dir.join(name), REF_MAX, budget)? {
         let id = id.trim();
         return is_hex_id(id)
             .then(|| id.to_ascii_lowercase())
@@ -125,7 +122,7 @@ fn head_commit(git_dir: &Path) -> Result<Option<String>, HeadError> {
             .ok_or(HeadError::Unreadable);
     }
     // Not a loose ref: a packed one, or a branch with no commit yet.
-    let Some(packed) = read_small(&git_dir.join("packed-refs"), PACKED_MAX)? else {
+    let Some(packed) = read_small(&git_dir.join("packed-refs"), PACKED_MAX, budget)? else {
         return Ok(None);
     };
     Ok(packed
@@ -138,72 +135,78 @@ fn head_commit(git_dir: &Path) -> Result<Option<String>, HeadError> {
 /// Every file and link of `HEAD`'s tree under `git_dir`, by path (`/`
 /// separated, relative to the work tree). A branch with no commit has none.
 /// Submodule entries are left out.
-pub fn head_files(git_dir: &Path, limits: Limits) -> Result<BTreeMap<String, TreeFile>, HeadError> {
-    let mut out = BTreeMap::new();
-    let Some(commit) = head_commit(git_dir)? else {
+pub fn head_files(
+    git_dir: &Path,
+    limits: Limits,
+    budget: &mut Budget<'_>,
+) -> Result<BTreeMap<String, TreeFile>, HeadError> {
+    let out = BTreeMap::new();
+    let Some(commit) = head_commit(git_dir, budget)? else {
         return Ok(out);
     };
-    let (kind, content) = objects::read_object_limited(git_dir, &commit, limits.max_object)?;
+    let (kind, content) = objects::read_object_in(git_dir, &commit, limits.max_object, budget)?;
     if kind != ObjectKind::Commit {
         return Err(HeadError::Unreadable);
     }
     let commit = objects::decode_commit(&content)?;
-    let mut seen = 0_usize;
-    walk(git_dir, &commit.tree, "", 0, limits, &mut seen, &mut out)?;
-    Ok(out)
+    let mut w = Walk {
+        git_dir,
+        limits,
+        budget,
+        seen: 0,
+        out,
+    };
+    w.walk(&commit.tree, "", 0)?;
+    Ok(w.out)
 }
 
-fn walk(
-    git_dir: &Path,
-    tree: &str,
-    prefix: &str,
-    depth: u32,
+/// One walk of `HEAD`'s tree: where it reads, what it may spend, what it found.
+struct Walk<'a, 'b> {
+    git_dir: &'a Path,
     limits: Limits,
-    seen: &mut usize,
-    out: &mut BTreeMap<String, TreeFile>,
-) -> Result<(), HeadError> {
-    if depth > MAX_DEPTH {
-        return Err(HeadError::TooMany);
-    }
-    let (kind, content) = objects::read_object_limited(git_dir, tree, limits.max_object)?;
-    if kind != ObjectKind::Tree {
-        return Err(HeadError::Unreadable);
-    }
-    for entry in objects::decode_tree(&content)? {
-        *seen += 1;
-        if *seen > limits.max_entries {
+    budget: &'a mut Budget<'b>,
+    seen: usize,
+    out: BTreeMap<String, TreeFile>,
+}
+
+impl Walk<'_, '_> {
+    fn walk(&mut self, tree: &str, prefix: &str, depth: u32) -> Result<(), HeadError> {
+        if depth > MAX_DEPTH {
             return Err(HeadError::TooMany);
         }
-        let path = if prefix.is_empty() {
-            entry.name.clone()
-        } else {
-            format!("{prefix}/{}", entry.name)
-        };
-        match entry.mode.as_str() {
-            "40000" => walk(
-                git_dir,
-                &hex(&entry.hash),
-                &path,
-                depth + 1,
-                limits,
-                seen,
-                out,
-            )?,
-            // A submodule is another repository's commit.
-            "160000" => {}
-            mode => {
-                let link = mode == "120000";
-                out.insert(
-                    path,
-                    TreeFile {
-                        link,
-                        hash: entry.hash,
-                    },
-                );
+        let (kind, content) =
+            objects::read_object_in(self.git_dir, tree, self.limits.max_object, self.budget)?;
+        if kind != ObjectKind::Tree {
+            return Err(HeadError::Unreadable);
+        }
+        for entry in objects::decode_tree(&content)? {
+            self.seen += 1;
+            if self.seen > self.limits.max_entries {
+                return Err(HeadError::TooMany);
+            }
+            let path = if prefix.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{prefix}/{}", entry.name)
+            };
+            match entry.mode.as_str() {
+                "40000" => self.walk(&hex(&entry.hash), &path, depth + 1)?,
+                // A submodule is another repository's commit.
+                "160000" => {}
+                mode => {
+                    let link = mode == "120000";
+                    self.out.insert(
+                        path,
+                        TreeFile {
+                            link,
+                            hash: entry.hash,
+                        },
+                    );
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -236,9 +239,19 @@ mod tests {
     }
 
     #[test]
+    fn one_expired_budget_stops_the_whole_walk() {
+        let (dir, _) = committed("expired");
+        let past = std::time::Instant::now();
+        let mut budget = Budget::shared(&crate::fs::Std, 1 << 20, 1 << 20, past);
+        let r = head_files(&dir.join(".git"), LIMITS, &mut budget);
+        assert!(matches!(r, Err(HeadError::TooMany)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn head_files_lists_the_tree_by_path() {
         let (dir, repo) = committed("list");
-        let files = head_files(&repo.git_dir, LIMITS).unwrap();
+        let files = head_files(&repo.git_dir, LIMITS, &mut Budget::new(1 << 20)).unwrap();
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a.txt", "sub/b.txt"]);
         let a = objects::hash(ObjectKind::Blob, b"a");
         assert_eq!(
@@ -255,7 +268,9 @@ mod tests {
     fn a_branch_with_no_commit_has_no_files() {
         let dir = scratch("unborn");
         let repo = Repository::init(&dir).unwrap();
-        assert!(head_files(&repo.git_dir, LIMITS).unwrap().is_empty());
+        assert!(head_files(&repo.git_dir, LIMITS, &mut Budget::new(1 << 20))
+            .unwrap()
+            .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -266,7 +281,10 @@ mod tests {
             max_entries: 2,
             ..LIMITS
         };
-        assert_eq!(head_files(&repo.git_dir, few), Err(HeadError::TooMany));
+        assert_eq!(
+            head_files(&repo.git_dir, few, &mut Budget::new(1 << 20)),
+            Err(HeadError::TooMany)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -281,9 +299,19 @@ mod tests {
             format!("# pack-refs\n{id} refs/heads/main\n"),
         )
         .unwrap();
-        assert_eq!(head_files(git, LIMITS).unwrap().len(), 2);
+        assert_eq!(
+            head_files(git, LIMITS, &mut Budget::new(1 << 20))
+                .unwrap()
+                .len(),
+            2
+        );
         std::fs::write(git.join("HEAD"), format!("{id}\n")).unwrap();
-        assert_eq!(head_files(git, LIMITS).unwrap().len(), 2);
+        assert_eq!(
+            head_files(git, LIMITS, &mut Budget::new(1 << 20))
+                .unwrap()
+                .len(),
+            2
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -298,7 +326,7 @@ mod tests {
         ] {
             std::fs::write(repo.git_dir.join("HEAD"), format!("{bad}\n")).unwrap();
             assert_eq!(
-                head_files(&repo.git_dir, LIMITS),
+                head_files(&repo.git_dir, LIMITS, &mut Budget::new(1 << 20)),
                 Err(HeadError::Unreadable),
                 "{bad}"
             );
