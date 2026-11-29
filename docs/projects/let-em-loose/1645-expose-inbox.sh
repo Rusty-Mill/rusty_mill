@@ -1,7 +1,7 @@
 #!/bin/bash
-# #1645 Publish the BaileyAi inbox board to claude.ai through Tailscale Funnel (D252, D266).
+# #1645 Publish the BaileyAi inbox board to claude.ai through Tailscale Funnel (D252, D268).
 # The board keeps its loopback bind; Funnel publishes only MCP, /health and the OAuth routes (FUNNEL_PATHS).
-# Also reinstalls the bbp guard with `claims` (D220) and without `verify` (D213/D224 not authorised, D266).
+# Also reinstalls the bbp guard with `claims` (D220) and without `verify` (D213/D224 not authorised, D268).
 # Run from a checkout as baileyrd, after 1092-deploy.sh at the same commit:
 #   bash docs/projects/let-em-loose/1645-expose-inbox.sh
 # Every check runs before anything changes. An existing Funnel or serve config that is not exactly this

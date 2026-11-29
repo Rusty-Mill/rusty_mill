@@ -1,6 +1,6 @@
 # #1645 Paste-ready prompt for Nano: publish the Let Em Loose inbox to claude.ai
 
-Status: 2026-11-29, ready to run once this PR is merged. Authority: D252 (route: the BaileyAi inbox board becomes a second claude.ai connector), D266 (your go-ahead for Tailscale Funnel on BaileyAi plus the `claims` guard). `verify` and the #1551 anchor timer are **not** installed: they still need your own authorisation (D213, D224). No model is called ($0).
+Status: 2026-11-29, ready to run once this PR is merged. Authority: D252 (route: the BaileyAi inbox board becomes a second claude.ai connector), D268 (your go-ahead for Tailscale Funnel on BaileyAi plus the `claims` guard). `verify` and the #1551 anchor timer are **not** installed: they still need your own authorisation (D213, D224). No model is called ($0).
 
 The work is a committed script, `1645-expose-inbox.sh`. Nothing gets pasted into a terminal.
 
