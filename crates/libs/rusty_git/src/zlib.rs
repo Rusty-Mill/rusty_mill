@@ -7,7 +7,8 @@
 //! any DEFLATE block type, so it also reads a loose object real git wrote.
 
 use rusty_compress::{
-    compress_deflate, decompress_deflate_limited, CompressionLevel, Error as DeflateError,
+    compress_deflate, decompress_deflate_limited, decompress_deflate_prefix, CompressionLevel,
+    Error as DeflateError,
 };
 
 /// The most bytes [`decompress`] will inflate: 256 MiB, half of git's own
@@ -86,27 +87,53 @@ pub fn decompress_limited(data: &[u8], max_out: usize) -> Result<Vec<u8>, ZlibEr
     if data.len() < 6 {
         return Err(ZlibError::Truncated);
     }
-    let cmf = data[0];
-    let flg = data[1];
-    if (cmf & 0x0F) != 8 {
-        return Err(ZlibError::BadHeader);
-    }
-    if (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
-        return Err(ZlibError::BadHeader);
-    }
-
+    check_header(data[0], data[1])?;
     let deflate = &data[2..data.len() - 4];
     let trailer = &data[data.len() - 4..];
     let expected_adler = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
-
-    let decompressed = decompress_deflate_limited(deflate, max_out).map_err(|e| match e {
-        DeflateError::OutputLimit => ZlibError::TooLarge,
-        _ => ZlibError::BadDeflate,
-    })?;
-    if adler32(&decompressed) != expected_adler {
+    let out = decompress_deflate_limited(deflate, max_out).map_err(map_deflate)?;
+    if adler32(&out) != expected_adler {
         return Err(ZlibError::ChecksumMismatch);
     }
-    Ok(decompressed)
+    Ok(out)
+}
+
+/// Decompresses the zlib stream at the start of `data`, ignoring what
+/// follows it (the next entry of a packfile, say), and returns the output
+/// with the number of input bytes the stream took, trailer included. The
+/// output is held to `max_out` bytes and its Adler-32 is checked.
+pub fn decompress_prefix(data: &[u8], max_out: usize) -> Result<(Vec<u8>, usize), ZlibError> {
+    if data.len() < 6 {
+        return Err(ZlibError::Truncated);
+    }
+    check_header(data[0], data[1])?;
+    let (out, used) = decompress_deflate_prefix(&data[2..], max_out).map_err(map_deflate)?;
+    let end = 2 + used + 4;
+    let trailer = data.get(2 + used..end).ok_or(ZlibError::Truncated)?;
+    let expected = u32::from_be_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+    if adler32(&out) != expected {
+        return Err(ZlibError::ChecksumMismatch);
+    }
+    Ok((out, end))
+}
+
+fn check_header(cmf: u8, flg: u8) -> Result<(), ZlibError> {
+    // CM must be 8 (DEFLATE), and CMF*256+FLG a multiple of 31 (RFC 1950).
+    if (cmf & 0x0F) != 8 || (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
+        return Err(ZlibError::BadHeader);
+    }
+    // A preset dictionary (FDICT) is not something git writes.
+    if flg & 0x20 != 0 {
+        return Err(ZlibError::BadHeader);
+    }
+    Ok(())
+}
+
+fn map_deflate(e: DeflateError) -> ZlibError {
+    match e {
+        DeflateError::OutputLimit => ZlibError::TooLarge,
+        _ => ZlibError::BadDeflate,
+    }
 }
 
 #[cfg(test)]
@@ -155,5 +182,25 @@ mod tests {
         ];
         assert_eq!(decompress_limited(&huff, 6).unwrap(), b"aaaaaa");
         assert_eq!(decompress_limited(&huff, 5), Err(ZlibError::TooLarge));
+    }
+
+    #[test]
+    fn the_prefix_form_stops_at_the_trailer_and_checks_it() {
+        let huff = [
+            0x78, 0x9c, 0x4b, 0x4c, 0x04, 0x01, 0x00, 0x07, 0xfb, 0x02, 0x47,
+        ];
+        let mut data = huff.to_vec();
+        data.extend_from_slice(b"next entry");
+        assert_eq!(
+            decompress_prefix(&data, 6),
+            Ok((b"aaaaaa".to_vec(), huff.len()))
+        );
+        assert_eq!(decompress_prefix(&data, 5), Err(ZlibError::TooLarge));
+        data[huff.len() - 1] ^= 1;
+        assert_eq!(
+            decompress_prefix(&data, 6),
+            Err(ZlibError::ChecksumMismatch)
+        );
+        assert_eq!(decompress_prefix(&huff[..8], 6), Err(ZlibError::Truncated));
     }
 }
