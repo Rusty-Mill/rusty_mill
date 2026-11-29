@@ -32,6 +32,24 @@ if [ "$(id -u)" = 0 ]; then
 fi
 HOST_OVERRIDE=not-this-host case_ "other host" "not on BaileyAi"   "$W/data"
 
+# The default host (LEL_HOST unset) against a stubbed `hostname -s`. The check is an operator guard
+# against running on the wrong machine, not a unique host identity. A planted tree makes a passing
+# host check visible: the run goes on to stop at "exists".
+HB=$W/hostbin; mkdir -p "$HB"
+host_case() { # NAME STUB_HOSTNAME LEL_HOST(or -) WANT_SUBSTRING
+  printf '#!/bin/sh\necho %s\n' "$2" >"$HB/hostname"; chmod +x "$HB/hostname"
+  fresh; mkdir -p "$W/data/lel-1319/seed1319-scale0.1"
+  if [ "$3" = - ]; then out=$(env -u LEL_HOST HOME=$W/home LEL_CHECK_ONLY=1 PATH="$HB:$PATH" bash "$GEN" "$W/data" 2>&1)
+  else out=$(HOME=$W/home LEL_HOST=$3 LEL_CHECK_ONLY=1 PATH="$HB:$PATH" bash "$GEN" "$W/data" 2>&1); fi
+  if [[ $out == *"STOP: "*"$4"* ]]; then echo "ok   $1"; else echo "FAIL $1: want STOP containing '$4'"; sed 's/^/       /' <<<"$out"; bad=1; fi
+}
+host_case "default host: ai passes"                   ai       -        "seed1319-scale0.1 exists"
+host_case "default host: AI passes (case-folded)"     AI       -        "seed1319-scale0.1 exists"
+host_case "default host: another name stops"          otherbox -        "not on BaileyAi"
+host_case "default host: the old name stops"          baileyai -        "not on BaileyAi"
+host_case "explicit LEL_HOST matching passes"         otherbox otherbox "seed1319-scale0.1 exists"
+host_case "explicit LEL_HOST not matching stops"      ai       otherbox "not on BaileyAi"
+
 fresh; ln -s "$W/data" "$W/home/lel-1319"
 case_ "home output dir is a link"       "symbolic link"            "$W/data"
 fresh; mkdir "$W/home/lel-1319"; : >"$W/home/lel-1319/manifests"
