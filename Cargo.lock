@@ -5652,6 +5652,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lel_treegen"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+]
+
+[[package]]
 name = "levenshtein_automata"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7250,6 +7260,16 @@ dependencies = [
  "rusty_bbp",
  "rusty_multimodal_db_engine",
  "serde",
+]
+
+[[package]]
+name = "orch-token"
+version = "0.1.0"
+dependencies = [
+ "jsonwebtoken 11.0.0",
+ "rusty_hex",
+ "rusty_rsa",
+ "serde_json",
 ]
 
 [[package]]
@@ -11184,13 +11204,17 @@ dependencies = [
  "orch-ollama",
  "orch-openai",
  "orch-store",
+ "orch-token",
  "platform",
  "platform-linux",
  "rusty_atomic_file",
+ "rusty_base64",
  "rusty_bbp",
+ "rusty_codec",
  "rusty_confined_fs",
  "rusty_http",
  "rusty_json",
+ "rusty_libc",
  "rusty_rand",
  "rusty_sandbox",
  "rusty_serde",

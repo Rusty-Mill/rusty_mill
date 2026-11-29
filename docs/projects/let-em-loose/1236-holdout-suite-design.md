@@ -9,7 +9,7 @@ design, `600-builder-session-design.md` (D66), `600-build-plan.md`, and
 
 The let-em-loose-expert answered six design points on 2026-11-28. Three go to
 Nano (section 9: the test seam, the toolchain and the holdout model). Two are
-logged defaults: D228 (leak review) and D229 (freezing). One had no conflict
+logged defaults: D261 (leak review) and D262 (freezing). One had no conflict
 (suite shape). Sections 2 to 7 show the recommended option for each open point;
 if Nano picks another option, only that section changes.
 
@@ -31,8 +31,8 @@ local web UI over the same engine". The #597 design says the holdout lens writes
 the candidate tree. Both need something to call, and builders, who never see the
 holdouts, have to know what it is.
 
-**Decided (D246, Nano 2026-11-29): a new intent version adds one interface line
-and writes the contract out in the same INTENT.md**, with D244's Rust line. The
+**Decided (D265, Nano 2026-11-29): a new intent version adds one interface line
+and writes the contract out in the same INTENT.md**, with D263's Rust line. The
 draft is [`1236/INTENT-0.1.1-stage1.draft.yaml`](1236/INTENT-0.1.1-stage1.draft.yaml):
 three changed or added top-level keys (`version`, `interface`, `toolchain`,
 `command_line`), everything else byte for byte as v0.1-stage1. It is labelled
@@ -67,7 +67,7 @@ commit, which gives builders a second input beside the intent and stretches D18;
 
 Holdout profiles freeze their `read_roots` and environment at open, and the
 approved dependency mirror (D66) holds "the dependencies INTENT.md's toolchain
-needs", but no language is fixed anywhere. **Decided (D244, Nano 2026-11-28): Rust stable, pinned**, stated in the same intent
+needs", but no language is fixed anywhere. **Decided (D263, Nano 2026-11-28): Rust stable, pinned**, stated in the same intent
 revision as Q1 if Q1 revises the intent, otherwise wherever the seam contract lives. Erosion is measured for Rust
 only (D45); other code is `unmeasured`, which would leave #596's "erosion no worse
 on 4 of 5" (D57) unreadable, and the control `rusty_fclone` is Rust (D18). The
@@ -75,12 +75,12 @@ tests stay language-neutral regardless: they call only `seam/run`.
 
 ## 4. Who writes the suite
 
-**Decided (D245, Nano 2026-11-28): gpt-oss-120b via llama-swap on BaileyAi, with
+**Decided (D264, Nano 2026-11-28): gpt-oss-120b via llama-swap on BaileyAi, with
 Qwen3.6-35B-A3B as fallback.** No builder uses either (builders are Claude CLI
 only, D64), and both are local and free, so D134 (no paid runs) holds. Known risk:
 the llama.cpp build returns HTTP 500 on some valid gpt-oss output (D145) while its
 rebuild is held (D147); the generator retries, and falls back to Qwen if gpt-oss
-keeps failing (then gpt-oss reviews, D228). Codex is out: it counts as paid under
+keeps failing (then gpt-oss reviews, D261). Codex is out: it counts as paid under
 D134, and D64 keeps it off builders so the holdout lens has a free model.
 
 The author gets a frozen prompt holding INTENT.md, the profile names in section 5
@@ -127,7 +127,7 @@ own build, other limits as `ProfileSet::shell` with `memory_bytes` 4 GiB.
 ## 6. Leak review
 
 The suite must not tell builders how to build, and must not be tuned to one design.
-Per D228:
+Per D261:
 
 - The reviewer is a local non-builder model that did not write the suite (Qwen
   when gpt-oss writes). It flags hints by category only (for example "names a data
@@ -142,7 +142,7 @@ Per D228:
 
 ## 7. Freezing and protected paths
 
-Per D229:
+Per D262:
 
 - Stage 1 has no task yet, so the suite freezes at the real #1320 `bbp open
   --holdout-profiles --holdout-root`. `bbp holdout` only adopts a new version on
@@ -179,7 +179,7 @@ Fedora).
 
 ## 9. For Nano
 
-Settled: test seam (D246), toolchain (D244), holdout model (D245). Still open:
+Settled: test seam (D265), toolchain (D263), holdout model (D264). Still open:
 
 1. **Approve the intent text** in `1236/INTENT-0.1.1-stage1.draft.yaml`.
 2. **Label.** a) `0.2-stage1` as on the card, with the deferred-scope intent becoming
