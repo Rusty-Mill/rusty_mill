@@ -86,8 +86,9 @@ jobs:
           private-key: ${{ secrets.DOTTIUS_QUEUE_PILOT_PRIVATE_KEY }}
           owner: Rusty-Mill
           repositories: rusty_mill
-          permission-contents: write
-          permission-pull-requests: write
+          permission-contents: ${{ inputs.enqueue && 'write' || 'read' }}
+          permission-pull-requests: ${{ inputs.enqueue && 'write' || 'read' }}
+          permission-merge-queues: ${{ inputs.enqueue && 'write' || 'read' }}
 
       - name: Verify App installation and enqueue the exact head if requested
         shell: bash
