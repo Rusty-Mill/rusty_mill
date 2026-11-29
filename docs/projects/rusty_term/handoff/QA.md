@@ -103,3 +103,11 @@ Source: D349; D337; D340; D343; D348; `tui/src/keys.rs`; `tui/src/find.rs`.
 ## How does open-in-editor get the workspace root?
 Asked 2026-11-27 (card #1573). Nano chose to scope a server-side root first (D377, decision card cmsg_017MoLbtrGAAcyE1PVPZXuN691eJ44uMWoe2tYaF32xEXQ). That is a design note only: no wire until a later go and the owner gate. D376's "no wire" interim for the editor no longer holds; the editor action stays unbuilt. Candidate shapes are in Q108.
 Source: D377; D376; D375; `server/src/state.rs` launched()/create_block; `server/src/listing.rs` Workspace::spawn_cwd.
+
+## Which first-party crates can supply inflate and SHA-1 for workspace attribution?
+Asked 2026-11-28 (card #1573, D381). SHA-1: `rusty_sha1` (`crates/foundation/rusty_sha1`, `sha1()` and an incremental hasher), already used by `rusty_git`. Inflate: no crate does it yet. `rusty_compress` (`crates/foundation/rusty_compress/src/lib.rs`) decompresses only stored DEFLATE blocks and has no zlib wrapper; `rusty_git::zlib` wraps it, so it reads only objects `rusty_git` wrote. `rusty_git::index` accepts index v2 only (`index.rs` version check); there is no v3/v4, no packfile and no alternates reading. Real git objects are Huffman-compressed, so reading them needs new inflate code (Q109). Agent worktrees are clones with `objects/info/alternates` to the base (726-sandbox-design.md §7, per-session layout), so base objects live in the base's object store, loose or packed. The mux crates under `crates/apps/rusty_mux` depend on none of these three today.
+Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
+
+## Where does the attribution reader live, and in what order is it built?
+Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
+Source: D382; D381; Q109.
