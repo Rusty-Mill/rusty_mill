@@ -263,6 +263,12 @@ mod linux {
                     continue;
                 };
                 if kind.is_dir() {
+                    // A path `HEAD` holds as a file that is now a directory
+                    // is changed, not gone; what is under it is still walked.
+                    if let Some(rel) = rel_path(&names, &name).filter(|r| head.contains_key(r)) {
+                        seen.insert(rel.clone());
+                        changes.insert(rel, 'M');
+                    }
                     let mut below = names.clone();
                     below.push(name);
                     pending.push(below);
@@ -543,6 +549,16 @@ mod linux {
             assert_eq!(run(&dir), Err(OUTSIDE.to_owned()));
             let _ = fs::remove_dir_all(dir);
             let _ = fs::remove_dir_all(out);
+        }
+
+        #[test]
+        fn a_tracked_file_that_became_a_directory_is_modified_not_deleted() {
+            let (dir, _) = committed("kindchange");
+            fs::remove_file(dir.join("a.txt")).unwrap();
+            fs::create_dir(dir.join("a.txt")).unwrap();
+            fs::write(dir.join("a.txt/inner"), "x").unwrap();
+            assert_eq!(run(&dir).unwrap(), ".\n.M\ta.txt");
+            let _ = fs::remove_dir_all(dir);
         }
 
         #[test]

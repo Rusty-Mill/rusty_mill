@@ -10,4 +10,5 @@ changelog: A new block method terminal.workspace-touched-by tells which files of
 - **Added (rusty_git):** an `Fs` trait and `Budget::shared`, `objects::read_object_in`, `Index::read_in` for callers that read a repository they do not trust; the plain entry points are unchanged.
 - **Added (rusty_git):** `rusty_git::head::head_files` reads `HEAD`'s tree as data (loose, packed or detached `HEAD`; refs held under `refs/`), within limits.
 - **Changed (dependencies):** `rusty_mux_server` depends on `rusty_git` (a path dependency inside the workspace; one line in `Cargo.lock`, no third-party crate).
-- **Known limitations:** untracked files are not shown; a commit hides a change, as `git status` is moved by one; renames show as delete plus add; the executable bit is not compared; submodules are skipped; no client uses the call yet (the TUI and GUI badges are a later slice).
+- **Gate:** per-agent badges in a client wait on Q111 and a positive check on the supported builder layout; the method does not answer on today's alternates layout.
+- **Known limitations:** untracked files are not shown; a commit hides a change, as `git status` is moved by one; renames show as delete plus add; a tracked file that became a directory is `M`; the executable bit is not compared; submodules are skipped; no client uses the call yet (the TUI and GUI badges are a later slice).
