@@ -33,14 +33,20 @@ which shell out to the system `git` binary to prove `cat-file`, `log`, and
   ([`rusty_compress`](../rusty_compress) inflates fixed and dynamic Huffman),
   so a loose object real git wrote reads back too, within an inflation
   budget (`zlib::MAX_INFLATED_BYTES`, 256 MiB; `read_object_limited` takes
-  another). Packfiles, alternates and
-  index v3/v4 are not read yet.
+  another). `src/pack.rs` reads packed objects (idx v2, OFS/REF deltas,
+  chain depth 64) and `objects/info/alternates` (depth 5, quoted paths included); a packed object
+  is accepted only if it hashes to the requested id. A lookup has a total
+  budget (bytes read, bytes inflated across a delta chain, files opened, at
+  most 16 object directories and 1024 packs a directory); running out is
+  `ObjectError::LimitExceeded`, not a partial read. Pack indexes are read by
+  seeking (fanout, then a few bytes a probe), never loaded whole. The index reads
+  versions 2 to 4.
 - **Index stat-cache fields are always zero** (`src/index.rs`): `ctime`/
   `mtime`/`dev`/`ino`/`uid`/`gid` are real git's perf heuristic for
   skipping a full content hash comparison, not a correctness requirement —
   zeroing them just means this crate always takes the slow (hash-compare)
   path.
-- **No packfiles, no merge, no remotes.** This is a local, single-branch
+- **No pack writing, no merge, no remotes.** This is a local, single-branch
   workflow (init/add/commit/status/diff/log), not a clone/push/pull-capable
   client.
 - **Timestamps are always `+0000` (UTC)** — no local timezone-offset
