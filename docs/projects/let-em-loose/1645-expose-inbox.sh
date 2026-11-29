@@ -1,11 +1,13 @@
 #!/bin/bash
 # #1645 Publish the BaileyAi inbox board to claude.ai through Tailscale Funnel (D252, D268).
 # The board keeps its loopback bind; Funnel publishes only MCP, /health and the OAuth routes (FUNNEL_PATHS).
-# Also reinstalls the bbp guard with `claims` (D220) and without `verify` (D213/D224 not authorised, D268).
+# Also reinstalls the bbp guard with `claims` (D220) and without `verify` (D213/D224 not authorised, D268), and
+# mints the connector's own admin credential `lel-inbox` (the bootstrap admin token is used once, here only).
 # Run from a checkout as baileyrd, after 1092-deploy.sh at the same commit:
 #   bash docs/projects/let-em-loose/1645-expose-inbox.sh
-# Every check runs before anything changes. An existing Funnel or serve config that is not exactly this
-# script's, or a board.env issuer other than this node's ts.net name, stops it. A completed rerun is a no-op.
+# The flow and its checks are expose_run in 1645-funnel-lib.sh (tested offline): every read and refusal comes
+# before the first change; a Funnel config, listener or issuer that is not exactly this script's stops it; a
+# failure after the first mount removes this run's mounts. A completed rerun only re-checks.
 # Never prints board.env or a token. No model is called ($0).
 set -euo pipefail
 unset CDPATH
@@ -13,77 +15,67 @@ unset CDPATH
 REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 HERE=$REPO/docs/projects/let-em-loose
 STATE=/var/lib/mill-board
-HTTP=127.0.0.1:8787
 LEL_HOST=${LEL_HOST:-baileyai}
 # shellcheck source=1092-board-lib.sh
 . "$HERE/1092-board-lib.sh"
 # shellcheck source=1645-funnel-lib.sh
 . "$HERE/1645-funnel-lib.sh"
+TOKEN_FILE=$STATE/settings/$CONNECTOR_AGENT.token
 
 die() { echo "STOP: $*" >&2; exit 1; }
 cd /
-
-# ---- 0. Pre-flight: read-only.
-echo "=== 0. pre-flight"
-for c in jq curl tailscale; do command -v "$c" >/dev/null || die "$c is not installed"; done
+for c in jq curl tailscale ss; do command -v "$c" >/dev/null || die "$c is not installed"; done
 host_check "$(hostname)" "$LEL_HOST" || die "wrong host"
-TS=$(tailscale status --json) || die "cannot read tailscale status"
-[ "$(jq -r .BackendState <<<"$TS")" = Running ] || die "tailscale is not running and logged in"
-NAME=$(ts_name <<<"$TS") || die "no MagicDNS name for this node (enable MagicDNS and HTTPS certificates in the tailnet)"
-ISSUER=https://$NAME
-SERVE=$(sudo tailscale funnel status --json) || die "cannot read the Funnel config"
-if [ "$(jq '.Web // {} | length' <<<"$SERVE")" != 0 ] || [ "$(jq '.TCP // {} | length' <<<"$SERVE")" != 0 ]; then
-  funnel_paths_ok <<<"$SERVE" || die "this node already serves something else; nothing changed"
-  FUNNEL_DONE=1
-fi
 sudo test -f "$STATE/board.env" || die "$STATE/board.env missing: run 1092-deploy-board.sh first"
-ACTION=$(sudo cat "$STATE/board.env" | issuer_action "$ISSUER") || die "issuer"
-curl -fsS -m 2 "http://$HTTP/health" >/dev/null || die "the inbox board is not answering on $HTTP"
-echo "node: $NAME   issuer: $ACTION   funnel: ${FUNNEL_DONE:+already set}"
+NAME=$(tailscale status --json | ts_name) || die "no MagicDNS name for this node (enable MagicDNS and HTTPS certificates)"
 
-# ---- 1. Guard with `claims`, without `verify`; the rest of 1092-deploy-board.sh's checks run again too.
-echo "=== 1. guard"
-LEL_GUARD_VERIFY=0 bash "$HERE/1092-deploy-board.sh"
-GUARD=$(sudo cat /usr/local/libexec/mill-board-bbp-guard)
-grep -q '^case "${1-}" in inbox|human|claims) ;;' <<<"$GUARD" || die "the installed guard is not inbox|human|claims"
+# The bootstrap admin token, for the one settings_agent_add call below; never printed, never kept.
+boot_token() { printf '%s' "${MB_TOKEN:-$(sudo cat "$STATE/settings/first-admin.token" 2>/dev/null || true)}"; }
+api() {   # api OP JSON -> body; the token stays in a header file descriptor
+  local t; t=$(boot_token); [ -n "$t" ] || { echo "no admin token: set MB_TOKEN" >&2; return 1; }
+  curl -fsS -m 30 -H @<(printf 'Authorization: Bearer %s\n' "$t") -H 'Content-Type: application/json' \
+    -d "$2" "http://$BOARD_ADDR/api/$1"
+}
 
-# ---- 2. OAuth issuer, before anything is public: a published /mcp must already offer sign-in.
-echo "=== 2. issuer"
-if [ "$ACTION" = append ]; then
-  printf 'MILL_BOARD_ISSUER=%s\n' "$ISSUER" | sudo -u mill-board tee -a "$STATE/board.env" >/dev/null
+hook_ts_status()     { tailscale status --json; }
+hook_funnel_status() { sudo tailscale funnel status --json; }
+hook_board_env()     { sudo cat "$STATE/board.env"; }
+hook_listeners()     { sudo ss -Hltn "( sport = :${BOARD_ADDR##*:} )"; }
+hook_health()        { curl -fsS -m 2 "http://$BOARD_ADDR/health" >/dev/null; }
+hook_guard()         { LEL_GUARD_VERIFY=0 bash "$HERE/1092-deploy-board.sh" \
+                       && sudo grep -q '^case "${1-}" in inbox|human|claims) ;;' /usr/local/libexec/mill-board-bbp-guard; }
+hook_issuer_append() { printf 'MILL_BOARD_ISSUER=%s\n' "$1" | sudo -u mill-board tee -a "$STATE/board.env" >/dev/null; }
+hook_restart() {
   sudo systemctl restart mill-board
-  echo "set MILL_BOARD_ISSUER; restarted mill-board"
-fi
-for _ in $(seq 1 30); do curl -fsS -m 2 "http://$HTTP/health" >/dev/null 2>&1 && break; sleep 1; done
-META=$(curl -fsS -m 5 -H "Host: $NAME" "http://$HTTP/.well-known/oauth-authorization-server") \
-  || { sudo journalctl -u mill-board -n 30 --no-pager; die "no OAuth metadata on the board"; }
-[ "$(jq -r .issuer <<<"$META")" = "$ISSUER" ] || die "the board's OAuth issuer is not $ISSUER"
+  for _ in $(seq 1 30); do hook_health 2>/dev/null && return 0; sleep 1; done
+  sudo journalctl -u mill-board -n 30 --no-pager; return 1
+}
+hook_meta() { curl -fsS -m 5 -H "Host: $NAME" "http://$BOARD_ADDR/.well-known/oauth-authorization-server"; }
+hook_agent_exists() {
+  api settings_get '{}' | jq -e --arg a "$CONNECTOR_AGENT" 'any(.agents[]?; .actor == $a)' >/dev/null || return 1
+  sudo test -s "$TOKEN_FILE" || die "agent $CONNECTOR_AGENT exists but $TOKEN_FILE is missing: rotate it in Settings; nothing published"
+}
+hook_agent_add() {   # an admin-role agent (inbox_list/inbox_act need admin); its token goes to a mill-board 0600 file
+  local body
+  body=$(api settings_agent_add "$(jq -nc --arg a "$CONNECTOR_AGENT" '{agent: {name: $a, role: "human"}}')") || return 1
+  jq -er '.token' <<<"$body" | sudo -u mill-board sh -c "umask 077; cat > '$TOKEN_FILE'"
+}
+hook_mount()   { sudo tailscale funnel --bg --https=443 --set-path "$1" "http://$BOARD_ADDR$1" >/dev/null; }
+hook_unmount() { sudo tailscale funnel --https=443 --set-path "$1" off >/dev/null; }
+hook_code() {
+  local c
+  for _ in 1 2 3 4 5; do c=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "https://$NAME$1") && [ "$c" != 000 ] && break; sleep 2; done
+  echo "$c"
+}
 
-# ---- 3. Funnel: one mount per path, each to the same path on the loopback board.
-echo "=== 3. funnel"
-if [ -z "${FUNNEL_DONE-}" ]; then
-  for p in "${FUNNEL_PATHS[@]}"; do
-    sudo tailscale funnel --bg --https=443 --set-path "$p" "http://$HTTP$p" >/dev/null
-  done
-fi
-sudo tailscale funnel status --json | funnel_paths_ok || die "Funnel config is not the inbox paths; check 'tailscale funnel status'"
-
-# ---- 4. Verify over the published name: health and sign-in metadata answer; the UI and /api do not.
-echo "=== 4. verify"
-code() { curl -s -o /dev/null -m 10 -w '%{http_code}' "$ISSUER$1"; }
-for _ in $(seq 1 30); do [ "$(code /health)" = 200 ] && break; sleep 2; done
-[ "$(code /health)" = 200 ] || die "$ISSUER/health does not answer (Funnel needs the tailnet's funnel attribute)"
-[ "$(code /.well-known/oauth-protected-resource/mcp)" = 200 ] || die "protected-resource metadata does not answer (a 403 means Funnel did not pass the ts.net Host)"
-[ "$(code /mcp)" = 401 ] || die "$ISSUER/mcp should ask for sign-in (401)"
-for p in / /api/cards /settings; do
-  [ "$(code "$p")" = 404 ] || die "$ISSUER$p is published; only the inbox paths should be"
-done
-
+expose_run || die "nothing this run published is left public (see above)"
 cat <<EOF
 
-Published: $ISSUER/mcp  (the UI, /api and settings stay on loopback)
-Add it in claude.ai: Settings > Connectors > Add custom connector, name "LEL inbox", URL $ISSUER/mcp,
-then "Sign in now" and paste one of this board's admin tokens (the first one is in
-$STATE/settings/first-admin.token if you have not deleted it). inbox_list and inbox_act need an admin.
+Published: https://$NAME/mcp  (the UI, /api and settings stay on loopback)
+Add it in claude.ai: Settings > Connectors > Add custom connector, name "LEL inbox", URL https://$NAME/mcp,
+then "Sign in now" and paste the connector's own token:   sudo cat $TOKEN_FILE
+That credential is the agent "$CONNECTOR_AGENT" (admin role, which inbox_list and inbox_act require). Remove or
+rotate it in the board's Settings to cut the connector off. first-admin.token is bootstrap only: archive it
+offline or delete it yourself; nothing here needs it again.
 Done when: inbox_list on that connector answers from claude.ai, and lel_claims no longer says "verb refused".
 EOF

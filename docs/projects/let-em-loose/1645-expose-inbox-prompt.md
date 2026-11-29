@@ -15,13 +15,22 @@ bash docs/projects/let-em-loose/1645-expose-inbox.sh
 ```
 
 ## What it does
-0. **Read-only pre-flight.** BaileyAi, tailscale running, this node's `*.ts.net` name, the current Funnel config (empty, or exactly this script's), `board.env`'s issuer (absent, or already this name) and a healthy board on `127.0.0.1:8787`.
-1. **Guard.** Runs `1092-deploy-board.sh` with `LEL_GUARD_VERIFY=0`: the guard admits `inbox`, `human` and `claims` only. All of that script's checks run again; files change only if they differ.
-2. **OAuth.** Appends `MILL_BOARD_ISSUER=https://<name>` to `/var/lib/mill-board/board.env` (never rewrites an existing value), restarts the board and checks its sign-in metadata names that issuer. This happens before anything is public.
-3. **Funnel.** One mount per path, each to the same path on the loopback board: `/mcp`, `/health` and the OAuth routes. The UI, `/api` and settings are not published.
-4. **Verify** over `https://<name>`: `/health` 200, protected-resource metadata 200, `/mcp` 401 (asks for sign-in), and `/`, `/api/cards`, `/settings` 404.
+The flow is `expose_run` in `1645-funnel-lib.sh`, tested offline by `1645-funnel-lib.test.sh` (fake hooks: happy path, rerun, a mount failing mid-sequence, failed post-publish checks, a failed unmount, and unexpected existing settings).
+0. **Read-only pre-flight.** BaileyAi; tailscale running and this node's `*.ts.net` name; the whole Funnel/serve config is either empty or exactly this script's (TCP 443 as HTTPS only, one web host `<name>:443`, the inbox paths each proxied to the same path on `127.0.0.1:8787`, Funnel allowed for that host only); the board's port listens on loopback only; `board.env`'s issuer is absent or already this name; the board is healthy. Anything else stops it before any change.
+1. **Guard.** Runs `1092-deploy-board.sh` with `LEL_GUARD_VERIFY=0`: the guard admits `inbox`, `human` and `claims` only.
+2. **OAuth.** Appends `MILL_BOARD_ISSUER=https://<name>` to `/var/lib/mill-board/board.env` (never rewrites an existing value), restarts the board and checks its sign-in metadata names that issuer, before anything is public.
+3. **Connector credential.** Mints the agent `lel-inbox` (admin role, which `inbox_list` and `inbox_act` require) with one loopback `settings_agent_add` call using the bootstrap admin token, and stores its token in `/var/lib/mill-board/settings/lel-inbox.token` (mill-board, 0600). A rerun keeps it.
+4. **Funnel.** One mount per path: `/mcp`, `/health` and the OAuth routes. The UI, `/api` and settings are not published.
+5. **Verify** over `https://<name>`: the config is exactly this script's, `/health` 200, protected-resource metadata 200, `/mcp` 401, and `/`, `/api/cards`, `/settings` 404.
 
-It then prints the connector steps: in claude.ai, **Settings > Connectors > Add custom connector**, URL `https://<name>/mcp`, **Sign in now**, paste one of this board's admin tokens.
+If a mount or any check in steps 4-5 fails, the script removes the mounts it made in this run, newest first, and says so; if a removal fails it tells you to run `sudo tailscale funnel reset`. A config that was already in place is never removed by the script.
+
+It then prints the connector steps: in claude.ai, **Settings > Connectors > Add custom connector**, URL `https://<name>/mcp`, **Sign in now**, and paste the `lel-inbox` token (`sudo cat /var/lib/mill-board/settings/lel-inbox.token`).
+
+## Credentials
+- The connector uses `lel-inbox` only. It holds the admin role because the inbox ops require it; it cannot reach the secret-bearing settings ops (HTTP only, and `/api` is not on Funnel). Remove or rotate it in the board's Settings to cut the connector off.
+- `first-admin.token` is bootstrap only: this script uses it once (or `MB_TOKEN`). Archive it offline or delete it yourself; the script never deletes it.
+- A narrower `inbox` capability would need a board code change; it is an open question, not part of this run.
 
 ## Undo
 `sudo tailscale funnel reset` takes the board off the internet at once. To end every grant as well, stop `mill-board`, delete `/var/lib/mill-board/settings/oauth.json`, and start it again.
