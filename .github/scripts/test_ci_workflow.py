@@ -784,7 +784,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertNotIn("    if:", deny)
         self.assertNotIn("    concurrency:", deny)
         self.assertNotIn("continue-on-error", deny)
-        self.assertIn("cargo deny --workspace check", deny)
+        self.assertIn("cargo deny --locked --workspace check", deny)
         self.assertTrue((REPO / "deny.toml").is_file())
 
     def test_cargo_shear_runs_every_event_and_is_non_blocking(self) -> None:
