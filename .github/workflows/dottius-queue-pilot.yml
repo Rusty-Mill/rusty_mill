@@ -105,7 +105,7 @@ jobs:
           gh api '/installation/repositories?per_page=2' | jq -e '
             .total_count == 1 and (.repositories | map(.full_name)) == ["Rusty-Mill/rusty_mill"]
           ' >/dev/null
-          state="$(gh api graphql -F number="$PR_NUMBER" -f query='
+          read_query="$(cat <<'GRAPHQL'
             query($number: Int!) {
               repository(owner: "Rusty-Mill", name: "rusty_mill") {
                 pullRequest(number: $number) {
@@ -113,7 +113,9 @@ jobs:
                 }
               }
             }
-          ')"
+          GRAPHQL
+          )"
+          state="$(gh api graphql -F number="$PR_NUMBER" -f query="$read_query")"
           node_id="$(jq -er --arg sha "$REVIEWED_HEAD" '
             select((.errors // []) == []) | .data.repository.pullRequest
             | select(.state == "OPEN" and .isDraft == false and .baseRefName == "main"
@@ -126,13 +128,15 @@ jobs:
           fi
           [[ "$ENQUEUE" == 'true' ]]
           # No retry or alternate merge path. If the response is lost, inspect the queue manually.
-          entry="$(gh api graphql -f id="$node_id" -f head="$REVIEWED_HEAD" -f query='
+          enqueue_query="$(cat <<'GRAPHQL'
             mutation($id: ID!, $head: GitObjectID!) {
               enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head, jump: false}) {
                 mergeQueueEntry { id }
               }
             }
-          ' | jq -er 'select((.errors // []) == []) | .data.enqueuePullRequest.mergeQueueEntry.id
+          GRAPHQL
+          )"
+          entry="$(gh api graphql -f id="$node_id" -f head="$REVIEWED_HEAD" -f query="$enqueue_query" | jq -er 'select((.errors // []) == []) | .data.enqueuePullRequest.mergeQueueEntry.id
             | select(type == "string" and length > 0)')"
           printf 'Enqueued PR #%s at %s as %s; queue entry %s. Protected CI is not yet verified.\n' \
             "$PR_NUMBER" "$REVIEWED_HEAD" "$APP_SLUG" "$entry"

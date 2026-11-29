@@ -1,2 +1,7 @@
-### Changed
-- Add a manual, owner-gated GitHub App merge-queue pilot for one reviewed documentation probe. It leaves the existing branch rules and CI unchanged.
+---
+category: Changed
+changelog: Add an owner-gated GitHub App merge-queue pilot for one documentation probe.
+---
+## 2026-11-29 - Gated GitHub App queue pilot
+
+- Add a manual workflow for one reviewed documentation probe without changing branch protections or required CI.
