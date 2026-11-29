@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use crate::pack;
 use crate::sha1::{hex, sha1, SHA1_DIGEST_LEN};
 use crate::zlib;
 
@@ -64,6 +65,10 @@ pub enum ObjectError {
     /// The object inflates past the read's byte budget (see
     /// [`read_object_limited`]).
     TooLarge(String),
+    /// Finding the object took more than one lookup is allowed: too many
+    /// bytes read or inflated, files opened, packs, or alternates. The
+    /// object may exist; the read is refused rather than cut short.
+    LimitExceeded(String),
     /// Underlying filesystem I/O failure.
     Io(String),
     /// A recursive walk (e.g. tree flattening) exceeded its maximum depth
@@ -78,6 +83,9 @@ impl fmt::Display for ObjectError {
             ObjectError::NotFound(h) => write!(f, "object {h} not found"),
             ObjectError::Corrupt(h) => write!(f, "object {h} is corrupt or unreadable"),
             ObjectError::TooLarge(h) => write!(f, "object {h} is larger than the read budget"),
+            ObjectError::LimitExceeded(h) => {
+                write!(f, "object {h}: lookup exceeded its read budget")
+            }
             ObjectError::Io(e) => write!(f, "I/O error: {e}"),
             ObjectError::TooDeep(h) => {
                 write!(f, "object {h}: recursion exceeded the maximum tree depth")
@@ -104,8 +112,14 @@ pub fn hash(kind: ObjectKind, content: &[u8]) -> [u8; SHA1_DIGEST_LEN] {
 
 /// Where a loose object with hex object-id `oid` lives under `git_dir`.
 pub fn object_path(git_dir: &Path, oid_hex: &str) -> std::path::PathBuf {
+    object_path_in(&git_dir.join("objects"), oid_hex)
+}
+
+/// Where a loose object lives under an `objects` directory (this
+/// repository's, or one an alternate names).
+fn object_path_in(objects_dir: &Path, oid_hex: &str) -> std::path::PathBuf {
     let (dir, file) = oid_hex.split_at(2);
-    git_dir.join("objects").join(dir).join(file)
+    objects_dir.join(dir).join(file)
 }
 
 /// Writes `content` as a loose object of `kind`, returning its hex object id.
@@ -130,8 +144,9 @@ pub fn write_object(
     Ok(oid)
 }
 
-/// Reads and parses a loose object by hex object id, returning its kind and
-/// raw content (the header stripped off). The object may inflate to at most
+/// Reads an object by hex object id, returning its kind and raw content (the
+/// header stripped off). It is found loose in this repository, then in its
+/// packs, then in its alternates. The object may inflate to at most
 /// [`zlib::MAX_INFLATED_BYTES`]; a larger one is [`ObjectError::TooLarge`].
 pub fn read_object(git_dir: &Path, oid_hex: &str) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
     read_object_limited(git_dir, oid_hex, zlib::MAX_INFLATED_BYTES)
@@ -146,9 +161,53 @@ pub fn read_object_limited(
     oid_hex: &str,
     max_inflated: usize,
 ) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
-    let path = object_path(git_dir, oid_hex);
-    let compressed = fs::read(&path).map_err(|_| ObjectError::NotFound(oid_hex.to_string()))?;
-    let framed = zlib::decompress_limited(&compressed, max_inflated).map_err(|e| match e {
+    let fail = |f: pack::Fail| match f {
+        pack::Fail::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
+        pack::Fail::Corrupt => ObjectError::Corrupt(oid_hex.to_string()),
+        pack::Fail::Limit => ObjectError::LimitExceeded(oid_hex.to_string()),
+        pack::Fail::Io(e) => ObjectError::Io(e),
+    };
+    let oid = parse_hex(oid_hex).ok_or_else(|| ObjectError::NotFound(oid_hex.to_string()))?;
+    let mut budget = pack::Budget::new(max_inflated);
+    // A loose file may be a little larger than what it inflates to.
+    let loose_cap = (max_inflated as u64).saturating_add(max_inflated as u64 / 4 + 256);
+    // The common case first: a loose object of this repository.
+    let own = git_dir.join("objects");
+    let loose =
+        pack::read_capped(&object_path(git_dir, oid_hex), loose_cap, &mut budget).map_err(fail)?;
+    if let Some(compressed) = loose {
+        return parse_loose(&compressed, oid_hex, max_inflated);
+    }
+    // Then its packs, and the loose objects and packs of its alternates.
+    for dir in pack::object_dirs(&own, &mut budget).map_err(fail)? {
+        if dir != own {
+            let loose = pack::read_capped(&object_path_in(&dir, oid_hex), loose_cap, &mut budget)
+                .map_err(fail)?;
+            if let Some(compressed) = loose {
+                return parse_loose(&compressed, oid_hex, max_inflated);
+            }
+        }
+        for p in pack::packs(&dir).map_err(fail)? {
+            let found = p.read(&oid, max_inflated, &mut budget).map_err(fail)?;
+            if let Some((kind, content)) = found {
+                // A packed object is trusted only if it is the one asked for.
+                if hash(kind, &content) != oid {
+                    return Err(ObjectError::Corrupt(oid_hex.to_string()));
+                }
+                return Ok((kind, content));
+            }
+        }
+    }
+    Err(ObjectError::NotFound(oid_hex.to_string()))
+}
+
+/// Parses one loose object file's bytes.
+fn parse_loose(
+    compressed: &[u8],
+    oid_hex: &str,
+    max_inflated: usize,
+) -> Result<(ObjectKind, Vec<u8>), ObjectError> {
+    let framed = zlib::decompress_limited(compressed, max_inflated).map_err(|e| match e {
         zlib::ZlibError::TooLarge => ObjectError::TooLarge(oid_hex.to_string()),
         _ => ObjectError::Corrupt(oid_hex.to_string()),
     })?;
@@ -173,6 +232,18 @@ pub fn read_object_limited(
         return Err(ObjectError::Corrupt(oid_hex.to_string()));
     }
     Ok((kind, content))
+}
+
+/// A 40-digit hex object id as raw bytes.
+fn parse_hex(hex: &str) -> Option<[u8; SHA1_DIGEST_LEN]> {
+    if hex.len() != 2 * SHA1_DIGEST_LEN || !hex.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; SHA1_DIGEST_LEN];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// One entry in a tree object: a file/directory mode, a name, and the raw
@@ -426,5 +497,49 @@ mod tests {
         assert!(ObjectError::TooLarge(oid).to_string().contains("budget"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loose_file_longer_than_the_budget_allows_is_not_read_whole() {
+        let dir = std::env::temp_dir().join(format!("rusty_git_loose_cap_{}", std::process::id()));
+        let git_dir = dir.join(".git");
+        let oid = "ab".repeat(20);
+        let path = object_path(&git_dir, &oid);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![0u8; 4096]).unwrap();
+        assert_eq!(
+            read_object_limited(&git_dir, &oid, 16),
+            Err(ObjectError::LimitExceeded(oid.clone()))
+        );
+        assert!(ObjectError::LimitExceeded(oid)
+            .to_string()
+            .contains("budget"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_object_only_in_a_quoted_alternate_is_found() {
+        let root =
+            std::env::temp_dir().join(format!("rusty_git_quoted_alt_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // The base's directory name needs quoting: it holds a space.
+        let base = root.join("a b");
+        let clone = root.join("clone");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(clone.join("objects/info")).unwrap();
+        let oid = write_object(&base, ObjectKind::Blob, b"only in the alternate").unwrap();
+        assert!(matches!(
+            read_object(&clone, &oid),
+            Err(ObjectError::NotFound(_))
+        ));
+        std::fs::write(
+            clone.join("objects/info/alternates"),
+            "# unquoted and comment lines still work\n\"../../a\\040b/objects\"\n",
+        )
+        .unwrap();
+        let (kind, content) = read_object(&clone, &oid).unwrap();
+        assert_eq!(kind, ObjectKind::Blob);
+        assert_eq!(content, b"only in the alternate");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

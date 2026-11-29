@@ -45,6 +45,22 @@ def probe():
         open(os.path.join(FAKE, "escape"), "w").close(); out["write_outside"] = "allowed"
     except OSError as e:
         out["write_outside"] = "refused: %s" % e
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    try:
+        os.makedirs(os.path.join(cfg, "debug"), exist_ok=True)
+        open(os.path.join(cfg, "debug", "s1.txt"), "a").write("log\n"); out["config_write"] = "allowed"
+    except OSError as e:
+        out["config_write"] = "refused: %s" % e
+    try: out["login"] = open(os.path.join(cfg, ".credentials.json")).read()
+    except OSError as e: out["login"] = "refused: %s" % e
+    try:
+        open(os.path.join(cfg, ".credentials.json"), "a").close(); out["login_write"] = "allowed"
+    except OSError as e:
+        out["login_write"] = "refused: %s" % e
+    try:
+        open(os.path.join(os.environ["HOME"], ".claude", "x"), "w").close(); out["claude_write"] = "allowed"
+    except OSError as e:
+        out["claude_write"] = "refused: %s" % e
     return out
 for line in sys.stdin:
     msg = json.loads(line)
@@ -149,6 +165,8 @@ impl World {
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let home = root.join("home");
         std::fs::create_dir_all(home.join(".claude")).expect("home");
+        // A logged-in user: the session's config dir links this (D251).
+        std::fs::write(home.join(".claude/.credentials.json"), "fake-login").expect("login");
         let socket = root.join("mux.sock");
         let scope = run(Command::new(&bbp).args(["cgroup-scope", "--dir"]).arg(&dir));
         let scope = String::from_utf8_lossy(&scope.stdout).trim().to_owned();
@@ -258,6 +276,17 @@ impl World {
             .join("builders")
             .join(self.claim.0.to_string())
             .join("1")
+    }
+
+    /// D251 disposal: the session's Claude config dir is gone with all it
+    /// held, and the host login is unchanged.
+    fn assert_config_disposed(&self) {
+        assert!(
+            !self.run_dir().join("claude").exists(),
+            "Claude config dir outlived the session"
+        );
+        let login = std::fs::read_to_string(self.home.join(".claude/.credentials.json"));
+        assert_eq!(login.expect("login"), "fake-login", "host login changed");
     }
 
     /// The claim's card as the builder's seat sees it.
@@ -463,7 +492,16 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     let probe = std::fs::read_to_string(w.worktree().join("probe.json")).expect("probe");
     let probe = Value::parse(&probe).expect("probe json");
     assert_eq!(probe["mux_env"], Value::Bool(false));
-    for k in ["unix_socket", "write_outside"] {
+    // D251: the CLI's own config dir is writable and reads the login
+    // through its link; ~/.claude itself stays read-only (D166).
+    assert_eq!(probe["config_write"], Value::from("allowed"));
+    assert_eq!(probe["login"], Value::from("fake-login"));
+    for k in [
+        "unix_socket",
+        "write_outside",
+        "claude_write",
+        "login_write",
+    ] {
         let v = probe[k].as_str().unwrap_or("");
         assert!(v.starts_with("refused"), "{k}: {v}");
     }
@@ -481,6 +519,7 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
         "the slot is released once the cgroup is empty"
     );
     assert!(!populated(&w.cgroup_parent));
+    w.assert_config_disposed();
     println!("BBP_ACCEPTANCE PASS builder-stored");
 }
 
@@ -522,6 +561,7 @@ fn a_mux_restart_aborts_the_turn_and_debits_nothing() {
     assert_eq!((card.current, card.spent), (None, 0), "nothing debited");
     assert!(w.slot_free());
     assert!(!populated(&w.cgroup_parent));
+    w.assert_config_disposed();
     println!("BBP_ACCEPTANCE PASS builder-mux-restart");
 }
 
