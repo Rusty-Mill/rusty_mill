@@ -83,7 +83,8 @@ if [ "${LEL_CHECK_ONLY:-0}" = 1 ]; then echo "=== pre-flight passed; nothing was
 
 # ---- 1. Build
 echo "=== 1. build lel-treegen at $SHA"
-(cd "$REPO_ROOT" && cargo build --release --locked -p lel_treegen)
+# --target-dir pins the output to BIN, whatever CARGO_TARGET_DIR or a Cargo config says.
+(cd "$REPO_ROOT" && cargo build --release --locked --target-dir "$REPO_ROOT/target" -p lel_treegen)
 
 # ---- 2. Reserve the outputs, then record hardware facts (aggregates only, D243)
 # Each directory is created by a plain mkdir (no -p) and the report with noclobber (O_EXCL), so an
