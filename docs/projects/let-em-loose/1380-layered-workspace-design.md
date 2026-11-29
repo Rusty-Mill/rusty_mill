@@ -1,7 +1,7 @@
 # Layered project workspace: step design (#1380)
 
-Let Em Loose, 2026-11-28. Status: **draft for Nano's approval.** Fills in `726-sandbox-design.md` §7, which
-D180 approved. The one departure, the build cache, Nano settled as D244 (§5); two small deltas are
+Let Em Loose, 2026-11-28. Status: **approved by Nano 2026-11-29 (D252).** Fills in `726-sandbox-design.md` §7, which
+D180 approved. The one departure, the build cache, Nano settled as D253 (§5); two small deltas are
 listed for the record (§9). Everything else is detail inside §7. Code also waits for #1318 (the launcher in use), so nothing here is built yet.
 
 ## 0. What it builds on
@@ -43,7 +43,7 @@ listed for the record (§9). Everything else is detail inside §7. Code also wai
 
 `<project>` may not be one of the names already under `/srv/lel/` (`bbp`, `work`, `orch-state`,
 `slots`) or end in `.json`; the layout refuses them. One pure module, `orch_bbp::workspace` next to
-`builder` (D245), owns this as typed paths: `Workspace::session(claim, n)`, `view(commit)`, and the two jail-root sets below. It does no
+`builder` (D254), owns this as typed paths: `Workspace::session(claim, n)`, `view(commit)`, and the two jail-root sets below. It does no
 I/O; the git and filesystem calls stay in `builder/live.rs`'s adapter.
 
 ## 2. Base: who builds and refreshes it
@@ -93,9 +93,9 @@ git clone --bare --shared --no-checkout base/objects.git sessions/<claim>/<n>/se
   directories are bind-mounted read-only. The view then holds the checkout once per commit and each
   session's upper holds only what it changed.
 
-## 5. Build cache (D244)
+## 5. Build cache (D253)
 
-**Settled 2026-11-28 (D244, Nano):** a reflink-seeded `target/` per session, not sccache. This replaces
+**Settled 2026-11-28 (D253, Nano):** a reflink-seeded `target/` per session, not sccache. This replaces
 umbrella §7's sccache lines ("builders read the shared cache and write to a per-session cache") and makes
 its "reflink forks are a later optimisation" v1. D182's rule stands. Why sccache lost:
 
@@ -123,13 +123,13 @@ reflink (Fedora's default is btrfs; Q68 checks the box). Without reflink, orch f
 - **Session end:** after the witness hashes the diff and the candidate (if any) is posted, orch deletes
   `sessions/<claim>/<n>/`. A crashed session's dir is removed by the next GC once its cgroup is empty.
 - **Views:** created on first use per commit, removed by GC when no critic session names them and older
-  than 24 h (D247).
+  than 24 h (D256).
 - **GC** (a `rusty_orch workspace gc` verb, run by hand or at the start of each builder admission; a
   systemd timer would be a host write, ask-first): sessions with no live
   cgroup, unused views, then the base repack (§2) when no session is live.
 - **Budget:** a per-project config `free_floor_bytes`. Admission refuses a new session when the
   filesystem's free space is under the floor (`statvfs`), and the refusal is a session error, not a crash.
-  Provisional default 40 GiB (D246), to be checked against BaileyAi's real free space (Q68).
+  Provisional default 40 GiB (D255), to be checked against BaileyAi's real free space (Q68).
 - **Drift noted:** umbrella §7 says `limits.file_bytes` caps an upper layer. It is `RLIMIT_FSIZE`, a
   per-file cap. A hard per-session total needs a quota (btrfs qgroup, or the overlay upper on a sized
   filesystem) and belongs with #1412. This card has the free-space floor only.
@@ -145,7 +145,7 @@ reflink (Fedora's default is btrfs; Q68 checks the box). Without reflink, orch f
    this may need a read-only registry plus a session-local home); two concurrent toy sessions on one base produce two separate staged diffs.
 3. **S3 critic view.** `views/<commit>` and the critic's jail file. Tests: a write anywhere in the view
    fails; nothing launches a critic (D104 item 8).
-4. **S4 build cache** (D244): orch's trusted `base/target` build, the per-session reflink copy, the cold
+4. **S4 build cache** (D253): orch's trusted `base/target` build, the per-session reflink copy, the cold
    fallback. Tests: the session's writes never reach `base/target`; a non-reflink filesystem gives a
    cold, logged start, not a full copy.
 5. **S5 cleanup + budget.** `workspace gc`, the admission floor. Tests: a live session is never collected;
@@ -169,10 +169,10 @@ Done-when witness (card): S2's concurrent-session test plus, on BaileyAi, two to
   and records the overlay recipe; #1412 builds the overlay. The card prompt asks for the recipe here, but
   the approved umbrella already puts overlay mounts and the `mounts` field in #1412 (§9.2, §10, §11), so
   the expert answered it (D180); no question for Nano.
-- **Delta: critic scratch dir (D248).** Umbrella §7 gives critics "no upper layer". They get a small
+- **Delta: critic scratch dir (D257).** Umbrella §7 gives critics "no upper layer". They get a small
   writable `scratch/` as cwd because `jail.json` requires one; the view itself stays read-only.
-- **Delta: build cache (D244, settled).** Reflink-seeded `target/` per session, chosen by Nano
+- **Delta: build cache (D253, settled).** Reflink-seeded `target/` per session, chosen by Nano
   2026-11-28. Rejected: sccache per D182 with `CARGO_INCREMENTAL=0`, a redis/webdav level and an install;
   no shared cache in v1. Amends D182's mechanism and umbrella §7; still depends on Q68 for the filesystem.
-- **Still open for Nano:** approving this design as a whole (D25 delta under D180). Approval clears no
-  §8 ask-first item, and nothing is built before #1318's toy run.
+- **Approved (D252):** Nano approved this design as written on 2026-11-29 (D25 delta under D180). Approval
+  clears no §8 ask-first item, and nothing is built before #1318's toy run.
