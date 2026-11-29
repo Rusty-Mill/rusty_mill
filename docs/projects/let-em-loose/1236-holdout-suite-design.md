@@ -184,11 +184,8 @@ Settled: test seam (D265), toolchain (D263), holdout model (D264). Still open:
 1. **Approve the intent text** in `1236/INTENT-0.1.1-stage1.draft.yaml`.
 2. **Label.** a) `0.2-stage1` as on the card, with the deferred-scope intent becoming
    v0.3; **b) `0.1.1-stage1`, keeping v0.2 for the deferred scope (recommended)**.
-3. **How it lands in `dedup-manager`.** a) a second commit on `main`, `--base` pinned
-   to it; v0.1 stays in history where builders can read it; **b) replace the root
-   commit so the repo again holds one commit with only INTENT.md (recommended,
-   keeps D18 and D179 literal; it deletes the v0.1 commit, whose text survives on
-   #600)**.
+3. **How it lands in `dedup-manager`.** Decided (D266, Nano 2026-11-29): replace the
+   root commit, so the repo again holds one commit with only the new INTENT.md.
 
 Still open elsewhere: `taste: pending` in the intent, Q4 (golden sign-off, #1238)
 and Q37 (cleanup holdouts).
