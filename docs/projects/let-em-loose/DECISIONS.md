@@ -237,6 +237,7 @@ Precise contracts used by this guide:
 | D229 | #1236: the stage-1 holdout suite is frozen at `bbp open`, staged at `/srv/lel/dedup-manager-holdout/`, digest proven by a scratch-dir dry open | [default] 2026-11-28 (1236) |
 | D244 | #1236: the stage-1 dedup app is Rust stable, pinned; one toolchain in the mirror and holdout profile | [stated] 2026-11-28 (1236) |
 | D245 | #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen3.6 fallback; the other model does the D228 leak review | [stated] 2026-11-28 (1236) |
+| D246 | #1236: tests reach the dedup app through a CLI line added in intent v0.2-stage1, which replaces v0.1-stage1 (supersedes D179's INTENT.md contents) | [stated] 2026-11-29 (1236) |
 
 ## D1. Lenses, not stages
 
@@ -1871,6 +1872,7 @@ The first three were approved first. The last three were added to Q35 after that
 **Rejected.** `~/repos/dedup-manager` (`orch-runner` may not be able to read it). Reusing `/srv/lel/experiment`. Adding a licence, .gitignore or README. Committing the fenced block.
 **Tag.** [stated] · remind-me: mem_422d9f277cd5480abbf0af36166202aa
 **Key.** lel:1234:experiment-repo-setup
+**Superseded in part.** D246 (2026-11-29): `INTENT.md` becomes intent v0.2-stage1; the rest of D179 stands.
 **Source.** Nano tapped "Approve as proposed" on decision card cmsg_01WgyiM31RsSnZTgNuPX2VE43HJnfjiZdhexUAAkyR3gfC, 2026-11-25T15:51:36Z; proposal in the #1234 card comment of 2026-11-25.
 ## D177. #1404 build defaults from the recovered #600 design
 
@@ -2335,3 +2337,12 @@ The first three were approved first. The last three were added to Q35 after that
 **Tag.** `[stated]` · `remind-me: mem_abc841edcede424eab0cef200bead952`
 **Key.** lel:1236:holdout-author-model
 **Source.** Nano tapped option 0 "gpt-oss-120b, Qwen fallback" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE49ugV4ZaLEvsLSgFHJ2XaNm` ("Which model writes the dedup holdout suite?"), 2026-11-28T13:19:43Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4TruXXsKrZVzJurfb9r8eDK`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Confirms D228's reviewer rule and D134.
+
+## D246. #1236: the test seam is a CLI line in intent v0.2-stage1
+
+**Decision.** Holdout and golden tests reach the #600 stage-1 dedup app through one scriptable CLI line (scan, quarantine, purge, JSON output) plus its contract. Both go into a new intent version, v0.2-stage1, which replaces the 1872-byte v0.1-stage1 `INTENT.md`. D244's Rust line goes into the same revision. Builders still get the intent only (D18). This supersedes D179's repo contents only; the rest of D179 stands (repo name, path, owner, local-only, nothing else in the repo). The v0.2-stage1 text needs Nano's approval before anything is committed on BaileyAi.
+**Why.** It keeps D18 literal, keeps the words Nano's, and costs nothing while no task is open. v0.1 named no interface, so the tests had nothing to call.
+**Rejected.** A separate frozen `tests/frozen/SEAM.md` commit: it gives builders a second input and stretches D18. Testing through the web UI's HTTP API: that API is unspecified too, so the tests would have to guess at it.
+**Tag.** `[stated]` · `remind-me: mem_fc80655a40944fbeb597c0c9613165cb`
+**Key.** lel:1236:test-seam-intent-v0.2
+**Source.** Nano tapped option 0 "Intent v0.2 adds a CLI line" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4Ucj47bAUntXhEa9YQELeAd` ("How should holdout and golden tests reach the dedup app?"), 2026-11-29T02:20:22Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4LmHhsunHeBbwBezZZn6nh4`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 (`INTENT.md` contents); settles D244's placement. Before a task exists: "v0.2-stage1" is a human label for the frozen input, not BBP's `intent_version` (D86 fold: 1 at `task_opened`, plus one per `intent_revised`). The first `bbp open` records `intent_version` 1 and emits no `intent_revised`. D178's line-keyed mapping file must be keyed to v0.2-stage1's lines. The approved `600-builder-session-design.md` §1 ("first commit: v0.1-stage1 ... the `base`") is now read as "the v0.2-stage1 commit is the `base`", pinned with `bbp open --base`. Still open, both with Nano: the exact label, because #600's stage-1 comment of 2026-11-02 already reserved "intent v0.2" for the deferred scope (near-duplicates, merged files, cloud) as the intent-change test; and whether v0.2-stage1 is a second commit (v0.1 stays in git history, which builders can read) or replaces the root commit (a deletion, so ask first).

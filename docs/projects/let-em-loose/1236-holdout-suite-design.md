@@ -31,8 +31,15 @@ local web UI over the same engine". The #597 design says the holdout lens writes
 the candidate tree. Both need something to call, and builders, who never see the
 holdouts, have to know what it is.
 
-**Recommended (Q1 b): a new intent version, `0.2-stage1`, that adds one
-interface line and writes the contract out in the same INTENT.md.** Builders still
+**Decided (D246, Nano 2026-11-29): a new intent version adds one interface line
+and writes the contract out in the same INTENT.md**, with D244's Rust line. The
+draft is [`1236/INTENT-0.1.1-stage1.draft.yaml`](1236/INTENT-0.1.1-stage1.draft.yaml):
+three changed or added top-level keys (`version`, `interface`, `toolchain`,
+`command_line`), everything else byte for byte as v0.1-stage1. It is labelled
+`0.1.1-stage1` because #600 reserved "v0.2" for the deferred scope (section 9). No
+task exists yet, so this is not an `intent_revised` event: the first `bbp open`
+records `intent_version` 1 (D86). The #1405 mapping file is built against the new
+version's lines (D178). Builders still
 get only the intent (D18), the words are Nano's, and no task is open, so revising
 now costs nothing. It changes D179 (the repo's one file and its 1872 bytes), so
 Nano decides.
@@ -172,12 +179,16 @@ Fedora).
 
 ## 9. For Nano
 
-Three decisions, posted as decision cards in the project thread:
+Settled: test seam (D246), toolchain (D244), holdout model (D245). Still open:
 
-1. **Test seam (Q1).** a) separate `SEAM.md` second commit; **b) intent v0.2-stage1
-   adds a scriptable CLI line and the contract (recommended)**; c) web UI HTTP API.
-2. **Toolchain (Q2).** Decided: Rust stable, pinned (D244).
-3. **Holdout model (Q3).** Decided: gpt-oss-120b, Qwen fallback, local (D245).
+1. **Approve the intent text** in `1236/INTENT-0.1.1-stage1.draft.yaml`.
+2. **Label.** a) `0.2-stage1` as on the card, with the deferred-scope intent becoming
+   v0.3; **b) `0.1.1-stage1`, keeping v0.2 for the deferred scope (recommended)**.
+3. **How it lands in `dedup-manager`.** a) a second commit on `main`, `--base` pinned
+   to it; v0.1 stays in history where builders can read it; **b) replace the root
+   commit so the repo again holds one commit with only INTENT.md (recommended,
+   keeps D18 and D179 literal; it deletes the v0.1 commit, whose text survives on
+   #600)**.
 
-Still open elsewhere and not decided here: `taste: pending` in the intent, Q4
-(golden sign-off, #1238) and Q37 (cleanup holdouts).
+Still open elsewhere: `taste: pending` in the intent, Q4 (golden sign-off, #1238)
+and Q37 (cleanup holdouts).
