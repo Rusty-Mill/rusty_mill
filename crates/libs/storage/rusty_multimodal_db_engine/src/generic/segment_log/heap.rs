@@ -53,6 +53,7 @@ pub(crate) struct HeapStats {
     pub(crate) poisoned: bool,
     pub(crate) read_errors: u64,
     pub(crate) hints_rejected: u64,
+    pub(crate) tail_bytes_dropped: u64,
 }
 
 /// What one compaction step reclaimed.
@@ -70,6 +71,8 @@ pub(crate) struct SegmentHeap<Id> {
     bytes: BTreeMap<u32, SegmentBytes>,
     read_errors: AtomicU64,
     hints_rejected: u64,
+    /// Bytes the last open cut from the active segment's torn tail (§8.3).
+    tail_bytes_dropped: u64,
     /// Held for the heap's whole life: the writer lock (§7.2).
     _lock: DirLock,
 }
@@ -143,7 +146,12 @@ impl<Id> SegmentHeap<Id>
 where
     Id: MmapFieldValue + Eq + Hash,
 {
-    fn config(path: &Path, tag: &'static str, uuid: [u8; UUID_LEN], segment_bytes: u32) -> LogConfig {
+    fn config(
+        path: &Path,
+        tag: &'static str,
+        uuid: [u8; UUID_LEN],
+        segment_bytes: u32,
+    ) -> LogConfig {
         LogConfig {
             path: path.to_path_buf(),
             tag,
@@ -173,6 +181,7 @@ where
             bytes,
             read_errors: AtomicU64::new(0),
             hints_rejected: 0,
+            tail_bytes_dropped: 0,
             _lock: lock,
         })
     }
@@ -194,7 +203,7 @@ where
             log,
             segments,
             hints_rejected,
-            tail_bytes_dropped: _,
+            tail_bytes_dropped,
         } = SegmentLog::open(Self::config(path, tag, uuid, segment_bytes))?;
         let width = Id::BYTE_WIDTH;
         let mut bytes: BTreeMap<u32, SegmentBytes> = BTreeMap::new();
@@ -242,6 +251,7 @@ where
             bytes,
             read_errors: AtomicU64::new(0),
             hints_rejected,
+            tail_bytes_dropped,
             _lock: lock,
         })
     }
@@ -266,7 +276,12 @@ where
     /// # Errors
     ///
     /// As [`SegmentLog::append`].
-    pub(crate) fn put(&mut self, id: Id, payload: &[u8], when: LogSync) -> Result<(), DurabilityError> {
+    pub(crate) fn put(
+        &mut self,
+        id: Id,
+        payload: &[u8],
+        when: LogSync,
+    ) -> Result<(), DurabilityError> {
         let at = self
             .log
             .append(EntryKind::Put, &id_bytes(&id), payload, when)?;
@@ -512,6 +527,7 @@ where
             poisoned: self.is_poisoned(),
             read_errors: self.read_errors.load(Ordering::Relaxed),
             hints_rejected: self.hints_rejected,
+            tail_bytes_dropped: self.tail_bytes_dropped,
         }
     }
 
@@ -524,7 +540,36 @@ where
         Ok(self.log.close()?)
     }
 
-    /// Seal the active segment now (tests and compaction set-up).
+    /// Where `id`'s live entry sits: its segment and the byte just past
+    /// its payload. Tests corrupt a body through it.
+    #[cfg(test)]
+    pub(crate) fn entry_end(&self, id: &Id) -> Option<(u32, u64)> {
+        let at = self.keydir.get(id)?;
+        Some((
+            at.segment,
+            u64::from(at.offset) + frame_bytes(Id::BYTE_WIDTH, at.len),
+        ))
+    }
+
+    /// Point `id`'s key-directory value at `other`'s live entry, or at
+    /// `id`'s own entry with `seq` lowered by one: the two identity faults
+    /// PAGED-T2 reads must catch.
+    #[cfg(test)]
+    pub(crate) fn misdirect(&mut self, id: &Id, other: Option<&Id>) {
+        let target = match other {
+            Some(other) => self.keydir.get(other).copied(),
+            None => self.keydir.get(id).map(|at| Location {
+                seq: at.seq.saturating_sub(1),
+                ..*at
+            }),
+        };
+        if let Some(target) = target {
+            self.keydir.insert(*id, target);
+        }
+    }
+
+    /// Seal the active segment now (tests set up compaction with it).
+    #[cfg(test)]
     ///
     /// # Errors
     ///

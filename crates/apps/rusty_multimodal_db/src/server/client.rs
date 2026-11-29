@@ -2728,12 +2728,16 @@ impl SchemaDrivenClient {
                 slots_reclaimed,
                 log_entries_folded,
                 edge_logs_folded,
-            } => Ok(CompactionReport {
-                records: records as usize,
-                slots_reclaimed: slots_reclaimed as usize,
-                log_entries_folded: log_entries_folded as usize,
-                edge_logs_folded: edge_logs_folded as usize,
-            }),
+            } => {
+                // `CompactionReport` is `#[non_exhaustive]` (paged-records
+                // phase 3); the wire carries these four fields only.
+                let mut report = CompactionReport::default();
+                report.records = records as usize;
+                report.slots_reclaimed = slots_reclaimed as usize;
+                report.log_entries_folded = log_entries_folded as usize;
+                report.edge_logs_folded = edge_logs_folded as usize;
+                Ok(report)
+            }
             Response::Err { code, message } => Err(ClientError::Server(code, message)),
             _ => Err(ClientError::UnexpectedResponse("Compacted")),
         }

@@ -1,0 +1,29 @@
+---
+category: Added
+changelog: rusty_multimodal_db_engine gains an opt-in segment-backed record store (SegmentStore, create_segments/open_segments, per-segment compaction) for paged record storage (ADR-0139 phase 3a).
+---
+## 2026-11-29 - Paged records phase 3a: SegmentStore
+
+- **Added:** `generic::segment_store::{SegmentStore, HeapOptions, SegmentStats}`.
+  `SegmentStore::create_segments`/`open_segments` keep record bodies in
+  log-structured segments with an in-RAM key directory; the slot files are
+  unchanged. The store holds `<path>.lock` while it lives. It implements
+  every store trait the map layout does except the infallible `GetById`, so
+  every read through it is `TryGetById` (a compile-fail doc test pins this).
+- **Added:** per-segment compaction (a sealed segment half dead, or the
+  oldest once tombstones pass 10% of the heap), with `CompactionReport`
+  gaining `segments_compacted` and `bytes_reclaimed`.
+- **Added:** `DurabilityError` variants `Corrupt`, `Poisoned`,
+  `NeedsMigration`, `LayoutMismatch`, `ForeignSegment`, `InvalidOptions`
+  and `Locked`. `open`/`open_portable` on a segment store return
+  `LayoutMismatch`; `open_segments` on a map store returns
+  `NeedsMigration`.
+- **Changed:** `CompactionReport` is `#[non_exhaustive]`; build one from
+  `CompactionReport::default()`. Layer `Replace`/`Delete` (and `Ordered`'s
+  re-keying update) read the old record through `TryGetById` instead of
+  `GetById`, so they work over a segment store.
+- **Added:** `test_support::Fault::ReadCrc`.
+- **Known limitations:** opt-in only; no consumer uses it. Migration tools
+  (#1648), server backup and metrics (#1649), the crash-writer segment mode
+  (PAGED-T3), power-loss results (PAGED-T4) and the G1-G3 segment numbers
+  are not in this change.

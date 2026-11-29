@@ -548,6 +548,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// [`SegmentError::Poisoned`] as for a seal inside an append.
+    #[cfg(test)]
     pub(crate) fn seal(&self) -> Result<(), SegmentError> {
         self.refuse_if_poisoned()?;
         let mut writer = self.lock()?;
@@ -636,7 +637,13 @@ impl SegmentLog {
         let (head, payload) = frame.split_at(head_len);
         let header = split_frame_header(head, self.config.id_width)
             .ok_or_else(|| corrupt("short frame".to_owned()))?;
-        if frame_crc(head, payload) != header.crc {
+        #[cfg(feature = "test-support")]
+        let injected =
+            crate::test_support::take_fault(|fault| fault == crate::test_support::Fault::ReadCrc)
+                .is_some();
+        #[cfg(not(feature = "test-support"))]
+        let injected = false;
+        if injected || frame_crc(head, payload) != header.crc {
             return Err(corrupt("CRC mismatch".to_owned()));
         }
         if EntryKind::from_byte(header.kind) != Some(EntryKind::Put) {
@@ -718,6 +725,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn segment_numbers(&self) -> Result<Vec<u32>, SegmentError> {
         Ok(self.lock()?.segments.keys().copied().collect())
     }
@@ -727,6 +735,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn next_seq(&self) -> Result<u64, SegmentError> {
         Ok(self.lock()?.next_seq)
     }
@@ -737,6 +746,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn hint_failures(&self) -> Result<u64, SegmentError> {
         Ok(self.lock()?.hint_failures)
     }
@@ -797,7 +807,7 @@ impl SegmentLog {
     pub(crate) fn read_each<E: From<SegmentError>>(
         &self,
         at: &[(Location, Vec<u8>)],
-        f: &mut dyn FnMut(&[u8], Vec<u8>) -> Result<(), E>,
+        f: &mut EachEntry<'_, E>,
     ) -> Result<(), E> {
         for (location, id) in at {
             let payload = self.read(location, id)?;
@@ -806,6 +816,9 @@ impl SegmentLog {
         Ok(())
     }
 }
+
+/// What [`SegmentLog::read_each`] calls for each entry: its id and payload.
+pub(crate) type EachEntry<'a, E> = dyn FnMut(&[u8], Vec<u8>) -> Result<(), E> + 'a;
 
 /// Whether any segment file exists for the store at `path`.
 ///
@@ -858,7 +871,6 @@ fn probe_config(path: &Path) -> LogConfig {
 }
 
 impl SegmentLog {
-
     fn lock(&self) -> Result<MutexGuard<'_, Writer>, SegmentError> {
         self.writer.lock().map_err(|_| {
             self.poison("the segment writer's lock was poisoned by a panic".to_owned())
