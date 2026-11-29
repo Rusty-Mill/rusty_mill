@@ -116,7 +116,7 @@ for blocks the session changes, writes
 are private (nothing shared is writable, D182's point), incremental builds keep working, and nothing new is
 installed. It saves the third-party dependency builds; workspace crates likely rebuild once per session,
 because the session's source path differs from the base build's. It needs `/srv` on btrfs or XFS with
-reflink (Fedora's default is btrfs; Q68 checks the box). Without reflink, orch falls back to a cold
+reflink (Fedora's default is btrfs; Q70 checks the box). Without reflink, orch falls back to a cold
 `cache/target` and logs it.
 
 ## 6. Cleanup and disk budget
@@ -165,7 +165,7 @@ The lock is held only for these quick metadata steps and the deletes; preparing 
 and finalizing happen outside it, protected by the reservation.
 - **Budget:** a per-project config `free_floor_bytes`. Admission refuses a new session when the
   filesystem's free space is under the floor (`statvfs`), and the refusal is a session error, not a crash.
-  Provisional default 40 GiB (D258), to be checked against BaileyAi's real free space (Q68).
+  Provisional default 40 GiB (D258), to be checked against BaileyAi's real free space (Q70).
 - **Drift noted:** umbrella §7 says `limits.file_bytes` caps an upper layer. It is `RLIMIT_FSIZE`, a
   per-file cap. A hard per-session total needs a quota (btrfs qgroup, or the overlay upper on a sized
   filesystem) and belongs with #1412. This card has the free-space floor only.
@@ -217,6 +217,6 @@ Done-when witness (card): S2's concurrent-session test plus, on BaileyAi, two to
   writable `scratch/` as cwd because `jail.json` requires one; the view itself stays read-only.
 - **Delta: build cache (D256, settled).** Reflink-seeded `target/` per session, chosen by Nano
   2026-11-28. Rejected: sccache per D182 with `CARGO_INCREMENTAL=0`, a redis/webdav level and an install;
-  no shared cache in v1. Amends D182's mechanism and umbrella §7; still depends on Q68 for the filesystem.
+  no shared cache in v1. Amends D182's mechanism and umbrella §7; still depends on Q70 for the filesystem.
 - **Approved (D255):** Nano approved this design as written on 2026-11-29 (D25 delta under D180). Approval
   clears no §8 ask-first item, and nothing is built before #1318's toy run.

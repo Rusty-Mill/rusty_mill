@@ -1,0 +1,57 @@
+# #1319 Generate the synthetic test tree on BaileyAi
+
+Slice 3 of [the design](1319-synthetic-tree-design.md). The work is a committed script,
+`1319-generate-tree.sh`, so nothing gets pasted into a terminal except the one command below. It builds
+`lel-treegen` from merged `main`, records BaileyAi's hardware facts, then plans, writes and verifies the
+tree from seed 1319. It makes the 1/10 slice (50 GB) and the one full calibration tree (500 GB) that
+D246 calls for. The manifest digests go on #600. The measurement protocol stays in the design (section 5).
+
+## Before you start (Nano)
+- **A clean checkout of `main`** that includes `lel_treegen` slices 1 and 2 (#1971, #1972).
+- **A directory on the data disk** with about 670 GB free: 605 GB for the full tree, 61 GB for the slice.
+  Each is the tree, a 10% reserve for the later delta, and a 10% margin. The script refuses to start with
+  less, and checks again against the plans' actual bytes before it writes any tree. For the slice alone,
+  run with `LEL_SCALES=0.1`, which needs 61 GB.
+  `LEL_SCALES` accepts only `0.1` and `1.0`, each at most once.
+- **No sudo.** The script writes only new directories, `DATA/lel-1319/` and `~/lel-1319/`, and refuses
+  to touch anything that already exists or is a link. It never deletes.
+- **Its pre-flight is read-only.** It doesn't fetch, so pull first, as the command below does. To run the
+  pre-flight alone and write nothing, prefix the command with `LEL_CHECK_ONLY=1`.
+
+## Run (on BaileyAi, as your user)
+```bash
+cd ~/rusty_mill && git switch main && git pull --ff-only
+tmux new -s tree 'bash docs/projects/let-em-loose/1319-generate-tree.sh /path/on/the/data/disk; exec bash'
+```
+Replace `/path/on/the/data/disk` with a directory on the data disk. The full tree takes about 20 minutes
+to write at 500 MB/s, and about as long again to verify.
+
+## Or hand it to Claude Code on BaileyAi
+Paste this into a Claude Code session started in `~/rusty_mill`:
+
+> Run Let Em Loose #1319 slice 3. Read `docs/projects/let-em-loose/1319-generate-tree.md` and
+> `1319-generate-tree.sh`. Make sure the checkout is clean, on `main` and up to date. Then find the data
+> disk: the largest non-root mount with at least 670 GB free. Show me that mount and wait for my yes
+> before writing anything. Run the script inside tmux on a new directory there, for example
+> `<mount>/lel`. Don't change the script, and don't delete or move any existing file. If it stops,
+> show me the STOP line and wait. When it's done, show me the report file it names, in full.
+
+## What it records
+`~/lel-1319/report-<UTC>.txt` holds aggregates only (D243):
+- commit, kernel, OS, CPU model and threads, RAM;
+- the data mount's filesystem, disk model, and only the mount options that change I/O (`noatime`, `discard`, `compress=`…). The mount path is shown on the terminal and kept out of the report, which names the mount by role;
+- free space before and after;
+- for each scale: entry, group and byte counts, `manifest.sha256`, the profile identity (source and
+  sha256), and the plan, write and verify times.
+
+The verify times are information only, because they're taken with a warm page cache.
+
+## Afterwards
+- Send Claude the report. The digests and hardware facts go on #600 and #1319.
+- Keep both trees and their manifests in place. The `perf` runs (section 5) use them: the slice for every
+  run, the full tree once to check that linear scaling holds.
+- The delta has **not** been applied. The protocol applies it with `lel-treegen delta` only after a
+  complete first scan.
+
+## Result
+_Filled in by PR after the run: date, commit, hardware facts and both manifest digests._

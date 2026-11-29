@@ -419,7 +419,8 @@ use super::insert_log;
 use super::insert_log::{LogEntry, LogSync};
 use super::mmap_field::MmapFieldValue;
 use super::query::{
-    AllIds, Compact, Delete, FilterEq, GetById, Insert, Replace, ScanField, UpdateField,
+    for_each_by_id, AllIds, Compact, Delete, FilterEq, ForEachRecord, GetById, Insert, Replace,
+    ScanField, TryGetById, UpdateField,
 };
 use super::record_blob::{self, blob_path, GenericRecordBlob};
 use super::slot_file::SlotFile;
@@ -1118,6 +1119,43 @@ where
 
     fn id_count(&self) -> usize {
         self.records.len()
+    }
+}
+
+/// Exact on the map layout: every body is in memory, so a read cannot
+/// fail (paged-records design §8.4).
+impl<R, IndexMarker, ScanMarker> TryGetById<R> for GenericMmapStore<R, IndexMarker, ScanMarker>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned,
+    R::Id: MmapFieldValue,
+    R::ScanValue: MmapFieldValue,
+{
+    fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
+        Ok(self.get(id))
+    }
+}
+
+/// The default pass (`all_ids` + `try_get`); the segment layout will
+/// override it with a sequential read of each segment (design §7.7).
+impl<R, IndexMarker, ScanMarker> ForEachRecord<R> for GenericMmapStore<R, IndexMarker, ScanMarker>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned,
+    R::Id: MmapFieldValue,
+    R::ScanValue: MmapFieldValue,
+{
+    fn for_each_overlaid(
+        &self,
+        f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
+    ) -> Result<(), DurabilityError> {
+        for_each_by_id(self, f)
     }
 }
 

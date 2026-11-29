@@ -23,6 +23,21 @@ pub enum Fault {
     ReplaceAfterLog,
     GroupSync,
     SlotFlush,
+    /// Write only the first `n` bytes of the next segment-log entry, then
+    /// fail the write (paged-records design §13, PAGED-T2).
+    SegmentWritePrefix(usize),
+    /// Fail the segment log's next append half-way through its write, then
+    /// fail the rollback truncate that follows, which poisons the log. One
+    /// variant arms both because only one fault is armed at a time.
+    SegmentTruncate,
+    /// Fail the segment log's next `sync_data` of a segment.
+    SegmentSync,
+    /// Fail the next hint install after its temp file is written, before
+    /// the rename.
+    HintInstall,
+    /// Skip the directory sync after the segment log unlinks a segment:
+    /// the unlink is done but not durable, and the call reports it.
+    SkipDirSync,
 }
 
 #[cfg(feature = "test-support")]

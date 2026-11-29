@@ -217,6 +217,8 @@ policies:
   jwtAuth: { ... }
   lelPolicy:
     dir: /srv/lel/lens-policies     # every <lens>.toml in it
+    factory: /srv/lel/factory       # optional: skill packs from its domains.json
+    revoked: /srv/lel/revoked.jsonl # optional: orch's revoked tokens
 ```
 
 ```toml
@@ -228,15 +230,43 @@ role = "critic"                     # or "builder"
 [tools]                             # federated names, `*` globs
 allow = ["sandbox_read", "sandbox_list"]
 deny  = []
+
+[skills]                            # optional: skill packs this lens may read
+packs = ["rust"]
 ```
 
 A token selects a file by its `lel.lens` claim and must carry the sha256 of
 that file's bytes as `lel.policy`, so it is bound to the policy as written. A
 tool must match an `allow` and no `deny`. **An unknown lens, a stale digest or
-no token sees no tools and can call none**, and a lens-policy route serves no
-prompts or resources. The check runs on the listing and again on every call,
-alongside `mcpAuthorization`. A bad file stops startup. `[workspace]`,
-`[skills]` and `[grants]` are read by orch and the sandbox, not by this gate.
+no token sees no tools and can call none**. The check runs on the listing and
+again on every call, alongside `mcpAuthorization`. A bad file stops startup.
+`[workspace]` and `[grants]` are read by orch and the sandbox, not by this gate.
+
+**Skill packs.** A lens-policy route serves no upstream prompts or resources,
+only its own skill packs. With `factory` set, the gateway reads
+`<factory>/domains.json` (the Factory domain map, `{"rust": {"knowledge": [...],
+"standards": [...]}}`) at startup; each domain token is a pack, and each file it
+lists is the resource `skill://<token>/<path>`, text, at most 64 KiB. A token
+lists and reads only the packs its verified policy names in `[skills].packs`; a
+read outside them looks like a missing file. Each listing carries the pack's
+sha256 digest in `_meta` as `lel.pack_digest`. A pack a policy names but the
+map lacks serves nothing and is logged once. The map and every listed file
+must resolve, links followed, to a regular file inside the canonical `factory`
+root. Sizes are bounded before anything is read: the map at 1 MiB, a file at
+64 KiB, the catalog at 4096 files and 16 MiB. A missing or bad map, a path or
+link that leaves the checkout, or an unreadable, non-UTF-8 or oversize file
+stops startup; no partial catalog is served. `factory` is trusted config like
+`dir`: it must not change while the gateway starts. Restart to reload.
+
+`revoked` names orch's revoked-token list, one `{"jti": ..., "exp": ...}` line
+per revoked token. The gateway re-reads it within about a second of a change,
+refuses a listed token with `401 invalid_token`, and ends the MCP sessions that
+token opened or used, closing their per-session upstreams; a session can't be
+opened or resumed with it afterwards, even by a request already in flight.
+Another token for the same subject keeps its own sessions. A token with no `jti` is
+refused on such a route. **It fails closed:** a missing or malformed list stops
+startup, and one that breaks later answers `503` to every token on the route
+until it reads cleanly again.
 
 ### Degraded operation
 

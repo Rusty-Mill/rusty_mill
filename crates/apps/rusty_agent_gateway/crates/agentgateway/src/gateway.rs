@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use agentgateway_a2a::{A2aGateway, Decision};
 use agentgateway_agui::{AguiGateway, AuditedBody, Decision as AguiDecision, RunRequest, audit};
-use agentgateway_auth::{AuthRejection, Authorization, ExtAuthz, JwtAuthenticator};
+use agentgateway_auth::{AuthRejection, Authorization, ExtAuthz, JwtAuthenticator, RevokedList};
 use agentgateway_config::{BackendTarget, Config};
 use agentgateway_core::{
     CorsDecision, CorsMatcher, RateLimiter, Registry, Router, resolve_backends,
@@ -114,7 +114,119 @@ fn lens_policies(
     if policies.is_empty() {
         rusty_log::warn!(route = %at, dir = %policy.dir, "no lens policies found; every tool is denied");
     }
+    let Some(factory) = policy.factory.as_deref() else {
+        return Ok(Some(policies));
+    };
+    let policies = policies.with_skills(skill_catalog(factory, &at)?);
+    for (lens, pack) in policies.missing_skill_packs() {
+        rusty_log::warn!(route = %at, %lens, %pack, "lens names a skill pack domains.json lacks; it serves nothing");
+    }
     Ok(Some(policies))
+}
+
+/// Load a route's skill packs: the files `<factory>/domains.json` lists for
+/// each domain token (#1381, D271).
+///
+/// Like the policies, any missing, unreadable or refused file stops startup:
+/// a lens told it has knowledge it can't read is worse than one that has none,
+/// and no partial catalog is ever served.
+///
+/// # Containment
+/// The map and every listed file must resolve, links followed, to a regular
+/// file inside the canonical `factory` root, and every size is bounded before
+/// anything is read into memory. The root is trusted config, as the policy
+/// directory is: it must not change under a starting gateway, since a link
+/// swapped between the check and the open is not caught.
+fn skill_catalog(factory: &str, at: &str) -> anyhow::Result<agentgateway_mcp::SkillCatalog> {
+    use agentgateway_mcp::{MAX_DOMAIN_MAP_BYTES, MAX_SKILL_CATALOG_BYTES, MAX_SKILL_FILE_BYTES};
+    use anyhow::Context as _;
+
+    let root = std::fs::canonicalize(factory)
+        .with_context(|| format!("{at}: resolving the Factory root `{factory}`"))?;
+    let map = contained(&root, "domains.json", at)?;
+    let bytes = read_bounded(&map, MAX_DOMAIN_MAP_BYTES, at)?;
+    let pairs = agentgateway_mcp::domain_files(&bytes)
+        .with_context(|| format!("{at}: `{}`", map.display()))?;
+    let mut files = Vec::with_capacity(pairs.len());
+    let mut total = 0_usize;
+    for (pack, path) in pairs {
+        // Names first, so a hostile map can't even make us resolve a path
+        // outside the checkout.
+        agentgateway_mcp::check_location(&pack, &path)
+            .with_context(|| format!("{at}: `{}`", map.display()))?;
+        let file = contained(&root, &path, at)?;
+        let budget = MAX_SKILL_FILE_BYTES.min(MAX_SKILL_CATALOG_BYTES.saturating_sub(total));
+        let bytes = read_bounded(&file, budget, at).with_context(|| {
+            format!("{at}: skill packs are capped at {MAX_SKILL_FILE_BYTES} bytes a file and {MAX_SKILL_CATALOG_BYTES} in all")
+        })?;
+        total += bytes.len();
+        files.push((pack, path, bytes));
+    }
+    let catalog =
+        agentgateway_mcp::SkillCatalog::from_files(files).with_context(|| at.to_owned())?;
+    rusty_log::info!(route = %at, packs = catalog.len(), "skill packs loaded");
+    Ok(catalog)
+}
+
+/// `root/relative`, resolved with links followed, if it is a regular file
+/// inside `root` (itself canonical).
+fn contained(
+    root: &std::path::Path,
+    relative: &str,
+    at: &str,
+) -> anyhow::Result<std::path::PathBuf> {
+    use anyhow::Context as _;
+
+    let joined = root.join(relative);
+    let real = std::fs::canonicalize(&joined)
+        .with_context(|| format!("{at}: resolving `{}`", joined.display()))?;
+    anyhow::ensure!(
+        real.starts_with(root),
+        "{at}: `{}` resolves to `{}`, outside the Factory root `{}`",
+        joined.display(),
+        real.display(),
+        root.display()
+    );
+    let meta =
+        std::fs::metadata(&real).with_context(|| format!("{at}: reading `{}`", real.display()))?;
+    anyhow::ensure!(
+        meta.is_file(),
+        "{at}: `{}` is not a regular file",
+        real.display()
+    );
+    Ok(real)
+}
+
+/// The bytes of `path`, refused before allocation when the open file is not a
+/// regular file or holds more than `limit` bytes; the read itself stops at
+/// `limit + 1`, so a file that grows after the check is still refused.
+fn read_bounded(path: &std::path::Path, limit: usize, at: &str) -> anyhow::Result<Vec<u8>> {
+    use anyhow::Context as _;
+    use std::io::Read as _;
+
+    let file =
+        std::fs::File::open(path).with_context(|| format!("{at}: opening `{}`", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("{at}: reading `{}`", path.display()))?;
+    anyhow::ensure!(
+        meta.is_file(),
+        "{at}: `{}` is not a regular file",
+        path.display()
+    );
+    let too_big = || anyhow::anyhow!("{at}: `{}` is over {limit} bytes", path.display());
+    if usize::try_from(meta.len()).map_or(true, |len| len > limit) {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("{at}: reading `{}`", path.display()))?;
+    if bytes.len() > limit {
+        return Err(too_big());
+    }
+    Ok(bytes)
 }
 
 /// Resolve a route's `urlRewrite` into the parts of a single MCP target's
@@ -248,6 +360,8 @@ struct RouteState {
     cors: Option<CorsMatcher>,
     rate_limit: Option<RateLimiter>,
     jwt: Option<JwtAuthenticator>,
+    /// `lelPolicy.revoked`: checked after `jwt` lets a token through.
+    revoked: Option<Arc<RevokedList>>,
     ext_authz: Option<ExtAuthz>,
     /// Budget for producing a response on this route.
     timeout: Option<Duration>,
@@ -351,6 +465,7 @@ impl Gateway {
             cors: None,
             rate_limit: None,
             jwt: None,
+            revoked: None,
             ext_authz: None,
             timeout: None,
             response_headers: None,
@@ -373,6 +488,13 @@ impl Gateway {
                 Some(policy) => Some(JwtAuthenticator::new(policy, &at)?),
                 None => None,
             };
+
+            // Loaded here for the same reason: a missing or malformed list
+            // stops startup rather than refusing every request.
+            let revoked = crate::revocation::load(route.policies.lel_policy.as_ref(), &at)?;
+            // The MCP handler, so the list's watcher can end revoked tokens'
+            // sessions.
+            let mut mcp_handler: Option<Arc<HttpHandler>> = None;
 
             let ext_authz = match route.policies.ext_authz.as_ref() {
                 Some(policy) => Some(ExtAuthz::new(policy, &at)?),
@@ -450,6 +572,7 @@ impl Gateway {
                             ..HttpConfig::default()
                         },
                     ));
+                    mcp_handler = Some(Arc::clone(&handler));
                     BackendState::Mcp {
                         service: McpService::new(handler, MCP_PATH, MAX_MCP_BODY, principal_of),
                         metrics,
@@ -590,10 +713,15 @@ impl Gateway {
                 None => None,
             };
 
+            if let Some(list) = &revoked {
+                crate::revocation::watch(list, mcp_handler.as_ref(), &at)?;
+            }
+
             routes[route.id] = RouteState {
                 cors,
                 rate_limit,
                 jwt,
+                revoked,
                 ext_authz,
                 timeout,
                 response_headers,
@@ -715,6 +843,14 @@ impl Gateway {
                 // put here, so a rule cannot be fooled by a header a caller
                 // set itself.
                 Ok(token) => match TokenClaims::from_json(&token.claims) {
+                    // A revoked token is refused like an expired one, before
+                    // its claims reach any rule or backend.
+                    Ok(_)
+                        if let Some(revoked) = &state.revoked
+                            && let Err(rejection) = revoked.check(&token.claims) =>
+                    {
+                        return Ok(with_cors(reject(&rejection), cors_headers));
+                    }
                     Ok(claims) => {
                         request.extensions_mut().insert(claims);
                     }
