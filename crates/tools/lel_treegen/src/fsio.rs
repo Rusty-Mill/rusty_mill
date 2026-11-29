@@ -245,9 +245,12 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Windows resolves a relative link target only with `\` separators, so the
+/// manifest's `/` target is rebuilt from its components first.
 #[cfg(windows)]
 fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_file(target, link)
+    let native: std::path::PathBuf = target.components().collect();
+    std::os::windows::fs::symlink_file(native, link)
 }
 
 /// Makes the existing entries of `kind` unreadable (`locked`) or readable
