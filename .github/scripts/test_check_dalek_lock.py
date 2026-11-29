@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -72,6 +73,22 @@ class GuardTests(unittest.TestCase):
             path.write_text(lock(dalek("5.0.0-pre.1")), encoding="utf-8")
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(check_dalek_lock.main(["check", str(path)]), 1)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_the_cargo_deny_job_guards_the_committed_lock_first(self) -> None:
+        ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        job = re.search(r"^  cargo-deny:\n(.*?)(?=^  \S)", ci, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(job, "ci.yml has no cargo-deny job")
+        runs = re.findall(r"^      - run: (.+)$", job.group(1), re.MULTILINE)
+        guard = "python3 .github/scripts/check_dalek_lock.py Cargo.lock"
+        self.assertIn(guard, runs)
+        deny = [run for run in runs if run.startswith("cargo deny")]
+        self.assertTrue(deny, "the job runs no cargo deny")
+        for run in deny:
+            self.assertIn("--locked", run.split(), run)
+        cargo = [i for i, run in enumerate(runs) if run.startswith("cargo")]
+        self.assertLess(runs.index(guard), min(cargo), "guard must read the lock before cargo runs")
 
 
 if __name__ == "__main__":
