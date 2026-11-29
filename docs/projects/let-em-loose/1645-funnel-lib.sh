@@ -62,14 +62,16 @@ serve_state() {
 }
 
 # expose_run: the publish flow. The caller defines the hooks:
-#   reads:  hook_ts_status, hook_funnel_status, hook_board_env, hook_listeners, hook_health
+#   reads:  hook_ts_status, hook_funnel_status, hook_board_env, hook_listeners, hook_health,
+#           hook_agent_state (prints present | absent | orphan | stale; exit != 0 when the lookup itself failed)
 #   writes: hook_guard, hook_issuer_append ISSUER, hook_restart, hook_mount PATH, hook_unmount PATH,
-#           hook_agent_exists (exit 0 if CONNECTOR_AGENT exists), hook_agent_add (stores its token, prints nothing)
+#           hook_agent_add (stores its token, prints nothing)
 #   checks: hook_meta (prints the board's AS metadata for NAME), hook_code PATH (HTTP code over https://NAME)
-# Every read and refusal comes before the first write. Mounts made by this run are removed again if any later
-# step fails, so a failed run never leaves a partial public setup; exposure found in place is never touched.
+# Every read and refusal comes before the first write. A mount's exit code is not trusted: after any failure from
+# the first mount on, the live Funnel status is reconciled against the pre-flight snapshot (expose_reconcile),
+# so a failed run never leaves a partial public setup. Exposure found in place is never touched.
 expose_run() {
-  local ts name issuer state action mounted=() p rc
+  local ts name issuer state action p
   ts=$(hook_ts_status) || frefuse "cannot read tailscale status" || return 1
   [ "$(jq -r .BackendState <<<"$ts")" = Running ] || frefuse "tailscale is not running and logged in" || return 1
   name=$(ts_name <<<"$ts") || return 1
@@ -86,28 +88,39 @@ expose_run() {
   fi
   [ "$(hook_meta | jq -r '.issuer // empty' 2>/dev/null)" = "$issuer" ] \
     || frefuse "the board's OAuth issuer is not $issuer; nothing published" || return 1
-  if hook_agent_exists; then echo "agent $CONNECTOR_AGENT exists; its credential is kept"
-  else hook_agent_add || frefuse "minting $CONNECTOR_AGENT failed; nothing published" || return 1
-  fi
+  expose_credential || return 1
 
   if [ "$state" = empty ]; then
     for p in "${FUNNEL_PATHS[@]}"; do
-      if ! hook_mount "$p"; then
-        echo "mount $p failed" >&2; expose_undo "${mounted[@]}"; return 1
-      fi
-      mounted+=("$p")
+      hook_mount "$p" || { echo "mount $p failed" >&2; expose_reconcile "$name"; return 1; }
     done
   fi
-  rc=0
-  state=$(hook_funnel_status | serve_state "$name") && [ "$state" = ours ] || rc=1
-  [ "$rc" = 0 ] && expose_verify || rc=1
-  if [ "$rc" != 0 ]; then
-    if [ "${#mounted[@]}" -gt 0 ]; then expose_undo "${mounted[@]}"
+  if ! { [ "$(hook_funnel_status | serve_state "$name")" = ours ] && expose_verify; }; then
+    if [ "$state" = empty ]; then expose_reconcile "$name"
     else echo "the config was in place before this run and is left as it is; 'sudo tailscale funnel reset' removes it" >&2
     fi
     return 1
   fi
   echo "published: $issuer/mcp"
+}
+
+# expose_credential: keep the connector agent when it and its token file both exist, mint it only when the lookup
+# succeeded and found neither. A failed lookup or a half-present credential (orphan: agent without token file;
+# stale: token file without agent) is refused, never minted or rotated over. After minting, the lookup must
+# say present, else the result is unknown and the run stops before anything is published.
+expose_credential() {
+  local s
+  s=$(hook_agent_state) || frefuse "cannot tell whether agent $CONNECTOR_AGENT exists; nothing minted or published" || return 1
+  case $s in
+    present) echo "agent $CONNECTOR_AGENT exists; its credential is kept"; return 0 ;;
+    absent) ;;
+    orphan) frefuse "agent $CONNECTOR_AGENT exists but its token file is missing: rotate it in Settings; nothing published"; return 1 ;;
+    stale) frefuse "a $CONNECTOR_AGENT token file exists but the agent does not: check Settings and move the file aside; nothing published"; return 1 ;;
+    *) frefuse "unknown credential state '$s'; nothing minted or published"; return 1 ;;
+  esac
+  hook_agent_add || frefuse "minting $CONNECTOR_AGENT failed or is unknown: check Settings before a rerun; nothing published" || return 1
+  [ "$(hook_agent_state 2>/dev/null)" = present ] \
+    || frefuse "after minting, $CONNECTOR_AGENT is not confirmed with its token file: check Settings; nothing published"
 }
 
 # expose_verify: over the public name, health and sign-in metadata answer, /mcp asks for sign-in, and the
@@ -123,15 +136,21 @@ expose_verify() {
   done
 }
 
-# expose_undo PATH...: remove the mounts this run made, newest first, and say what could not be removed.
-expose_undo() {
-  local i left=()
-  for ((i = $# ; i > 0 ; i--)); do
-    hook_unmount "${!i}" || left+=("${!i}")
-  done
-  if [ "${#left[@]}" -gt 0 ]; then
-    echo "could not remove: ${left[*]}; run 'sudo tailscale funnel reset' now" >&2
-  else
-    echo "removed this run's Funnel mounts: nothing it added is public" >&2
+# expose_reconcile NAME: called only when the pre-flight Funnel snapshot was empty, so every handler on NAME:443
+# that is one of FUNNEL_PATHS proxied to the board is this run's addition. Read the live status, remove exactly
+# those (newest first), read it again, and say "nothing public" only when it is empty. Anything else, including a
+# status that cannot be read, is reported with the reset command.
+expose_reconcile() {
+  local name=$1 cfg added p
+  if ! cfg=$(hook_funnel_status) || ! jq -e 'type == "object"' <<<"$cfg" >/dev/null 2>&1; then
+    echo "cannot read the Funnel status to undo this run: run 'sudo tailscale funnel reset' now" >&2; return 1
   fi
+  added=$(printf '%s\n' "${FUNNEL_PATHS[@]}" | jq -R . | jq -sr --argjson c "$cfg" --arg h "$name:443" --arg b "http://$BOARD_ADDR" \
+    '($c.Web[$h].Handlers // {}) as $hs | reverse[] | select($hs[.].Proxy == ($b + .))')
+  for p in $added; do hook_unmount "$p" || echo "unmount $p failed" >&2; done
+  if [ "$(hook_funnel_status | serve_state "$name" 2>/dev/null)" = empty ]; then
+    echo "removed this run's Funnel mounts (${added//$'\n'/ }): nothing it added is public" >&2; return 0
+  fi
+  echo "still public after undo: $(hook_funnel_status 2>/dev/null | jq -c . 2>/dev/null); run 'sudo tailscale funnel reset' now" >&2
+  return 1
 }

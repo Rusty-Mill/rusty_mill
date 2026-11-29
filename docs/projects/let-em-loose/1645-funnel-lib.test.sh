@@ -58,12 +58,13 @@ no ss_ 'not json'
 
 # ---- expose_run with fake hooks: an in-memory host
 reset() {
-  CALLS=(); MOUNTED=(); ENV_ISSUER=; FAIL_MOUNT=; FAIL_UNMOUNT=; FAIL_GUARD=; AGENT=0; PRE=
+  BREAK_STATUS=; CALLS=(); MOUNTED=(); ENV_ISSUER=; FAIL_MOUNT=; FAIL_UNMOUNT=; FAIL_GUARD=; AGENT=0; TOK=0; PRE=
+  MOUNT_THEN_FAIL=; STATUS_DOWN=; LOOKUP_FAIL=; ADD_FAIL=; ADD_NOFILE=
   CODES='{"/health":200,"/.well-known/oauth-protected-resource/mcp":200,"/mcp":401,"/":404,"/api/cards":404,"/settings":404}'
   TS=$TS_OK; SS=$SS_OK
 }
 hook_ts_status()     { echo "$TS"; }
-hook_funnel_status() { if [ -n "$PRE" ]; then echo "$PRE"; else cfg "${MOUNTED[@]}"; fi; }
+hook_funnel_status() { [ -z "$STATUS_DOWN" ] || return 1; if [ -n "$PRE" ]; then echo "$PRE"; else cfg "${MOUNTED[@]}"; fi; }
 hook_board_env()     { printf 'MILL_BOARD_HTTP=127.0.0.1:8787\n%s' "${ENV_ISSUER:+MILL_BOARD_ISSUER=$ENV_ISSUER}"; }
 hook_listeners()     { echo "$SS"; }
 hook_health()        { true; }
@@ -71,9 +72,16 @@ hook_guard()         { CALLS+=(guard); [ -z "$FAIL_GUARD" ]; }
 hook_issuer_append() { CALLS+=(issuer); ENV_ISSUER=$1; }
 hook_restart()       { CALLS+=(restart); }
 hook_meta()          { jq -nc --arg i "$ENV_ISSUER" '{issuer: $i}'; }
-hook_agent_exists()  { [ "$AGENT" = 1 ]; }
-hook_agent_add()     { CALLS+=(agent); AGENT=1; }
-hook_mount()   { CALLS+=("mount $1"); [ "$1" != "$FAIL_MOUNT" ] || return 1; MOUNTED+=("$1"); }
+hook_agent_state() {
+  [ -z "$LOOKUP_FAIL" ] || return 1
+  case $AGENT$TOK in 11) echo present ;; 00) echo absent ;; 10) echo orphan ;; 01) echo stale ;; esac
+}
+hook_agent_add() { CALLS+=(agent); AGENT=1; [ -n "$ADD_NOFILE" ] || TOK=1; [ -z "$ADD_FAIL" ]; }
+hook_mount() {   # MOUNT_THEN_FAIL: the mount lands but exits non-zero; STATUS_DOWN after it: status unreadable
+  CALLS+=("mount $1")
+  if [ "$1" = "$FAIL_MOUNT" ]; then [ -z "$MOUNT_THEN_FAIL" ] || MOUNTED+=("$1"); STATUS_DOWN=${BREAK_STATUS:-}; return 1; fi
+  MOUNTED+=("$1")
+}
 hook_unmount() {
   local keep=() m
   CALLS+=("unmount $1"); [ "$1" != "$FAIL_UNMOUNT" ] || return 1
@@ -109,7 +117,7 @@ eq "${#MOUNTED[@]}" 0 "unauthenticated /mcp removes every mount"
 
 reset; CODES=$(jq -c '.["/health"] = 200' <<<"$CODES"); FAIL_MOUNT=; FAIL_UNMOUNT=/mcp; CODES=$(jq -c '.["/"] = 200' <<<"$CODES")
 out=$(expose_run 2>&1 || true)
-grep -q "could not remove: /mcp" <<<"$out" && echo "ok   a failed unmount is reported with the reset command" \
+grep -q "still public after undo" <<<"$out" && ! grep -q "nothing it added is public" <<<"$out" && echo "ok   a failed unmount is reported with the reset command" \
   || { echo "FAIL a failed unmount was not reported"; fails=$((fails + 1)); }
 
 reset; PRE=$OURS; CODES=$(jq -c '.["/"] = 200' <<<"$CODES")
@@ -126,5 +134,29 @@ reset; SS='LISTEN 0 128 0.0.0.0:8787 0.0.0.0:*'; no run; eq "$(writes)" 0 "a non
 reset; ENV_ISSUER=https://board.baileyfam.us; no run; eq "$(writes)" 0 "another issuer refuses before any write"
 reset; TS='{"BackendState":"NeedsLogin","Self":{"DNSName":"baileyai.tail4aeb63.ts.net."}}'; no run; eq "$(writes)" 0 "tailscale logged out refuses"
 reset; FAIL_GUARD=1; no run; eq "${#MOUNTED[@]}" 0 "a failed guard reinstall publishes nothing"
+
+# ---- reconcile: a mount's exit code is not trusted
+reset; FAIL_MOUNT=/token; MOUNT_THEN_FAIL=1
+if run; then echo "FAIL a mount that landed but failed passed"; fails=$((fails + 1)); fi
+eq "${#MOUNTED[@]}" 0 "a mount that changed state before failing is removed too"
+eq "$(printf '%s\n' "${CALLS[@]}" | grep '^unmount' | head -n 1)" "unmount /token" "the failed-but-landed mount goes first"
+eq "$(printf '%s\n' "${CALLS[@]}" | grep -c '^unmount')" 5 "it unmounts the 5 confirmed additions"
+reset; FAIL_MOUNT=/token; BREAK_STATUS=1
+out=$(expose_run 2>&1 || true)
+grep -q "cannot read the Funnel status" <<<"$out" && ! grep -q "nothing it added is public" <<<"$out" \
+  && echo "ok   an unreadable status after a failure is not reported as nothing public" \
+  || { echo "FAIL unreadable status: $out"; fails=$((fails + 1)); }
+
+# ---- credential: absent is not the same as unknown
+mints() { printf '%s\n' "${CALLS[@]}" | grep -c '^agent$' || true; }
+reset; AGENT=1; TOK=1; ok run; eq "$(mints)" 0 "an existing agent with its token file is kept"
+reset; ok run; eq "$(mints)" 1 "a lookup that finds neither agent nor file mints once"
+for k in LOOKUP_FAIL orphan stale ADD_FAIL ADD_NOFILE; do
+  reset
+  case $k in orphan) AGENT=1 ;; stale) TOK=1 ;; *) printf -v "$k" 1 ;; esac
+  no run
+  eq "${#MOUNTED[@]}" 0 "credential case $k publishes nothing"
+  case $k in LOOKUP_FAIL|orphan|stale) eq "$(mints)" 0 "credential case $k mints nothing" ;; esac
+done
 
 [ "$fails" -eq 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

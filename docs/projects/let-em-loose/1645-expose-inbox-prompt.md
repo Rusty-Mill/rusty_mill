@@ -15,15 +15,15 @@ bash docs/projects/let-em-loose/1645-expose-inbox.sh
 ```
 
 ## What it does
-The flow is `expose_run` in `1645-funnel-lib.sh`, tested offline by `1645-funnel-lib.test.sh` (fake hooks: happy path, rerun, a mount failing mid-sequence, failed post-publish checks, a failed unmount, and unexpected existing settings).
+The flow is `expose_run` in `1645-funnel-lib.sh`, tested offline by `1645-funnel-lib.test.sh` (fake hooks: happy path, rerun, a mount failing mid-sequence, a mount that lands but exits non-zero, an unreadable status, failed post-publish checks, a failed unmount, unexpected existing settings, and each credential lookup result).
 0. **Read-only pre-flight.** BaileyAi; tailscale running and this node's `*.ts.net` name; the whole Funnel/serve config is either empty or exactly this script's (TCP 443 as HTTPS only, one web host `<name>:443`, the inbox paths each proxied to the same path on `127.0.0.1:8787`, Funnel allowed for that host only); the board's port listens on loopback only; `board.env`'s issuer is absent or already this name; the board is healthy. Anything else stops it before any change.
 1. **Guard.** Runs `1092-deploy-board.sh` with `LEL_GUARD_VERIFY=0`: the guard admits `inbox`, `human` and `claims` only.
 2. **OAuth.** Appends `MILL_BOARD_ISSUER=https://<name>` to `/var/lib/mill-board/board.env` (never rewrites an existing value), restarts the board and checks its sign-in metadata names that issuer, before anything is public.
-3. **Connector credential.** Mints the agent `lel-inbox` (admin role, which `inbox_list` and `inbox_act` require) with one loopback `settings_agent_add` call using the bootstrap admin token, and stores its token in `/var/lib/mill-board/settings/lel-inbox.token` (mill-board, 0600). A rerun keeps it.
+3. **Connector credential.** Mints the agent `lel-inbox` (admin role, which `inbox_list` and `inbox_act` require) with one loopback `settings_agent_add` call using the bootstrap admin token, and stores its token in `/var/lib/mill-board/settings/lel-inbox.token` (mill-board, 0600). A rerun keeps it. It mints only when the lookup succeeds and finds neither the agent nor its token file; a failed lookup, an agent without its file, or a file without its agent stops the run before anything is published, and nothing is rotated.
 4. **Funnel.** One mount per path: `/mcp`, `/health` and the OAuth routes. The UI, `/api` and settings are not published.
 5. **Verify** over `https://<name>`: the config is exactly this script's, `/health` 200, protected-resource metadata 200, `/mcp` 401, and `/`, `/api/cards`, `/settings` 404.
 
-If a mount or any check in steps 4-5 fails, the script removes the mounts it made in this run, newest first, and says so; if a removal fails it tells you to run `sudo tailscale funnel reset`. A config that was already in place is never removed by the script.
+If a mount or any check in steps 4-5 fails, the script reads the live Funnel status again, removes the inbox paths it finds there (this run's additions, since the pre-flight required an empty config), newest first, and reads it once more. It says nothing is public only when that status is empty; otherwise, or if the status cannot be read, it tells you to run `sudo tailscale funnel reset`. A config that was already in place is never removed by the script.
 
 It then prints the connector steps: in claude.ai, **Settings > Connectors > Add custom connector**, URL `https://<name>/mcp`, **Sign in now**, and paste the `lel-inbox` token (`sudo cat /var/lib/mill-board/settings/lel-inbox.token`).
 

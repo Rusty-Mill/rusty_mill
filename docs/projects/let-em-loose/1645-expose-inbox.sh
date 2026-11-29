@@ -51,14 +51,20 @@ hook_restart() {
   sudo journalctl -u mill-board -n 30 --no-pager; return 1
 }
 hook_meta() { curl -fsS -m 5 -H "Host: $NAME" "http://$BOARD_ADDR/.well-known/oauth-authorization-server"; }
-hook_agent_exists() {
-  api settings_get '{}' | jq -e --arg a "$CONNECTOR_AGENT" 'any(.agents[]?; .actor == $a)' >/dev/null || return 1
-  sudo test -s "$TOKEN_FILE" || die "agent $CONNECTOR_AGENT exists but $TOKEN_FILE is missing: rotate it in Settings; nothing published"
+hook_agent_state() {   # present | absent | orphan | stale; exit 1 when either lookup fails (never a guess)
+  local agents has file
+  agents=$(api settings_get '{}') || return 1
+  has=$(jq -er --arg a "$CONNECTOR_AGENT" 'if (.agents | type) == "array" then any(.agents[]; .actor == $a) else error end' \
+    <<<"$agents") || return 1
+  file=$(sudo sh -c "if test -s '$TOKEN_FILE'; then echo yes; elif test -e '$TOKEN_FILE'; then echo empty; else echo no; fi") || return 1
+  case $has/$file in
+    true/yes) echo present ;; false/no) echo absent ;; true/*) echo orphan ;; false/*) echo stale ;; *) return 1 ;;
+  esac
 }
 hook_agent_add() {   # an admin-role agent (inbox_list/inbox_act need admin); its token goes to a mill-board 0600 file
   local body
   body=$(api settings_agent_add "$(jq -nc --arg a "$CONNECTOR_AGENT" '{agent: {name: $a, role: "human"}}')") || return 1
-  jq -er '.token' <<<"$body" | sudo -u mill-board sh -c "umask 077; cat > '$TOKEN_FILE'"
+  jq -er '.token' <<<"$body" | sudo -u mill-board sh -c "umask 077; set -C; cat > '$TOKEN_FILE'"
 }
 hook_mount()   { sudo tailscale funnel --bg --https=443 --set-path "$1" "http://$BOARD_ADDR$1" >/dev/null; }
 hook_unmount() { sudo tailscale funnel --https=443 --set-path "$1" off >/dev/null; }
