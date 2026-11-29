@@ -2,7 +2,8 @@
 # #1646 The seeded $0 end-to-end run (D253, D269): intent -> BBP claims -> a board card -> an escalation that
 # Nano approves from claude.ai through the inbox connector (#1645). No model is called.
 #   bash docs/projects/let-em-loose/1646-e2e-run.sh           # seed: open lel-1646-e2e, seed A2, card + link, stop
-#   bash docs/projects/let-em-loose/1646-e2e-run.sh --check   # read back after Nano's Approve; writes nothing
+#   bash docs/projects/let-em-loose/1646-e2e-run.sh --check   # read back after Nano's Approve; writes nothing,
+#     and says what it cannot see (who approved, and through which client)
 # Run on BaileyAi as baileyrd from a checkout at /opt/lel/current's commit, after 1645-expose-inbox.sh.
 # Reuses 1092-board-lib.sh's fixture flow with its own task and marker, and 1166-seed-inbox.sh unchanged (D269).
 # The script never approves: Nano does, with inbox_act from claude.ai (dry run first, then the same rev; D35).
@@ -57,15 +58,12 @@ hook_task_state() {
 bbp_inbox_rows() { $R "$BIN/bbp" inbox --dir "$D" --task "$TASK" --json yes | jq length; }
 
 if [ "$MODE" = --check ]; then
-  # ---- Read-back: nothing open on the board or in bbp, A2 accepted by a human with no budget added.
-  M=$(marker); [ -n "$M" ] || die "no $MARKER: run the seed step first"
-  A2=$(jq -er .a2 <<<"$M"); BUDGET=$(jq -er .budget <<<"$M")
-  [ "$(hook_api inbox_list '{}' | task_rows "$TASK")" = 0 ] || die "the board still shows an open row for $TASK"
-  [ "$(bbp_inbox_rows)" = 0 ] || die "bbp inbox still has an escalation for $TASK"
-  { $R "$BIN/bbp" why --dir "$D" --task "$TASK" --claim "$A2"; echo; $R "$BIN/bbp" claims --dir "$D" --task "$TASK"; } \
-    | approved_check "$A2" "$BUDGET" || die "A2 (msg $A2) is not a human-approved claim with its budget unchanged"
-  hook_marker_write "$(jq -c '.state = "approved"' <<<"$M")"   # the only write: the root-owned marker
-  echo "=== PASS: card #$(jq -r .card <<<"$M") -> $TASK A2 (msg $A2) approved from the inbox; nothing left open."
+  # ---- Read-back only: check_run (1646-e2e-lib.sh) reads the marker, the board and bbp, and writes nothing.
+  hook_marker() { marker; }
+  hook_board_list() { hook_api inbox_list '{}'; }
+  hook_bbp_rows() { bbp_inbox_rows; }
+  hook_why_claims() { $R "$BIN/bbp" why --dir "$D" --task "$TASK" --claim "$1"; echo; $R "$BIN/bbp" claims --dir "$D" --task "$TASK"; }
+  check_run || die "the read-back failed (see above)"
   exit 0
 fi
 
