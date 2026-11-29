@@ -45,6 +45,7 @@ use crate::{
     lens_policy::LensPolicies,
     naming::{Resolution, ToolNamer},
     rules::{Call, RuleError, RuleSet, Subject},
+    skills::{SKILL_SCHEME, SkillEntry},
     span,
     target::{Override, SessionKey, Target, TargetError},
     transform::{Transform, TransformError},
@@ -58,6 +59,9 @@ const PROMPTS_GET: &str = "prompts/get";
 const RESOURCES_LIST: &str = "resources/list";
 const RESOURCES_TEMPLATES_LIST: &str = "resources/templates/list";
 const RESOURCES_READ: &str = "resources/read";
+
+/// The target name guardrails see for a skill read, which no upstream serves.
+const SKILLS: &str = "skills";
 
 /// The verified token's claims, carried on the HTTP request.
 ///
@@ -302,7 +306,7 @@ impl Federation {
         if self.inner.targets.iter().any(Target::serves_prompts) {
             builder = builder.prompt_source(self.clone());
         }
-        if self.inner.targets.iter().any(Target::serves_resources) {
+        if self.inner.targets.iter().any(Target::serves_resources) || self.skills().is_some() {
             builder = builder.resource_source(self.clone());
         }
         Ok(builder.build()?)
@@ -950,6 +954,7 @@ impl ResourceSource for Federation {
         }
 
         *write(&self.inner.resource_index) = index;
+        resources.extend(self.skill_resources(claims));
 
         let listing = ListResourcesResult {
             resources,
@@ -1032,6 +1037,9 @@ impl Federation {
         ctx: &Call_,
         request: &ReadResourceParams,
     ) -> Result<ReadResourceResult, ErrorData> {
+        if let Some(read) = self.read_skill(ctx, request) {
+            return read;
+        }
         let federated = request.uri.clone();
         let span = span::request(RESOURCES_READ, ctx);
         let who = Who::of(ctx);
@@ -1092,6 +1100,114 @@ impl Federation {
             Some((Subject::Resource(&read), &target.name)),
             &who,
         )
+    }
+}
+
+/// Skill packs (#1381): served by the gateway itself, never upstream, and
+/// visible only through the token's verified lens policy.
+impl Federation {
+    /// The route's lens policies, when they carry a non-empty skill catalog.
+    fn skills(&self) -> Option<&LensPolicies> {
+        self.inner
+            .lens
+            .as_ref()
+            .filter(|lens| !lens.skills().is_empty())
+    }
+
+    /// The skills the holder of `claims` may read, as resources.
+    fn skill_resources(&self, claims: Option<&serde_json::Value>) -> Vec<Resource> {
+        let Some(lens) = self.skills() else {
+            return Vec::new();
+        };
+        lens.skills()
+            .list(lens.skill_packs(claims))
+            .into_iter()
+            .map(skill_resource)
+            .collect()
+    }
+
+    /// A `resources/read` of a `skill://` URI, answered here. `None` when the
+    /// route serves no skills or the URI is not a skill's: then it routes like
+    /// any other URI, and the lens policy refuses it.
+    fn read_skill(
+        &self,
+        ctx: &Call_,
+        request: &ReadResourceParams,
+    ) -> Option<Result<ReadResourceResult, ErrorData>> {
+        let lens = self.skills()?;
+        request
+            .uri
+            .starts_with(SKILL_SCHEME)
+            .then(|| self.serve_skill(lens, ctx, request))
+    }
+
+    fn serve_skill(
+        &self,
+        lens: &LensPolicies,
+        ctx: &Call_,
+        request: &ReadResourceParams,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        let span = span::request(RESOURCES_READ, ctx);
+        let who = Who::of(ctx);
+        let guarded = self.guard_request_json(
+            RESOURCES_READ,
+            &[],
+            request,
+            Some((Subject::Resource(&request.uri), SKILLS)),
+            &who,
+        )?;
+        span::annotate(&span, &guarded.annotations);
+        // A guardrail may rewrite the URI; the catalog checks whatever it
+        // became, so a rewrite can't reach a pack the lens lacks.
+        let uri = guarded.body.map_or_else(|| request.uri.clone(), |p| p.uri);
+        // Outside the lens reads exactly like a file that does not exist.
+        let text = lens
+            .skills()
+            .read(&uri, lens.skill_packs(who.claims()))
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("unknown resource `{uri}`"),
+                )
+            })?;
+        let result = ReadResourceResult {
+            contents: vec![ResourceContents::Text {
+                uri: uri.clone(),
+                mime_type: Some(mime_type(&uri).to_owned()),
+                text: text.to_owned(),
+                meta: None,
+            }],
+            ..Default::default()
+        };
+        self.guard_response(
+            RESOURCES_READ,
+            &[],
+            &result,
+            Some((Subject::Resource(&uri), SKILLS)),
+            &who,
+        )
+    }
+}
+
+/// A skill file as a resource listing shows it: its pack and the pack's
+/// digest in `_meta`, so a session can report exactly what it was given.
+fn skill_resource(entry: SkillEntry<'_>) -> Resource {
+    let mut resource = Resource::new(entry.uri, format!("{}/{}", entry.pack, entry.path));
+    resource.mime_type = Some(mime_type(entry.path).to_owned());
+    resource.size = u64::try_from(entry.size).ok();
+    let mut meta = Value::object();
+    meta.insert("lel.pack", entry.pack);
+    meta.insert("lel.pack_digest", entry.digest);
+    resource.meta = Some(meta);
+    resource
+}
+
+/// Knowledge and standards are Markdown; anything else is plain text.
+fn mime_type(path: &str) -> &'static str {
+    if path.ends_with(".md") {
+        "text/markdown"
+    } else {
+        "text/plain"
     }
 }
 

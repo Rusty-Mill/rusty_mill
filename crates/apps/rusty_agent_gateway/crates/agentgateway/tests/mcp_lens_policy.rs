@@ -3,7 +3,9 @@
 //! The unit tests in `agentgateway-mcp` cover parsing and selection. These
 //! cover the wiring: policies load from a directory, a verified token picks
 //! one by `lel.lens` and `lel.policy`, the listing is filtered, a hidden tool
-//! can't be called, and an unknown lens sees nothing.
+//! can't be called, and an unknown lens sees nothing. Skill packs (#1381):
+//! loaded from a Factory checkout's `domains.json`, a lens lists and reads
+//! only its own packs, and upstream resources stay hidden.
 
 use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,30 +76,40 @@ fn mock_server() -> String {
 
 const CRITIC: &str = "schema = 1\nlens = \"critic\"\nrole = \"critic\"\n\n[tools]\nallow = [\"sandbox_read\", \"sandbox_list\"]\n";
 
-const BUILDER: &str = "schema = 1\nlens = \"builder\"\nrole = \"builder\"\n\n[tools]\nallow = [\"sandbox_*\"]\ndeny = [\"sandbox_rm\"]\n";
+const BUILDER: &str = "schema = 1\nlens = \"builder\"\nrole = \"builder\"\n\n[tools]\nallow = [\"sandbox_*\"]\ndeny = [\"sandbox_rm\"]\n\n[skills]\npacks = [\"rust\"]\n";
 
-struct Harness {
-    client: mcp::Client,
-    shutdown: CancellationToken,
-    _dir: tempfile::TempDir,
-}
+const DOMAINS: &str = r#"{
+  "rust": {"knowledge": ["knowledge/rust-expert.md"], "standards": ["standards/rust.md"]},
+  "terminal": {"knowledge": ["knowledge/terminal-emulator-expert.md"]}
+}"#;
 
-impl Harness {
-    /// A gateway with `jwtAuth` and `lelPolicy` over a `sandbox` target, and a
-    /// client presenting `bearer`.
-    async fn start(bearer: &str) -> Harness {
-        let port = free_port();
-        let dir = tempfile::tempdir().expect("should create a temp dir");
-        let jwks = dir.path().join("jwks.json");
-        std::fs::write(&jwks, keys().1.to_string()).expect("should write the JWKS");
-        let policies = dir.path().join("lenses");
-        std::fs::create_dir(&policies).expect("should create the policy dir");
-        std::fs::write(policies.join("critic.toml"), CRITIC).expect("should write");
-        std::fs::write(policies.join("builder.toml"), BUILDER).expect("should write");
-        std::fs::write(policies.join("README.md"), "not a policy").expect("should write");
+/// A config with `jwtAuth` and `lelPolicy` (policies plus a Factory checkout
+/// whose map is `domains`) over a `sandbox` target, its port, and the temp
+/// dir holding the files.
+fn setup(domains: &str) -> (Config, u16, tempfile::TempDir) {
+    let port = free_port();
+    let dir = tempfile::tempdir().expect("should create a temp dir");
+    let jwks = dir.path().join("jwks.json");
+    std::fs::write(&jwks, keys().1.to_string()).expect("should write the JWKS");
+    let policies = dir.path().join("lenses");
+    std::fs::create_dir(&policies).expect("should create the policy dir");
+    std::fs::write(policies.join("critic.toml"), CRITIC).expect("should write");
+    std::fs::write(policies.join("builder.toml"), BUILDER).expect("should write");
+    std::fs::write(policies.join("README.md"), "not a policy").expect("should write");
+    let factory = dir.path().join("factory");
+    for (path, text) in [
+        ("domains.json", domains),
+        ("knowledge/rust-expert.md", "# Rust expert"),
+        ("standards/rust.md", "# Rust standards"),
+        ("knowledge/terminal-emulator-expert.md", "# VT expert"),
+    ] {
+        let file = factory.join(path);
+        std::fs::create_dir_all(file.parent().expect("has a parent")).expect("should mkdir");
+        std::fs::write(file, text).expect("should write");
+    }
 
-        let yaml = format!(
-            r#"
+    let yaml = format!(
+        r#"
 binds:
   - port: {port}
     listeners:
@@ -114,6 +126,7 @@ binds:
                   file: "{jwks}"
               lelPolicy:
                 dir: "{policies}"
+                factory: "{factory}"
             backends:
               - mcp:
                   targets:
@@ -124,13 +137,29 @@ binds:
                         env:
                           MOCK_LABEL: sandbox
                           MOCK_TOOLS: "read,list,exec,rm"
+                          MOCK_RESOURCES: "memo:upstream"
 "#,
-            jwks = yaml_path(&jwks),
-            policies = yaml_path(&policies),
-            server = mock_server()
-        );
-        let config = Config::from_yaml(&yaml).expect("config should parse");
-        config.validate().expect("config should validate");
+        jwks = yaml_path(&jwks),
+        policies = yaml_path(&policies),
+        factory = yaml_path(&factory),
+        server = mock_server()
+    );
+    let config = Config::from_yaml(&yaml).expect("config should parse");
+    config.validate().expect("config should validate");
+    (config, port, dir)
+}
+
+struct Harness {
+    client: mcp::Client,
+    shutdown: CancellationToken,
+    _dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// A gateway with `jwtAuth` and `lelPolicy` over a `sandbox` target, and a
+    /// client presenting `bearer`.
+    async fn start(bearer: &str) -> Harness {
+        let (config, port, dir) = setup(DOMAINS);
         let gateway = common::build(&config, None)
             .await
             .expect("gateway should build");
@@ -172,6 +201,40 @@ binds:
             .await
             .map_err(|err| err.to_string())?;
         Ok(mcp::text(&result.content))
+    }
+
+    async fn skills(&self) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = self
+            .client
+            .list_resources()
+            .await
+            .expect("resources/list should succeed")
+            .into_iter()
+            .map(|r| {
+                let digest = r
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("lel.pack_digest"))
+                    .and_then(|d| d.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                (r.uri, digest)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    async fn read(&self, uri: &str) -> Result<String, String> {
+        let result = self
+            .client
+            .read_resource(uri)
+            .await
+            .map_err(|err| err.to_string())?;
+        match result.contents.first().expect("one content block") {
+            mcp::proto::ResourceContents::Text { text, .. } => Ok(text.clone()),
+            other => panic!("expected text contents, got {other:?}"),
+        }
     }
 
     async fn stop(self) {
@@ -218,5 +281,78 @@ async fn an_unknown_lens_or_a_stale_digest_sees_nothing() {
         assert!(harness.tools().await.is_empty());
         assert!(harness.call("sandbox_read").await.is_err());
         harness.stop().await;
+    }
+}
+
+#[rusty_tokio::test]
+async fn a_lens_token_lists_and_reads_only_its_skill_packs() {
+    let harness = Harness::start(&lens("builder", BUILDER)).await;
+    let skills = harness.skills().await;
+    let uris: Vec<&str> = skills.iter().map(|(uri, _)| uri.as_str()).collect();
+    assert_eq!(
+        uris,
+        [
+            "skill://rust/knowledge/rust-expert.md",
+            "skill://rust/standards/rust.md"
+        ],
+        "only the rust pack, and no upstream resource"
+    );
+    assert!(
+        skills.iter().all(|(_, digest)| digest.len() == 64),
+        "each listing carries the pack digest: {skills:?}"
+    );
+    assert_eq!(
+        harness.read("skill://rust/knowledge/rust-expert.md").await,
+        Ok("# Rust expert".into())
+    );
+    for uri in [
+        "skill://terminal/knowledge/terminal-emulator-expert.md",
+        "skill://rust/../terminal/knowledge/terminal-emulator-expert.md",
+        "sandbox+memo:upstream",
+        "memo:upstream",
+    ] {
+        assert!(harness.read(uri).await.is_err(), "{uri} must be refused");
+    }
+    harness.stop().await;
+}
+
+#[rusty_tokio::test]
+async fn a_lens_without_skills_or_with_a_stale_digest_reads_none() {
+    for bearer in [lens("critic", CRITIC), lens("builder", CRITIC)] {
+        let harness = Harness::start(&bearer).await;
+        assert!(harness.skills().await.is_empty());
+        assert!(
+            harness
+                .read("skill://rust/knowledge/rust-expert.md")
+                .await
+                .is_err()
+        );
+        harness.stop().await;
+    }
+}
+
+#[rusty_tokio::test]
+async fn a_bad_skill_catalog_stops_startup() {
+    for (domains, why) in [
+        (
+            r#"{"rust": {"knowledge": ["../lenses/critic.toml"]}}"#,
+            "a path leaving the checkout",
+        ),
+        (
+            r#"{"rust": {"knowledge": ["knowledge/missing.md"]}}"#,
+            "a missing file",
+        ),
+        (
+            r#"{"rust": {"tools": ["x"]}}"#,
+            "a key this gateway can't read",
+        ),
+        ("not json", "a map that is not JSON"),
+    ] {
+        let (config, _port, _dir) = setup(domains);
+        let Err(err) = common::build(&config, None).await else {
+            panic!("{why} should stop startup");
+        };
+        let err = format!("{err:#}");
+        assert!(err.contains("lelPolicy"), "{why}: {err}");
     }
 }

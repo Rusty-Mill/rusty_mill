@@ -241,6 +241,8 @@ Precise contracts used by this guide:
 | D242 | #1319: same-pixels fixtures are codec-free PNG/JPEG byte assemblies; the generator is independent of the #1238 golden set | [default] 2026-11-28 (1319) |
 | D243 | #1319: the real-drive stats pass prints aggregates only; sample hashing is opt-in and only counts leave the machine | [default] 2026-11-28 (1319) |
 | D246 | #1319: BaileyAi and its data disk are the reference for the dedup speed targets; `perf` runs a 1/10 slice, calibrated by one full 500 GB run | [stated] 2026-11-28 (1319) |
+| D270 | #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`; absent, no skills are served | [stated] 2026-11-28 (1381) |
+| D271 | #1381: a gateway skill pack is a Factory `domains.json` token; its files are the knowledge and standards files the map lists; URI `skill://<token>/<path>` | [stated] 2026-11-29 (1381) |
 
 ## D1. Lenses, not stages
 
@@ -2381,3 +2383,21 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [stated] · remind-me: mem_aee96621d2004da787355f000cacadaa
 **Key.** lel:1319:reference-hardware
 **Source.** Nano tapped option a "BaileyAi, 1/10 slice" ("Perf runs use a 50 GB slice on BaileyAi, checked once against a full 500 GB run. Windows timings are for information only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4X1PwJ6e1M6hpiyrWMERRd7` ("Which machine judges the dedup speed targets?") in the #1319 thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4B614g1U4zVAHefWbiRXzQL`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4UawQGGVkcPrpP3aU97hZvA` shows a user, not an agent, chose it at 2026-11-28T13:19:47Z. The option is (a) of 1319-synthetic-tree-design.md §4, the expert's escalation from the #1319 design session. It confirms D66 and D53 and reverses nothing. It does not approve the #1319 design, which still waits for Nano on the card (D25). Numbered D246 because open PR #1964 adds D244 and D245.
+
+## D270. #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`
+
+**Decision.** The gateway learns where the skill catalog lives from an optional key `factory` inside the `lelPolicy` config block: the root of a Factory checkout. The gateway reads `<factory>/domains.json` and the files it lists. With no `factory` key, no skills are served and nothing else changes. This extends the `lelPolicy: {dir}` config item that D223 approved.
+**Why.** It keeps all Let Em Loose gateway config in one block, and leaving the key out changes nothing. A new config field is ask-first under `726-sandbox-design.md` §11, so it needed Nano's yes.
+**Rejected.** A separate route field `skills: {dir}`, outside the Let Em Loose config block.
+**Tag.** [stated] · remind-me: mem_7bd2872e86bb42b786341baa8979f7e6
+**Key.** lel:1381:catalog-config-key
+**Source.** Nano tapped option "Optional key inside lelPolicy" ("lelPolicy gets an optional factory path (Factory checkout root). Left out, no skills are served and nothing changes.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4SZc3C3uCe1pk9i43UhNDSA` ("How should the gateway be told where the skill catalog lives?") in the Let Em Loose thread "Work card 1381 skill libraries" (`cmsg_01WgyiM31RsSnZTgNuPX2VE4W6qBJ21twaXczUmKSJuGqF`), at 2026-11-28T13:20:03Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE B in `1381-skill-libraries.md`. It extends D223 and reverses nothing. Review, CI and merge rules still apply. Numbered D270 because open branches hold D230, D232, D233 and D240-D269.
+
+## D271. #1381: a gateway skill pack is a Factory `domains.json` token
+
+**Decision.** For the gateway, a skill pack is a token of Factory's `domains.json` (#723). A pack's files are the knowledge and standards files the map lists for that token, served as `skill://<token>/<path>`. This amends the layout line of `726-sandbox-design.md` §8 ("Knowledge packs (Factory `knowledge/<pack>/`)"): Factory `knowledge/` is flat, and packs are not folders. No real pack is served until Factory's `domains.json` lands.
+**Why.** One catalog for orch and the gateway, as D207 set, and it matches the pack names in the §5.1 policy example. It is reversible.
+**Rejected.** One flat knowledge file per pack (`knowledge/rust-expert.md`): works today, but standards are not served and it diverges from #723. Restructuring Factory `knowledge/` into `knowledge/<pack>/` folders, as §8 assumed: a Factory base change.
+**Tag.** [stated] · remind-me: mem_ac98c8807fb442869bab217204cce943
+**Key.** lel:1381:pack-is-domain-token
+**Source.** Nano tapped option "A domains.json token" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M6zM6WxLgxzostvxHPcVBM` ("What is a skill pack for the gateway (Factory knowledge is flat files)?") in the same thread, at 2026-11-29T02:43:32Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE A in `1381-skill-libraries.md`. It confirms D207, amends `726-sandbox-design.md` §8 as above, and reverses no [stated] or [agreed] entry.

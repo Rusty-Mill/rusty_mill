@@ -95,6 +95,12 @@ pub struct Policies {
 pub struct LelPolicy {
     /// The policy directory.
     pub dir: String,
+
+    /// A Factory checkout whose `domains.json` names the skill packs this
+    /// route serves as `skill://` resources (#1381, D270). Absent, it serves
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factory: Option<String>,
 }
 
 impl Policies {

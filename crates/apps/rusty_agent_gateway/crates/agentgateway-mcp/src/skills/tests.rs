@@ -163,3 +163,53 @@ fn an_empty_catalog_serves_nothing() {
     assert_eq!(c.len(), 0);
     assert_eq!(catalog().len(), 2);
 }
+
+#[test]
+fn a_domain_map_names_each_tokens_knowledge_and_standards() {
+    let map = br#"{
+        "terminal": {"knowledge": ["knowledge/terminal-emulator-expert.md"]},
+        "rust": {"standards": ["standards/rust.md"], "knowledge": ["knowledge/rust-expert.md", "knowledge/rust-expert.md"]},
+        "empty": {}
+    }"#;
+    assert_eq!(
+        domain_files(map).unwrap(),
+        [
+            ("rust".into(), "knowledge/rust-expert.md".into()),
+            ("rust".into(), "standards/rust.md".into()),
+            (
+                "terminal".into(),
+                "knowledge/terminal-emulator-expert.md".into()
+            ),
+        ],
+        "sorted, a repeat is one file, an empty domain names nothing"
+    );
+    assert!(domain_files(b"{}").unwrap().is_empty());
+}
+
+#[test]
+fn a_domain_map_this_gateway_could_misread_is_refused() {
+    let refused = |map: &str| domain_files(map.as_bytes()).unwrap_err().0;
+    assert!(refused("not json").starts_with("not JSON"));
+    assert_eq!(refused("[]"), "not an object of domains");
+    assert_eq!(refused(r#"{"rust": []}"#), "`rust` is not an object");
+    assert_eq!(
+        refused(r#"{"rust": {"tools": ["x"]}}"#),
+        "unknown key `rust.tools`"
+    );
+    assert_eq!(
+        refused(r#"{"rust": {"knowledge": "k.md"}}"#),
+        "`rust.knowledge` is not a list"
+    );
+    assert_eq!(
+        refused(r#"{"rust": {"knowledge": [1]}}"#),
+        "`rust.knowledge` holds a non-string"
+    );
+}
+
+#[test]
+fn a_location_is_checked_before_anything_is_read() {
+    assert!(check_location("rust", "knowledge/rust-expert.md").is_ok());
+    assert!(check_location("rust", "../secrets").is_err());
+    assert!(check_location("rust", "/etc/passwd").is_err());
+    assert!(check_location("..", "x.md").is_err());
+}

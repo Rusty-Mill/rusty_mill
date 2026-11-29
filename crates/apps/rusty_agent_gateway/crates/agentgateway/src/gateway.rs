@@ -114,7 +114,45 @@ fn lens_policies(
     if policies.is_empty() {
         rusty_log::warn!(route = %at, dir = %policy.dir, "no lens policies found; every tool is denied");
     }
+    let Some(factory) = policy.factory.as_deref() else {
+        return Ok(Some(policies));
+    };
+    let policies = policies.with_skills(skill_catalog(factory, &at)?);
+    for (lens, pack) in policies.missing_skill_packs() {
+        rusty_log::warn!(route = %at, %lens, %pack, "lens names a skill pack domains.json lacks; it serves nothing");
+    }
     Ok(Some(policies))
+}
+
+/// Load a route's skill packs: the files `<factory>/domains.json` lists for
+/// each domain token (#1381, D271).
+///
+/// Like the policies, any missing, unreadable or refused file stops startup:
+/// a lens told it has knowledge it can't read is worse than one that has none.
+fn skill_catalog(factory: &str, at: &str) -> anyhow::Result<agentgateway_mcp::SkillCatalog> {
+    use anyhow::Context as _;
+
+    let root = std::path::Path::new(factory);
+    let map = root.join("domains.json");
+    let bytes =
+        std::fs::read(&map).with_context(|| format!("{at}: reading `{}`", map.display()))?;
+    let pairs = agentgateway_mcp::domain_files(&bytes)
+        .with_context(|| format!("{at}: `{}`", map.display()))?;
+    let mut files = Vec::with_capacity(pairs.len());
+    for (pack, path) in pairs {
+        // Check the names before reading, so a hostile map can't make
+        // startup read outside the checkout.
+        agentgateway_mcp::check_location(&pack, &path)
+            .with_context(|| format!("{at}: `{}`", map.display()))?;
+        let file = root.join(&path);
+        let bytes =
+            std::fs::read(&file).with_context(|| format!("{at}: reading `{}`", file.display()))?;
+        files.push((pack, path, bytes));
+    }
+    let catalog =
+        agentgateway_mcp::SkillCatalog::from_files(files).with_context(|| at.to_owned())?;
+    rusty_log::info!(route = %at, packs = catalog.len(), "skill packs loaded");
+    Ok(catalog)
 }
 
 /// Resolve a route's `urlRewrite` into the parts of a single MCP target's

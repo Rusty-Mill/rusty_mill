@@ -1,6 +1,9 @@
 //! Skill packs: knowledge a lens may read as MCP resources (LEL #1381).
 //!
-//! A pack is a named set of text files (726-sandbox-design §8). The gateway
+//! A pack is a named set of text files (726-sandbox-design §8). On disk a
+//! pack is a token of Factory's `domains.json` (#723), and its files are the
+//! knowledge and standards files the map lists for it (Nano, 2026-11-29,
+//! D271); see [`domain_files`]. The gateway
 //! serves each file as the resource `skill://<pack>/<path>`, and a token sees
 //! only the packs its lens policy lists in `[skills].packs`. Each pack carries
 //! a digest of its contents, so a session can report exactly which knowledge
@@ -167,7 +170,13 @@ fn is_segment(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn check(pack: &str, path: &str, bytes: Vec<u8>) -> Result<String, SkillError> {
+/// Whether a catalog would accept `pack` and `path` as names, checked before
+/// anything is read, so a hostile `domains.json` can't point a loader outside
+/// its root.
+///
+/// # Errors
+/// A pack name or path a [`SkillCatalog`] refuses.
+pub fn check_location(pack: &str, path: &str) -> Result<(), SkillError> {
     if !is_segment(pack) {
         return Err(fail(pack, path, "a pack name must be [A-Za-z0-9._-]+"));
     }
@@ -178,6 +187,11 @@ fn check(pack: &str, path: &str, bytes: Vec<u8>) -> Result<String, SkillError> {
             "a path must be relative, `/`-separated [A-Za-z0-9._-]+ segments, no `.` or `..`",
         ));
     }
+    Ok(())
+}
+
+fn check(pack: &str, path: &str, bytes: Vec<u8>) -> Result<String, SkillError> {
+    check_location(pack, path)?;
     if bytes.len() > MAX_SKILL_FILE_BYTES {
         return Err(fail(
             pack,
@@ -201,6 +215,61 @@ fn pack_digest(files: &BTreeMap<String, String>) -> String {
         .map(|(path, text)| format!("{path} {}\n", sha256_hex(text.as_bytes())))
         .collect();
     sha256_hex(lines.as_bytes())
+}
+
+/// A `domains.json` that can't be read as a domain map.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("domains.json: {0}")]
+pub struct DomainMapError(pub String);
+
+/// The kinds of file a `domains.json` entry may list.
+const DOMAIN_KEYS: &[&str] = &["knowledge", "standards"];
+
+/// The `(pack, path)` pairs a Factory `domains.json` names: one per file each
+/// domain token lists under `knowledge` or `standards`, paths relative to the
+/// Factory root. The map is #723's:
+///
+/// ```json
+/// {"rust": {"knowledge": ["knowledge/rust-expert.md"], "standards": ["standards/rust.md"]}}
+/// ```
+///
+/// A file listed twice under one token is one file. Pack names and paths are
+/// checked when the files are loaded into a [`SkillCatalog`].
+///
+/// # Errors
+/// Bytes that are not a JSON object of objects of string lists, or an entry
+/// key other than `knowledge` and `standards`: a map this gateway misreads
+/// would serve the wrong knowledge, so it stops startup instead.
+pub fn domain_files(bytes: &[u8]) -> Result<Vec<(String, String)>, DomainMapError> {
+    let wrong = |what: String| DomainMapError(what);
+    let doc: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| wrong(format!("not JSON: {e}")))?;
+    let domains = doc
+        .as_object()
+        .ok_or_else(|| wrong("not an object of domains".into()))?;
+    let mut pairs = Vec::new();
+    for (token, entry) in domains {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| wrong(format!("`{token}` is not an object")))?;
+        if let Some(key) = entry.keys().find(|k| !DOMAIN_KEYS.contains(&k.as_str())) {
+            return Err(wrong(format!("unknown key `{token}.{key}`")));
+        }
+        for (key, list) in entry {
+            let list = list
+                .as_array()
+                .ok_or_else(|| wrong(format!("`{token}.{key}` is not a list")))?;
+            for path in list {
+                let path = path
+                    .as_str()
+                    .ok_or_else(|| wrong(format!("`{token}.{key}` holds a non-string")))?;
+                pairs.push((token.clone(), path.to_owned()));
+            }
+        }
+    }
+    pairs.sort();
+    pairs.dedup();
+    Ok(pairs)
 }
 
 #[cfg(test)]

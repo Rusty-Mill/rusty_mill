@@ -37,5 +37,8 @@ pub use identity::{Identity, IdentityError};
 pub use lens_policy::{LensPolicies, LensPolicyError, policy_digest};
 pub use naming::{Resolution, ToolNamer};
 pub use rules::{Call, RuleError, RuleSet, Subject};
-pub use skills::{MAX_SKILL_FILE_BYTES, SKILL_SCHEME, SkillCatalog, SkillEntry, SkillError};
+pub use skills::{
+    DomainMapError, MAX_SKILL_FILE_BYTES, SKILL_SCHEME, SkillCatalog, SkillEntry, SkillError,
+    check_location, domain_files,
+};
 pub use target::{Override, SESSION_IDLE, SessionKey, Target, TargetError};

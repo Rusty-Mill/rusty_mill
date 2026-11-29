@@ -215,7 +215,8 @@ On the host, per project:
 
 Two kinds, both named by the policy (§5.1) and loaded lazily (D133):
 
-- **Knowledge packs** (Factory `knowledge/<pack>/`): served by a gateway-local resource source as
+- **Knowledge packs** (a Factory `domains.json` token and the knowledge and standards files it
+  lists, D271; first written as `knowledge/<pack>/`): served by a gateway-local resource source as
   `skill://<pack>/<file>`, filtered by `skills.packs`, each listing carrying the pack's digest.
 - **Tool layers** (`layers/<name>@<digest>`): directories orch adds as extra read-only lower layers of the
   session's overlay.
