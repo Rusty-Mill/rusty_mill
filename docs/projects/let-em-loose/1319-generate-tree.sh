@@ -102,7 +102,13 @@ for d in "$HOME_DIR" "$MANIFESTS" "$TREES"; do
 done
 (set -o noclobber && : >"$REPORT") || die "$REPORT appeared since the pre-flight"
 src=$(findmnt -no SOURCE -T "$DATA")
-disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+# The physical disk(s) under the mount: a partition, LVM or dm-crypt source has no model of its own.
+disks=$(lsblk -slnpo NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort -u)
+disk_facts() {
+  local d out=""
+  for d in ${disks:-$src}; do out+="${out:+; }$(lsblk -dno MODEL,SIZE,ROTA,TRAN "$d" 2>/dev/null | tr -s ' ' | sed 's/^ //')"; done
+  echo "${out:-unknown}"
+}
 # The mount path stays on this terminal. The report names the mount by its role, and keeps only mount
 # options that change I/O behaviour: raw options can carry hosts, addresses or user names.
 echo "data mount (shown here only, not in the report): $(findmnt -no TARGET -T "$DATA")"
@@ -120,7 +126,7 @@ io_options() { tr ',' '\n' | grep -E '^(noatime|relatime|strictatime|lazytime|no
   echo "data_mount: the data disk"
   echo "data_fstype: $(findmnt -no FSTYPE -T "$DATA")"
   echo "data_mount_io_options: $(findmnt -no OPTIONS -T "$DATA" | io_options)"
-  echo "data_disk: $(lsblk -dno MODEL,SIZE,ROTA,TRAN "/dev/${disk:-${src#/dev/}}" 2>/dev/null | tr -s ' ' || echo unknown)"
+  echo "data_disk: $(disk_facts)"
   echo "data_free_bytes_before: $free"
   echo "seed: $SEED"
 } | tee -a "$REPORT"

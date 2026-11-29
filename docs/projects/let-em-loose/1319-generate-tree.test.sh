@@ -77,7 +77,15 @@ cat >"$B/findmnt" <<'STUB'
 case $2 in SOURCE) echo /dev/stubdisk1 ;; TARGET) echo /mnt/secret-share ;; FSTYPE) echo nfs4 ;;
   OPTIONS) echo rw,noatime,addr=10.9.8.7,username=someone,compress=zstd:3 ;; esac
 STUB
-printf '#!/bin/sh\ncase "$*" in *-dno*) echo "StubModel 1T 0 sata" ;; esac\n' >"$B/lsblk"
+# An LVM root, as on BaileyAi: only the physical disk at the bottom of the chain has a model.
+cat >"$B/lsblk" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *-slnpo*) printf '/dev/mapper/vg-root lvm\n/dev/nvme0n1p3 part\n/dev/nvme0n1 disk\n' ;;
+  *-dno*/dev/nvme0n1) echo "StubModel 1T 0 nvme" ;;
+  *-dno*) echo " 1T 0 " ;;
+esac
+STUB
 cat >"$R/target/release/lel-treegen" <<'STUB'
 #!/bin/bash
 [ "$1" = plan ] || { : >"$STUB_MARK"; exit 1; }
@@ -98,7 +106,7 @@ report_case() { # NAME: the report from the last stubbed run keeps only role and
   r=$(cat "$W"/home/lel-1319/report-*.txt 2>/dev/null)
   if [ -n "$r" ] && [[ $r != *secret-share* && $r != *10.9.8.7* && $r != *someone* && $r != *"$W"* ]] \
     && [[ $r == *"data_mount: the data disk"* && $r == *"data_fstype: nfs4"* ]] \
-    && [[ $r == *"data_mount_io_options: noatime,compress=zstd:3"* && $r == *"StubModel 1T"* ]]; then echo "ok   $1"
+    && [[ $r == *"data_mount_io_options: noatime,compress=zstd:3"* && $r == *"data_disk: StubModel 1T 0 nvme"* ]]; then echo "ok   $1"
   else echo "FAIL $1"; sed 's/^/       /' <<<"$r"; bad=1; fi
 }
 stubbed "nominal check refuses first"                 50000000000 1 "STOP: $W/data has 50000000000 bytes free" no
