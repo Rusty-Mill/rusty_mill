@@ -65,7 +65,8 @@ mod tests {
 
     #[test]
     fn passes_object_args_through() {
-        let (_, body) = request("http://h", "lel_claims", Some(r#"{"task":"t1"}"#)).expect("valid call");
+        let (_, body) =
+            request("http://h", "lel_claims", Some(r#"{"task":"t1"}"#)).expect("valid call");
         assert_eq!(body, r#"{"task":"t1"}"#);
     }
 
