@@ -1,10 +1,10 @@
-//! remind-me's HTTP API, as `rusty_orch lessons` uses it (D282, D285):
+//! remind-me's HTTP API, as `rusty_orch lessons` uses it (D286, D289):
 //! `POST /api/memories` to add a lesson, `GET /api/memories?tags=…` to find
 //! one whose send was unconfirmed.
 //!
 //! Plain `http://` to a loopback host only: `rusty_http` has no TLS, and a
 //! bearer token must not cross a network in clear, so https and any other
-//! host are refused before anything is sent (D285, Q74). The token comes
+//! host are refused before anything is sent (D289, Q76). The token comes
 //! only from env `REMIND_ME_TOKEN`, never a flag. Redirects are not followed.
 
 use std::fmt;
@@ -30,9 +30,39 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Where lessons are written.
 pub trait Memories {
     /// Add `lesson`; its memory id.
-    fn add(&mut self, lesson: &Lesson) -> Result<String, String>;
-    /// The id of the memory tagged `key` by this writer, if one exists.
+    fn add(&mut self, lesson: &Lesson) -> Result<String, SendError>;
+    /// The id of the one memory tagged exactly `key` by this writer, if
+    /// any. More than one is an error: recovery fails closed.
     fn find(&mut self, key: &str) -> Result<Option<String>, String>;
+}
+
+/// Why a request failed, and whether it can have reached remind-me.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SendError {
+    /// No request byte was written (bad URL, connect or socket setup
+    /// failed): it provably never left, so it may be sent again.
+    Unsent(String),
+    /// Bytes were written: remind-me may have stored it. Never resent
+    /// blind; look it up instead.
+    Unknown(String),
+}
+
+impl SendError {
+    fn context(self, what: &str) -> Self {
+        match self {
+            Self::Unsent(e) => Self::Unsent(format!("{what}: {e}")),
+            Self::Unknown(e) => Self::Unknown(format!("{what}: {e}")),
+        }
+    }
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsent(e) => write!(f, "not sent: {e}"),
+            Self::Unknown(e) => write!(f, "may have been sent: {e}"),
+        }
+    }
 }
 
 /// A bearer token, kept out of `Debug` output.
@@ -61,7 +91,7 @@ impl HttpMemories {
         let parsed = Url::parse(url).map_err(|e| format!("remind-me url: {e}"))?;
         if parsed.scheme != "http" {
             return Err(format!(
-                "remind-me url: https is not built yet (Q74); use http:// to a loopback host, got {}://",
+                "remind-me url: https is not built yet (Q76); use http:// to a loopback host, got {}://",
                 parsed.scheme
             ));
         }
@@ -78,14 +108,17 @@ impl HttpMemories {
         })
     }
 
-    fn request(&self, method: Method, target: &str, body: &[u8]) -> Result<Value, String> {
+    /// One request. Everything before the first request byte is written
+    /// fails [`SendError::Unsent`]; anything after, [`SendError::Unknown`].
+    fn request(&self, method: Method, target: &str, body: &[u8]) -> Result<Value, SendError> {
+        let unsent = |e: &dyn fmt::Display| SendError::Unsent(e.to_string());
         let base = self.url.path.trim_end_matches('/');
-        let stream = TcpStream::connect((self.addr, self.url.port)).map_err(|e| e.to_string())?;
+        let stream = TcpStream::connect((self.addr, self.url.port)).map_err(|e| unsent(&e))?;
         stream
             .set_read_timeout(Some(TIMEOUT))
             .and_then(|()| stream.set_write_timeout(Some(TIMEOUT)))
-            .map_err(|e| e.to_string())?;
-        let mut transport = SyncTransport::new(stream);
+            .map_err(|e| unsent(&e))?;
+        let transport = SyncTransport::new(stream);
         let mut headers = HeaderMap::new();
         let auth = self.token.as_ref().map(|t| format!("Bearer {}", t.0));
         let fields = [
@@ -98,24 +131,38 @@ impl HttpMemories {
         ];
         for (name, value) in fields {
             if let Some(value) = value {
-                headers.insert(name, &value).map_err(|e| e.to_string())?;
+                headers.insert(name, &value).map_err(|e| unsent(&e))?;
             }
         }
-        transport
-            .write_request_head(&RequestHead {
-                method: method.clone(),
-                target: format!("{base}{target}"),
-                version: Version::Http11,
-                headers,
-            })
-            .and_then(|()| transport.write_body(body))
-            .map_err(|e| e.to_string())?;
+        let head = RequestHead {
+            method: method.clone(),
+            target: format!("{base}{target}"),
+            version: Version::Http11,
+            headers,
+        };
+        exchange(transport, &head, body).map_err(SendError::Unknown)
+    }
+}
+
+/// Write the request and read the reply's JSON: past the first byte, so
+/// every failure here may follow a stored request.
+fn exchange(
+    mut transport: SyncTransport<TcpStream>,
+    request: &RequestHead,
+    body: &[u8],
+) -> Result<Value, String> {
+    let method = &request.method;
+    transport
+        .write_request_head(request)
+        .and_then(|()| transport.write_body(body))
+        .map_err(|e| e.to_string())?;
+    {
         let head = transport
             .read_response_head(MAX_HEAD_BYTES)
             .map_err(|e| e.to_string())?;
         let status = head.status.as_u16();
         let framing =
-            response_framing(&head.headers, &method, head.status).map_err(|e| e.to_string())?;
+            response_framing(&head.headers, method, head.status).map_err(|e| e.to_string())?;
         let text = read_all(&mut transport.into_body_reader(framing))?;
         if !(200..300).contains(&status) {
             let reply = Value::parse(&text).ok();
@@ -131,16 +178,17 @@ impl HttpMemories {
 }
 
 impl Memories for HttpMemories {
-    fn add(&mut self, lesson: &Lesson) -> Result<String, String> {
+    fn add(&mut self, lesson: &Lesson) -> Result<String, SendError> {
+        let what = format!("remind-me add {}", lesson.key);
         let body = add_body(lesson).to_json_string().into_bytes();
         let reply = self
             .request(Method::Post, "/api/memories", &body)
-            .map_err(|e| format!("remind-me add {}: {e}", lesson.key))?;
+            .map_err(|e| e.context(&what))?;
         reply
             .get("id")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .ok_or_else(|| format!("remind-me add {}: the reply has no id", lesson.key))
+            .ok_or_else(|| SendError::Unknown(format!("{what}: the reply has no id")))
     }
 
     fn find(&mut self, key: &str) -> Result<Option<String>, String> {
@@ -155,11 +203,19 @@ impl Memories for HttpMemories {
             .get("memories")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("remind-me find {key}: the reply has no memories"))?;
-        Ok(memories.iter().find_map(|m| tagged(m, key)))
+        let ids: Vec<String> = memories.iter().filter_map(|m| tagged(m, key)).collect();
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(id.clone())),
+            _ => Err(format!(
+                "remind-me find {key}: {} memories carry it; not choosing one",
+                ids.len()
+            )),
+        }
     }
 }
 
-/// Every lesson is written by this source (D282).
+/// Every lesson is written by this source (D286).
 const SOURCE: &str = "rusty_orch";
 
 /// The memory's id when it carries tag `key`.
@@ -171,7 +227,7 @@ fn tagged(memory: &Value, key: &str) -> Option<String> {
     memory.get("id")?.as_str().map(str::to_owned)
 }
 
-/// The `POST /api/memories` body for `lesson` (D282's template fields).
+/// The `POST /api/memories` body for `lesson` (D286's template fields).
 pub fn add_body(lesson: &Lesson) -> Value {
     let mut tags = Value::array();
     for t in &lesson.tags {
@@ -181,6 +237,7 @@ pub fn add_body(lesson: &Lesson) -> Value {
     metadata
         .insert("task", lesson.task.as_str())
         .insert("claim", lesson.claim)
+        .insert("task_instance", lesson.instance.as_str())
         .insert("trigger", lesson.trigger.as_str())
         .insert("rev", lesson.rev)
         .insert("lesson_key", lesson.key.as_str());
@@ -243,6 +300,7 @@ mod tests {
     fn lesson() -> Lesson {
         Lesson {
             task: "t1".to_owned(),
+            instance: "00ab".to_owned(),
             claim: 4,
             trigger: Trigger::Choose,
             rev: 8,
@@ -316,6 +374,10 @@ mod tests {
             meta.get("lesson_key").and_then(Value::as_str),
             Some("lesson:t1:4:choose")
         );
+        assert_eq!(
+            meta.get("task_instance").and_then(Value::as_str),
+            Some("00ab")
+        );
     }
 
     #[test]
@@ -342,13 +404,63 @@ mod tests {
         let (url, _server) = serve("401 Unauthorized", r#"{"error":"bad key"}"#);
         let mut m = HttpMemories::new(&url, None).expect("client");
         let err = m.add(&lesson()).unwrap_err();
-        assert!(err.ends_with("401 bad key"), "{err}");
+        assert!(
+            matches!(&err, SendError::Unknown(e) if e.ends_with("401 bad key")),
+            "{err:?}"
+        );
         let (url, _server) = serve("302 Found", "");
         let mut m = HttpMemories::new(&url, None).expect("client");
         assert!(m.find("k").unwrap_err().contains("302"));
         let (url, _server) = serve("201 Created", r#"{"content":"x"}"#);
         let mut m = HttpMemories::new(&url, None).expect("client");
-        assert!(m.add(&lesson()).unwrap_err().contains("no id"));
+        let err = m.add(&lesson()).unwrap_err();
+        assert!(
+            matches!(&err, SendError::Unknown(e) if e.contains("no id")),
+            "{err:?}"
+        );
+    }
+
+    /// Nothing listens: the request provably never left.
+    #[test]
+    fn a_refused_connection_is_unsent() {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("addr")
+            .port();
+        let mut m = HttpMemories::new(&format!("http://127.0.0.1:{port}"), None).expect("client");
+        let err = m.add(&lesson()).unwrap_err();
+        assert!(matches!(err, SendError::Unsent(_)), "{err:?}");
+    }
+
+    /// The server read the whole request, then hung up without a reply: it
+    /// may have stored it.
+    #[test]
+    fn a_lost_reply_is_possibly_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).expect("line") > 0 && line != "\r\n" {
+                line.clear();
+            }
+        });
+        let mut m = HttpMemories::new(&url, None).expect("client");
+        let err = m.add(&lesson()).unwrap_err();
+        server.join().expect("server");
+        assert!(matches!(err, SendError::Unknown(_)), "{err:?}");
+    }
+
+    /// Two memories carry the exact key: recovery refuses to choose.
+    #[test]
+    fn find_fails_closed_on_more_than_one_match() {
+        let reply = r#"{"memories":[{"id":"mem_1","tags":["k"]},{"id":"mem_2","tags":["k"]}]}"#;
+        let (url, _server) = serve("200 OK", reply);
+        let mut m = HttpMemories::new(&url, None).expect("client");
+        let err = m.find("k").unwrap_err();
+        assert!(err.contains("2 memories carry it"), "{err}");
     }
 
     #[test]

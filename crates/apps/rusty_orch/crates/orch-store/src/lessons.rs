@@ -1,11 +1,12 @@
-//! The on-disk shape of one `lesson_written` row (#599 §3, D58, D282): a
+//! The on-disk shape of one `lesson_written` row (#599 §3, D58, D286): a
 //! lesson orch sent, or is sending, to remind-me for one (task, claim,
-//! trigger). Saved pending before the send, with its memory id after.
+//! trigger). Saved pending before any request byte is sent; then unsent
+//! (provably never left) or written with its memory id.
 //!
 //! Positional bincode under the schema tag below: the v1 layout is the
 //! format, and any layout change needs a new tag (see `record.rs`).
 
-use orch_lens::lesson::{Trigger, Written};
+use orch_lens::lesson::{Sent, Trigger, Written};
 use rusty_multimodal_db_engine::generic::traits::{
     IndexedField, Record, ScannableField, SchemaTag,
 };
@@ -32,6 +33,9 @@ pub struct LessonRecord {
     claim: u64,
     trigger: String,
     rev: u64,
+    /// `pending`, `unsent` or `written`.
+    sent: String,
+    /// Set exactly when `sent` is `written`.
     memory_id: Option<String>,
 }
 
@@ -44,7 +48,16 @@ impl LessonRecord {
             claim: row.claim,
             trigger: row.trigger.as_str().to_owned(),
             rev: row.rev,
-            memory_id: row.memory_id.clone(),
+            sent: match row.sent {
+                Sent::Pending => "pending",
+                Sent::Unsent => "unsent",
+                Sent::Written(_) => "written",
+            }
+            .to_owned(),
+            memory_id: match &row.sent {
+                Sent::Written(id) => Some(id.clone()),
+                _ => None,
+            },
         }
     }
 
@@ -64,11 +77,21 @@ impl LessonRecord {
                 self.id
             )));
         }
+        let sent = match (self.sent.as_str(), self.memory_id) {
+            ("pending", None) => Sent::Pending,
+            ("unsent", None) => Sent::Unsent,
+            ("written", Some(id)) => Sent::Written(id),
+            (state, id) => {
+                return Err(StoreError::Corrupt(format!(
+                    "lesson state {state:?} with memory id {id:?}"
+                )))
+            }
+        };
         Ok(Written {
             claim: self.claim,
             trigger,
             rev: self.rev,
-            memory_id: self.memory_id,
+            sent,
         })
     }
 }

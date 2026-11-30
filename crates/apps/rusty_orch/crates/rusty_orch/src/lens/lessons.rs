@@ -1,4 +1,4 @@
-//! `rusty_orch lessons` (#599 §3, D58, D81, D282-D285): write each new
+//! `rusty_orch lessons` (#599 §3, D58, D81, D286-D289): write each new
 //! lesson of one BBP claims task to remind-me.
 //!
 //! The shell around [`orch_lens::lesson`]: every claim's history comes from
@@ -17,16 +17,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use orch_cli::{CommandRunner, StdCommand};
-use orch_lens::lesson::{self, Change, Claim, Commit, Fired, Lesson, Rule, Step, Written};
+use orch_lens::lesson::{self, Change, Claim, Commit, Fired, Lesson, Rule, Sent, Step, Written};
 use orch_lens::LensConfig;
 use orch_store::Store;
 use rusty_bbp::MsgId;
 use rusty_serde::{Serialize, Value};
 
-use super::remind_me::{self, HttpMemories, Memories, Token};
+use super::remind_me::{self, HttpMemories, Memories, SendError, Token};
 use crate::args::ArgsError;
 
-pub const USAGE: &str = "usage: rusty_orch lessons --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --config <lens config> --repo-path <git repo>\n           [--remind-me <url>]\n\nWrite each new lesson of one BBP claims task to remind-me as a `learning`: a candidate\ndropped by the drop line with executed counter evidence, a candidate dropped by a human\n`choose`, and an accepted claim whose merge (its done action mark's reference, resolved in\n--repo-path) was reverted within 14 days. Each lesson is written once; prints one JSON line\nper lesson found. --remind-me falls back to env REMIND_ME_URL and must be http:// to a\nloopback host; the API key is read only from env REMIND_ME_TOKEN.";
+pub const USAGE: &str = "usage: rusty_orch lessons --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --config <lens config> --repo-path <git repo>\n           [--remind-me <url>]\n\nWrite each new lesson of one BBP claims task to remind-me as a `learning`: a candidate\ndropped by the drop line with executed counter evidence, a candidate dropped by a human\n`choose`, and an accepted claim whose merge (its done action mark's reference, resolved in\n--repo-path) was reverted within 14 days. Each lesson is written once; prints one JSON line\nper lesson found and exits 1 when any is unsure, unsent or failed. --remind-me falls back\nto env REMIND_ME_URL and must be http:// to a loopback host; the API key is read only from env REMIND_ME_TOKEN.";
 
 /// What to write.
 #[derive(Debug, PartialEq, Eq)]
@@ -106,8 +106,8 @@ pub fn run(o: &Options) -> Result<String, String> {
     run_with(o, &StdCommand, &mut memories)
 }
 
-/// Find the task's lessons, then write each new one. An error when any
-/// lesson failed, carrying every line.
+/// Find the task's lessons, then write each new one. An error (exit 1)
+/// when any lesson is unsure, unsent or failed, carrying every line.
 pub fn run_with(
     o: &Options,
     cmd: &dyn CommandRunner,
@@ -117,25 +117,31 @@ pub fn run_with(
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
     let board = super::run::board(&o.dir, &o.task)?;
+    let instance = lesson::instance(&board);
     let mut lines = Vec::new();
     let mut found = Vec::new();
     for id in claim_ids(cmd, o)? {
         let json = super::record::why_with(cmd, &o.bbp, &o.dir, &o.task, MsgId(id), None)?;
         let claim = claim(id, &json).map_err(|e| format!("bbp why --claim {id}: {e}"))?;
-        let fired = fire(cmd, &o.repo, &claim, &o.task, &mut lines)?;
+        let key = |t| lesson::key(&o.task, &instance, id, t);
+        let fired = fire(cmd, &o.repo, &claim, &key, &mut lines)?;
         found.extend(fired.into_iter().map(|f| (claim.clone(), f)));
     }
     let mut store = Store::open(&o.state).map_err(|e| e.to_string())?;
     let taints = store.load_taints(&board).map_err(|e| e.to_string())?;
+    let mut unresolved = 0;
     for (c, f) in &found {
         let class = lesson::class(&c.domains, &config, taints.of(MsgId(c.id)));
-        let l = lesson::lesson(&o.task, c, f, class);
-        lines.push(Line::of(&l.key, write(&mut store, &board, &l, memories)));
+        let l = lesson::lesson(&o.task, &instance, c, f, class);
+        let outcome = write(&mut store, &board, &l, memories);
+        unresolved += usize::from(outcome.unresolved());
+        lines.push(Line::of(&l.key, outcome));
     }
-    let failed = lines.iter().filter(|l| l.outcome == "failed").count();
     let out = render(&lines)?;
-    if failed > 0 {
-        return Err(format!("{out}{failed} lesson(s) failed"));
+    if unresolved > 0 {
+        return Err(format!(
+            "{out}{unresolved} lesson(s) unsure, unsent or failed"
+        ));
     }
     Ok(out)
 }
@@ -149,51 +155,79 @@ pub enum Outcome {
     Already(String),
     /// A pending row's lesson was found in remind-me and recorded.
     Found(String),
-    /// A pending row's lesson is not in remind-me; it stays pending.
+    /// A pending row's lesson is not in remind-me; it stays pending and is
+    /// never resent.
     Unsure,
+    /// The request provably never left; the next run sends it again.
+    Unsent(String),
     Failed(String),
 }
 
-/// Write `l` once: saved pending first (nothing is sent if that fails),
-/// then sent, then saved with its memory id. A pending row from an earlier
-/// run is looked up instead of sent again.
+impl Outcome {
+    /// Needs attention: the command exits 1.
+    fn unresolved(&self) -> bool {
+        matches!(self, Self::Unsure | Self::Unsent(_) | Self::Failed(_))
+    }
+}
+
+/// Write `l` once: saved pending before any request byte (nothing is sent
+/// if that fails), then sent, then saved written. A send that provably
+/// never left is saved unsent and sent again next run; a pending row from
+/// an earlier run is looked up, never resent.
 pub fn write(store: &mut Store, board: &str, l: &Lesson, m: &mut dyn Memories) -> Outcome {
     let saved = match store.lesson(board, l.claim, l.trigger) {
         Ok(saved) => saved,
         Err(e) => return Outcome::Failed(e.to_string()),
     };
-    let row = |memory_id: Option<String>| Written {
-        claim: l.claim,
-        trigger: l.trigger,
-        rev: l.rev,
-        memory_id,
-    };
-    match saved.map(|w| w.memory_id) {
-        Some(Some(id)) => Outcome::Already(id),
-        Some(None) => match m.find(&l.key) {
-            Ok(Some(id)) => confirm(store, board, &row(Some(id.clone())), Outcome::Found(id)),
+    match saved.map(|w| w.sent) {
+        Some(Sent::Written(id)) => Outcome::Already(id),
+        Some(Sent::Pending) => match m.find(&l.key) {
+            Ok(Some(id)) => mark(
+                store,
+                board,
+                l,
+                Sent::Written(id.clone()),
+                Outcome::Found(id),
+            ),
             Ok(None) => Outcome::Unsure,
             Err(e) => Outcome::Failed(e),
         },
-        None => {
-            if let Err(e) = store.save_lesson(board, &row(None)) {
-                return Outcome::Failed(format!("not sent: {e}"));
-            }
-            match m.add(l) {
-                Ok(id) => confirm(store, board, &row(Some(id.clone())), Outcome::Written(id)),
-                Err(e) => Outcome::Failed(e),
-            }
-        }
+        None | Some(Sent::Unsent) => send(store, board, l, m),
     }
 }
 
-fn confirm(store: &mut Store, board: &str, row: &Written, done: Outcome) -> Outcome {
-    match store.save_lesson(board, row) {
+fn send(store: &mut Store, board: &str, l: &Lesson, m: &mut dyn Memories) -> Outcome {
+    if let Err(e) = store.save_lesson(board, &row(l, Sent::Pending)) {
+        return Outcome::Failed(format!("not sent: {e}"));
+    }
+    match m.add(l) {
+        Ok(id) => mark(
+            store,
+            board,
+            l,
+            Sent::Written(id.clone()),
+            Outcome::Written(id),
+        ),
+        Err(SendError::Unsent(e)) => mark(store, board, l, Sent::Unsent, Outcome::Unsent(e)),
+        Err(e @ SendError::Unknown(_)) => Outcome::Failed(e.to_string()),
+    }
+}
+
+fn row(l: &Lesson, sent: Sent) -> Written {
+    Written {
+        claim: l.claim,
+        trigger: l.trigger,
+        rev: l.rev,
+        sent,
+    }
+}
+
+/// Save `l`'s row as `sent`, reporting `done`. A failed save leaves the row
+/// pending, which is safe: it is looked up next run.
+fn mark(store: &mut Store, board: &str, l: &Lesson, sent: Sent, done: Outcome) -> Outcome {
+    match store.save_lesson(board, &row(l, sent)) {
         Ok(()) => done,
-        Err(e) => Outcome::Failed(format!(
-            "written as {} but not recorded: {e}",
-            row.memory_id.as_deref().unwrap_or("?")
-        )),
+        Err(e) => Outcome::Failed(format!("{done:?} but its row stays pending: {e}")),
     }
 }
 
@@ -215,6 +249,7 @@ impl Line {
             Outcome::Already(id) => ("already", Some(id), None),
             Outcome::Found(id) => ("found", Some(id), None),
             Outcome::Unsure => ("unsure", None, None),
+            Outcome::Unsent(e) => ("unsent", None, Some(e)),
             Outcome::Failed(e) => ("failed", None, Some(e)),
         };
         Self {
@@ -250,7 +285,7 @@ fn fire(
     cmd: &dyn CommandRunner,
     repo: &Path,
     c: &Claim,
-    task: &str,
+    key: &dyn Fn(lesson::Trigger) -> String,
     lines: &mut Vec<Line>,
 ) -> Result<Vec<Fired>, String> {
     let mut fired: Vec<Fired> = [lesson::drop_line(c), lesson::choose(c)]
@@ -259,9 +294,8 @@ fn fire(
         .collect();
     for m in lesson::merges(c) {
         let Some(merged) = commit(cmd, repo, &m.reference)? else {
-            let key = lesson::key(task, c.id, lesson::Trigger::Revert);
             let why = format!("reference {:?} does not resolve to a commit", m.reference);
-            lines.push(Line::skipped(key, why));
+            lines.push(Line::skipped(key(lesson::Trigger::Revert), why));
             continue;
         };
         let reverted = revert_of(cmd, repo, &merged.sha)?;
@@ -296,7 +330,7 @@ fn claim_ids(cmd: &dyn CommandRunner, o: &Options) -> Result<Vec<u64>, String> {
 }
 
 /// `reference`'s commit in `repo`, with its committer time; `None` when it
-/// does not resolve (D282). A reference that looks like an option is
+/// does not resolve (D286). A reference that looks like an option is
 /// never passed to git.
 fn commit(cmd: &dyn CommandRunner, repo: &Path, reference: &str) -> Result<Option<Commit>, String> {
     if reference.is_empty() || reference.starts_with('-') {

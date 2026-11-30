@@ -12,9 +12,9 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   a human `choose`, and each accepted claim whose merge was reverted within
   14 days. Each lesson is written once, even across a crash.
 - Known limitations: remind-me must be reached over http on a loopback
-  address (no TLS yet, Q74). Running it against the live remind-me is a
+  address (no TLS yet, Q76). Running it against the live remind-me is a
   separate step that waits on Nano. The research lens doesn't cite lessons
-  yet (Q73).
+  yet (Q75).
 
 ---
 

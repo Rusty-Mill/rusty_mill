@@ -79,7 +79,7 @@ non-claims tasks are errors naming the cause. The turn replay is unchanged.
 Tests: accept line, drop line, human decide, choose, reopen by evidence,
 escalation, supersede, `--at` truncation, non-scoring evidence, unknown claim.
 
-Action marks (D284): each `claim_acting` on the claim is an `Acting { mark,
+Action marks (D288): each `claim_acting` on the claim is an `Acting { mark,
 reference }` step and its `claim_action_result` an `ActionResult { mark,
 outcome }` step, read-only like D112's steps. The result reaches its claim
 through the mark. No wall time is shown: the revert lesson (§3) times a revert
@@ -185,7 +185,7 @@ Before building, verify that remind-me's HTTP add route carries `project`
 The research lens finds lessons by remind-me search over the domains and cites
 them as `cited` evidence (weight 2): a lesson informs and never decides.
 
-As built (D282-D285):
+As built (D286-D289):
 
 - `rusty_orch lessons --bbp B --dir D --task T --state S --config C
   --repo-path P [--remind-me URL]` reads the claim ids from `bbp claims` and
@@ -195,7 +195,7 @@ As built (D282-D285):
   `DropLine`, when executed counter evidence counted in that epoch: appended
   scoring in it, or woken into it by a reopen. `choose` fires on a `Status`
   step into `Dropped` under `Choose`. `revert` reads each done action mark's
-  reference from the D284 steps, resolves it with `git rev-parse --verify
+  reference from the D288 steps, resolves it with `git rev-parse --verify
   <ref>^{commit}`, and finds the revert with `git log --fixed-strings
   --grep "This reverts commit <sha>"`; within 14 days by committer dates, it
   fires. A reference that doesn't resolve is reported `skipped`.
@@ -205,13 +205,21 @@ As built (D282-D285):
 - Template: `Lesson (<trigger>): task <T> claim msg:<N> "<first line, at most
   200 chars>" <sentence>. Domains: <d1, d2>.` Sent as `memory_type:
   learning`, `project: let-em-loose`, `source: rusty_orch`, with tags `lesson`,
-  the trigger, each domain and `lesson:<T>:<N>:<trigger>`, and metadata
-  task, claim, trigger, rev and `lesson_key`.
-- orch-store `lessons.mmap` (`LessonRecord::v1`): the row is saved pending
-  before the POST and gets its memory id after. A row still pending on a
-  later run is looked up by its key tag and never resent; if it isn't found,
-  it's reported `unsure` and stays pending.
-- The client speaks plain http to a loopback host only (D285, Q74). The
+  the trigger, each domain and `lesson:<T>:<I>:<N>:<trigger>`, and metadata
+  task, `task_instance`, claim, trigger, rev and `lesson_key`. `<I>` is a
+  16-hex-digit FNV-1a-64 of the canonical BBP directory and the task, so two
+  directories with the same task name never confirm each other's lesson;
+  the path is never sent.
+- orch-store `lessons.mmap` (`LessonRecord::v1`): a row is `pending` before
+  any request byte is sent, then `unsent` (the request provably never left:
+  URL, connect or socket setup failed; sent again next run) or `written`
+  with its memory id. Any failure after the first byte leaves it `pending`:
+  looked up by its exact key tag next run, never resent. One match is
+  recorded; none is `unsure`; more than one fails closed.
+- Each lesson prints one JSON line (`written`, `already`, `found`, `unsure`,
+  `unsent`, `failed` or `skipped`); the command exits 1 when any is
+  `unsure`, `unsent` or `failed`.
+- The client speaks plain http to a loopback host only (D289, Q76). The
   token comes only from env `REMIND_ME_TOKEN`, and redirects are not
   followed.
 

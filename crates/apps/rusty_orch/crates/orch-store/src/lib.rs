@@ -60,7 +60,7 @@ use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
 use orch_lens::builder::Session;
-use orch_lens::lesson::{Trigger, Written};
+use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
 use probes::ProbeRecord;
 use record::{ById, GoalRecord, Revision};
@@ -88,7 +88,7 @@ const LENS_STATES_FILE: &str = "lens-states.mmap";
 const WATCH_FILE: &str = "watch.mmap";
 /// Blind review jobs for lens track records (#599, `lens_record`).
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
-/// Lessons sent to remind-me (#599 §3, `lesson_written`, D282).
+/// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
 const LESSONS_FILE: &str = "lessons.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
@@ -745,14 +745,13 @@ impl Store {
         r.into_row().map(Some)
     }
 
-    /// Save `row` as `board`'s lesson row: pending before it is sent, with
-    /// its memory id once remind-me confirmed it. A confirmed row is never
-    /// made pending again.
+    /// Save `row` as `board`'s lesson row: pending before any request byte
+    /// is sent, then unsent or written. A written row never changes.
     ///
     /// # Errors
     ///
     /// [`StoreError::Corrupt`] when the key holds another lesson, or `row`
-    /// would make a confirmed lesson pending; [`StoreError::Engine`] when
+    /// would change a written lesson; [`StoreError::Engine`] when
     /// the write fails.
     pub fn save_lesson(&mut self, board: &str, row: &Written) -> Result<(), StoreError> {
         let existing = self
@@ -764,9 +763,10 @@ impl Store {
                     "lesson key holds another lesson".to_owned(),
                 ));
             }
-            if !r.clone().into_row()?.pending() && row.pending() {
+            let old = r.clone().into_row()?;
+            if matches!(old.sent, Sent::Written(_)) && old.sent != row.sent {
                 return Err(StoreError::Corrupt(
-                    "a written lesson cannot become pending".to_owned(),
+                    "a written lesson cannot change".to_owned(),
                 ));
             }
         }

@@ -220,18 +220,19 @@ fn bbp_why_json_reads_as_a_lesson_claim() {
     .is_err());
 }
 
-/// remind-me in memory: ids by key, and a switch to fail the next add.
+/// One remind-me in memory, shared by every task instance: ids by exact
+/// key, and an error the next add fails with.
 #[derive(Default)]
 struct Fake {
     stored: BTreeMap<String, String>,
     added: Vec<Lesson>,
-    fail_add: bool,
+    fail_add: Option<SendError>,
 }
 
 impl Memories for Fake {
-    fn add(&mut self, l: &Lesson) -> Result<String, String> {
-        if self.fail_add {
-            return Err("connection reset".to_owned());
+    fn add(&mut self, l: &Lesson) -> Result<String, SendError> {
+        if let Some(e) = self.fail_add.take() {
+            return Err(e);
         }
         let id = format!("mem_{}", self.added.len());
         self.stored.insert(l.key.clone(), id.clone());
@@ -251,9 +252,22 @@ fn temp(label: &str) -> PathBuf {
 }
 
 fn a_lesson() -> Lesson {
+    lesson_on("b")
+}
+
+/// The same lesson on the task instance `board`.
+fn lesson_on(board: &str) -> Lesson {
     let c = claim(5, &dropped_by_choose(5)).expect("claim");
     let f = lesson::choose(&c).expect("fires");
-    lesson::lesson("t", &c, &f, orch_lens::DataClass::Internal)
+    let instance = lesson::instance(board);
+    lesson::lesson("t", &instance, &c, &f, orch_lens::DataClass::Internal)
+}
+
+fn sent(store: &Store, board: &str) -> Option<Sent> {
+    store
+        .lesson(board, 5, Trigger::Choose)
+        .expect("read")
+        .map(|w| w.sent)
 }
 
 #[test]
@@ -271,34 +285,33 @@ fn a_lesson_is_written_once_and_then_reported_already() {
         Outcome::Already("mem_0".to_owned())
     );
     assert_eq!(m.added.len(), 1);
-    let row = store.lesson("b", 5, Trigger::Choose).expect("read");
-    assert_eq!(row.and_then(|w| w.memory_id), Some("mem_0".to_owned()));
+    assert_eq!(sent(&store, "b"), Some(Sent::Written("mem_0".to_owned())));
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// A send that failed may have landed: the row stays pending, and the next
-/// run looks it up instead of sending again.
+/// A send that may have landed: the row stays pending, and the next run
+/// looks it up instead of sending again.
 #[test]
-fn a_pending_lesson_is_looked_up_never_resent() {
+fn a_possibly_sent_lesson_is_looked_up_never_resent() {
     let d = temp("pending");
     let mut store = Store::open(&d).expect("store");
     let l = a_lesson();
     let mut down = Fake {
-        fail_add: true,
+        fail_add: Some(SendError::Unknown("connection reset".to_owned())),
         ..Fake::default()
     };
     assert_eq!(
         write(&mut store, "b", &l, &mut down),
-        Outcome::Failed("connection reset".to_owned())
+        Outcome::Failed("may have been sent: connection reset".to_owned())
     );
-    assert!(store
-        .lesson("b", 5, Trigger::Choose)
-        .expect("read")
-        .is_some_and(|w| w.pending()));
+    assert_eq!(sent(&store, "b"), Some(Sent::Pending));
     // Not in remind-me: unsure, still pending, nothing sent.
     let mut empty = Fake::default();
-    assert_eq!(write(&mut store, "b", &l, &mut empty), Outcome::Unsure);
+    let unsure = write(&mut store, "b", &l, &mut empty);
+    assert_eq!(unsure, Outcome::Unsure);
+    assert!(unsure.unresolved(), "automation sees it");
     assert!(empty.added.is_empty());
+    assert_eq!(sent(&store, "b"), Some(Sent::Pending));
     // It had landed: found and recorded.
     let mut landed = Fake::default();
     landed.stored.insert(l.key.clone(), "mem_9".to_owned());
@@ -311,6 +324,61 @@ fn a_pending_lesson_is_looked_up_never_resent() {
         write(&mut store, "b", &l, &mut landed),
         Outcome::Already("mem_9".to_owned())
     );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A request that provably never left is recorded unsent and sent on the
+/// next run.
+#[test]
+fn a_definitely_unsent_lesson_is_sent_again() {
+    let d = temp("unsent");
+    let mut store = Store::open(&d).expect("store");
+    let l = a_lesson();
+    let mut m = Fake {
+        fail_add: Some(SendError::Unsent("connection refused".to_owned())),
+        ..Fake::default()
+    };
+    let unsent = write(&mut store, "b", &l, &mut m);
+    assert_eq!(unsent, Outcome::Unsent("connection refused".to_owned()));
+    assert!(unsent.unresolved(), "automation sees it");
+    assert_eq!(sent(&store, "b"), Some(Sent::Unsent));
+    assert!(m.added.is_empty());
+    assert_eq!(
+        write(&mut store, "b", &l, &mut m),
+        Outcome::Written("mem_0".to_owned())
+    );
+    assert_eq!(sent(&store, "b"), Some(Sent::Written("mem_0".to_owned())));
+    assert_eq!(m.added.len(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Two BBP directories with the same task name, claim and trigger, against
+/// one remind-me: each writes its own lesson, and a pending row of one
+/// never confirms the other's memory.
+#[test]
+fn two_task_instances_never_confirm_each_others_lesson() {
+    let d = temp("instances");
+    let mut store = Store::open(&d).expect("store");
+    let (a, b) = (lesson_on("/srv/a\0t"), lesson_on("/srv/b\0t"));
+    assert_ne!(a.key, b.key);
+    let mut m = Fake::default();
+    assert_eq!(
+        write(&mut store, "/srv/a\0t", &a, &mut m),
+        Outcome::Written("mem_0".to_owned())
+    );
+    m.fail_add = Some(SendError::Unknown("reset".to_owned()));
+    assert!(matches!(
+        write(&mut store, "/srv/b\0t", &b, &mut m),
+        Outcome::Failed(_)
+    ));
+    // b's pending row looks up b's key only: a's memory doesn't confirm it.
+    assert_eq!(write(&mut store, "/srv/b\0t", &b, &mut m), Outcome::Unsure);
+    assert_eq!(sent(&store, "/srv/b\0t"), Some(Sent::Pending));
+    assert_eq!(
+        sent(&store, "/srv/a\0t"),
+        Some(Sent::Written("mem_0".to_owned()))
+    );
+    assert_eq!(m.added.len(), 1);
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -422,17 +490,21 @@ esac
     let out = retry_locked(|| run_with(&o, &StdCommand, &mut m)).expect("ran");
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 4, "{out}");
+    let board = crate::lens::run::board(&o.dir, "t").expect("board");
+    let i = lesson::instance(&board);
     assert!(
-        lines[0].contains(r#""key":"lesson:t:7:revert","outcome":"skipped""#),
+        lines[0].contains(&format!(
+            r#""key":"lesson:t:{i}:7:revert","outcome":"skipped""#
+        )),
         "{out}"
     );
     let keys: Vec<&str> = m.added.iter().map(|l| l.key.as_str()).collect();
     assert_eq!(
         keys,
         [
-            "lesson:t:4:drop-line",
-            "lesson:t:5:choose",
-            "lesson:t:6:revert"
+            format!("lesson:t:{i}:4:drop-line"),
+            format!("lesson:t:{i}:5:choose"),
+            format!("lesson:t:{i}:6:revert")
         ]
     );
     assert!(m.added.iter().all(|l| l.sensitive), "storage is sensitive");

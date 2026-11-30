@@ -20,7 +20,7 @@
 //! Steps come from the claim's own message, its evidence messages, the
 //! status and `claim_failing` events naming it, each build candidate that
 //! becomes its current one, and each final holdout report that speaks for
-//! the current code (D112), and each action mark on it and its result (D284).
+//! the current code (D112), and each action mark on it and its result (D288).
 //! Budget and run-debit events change no score or status and make no step.
 
 use crate::claims::{
@@ -114,7 +114,7 @@ pub enum Change {
     },
     /// The host began acting on the accepted claim (D81): action mark `mark`,
     /// naming what it acts through, such as a PR or a merge commit. View only
-    /// (D284); a revert is timed from git, so no wall time is shown.
+    /// (D288); a revert is timed from git, so no wall time is shown.
     Acting {
         mark: u64,
         reference: String,

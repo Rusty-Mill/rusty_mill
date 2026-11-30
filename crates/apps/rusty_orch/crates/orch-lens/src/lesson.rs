@@ -1,4 +1,4 @@
-//! Lessons (#599 §3, D58, D81, D282, D284): facts read from a claim's
+//! Lessons (#599 §3, D58, D81, D286, D288): facts read from a claim's
 //! history, never a model's judgment. Three triggers fire a lesson:
 //!
 //! - `drop-line`: a candidate (a claim that answers a question) dropped by
@@ -79,7 +79,7 @@ pub enum Change {
         rule: Rule,
         woke: Vec<u64>,
     },
-    /// The host began acting on the claim through `reference` (D284).
+    /// The host began acting on the claim through `reference` (D288).
     Acting {
         mark: u64,
         reference: String,
@@ -135,7 +135,7 @@ pub enum Why {
 
 /// The first drop by the drop line of a candidate with executed counter
 /// evidence counted in the drop's epoch: appended scoring in it, or woken
-/// into it by a reopen (D282).
+/// into it by a reopen (D286).
 pub fn drop_line(c: &Claim) -> Option<Fired> {
     c.answers?;
     c.steps.iter().enumerate().find_map(|(i, s)| {
@@ -256,14 +256,31 @@ pub fn class(domains: &[String], config: &LensConfig, taint: Option<DataClass>) 
 }
 
 /// The idempotency key of a lesson, also stored as its tag.
-pub fn key(task: &str, claim: u64, trigger: Trigger) -> String {
-    format!("lesson:{task}:{claim}:{}", trigger.as_str())
+///
+/// `instance` tells apart two tasks with the same name on different BBP
+/// directories, so one never confirms the other's memory.
+pub fn key(task: &str, instance: &str, claim: u64, trigger: Trigger) -> String {
+    format!("lesson:{task}:{instance}:{claim}:{}", trigger.as_str())
 }
 
-/// One lesson as remind-me stores it (D282's template).
+/// A task instance's stable id: FNV-1a 64 of orch's board string (the
+/// canonical BBP directory and the task), as 16 hex digits. It names the
+/// instance without sending its path.
+pub fn instance(board: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in board.bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// One lesson as remind-me stores it (D286's template).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lesson {
     pub task: String,
+    /// The task instance ([`instance`]).
+    pub instance: String,
     pub claim: u64,
     pub trigger: Trigger,
     pub rev: u64,
@@ -274,10 +291,11 @@ pub struct Lesson {
     pub sensitive: bool,
 }
 
-/// The `learning` remind-me stores for `fired` on claim `c` of `task`.
-pub fn lesson(task: &str, c: &Claim, fired: &Fired, class: DataClass) -> Lesson {
+/// The `learning` remind-me stores for `fired` on claim `c` of task
+/// instance `instance` of `task`.
+pub fn lesson(task: &str, instance: &str, c: &Claim, fired: &Fired, class: DataClass) -> Lesson {
     let trigger = fired.trigger();
-    let key = key(task, c.id, trigger);
+    let key = key(task, instance, c.id, trigger);
     let quote: String = c
         .text
         .lines()
@@ -298,6 +316,7 @@ pub fn lesson(task: &str, c: &Claim, fired: &Fired, class: DataClass) -> Lesson 
     tags.push(key.clone());
     Lesson {
         task: task.to_owned(),
+        instance: instance.to_owned(),
         claim: c.id,
         trigger,
         rev: fired.rev,
@@ -330,22 +349,27 @@ fn sentence(f: &Fired) -> String {
     }
 }
 
-/// orch-store's `lesson_written` row for one (task, claim, trigger)
-/// (D58, D282): saved before the lesson is sent, so a crash never sends it
-/// twice. `memory_id` is `None` while the send is unconfirmed (pending).
+/// orch-store's `lesson_written` row for one (task instance, claim,
+/// trigger) (D58, D286): saved before any request byte is sent, so a crash
+/// never sends a lesson twice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub claim: u64,
     pub trigger: Trigger,
     pub rev: u64,
-    pub memory_id: Option<String>,
+    pub sent: Sent,
 }
 
-impl Written {
-    /// Not yet confirmed written: look it up, never resend it blind.
-    pub fn pending(&self) -> bool {
-        self.memory_id.is_none()
-    }
+/// How far a lesson's send got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sent {
+    /// It may have been sent: looked up, never resent blind.
+    Pending,
+    /// The request provably never left (no request byte was written): sent
+    /// again on the next run.
+    Unsent,
+    /// remind-me confirmed it under this memory id.
+    Written(String),
 }
 
 #[cfg(test)]
@@ -550,12 +574,12 @@ mod tests {
                 evidence: vec![7, 9],
             },
         };
-        let l = lesson("t1", &c, &fired, DataClass::Internal);
+        let l = lesson("t1", "00ab", &c, &fired, DataClass::Internal);
         assert_eq!(
             l.content,
             "Lesson (drop-line): task t1 claim msg:4 \"Use a btree\" dropped by the drop line at rev 8 with executed counter evidence msg:7, msg:9. Domains: storage, perf."
         );
-        assert_eq!(l.key, "lesson:t1:4:drop-line");
+        assert_eq!(l.key, "lesson:t1:00ab:4:drop-line");
         assert_eq!(
             l.tags,
             [
@@ -563,16 +587,16 @@ mod tests {
                 "drop-line",
                 "storage",
                 "perf",
-                "lesson:t1:4:drop-line"
+                "lesson:t1:00ab:4:drop-line"
             ]
         );
         assert!(!l.sensitive);
-        assert!(lesson("t1", &c, &fired, DataClass::Sensitive).sensitive);
+        assert!(lesson("t1", "00ab", &c, &fired, DataClass::Sensitive).sensitive);
         let choose = Fired {
             rev: 8,
             why: Why::Choose { question: 2 },
         };
-        assert!(lesson("t1", &c, &choose, DataClass::Public)
+        assert!(lesson("t1", "00ab", &c, &choose, DataClass::Public)
             .content
             .contains("dropped at rev 8 when a human chose another answer to question msg:2."));
         let revert = Fired {
@@ -583,7 +607,7 @@ mod tests {
                 days: 3,
             },
         };
-        assert!(lesson("t1", &c, &revert, DataClass::Public)
+        assert!(lesson("t1", "00ab", &c, &revert, DataClass::Public)
             .content
             .contains("accepted, merged as m and reverted by r after 3 days."));
     }
@@ -596,8 +620,21 @@ mod tests {
             rev: 1,
             why: Why::Choose { question: 2 },
         };
-        let l = lesson("t", &c, &fired, DataClass::Public);
+        let l = lesson("t", "00ab", &c, &fired, DataClass::Public);
         assert_eq!(l.content.matches('é').count(), QUOTE_CHARS);
+    }
+
+    #[test]
+    fn instances_tell_apart_one_task_name_on_two_directories() {
+        let a = instance("/srv/a\0t1");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, instance("/srv/a\0t1"), "stable");
+        assert_ne!(a, instance("/srv/b\0t1"));
+        assert_eq!(instance(""), "cbf29ce484222325");
+        assert_ne!(
+            key("t1", &a, 4, Trigger::Choose),
+            key("t1", &instance("/srv/b\0t1"), 4, Trigger::Choose)
+        );
     }
 
     #[test]
