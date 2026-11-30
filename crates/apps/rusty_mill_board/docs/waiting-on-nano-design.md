@@ -1,7 +1,8 @@
 # Waiting on Nano: tag rules for card #1656
 
-Status: **proposed, awaiting Nano's approval.** Nano accepted the two-tag idea in principle by
-voice on 2026-11-30 (card #1656). Nothing here is built or applied. Tags are card data, so no
+Status: **approved by Nano, 2026-11-30**: "yes on all" to the four decisions below (thread message
+`cmsg_017MoLbtrGAAcyE1PVPZXuN6GwPTnayGukcisC6zNtqYsc`). The `tag` filter and the strip-on-Done rule
+are built; the migration is not applied yet. Tags are card data, so no
 schema change (ADR-0007).
 
 ## Problem

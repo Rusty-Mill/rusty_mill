@@ -325,6 +325,8 @@ struct ListArgs {
     column: Option<Column>,
     /// Only this project (see `board_projects`).
     project: Option<String>,
+    /// Only cards carrying this tag, matched exactly (`needs-nano`, `needs-hands-on`).
+    tag: Option<String>,
     /// Shelved Done cards (archived, or done longer than `done_days` ago): `exclude`
     /// (default), `include`, or `only` (the archive).
     #[serde(default)]
@@ -368,9 +370,10 @@ impl ListArgs {
     /// is bound to.
     fn canonical(&self) -> String {
         format!(
-            "column={:?};project={:?};archived={:?};done_days={:?};created={:?},{:?};updated={:?},{:?};moved={:?},{:?};view={:?}",
+            "column={:?};project={:?};tag={:?};archived={:?};done_days={:?};created={:?},{:?};updated={:?},{:?};moved={:?},{:?};view={:?}",
             self.column.as_ref().map(Column::as_str),
             self.project,
+            self.tag,
             self.archived,
             self.done_days,
             self.created_from,
@@ -940,7 +943,7 @@ pub fn ops() -> Vec<Op> {
     vec![
         op(
             "board_list",
-            "List cards, optionally one column (an id from `board_columns`) and/or one project. A credential limited to some projects only sees those. Done cards that are archived, or done more than `done_days` (default 14) ago, are left out unless `archived` is `include` or `only`. `created_*`, `updated_*` and `moved_*` (Unix ms, `from` inclusive, `to` exclusive) keep cards created, last changed or moved column in a range. By default it returns small summaries without body, prompt, links or comments; pass `view: full` for whole cards, or `card_get` one card. `limit` pages the result in creation order: pass the page's `next_cursor` as `cursor` with the same arguments until it is null. A credential with the `agent` view profile gets pages of 50 when it passes neither `limit` nor `cursor`, so check `next_cursor`.",
+            "List cards, optionally one column (an id from `board_columns`), one project and/or one `tag` (exact match). A credential limited to some projects only sees those. Done cards that are archived, or done more than `done_days` (default 14) ago, are left out unless `archived` is `include` or `only`. `created_*`, `updated_*` and `moved_*` (Unix ms, `from` inclusive, `to` exclusive) keep cards created, last changed or moved column in a range. By default it returns small summaries without body, prompt, links or comments; pass `view: full` for whole cards, or `card_get` one card. `limit` pages the result in creation order: pass the page's `next_cursor` as `cursor` with the same arguments until it is null. A credential with the `agent` view profile gets pages of 50 when it passes neither `limit` nor `cursor`, so check `next_cursor`.",
             |b, i, mut a: ListArgs| {
                 // The agent profile pages an unpaged call; an explicit `limit` or `cursor` wins.
                 if profile(i) == ViewProfile::Agent && a.limit.is_none() && a.cursor.is_none() {
@@ -954,6 +957,9 @@ pub fn ops() -> Vec<Op> {
                 cards.retain(|c| {
                     in_scope(scope(i), &c.project)
                         && a.project.as_deref().is_none_or(|p| c.project == p)
+                        && a.tag
+                            .as_deref()
+                            .is_none_or(|t| c.tags.iter().any(|x| x == t))
                         && a.keeps(statuses.of(&c.project))
                 });
                 b.retain_dates(&mut cards, &a.dates())?;
@@ -1904,6 +1910,46 @@ mod tests {
             "entering the board counts"
         );
         assert_eq!(titles(json!({})).len(), 2);
+    }
+
+    #[test]
+    fn board_list_keeps_cards_carrying_a_tag() {
+        let board: Shared = Board::new(Box::new(MemStore::default()), Roles::default());
+        let human = |extra: Value| {
+            let mut args = json!({"actor": "nano", "role": "human"});
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            args
+        };
+        for (title, tags) in [
+            ("ask", json!(["needs-nano"])),
+            ("run", json!(["needs-hands-on", "ops"])),
+            ("plain", json!([])),
+        ] {
+            call_as(
+                &board,
+                None,
+                "card_add",
+                human(json!({"title": title, "tags": tags})),
+            )
+            .expect("add");
+        }
+        let titles = |args: Value| -> Vec<String> {
+            call_as(&board, None, "board_list", args).expect("list")["cards"]
+                .as_array()
+                .expect("cards")
+                .iter()
+                .map(|c| c["title"].as_str().expect("title").to_owned())
+                .collect()
+        };
+        assert_eq!(titles(json!({"tag": "needs-nano"})), ["ask"]);
+        assert_eq!(titles(json!({"tag": "needs-hands-on"})), ["run"]);
+        assert!(
+            titles(json!({"tag": "needs"})).is_empty(),
+            "exact match only"
+        );
+        assert_eq!(titles(json!({})).len(), 3);
     }
 
     #[test]

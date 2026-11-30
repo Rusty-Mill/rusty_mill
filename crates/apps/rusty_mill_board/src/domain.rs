@@ -425,6 +425,17 @@ pub fn reserved_tag(tag: &str) -> bool {
         || tag.starts_with("closed:")
 }
 
+/// The tags that say a card waits on Nano. A card that closes no longer waits, so it loses them
+/// (design note `waiting-on-nano-design.md`, rule 6).
+const WAIT_TAGS: [&str; 2] = ["needs-nano", "needs-hands-on"];
+
+fn without_wait_tags(tags: &[String]) -> Vec<String> {
+    tags.iter()
+        .filter(|t| !WAIT_TAGS.contains(&t.as_str()))
+        .cloned()
+        .collect()
+}
+
 fn check_tags(tags: &[String]) -> Result<(), BoardError> {
     if tags.iter().any(|t| reserved_tag(t)) {
         return Err(BoardError::Invalid(
@@ -1466,11 +1477,17 @@ impl Card {
     }
 
     pub(crate) fn arrive(&self, to: &Column, now_ms: i64) -> Self {
+        let next = self.next(now_ms);
         Self {
             column: to.clone(),
             claim: None,
             done_ms: (*to == Column::DONE).then_some(now_ms),
-            ..self.next(now_ms)
+            tags: if *to == Column::DONE {
+                without_wait_tags(&next.tags)
+            } else {
+                next.tags.clone()
+            },
+            ..next
         }
     }
 
@@ -1529,6 +1546,7 @@ impl Card {
             ..Comment::default()
         });
         Ok(Self {
+            tags: without_wait_tags(&base.tags),
             column: Column::DONE,
             claim: None,
             done_ms: Some(now_ms),
@@ -1629,7 +1647,9 @@ impl Card {
                     .into(),
             ));
         }
+        let next = self.next(now_ms);
         Ok(Self {
+            tags: without_wait_tags(&next.tags),
             column: Column::DONE,
             claim: None,
             done_ms: None,
@@ -1637,7 +1657,7 @@ impl Card {
                 reason,
                 at_ms: now_ms,
             }),
-            ..self.next(now_ms)
+            ..next
         })
     }
 
@@ -2123,6 +2143,39 @@ mod tests {
 
     fn card() -> Card {
         Card::new("t", "", vec![], 0).expect("valid")
+    }
+
+    #[test]
+    fn every_way_to_done_drops_the_wait_tags_and_keeps_the_rest() {
+        let watch = actor(MERGE_WATCH, &[Capability::Record]);
+        let human = actor(
+            "nano",
+            &[Capability::Triage, Capability::Merge, Capability::Close],
+        );
+        let tags = |c: &Card| c.tags.clone();
+        let waiting = Card::new(
+            "t",
+            "",
+            vec!["needs-nano".into(), "ops".into(), "needs-hands-on".into()],
+            0,
+        )
+        .expect("valid")
+        .move_to(&flow(), &Column::READY, &human, 1)
+        .expect("ready");
+        let pr = "https://github.com/o/r/pull/7";
+        let by_merge = waiting
+            .closed_by_merge(&flow(), pr, &watch, 2)
+            .expect("merge");
+        let by_reason = waiting
+            .close(&flow(), CloseReason::WontDo, &human, 2)
+            .expect("close");
+        let by_move = waiting
+            .move_freely(&flow(), &Column::DONE, &human, 2)
+            .expect("move");
+        for done in [&by_merge, &by_reason, &by_move] {
+            assert_eq!(tags(done), ["ops"]);
+        }
+        assert_eq!(tags(&waiting).len(), 3, "a card that stays open keeps them");
     }
 
     #[test]
