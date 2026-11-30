@@ -94,12 +94,28 @@ pub struct Resolved {
     pub handle: PathBuf,
 }
 
-/// The handles [`JailSpec::resolve`] produced, in the sandbox's order.
+/// A root or the cwd as the jail's mount namespace shows it (#1412): the
+/// object pinned through `handle`, mounted at `real`, which is where it was
+/// when checked. `asked` is the name the spec gave it; where that differs,
+/// the namespace links it to `real`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bind {
+    /// The path as `jail.json` spelled it.
+    pub asked: PathBuf,
+    /// Where it resolved to when checked.
+    pub real: PathBuf,
+    /// The pinned object.
+    pub handle: PathBuf,
+}
+
+/// The handles [`JailSpec::resolve`] produced, in the sandbox's order, and
+/// what the mount namespace binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Handles {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
-    cwd: PathBuf,
+    binds: Vec<Bind>,
+    cwd: Bind,
 }
 
 /// A validated jail spec.
@@ -109,6 +125,9 @@ pub struct JailSpec {
     status: PathBuf,
     sandbox: SandboxSpec,
     handles: Option<Handles>,
+    /// The cwd's handle inside the namespace, once [`JailSpec::with_cwd`]
+    /// set it.
+    cwd: Option<PathBuf>,
     token: Option<Token>,
     program: OsString,
     args: Vec<OsString>,
@@ -166,6 +185,7 @@ impl JailSpec {
             status,
             sandbox,
             handles: None,
+            cwd: None,
             token,
             program: file.program.into(),
             args: file.args.into_iter().map(Into::into).collect(),
@@ -218,6 +238,19 @@ impl JailSpec {
             all(self.sandbox.write_roots(), &real)?,
             real(self.sandbox.cwd())?,
         );
+        let binds = bind_all(&[
+            (self.sandbox.read_roots(), read.as_slice()),
+            (self.sandbox.write_roots(), write.as_slice()),
+            (
+                std::slice::from_ref(self.sandbox.cwd()),
+                std::slice::from_ref(&cwd),
+            ),
+        ]);
+        let cwd_bind = Bind {
+            asked: self.sandbox.cwd().clone(),
+            real: cwd.real.clone(),
+            handle: cwd.handle.clone(),
+        };
         let reals = |r: &[Resolved]| r.iter().map(|r| r.real.clone()).collect::<Vec<_>>();
         let handles = |r: &[Resolved]| r.iter().map(|r| r.handle.clone()).collect::<Vec<_>>();
         let sandbox = SandboxSpec::new(
@@ -238,11 +271,43 @@ impl JailSpec {
             handles: Some(Handles {
                 read: handles(&read),
                 write: handles(&write),
-                cwd: cwd.handle,
+                binds,
+                cwd: cwd_bind,
             }),
             token,
             ..self.clone()
         })
+    }
+
+    /// What the mount namespace binds: every root and the cwd, empty
+    /// before [`JailSpec::resolve`].
+    #[must_use]
+    pub fn binds(&self) -> &[Bind] {
+        self.handles.as_ref().map_or(&[], |h| &h.binds)
+    }
+
+    /// The cwd as pinned, `None` before [`JailSpec::resolve`].
+    #[must_use]
+    pub fn cwd_pin(&self) -> Option<&Bind> {
+        self.handles.as_ref().map(|h| &h.cwd)
+    }
+
+    /// The same spec with the agent's cwd entered through `cwd`, a handle
+    /// to the pinned directory opened inside the namespace, rather than by
+    /// its name, which a rename on the host could move.
+    #[must_use]
+    pub fn with_cwd(self, cwd: PathBuf) -> Self {
+        Self {
+            cwd: Some(cwd),
+            ..self
+        }
+    }
+
+    /// The same spec with setup errors going to `status`, a name for the
+    /// status file that still reaches it once the namespace hides its path.
+    #[must_use]
+    pub fn with_status(self, status: PathBuf) -> Self {
+        Self { status, ..self }
     }
 
     /// The token reference, if the session has one.
@@ -261,17 +326,21 @@ impl JailSpec {
         if let (Some(token), Some(value)) = (&self.token, token_value) {
             env.push((token.var.clone(), value));
         }
-        let (read, write, cwd) = match &self.handles {
-            Some(h) => (h.read.clone(), h.write.clone(), h.cwd.clone()),
+        // The cwd goes by the handle `with_cwd` gave, opened inside the
+        // namespace, so `getcwd` names it there; else by name.
+        let (read, write) = match &self.handles {
+            Some(h) => (h.read.clone(), h.write.clone()),
             None => (
                 self.sandbox.read_roots().to_vec(),
                 self.sandbox.write_roots().to_vec(),
-                self.sandbox.cwd().clone(),
             ),
         };
         HelperRequest {
             status: self.status.clone(),
-            cwd,
+            cwd: self
+                .cwd
+                .clone()
+                .unwrap_or_else(|| self.sandbox.cwd().clone()),
             cpu_secs: limits.cpu().as_secs(),
             memory_bytes: limits.memory_bytes(),
             file_bytes: limits.file_bytes(),
@@ -285,6 +354,19 @@ impl JailSpec {
             args: self.args.clone(),
         }
     }
+}
+
+/// Pairs each asked path with what it resolved to.
+fn bind_all(groups: &[(&[PathBuf], &[Resolved])]) -> Vec<Bind> {
+    groups
+        .iter()
+        .flat_map(|(asked, resolved)| asked.iter().zip(resolved.iter()))
+        .map(|(asked, r)| Bind {
+            asked: asked.clone(),
+            real: r.real.clone(),
+            handle: r.handle.clone(),
+        })
+        .collect()
 }
 
 fn paths(field: &str, raw: &[String]) -> Result<Vec<PathBuf>, String> {
@@ -490,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_is_given_the_handles_not_the_names() {
+    fn the_helper_is_given_the_handles_and_the_namespace_every_bind() {
         let spec = JailSpec::parse(&good()).unwrap();
         let n = std::cell::Cell::new(10);
         let pinned = spec
@@ -506,8 +588,32 @@ mod tests {
         let fd = |n: u32| PathBuf::from(format!("/proc/self/fd/{n}"));
         assert_eq!(req.read, [fd(11), fd(12)]);
         assert_eq!(req.write, [fd(13)]);
-        assert_eq!(req.cwd, fd(14));
+        assert_eq!(req.cwd, Path::new("/srv/wt/c"), "the bind's name");
         assert_eq!(pinned.token().unwrap().file, fd(15));
+        let binds: Vec<_> = pinned
+            .binds()
+            .iter()
+            .map(|b| (b.asked.as_path(), b.handle.clone()))
+            .collect();
+        assert_eq!(
+            binds,
+            [
+                (Path::new("/usr"), fd(11)),
+                (Path::new("/lib"), fd(12)),
+                (Path::new("/srv/wt/c"), fd(13)),
+                (Path::new("/srv/wt/c"), fd(14)),
+            ]
+        );
+        assert!(spec.binds().is_empty(), "nothing to bind before resolve");
+        let moved = pinned.with_status(fd(16));
+        assert_eq!(moved.helper_request(None).status, fd(16));
+        assert_eq!(moved.cwd_pin().map(|b| b.handle.clone()), Some(fd(14)));
+        let entered = moved.with_cwd(fd(17));
+        assert_eq!(
+            entered.helper_request(None).cwd,
+            fd(17),
+            "the handle once given"
+        );
     }
 
     #[test]
