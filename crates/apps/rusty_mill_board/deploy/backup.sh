@@ -119,15 +119,22 @@ stage_intact() {
 
 # A network share can look empty on the first access after a long idle, and the mount check
 # still passes (the directory under it is always a mount point). For a local destination, wait
-# until the directory is really there before rsync tries to create the host folder in it.
-wait_for_dir() {
-    [[ $1 == /* ]] || return 0 # an rsync host:path target is not ours to stat
+# until the directory and the marker file (if one is required) are both visible, then refuse
+# before rsync or prune. A share that was never mounted stays refused after the last try.
+wait_for_share() {
+    local base=$1 marker=$2
+    [[ $base == /* ]] || [[ -n $marker ]] || return 0 # an rsync host:path target is not ours to stat
     local tries=${MILL_BOARD_BACKUP_WAIT_TRIES:-3} secs=${MILL_BOARD_BACKUP_WAIT_SECS:-10} i
     for ((i = 1; i <= tries; i++)); do
-        ls -- "$1" >/dev/null 2>&1 && [[ -d $1 ]] && return 0
+        # mountpoint passes for a bind of an empty local folder too: require a file only the real share holds.
+        if { [[ $base != /* ]] || { ls -- "$base" >/dev/null 2>&1 && [[ -d $base ]]; }; } &&
+            { [[ -z $marker ]] || [[ -f $marker && ! -L $marker ]]; }; then
+            return 0
+        fi
         ((i == tries)) || sleep "$secs"
     done
-    die "$1 is not visible after $tries tries (stale share?): not shipping"
+    [[ -z $marker || -f $marker && ! -L $marker ]] || die "$marker is not a regular file, so the destination is not the expected share: not shipping"
+    die "$base is not visible after $tries tries (stale share?): not shipping"
 }
 
 ship() {
@@ -135,7 +142,7 @@ ship() {
     # A mounted destination that is not mounted would fill the local disk under the mount point.
     local mnt=${MILL_BOARD_BACKUP_REQUIRE_MOUNT:-}
     [[ -z $mnt ]] || mountpoint -q -- "$mnt" || die "$mnt is not mounted: not shipping"
-    wait_for_dir "$base"
+    wait_for_share "$base" "${MILL_BOARD_BACKUP_REQUIRE_FILE:-}"
     # One subdirectory per host, so hosts sharing a destination never prune each other.
     local dest here there stage names listing n
     dest="$base/$(hostname -s)"

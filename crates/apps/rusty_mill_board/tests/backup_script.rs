@@ -51,6 +51,7 @@ impl Rig {
             .env("MILL_BOARD_BACKUP_DIR", self.local())
             .env("MILL_BOARD_BACKUP_KEEP", keep.to_string())
             .env("MILL_BOARD_BACKUP_DEST", self.dest())
+            .env("MILL_BOARD_BACKUP_WAIT_SECS", "0") // no real waiting unless a test asks
             .envs(extra.iter().copied())
             .output()
             .expect("bash")
@@ -298,6 +299,49 @@ fn a_destination_that_is_not_visible_is_waited_for_then_refused() {
 }
 
 #[test]
+fn the_destination_and_marker_appearing_together_are_waited_for() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let share = rig.root.join("share");
+    let marker = share.join(".beast-share");
+    let (share_s, marker_s) = (
+        share.to_str().expect("utf-8"),
+        marker.to_str().expect("utf-8"),
+    );
+    let env = [
+        ("MILL_BOARD_BACKUP_DEST", share_s),
+        ("MILL_BOARD_BACKUP_REQUIRE_FILE", marker_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "2"),
+    ];
+    // Never appears: refused on the marker, nothing created or shipped.
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not the expected share"));
+    assert!(!share.exists());
+
+    // The directory shows up first, the marker a moment later: the retry sees both.
+    let (d, m) = (share.clone(), marker.clone());
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::create_dir_all(&d).expect("share dir");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::write(m, "").expect("marker");
+    });
+    let slow = [
+        ("MILL_BOARD_BACKUP_DEST", share_s),
+        ("MILL_BOARD_BACKUP_REQUIRE_FILE", marker_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "6"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "1"),
+    ];
+    ok(&rig.run("ship", 1, None, &slow));
+    t.join().expect("thread");
+    assert!(
+        !pairs(&share.join(host())).is_empty(),
+        "shipped once both were visible"
+    );
+}
+
+#[test]
 fn an_absent_mount_is_refused() {
     let rig = Rig::new();
     snap(&rig, 1);
@@ -465,4 +509,46 @@ fn a_staging_directory_with_the_right_count_but_the_wrong_names_never_prunes() {
         there,
         "every off-host copy survives"
     );
+}
+
+#[test]
+fn a_missing_marker_file_is_refused_and_a_present_one_ships() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let marker = rig.root.join(".beast-share");
+    let env = [(
+        "MILL_BOARD_BACKUP_REQUIRE_FILE",
+        marker.to_str().expect("utf-8"),
+    )];
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not the expected share"));
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
+    fs::create_dir(&marker).expect("dir");
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success(), "a directory is not a marker");
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
+    fs::remove_dir(&marker).expect("rm dir");
+    fs::write(&marker, "").expect("marker");
+    ok(&rig.run("ship", 1, None, &env));
+    assert!(
+        !pairs(&dest_host(&rig)).is_empty(),
+        "shipped once the marker exists"
+    );
+}
+
+#[test]
+fn a_symlinked_marker_is_refused() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let target = rig.root.join("target");
+    fs::write(&target, "").expect("target");
+    let marker = rig.root.join(".beast-share");
+    std::os::unix::fs::symlink(&target, &marker).expect("symlink");
+    let env = [(
+        "MILL_BOARD_BACKUP_REQUIRE_FILE",
+        marker.to_str().expect("utf-8"),
+    )];
+    assert!(!rig.run("ship", 1, None, &env).status.success());
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
 }
