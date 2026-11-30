@@ -1525,7 +1525,10 @@ mod tests {
             .save_lens_review("b", &job(lost.posted.clone(), lost.unsure))
             .expect("save");
         // Restart: the abandoned job reruns and its new post is answered.
-        let mut store = orch_store::Store::open(&d).expect("reopen");
+        let mut store = crate::test_lock::retry_locked(|| {
+            orch_store::Store::open(&d).map_err(|e| e.to_string())
+        })
+        .expect("reopen");
         store
             .save_lens_review("b", &job(vec![MsgId(43)], false))
             .expect("rerun");
