@@ -271,6 +271,7 @@ Precise contracts used by this guide:
 | D287 | #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed | [stated] 2026-11-30 (1414) |
 | D288 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
 | D289 | #1414: the lessons remind-me client is http to loopback only for now; https (adding `rusty_tls` to rusty_orch) is ask-first and waits for the live-run step | [default] 2026-11-30 (1414) |
+| D290 | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
 
 ## D1. Lenses, not stages
 
@@ -2726,3 +2727,17 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 2. Any error after the first request byte is written (write, read, timeout, a response that does not parse) is **possibly sent**: the row stays `pending` and is only looked up later, never resent.
 3. The lookup confirms only a memory tagged with the exact `lesson:<T>:<I>:<N>:<trigger>` key; several matches are `failed`, fail closed. An `unsure`, `unsent` or `failed` lesson makes `rusty_orch lessons` exit 1.
 *Why.* Only the client knows whether a request byte left; making that the unsent line keeps write-ahead protection and never retries after a possible send.
+
+## D290. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
+
+**Decision.** Asked whether re-running an ended agent block should resume its saved conversation or start clean, Nano chose option C, "Ask on each re-run". The re-run key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone and says why. The choice is one `resume: bool` field on the re-run request to orch, not a stored setting. The re-run itself is D338 (agent blocks re-run through orch and the profile, never by argv replay). This is not approval of the design or of any paid run.
+
+**Why.** Whether the agent remembers its conversation is something Nano sees, and the right answer depends on the run; a per-request field keeps it reversible.
+
+**Rejected.** Always resume; always clean.
+
+**Tag.** [stated] · remind-me: mem_f230e1bab258417b90c1b03fa0e7fdd0
+
+**Key.** lel:1635:rerun-ask-resume-or-clean
+
+**Source.** Nano, tap on option C of the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" in the Mill_Board project thread, decision message `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, 2026-11-30T18:24Z, relayed by the coordinator; D338; `1635-agent-block-rerun-design.md` § 5 (PR #2015, draft). Numbered D290 on the branch where D289 is the highest; renumber on merge if open PRs hold D290.
