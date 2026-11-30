@@ -1,5 +1,5 @@
 //! The Survey lens's pass in `lens run` (#1456; D299, D300, D302,
-//! D~lel:1456:survey-provider-split, D~lel:1456:survey-base-tree-read):
+//! D313, D~lel:1456:survey-base-tree-read):
 //! when the config has a `survey` entry, one pass per run, before the
 //! ordinary passes, through the lens's own BBP session.
 //!
