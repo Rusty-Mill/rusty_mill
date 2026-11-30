@@ -39,8 +39,9 @@ before the agent's code runs (mux-hosted-agents-design.md §2 step 5, §4).
   As a further check, every part of a resolved path must be owned by root
   or the launcher's user, every directory above it must be writable by no
   one else unless sticky, and the token file must have exactly one link.
-- One exception to the owner rule (LEL D278): a read root whose real path
-  is exactly the directory of `/etc/resolv.conf`'s real path, which the
+- One exception to the owner rule (LEL
+  `lel:1318:jail-reads-resolver-config`): a read root whose real path is exactly
+  the directory of `/etc/resolv.conf`'s real path, which the
   launcher works out itself, may belong to a system account (uid 1 to
   999) if no group or other can write it. That directory alone is exempt:
   its ancestors keep the full rule, and write roots, the cwd and the token

@@ -614,7 +614,8 @@ pub struct JailInputs<'a> {
 /// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
 /// fd 4 so the agent's tools can't reach it. The resolver config's directory is
-/// read too when no root covers it (D278, [`resolver_root`]). Its RLIMIT_AS is only a backstop:
+/// read too when no root covers it (LEL `lel:1318:jail-reads-resolver-config`,
+/// [`resolver_root`]). Its RLIMIT_AS is only a backstop:
 /// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
@@ -714,8 +715,9 @@ impl Drop for ClaudeConfig {
     }
 }
 
-/// The read root name resolution needs (D278): the directory of the
-/// resolver config's real path `resolv` when no root in `read` covers it,
+/// The read root name resolution needs (LEL
+/// `lel:1318:jail-reads-resolver-config`): the directory of the resolver
+/// config's real path `resolv` when no root in `read` covers it,
 /// else none. The directory, not the file: systemd-resolved replaces its
 /// stub by rename, and a Landlock rule on a file keeps the old inode.
 /// Without it the CLI can't resolve the API's host (`EAI_AGAIN`).

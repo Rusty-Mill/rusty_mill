@@ -11,7 +11,8 @@
 //! or `allow_always` only when there is no `allow_once`; with neither the
 //! request is cancelled. The log shows the agent's updates, each permission
 //! request and orch's answer, refused requests, and how the turn ended: its
-//! usage and stop, or the error that ended it (D279), so it is never empty. In
+//! usage and stop, or the error that ended it (LEL
+//! `lel:1318:acp-log-records-turn-error`), so it is never empty. In
 //! v0 the jail confines and the agent's built-in tools stay on (D101, D187):
 //! a permission prompt is not a boundary.
 //!
@@ -270,8 +271,9 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
         let Err(e) = ended else {
             return ended;
         };
-        // D279: the error goes to the log too, so a failed turn still shows
-        // why; a log that can't take it is reported with the error.
+        // LEL `lel:1318:acp-log-records-turn-error`: the error goes to the
+        // log too, so a failed turn still shows why; a log that can't take it
+        // is reported with the error.
         let line = self.render.error(&e);
         match self.log(&line) {
             Ok(()) => Err(e),
@@ -511,7 +513,8 @@ impl Render {
         self.line(&format!("[refused] {}: not offered", clean(method, false)))
     }
 
-    /// The line for an error that ended the turn (D279).
+    /// The line for an error that ended the turn (LEL
+    /// `lel:1318:acp-log-records-turn-error`).
     pub fn error(&mut self, e: &TurnError) -> String {
         self.line(&format!("[error] {}", clean(&e.to_string(), false)))
     }

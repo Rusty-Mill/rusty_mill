@@ -370,7 +370,8 @@ fn a_malformed_line_or_an_error_answer_fails_the_turn() {
         ))
     );
     agent.join().expect("agent");
-    // D279: the error that ended the turn is in the log.
+    // LEL `lel:1318:acp-log-records-turn-error`: the error that ended the
+    // turn is in the log.
     let log = String::from_utf8(log_of(c)).expect("utf-8");
     assert_eq!(
         log,

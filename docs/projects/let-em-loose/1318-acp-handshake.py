@@ -6,8 +6,9 @@ and `session/new`. It never sends `session/prompt`, so no model is asked.
 Run inside a delegated user scope (1318-toy-run.sh does it):
   systemd-run --user --scope -p Delegate=yes python3 -I 1318-acp-handshake.py \
       LEL_JAIL WORKDIR [READ_ROOT]...
-First, in the same jail, it checks that the API's host resolves (D278; a lookup,
-no request). It makes a child cgroup below its own with orch's 16 GiB `memory.max` (D274), a
+First, in the same jail, it checks that the API's host resolves
+(`lel:1318:jail-reads-resolver-config`; a lookup, no request). It makes a child
+cgroup below its own with orch's 16 GiB `memory.max` (D274), a
 scratch worktree in WORKDIR and a jail.json shaped like orch's (`builder/live.rs`
 `jail_file`). It passes only if the agent is still up, with no abort on stderr,
 5 s after `session/new`. Then it kills the
@@ -74,8 +75,10 @@ def remove_cgroup(cgroup: str) -> None:
 
 def resolver_root(read: list) -> list:
     """The resolver config's directory when no read root covers its real path, as
-    orch adds it (`builder/live.rs` `resolver_root`, D278). On Fedora it is
-    /run/systemd/resolve; without it the CLI can't resolve the API (EAI_AGAIN)."""
+    orch adds it (`builder/live.rs` `resolver_root`,
+    `lel:1318:jail-reads-resolver-config`). On Fedora it is
+    /run/systemd/resolve; without it the CLI can't resolve the API
+    (EAI_AGAIN)."""
     if not os.path.exists("/etc/resolv.conf"):
         return []
     real = os.path.realpath("/etc/resolv.conf")
@@ -85,8 +88,9 @@ def resolver_root(read: list) -> list:
 
 
 def dns_check(jail: str, work: str, own: str, wt: str, cfg: str, extra: list) -> None:
-    """D278: inside the builder's jail, resolve the API's host with node's
-    `dns.lookup` (getaddrinfo, as the CLI does). No request is sent, so it is free."""
+    """`lel:1318:jail-reads-resolver-config`: inside the builder's jail, resolve the
+    API's host with node's `dns.lookup` (getaddrinfo, as the CLI does). No
+    request is sent, so it is free."""
     status, spec_path, err_path = (os.path.join(work, n) for n in ("dns-status", "dns.json", "dns-stderr"))
     open(status, "w").close()
     cgroup = capped_cgroup(own, "dns-check")

@@ -91,8 +91,9 @@ fn pin(path: &Path) -> Result<Resolved, String> {
     Ok(pinned)
 }
 
-/// [`pin`] for a read root. The one difference (LEL D278): when the root
-/// resolves to exactly `resolver`, the directory of the resolver config,
+/// [`pin`] for a read root. The one difference (LEL
+/// `lel:1318:jail-reads-resolver-config`): when the root resolves to exactly
+/// `resolver`, the directory of the resolver config,
 /// that directory alone may belong to a system account (see [`part_ok`]).
 /// systemd-resolved owns its runtime directory, and without it the agent
 /// can't resolve its model's host.
@@ -160,8 +161,9 @@ struct Part {
 
 /// Whether `part` of the resolved path `real` is safe: no symlink, owned
 /// by root or `me`, and, above `real`, writable by no one else unless
-/// sticky (ADR-0022). The one exception (LEL D278) is `real` itself when it
-/// is `exempt`, the resolver directory of a read root: it may belong to a
+/// sticky (ADR-0022). The one exception (LEL
+/// `lel:1318:jail-reads-resolver-config`) is `real` itself when it is `exempt`,
+/// the resolver directory of a read root: it may belong to a
 /// system account (uid 1 to [`SYS_UID_MAX`]) if no group or other can write
 /// it. Its ancestors keep the full rule.
 fn part_ok(part: &Path, real: &Path, seen: Part, me: u32, exempt: Option<&Path>) -> bool {
