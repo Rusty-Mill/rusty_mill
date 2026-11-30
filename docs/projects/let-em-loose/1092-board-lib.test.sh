@@ -71,6 +71,7 @@ EXP=$(unit_expected "$SU" "$S" "$B" "$LX" "$DD")
 X="{ path=$B/rusty_mill_board ; argv[]=$B/rusty_mill_board ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
 show() {   # show [KEY=VALUE overrides...]: `systemctl show` of the unit as this script installs it
   local base="LoadState=loaded
+NeedDaemonReload=no
 FragmentPath=$SU
 DropInPaths=$SU.d/lel.conf
 User=mill-board
@@ -101,6 +102,10 @@ printf '%s\n' '#  SPDX-License-Identifier: LGPL-2.1-or-later' '# Abort a stuck s
 ok uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # unchanged stock file
 no uec 0 "$(show "DropInPaths=$VD")"                                        # without this script's drop-in
 VFAIL=1; no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"; VFAIL=          # stock body, but the read failed
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf" NeedDaemonReload=yes)"    # stock on disk, loaded state stale
+no uec 1 "$(show "DropInPaths=$VD $SU.d/lel.conf" NeedDaemonReload=yes)"    # same after install
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf" | sed /^NeedDaemonReload=/d)"   # staleness not reported
+ok uec 0 "$(show NeedDaemonReload=yes)"                                     # stale state alone changes nothing compared
 no uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/20-other.conf $SU.d/lel.conf")"
 no uec 0 "$(show "DropInPaths=/etc/systemd/system/service.d/10-timeout-abort.conf $SU.d/lel.conf")"
 printf '%s\n' '[Service]' 'TimeoutStopFailureMode=abort' 'ExecStartPre=/bin/true' >"$VFX"
@@ -110,7 +115,7 @@ no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # sa
 : >"$VFX"
 no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # same path, empty
 printf '%s\n' '[Service]' 'TimeoutStopFailureMode=abort' >"$VFX"
-eq "$(cd "$T" && touch a b && drop_vendor "* $VD")" "*" "drop-in paths split literally, no pathname expansion"
+eq "$(cd "$T" && touch a b && drop_vendor "* $VD" 1)" "*" "drop-in paths split literally, no pathname expansion"
 no uec 0 "$(show FragmentPath=/usr/lib/systemd/system/mill-board.service)"
 no uec 0 "$(show User=root)"
 # D132: the unit may not change the service's groups; the account check alone would miss these
