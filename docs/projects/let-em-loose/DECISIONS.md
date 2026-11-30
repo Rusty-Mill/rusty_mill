@@ -285,6 +285,7 @@ Precise contracts used by this guide:
 | D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D~lel:1456:baseline-skip-matching | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
 | D~lel:1456:seal-output-and-admission | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
+| D~lel:1456:profile-set-read | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2890,8 +2891,20 @@ This narrows D275's rule that Survey's providers must be CLI ones (approved with
 2. The seal takes the seed task's `baseline` from its accepted candidates' `base`. The host holds that equal to the pinned baseline when `protected` is set (addendum § Protected test paths). Differing bases fail closed.
 3. Design-builder admission is a precondition in `rusty_orch builder` (`builder/live.rs`), checked before the pure `orch_lens::builder::admit`, which is unchanged (no new `Refusal` variant). It applies to builders on claims outside the `tests` domain; tests-claim builders (seed work) skip it. A failure is reported as `intent_unsealed`, or as the seal failure, in orch's admission report.
 4. Admission needs the real task's pinned baseline before any candidate exists, so it waits on a verified baseline lookup (the open `bbp baseline` escalation). An operator-stated baseline must not feed this gate. Until then the lookup sits behind a seam that is faked in tests, and the gate is not enabled.
+**Amended.** Item 4: the verified lookup is `bbp profile-set` (D~lel:1456:profile-set-read). Admission and the seal read `baseline` and `protected` from it; the faked seam is replaced and the gate is enabled once 5c lands.
 **Why.** The design says no orch-store schema, and D297 already authenticates seals by recomputing them from BBP. Keeping `admit` pure and unchanged avoids an orch-lens API change. Candidate `base` is enforced by the host, so the seal needs no lookup; admission before any candidate does.
 **Rejected.** An orch-store seal record. A new `Refusal` variant in orch-lens. Trusting an operator-stated baseline at admission.
 **Tag.** [default] · remind-me: mem_5d100b7c791947129d4814de9ce389b3
 **Key.** lel:1456:seal-output-and-admission
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 3. D295, D296, D297; `rusty_bbp/src/record.rs` (`Candidate.base`); `orch-lens/src/builder.rs`; `rusty_orch/src/builder/live.rs`.
+
+## D~lel:1456:profile-set-read. #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths`
+
+**Decision.** Nano chose option a).
+1. **`bbp profile-set --dir D --task T`.** A new read-only host command. It loads the task's frozen profile set through `profiles::load(dir, task, profile_digest)`, so the digest is checked, and prints `{"baseline": str|null, "protected": [..], "test_paths": [..], "profiles": [{"name", "args"}]}`. It never prints env values, and it leaves out the other fields (`program`, `read_roots`, `limits`, `tree`, `erosion`). It exits non-zero, with nothing on stdout, for an unknown task, a missing profile set or a digest mismatch. orch reads `baseline` and `protected` from it for the Survey base call, `lens seal` and design-builder admission.
+2. **One glob grammar.** `path_matches` and its helpers move unchanged into a new `rusty_bbp::paths`. The host re-exports them, so its call sites are unchanged, and orch matches `protected` with the same code the host uses (addendum § Protected test paths).
+**Why.** The frozen profile set is the only digest-checked source of `baseline` and `protected`. Leaving env values out keeps credentials out of orch's output and logs. One matcher can't drift from the host's (the card's recommendation reason).
+**Rejected.** b) Printing the whole profile set, env values included. c) Neither for now: the seal and admission gate would wait, and Survey would keep the unverified `--baseline` flag. Earlier: a narrower `bbp baseline` command (card withdrawn in favour of this one), an orch dependency on `rusty_bbp_host`, and orch parsing the profile file itself.
+**Tag.** [stated] · remind-me: mem_8e13b3485b334c50bb360462f1a3b6a4
+**Key.** lel:1456:profile-set-read
+**Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D281 and D290), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D~lel:1456:seal-output-and-admission item 4; closes Q~lel:1456:baseline-source. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.
