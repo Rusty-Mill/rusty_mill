@@ -334,7 +334,7 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
     for ns in NAMESPACES {
         let host = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap();
         let line = format!("ns.{ns}={}\n", host.display());
-        // The network stays the host's until gateway-only egress (D282).
+        // The network stays the host's until gateway-only egress (D290).
         assert_eq!(stdout.contains(&line), ns == "net", "{ns}: {log}");
     }
     let name = cgroup.file_name().unwrap().to_string_lossy();

@@ -47,7 +47,7 @@ before the agent's code runs (mux-hosted-agents-design.md §2 step 5, §4).
   Those #726 layers come later behind the same file (D104 item 7).
 - The mux socket is kept out by the environment, the fd rule, seccomp and
   Landlock, not yet by a mount namespace, so the "socket path doesn't
-  exist" test waits for that layer. **Update (#1412 S1, D282):** it has
+  exist" test waits for that layer. **Update (#1412 S1, D290):** it has
   that layer now. After the checks, the launcher enters user, mount, IPC
   and UTS namespaces and pivots into a read-only tmpfs root. Each pinned
   root and the cwd are bound into it at their checked paths, and only

@@ -9,7 +9,7 @@
 //!
 //! The user namespace maps only this user, to itself, so files keep their
 //! owners. The network stays the host's until gateway-only egress lands
-//! with its model route (D282); a PID namespace needs an init to reap and
+//! with its model route (D290); a PID namespace needs an init to reap and
 //! forward signals and is a slice of its own.
 
 use std::ffi::CString;
