@@ -197,10 +197,25 @@ impl JailSpec {
         &self,
         real: impl Fn(&Path) -> Result<Resolved, String>,
     ) -> Result<Self, String> {
-        let all = |roots: &[PathBuf]| roots.iter().map(|r| real(r)).collect::<Result<Vec<_>, _>>();
+        self.resolve_roots(&real, &real)
+    }
+
+    /// [`Self::resolve`], resolving read roots with `read` and everything
+    /// else (write roots, `cwd`, the token) with `real`.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub fn resolve_roots(
+        &self,
+        real: impl Fn(&Path) -> Result<Resolved, String>,
+        read: impl Fn(&Path) -> Result<Resolved, String>,
+    ) -> Result<Self, String> {
+        let all = |roots: &[PathBuf], f: &dyn Fn(&Path) -> Result<Resolved, String>| {
+            roots.iter().map(|r| f(r)).collect::<Result<Vec<_>, _>>()
+        };
         let (read, write, cwd) = (
-            all(self.sandbox.read_roots())?,
-            all(self.sandbox.write_roots())?,
+            all(self.sandbox.read_roots(), &read)?,
+            all(self.sandbox.write_roots(), &real)?,
             real(self.sandbox.cwd())?,
         );
         let reals = |r: &[Resolved]| r.iter().map(|r| r.real.clone()).collect::<Vec<_>>();
