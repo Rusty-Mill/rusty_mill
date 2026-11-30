@@ -122,9 +122,12 @@ pub fn run(o: &Options) -> Result<String, String> {
     let taints = store
         .load_taints(&board)
         .map_err(|e| format!("taint table: {e}"))?;
+    // Lenses since removed or renamed still count as lenses, so a post of
+    // theirs with no taint entry reads as sensitive (D139).
+    let history = super::run::lens_history(&super::run::load_state(&store, &board)?);
     let child = Child::spawn(&o.bbp, &o.dir, &o.task, &lens.id)?;
     let mut seat = Session::new(&lens.id, child, &run_id()?).follow_every_domain();
-    seat.taint(&taints, &Default::default());
+    seat.taint(&taints, &history);
     seat.refresh(&config)?;
     let current = seat.brief()?;
     let cards = seat.cards(&config);
