@@ -35,7 +35,7 @@ pub struct Baseline {
     /// Why the run could not start, if it could not.
     #[rusty_serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Profiles `--baseline-skip` left out of this run (#1456, D295): seed
+    /// Profiles `--baseline-skip` left out of this run (#1456, D304): seed
     /// tests that are red at the base by design. Covered by the digest;
     /// never written when empty, so earlier baselines keep their bytes.
     #[rusty_serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -89,7 +89,7 @@ pub const BASE_SUITE: &str = "suite:base";
 /// The prefix of a test-suite profile, the only kind `--baseline-skip` may skip.
 pub const SUITE: &str = "suite:";
 
-/// `--baseline-skip PATTERNS` (#1456, D295, D~lel:1456:baseline-skip-matching): split `set` into the set the
+/// `--baseline-skip PATTERNS` (#1456, D304, D~lel:1456:baseline-skip-matching): split `set` into the set the
 /// base runs and the names it skips. PATTERNS is comma-separated profile
 /// names; a trailing `*` matches a name prefix. Fails closed: each pattern
 /// must match a profile, the set must have `protected` paths, `suite:base`
