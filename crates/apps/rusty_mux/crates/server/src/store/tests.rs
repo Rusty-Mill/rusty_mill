@@ -189,6 +189,35 @@ fn a_bad_manifest_is_an_error_and_can_be_set_aside() {
 }
 
 #[test]
+fn screens_saved_after_a_set_aside_open_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("rusty-mux-store-aside-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (manifest, block) = one_block();
+    let store = Store::open(dir.clone()).unwrap();
+    fs::write(dir.join(SESSIONS), b"not a slot file").unwrap();
+    assert!(store.load().is_err());
+    let aside = store.set_aside().unwrap();
+    assert!(
+        aside.join(KEYS).join(KEY_FILE).exists(),
+        "the backup keeps its key"
+    );
+    assert!(store.load().unwrap().is_none());
+    store
+        .save(1, &manifest, &[(block, screen(b"after"))])
+        .unwrap();
+    drop(store);
+    let again = Store::open(dir.clone()).unwrap();
+    assert_eq!(
+        again.load().unwrap().unwrap().screens.len(),
+        1,
+        "the new screen still opens"
+    );
+    drop(again);
+    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(aside).unwrap();
+}
+
+#[test]
 fn a_store_has_one_server_at_a_time() {
     let store = Scratch::new("lock");
     assert!(Store::open(store.0.dir.clone()).is_err(), "locked");

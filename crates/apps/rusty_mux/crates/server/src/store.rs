@@ -39,6 +39,9 @@ pub(crate) use record::{Manifest, Started};
 const SESSIONS: &str = "sessions.mmap";
 const LOCK: &str = "server.lock";
 const SCREEN: &str = "rtcp";
+/// The directory of the sealing key, and its file (C28).
+const KEYS: &str = "keys";
+const KEY_FILE: &str = "parking.key";
 const SPOOL: &str = "spool";
 const UPLOAD: &str = "upload";
 /// Saves between compactions of the engine's insert log.
@@ -85,7 +88,7 @@ impl Store {
             saves: 0,
             _lock: lock,
         };
-        let keys = crate::park::Keys::open(&dir.join("keys"))?;
+        let keys = crate::park::Keys::open(&dir.join(KEYS))?;
         Ok(Self {
             dir,
             keys: Arc::new(keys),
@@ -270,10 +273,14 @@ impl Store {
         let aside = make_private_dir(Path::new(&aside))?;
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
-            if name != LOCK {
+            if name != LOCK && name != KEYS {
                 fs::rename(self.dir.join(&name), aside.join(&name))?;
             }
         }
+        // The key stays with the live store, which goes on sealing under it,
+        // and a copy goes with the screens it sealed.
+        let kept = make_private_dir(&aside.join(KEYS))?;
+        fs::copy(self.dir.join(KEYS).join(KEY_FILE), kept.join(KEY_FILE))?;
         let path = self.dir.join(SESSIONS);
         inner.sessions = Some(Sessions::create(Vec::new(), &path).map_err(io::Error::other)?);
         Ok(aside)
