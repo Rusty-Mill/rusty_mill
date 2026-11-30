@@ -11,7 +11,7 @@
 # The report (~/lel-1319/report-<UTC>.txt) holds hardware facts, digests, counts and timings only (D243).
 #
 # Environment: LEL_SEED (default 1319), LEL_SCALES (default "0.1 1.0": the 1/10 slice and the one full
-# calibration tree, D246; only 0.1 and 1.0, each at most once), LEL_HOST (default baileyai), LEL_PROFILE
+# calibration tree, D246; only 0.1 and 1.0, each at most once), LEL_HOST (default ai, BaileyAi's `hostname -s`), LEL_PROFILE
 # (a lel-drive-stats/2 file; default profile otherwise), LEL_CHECK_ONLY=1 (run the pre-flight and stop).
 #
 # Step 0 is read-only: it creates, fetches and changes nothing, so pull before running (the runbook does).
@@ -43,7 +43,7 @@ for s in "${SCALES[@]}"; do
   seen="$seen$s "
 done
 [ "$(id -u)" != 0 ] || die "run as your user, not root"
-[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" = "${LEL_HOST:-baileyai}" ] || die "not on BaileyAi (set LEL_HOST if its short name differs)"
+[ "$(hostname -s | tr '[:upper:]' '[:lower:]')" = "${LEL_HOST:-ai}" ] || die "not on BaileyAi (set LEL_HOST if its short name differs)"
 
 REPO_ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 SHA=$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)
@@ -102,7 +102,19 @@ for d in "$HOME_DIR" "$MANIFESTS" "$TREES"; do
 done
 (set -o noclobber && : >"$REPORT") || die "$REPORT appeared since the pre-flight"
 src=$(findmnt -no SOURCE -T "$DATA")
-disk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+# The physical disk(s) under the mount: a partition, LVM or dm-crypt source has no model of its own.
+# These facts are informational: if lsblk fails or finds nothing, the report says unknown and the run goes on.
+disks=$(lsblk -slnpo NAME,TYPE "$src" 2>/dev/null | awk '$2 == "disk" { print $1 }' | sort -u) || disks=""
+disk_fact() { # DEVICE: model, size, rotational flag and transport, each "unknown" when lsblk can't say
+  local pairs key value out=""
+  pairs=$(lsblk -dnPo MODEL,SIZE,ROTA,TRAN "$1" 2>/dev/null) || pairs=""
+  for key in MODEL SIZE ROTA TRAN; do
+    value=$(sed -n "s/.*$key=\"\([^\"]*\)\".*/\1/p" <<<"$pairs" | sed 's/ *$//')
+    out+="${out:+ }${key,,}=${value:-unknown}"
+  done
+  echo "$out"
+}
+disk_facts() { local d out=""; for d in ${disks:-$src}; do out+="${out:+; }$(disk_fact "$d")"; done; echo "$out"; }
 # The mount path stays on this terminal. The report names the mount by its role, and keeps only mount
 # options that change I/O behaviour: raw options can carry hosts, addresses or user names.
 echo "data mount (shown here only, not in the report): $(findmnt -no TARGET -T "$DATA")"
@@ -120,7 +132,7 @@ io_options() { tr ',' '\n' | grep -E '^(noatime|relatime|strictatime|lazytime|no
   echo "data_mount: the data disk"
   echo "data_fstype: $(findmnt -no FSTYPE -T "$DATA")"
   echo "data_mount_io_options: $(findmnt -no OPTIONS -T "$DATA" | io_options)"
-  echo "data_disk: $(lsblk -dno MODEL,SIZE,ROTA,TRAN "/dev/${disk:-${src#/dev/}}" 2>/dev/null | tr -s ' ' || echo unknown)"
+  echo "data_disk: $(disk_facts)"
   echo "data_free_bytes_before: $free"
   echo "seed: $SEED"
 } | tee -a "$REPORT"
