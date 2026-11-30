@@ -86,6 +86,8 @@ impl Baseline {
 
 /// The brownfield seed suite, which characterises the base: never skipped.
 pub const BASE_SUITE: &str = "suite:base";
+/// The prefix of a test-suite profile, the only kind `--baseline-skip` may skip.
+pub const SUITE: &str = "suite:";
 
 /// `--baseline-skip PATTERNS` (#1456, D295, D~lel:1456:baseline-skip-matching): split `set` into the set the
 /// base runs and the names it skips. PATTERNS is comma-separated profile
@@ -118,6 +120,12 @@ pub fn skip(set: &ProfileSet, patterns: &str) -> Result<(ProfileSet, Vec<String>
         .iter()
         .cloned()
         .partition(|f| patterns.iter().any(|p| hits(p, &f.name)));
+    if let Some(f) = skipped.iter().find(|f| !f.name.starts_with(SUITE)) {
+        return Err(format!(
+            "--baseline-skip: {} is not a `{SUITE}` test profile; build and other profiles must pass at the base",
+            f.name
+        ));
+    }
     if let Some(f) = skipped.iter().find(|f| f.name == BASE_SUITE) {
         return Err(format!(
             "--baseline-skip: {} characterises the base and must pass there",
@@ -144,14 +152,21 @@ pub fn skip(set: &ProfileSet, patterns: &str) -> Result<(ProfileSet, Vec<String>
     ))
 }
 
-/// At least one path argument, and every one inside `protected`.
+/// At least one path argument, and every one a normal relative path
+/// inside `protected`: a glob match alone is no proof of containment,
+/// since `**` also consumes `..`.
 fn protected_only(set: &ProfileSet, f: &crate::profiles::Profile) -> bool {
     let paths: Vec<&String> = f.args.iter().filter(|a| a.contains('/')).collect();
     !paths.is_empty()
         && paths.iter().all(|a| {
             let a = a.trim_end_matches('/');
-            set.protected.iter().any(|g| path_matches(g, a))
+            normal(a) && set.protected.iter().any(|g| path_matches(g, a))
         })
+}
+
+/// Relative, with no empty, `.` or `..` segment.
+fn normal(path: &str) -> bool {
+    path.split('/').all(|s| !matches!(s, "" | "." | ".."))
 }
 
 /// `<dir>/baseline/<sha256(task id)>.json`.
@@ -395,7 +410,7 @@ mod tests {
             ("*", "empty or bare"),
             ("suite:intent-b,", "empty or bare"),
             ("suite:intent-a", "only protected test paths"),
-            ("build-tests", "only protected test paths"),
+            ("build-tests", "is not a `suite:` test profile"),
         ] {
             let e = skip(&s, patterns).unwrap_err();
             assert!(
@@ -420,6 +435,32 @@ mod tests {
         assert!(skip(&only, "suite:intent-b")
             .unwrap_err()
             .contains("no profile would run"));
+        let build = set(
+            &[
+                (
+                    "build-tests",
+                    &["tests/frozen/intent.rs", "-o", ".bbp-tests/x"],
+                ),
+                (
+                    "suite:intent-escape",
+                    &["tests/frozen/../../scripts/check.sh"],
+                ),
+                ("suite:intent-dot", &["tests/frozen/./a.rs"]),
+                ("suite:base", &["tests/frozen/base.rs"]),
+            ],
+            &["tests/frozen/**"],
+        );
+        assert!(skip(&build, "build-tests")
+            .unwrap_err()
+            .contains("build and other profiles must pass"));
+        for p in ["suite:intent-escape", "suite:intent-dot"] {
+            assert!(
+                skip(&build, p)
+                    .unwrap_err()
+                    .contains("only protected test paths"),
+                "{p}"
+            );
+        }
         let open = set(&[("suite:intent-b", &["tests/frozen/b.rs"])], &[]);
         assert!(skip(&open, "suite:intent-b")
             .unwrap_err()
