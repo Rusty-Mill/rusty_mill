@@ -483,6 +483,10 @@ impl BaseTree {
         }
         let root = state.join("survey");
         std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        // git runs in the repo, so a relative state dir would land there.
+        let root = root
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", root.display()))?;
         let dir = repo.add_detached(&root.join("base"), commit)?;
         Ok(Self {
             repo,
@@ -950,6 +954,19 @@ mod tests {
             tree.dir().to_path_buf()
         };
         assert!(!dir.exists(), "removed on drop");
+        // A relative state dir is the runner's, not the repo's.
+        let cwd = std::env::current_dir().expect("cwd");
+        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(state.strip_prefix("/").expect("absolute temp dir"));
+        // A repo deeper than the runner's dir, so `..`s from it don't
+        // collapse to the same place.
+        let deep = root.join("1/2/3/4/5/6/7/8/9/10/11/12/repo");
+        std::fs::create_dir_all(&deep).expect("mkdir");
+        git(&deep, &["clone", "-q", repo.to_str().expect("utf-8"), "."]);
+        {
+            let tree = BaseTree::open(&deep, &relative, &commit).expect("relative state");
+            assert!(tree.dir().starts_with(state.canonicalize().expect("canon")));
+        }
         for (bad, why) in [
             ("abc", "not a full lowercase commit id"),
             (&commit.to_uppercase()[..], "not a full lowercase commit id"),
