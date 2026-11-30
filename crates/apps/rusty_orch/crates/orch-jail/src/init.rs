@@ -19,17 +19,31 @@
 //! can't be ignored; the init dies with the launcher (`PR_SET_PDEATHSIG`,
 //! plus a socketpair for a launcher that died before that was set), and
 //! orch's `cgroup.kill` ends all three.
+//!
+//! One hang-up is not a group signal: when the pty's master closes, the
+//! kernel sends `SIGHUP` to the session leader alone. That used to be the
+//! agent and is now the launcher, so the launcher passes a hang-up the
+//! kernel sent on to its process group, where only the agent acts on it.
 
 use std::io::{ErrorKind, Read};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use crate::spec::Net;
-use rusty_libc::signal::{SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGTERM, SIGTSTP, SIG_DFL, SIG_IGN};
-use rusty_libc::wait::{waitpid, wexitstatus, wifexited, wifsignaled, wtermsig};
+use rusty_libc::arch::Errno;
+use rusty_libc::signal::{
+    sigmask, signalfd, sigprocmask, SFD_CLOEXEC, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGQUIT,
+    SIGTERM, SIGTSTP, SIG_BLOCK, SIG_DFL, SIG_IGN, SIG_SETMASK,
+};
+use rusty_libc::wait::{waitpid, wexitstatus, wifexited, wifsignaled, wtermsig, WNOHANG};
 
 /// The signals the mux or the pty send the block's whole process group
 /// that would otherwise end or stop the launcher.
 const GROUP: [i32; 5] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
+
+/// `si_code` of a signal the kernel sent itself, such as a terminal's
+/// hang-up to its session leader; `kill` gives `SI_USER` (0) instead.
+const SI_KERNEL: i32 = 0x80;
 
 /// With `net` (and the forwarder's socketpair end, from
 /// [`crate::net::spawn`]), the init moves into the jail's network namespace
@@ -42,14 +56,19 @@ const GROUP: [i32; 5] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 /// A fork, or a signal setting, failed before the agent was started.
 pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     set_group(SIG_IGN)?;
+    // Blocked before the fork so the launcher can't miss the init's exit;
+    // the init restores the mask, so the agent inherits none of this.
+    let watched = sigmask(SIGHUP) | sigmask(SIGCHLD);
+    let mask = sigprocmask(SIG_BLOCK, watched).map_err(errno("blocking signals"))?;
     let (launcher, init_end) =
         UnixStream::pair().map_err(|e| format!("pairing with the jail's init: {e}"))?;
     let init = fork("the jail's init")?;
     if init != 0 {
         // `launcher` stays open until this process exits.
         drop((init_end, net));
-        std::process::exit(wait_for(init));
+        std::process::exit(supervise(init, watched));
     }
+    sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
     tie_to_launcher(&init_end)?;
     drop(init_end);
@@ -61,6 +80,74 @@ pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
         std::process::exit(reap_until(agent));
     }
     set_group(SIG_DFL)
+}
+
+/// The launcher's life: waits for the init and returns its status, passing
+/// on the terminal's hang-up. If it can't watch for signals it says so and
+/// just waits.
+fn supervise(init: i32, watched: u64) -> i32 {
+    watch(init, watched).unwrap_or_else(|e| {
+        eprintln!("lel-jail: {e}");
+        wait_for(init)
+    })
+}
+
+fn watch(init: i32, watched: u64) -> Result<i32, String> {
+    // SAFETY: SIG_DFL installs no code to run. SIGHUP stays blocked, so a
+    // hang-up queues for the signalfd instead of ending the launcher.
+    unsafe { rusty_libc::signal::signal(SIGHUP, SIG_DFL) }
+        .map_err(errno("watching for a hang-up"))?;
+    let fd = signalfd(-1, watched, SFD_CLOEXEC).map_err(errno("watching for a hang-up"))?;
+    // SAFETY: the kernel just returned `fd`, and nothing else owns it.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    loop {
+        if let Some(code) = exited(init)? {
+            return Ok(code);
+        }
+        let (signo, code) = next_signal(&fd)?;
+        if is_hangup(signo, code) {
+            // The launcher's own copy comes back as SI_USER and is dropped;
+            // the init ignores it.
+            rusty_libc::process::kill(0, SIGHUP).map_err(errno("passing on the hang-up"))?;
+        }
+    }
+}
+
+/// The init's status once it has exited.
+fn exited(init: i32) -> Result<Option<i32>, String> {
+    match waitpid(init, WNOHANG) {
+        Ok((0, _)) => Ok(None),
+        Ok((_, status)) => Ok(Some(exit_code(status))),
+        Err(e) if e == Errno::EINTR => Ok(None),
+        Err(e) => Err(format!("waiting for the init: {}", std::io::Error::from(e))),
+    }
+}
+
+/// The next signal's number and `si_code`, from a blocking signalfd.
+fn next_signal(fd: &OwnedFd) -> Result<(u32, i32), String> {
+    let mut info = [0u8; 128];
+    loop {
+        match rusty_libc::fd::read(fd.as_raw_fd(), &mut info) {
+            Ok(128) => break,
+            Ok(n) => return Err(format!("a signalfd read of {n} bytes")),
+            Err(e) if e == Errno::EINTR => continue,
+            Err(e) => return Err(format!("reading signals: {}", std::io::Error::from(e))),
+        }
+    }
+    let word = |at: usize| [info[at], info[at + 1], info[at + 2], info[at + 3]];
+    // `ssi_signo` and `ssi_code` of `struct signalfd_siginfo`.
+    Ok((u32::from_ne_bytes(word(0)), i32::from_ne_bytes(word(8))))
+}
+
+/// Whether a signal is the terminal's hang-up: `SIGHUP` from the kernel,
+/// not one a process sent the group, which reaches the agent already.
+fn is_hangup(signo: u32, code: i32) -> bool {
+    signo == SIGHUP.unsigned_abs() && code == SI_KERNEL
+}
+
+/// Maps an errno to an error with `what` for context.
+fn errno(what: &'static str) -> impl Fn(Errno) -> String {
+    move |e| format!("{what}: {}", std::io::Error::from(e))
 }
 
 /// Makes the init die with the launcher, whatever ends it.
@@ -150,8 +237,22 @@ fn exit_code(status: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code, launcher_alive};
+    use super::{exit_code, is_hangup, launcher_alive, SI_KERNEL};
+    use rusty_libc::signal::{SIGCHLD, SIGHUP};
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn only_the_kernels_hang_up_is_passed_on() {
+        assert!(
+            is_hangup(SIGHUP as u32, SI_KERNEL),
+            "the terminal's hang-up"
+        );
+        assert!(
+            !is_hangup(SIGHUP as u32, 0),
+            "a group SIGHUP already reaches the agent"
+        );
+        assert!(!is_hangup(SIGCHLD as u32, SI_KERNEL), "not a hang-up");
+    }
 
     #[test]
     fn the_init_goes_on_only_while_the_launcher_holds_its_end() {
