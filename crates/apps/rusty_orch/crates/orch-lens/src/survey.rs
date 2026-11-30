@@ -12,7 +12,7 @@
 //! `max_claims` base claims and logs whatever it drops. Posting and reading
 //! the board are the shell's job.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusty_bbp::claims::DOMAIN_CAP;
 use rusty_bbp::record::FRAGMENT_CAP;
@@ -33,7 +33,7 @@ pub const MAX_ITEMS: usize = 200;
 const LINE: &str = "line/";
 const BASE: &str = "base/";
 
-/// The intent section a line came from; metadata only, not identity.
+/// The intent section a line came from: half of its coverage key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     Always,
@@ -52,6 +52,16 @@ impl Section {
             _ => None,
         }
     }
+
+    /// The section's name in a coverage key.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Never => "never",
+            Self::Examples => "examples",
+            Self::Targets => "targets",
+        }
+    }
 }
 
 /// One intent line.
@@ -63,13 +73,21 @@ pub struct Line {
 }
 
 impl Line {
-    /// The ref fragment that names this line: `line/<sha256 hex of the id>`.
+    /// Survey's coverage key, `<section>/<id>`: a line that moves section
+    /// is a new key, so evidence never crosses sections. D178's own uses
+    /// keep the bare `id`.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.section.name(), self.id)
+    }
+
+    /// The ref fragment that names this line: `line/<sha256 hex of the key>`.
     pub fn fragment(&self) -> String {
-        format!("{LINE}{}", Sha256::of(self.id.as_bytes()).hex())
+        format!("{LINE}{}", Sha256::of(self.key().as_bytes()).hex())
     }
 }
 
-/// The intent's lines in order, and the texts seen twice (kept once).
+/// The intent's lines in order, and the texts seen twice in one section
+/// (kept once).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lines {
     pub lines: Vec<Line>,
@@ -82,11 +100,14 @@ pub struct Lines {
 ///
 /// # Errors
 ///
-/// Any other line shape inside those blocks, quoting it: the pass fails
-/// closed rather than seed a partial line set.
+/// Any other line shape inside those blocks, a section key with an inline
+/// value, the same text in two sections, or both `example` and `examples`,
+/// quoting the line: the pass fails closed rather than seed a partial or
+/// ambiguous line set.
 pub fn lines(intent: &str) -> Result<Lines, String> {
     let mut out = Lines::default();
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<String, Section> = BTreeMap::new();
+    let mut example_keys = BTreeSet::new();
     let mut section = None;
     for raw in intent.lines() {
         let trimmed = raw.trim();
@@ -94,25 +115,54 @@ pub fn lines(intent: &str) -> Result<Lines, String> {
             continue;
         }
         if !raw.starts_with([' ', '\t']) {
-            section = top_key(trimmed).and_then(Section::of);
+            section = top_level(trimmed)?;
+            if section == Some(Section::Examples) {
+                example_keys.insert(trimmed.trim_end_matches(':').trim().to_owned());
+            }
+            if example_keys.len() > 1 {
+                return Err("the intent has both `example` and `examples`; use one".to_owned());
+            }
             continue;
         }
         let Some(s) = section else { continue };
         let id = item(s, trimmed)
             .ok_or_else(|| format!("intent line {trimmed:?} is not a {s:?} item"))?;
-        if seen.insert(id.clone()) {
-            out.lines.push(Line { id, section: s });
-        } else {
-            out.doubled.push(id);
+        match seen.get(&id) {
+            None => {
+                seen.insert(id.clone(), s);
+                out.lines.push(Line { id, section: s });
+            }
+            Some(&first) if first == s => out.doubled.push(id),
+            Some(&first) => {
+                return Err(format!(
+                    "intent line {id:?} is under both {} and {}",
+                    first.name(),
+                    s.name()
+                ))
+            }
         }
     }
     Ok(out)
 }
 
-/// `key` for a top-level `key:` line that opens a block (nothing after the
-/// colon).
-fn top_key(line: &str) -> Option<&str> {
-    line.strip_suffix(':').filter(|k| !k.contains(':'))
+/// The section a top-level line opens, or `None` for any other key.
+///
+/// # Errors
+///
+/// A section key with anything after its colon (`always: [a]`, say): its
+/// items would otherwise vanish from the line set, so it fails closed.
+fn top_level(line: &str) -> Result<Option<Section>, String> {
+    let Some((key, rest)) = line.split_once(':') else {
+        return Ok(None);
+    };
+    match (Section::of(key.trim()), rest.trim().is_empty()) {
+        (Some(s), true) => Ok(Some(s)),
+        (Some(_), false) => Err(format!(
+            "intent line {line:?} gives {:?} an inline value; list its items on their own lines",
+            key.trim()
+        )),
+        (None, _) => Ok(None),
+    }
 }
 
 /// The line id of one item inside a section block, if its shape fits.
@@ -458,7 +508,7 @@ fn claim(s: &Shape, refs: Vec<Ref>) -> Post {
 mod tests {
     use super::*;
 
-    const INTENT: &str = "id: dedup-manager\ngoal: find duplicates\ntargets:\n  first_full_scan: at most 30 minutes per TB\n  ui_responsive_during_scan: true\nalways:\n  - nothing moves until Nano confirms\n  # a comment\n\nnever:\n  - lose the last copy of any file\n  - nothing moves until Nano confirms\nexamples:\n  - same name, different bytes -> not a duplicate\ntaste: pending\n";
+    const INTENT: &str = "id: dedup-manager\ngoal: find duplicates\ntargets:\n  first_full_scan: at most 30 minutes per TB\n  ui_responsive_during_scan: true\nalways:\n  - nothing moves until Nano confirms\n  # a comment\n  - nothing moves until Nano confirms\n\nnever:\n  - lose the last copy of any file\nexamples:\n  - same name, different bytes -> not a duplicate\ntaste: pending\n";
 
     fn ids(l: &Lines) -> Vec<&str> {
         l.lines.iter().map(|l| l.id.as_str()).collect()
@@ -500,6 +550,42 @@ mod tests {
             let e = lines(intent).unwrap_err();
             assert!(e.contains(bad), "{bad:?} not in {e:?}");
         }
+    }
+
+    #[test]
+    fn a_section_with_an_inline_value_fails_closed() {
+        for intent in [
+            "always: never lose a copy\n",
+            "never: [follow links]\n",
+            "examples: []\n",
+            "targets: {p95: 2s}\n",
+            "goal: x\nalways :  - a\n",
+        ] {
+            let e = lines(intent).unwrap_err();
+            assert!(e.contains("inline value"), "{intent:?}: {e:?}");
+        }
+        assert!(lines("goal: keep: it\nalways:\n  - a\n").is_ok());
+    }
+
+    #[test]
+    fn the_same_text_in_two_sections_fails_closed() {
+        let e = lines("always:\n  - keep a copy\nnever:\n  - keep a copy\n").unwrap_err();
+        assert_eq!(
+            e,
+            "intent line \"keep a copy\" is under both always and never"
+        );
+        let e = lines("example:\n  - a -> b\nexamples:\n  - c -> d\n").unwrap_err();
+        assert!(e.contains("both `example` and `examples`"), "{e}");
+        assert!(lines("examples:\n  - a -> b\nexamples:\n  - c -> d\n").is_ok());
+    }
+
+    #[test]
+    fn the_coverage_key_carries_the_section() {
+        let always = &lines("always:\n  - keep a copy\n").unwrap().lines[0];
+        let never = &lines("never:\n  - keep a copy\n").unwrap().lines[0];
+        assert_eq!(always.id, never.id, "D178's id is the text alone");
+        assert_eq!(always.key(), "always/keep a copy");
+        assert_ne!(always.fragment(), never.fragment());
     }
 
     #[test]
