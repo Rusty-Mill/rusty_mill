@@ -80,11 +80,29 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def submit(number, head, *, enqueue=False, signer, call=github):
-    """Redeem one explicit, independently reviewed exact head. Never retry a mutation."""
+def submit(number, head, *, enqueue=False, signer, call=github, check_review=None, read_audited_rule=None):
+    """Verify or queue one exact head. Never retry an ambiguous mutation.
+
+    A trusted ingress must install the server-side review verifier. The verifier
+    must resolve the independent review identity, exact current head and any
+    unresolved findings or holds from authoritative records. It must never be
+    derived from a caller-supplied assertion. There is no production verifier
+    in this draft, so the write path is unavailable to any real caller.
+    A second server-only callback reads the current bypass-visible ruleset
+    from a trusted operator connection, never using the queue App token.
+    """
     require(type(number) is int and 1 <= number <= 999999999, "Invalid PR number")
     require(isinstance(head, str) and re.fullmatch(r"[a-f0-9]{40}", head), "Invalid commit SHA")
     require(type(enqueue) is bool, "Invalid enqueue flag")
+    if enqueue:
+        require(check_review is not None and check_review(number, head) is True,
+                "No trusted independent review clears this exact head")
+    require(read_audited_rule is not None, "Trusted ruleset read is unavailable")
+    audited = read_audited_rule()
+    require(isinstance(audited, dict) and audited.get("id") == RULESET
+            and audited.get("bypass_actors") == []
+            and isinstance(audited.get("updated_at"), str) and audited["updated_at"],
+            "No bypass-visible ruleset evidence")
     perms = PERMS if enqueue else dict.fromkeys(PERMS, "read")
     app_jwt = jwt(signer)
     app = call(app_jwt, "GET", "/app")
@@ -114,7 +132,12 @@ def submit(number, head, *, enqueue=False, signer, call=github):
                 "PR is not open, clean and pinned to the reviewed head on main")
         rule = call(token, "GET", f"{ROOT}/rulesets/{RULESET}")
         ref = rule.get("conditions", {}).get("ref_name", {})
-        require(rule.get("enforcement") == "active" and rule.get("bypass_actors") == []
+        # Narrow App tokens may omit bypass_actors. Omission is not proof of
+        # absence; match the independently read, bypass-visible policy.
+        policy_keys = ("id", "updated_at", "enforcement", "conditions", "rules")
+        require(all(rule.get(k) == audited.get(k) for k in policy_keys)
+                and rule.get("enforcement") == "active"
+                and ("bypass_actors" not in rule or rule["bypass_actors"] == [])
                 and ref.get("include") == ["~DEFAULT_BRANCH"] and ref.get("exclude") == [],
                 "Protected ruleset changed or cannot be verified")
         rules = rule.get("rules", [])
