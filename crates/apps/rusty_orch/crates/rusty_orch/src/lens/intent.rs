@@ -261,7 +261,9 @@ mod tests {
         "local": {"kind": "openai-http", "base_url": "http://127.0.0.1:8080/v1", "model": "m",
                   "context_tokens": 32768, "price": {"input": 0, "output": 0, "cached_input": 0}},
         "codex": {"kind": "codex-cli", "context_tokens": 200000,
-                  "price": {"input": 0, "output": 0, "cached_input": 0}}
+                  "price": {"input": 0, "output": 0, "cached_input": 0}},
+        "claude": {"kind": "claude-cli", "context_tokens": 200000,
+                   "price": {"input": 0, "output": 0, "cached_input": 0}}
       },
       "ceilings": {"experiment_usd": 1, "task_usd": 1, "task_calls": 10},
       "lenses": [
@@ -269,7 +271,7 @@ mod tests {
          "may_post": {"evidence": ["counter"]},
          "models": {"routine": ["codex"], "contested": ["codex"]}}
       ],
-      "intent": {"id": "intent", "prompt": "i", "providers": ["codex", "local"]}
+      "intent": {"id": "intent", "prompt": "i", "providers": ["claude", "local"]}
     }"#;
 
     #[derive(Default)]
@@ -373,7 +375,7 @@ mod tests {
             "# dropped: claim 12 was not shown\nbbp human --dir /srv/bbp --task dedup intent v2.md claims=msg:4 domains=storage\n"
         );
         let (who, q) = &models.asked[0];
-        assert_eq!(who.as_str(), "codex");
+        assert_eq!(who.as_str(), "claude");
         assert!(q.prefix.contains("intent prompt"));
         assert!(
             q.body.contains("# Draft revision\nalways: b") && q.body.contains("9 [scan] claim 9")
@@ -385,7 +387,7 @@ mod tests {
         let cards = [card(4, "real-data", DataClass::Sensitive)];
         let (out, models) = go(&cards, &[r#"{"claims": [4], "domains": []}"#], 10);
         let out = out.unwrap();
-        assert!(out.starts_with("# passed over codex"), "{out}");
+        assert!(out.starts_with("# passed over claude"), "{out}");
         assert_eq!(models.asked[0].0.as_str(), "local");
     }
 
