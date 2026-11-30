@@ -283,6 +283,7 @@ Precise contracts used by this guide:
 | D~lel:1456:intent-lens-config | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
 | D~lel:1456:survey-provider-split | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D275) | [stated] 2026-11-30 (#1456) |
 | D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
+| D~lel:1456:intent-call-toolless | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2871,3 +2872,12 @@ This narrows D275's rule that Survey's providers must be CLI ones (approved with
 **Tag.** [default] · remind-me: mem_52fb59b002be4255908918c2a7875d16
 **Key.** lel:1456:survey-base-tree-read
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 2 build question. D97, D99, D276.
+
+## D~lel:1456:intent-call-toolless. #1456: Survey's intent-line call uses only adapters that enforce a tool-less call
+
+**Decision.** Survey's intent-line call uses only providers whose adapter can enforce a tool-less call. This is a capability on the adapter, not a check on a provider's name. Other providers are skipped for that call and logged; they may still serve the base call. Config load refuses a `survey` entry that has no provider able to make the tool-less intent-line call, since that call runs on every task.
+**Why.** Under D~lel:1456:survey-provider-split the intent-line call is brief-only. An adapter with no tool-less mode could read the operator's checkout, which breaks that premise and the filtered-view rule (D138). Skipping per call keeps such providers usable for the base call; refusing a config that can never seed fails early.
+**Rejected.** Refusing such providers in `survey.providers` at config load, which would also bar them from the base call. Trusting `Tools::None` on an adapter that ignores it.
+**Tag.** [default] · remind-me: mem_7f3680fe1c314c7fad4b0fe5f0b3e3fa
+**Key.** lel:1456:intent-call-toolless
+**Source.** let-em-loose-expert, 2026-11-30, PR #2024 Codex P2 on `lens/survey.rs:157`. D~lel:1456:survey-provider-split, D138, `orch-codex/src/lens.rs`.
