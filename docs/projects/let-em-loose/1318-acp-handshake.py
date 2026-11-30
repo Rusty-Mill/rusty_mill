@@ -6,8 +6,10 @@ and `session/new`. It never sends `session/prompt`, so no model is asked.
 Run inside a delegated user scope (1318-toy-run.sh does it):
   systemd-run --user --scope -p Delegate=yes python3 -I 1318-acp-handshake.py \
       LEL_JAIL WORKDIR [READ_ROOT]...
-It makes a child cgroup below its own, a scratch worktree in WORKDIR and a
-jail.json shaped like orch's (`builder/live.rs` `jail_file`), then kills the
+It makes a child cgroup below its own with orch's 16 GiB `memory.max` (D274), a
+scratch worktree in WORKDIR and a jail.json shaped like orch's (`builder/live.rs`
+`jail_file`). It passes only if the agent is still up, with no abort on stderr,
+5 s after `session/new`. Then it kills the
 jail and removes its cgroup and the Claude config dir with whatever the CLI
 wrote in it (D251: no login or session state is kept). Exit 0 and "handshake ok" on success.
 """
@@ -29,6 +31,32 @@ def own_cgroup() -> str:
     return "/sys/fs/cgroup" + line.split("::", 1)[1]
 
 
+MEMORY_MAX = 16 << 30  # the builder's real memory cap, its cgroup's memory.max (D274)
+ADDRESS_SPACE = 1 << 40  # RLIMIT_AS backstop only: V8 reserves far more than it uses (D274)
+CLEAN_WAIT = 5  # seconds the agent must stay up, quiet, after session/new
+MEMFIX = ("as root, write /etc/systemd/system/user@.service.d/delegate.conf with [Service] and "
+          "Delegate=cpu cpuset io memory pids, run systemctl daemon-reload, then log out and in")
+
+
+def capped_cgroup(own: str) -> str:
+    """A child of `own` for the jail, capped like orch caps a builder (`builder/live.rs`
+    `cap_memory`, D274). This process moves to a leaf first: a cgroup with processes
+    can't hand controllers to its children."""
+    if "memory" not in open(os.path.join(own, "cgroup.controllers")).read().split():
+        raise SystemExit(f"STOP: the user manager does not delegate the memory controller: {MEMFIX}")
+    leaf = os.path.join(own, "self")
+    os.mkdir(leaf)
+    with open(os.path.join(leaf, "cgroup.procs"), "w") as f:
+        f.write(str(os.getpid()))
+    with open(os.path.join(own, "cgroup.subtree_control"), "w") as f:
+        f.write("+memory")
+    cgroup = os.path.join(own, "acp-check")
+    os.mkdir(cgroup)
+    with open(os.path.join(cgroup, "memory.max"), "w") as f:
+        f.write(str(MEMORY_MAX))
+    return cgroup
+
+
 def claude_config(work: str) -> str:
     """The session's own CLAUDE_CONFIG_DIR, as orch makes it (`builder/live.rs`
     `claude_config`): one symlink to the read-only login, nothing copied."""
@@ -48,7 +76,7 @@ def jail_spec(cgroup: str, status: str, wt: str, cfg: str, extra: list) -> dict:
     env["CLAUDE_CONFIG_DIR"] = cfg
     return {
         "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg],
-        "limits": {"cpu_secs": 600, "memory_bytes": 16 << 30, "file_bytes": 4 << 30,
+        "limits": {"cpu_secs": 600, "memory_bytes": ADDRESS_SPACE, "file_bytes": 4 << 30,
                    "open_files": 4096, "processes": 512},
         "env": env, "token": None, "program": "/bin/sh",
         "args": ["-c", "exec claude-code-acp <&4 >&4 4>&-"],
@@ -86,10 +114,9 @@ def main() -> None:
     jail, work, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
     wt, status, spec_path, err_path = (os.path.join(work, n) for n in ("wt", "status", "jail.json", "stderr"))
     os.makedirs(wt, exist_ok=True)
+    cgroup = capped_cgroup(own_cgroup())
     cfg = claude_config(work)
     open(status, "w").close()
-    cgroup = os.path.join(own_cgroup(), "acp-check")
-    os.mkdir(cgroup)
     with open(spec_path, "w") as f:
         json.dump(jail_spec(cgroup, status, wt, cfg, extra), f)
     ours, theirs = socket.socketpair()
@@ -118,6 +145,16 @@ def main() -> None:
         if not new.get("sessionId"):
             raise SystemExit("STOP: session/new answered no sessionId")
         print("session/new: sessionId", new["sessionId"])
+        # A clean pass: the agent is still up and its stderr has no abort (the 2026-11-30
+        # pass answered both calls, then V8 aborted on wasm in the background).
+        time.sleep(CLEAN_WAIT)
+        if proc.poll() is not None:
+            raise SystemExit(f"STOP: the agent exited ({proc.returncode}) after session/new")
+        with open(err_path, "rb") as f:
+            err = f.read().decode(errors="replace")
+        for bad in ("Aborted(", "Out of memory"):
+            if bad in err:
+                raise SystemExit(f"STOP: the agent's stderr shows {bad!r} after session/new")
         print("handshake ok")
     finally:
         with open(os.path.join(cgroup, "cgroup.kill"), "w") as f:

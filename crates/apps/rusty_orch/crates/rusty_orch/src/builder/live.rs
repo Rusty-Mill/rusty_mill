@@ -46,6 +46,11 @@ const VERDICT_WAIT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(500);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
+/// The builder's memory cap, its cgroup's `memory.max` (D274).
+const MEMORY_MAX: u64 = 16 << 30;
+/// lel-jail's RLIMIT_AS: only a backstop (D274). V8 reserves far more
+/// address space than it uses, so a tight one breaks the CLI's wasm.
+const ADDRESS_SPACE: u64 = 1 << 40;
 
 /// Admit one session for `o.claim` and run it to its end.
 pub fn run(o: &Options) -> Result<String, String> {
@@ -414,6 +419,8 @@ impl Ports for Live<'_> {
             &self.o.dir,
             &self.paths.cgroup,
         )?;
+        // Before the holder and the launch: no cap, no agent (D274).
+        cap_memory(&self.o.cgroup_parent, &self.paths.cgroup, MEMORY_MAX)?;
         let status = self.paths.run.join("status");
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
@@ -604,7 +611,8 @@ pub struct JailInputs<'a> {
 /// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
 /// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
-/// fd 4 so the agent's tools can't reach it.
+/// fd 4 so the agent's tools can't reach it. Its RLIMIT_AS is only a backstop:
+/// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
         .iter()
@@ -625,7 +633,7 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         write: vec![worktree, config],
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
-            memory_bytes: 16 << 30,
+            memory_bytes: ADDRESS_SPACE,
             file_bytes: 4 << 30,
             open_files: 4096,
             processes: 512,
@@ -699,6 +707,37 @@ impl Drop for ClaudeConfig {
             );
         }
     }
+}
+
+/// Cap `cgroup`'s real memory at `bytes` (D274): enable the memory
+/// controller for `parent`'s children, write `cgroup`'s `memory.max` and
+/// read it back. Never creates either file, so a missing controller fails
+/// here, before anything runs.
+pub fn cap_memory(parent: &Path, cgroup: &Path, bytes: u64) -> Result<(), String> {
+    let control = parent.join("cgroup.subtree_control");
+    write_existing(&control, "+memory")
+        .map_err(|e| format!("{e} (is the memory controller delegated to this user?)"))?;
+    let max = cgroup.join("memory.max");
+    write_existing(&max, &bytes.to_string())?;
+    let read = std::fs::read_to_string(&max).map_err(|e| format!("{}: {e}", max.display()))?;
+    match read.trim() == bytes.to_string() {
+        true => Ok(()),
+        false => Err(format!(
+            "{}: reads {:?}, not {bytes}",
+            max.display(),
+            read.trim()
+        )),
+    }
+}
+
+/// Write `text` to a file that must already exist, as cgroup files do.
+fn write_existing(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The descriptor number `slot-hold --slots` printed as its first line.
@@ -1242,6 +1281,33 @@ mod tests {
             std::fs::read_to_string(run.join("acp.log")).expect("acp.log"),
             "kept"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_memory_cap_is_the_cgroup_s_and_never_made_up() {
+        let root = std::env::temp_dir().join(format!("orch-memcap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (parent, cgroup) = (root.clone(), root.join("builder-7-1-10"));
+        std::fs::create_dir_all(&cgroup).expect("cgroup");
+
+        // No controller to enable: refused, and nothing is created.
+        let e = cap_memory(&parent, &cgroup, MEMORY_MAX).expect_err("no subtree_control");
+        assert!(e.contains("memory controller delegated"), "{e}");
+        assert!(!parent.join("cgroup.subtree_control").exists());
+
+        // Enabled, but the cgroup has no memory.max: refused, none made.
+        std::fs::write(parent.join("cgroup.subtree_control"), "").expect("control");
+        let e = cap_memory(&parent, &cgroup, MEMORY_MAX).expect_err("no memory.max");
+        assert!(e.contains("memory.max"), "{e}");
+        assert!(!cgroup.join("memory.max").exists());
+
+        std::fs::write(cgroup.join("memory.max"), "max").expect("memory.max");
+        cap_memory(&parent, &cgroup, MEMORY_MAX).expect("capped");
+        let control = std::fs::read_to_string(parent.join("cgroup.subtree_control"));
+        assert_eq!(control.expect("control"), "+memory");
+        let max = std::fs::read_to_string(cgroup.join("memory.max")).expect("max");
+        assert_eq!(max, "17179869184");
         let _ = std::fs::remove_dir_all(&root);
     }
 
