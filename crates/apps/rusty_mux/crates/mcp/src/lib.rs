@@ -59,7 +59,8 @@ fn shape(method: &Method) -> Shape {
         | "terminal.rerun"
         | "terminal.workspace-list"
         | "terminal.workspace-stat"
-        | "terminal.workspace-touched" => Shape::Leased,
+        | "terminal.workspace-touched"
+        | "terminal.workspace-touched-by" => Shape::Leased,
         _ => Shape::Plain,
     }
 }

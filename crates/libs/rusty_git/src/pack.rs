@@ -14,10 +14,12 @@
 //! refusal rather than a partial answer. An index is never loaded whole: its
 //! fanout is read, then a binary search reads a few bytes a probe.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use crate::fs::{Fs, Std};
 use crate::objects::ObjectKind;
 use crate::sha1::SHA1_DIGEST_LEN;
 use crate::zlib::{self, ZlibError};
@@ -47,7 +49,7 @@ const SHA_TABLE: usize = FANOUT + 256 * 4;
 
 /// Why a packed read failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Fail {
+pub enum Fail {
     /// The pack or index is damaged, or the entry is malformed.
     Corrupt,
     /// The object, or a delta result, is over the byte budget.
@@ -58,37 +60,75 @@ pub(crate) enum Fail {
     Io(String),
 }
 
-/// What one lookup may spend. Sized from the caller's per-object budget, so a
-/// larger object budget buys proportionally more work, never unlimited work.
-pub(crate) struct Budget {
+/// What one read may spend, and where its files come from. Sized from the
+/// caller's per-object budget, so a larger object budget buys proportionally
+/// more work, never unlimited work. One `Budget` may be shared by many object
+/// reads (see [`Budget::shared`]), so a walk over many objects spends one
+/// total, not one total each.
+pub struct Budget<'a> {
+    fs: &'a dyn Fs,
     input: u64,
     work: u64,
     opens: u32,
+    until: Option<Instant>,
 }
 
-impl Budget {
-    /// A budget for an object that may inflate to `max_inflated` bytes: four
-    /// times that in bytes read, eight times in bytes inflated or built.
-    pub(crate) fn new(max_inflated: usize) -> Self {
+impl Budget<'static> {
+    /// A budget for an object that may inflate to `max_inflated` bytes on the
+    /// ordinary file system: four times that in bytes read, eight times in
+    /// bytes inflated or built.
+    pub fn new(max_inflated: usize) -> Self {
         let m = max_inflated as u64;
         Budget {
+            fs: &Std,
             input: m.saturating_mul(4).max(MIN_INPUT),
             work: m.saturating_mul(8),
             opens: 0,
+            until: None,
+        }
+    }
+}
+
+impl<'a> Budget<'a> {
+    /// A budget over `fs` for a whole walk: `input` bytes read and `work`
+    /// bytes inflated or built in all, and every step refused after `until`.
+    /// The count of files opened is [`MAX_OPENS`] as always.
+    pub fn shared(fs: &'a dyn Fs, input: u64, work: u64, until: Instant) -> Self {
+        Budget {
+            fs,
+            input,
+            work,
+            opens: 0,
+            until: Some(until),
+        }
+    }
+
+    /// The file system this budget reads through.
+    pub fn fs(&self) -> &'a dyn Fs {
+        self.fs
+    }
+
+    fn timely(&self) -> Result<(), Fail> {
+        match self.until {
+            Some(t) if Instant::now() > t => Err(Fail::Limit),
+            _ => Ok(()),
         }
     }
 
     fn input(&mut self, n: usize) -> Result<(), Fail> {
+        self.timely()?;
         self.input = self.input.checked_sub(n as u64).ok_or(Fail::Limit)?;
         Ok(())
     }
 
     fn work(&mut self, n: usize) -> Result<(), Fail> {
+        self.timely()?;
         self.work = self.work.checked_sub(n as u64).ok_or(Fail::Limit)?;
         Ok(())
     }
 
     fn open(&mut self) -> Result<(), Fail> {
+        self.timely()?;
         if self.opens >= MAX_OPENS {
             return Err(Fail::Limit);
         }
@@ -99,12 +139,12 @@ impl Budget {
 
 /// Reads a whole file of at most `cap` bytes. `None` if it cannot be opened
 /// (absent); a longer file is [`Fail::Limit`], read no further than `cap`.
-pub(crate) fn read_capped(
+pub fn read_capped(
     path: &Path,
     cap: u64,
-    budget: &mut Budget,
+    budget: &mut Budget<'_>,
 ) -> Result<Option<Vec<u8>>, Fail> {
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = budget.fs.open(path) else {
         return Ok(None);
     };
     budget.open()?;
@@ -147,7 +187,7 @@ fn read_exact_at(
     file: &mut File,
     at: u64,
     buf: &mut [u8],
-    budget: &mut Budget,
+    budget: &mut Budget<'_>,
 ) -> Result<(), Fail> {
     budget.input(buf.len())?;
     file.seek(SeekFrom::Start(at))?;
@@ -164,8 +204,12 @@ impl Pack {
 
     /// The offset of `oid` in the pack, if the pack has it. Reads the fanout,
     /// then a few bytes a probe, never the whole index.
-    fn find(&self, oid: &[u8; SHA1_DIGEST_LEN], budget: &mut Budget) -> Result<Option<u64>, Fail> {
-        let mut file = File::open(&self.idx)?;
+    fn find(
+        &self,
+        oid: &[u8; SHA1_DIGEST_LEN],
+        budget: &mut Budget<'_>,
+    ) -> Result<Option<u64>, Fail> {
+        let mut file = budget.fs.open(&self.idx)?;
         budget.open()?;
         let mut head = [0u8; SHA_TABLE];
         read_exact_at(&mut file, 0, &mut head, budget)?;
@@ -217,19 +261,19 @@ impl Pack {
         &self,
         oid: &[u8; SHA1_DIGEST_LEN],
         max: usize,
-        budget: &mut Budget,
+        budget: &mut Budget<'_>,
     ) -> Result<Option<(ObjectKind, Vec<u8>)>, Fail> {
         let Some(at) = self.find(oid, budget)? else {
             return Ok(None);
         };
-        let mut file = File::open(self.pack_path())?;
+        let mut file = budget.fs.open(&self.pack_path())?;
         budget.open()?;
         entry(self, &mut file, at, max, 0, budget).map(Some)
     }
 }
 
 /// The pack offset of the `i`th object of an index of `count` objects.
-fn offset(file: &mut File, count: usize, i: usize, budget: &mut Budget) -> Result<u64, Fail> {
+fn offset(file: &mut File, count: usize, i: usize, budget: &mut Budget<'_>) -> Result<u64, Fail> {
     let mut small = [0u8; 4];
     let at = SHA_TABLE + count * (SHA1_DIGEST_LEN + 4) + i * 4;
     read_exact_at(file, at as u64, &mut small, budget)?;
@@ -261,7 +305,7 @@ pub(crate) fn offset_varint(buf: &[u8], at: &mut usize) -> Option<u64> {
     Some(v)
 }
 
-fn read_at(file: &mut File, at: u64, len: usize, budget: &mut Budget) -> Result<Vec<u8>, Fail> {
+fn read_at(file: &mut File, at: u64, len: usize, budget: &mut Budget<'_>) -> Result<Vec<u8>, Fail> {
     file.seek(SeekFrom::Start(at))?;
     let mut buf = Vec::new();
     file.take(len as u64).read_to_end(&mut buf)?;
@@ -286,7 +330,7 @@ fn entry(
     offset: u64,
     max: usize,
     depth: u32,
-    budget: &mut Budget,
+    budget: &mut Budget<'_>,
 ) -> Result<(ObjectKind, Vec<u8>), Fail> {
     if depth > MAX_DELTA_DEPTH {
         return Err(Fail::Corrupt);
@@ -427,8 +471,12 @@ pub(crate) fn apply_delta(base: &[u8], delta: &[u8], max: usize) -> Result<Vec<u
 /// The `objects` directories to search: `objects_dir` first, then those its
 /// `info/alternates` names, and theirs, to [`MAX_ALTERNATE_DEPTH`] levels and
 /// [`MAX_DIRS`] directories. More than that is [`Fail::Limit`].
-pub(crate) fn object_dirs(objects_dir: &Path, budget: &mut Budget) -> Result<Vec<PathBuf>, Fail> {
-    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+pub(crate) fn object_dirs(
+    objects_dir: &Path,
+    budget: &mut Budget<'_>,
+) -> Result<Vec<PathBuf>, Fail> {
+    let fs = budget.fs;
+    let canon = |p: &Path| fs.identity(p);
     let mut dirs = vec![objects_dir.to_path_buf()];
     let mut seen = vec![canon(objects_dir)];
     let mut frontier = vec![objects_dir.to_path_buf()];
@@ -460,7 +508,7 @@ pub(crate) fn object_dirs(objects_dir: &Path, budget: &mut Budget) -> Result<Vec
 /// is taken from the `objects` directory; blank lines and `#` comments are
 /// skipped. A line starting with `"` is a C-style quoted path, as git reads
 /// it (see [`unquote`]); a malformed one is [`Fail::Corrupt`], never skipped.
-fn alternates(objects_dir: &Path, budget: &mut Budget) -> Result<Vec<PathBuf>, Fail> {
+fn alternates(objects_dir: &Path, budget: &mut Budget<'_>) -> Result<Vec<PathBuf>, Fail> {
     let path = objects_dir.join("info").join("alternates");
     let Some(bytes) = read_capped(&path, MAX_ALTERNATES_BYTES, budget)? else {
         return Ok(Vec::new());
@@ -543,16 +591,18 @@ fn unquote(line: &[u8]) -> Option<Vec<u8>> {
 /// The packs in `objects_dir/pack`, in name order. Only names are listed;
 /// no index is opened. More than [`MAX_PACKS`] packs, or a directory with
 /// more than [`MAX_PACK_DIR_ENTRIES`] entries, is [`Fail::Limit`].
-pub(crate) fn packs(objects_dir: &Path) -> Result<Vec<Pack>, Fail> {
-    let Ok(read) = fs::read_dir(objects_dir.join("pack")) else {
+pub(crate) fn packs(objects_dir: &Path, budget: &Budget<'_>) -> Result<Vec<Pack>, Fail> {
+    let Ok(read) = budget
+        .fs
+        .list(&objects_dir.join("pack"), MAX_PACK_DIR_ENTRIES)
+    else {
         return Ok(Vec::new());
     };
+    if read.len() > MAX_PACK_DIR_ENTRIES {
+        return Err(Fail::Limit);
+    }
     let mut idx: Vec<PathBuf> = Vec::new();
-    for (seen, entry) in read.filter_map(Result::ok).enumerate() {
-        if seen >= MAX_PACK_DIR_ENTRIES {
-            return Err(Fail::Limit);
-        }
-        let path = entry.path();
+    for path in read {
         if path.extension().is_some_and(|x| x == "idx") {
             if idx.len() >= MAX_PACKS {
                 return Err(Fail::Limit);
@@ -567,6 +617,7 @@ pub(crate) fn packs(objects_dir: &Path) -> Result<Vec<Pack>, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_delta_copies_and_inserts() {
@@ -707,7 +758,7 @@ mod tests {
         // Not a valid index: listing must not look inside.
         fs::write(pack.join("a.idx"), b"junk").unwrap();
         fs::write(pack.join("a.pack"), b"junk").unwrap();
-        assert_eq!(packs(&dir).unwrap().len(), 1);
+        assert_eq!(packs(&dir, &Budget::new(1 << 20)).unwrap().len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 

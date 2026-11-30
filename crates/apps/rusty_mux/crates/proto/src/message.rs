@@ -320,6 +320,14 @@ impl Features {
     /// names. A server that grants it grants [`Features::WORKSPACE`] too.
     pub const LAUNCH_IN_WORKSPACE: Self = Self(1 << 58);
 
+    /// The block method `terminal.workspace-touched-by` (card #1573, D381):
+    /// what differs in the block's own workspace from its `HEAD`, read as
+    /// data, with no `git` run on the tree, so it answers for an agent's
+    /// block too. It travels as [`Message::BlockCall`], so the bit only says
+    /// the server knows it. A server that grants it grants
+    /// [`Features::WORKSPACE_STATUS`] and [`Features::WORKSPACE`] too.
+    pub const WORKSPACE_ATTRIBUTION: Self = Self(1 << 59);
+
     /// The block methods `terminal.prompts` and `terminal.find` (C55): the
     /// rows where the shell's prompts started (OSC 133/633 `A`) and the rows
     /// holding a text, over the block's scrollback and screen. They travel as
@@ -437,6 +445,10 @@ const NAMES: &[(Features, &str)] = &[
     (
         Features::LAUNCH_IN_WORKSPACE,
         "launch in a block's workspace",
+    ),
+    (
+        Features::WORKSPACE_ATTRIBUTION,
+        "which block changed a workspace file",
     ),
 ];
 
