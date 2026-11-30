@@ -712,7 +712,7 @@ fn with_net_the_only_way_out_is_the_gateway() {
     let mut fx = Fixture::new("net");
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
-        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
     };
     let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = gateway.local_addr().unwrap();
