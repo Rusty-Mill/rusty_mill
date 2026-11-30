@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::lens::record::tests::retry_locked;
 use orch_lens::lesson::Trigger;
 use rusty_bbp::history::{Change as BbpChange, History, Rule as BbpRule, Step as BbpStep};
 use rusty_bbp::{
@@ -330,6 +329,7 @@ fn a_reference_that_looks_like_an_option_never_reaches_git() {
 #[cfg(unix)]
 #[test]
 fn run_writes_each_trigger_once() {
+    use crate::lens::record::tests::retry_locked;
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
     let d = temp("run");
