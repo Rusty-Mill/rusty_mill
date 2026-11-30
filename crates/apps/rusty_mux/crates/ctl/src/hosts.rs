@@ -144,6 +144,20 @@ impl Known {
             .or_else(|| self.saved.iter().find(|h| h.name == name))
     }
 
+    /// Every host name once, declared ones first (a declared host shadows
+    /// a saved one of its name).
+    pub(crate) fn names(&self) -> Vec<&str> {
+        let declared = self.declared.hosts.iter().map(|h| h.name.as_str());
+        let saved = self
+            .saved
+            .iter()
+            .filter(|h| self.declared.host(&h.name).is_none())
+            .map(|h| h.name.as_str());
+        let mut names: Vec<&str> = declared.chain(saved).collect();
+        names.dedup();
+        names
+    }
+
     /// Declared hosts, then saved ones, each marked.
     fn entries(&self) -> Vec<Entry<'_>> {
         let home = self.declared.home.as_deref();

@@ -111,3 +111,7 @@ Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
 ## Where does the attribution reader live, and in what order is it built?
 Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
 Source: D382; D381; Q109.
+
+## Does the C58 hub in the GUI need a wire bit?
+Asked 2026-11-30 (card #687). Expected no: one control connection per server, each lists its own sessions through the existing List and events (D109), and grouping, host names and the unreachable state are client-side. Not a decision row yet: the GUI half waits on Q122.
+Source: D109; D110; D180; D410.

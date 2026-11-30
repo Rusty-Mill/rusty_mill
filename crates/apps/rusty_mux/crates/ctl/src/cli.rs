@@ -86,6 +86,9 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// `list --all-hosts`: every known host's entities, one group per host,
+    /// a host that does not answer reported and skipped (C58).
+    ListAll,
 }
 
 /// `agent`: each verb but `hook` and `skill` acts on the chosen agents in
@@ -439,6 +442,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
             [verb] if verb == "stop" => Ok(Command::ServerStop),
             _ => Err("usage: server stop".into()),
@@ -1440,7 +1444,9 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  hosts add NAME --ssh DEST --socket PATH [--udp-host HOST] |\n\
          \x20                  hosts add NAME --tls HOST:PORT --pin HEX|--pin-first-use |\n\
          \x20                  hosts remove NAME |\n\
-         \x20                  hosts pull|push DEST [--replace] [--dry-run]",
+         \x20                  hosts pull|push DEST [--replace] [--dry-run];\n\
+         \x20                  list --all-hosts lists every host's entities, one host per\n\
+         \x20                  line group, a host that is down shown as unreachable (C58)",
     ),
     (
         "token",

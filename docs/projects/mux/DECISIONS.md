@@ -2,6 +2,7 @@
 
 | Date | Decision | Why | Owner/CC |
 |---|---|---|---|
+| 2026-11-30 | C58 slice 1: `rusty-mux-ctl list --all-hosts` (card #687) (Proposed), inside term pack D410; no wire change, no new dependency. Every saved or declared host (hosts file and config, declared first) is asked `list` on a thread of its own with a 10 s deadline, so a down host never holds the others up. Text lines lead with the host; a host that does not answer is one `HOST  unreachable: REASON` line (`failed:` for other errors); `--json` prints one object per host with `status` (`ok`, `unreachable`, `failed`) and `entries` or `error`. Exit is the first host's non-zero code, else 0. `--host` or `--socket` with it is a usage error, and no hosts is a usage error. | The card's done-when asks for `list --all-hosts` that shows several servers and survives a down one; reusing `--host NAME list` keeps one path to every address kind (socket, ssh, TLS) and one rule for pins. The local default server is not added: it is a host only once saved. | Claude (thread), for Nano |
 | 2026-10-21 | Build fresh on rusty_mill crates (brief option 3), borrowing phux's protocol ideas | phux's Windows gap is structural; its snapshot bootstrap needs a forked libghostty; most components already exist here (`MUX-ADOPT-DECISIONS.md` §1) | Owner |
 | 2026-10-21 | ~~tokio is the async runtime~~ | Superseded by the 2026-10-22 `rusty_tokio` row | Owner |
 | 2026-10-21 | `rusty_term` is the single VT engine; libghostty-vt is a comparison oracle only | Reuse rule; no Zig/C toolchain; sovereignty | Owner |
