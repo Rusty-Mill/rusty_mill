@@ -168,7 +168,7 @@ impl Survey {
     }
 }
 
-/// The #1456 Intent lens (D301, D~lel:1456:intent-lens-config): one call
+/// The #1456 Intent lens (D301, D312): one call
 /// that suggests which claims and domains an intent revision affects, for
 /// `lens intent` to print. It posts nothing and uses no tools, so any
 /// provider kind may take it.
