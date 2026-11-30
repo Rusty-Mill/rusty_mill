@@ -136,6 +136,12 @@ for collection:
 - an id listed under two files or two claims;
 - a listing that exits non-zero, times out, or prints empty or duplicate lines.
 
+**Intent identity.** The seal also records the seed task's frozen intent: the sha256 of the
+current brief artifact's bytes (the brief at open, or the latest `intent_revised` brief, which
+BBP already stores) and the ordered list of D178 line ids with each line's text. No new schema
+is needed. The seal fails closed if the seed task's brief changed after the Survey pass without
+every added or changed line getting its own claim (step 3.1 is judged on the current brief).
+
 **4. Land the seal.** `rusty_orch lens seal --task <task>-seed --repo R` re-runs step 3. It then
 writes one commit, `baseline` plus the manifest's diffs, on the branch `seed/<task>` in the
 experiment repo. It checks that the commit's protected tree equals the manifest, and prints the
@@ -149,19 +155,29 @@ with `bbp open --base <that commit>`.
 - Builders can't alter the files: the host refuses `protected_path` (CL-79) and
   `base_test_changed` (D86).
 - Design candidates must turn `suite:intent` green to be accepted (D30). This is intended.
-- At the first design-builder admission, orch checks that `baseline` is a sealed seed commit:
-  its protected tree equals a seal manifest, and re-running `collect` on it gives the sealed
-  `(file, test id)` set. Any difference fails closed. A real task opened on an unsealed base gets no
-  design builders.
+- At **every** design-builder admission, orch checks that `baseline` is a sealed seed commit. Its
+  protected tree must equal a seal manifest, and re-running `collect` on it must give the sealed
+  `(file, test id)` set. The real task's **current** brief must equal the sealed intent: same
+  brief sha256, or the same line ids and texts. Any difference fails closed. A real task opened
+  on an unsealed base gets no design builders.
+- **Intent mismatch** is refused as `intent_unsealed`, a reason in orch's admission report, not a
+  BBP code. The report lists every added, changed and removed line by D178 id and text. Removed
+  lines count too, because their sealed tests still run in `suite:intent`.
+- **`intent_revised` after admission.** BBP reopens the affected claims as usual (D59, D86).
+  Builders already running finish their sessions. No new design builder is admitted until the
+  line set matches a seal again. A real task's `baseline` is frozen, so it can't take new tests.
+  The remedy is a new seed task on the revised intent, opened on the old seed commit, then a new
+  real task opened on its sealed commit. The old real task stays refused; Nano may close it. A
+  revision that changes no line (same ids and texts, say a wording fix outside the lines) still
+  admits.
 - The real task runs no Survey pass, because its lines are already covered in the seed task.
 
-**6. The `--base` exclusion (host change).** `bbp open --base` runs every frozen profile at
+**6. The `--base` exclusion (host change, approved D295).** `bbp open --base` runs every frozen profile at
 `baseline` and refuses `baseline_red` unless all pass (`rusty_bbp_host/src/baseline.rs`). The real
-task's `suite:intent` profiles are red there by design. Proposal: `bbp open --base REF
+task's `suite:intent` profiles are red there by design. The flag: `bbp open --base REF
 --baseline-skip suite:intent*`. The baseline report lists the skipped profiles, which puts them
 in `baseline_digest`. A skipped profile must match `protected` test paths only. `suite:base`
-and the build profiles still must be green. D290 accepts the exclusion in principle; this exact
-shape needs Nano.
+and the build profiles still must be green. Approved as specified (D295, on D290).
 
 ## Intent lens (D277)
 
