@@ -4,6 +4,15 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Survey lens config
+**2026-11-30**
+
+- The lens config takes an optional `survey` entry: its id, prompt,
+  CLI providers, a cap on base-behaviour claims (default 10) and the
+  command that lists the seed tests (Let Em Loose #1456, D299, D305).
+- Known limitations: config only. The Survey pass, the seed-task seal and
+  `lens intent` come in later slices.
+
 ## The agent jail shows only its own roots
 **2026-11-30**
 
