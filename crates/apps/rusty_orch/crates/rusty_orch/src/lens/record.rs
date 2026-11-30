@@ -321,6 +321,7 @@ fn id(v: &Value) -> Option<u64> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::test_lock::retry_locked;
     use orch_lens::record::Scored;
 
