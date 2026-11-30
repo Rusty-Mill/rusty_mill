@@ -4,8 +4,11 @@
 //! slot lock (fd 3) and the ACP socket (fd 4), join the session's cgroup,
 //! close every other descriptor, pin every root, the cwd and the token with
 //! an `O_PATH` descriptor and check the token is out of reach on what those
-//! descriptors are, read the token through its descriptor, then hand off
-//! to rusty_sandbox's helper with `/proc/self/fd/N` for each path. The
+//! descriptors are, read the token through its descriptor, enter the
+//! namespaces whose root holds only those pinned objects ([`crate::ns`],
+//! #1412), split into the launcher, the PID namespace's init and the agent
+//! ([`crate::init`]), then, in the agent, hand off to rusty_sandbox's helper with `/proc/self/fd/N`
+//! for each root and the status file. The
 //! helper's Landlock rules then land on the pinned objects, which no later
 //! rename or symlink, by a confined peer or anyone else, can redirect. It
 //! sets rlimits, Landlock and seccomp and execs. Any failure stops before
@@ -36,8 +39,8 @@ pub fn launch(path: &Path) -> String {
 }
 
 /// [`launch`], calling `before_handoff` once every path is pinned and
-/// checked and just before the helper installs its rules: the seam the
-/// swap tests pause in.
+/// checked and just before the namespaces are entered: the seam the swap
+/// tests pause in.
 #[doc(hidden)]
 #[must_use]
 pub fn launch_with(path: &Path, before_handoff: impl FnOnce()) -> String {
@@ -45,17 +48,24 @@ pub fn launch_with(path: &Path, before_handoff: impl FnOnce()) -> String {
         Ok(spec) => spec,
         Err(error) => return error,
     };
-    match prepare(&spec) {
+    let status = match guard_fds(&spec).and_then(|()| pin_status(spec.status())) {
+        Ok(status) => status,
+        Err(error) => return report(spec.status(), error),
+    };
+    match prepare(&spec, before_handoff) {
         Ok((spec, token)) => {
-            before_handoff();
-            rusty_sandbox::run_helper(&spec.helper_request(token).encode()).to_string()
+            let request = spec.with_status(status).helper_request(token);
+            rusty_sandbox::run_helper(&request.encode()).to_string()
         }
-        Err(error) => {
-            if let Err(write) = std::fs::write(spec.status(), &error) {
-                return format!("{error} (and the status file: {write})");
-            }
-            error
-        }
+        Err(error) => report(&status, error),
+    }
+}
+
+/// Writes `error` to the status file and hands it back.
+fn report(status: &Path, error: String) -> String {
+    match std::fs::write(status, &error) {
+        Ok(()) => error,
+        Err(write) => format!("{error} (and the status file: {write})"),
     }
 }
 
@@ -65,15 +75,48 @@ fn read_spec(path: &Path) -> Result<JailSpec, String> {
     JailSpec::parse(&json)
 }
 
-/// Every step before the helper; returns the resolved spec, which is what
-/// the helper is given, and the token's value.
-fn prepare(spec: &JailSpec) -> Result<(JailSpec, Option<String>), String> {
+/// The fd rule and the cgroup, before anything else is opened.
+fn guard_fds(spec: &JailSpec) -> Result<(), String> {
     keep_inherited(SLOT_FD, "slot lock")?;
     keep_inherited(ACP_FD, "ACP socket")?;
     join_cgroup(spec.cgroup())?;
-    close_others()?;
+    close_others()
+}
+
+/// Opens the status file once, so its handle reaches it after the
+/// namespace hides its path. Close-on-exec: gone when the agent starts.
+fn pin_status(status: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(status)
+        .map_err(|e| format!("opening the status file {}: {e}", status.display()))?;
+    Ok(PathBuf::from(format!(
+        "/proc/self/fd/{}",
+        file.into_raw_fd()
+    )))
+}
+
+/// Every step after the fd rule and before the helper; returns the
+/// resolved spec, which is what the helper is given, and the token's value.
+/// The checks run on the host, where owners read true; the namespaces
+/// come last.
+fn prepare(
+    spec: &JailSpec,
+    before_handoff: impl FnOnce(),
+) -> Result<(JailSpec, Option<String>), String> {
     let spec = spec.resolve(pin)?;
     let token = spec.token().map(|t| read_token(&t.file)).transpose()?;
+    before_handoff();
+    crate::ns::isolate(spec.binds())?;
+    let spec = match spec.cwd_pin() {
+        Some(cwd) => {
+            let handle = crate::ns::enter_cwd(cwd)?;
+            spec.with_cwd(handle)
+        }
+        None => spec,
+    };
+    // Only the agent comes back: the launcher and the jail's init wait.
+    crate::init::split()?;
     Ok((spec, token))
 }
 

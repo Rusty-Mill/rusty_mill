@@ -1,4 +1,4 @@
-//! `rusty_orch lens seal` (#1456, D290, D295-D296,
+//! `rusty_orch lens seal` (#1456, D303, D304-D305,
 //! D~lel:1456:seal-output-and-admission, D~lel:1456:seal-shell-reads):
 //! seal a seed task and write its seed commit.
 //!
@@ -10,7 +10,7 @@
 //! rename sources included) and applies the plan's diffs. It then runs
 //! `survey.collect` sandboxed (D96) on that tree and on `baseline`, and
 //! writes `seed/<task>`. It stores nothing else and posts nothing.
-//! Re-seed inheritance (D297) and the admission gate are later slices.
+//! Re-seed inheritance (D306) and the admission gate are later slices.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ use crate::args::ArgsError;
 
 pub const USAGE: &str = "usage: rusty_orch lens seal --bbp <bbp binary> --dir <bbp dir> --task <seed task>\n           --config <lens config> --repo <git repo> --state <orch state dir>\n\nSeal a seed task (#1456): check that every intent line is covered, apply the accepted\ncandidates' diffs to the task's baseline, run survey.collect sandboxed on that tree, and\nwrite the branch seed/<task>. Prints {commit, digest, report} as one JSON line, or every\nfailure. The admission gate does not check seed commits yet.";
 
-/// Where the seal's test listings are bound to files (D296).
+/// Where the seal's test listings are bound to files (D305).
 pub const FROZEN: &str = "tests/frozen";
 
 /// What to seal.
@@ -741,7 +741,7 @@ impl<'a> Trees<'a> {
         Ok(out)
     }
 
-    /// Every listing D296 asks for, with the trees proven unchanged by
+    /// Every listing D305 asks for, with the trees proven unchanged by
     /// each run and the protected files hashed before and after.
     fn listings(
         &self,
