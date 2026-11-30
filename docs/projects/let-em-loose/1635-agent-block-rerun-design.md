@@ -17,6 +17,7 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 | Same block or new | A **new** block in the same window; the old held block stays, labelled. The new `Launch` carries `agent`, `role`, `card` (D336). | The old block holds the archive and evidence (#1570); C46 ownership is per launch. |
 | Reuse | `resolve(agent, project, lens, card)` and preflight unchanged; the card's worktree or a fresh one; the profile decides isolation. | One launch path, no second one to keep safe. |
 | Tokens | Revoke the old run's credentials first, then mint new ones: never both live. New records, not renewed ones. | No overlap window for a stolen token. |
+| Admission | A builder re-run goes through the **same atomic admission** as a first launch: `orch_lens::builder::admit` under the store lock held across loading sessions, admission and saving the new row (`rusty_orch/src/builder/live.rs`). It refuses a claim whose latest session is live or whose candidate is stored with tests pending or passed, and enforces the per-claim and board-wide limits. Completed rows are kept; the re-run takes a **new session number** before any credential is minted. | Retrying an archived block, or two overlapping requests, must not launch duplicate builders. |
 | Claims, lease | A new orch run under the same claim and epoch, with a fresh lease and slot; the old lease is released first. It spends budget like any rerun: an agent-requested one after the budget is spent is refused, a human one becomes an inbox escalation (D33). | Keeps D33 and the claim log whole. |
 | Until built | Reword the mux refusal to: "re-run: agent blocks are re-run by the orchestrator through the agent's profile, which is not built yet; start the run again from its card". | Tells the user what to do now. |
 
@@ -24,7 +25,7 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 
 1. User presses the re-run key on an ended agent block; the client sends `terminal.rerun`.
 2. The client asks resume or clean (§5), then the mux server, seeing an agent block (`agent` set), sends orch a re-run request naming block, card, role and the choice instead of refusing.
-3. Orch checks the claim, budget (D33) and that the old run is over; revokes the old credentials; resolves the profile; mints new ones; launches through `rusty-mux-ctl own`.
+3. Orch runs the atomic admission above (live session, stored candidate, limits; a refusal is returned to the client with its reason), then checks the claim, budget (D33) and that the old run is over; revokes the old credentials; resolves the profile; mints new ones; launches through `rusty-mux-ctl own`.
 4. The new block appears beside the old one; the client's reply says which. Any failure after minting revokes what was minted and refuses, with the reason shown in the client.
 
 ## 3. Cost and trust
