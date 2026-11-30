@@ -166,14 +166,26 @@ fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     staged
 }
 
-/// Make the key file and its directory entry durable, or say why not. Unix
-/// fsyncs the file and its directory. Windows flushes a write handle to the
-/// file and to the directory (opened with backup semantics); any failure is an
-/// error, so a platform that cannot do it fails closed. Not exercised on
+/// Make the key file, the `keys` directory and the store directory's entry
+/// for it durable, or say why not. Unix fsyncs each. Windows flushes a write
+/// handle to the file and to each directory (backup semantics); any failure
+/// is an error, so a platform that cannot do it fails closed. Not exercised on
 /// Windows hardware by this change's tests.
 fn sync_entry(path: &Path) -> io::Result<()> {
     open_for_sync(path)?.sync_all()?;
-    open_dir_for_sync(path.parent().unwrap_or(Path::new(".")))?.sync_all()
+    for dir in ancestors_to_sync(path) {
+        open_dir_for_sync(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// The directories whose entries name the key: its own, and the one holding
+/// that (a `keys` directory this run made is only reachable through it).
+fn ancestors_to_sync(path: &Path) -> impl Iterator<Item = &Path> {
+    path.ancestors()
+        .skip(1)
+        .take(2)
+        .filter(|d| !d.as_os_str().is_empty())
 }
 
 #[cfg(unix)]

@@ -173,3 +173,10 @@ fn the_real_sync_succeeds_on_a_fresh_key_and_fails_for_a_missing_one() {
     assert!(sync_entry(&dir.join("missing.key")).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_key_s_directory_and_the_store_directory_are_both_synced() {
+    let path = Path::new("/store/keys/parking.key");
+    let dirs: Vec<_> = ancestors_to_sync(path).collect();
+    assert_eq!(dirs, [Path::new("/store/keys"), Path::new("/store")]);
+}
