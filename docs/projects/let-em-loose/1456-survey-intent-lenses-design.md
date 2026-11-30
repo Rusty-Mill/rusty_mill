@@ -113,11 +113,14 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
    - **File map.** Each file under `tests/frozen/**` that differs from `baseline` maps to the one
      accepted claim whose current candidate's **own** diffs add or change it. Own diffs are the
      ones first stored with that candidate, not diffs it lists from another accepted claim.
-   - **Per-file listing.** orch runs `collect` once per mapped file. Those ids belong to that
-     file's claim.
-   - **Whole listing.** orch runs `collect` once on `tests/frozen`, and once on `baseline` for
-     brownfield. The seal-tree ids minus the baseline ids must equal the union of the per-file
-     ids.
+   - **Per-file listing.** orch runs `collect` once per mapped file on the seal tree and, when
+     the file exists at `baseline`, once on it there. The file's **new ids** are the seal-tree
+     ids minus that file's baseline ids; they belong to the file's claim. Ids a changed file
+     keeps from `baseline` belong to no claim and count as evidence for none.
+   - **Whole listing.** orch runs `collect` once on `tests/frozen` in the seal tree and once in
+     `baseline` (empty when greenfield). The seal-tree ids minus the baseline ids must equal the
+     union of the per-file new ids. Both sides subtract `baseline` the same way, so a test added
+     to an existing frozen file seals.
    - The seal records the `(claim, file, test id)` triples in the seal report and the manifest
      digest.
 
@@ -127,7 +130,7 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
 
 Every failure fails closed: no seal, and the real task can't be opened from it. That includes,
 for collection:
-- an accepted claim whose mapped files list zero tests;
+- an accepted claim whose mapped files have zero new ids (ids kept from `baseline` don't count);
 - a changed file touched by the own diffs of two candidates, or of none;
 - a new id in the whole listing that is missing from every per-file listing (unmapped);
 - an id listed under two files or two claims;
