@@ -44,6 +44,10 @@ use rusty_libc::wait::{waitpid, wexitstatus, wifexited, wifsignaled, wtermsig, W
 /// that would otherwise end or stop the launcher.
 const GROUP: [i32; 5] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 
+/// [`GROUP`] but `SIGHUP`, which the launcher blocks instead: an ignored
+/// signal is discarded when it is sent, so a hang-up would be lost.
+const LAUNCHER_IGNORES: [i32; 4] = [SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
+
 /// `si_code` of a signal the kernel sent itself, such as a terminal's
 /// hang-up to its session leader; `kill` gives `SI_USER` (0) instead.
 const SI_KERNEL: i32 = 0x80;
@@ -54,11 +58,13 @@ const SI_KERNEL: i32 = 0x80;
 /// # Errors
 /// A fork, or a signal setting, failed before the agent was started.
 pub fn split() -> Result<(), String> {
-    set_group(SIG_IGN)?;
-    // Blocked before the fork so the launcher can't miss the init's exit;
-    // the init restores the mask, so the agent inherits none of this.
+    // Blocked before the fork so the launcher can't miss the init's exit or
+    // a hang-up; the init restores the mask, so the agent inherits none of
+    // this. A hang-up before this point ends the launcher, and the jail with
+    // it, before anything has started.
     let watched = sigmask(SIGHUP) | sigmask(SIGCHLD);
     let mask = sigprocmask(SIG_BLOCK, watched).map_err(errno("blocking signals"))?;
+    set_signals(&LAUNCHER_IGNORES, SIG_IGN)?;
     let (launcher, init_end) =
         UnixStream::pair().map_err(|e| format!("pairing with the jail's init: {e}"))?;
     let init = fork("the jail's init")?;
@@ -67,6 +73,7 @@ pub fn split() -> Result<(), String> {
         drop(init_end);
         std::process::exit(supervise(init, watched, &launcher));
     }
+    set_group(SIG_IGN)?;
     sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
     tie_to_launcher(&init_end)?;
@@ -95,10 +102,7 @@ fn supervise(init: i32, watched: u64, agent: &UnixStream) -> i32 {
 /// `agent` reads end-of-file once the agent has exec'd (or every holder of
 /// its far end is gone).
 fn watch(init: i32, watched: u64, agent: &UnixStream) -> Result<i32, String> {
-    // SAFETY: SIG_DFL installs no code to run. SIGHUP stays blocked, so a
-    // hang-up queues for the signalfd instead of ending the launcher.
-    unsafe { rusty_libc::signal::signal(SIGHUP, SIG_DFL) }
-        .map_err(errno("watching for a hang-up"))?;
+    // SIGHUP and SIGCHLD stay blocked, so they queue for the signalfd.
     let fd = signalfd(-1, watched, SFD_CLOEXEC).map_err(errno("watching for a hang-up"))?;
     // SAFETY: the kernel just returned `fd`, and nothing else owns it.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -233,7 +237,12 @@ fn launcher_alive(ours: &UnixStream) -> Result<(), String> {
 
 /// Sets every [`GROUP`] signal's handler to `handler`.
 fn set_group(handler: rusty_libc::signal::Sighandler) -> Result<(), String> {
-    for sig in GROUP {
+    set_signals(&GROUP, handler)
+}
+
+/// Sets each of `signals`' handler to `handler`.
+fn set_signals(signals: &[i32], handler: rusty_libc::signal::Sighandler) -> Result<(), String> {
+    for &sig in signals {
         // SAFETY: SIG_IGN and SIG_DFL install no code to run.
         unsafe { rusty_libc::signal::signal(sig, handler) }
             .map_err(|e| format!("setting signal {sig}: {}", std::io::Error::from(e)))?;
