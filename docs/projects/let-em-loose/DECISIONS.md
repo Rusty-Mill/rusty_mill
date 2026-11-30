@@ -2743,12 +2743,12 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:1397:calibration-build-defaults
 **Source.** let-em-loose-expert, 2026-11-30, answering #1397 design questions 1–8.
 
-## D~lel:1397:design-approved. #1397: calibration design approved, Q77 a, Q78 a
+## D~lel:1397:design-approved. #1397: calibration design approved, Q80 a, Q81 a
 
-**Decision.** Nano approved 1397-calibration-design.md, including everything its "What this approval covers" lists: the read-only `rusty_orch calibrate` command and its flags and output, the `settlement_seen` orch-store record, and the additive `ClaimsConfig.weights` BBP change (built only if a weight change is approved). Q77 a: any approved rule change, line or weight, closes #1397. Q78 a: claims opens are held to Nano's approved confidence rule through a human-only host record of the current rule version, as D115 does for erosion limits; an open whose claims config doesn't match it is refused.
-**Why.** The data may only justify a line change, so the card shouldn't force a schema change (Q77). D115's reason applies directly: an agent opening a task must not pick the numbers (Q78).
+**Decision.** Nano approved 1397-calibration-design.md, including everything its "What this approval covers" lists: the read-only `rusty_orch calibrate` command and its flags and output, the `settlement_seen` orch-store record, and the additive `ClaimsConfig.weights` BBP change (built only if a weight change is approved). Q80 a: any approved rule change, line or weight, closes #1397. Q81 a: claims opens are held to Nano's approved confidence rule through a human-only host record of the current rule version, as D115 does for erosion limits; an open whose claims config doesn't match it is refused.
+**Why.** The data may only justify a line change, so the card shouldn't force a schema change (Q80). D115's reason applies directly: an agent opening a task must not pick the numbers (Q81).
 **Rejected.** Only a weight change closes the card. No check on which claims config an open uses.
 **Tag.** [stated] · remind-me: mem_dd0a9cf40ef74c87b33b0c5662817b84
 **Key.** lel:1397:design-approved
-**Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a"; confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q77 and Q78.
+**Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a" (asked as Q77 and Q78; renumbered Q80 and Q81 because PRs #2022 and #2019 use Q77 and Q79); confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q80 and Q81.
 

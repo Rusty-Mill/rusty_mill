@@ -1,6 +1,6 @@
 # #1397 Calibration that acts: design
 
-Status: approved by Nano 2026-11-30 (D~lel:1397:design-approved), with Q77 a and Q78 a. Card #1397
+Status: approved by Nano 2026-11-30 (D~lel:1397:design-approved), with Q80 a and Q81 a. Card #1397
 (bbp_factory, M4). Build defaults: D~lel:1397:calibration-build-defaults.
 
 Goal: turn recorded outcomes into one change to the confidence rule that Nano approves, applied
@@ -106,10 +106,10 @@ each one, keeps that in check. The command only prints; it opens nothing.
 1. `rusty_orch calibrate`: the flags and output in §1.
 2. The `settlement_seen` orch-store record.
 3. The `ClaimsConfig.weights` BBP change in §3, built only if a weight change is approved.
-4. If Nano picks enforcement (Q78): a human-only host record of the current rule version, as D115
+4. If Nano picks enforcement (Q81): a human-only host record of the current rule version, as D115
    does for erosion limits.
 
-Settled: **Q77 a**, any approved rule change, line or weight, closes the card. **Q78 a**, claims
+Settled: **Q80 a**, any approved rule change, line or weight, closes the card. **Q81 a**, claims
 opens are held to the approved rule through a human-only host record (item 4 is in scope).
 
 ## Slices
@@ -118,7 +118,7 @@ opens are held to the approved rule through a human-only host record (item 4 is 
 2. `rusty_orch calibrate` and `settlement_seen`, tested on synthetic `bbp why` histories. After
    design approval; needs no real data.
 3. After #1322 and Nano's approval of one proposal: the rule file, the weights field if needed,
-   and the host record (Q78 a).
+   and the host record (Q81 a).
 
 Done when one approved change is live for new tasks, old logs replay unchanged (tests), and the
 change is recorded as a decision.
