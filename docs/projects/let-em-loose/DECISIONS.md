@@ -2846,6 +2846,7 @@ Review and merge rules, paid-run gates (D134) and deployment authorisation are u
 ## D~lel:1456:intent-lens-config. #1456: the Intent lens config entry
 
 **Decision.** The lens config takes an optional top-level `"intent": {"id", "prompt", "providers"}`, shaped like D99's `alien` entry. Its id must differ from every ordinary lens id and from the survey and alien ids. It uses no tools, so any provider kind is allowed; each call still checks provider classes against the highest class of the claims shown (D277). `lens intent` refuses with a clear error when the entry is absent.
+**Amended.** 2026-11-30 (PR #2026): "any provider kind is allowed" now reads: every provider in `intent.providers` must have an adapter that can enforce a tool-less call (the capability in D~lel:1456:intent-call-toolless), and config load refuses any other, naming it. It is refused rather than skipped, as Survey does, because the Intent lens has no tool-using call to keep such a provider for.
 **Why.** D277 names "the configured Intent lens" but gives no shape. Reusing alien's shape is the smallest change and the easiest to reverse.
 **Rejected.** A lens `kind` key. Reusing the survey entry.
 **Tag.** [default] · remind-me: mem_cb2fede3499e469aa947f35b5c7d6a13
