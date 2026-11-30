@@ -21,7 +21,8 @@ Defaults recorded as D275-D277, Q71 and Q72. Nano chose Survey for greenfield se
 **Config.** One optional top-level entry in the lens config, like `alien` (D78, D99):
 
 ```json
-"survey": { "id": "survey", "prompt": "lenses/survey.md", "providers": ["…"], "max_claims": 10 }
+"survey": { "id": "survey", "prompt": "lenses/survey.md", "providers": ["…"], "max_claims": 10,
+            "collect": ["cargo", "test", "--", "--list"] }
 ```
 
 No lens `kind` key (GOLDFISH-REVIEW M6): Survey is a pass outside the scheduler, so it never
@@ -67,28 +68,52 @@ A frozen command alone proves nothing about which tests exist. So orch's builder
 Survey's own `tests` claims are not gated. No BBP schema, no orch-store record: everything is
 derived from the claim log and the repo, which replay deterministically (D28).
 
-**Seal point.** The first BBP revision at which every Survey intent-line claim (and, with a
-`baseline`, every base-behaviour claim) is settled: `accepted`, or `dropped` (any reason). While
-any is `open` or `escalated`, design builders wait. Waiting is not a failure.
+**Seal point.** The first BBP revision at which all of these hold. Until then, design builders
+wait; waiting is not a failure.
+1. **Every intent line is covered.** Each frozen `always`/`never`/`example`/target line (D178's
+   line identity) has a Survey claim. A line with none blocks the seal, and the next run posts
+   one (D275).
+2. **Every intent-line claim is accepted, or dropped by Nano.** A lens or engine drop leaves the
+   line untested, so it blocks the seal. Nano clears it in one of two ways. He can override with
+   a human `accept`, or reopen the claim until it is accepted (C-R8). Or he can drop it himself,
+   which the log shows as his human principal: the line is then listed as uncovered in the
+   admission report, and does not block.
+3. **Base-behaviour claims (with a `baseline`) are settled**, as `accepted` or `dropped` by
+   anyone. They are optional, so a drop does not block.
+4. **The manifest below is non-empty**, and every accepted Survey claim has at least one
+   collected test.
 
 **Seal manifest**, computed at the seal revision:
-1. For each accepted Survey claim: its current candidate's diffs touch only `protected` paths and
-   add at least one file under `tests/frozen/**` (the protected-path exemption for `tests` claims,
-   addendum § Protected test paths; non-author support, D37).
-2. Apply those diffs to `baseline`; list `(path, sha256)` for every file they add. This list is
-   the manifest. It is bound to the task by the seal revision, so it needs no stored field.
-3. The runner's final `test_report` on each such candidate (written by the runner principal, so
-   no agent can fake it) names at least one test from that claim's files.
+1. Each accepted Survey claim has a current candidate whose diffs touch only `protected` paths
+   (the protected-path exemption for `tests` claims, addendum § Protected test paths; non-author
+   support, D37).
+2. orch applies those diffs to `baseline`, in ascending claim id order. Diffs that do not apply
+   together fail closed.
+3. The manifest is the list of accepted claim ids with their current candidate ids, plus
+   `(path, sha256)` for **every** file matching `protected` in the resulting tree. This covers
+   files those diffs modify or delete, not just files they add. The seal revision binds it to
+   the task, so it needs no stored field.
+4. **Collected tests.** A runner report can't show this: `ProfileResult` holds only `name`,
+   `exit_code` and `failed` (`rusty_bbp/src/record.rs`). A zero-test run gives exit 0 and failed 0,
+   the same as a passing one. The `log` artifact is runner-written, but test code can print into
+   it, so a line in it proves nothing. So orch runs the collection itself, read-only and
+   sandboxed on the manifest tree, as it runs alien probes (D96). The collection command comes
+   from the `survey` config, for example `cargo test -- --list` (Rust, D263). It must print at
+   least one test from each accepted claim's files. orch makes the check, and orch is the one
+   doing the gating, so no BBP evidence is needed.
 
-**Each design-builder admission** recomputes the manifest from the current log and compares.
+**Each design-builder admission** recomputes the manifest and the collection from the current log
+and compares them with the seal.
 
 | Fails closed (no design builder admitted) | Caught by |
 |---|---|
-| An accepted Survey claim has no current candidate, or its diffs add nothing under `tests/frozen/**` | manifest step 1 |
-| A manifest file is missing after applying the diffs | manifest step 2 |
-| Zero tests collected, or the report gives no test names to check | manifest step 3 |
-| A sealed claim is reopened, superseded or gets a new candidate, so a path or hash differs | recompute ≠ seal |
-| A builder diff adds, changes or deletes a `tests/frozen/**` file | host `protected_path` refusal (CL-79); `base_test_changed` for files already at base (D86) |
+| Fewer Survey claims than intent lines, or an intent-line claim dropped by anyone but Nano | seal point 1, 2 |
+| Every Survey claim dropped, or no accepted claim has a candidate: an empty manifest | seal point 4 |
+| A Survey candidate's diffs touch a non-protected path, or don't apply together | manifest 1, 2 |
+| A protected file missing, added, changed or deleted compared with the seal | manifest 3, recompute ≠ seal |
+| Zero tests collected for an accepted claim, or the collection command fails | manifest 4 |
+| A sealed claim reopened, superseded or given a new candidate | recompute ≠ seal (candidate ids) |
+| A builder diff adds, changes or deletes a protected file | host `protected_path` (CL-79); `base_test_changed` for files at base (D86) |
 
 A refusal is a line in the runner log and in the admission report. Raising it in the inbox would
 need a new `task_paused` reason, which is a BBP schema change and is not proposed here.
@@ -146,6 +171,8 @@ without Nano.
      baseline's build suite (D86);
      b) an addendum change, so a `tests`-only candidate is not blocked by failures in files it
      adds itself. This reverses part of D30 and is a BBP rule change.
+   - say whether the orch-run collection is enough. The alternative is a `collected` count in
+     the runner's `ProfileResult`, which is a BBP schema change and is not proposed here.
 
 ## Build slices (after approval)
 
