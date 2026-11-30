@@ -65,6 +65,10 @@ pub mod nr {
     pub const GETPRIORITY: usize = 140;
     pub const SETPRIORITY: usize = 141;
     pub const PRCTL: usize = 157;
+    pub const UNSHARE: usize = 272;
+    pub const MOUNT: usize = 165;
+    pub const UMOUNT2: usize = 166;
+    pub const PIVOT_ROOT: usize = 155;
     pub const UNAME: usize = 63;
     pub const SETPGID: usize = 109;
     pub const GETPPID: usize = 110;
