@@ -295,7 +295,8 @@ fn repository_lock_survives_file_presence_and_releases_on_process_end() {
     let second = OpenOptions::new().write(true).open(&path).unwrap();
     assert!(second.try_lock().is_err());
     drop(first);
-    second.try_lock().unwrap();
+    // A child another test forks can hold `first` until it execs (#1562).
+    crate::test_lock::retry_locked(|| second.try_lock().map_err(|e| e.to_string())).unwrap();
     drop(second);
     fs::remove_dir_all(dir).unwrap();
 }
