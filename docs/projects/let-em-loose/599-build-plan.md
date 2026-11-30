@@ -197,8 +197,11 @@ As built (D286-D289):
   step into `Dropped` under `Choose`. `revert` reads each done action mark's
   reference from the D288 steps, resolves it with `git rev-parse --verify
   <ref>^{commit}`, and finds the revert with `git log --fixed-strings
-  --grep "This reverts commit <sha>"`; within 14 days by committer dates, it
-  fires. A reference that doesn't resolve is reported `skipped`.
+  --grep "This reverts commit <sha>"`. The grep only narrows: a candidate counts
+  only when its message has the marker as a whole line (`This reverts commit
+  <sha>.`, or `…, reversing` for a merge) and it descends from the merge
+  (`git merge-base --is-ancestor`), so a mere mention is never a revert. The
+  earliest true revert within 14 days by committer dates fires. A reference that doesn't resolve is reported `skipped`.
 - One lesson per (task, claim, trigger), at the rev of the step that fired
   it. It is sensitive when the highest class of the claim's domains, raised
   by its stored taint, is `sensitive`.

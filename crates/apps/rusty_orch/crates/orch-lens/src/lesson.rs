@@ -244,6 +244,18 @@ pub fn revert(merge: &Merge, merged: &Commit, reverted: &Commit) -> Option<Fired
     })
 }
 
+/// `body` (a commit message) carries git's revert marker for `merged` as a
+/// whole line: `This reverts commit <merged>.`, or, for a merge commit,
+/// `This reverts commit <merged>, reversing`. A mention elsewhere in a line
+/// is not a revert.
+pub fn reverts(body: &str, merged: &str) -> bool {
+    let plain = format!("This reverts commit {merged}.");
+    let merge = format!("This reverts commit {merged}, reversing");
+    body.lines()
+        .map(str::trim_end)
+        .any(|l| l == plain || l == merge)
+}
+
 /// The claim's class: the highest of its domains' classes (`internal`
 /// when it has none), raised by its stored taint, as a lens card is.
 pub fn class(domains: &[String], config: &LensConfig, taint: Option<DataClass>) -> DataClass {
@@ -635,6 +647,28 @@ mod tests {
             key("t1", &a, 4, Trigger::Choose),
             key("t1", &instance("/srv/b\0t1"), 4, Trigger::Choose)
         );
+    }
+
+    #[test]
+    fn only_a_whole_revert_marker_line_is_a_revert() {
+        let sha = "a".repeat(40);
+        assert!(reverts(
+            &format!("Revert \"x\"\n\nThis reverts commit {sha}.\n"),
+            &sha
+        ));
+        assert!(reverts(
+            &format!("Revert \"m\"\n\nThis reverts commit {sha}, reversing\nchanges made to b."),
+            &sha
+        ));
+        for mention in [
+            format!("docs: quote \"This reverts commit {sha}.\""),
+            format!("> This reverts commit {sha}."),
+            format!("This reverts commit {sha}"),
+            format!("This reverts commit {sha}0."),
+            "This reverts commit b.".to_owned(),
+        ] {
+            assert!(!reverts(&mention, &sha), "{mention}");
+        }
     }
 
     #[test]

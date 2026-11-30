@@ -349,28 +349,41 @@ fn commit(cmd: &dyn CommandRunner, repo: &Path, reference: &str) -> Result<Optio
     Ok(Some(Commit { sha, time }))
 }
 
-/// The earliest commit whose message reads `This reverts commit <sha>`.
-fn revert_of(cmd: &dyn CommandRunner, repo: &Path, sha: &str) -> Result<Option<Commit>, String> {
-    let grep = format!("--grep=This reverts commit {sha}");
+/// The earliest true revert of `merged`: a commit whose message carries
+/// git's revert marker for it as a whole line ([`lesson::reverts`]) and
+/// that descends from it. `git log --grep` only narrows the candidates: a
+/// message that merely mentions the phrase is not a revert.
+fn revert_of(cmd: &dyn CommandRunner, repo: &Path, merged: &str) -> Result<Option<Commit>, String> {
+    let grep = format!("--grep=This reverts commit {merged}");
     let out = git(
         cmd,
         repo,
         &["log", "--fixed-strings", &grep, "--format=%H %ct"],
     )?
-    .ok_or_else(|| format!("git log --grep {sha} failed"))?;
-    let Some(last) = out.lines().last() else {
-        return Ok(None);
-    };
-    let (sha, time) = last
-        .split_once(' ')
-        .ok_or_else(|| format!("git log: bad line {last:?}"))?;
-    let time = time
-        .parse()
-        .map_err(|e| format!("git log: bad time {time:?}: {e}"))?;
-    Ok(Some(Commit {
-        sha: sha.to_owned(),
-        time,
-    }))
+    .ok_or_else(|| format!("git log --grep {merged} failed"))?;
+    // Newest first: the earliest revert is the last true one.
+    for line in out.lines().rev() {
+        let (sha, time) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("git log: bad line {line:?}"))?;
+        let body = git(cmd, repo, &["log", "-1", "--format=%B", sha])?
+            .ok_or_else(|| format!("git log {sha} failed"))?;
+        if !lesson::reverts(&body, merged) {
+            continue;
+        }
+        let ancestry = ["merge-base", "--is-ancestor", merged, sha];
+        if git(cmd, repo, &ancestry)?.is_none() {
+            continue;
+        }
+        let time = time
+            .parse()
+            .map_err(|e| format!("git log: bad time {time:?}: {e}"))?;
+        return Ok(Some(Commit {
+            sha: sha.to_owned(),
+            time,
+        }));
+    }
+    Ok(None)
 }
 
 /// `git -C repo args…`'s trimmed stdout; `None` when git exits non-zero.

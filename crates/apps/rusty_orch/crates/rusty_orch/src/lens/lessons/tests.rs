@@ -442,6 +442,13 @@ fn run_writes_each_trigger_once() {
     );
     let sha = git("1700000000 +0000", &["rev-parse", "HEAD"]);
     git("1700000000 +0000", &["tag", "merged-6"]);
+    // A harmless mention first: not a revert, so it neither fires nor hides
+    // the true revert after it.
+    let mention = format!("docs: git writes \"This reverts commit {sha}.\" on a revert");
+    git(
+        "1700086400 +0000",
+        &["commit", "-q", "--allow-empty", "-m", &mention],
+    );
     let msg = format!("Revert \"feature\"\n\nThis reverts commit {sha}.");
     git(
         "1700259200 +0000",
