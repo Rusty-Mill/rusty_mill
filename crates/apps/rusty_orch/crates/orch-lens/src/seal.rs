@@ -1,4 +1,4 @@
-//! The seed-task seal's pure core (#1456, D290, D295, D296,
+//! The seed-task seal's pure core (#1456, D303, D304, D305,
 //! D~lel:1456:seal-output-and-admission): step 3 of the design, judged
 //! from BBP data and listings the shell gathered. Nothing here reads a
 //! repo, runs a command or stores anything.
@@ -8,7 +8,7 @@
 //! `survey.collect`; [`listing`] checks each run's output. [`collect`]
 //! binds the ids to files and claims (3.4) and returns the [`Seal`], whose
 //! [`Seal::digest`] is the manifest digest. Every check fails closed and
-//! names every failure, not only the first. Re-seed inheritance (D297)
+//! names every failure, not only the first. Re-seed inheritance (D306)
 //! is a later slice: here every listed id must be fresh evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
