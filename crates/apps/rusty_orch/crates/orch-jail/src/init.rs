@@ -69,6 +69,9 @@ pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     // it, before anything has started.
     let watched = sigmask(SIGHUP) | sigmask(SIGCHLD);
     let mask = sigprocmask(SIG_BLOCK, watched).map_err(errno("blocking signals"))?;
+    // Made before the init exists, so a launcher that can't watch for the
+    // init's exit or a hang-up fails before anything has started.
+    let signals = watcher(watched)?;
     set_signals(&LAUNCHER_IGNORES, SIG_IGN)?;
     let (launcher, init_end) =
         UnixStream::pair().map_err(|e| format!("pairing with the jail's init: {e}"))?;
@@ -76,8 +79,9 @@ pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     if init != 0 {
         // `launcher` stays open until this process exits.
         drop((init_end, net));
-        std::process::exit(supervise(init, watched, &launcher));
+        std::process::exit(supervise(init, &signals, &launcher));
     }
+    drop(signals);
     set_group(SIG_IGN)?;
     sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
@@ -97,26 +101,43 @@ pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     Ok(())
 }
 
+/// A signalfd for the `watched` signals, which must already be blocked so
+/// they queue for it.
+fn watcher(watched: u64) -> Result<OwnedFd, String> {
+    let fd = signalfd(-1, watched, SFD_CLOEXEC).map_err(errno("watching for signals"))?;
+    // SAFETY: the kernel just returned `fd`, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 /// The launcher's life: waits for the init and returns its status, passing
-/// on the terminal's hang-up. If it can't watch for signals it says so and
-/// just waits.
-fn supervise(init: i32, watched: u64, agent: &UnixStream) -> i32 {
-    watch(init, watched, agent).unwrap_or_else(|e| {
-        eprintln!("lel-jail: {e}");
-        wait_for(init)
+/// on the terminal's hang-up. If watching breaks, it fails closed: a hang-up
+/// could no longer reach the agent, so it ends the jail ([`end_jail`]).
+fn supervise(init: i32, signals: &OwnedFd, agent: &UnixStream) -> i32 {
+    watch(init, signals, agent).unwrap_or_else(|e| {
+        eprintln!("lel-jail: {e}; ending the jail");
+        end_jail(init)
     })
 }
 
-/// `agent` reads end-of-file once the agent has exec'd (or every holder of
-/// its far end is gone).
-fn watch(init: i32, watched: u64, agent: &UnixStream) -> Result<i32, String> {
-    // SIGHUP and SIGCHLD stay blocked, so they queue for the signalfd.
-    let fd = signalfd(-1, watched, SFD_CLOEXEC).map_err(errno("watching for a hang-up"))?;
-    // SAFETY: the kernel just returned `fd`, and nothing else owns it.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+/// Kills the init, which takes everything in its PID namespace with it,
+/// reaps it and returns 125. `SIGKILL` can't be caught or ignored, so the
+/// wait is bounded. An init already gone (`ESRCH`) is reaped the same way.
+fn end_jail(init: i32) -> i32 {
+    if let Err(e) = rusty_libc::process::kill(init, SIGKILL) {
+        if e != Errno::ESRCH {
+            eprintln!("lel-jail: killing the init: {}", std::io::Error::from(e));
+        }
+    }
+    wait_for(init);
+    125
+}
+
+/// `signals` is the [`watcher`]; `agent` reads end-of-file once the agent
+/// has exec'd (or every holder of its far end is gone).
+fn watch(init: i32, signals: &OwnedFd, agent: &UnixStream) -> Result<i32, String> {
     let mut fds = [
         PollFd {
-            fd: fd.as_raw_fd(),
+            fd: signals.as_raw_fd(),
             events: POLLIN,
             revents: 0,
         },
@@ -144,7 +165,7 @@ fn watch(init: i32, watched: u64, agent: &UnixStream) -> Result<i32, String> {
             }
         }
         if fds[0].revents & POLLIN != 0 {
-            let (signo, code) = next_signal(&fd)?;
+            let (signo, code) = next_signal(signals)?;
             if is_hangup(signo, code) && hang_up.arrived() {
                 pass_on_hang_up()?;
             }
@@ -309,9 +330,34 @@ fn exit_code(status: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code, is_hangup, launcher_alive, HangUp, SI_KERNEL};
+    use super::{exit_code, is_hangup, launcher_alive, supervise, HangUp, SI_KERNEL};
     use rusty_libc::signal::{SIGCHLD, SIGHUP};
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
+    use std::process::Command;
+
+    #[test]
+    #[allow(clippy::zombie_processes, reason = "`supervise` reaps it")]
+    fn a_launcher_that_loses_its_signal_watch_ends_the_jail() {
+        // A stand-in init that would outlive the test, and a "signalfd"
+        // whose read is short, as a broken watch would be.
+        let init = Command::new("sleep").arg("30").spawn().expect("sleep");
+        let pid = i32::try_from(init.id()).expect("pid");
+        let (signals, mut feed) = UnixStream::pair().expect("pair");
+        feed.write_all(b"x").expect("feed");
+        let (agent, _held) = UnixStream::pair().expect("pair");
+
+        let code = supervise(pid, &OwnedFd::from(signals), &agent);
+
+        assert_eq!(code, 125, "losing supervision is a failed launch");
+        let gone = rusty_libc::process::kill(pid, 0);
+        assert_eq!(
+            gone,
+            Err(rusty_libc::arch::Errno::ESRCH),
+            "the init was killed and reaped"
+        );
+    }
 
     #[test]
     fn only_the_kernels_hang_up_is_passed_on() {
