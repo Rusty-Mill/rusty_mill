@@ -14,12 +14,51 @@ pub(crate) fn default_path() -> Option<PathBuf> {
     rusty_mux_script::default_path(|name| std::env::var_os(name))
 }
 
-/// The checked config at `path`; the error names the file and lists every
-/// problem, one per line.
+/// The overlay file beside the config file `config` (C59).
+pub(crate) fn overlay_path(config: Option<&Path>) -> Option<PathBuf> {
+    rusty_mux_script::overlay::path(|name| std::env::var_os(name), config)
+}
+
+/// The text of `path`; empty when it is not there.
+fn read_or_empty(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The overlay's text for the config at `config`; empty when there is none.
+pub(crate) fn read_overlay(config: Option<&Path>) -> Result<String, String> {
+    overlay_path(config).map_or(Ok(String::new()), |p| read_or_empty(&p))
+}
+
+/// The checked config at `path` with its overlay laid over it. A missing
+/// config file is an error unless an overlay supplies the config.
+pub(crate) fn load_layered(path: Option<&Path>) -> Result<Config, String> {
+    let file = path.ok_or("no config file: set RUSTY_MUX_CONFIG")?;
+    let overlay = read_overlay(path)?;
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !overlay.trim().is_empty() => {
+            String::new()
+        }
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let merged = rusty_mux_script::overlay::merge(&text, &overlay)?;
+    check(file, &merged)
+}
+
+/// The checked config at `path` alone; the error names the file and lists
+/// every problem, one per line.
 pub(crate) fn load(path: Option<&Path>) -> Result<Config, String> {
     let path = path.ok_or("no config file: set RUSTY_MUX_CONFIG")?;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    rusty_mux_script::parse(&text).map_err(|problems| {
+    check(path, &text)
+}
+
+fn check(path: &Path, text: &str) -> Result<Config, String> {
+    rusty_mux_script::parse(text).map_err(|problems| {
         let lines: Vec<String> = problems
             .iter()
             .map(|p| format!("{}: {p}", path.display()))
@@ -164,6 +203,33 @@ fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> String {
     Value::Object(map).to_json_string()
 }
 
+/// Where each overlay key shows in `config list`: one line per key.
+pub(crate) fn overlay_lines(keys: &[String], json: bool) -> String {
+    let line = |k: &String| match json {
+        true => object([("overlay", k.as_str().into())]),
+        false => format!("overlay {k}"),
+    };
+    keys.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Writes the overlay `text` beside the config: whole or not at all, and
+/// only after the config it makes checks. The user's own file is never
+/// opened for writing.
+pub(crate) fn write_overlay(config: Option<&Path>, text: &str) -> Result<(), String> {
+    let file = config.ok_or("no config file: set RUSTY_MUX_CONFIG")?;
+    let path = overlay_path(config).ok_or("no overlay file")?;
+    let base = read_or_empty(file)?;
+    let merged = rusty_mux_script::overlay::merge(&base, text)?;
+    check(file, &merged)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +330,37 @@ mod tests {
             summary(&config),
             "ok: 0 actions, 0 bindings, 0 rules, 1 hosts, home `box`"
         );
+    }
+
+    #[test]
+    fn an_overlay_is_laid_over_the_file_and_never_written_into_it() {
+        let dir =
+            std::env::temp_dir().join(format!("rusty-mux-ctl-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        std::fs::write(&file, CONFIG).unwrap();
+        let path = Some(file.as_path());
+        let before = std::fs::read_to_string(&file).unwrap();
+
+        let one = rusty_mux_script::overlay::set("", "home", "\"lap\"").unwrap();
+        // `home` names a host the hosts file need not have: parse accepts it.
+        write_overlay(path, &one).unwrap();
+        assert_eq!(
+            load_layered(path).unwrap().declared.home.as_deref(),
+            Some("lap")
+        );
+        assert_eq!(load(path).unwrap().declared.home, None);
+        assert_eq!(overlay_lines(&["home".into()], false), "overlay home");
+
+        // A value that breaks the config is refused and nothing is written.
+        let bad = rusty_mux_script::overlay::set(&one, "binds", "[1]").unwrap();
+        assert!(write_overlay(path, &bad).is_err());
+        assert_eq!(read_overlay(path).unwrap(), one);
+
+        // Reset goes back to the file; the file never changed.
+        write_overlay(path, &rusty_mux_script::overlay::reset(&one, None).unwrap()).unwrap();
+        assert_eq!(load_layered(path).unwrap().declared.home, None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
