@@ -1,6 +1,6 @@
 # Agent block re-run: design (card #1635)
 
-Let Em Loose, 2026-11-30. Status: **draft**, one open question for Nano (§5). Child of card #1569.
+Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 2026-11-30 (§5). Child of card #1569.
 
 ## 0. What it builds on
 
@@ -23,7 +23,7 @@ Let Em Loose, 2026-11-30. Status: **draft**, one open question for Nano (§5). C
 ## 2. Flow
 
 1. User presses the re-run key on an ended agent block; the client sends `terminal.rerun`.
-2. The mux server sees an agent block (`agent` set) and, instead of refusing, sends orch a re-run request naming block, card, role.
+2. The client asks resume or clean (§5), then the mux server, seeing an agent block (`agent` set), sends orch a re-run request naming block, card, role and the choice instead of refusing.
 3. Orch checks the claim, budget (D33) and that the old run is over; revokes the old credentials; resolves the profile; mints new ones; launches through `rusty-mux-ctl own`.
 4. The new block appears beside the old one; the client's reply says which. Any failure after minting revokes what was minted and refuses, with the reason shown in the client.
 
@@ -35,16 +35,14 @@ A re-run key starts a paid model run from one keypress. Paid calls are on Nano's
 
 No change to restore (D72), no store or schema change, no argv replay, no new executor in the mux.
 
-## 5. Open question (Nano)
+## 5. Resume or clean (Nano, 2026-11-30)
 
-On an ended agent block, should the key **resume** its saved conversation or start a **clean** run that only reuses the profile?
+Nano chose **ask on each re-run** on the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" (thread decision `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, option C).
 
-- a) Resume when a provider session id was captured, else clean (recommended; matches `432-codex-session-resume-design.md` and `600-builder-session-design.md`).
-- b) Always clean.
-- c) Ask on each re-run.
+So the key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone, with the reason. The choice is one more field on the re-run request to orch (`resume: bool`), not a stored setting.
 
 ## 6. Build order once approved
 
 1. Mux: relay request to orch and the reworded refusal (small, cloud-buildable).
 2. Orch: the re-run command over the existing launch path, with revoke-then-mint and budget check.
-3. Client line naming the agent and card.
+3. Client prompt (resume or clean) and the line naming the agent and card.
