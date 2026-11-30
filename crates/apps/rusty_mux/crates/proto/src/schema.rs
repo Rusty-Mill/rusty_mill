@@ -1880,7 +1880,7 @@ pub static CATALOG: &[Method] = &[
         name: "terminal.blob-read",
         doc: "Read the pixels of a Kitty image the block's terminal stores (C53), a chunk at a \
               time. The reply is the size in bytes of the image's form on the first line, \
-              then the base64 of `length` bytes of it from `offset` (at most 3 MiB, the most \
+              then the base64 of `length` bytes of it from `offset` (at most 3,000,000, the most \
               when absent; empty past the end); ask again from `offset` plus the bytes got \
               until the size is reached. The form is the width and the height as two \
               little-endian 32-bit integers, then the pixels row by row as RGBA, a drawn \
@@ -1899,7 +1899,7 @@ pub static CATALOG: &[Method] = &[
             images_param(
                 "length",
                 Ty::Lines,
-                "How many bytes to give at most; 3 MiB when absent.",
+                "How many bytes to give at most; 3,000,000 when absent.",
             ),
         ],
         needs: TERMINAL_IMAGES,

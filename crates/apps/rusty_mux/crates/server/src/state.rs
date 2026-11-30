@@ -68,6 +68,7 @@ const REPLY_MAX: usize = crate::outbox::BUDGET / 2;
 const REPLY_FRAME: usize = 64;
 /// An archive record, header (under 2 KiB) and transcript, is read back in one
 /// `Text` reply (`archive-show`), so the largest one must fit in it.
+const _: () = assert!(terminal::BLOB_MAX as usize / 3 * 4 + 32 + REPLY_FRAME <= REPLY_MAX);
 const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX);
 
 /// Events kept for clients that reconnect.

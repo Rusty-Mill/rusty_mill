@@ -156,8 +156,9 @@ fn row_text(grid: &Grid, abs: usize) -> String {
 }
 
 /// The most image bytes one `terminal.blob-read` reply carries, so its
-/// base64 stays inside the reply budget.
-pub(crate) const BLOB_MAX: u32 = 3 << 20;
+/// base64 (a third more) and size line stay inside the reply budget; the
+/// assertion beside `REPLY_MAX` checks it.
+pub(crate) const BLOB_MAX: u32 = 3_000_000;
 
 /// Bytes of the image header: width and height, each a `u32` little endian.
 const BLOB_HEADER: usize = 8;
