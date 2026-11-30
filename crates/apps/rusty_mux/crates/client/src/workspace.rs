@@ -622,6 +622,10 @@ fn cut_line(cut: Cut) -> String {
 pub enum Call {
     /// `terminal.workspace-touched`, for the change marks.
     Touched,
+    /// `terminal.workspace-touched-by`: the marks for an agent's block, where
+    /// `-touched` is refused (D381). Asked only once [`Explorer::attribute`]
+    /// is on.
+    TouchedBy,
     /// `terminal.workspace-stat` of this path (`.` for the workspace).
     Stat(String),
 }
@@ -636,6 +640,13 @@ pub struct Explorer {
     /// Whether the server answers [`Call`]s.
     status: bool,
     touched_asked: bool,
+    /// Whether this client may ask `-touched-by` (a setting, off by default).
+    attribute: bool,
+    /// `-touched` was refused: ask `-touched-by` once.
+    by_wanted: bool,
+    by_asked: bool,
+    /// The marks shown came from `-touched-by`: the block's own changes.
+    by_marks: bool,
     /// The path whose stat is in flight.
     stat_wait: Option<String>,
     /// Each stat read, or `None` for one refused: asked once.
@@ -681,6 +692,10 @@ impl Explorer {
             self.touched_asked = true;
             return Some(Call::Touched);
         }
+        if self.by_wanted && !self.by_asked {
+            self.by_asked = true;
+            return Some(Call::TouchedBy);
+        }
         if self.stat_wait.is_some() {
             return None;
         }
@@ -695,8 +710,43 @@ impl Explorer {
         Some(Call::Stat(path))
     }
 
+    /// [`Self::attribute`] when `on`.
+    #[must_use]
+    pub fn attributing(mut self, on: bool) -> Self {
+        self.attribute = on;
+        self
+    }
+
+    /// Lets the explorer ask for per-block attribution (D381). Off until the
+    /// builder-layout check has passed (Q111).
+    pub fn attribute(&mut self) {
+        self.attribute = true;
+    }
+
+    /// The marks came from a refusal of `-touched`: the call was refused, so
+    /// with [`Self::attribute`] on, `-touched-by` is asked once.
+    pub fn touched_refused(&mut self) {
+        self.by_wanted = self.attribute && !self.by_asked;
+    }
+
+    /// Whether the marks are the block's own changes (`-touched-by`).
+    #[must_use]
+    pub fn attributed(&self) -> bool {
+        self.by_marks
+    }
+
+    /// Takes the `-touched-by` marks; same reply shape as `-touched`.
+    pub fn load_touched_by(&mut self, reply: &str) {
+        self.by_marks = self.apply_touched(reply);
+    }
+
     /// Takes the change marks. A bad reply leaves the tree unmarked.
     pub fn load_touched(&mut self, reply: &str) {
+        self.apply_touched(reply);
+    }
+
+    /// Whether the reply was read and marked.
+    fn apply_touched(&mut self, reply: &str) -> bool {
         match (parse_touched(reply), self.tree.as_mut()) {
             (Ok(touched), Some(tree)) => {
                 if touched.unreadable > 0 {
@@ -706,9 +756,13 @@ impl Explorer {
                     ));
                 }
                 tree.set_touched(touched);
+                true
             }
-            (Err(e), _) => self.note = Some(e.to_string()),
-            _ => {}
+            (Err(e), _) => {
+                self.note = Some(e.to_string());
+                false
+            }
+            _ => false,
         }
     }
 
@@ -727,6 +781,8 @@ impl Explorer {
     /// the connection or the lease.
     pub fn retry_status(&mut self) {
         self.touched_asked = false;
+        self.by_wanted = false;
+        self.by_asked = false;
         self.stat_wait = None;
         self.stats.retain(|_, stat| stat.is_some());
     }
@@ -908,6 +964,37 @@ mod tests {
         ex.retry_status();
         assert_eq!(ex.wants(), Some(Call::Touched));
         assert_eq!(ex.wants(), None, "a stat that was read stays read");
+    }
+
+    #[test]
+    fn a_refused_touched_asks_touched_by_once_and_only_when_allowed() {
+        let mut ex = Explorer::opened(true);
+        ex.load(".\nf\ta\n");
+        assert_eq!(ex.wants(), Some(Call::Touched));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::Stat(".".into())), "off by default");
+        ex.load_stat(None);
+        let mut ex = Explorer::opened(true);
+        ex.attribute();
+        ex.load(".\nf\ta\n");
+        assert_eq!(ex.wants(), Some(Call::Touched));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::TouchedBy));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::Stat(".".into())), "asked once");
+        assert!(!ex.attributed());
+        ex.load_touched_by(".\n.M\ta\n");
+        assert!(ex.attributed());
+        ex.retry_status();
+        assert_eq!(ex.wants(), Some(Call::Touched), "a retry starts over");
+    }
+
+    #[test]
+    fn a_touched_by_reply_that_cannot_be_read_is_no_attribution() {
+        let mut ex = Explorer::opened(true);
+        ex.load(".\nf\ta\n");
+        ex.load_touched_by("junk");
+        assert!(!ex.attributed());
     }
 
     #[test]

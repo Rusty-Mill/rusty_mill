@@ -240,6 +240,9 @@ impl Workspace {
                         epoch,
                     );
                 }
+                // Never asked: this client does not call `attribute()`; its
+                // badge look is the design expert's (D381).
+                Call::TouchedBy => {}
                 Call::Stat(path) => {
                     let args = vec![("path".to_owned(), Value::Text(path))];
                     self.ask(Which::Stat, "terminal.workspace-stat", args, epoch);

@@ -218,6 +218,9 @@ pub fn render(explorer: &Explorer, width: usize, height: usize) -> Vec<String> {
     let status = match (explorer.note(), explorer.waiting()) {
         (Some(note), _) => Some(note),
         (None, true) => Some("reading..."),
+        (None, false) if explorer.attributed() => {
+            Some("marks: this block's changes since HEAD (launcher label, unverified)")
+        }
         (None, false) => None,
     };
     let now = std::time::SystemTime::now()
