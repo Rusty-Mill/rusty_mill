@@ -171,8 +171,8 @@ impl QuestionRow {
 }
 
 /// One ask job per open, non-question claim with a gap, for the lens the
-/// rotation picks; none when no lens qualifies or none of its providers is
-/// cleared. Rotation: the qualifying lens with the fewest asks of that gap
+/// rotation picks; none when no lens qualifies with a cleared provider.
+/// Rotation: the qualifying lens with the fewest asks of that gap
 /// in `asked`, ties to config order. Its providers that already answered
 /// that gap on that claim go last.
 pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked]) -> Vec<Job> {
@@ -191,13 +191,16 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
         .iter()
         .filter_map(|card| {
             let g = gap(card)?;
-            let lens = config
+            // A lens with no provider cleared for the card can't serve the
+            // ask; leaving it in would let it win the rotation forever.
+            let (lens, providers) = config
                 .lenses
                 .iter()
                 .filter(|l| eligible(l, card, g, state, asked, &busy))
-                .min_by_key(|l| count.get(&(l.id.as_str(), g)).copied().unwrap_or(0))?;
-            let providers = providers(route(config, lens, card), card, g, asked);
-            (!providers.is_empty()).then(|| Job {
+                .map(|l| (l, providers(route(config, l, card), card, g, asked)))
+                .filter(|(_, p)| !p.is_empty())
+                .min_by_key(|(l, _)| count.get(&(l.id.as_str(), g)).copied().unwrap_or(0))?;
+            Some(Job {
                 key: JobKey {
                     lens: lens.id.clone(),
                     claim: card.id,
@@ -506,5 +509,19 @@ mod tests {
         if job.providers.len() > 1 {
             assert_eq!(job.providers.last(), Some(&lead));
         }
+    }
+
+    #[test]
+    fn a_lens_with_no_cleared_provider_does_not_win_the_rotation() {
+        let cfg = config();
+        let mut secret = open(vec![]);
+        secret.class = DataClass::Sensitive;
+        let jobs = asks(&cfg, &[secret], &reviewed(), &[]);
+        assert_eq!(jobs.len(), 1, "the servable lens is asked");
+        assert_eq!(
+            jobs[0].key.lens, "adversary",
+            "research comes first in config order but has only cloud providers"
+        );
+        assert!(!jobs[0].providers.is_empty());
     }
 }

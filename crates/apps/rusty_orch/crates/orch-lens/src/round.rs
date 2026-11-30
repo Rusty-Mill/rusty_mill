@@ -256,13 +256,19 @@ pub fn round(
                 .iter()
                 .map(|(id, d)| (job.key.clone(), *id, d.clone())),
         );
-        let (row, halted, landed) = settle(job, card, &called.end, state, board, &mut *ahead);
+        let settled = settle(job, card, &called.end, state, board, &mut *ahead);
         let class = seen(&parts, &called.end, providers);
-        let landed_ids = landed.clone();
+        if !settled.abandoned {
+            out.asks.extend(ask_end(job, &called.end, &settled.landed));
+        }
+        let Settled {
+            row,
+            halt: halted,
+            landed,
+            ..
+        } = settled;
         out.taints.extend(landed.into_iter().map(|id| (id, class)));
         out.reviews.extend(row);
-        out.asks
-            .extend(ask_end(job, &called.end, halted.as_ref(), &landed_ids));
         let halt = halted.or_else(|| called.unsaved.clone().map(Halt::Unsaved));
         out.ran.push((job.key.clone(), called.end));
         if halt.is_some() {
@@ -286,10 +292,11 @@ fn only_scheduled(scheduled: &[Job], picked: Vec<Job>) -> Vec<Job> {
         .collect()
 }
 
-/// The record of an ask job that made a call: answered, or failed. An
-/// answer whose post the board refused with nothing landing was abandoned,
-/// so it is asked again and records nothing.
-fn ask_end(job: &Job, end: &End, halted: Option<&Halt>, landed: &[MsgId]) -> Option<AskEnd> {
+/// The record of a kept ask job that made a call: answered, or failed.
+/// The caller skips an abandoned job (a refused post with nothing landed,
+/// or a write-ahead that failed), so it is asked again; a post whose
+/// answer was lost is kept and recorded, so it is never asked twice.
+fn ask_end(job: &Job, end: &End, landed: &[MsgId]) -> Option<AskEnd> {
     let Slot::Ask(gap) = job.key.slot else {
         return None;
     };
@@ -298,9 +305,6 @@ fn ask_end(job: &Job, end: &End, halted: Option<&Halt>, landed: &[MsgId]) -> Opt
         End::Failed { provider, .. } => (*provider, false),
         _ => return None,
     };
-    if answered && landed.is_empty() && matches!(halted, Some(Halt::Board(_))) {
-        return None;
-    }
     Some(AskEnd {
         key: job.key.clone(),
         epoch: job.epoch,
@@ -370,12 +374,12 @@ fn settle(
     state: &mut State,
     board: &mut dyn Board,
     ahead: Ahead<'_>,
-) -> (Option<Review>, Option<Halt>, Vec<MsgId>) {
+) -> Settled {
     match end {
         End::Answered { provider, posts } => {
             if let Err(e) = write_ahead(job, ahead) {
                 state.abandon(job);
-                return (None, Some(Halt::Unsaved(e)), Vec::new());
+                return Settled::abandoned(Some(Halt::Unsaved(e)));
             }
             let ids = match post(board, &job.key.lens, posts) {
                 Ok(ids) => ids,
@@ -387,33 +391,33 @@ fn settle(
             {
                 state.attacked(q, card.id, card.epoch);
             }
-            (review(job, ids.clone()), None, ids)
+            Settled::kept(review(job, ids.clone()), None, ids)
         }
         End::Failed { error, .. } => {
             state.failed(job);
             if !matches!(error, ClassifiedError::Permanent(_)) {
-                return (None, None, Vec::new());
+                return Settled::kept(None, None, Vec::new());
             }
             if let Err(e) = write_ahead(job, ahead) {
-                return (None, Some(Halt::Unsaved(e)), Vec::new());
+                return Settled::kept(None, Some(Halt::Unsaved(e)), Vec::new());
             }
-            (review(job, Vec::new()), None, Vec::new())
+            Settled::kept(review(job, Vec::new()), None, Vec::new())
         }
         End::Exhausted => {
             state.failed(job);
-            (None, None, Vec::new())
+            Settled::kept(None, None, Vec::new())
         }
         End::Stopped(Stop::Experiment) => {
             state.abandon(job);
-            (None, None, Vec::new())
+            Settled::abandoned(None)
         }
         End::Stopped(stop) => {
             state.abandon(job);
-            (None, Some(Halt::Task(*stop)), Vec::new())
+            Settled::abandoned(Some(Halt::Task(*stop)))
         }
         End::Unsaved(e) => {
             state.abandon(job);
-            (None, Some(Halt::Unsaved(e.clone())), Vec::new())
+            Settled::abandoned(Some(Halt::Unsaved(e.clone())))
         }
     }
 }
@@ -430,11 +434,11 @@ fn partial(
     posts: &[Post],
     e: PostError,
     state: &mut State,
-) -> (Option<Review>, Option<Halt>, Vec<MsgId>) {
+) -> Settled {
     let halt = Some(Halt::Board(e.error));
     if e.posted.is_empty() && !e.unsure {
         state.abandon(job);
-        return (None, halt, Vec::new());
+        return Settled::abandoned(halt);
     }
     let landed = &posts[..e.posted.len().min(posts.len())];
     state.answered(job, provider, landed.len(), counters(landed));
@@ -447,7 +451,37 @@ fn partial(
         unsure: e.unsure,
         ..r
     });
-    (row, halt, landed)
+    Settled::kept(row, halt, landed)
+}
+
+/// How a job's end settled: its track-record row, a halt, the ids that
+/// landed, and whether the job was abandoned (asked again, nothing kept).
+/// A post whose answer was lost is kept, not abandoned: it may have landed.
+struct Settled {
+    row: Option<Review>,
+    halt: Option<Halt>,
+    landed: Vec<MsgId>,
+    abandoned: bool,
+}
+
+impl Settled {
+    fn kept(row: Option<Review>, halt: Option<Halt>, landed: Vec<MsgId>) -> Self {
+        Self {
+            row,
+            halt,
+            landed,
+            abandoned: false,
+        }
+    }
+
+    fn abandoned(halt: Option<Halt>) -> Self {
+        Self {
+            row: None,
+            halt,
+            landed: Vec::new(),
+            abandoned: true,
+        }
+    }
 }
 
 /// Save a blind review's row `pending` before anything else of the
@@ -581,12 +615,21 @@ mod tests {
         refuse_after: Option<usize>,
         /// The write-ahead save fails.
         ahead_fails: bool,
+        /// The first post's answer is lost: it may have landed.
+        lost: bool,
     }
 
     impl Board for Posted {
         fn post(&mut self, lens: &str, posts: &[Post]) -> Result<Vec<MsgId>, PostError> {
             if self.refuse {
                 return Err(PostError::refused(Vec::new(), "board is read-only"));
+            }
+            if self.lost {
+                return Err(PostError {
+                    posted: Vec::new(),
+                    unsure: true,
+                    error: "reply lost".to_owned(),
+                });
             }
             if let Some(n) = self.refuse_after.filter(|n| *n < posts.len()) {
                 let first = 100 + self.posts.iter().map(|(_, p)| p.len() as u64).sum::<u64>();
@@ -1393,5 +1436,28 @@ mod tests {
             out.report.asks.is_empty(),
             "nothing landed: asked again later"
         );
+    }
+
+    #[test]
+    fn an_ask_whose_post_may_have_landed_is_recorded_so_never_asked_twice() {
+        let lost = Posted {
+            lost: true,
+            ..Posted::default()
+        };
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let out = go_policies(
+            &[plain(7)],
+            (reviewed(), 400, Echo::new(Ok(vec![counter(7)])), lost),
+            &prefixes(),
+            &BTreeMap::new(),
+            Policies {
+                run: &mut value,
+                shadow: None,
+            },
+        );
+        assert!(matches!(out.report.halt, Some(Halt::Board(_))));
+        assert_eq!(out.report.asks.len(), 1, "kept, not abandoned");
+        assert!(out.report.asks[0].answered);
+        assert!(out.report.asks[0].posts.is_empty());
     }
 }
