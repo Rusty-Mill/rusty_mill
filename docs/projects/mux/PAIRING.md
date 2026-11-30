@@ -21,8 +21,8 @@ principal on the server, with no password and no manual allowlist edit.
 
 ## Proposed design
 
-1. **Pairing token (D391).** `rusty-mux-ctl pair NAME [--ttl 5m]` makes a random 256-bit
-   token, keeps only its SHA-256, name, expiry and a `once` flag in a pairing file beside
+1. **Pairing token (D391).** `rusty-mux-ctl pair NAME --for PRINCIPAL [--ttl 5m]` (`PRINCIPAL` is `ts:LOGIN` or `ts-node:NAME`, required) makes a random 256-bit
+   token, keeps only its SHA-256, name, the expected principal, expiry and a `once` flag in a pairing file beside
    the token file (0600, atomic rename, same module `rusty_mux_script::token`). Default
    lifetime 5 minutes, at most 1 hour. It is printed once, never logged.
 2. **QR payload (D392).** `rustymux://pair?h=HOST:PORT&t=BASE64URL` plus, on a TLS listener,
@@ -40,9 +40,12 @@ principal on the server, with no password and no manual allowlist edit.
    - **Scope is the identity, not the device.** An untagged phone is named `ts:LOGIN`, the
      user's login, so pairing admits every device of that login and revoking it removes
      them all. Only a tagged node (`ts-node:NAME`) is device-scoped. The pairing step
-     therefore says which it grants before the token is made: `pair NAME` prints "admits
-     ts:LOGIN (all devices of this login)" or "admits ts-node:NAME (this node only)", and the
-     owner must confirm with `--yes`. Device-scoped pairing for an untagged phone needs a
+     therefore says which it grants before the token is made: `pair NAME --for ts:LOGIN` prints
+     "admits ts:LOGIN (all devices of this login), with account-level power", or for
+     `ts-node:NAME` "this node only", and the owner must confirm with `--yes`. The named
+     principal is stored with the pending token and redemption must match it: a peer whose
+     `Whois` principal differs is refused, counts as a bad token, and leaves the token
+     unused. Device-scoped pairing for an untagged phone needs a
      device-specific credential (Q112 option 2, a wire change).
    - **TLS token listener.** A pairing token is a `token:NAME` that expires. It cannot be
      single-use there, since the device needs a durable secret and returning one needs a
