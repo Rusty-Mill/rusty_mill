@@ -44,6 +44,7 @@ pub fn shell() -> Config {
             console_host: ConsoleHost::from_env().expect("RUSTY_CONSOLE_HOST"),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -55,6 +56,7 @@ pub fn shell() -> Config {
             console_host: ConsoleHost::default(),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -85,6 +87,7 @@ pub fn start_server_on(host: ConsoleHost) -> PathBuf {
         console_host: host,
         state_dir: None,
         protected: Default::default(),
+        git_bases: Vec::new(),
         ..shell()
     })
 }

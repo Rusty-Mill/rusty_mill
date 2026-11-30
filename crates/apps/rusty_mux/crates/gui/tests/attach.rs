@@ -45,6 +45,7 @@ fn start_server_in(state_dir: Option<PathBuf>) -> PathBuf {
         console_host: ConsoleHost::default(),
         state_dir,
         protected: Default::default(),
+        git_bases: Vec::new(),
         grapheme_clustering: false,
         config_file: None,
     };

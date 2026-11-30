@@ -2306,9 +2306,10 @@ impl State {
                     .workspace()
                     .ok_or("the workspace root is unknown after a server restart")?
                     .clone();
+                let bases = self.config.git_bases.clone();
                 return Ok(Outcome::Blocking {
                     method: "terminal.workspace-touched-by",
-                    work: Box::new(move || attribution::touched_by(&root)),
+                    work: Box::new(move || attribution::touched_by(&root, &bases)),
                 });
             }
             "terminal.list-dir" => {
@@ -4250,6 +4251,7 @@ mod regression {
                     console_host: ConsoleHost::default(),
                     state_dir: None,
                     protected: Default::default(),
+                    git_bases: Vec::new(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4281,6 +4283,7 @@ mod regression {
                 console_host: ConsoleHost::default(),
                 state_dir: None,
                 protected: Default::default(),
+                git_bases: Vec::new(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -5048,6 +5051,7 @@ mod regression {
             console_host: ConsoleHost::default(),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -5392,6 +5396,7 @@ mod regression {
                     console_host: ConsoleHost::default(),
                     state_dir: None,
                     protected: Default::default(),
+                    git_bases: Vec::new(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

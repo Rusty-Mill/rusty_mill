@@ -121,6 +121,11 @@ pub struct Config {
     /// key, the tokens, the allowlist, and the config file. A shared server
     /// fills in its own as it loads them.
     pub protected: Protected,
+    /// Directories whose repositories a workspace's own may borrow objects
+    /// from through an alternates link (`--git-base`, D389): only the
+    /// operator names them, so an agent that writes `objects/info/alternates`
+    /// cannot widen what `terminal.workspace-touched-by` reads. Empty: none.
+    pub git_bases: Vec<std::path::PathBuf>,
 }
 
 /// The Windows console host behind each block.

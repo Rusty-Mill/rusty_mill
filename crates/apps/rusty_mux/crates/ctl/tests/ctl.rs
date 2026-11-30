@@ -32,6 +32,7 @@ fn shell() -> Config {
             console_host: ConsoleHost::from_env().expect("RUSTY_CONSOLE_HOST"),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -43,6 +44,7 @@ fn shell() -> Config {
             console_host: ConsoleHost::default(),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: None,
         }

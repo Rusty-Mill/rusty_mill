@@ -169,6 +169,7 @@ mod tests {
             console_host: ConsoleHost::default(),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Vec::new(),
             grapheme_clustering: false,
             config_file: file,
         }

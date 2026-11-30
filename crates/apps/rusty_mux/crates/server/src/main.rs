@@ -1,5 +1,5 @@
 //! `rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
-//! [--config FILE] [<socket>]`: serves rusty_mux on a Unix socket: the one named, else
+//! [--config FILE] [--git-base DIR]... [<socket>]`: serves rusty_mux on a Unix socket: the one named, else
 //! `$RUSTY_MUX_SOCKET`, else the default, `$XDG_RUNTIME_DIR/rusty_mux/default.sock`
 //! (`%LOCALAPPDATA%\rusty_mux\default.sock` on Windows), whose directory
 //! the server makes private to the user (C69). A server never removes a
@@ -20,6 +20,11 @@
 //! (or `~/.config/rusty_mux/config.json`); a missing file sets nothing and
 //! a bad one stops the server before it starts. `reload-config` reads it
 //! again, keeping what it had if the file has gone bad.
+//!
+//! Each `--git-base DIR` names a directory whose repositories a workspace's own
+//! repository may borrow objects from through `objects/info/alternates`, which
+//! `terminal.workspace-touched-by` then reads (absolute alternates only, read
+//! without following links). Without one, a repository that borrows is refused.
 //!
 //! With `--udp` the server also listens for UDP on `ADDR`, port 60001 unless
 //! given, and offers each client an association there to move its
@@ -86,7 +91,7 @@ use rusty_tokio::{Builder, LocalOptions};
 
 const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
-                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [<socket>]
+                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--git-base DIR]... [<socket>]
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
        rusty-mux-server --hub --listen ADDR:PORT [more hub flags; `--hub --help` lists them]
@@ -115,6 +120,8 @@ struct Args {
     mode: Mode,
     /// `--idle-exit`, if given.
     idle_exit: Option<Duration>,
+    /// Each `--git-base`, as given.
+    git_bases: Vec<PathBuf>,
 }
 
 /// Where sessions are saved across restarts.
@@ -233,6 +240,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let (mut tls, mut tls_cert, mut tls_key, mut tokens) = (None, None, None, None);
     let mut state = StateDir::Default;
     let mut idle_exit = None;
+    let mut git_bases = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
             args.next()
@@ -279,6 +287,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 forwarded_by = Some(parsed);
             }
             Some("--udp-idle") => idle = seconds("--udp-idle", &value("--udp-idle")?)?,
+            Some("--git-base") => git_bases.push(PathBuf::from(value("--git-base")?)),
             Some("--idle-exit") => {
                 idle_exit = Some(seconds("--idle-exit", &value("--idle-exit")?)?)
             }
@@ -315,6 +324,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             state,
             mode: Mode::Shared(allow, tailnet, tls),
             idle_exit,
+            git_bases,
         });
     }
     if tailnet.is_some() && login.is_none() {
@@ -335,6 +345,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         (None, Some(_), _) => return Err("--runtime needs --login".into()),
         (Some(_), _, Some(_)) => return Err("--login and --forwarded-by are two modes".into()),
         (Some(map), runtime, None) => {
+            if !git_bases.is_empty() {
+                return Err("the front door takes no --git-base".into());
+            }
             if udp.is_some() || config.is_some() || state != StateDir::Default {
                 return Err(
                     "the front door takes no --udp (use --udp-ports), --config or --state".into(),
@@ -368,6 +381,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         state,
         mode,
         idle_exit,
+        git_bases,
     })
 }
 
@@ -462,6 +476,22 @@ fn ports(flag: &str, value: &str) -> Result<UdpPorts, String> {
     value.parse().map_err(|why| format!("{flag} {why}"))
 }
 
+/// Each `--git-base` as the real directory it names, so a link in the
+/// operator's own path is resolved once, here, and never by a call.
+fn git_bases(given: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
+    given
+        .iter()
+        .map(|dir| {
+            std::fs::canonicalize(dir)
+                .ok()
+                .filter(|real| real.is_dir())
+                .ok_or_else(|| {
+                    std::io::Error::other(format!("--git-base {}: not a directory", dir.display()))
+                })
+        })
+        .collect()
+}
+
 fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     if let Mode::Login {
@@ -488,6 +518,7 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         .config
         .or_else(|| rusty_mux_script::default_path(|name| std::env::var_os(name)));
     let mut config = default_config(console_host, config_file);
+    config.git_bases = git_bases(&args.git_bases)?;
     config.state_dir = match args.state {
         StateDir::Off => None,
         StateDir::At(dir) => Some(dir),
@@ -764,6 +795,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         config_file,
         state_dir: None,
         protected: Default::default(),
+        git_bases: Vec::new(),
     }
 }
 
@@ -778,6 +810,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         config_file,
         state_dir: None,
         protected: Default::default(),
+        git_bases: Vec::new(),
     }
 }
 
@@ -787,6 +820,17 @@ mod tests {
 
     fn parse_str(args: &[&str]) -> Result<Args, String> {
         parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn git_bases_are_repeatable_and_not_for_the_front_door() {
+        let two = parse_str(&["--git-base", "/srv/a", "--git-base", "/srv/b", "s.sock"]).unwrap();
+        assert_eq!(
+            two.git_bases,
+            [PathBuf::from("/srv/a"), PathBuf::from("/srv/b")]
+        );
+        assert!(parse_str(&["--git-base"]).is_err());
+        assert!(parse_str(&["--login", "m", "--git-base", "/srv/a", "s.sock"]).is_err());
     }
 
     #[test]

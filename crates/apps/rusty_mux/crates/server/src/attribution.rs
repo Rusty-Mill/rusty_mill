@@ -17,12 +17,12 @@
 use crate::listing::{NOT_A_WORK_TREE, UNSUPPORTED, Workspace};
 
 #[cfg(target_os = "linux")]
-pub(crate) fn touched_by(root: &Workspace) -> Result<String, String> {
-    linux::touched_by(root, linux::Bounds::DEFAULT)
+pub(crate) fn touched_by(root: &Workspace, bases: &[std::path::PathBuf]) -> Result<String, String> {
+    linux::touched_by(root, bases, linux::Bounds::DEFAULT)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn touched_by(_: &Workspace) -> Result<String, String> {
+pub(crate) fn touched_by(_: &Workspace, _: &[std::path::PathBuf]) -> Result<String, String> {
     let _ = NOT_A_WORK_TREE;
     Err(UNSUPPORTED.into())
 }
@@ -63,30 +63,52 @@ mod linux {
     /// directory is refused (and remembered, so the refusal can say so).
     struct Confined<'a> {
         base: &'a Path,
+        /// The operator's `--git-base` directories, held open: an alternate
+        /// is read only below one of them, never through a link.
+        bases: Vec<(PathBuf, File)>,
         outside: Cell<bool>,
     }
 
     impl Confined<'_> {
-        /// `path` below the base as plain names, or `None` (and `outside`).
-        fn names(&self, path: &Path) -> Option<Vec<OsString>> {
-            let names = path.strip_prefix(self.base).ok().and_then(|rel| {
+        /// Where `path` is read from and its plain names below that: under
+        /// the held `.git`, or under a `--git-base` (by its descriptor).
+        /// `None` (and `outside`) for any other path or a `..`.
+        fn place(&self, path: &Path) -> Option<(PathBuf, Vec<OsString>)> {
+            let plain = |rel: &Path| {
                 rel.components()
                     .map(|c| match c {
                         Component::Normal(n) => Some(n.to_os_string()),
                         _ => None,
                     })
                     .collect::<Option<Vec<_>>>()
-            });
-            if names.is_none() {
+            };
+            let found = path
+                .strip_prefix(self.base)
+                .ok()
+                .map(|rel| (self.base.to_path_buf(), plain(rel)))
+                .or_else(|| {
+                    self.bases.iter().find_map(|(dir, held)| {
+                        let rel = path.strip_prefix(dir).ok()?;
+                        let at = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+                        Some((at, plain(rel)))
+                    })
+                });
+            let placed = found.and_then(|(at, names)| names.map(|n| (at, n)));
+            if placed.is_none() {
                 self.outside.set(true);
             }
-            names
+            placed
         }
 
-        /// Opens `names` below the base, each directory from its parent's
+        /// Opens `names` below `from`, each directory from its parent's
         /// descriptor; `last` is how the final one is opened. The directories
         /// are returned so their descriptors outlive the open of the next.
-        fn walk(&self, names: &[OsString], last: i32) -> std::io::Result<(File, Vec<File>)> {
+        fn walk(
+            &self,
+            from: &Path,
+            names: &[OsString],
+            last: i32,
+        ) -> std::io::Result<(File, Vec<File>)> {
             let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
             let open = |at: &Path, flags: i32| {
                 OpenOptions::new()
@@ -95,7 +117,7 @@ mod linux {
                     .open(at)
             };
             let mut held: Vec<File> = Vec::new();
-            let mut at = self.base.to_path_buf();
+            let mut at = from.to_path_buf();
             let Some((tail, dirs)) = names.split_last() else {
                 return open(&at, last).map(|f| (f, held));
             };
@@ -114,17 +136,17 @@ mod linux {
 
     impl Fs for Confined<'_> {
         fn open(&self, path: &Path) -> std::io::Result<File> {
-            let names = self
-                .names(path)
+            let (from, names) = self
+                .place(path)
                 .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
-            self.walk(&names, O_NONBLOCK).map(|(f, _)| f)
+            self.walk(&from, &names, O_NONBLOCK).map(|(f, _)| f)
         }
 
         fn list(&self, dir: &Path, max: usize) -> std::io::Result<Vec<PathBuf>> {
-            let names = self
-                .names(dir)
+            let (from, names) = self
+                .place(dir)
                 .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
-            let (d, _held) = self.walk(&names, O_DIRECTORY)?;
+            let (d, _held) = self.walk(&from, &names, O_DIRECTORY)?;
             let at = format!("/proc/self/fd/{}", d.as_raw_fd());
             fs::read_dir(at)?
                 .take(max.saturating_add(1))
@@ -188,7 +210,11 @@ mod linux {
         }
     }
 
-    pub(super) fn touched_by(root: &Workspace, bounds: Bounds) -> Result<String, String> {
+    pub(super) fn touched_by(
+        root: &Workspace,
+        bases: &[PathBuf],
+        bounds: Bounds,
+    ) -> Result<String, String> {
         let mut spent = Spent {
             started: Instant::now(),
             entries: 0,
@@ -210,6 +236,10 @@ mod linux {
         // files: HEAD, refs, objects, packs and the index.
         let confined = Confined {
             base: &git_dir,
+            bases: bases
+                .iter()
+                .filter_map(|dir| open_dir(dir).map(|held| (dir.clone(), held)))
+                .collect(),
             outside: Cell::new(false),
         };
         let object = bounds.object as u64;
@@ -306,6 +336,16 @@ mod linux {
             changes.insert(path.clone(), 'D');
         }
         render(&changes, unread, bounds.reply)
+    }
+
+    /// A `--git-base` directory held open. It was resolved at start, so it
+    /// is opened as named, and what is below it is walked without links.
+    fn open_dir(dir: &Path) -> Option<File> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY)
+            .open(dir)
+            .ok()
     }
 
     /// What is at a path of `HEAD`, as the walk found it.
@@ -444,7 +484,27 @@ mod linux {
         }
 
         fn run(dir: &Path) -> Result<String, String> {
-            touched_by(&Workspace::open(dir), Bounds::DEFAULT)
+            run_with(dir, &[])
+        }
+
+        fn run_with(dir: &Path, bases: &[PathBuf]) -> Result<String, String> {
+            touched_by(&Workspace::open(dir), bases, Bounds::DEFAULT)
+        }
+
+        /// A work tree whose objects live in `<base>/objects`, reached by an
+        /// alternates link naming `link` (its text, one line).
+        fn borrowing(name: &str, link: impl Fn(&Path) -> String) -> (PathBuf, PathBuf) {
+            let (dir, _) = committed(name);
+            let base = scratch(&format!("{name}-base")).canonicalize().unwrap();
+            fs::remove_dir_all(&base).unwrap();
+            fs::rename(dir.join(".git/objects"), &base).unwrap();
+            fs::create_dir_all(dir.join(".git/objects/info")).unwrap();
+            fs::write(
+                dir.join(".git/objects/info/alternates"),
+                format!("{}\n", link(&base)),
+            )
+            .unwrap();
+            (dir, base)
         }
 
         #[test]
@@ -562,6 +622,55 @@ mod linux {
         }
 
         #[test]
+        fn an_alternate_under_a_named_base_is_read() {
+            let (dir, base) = borrowing("base-ok", |b| b.display().to_string());
+            let parent = base.parent().unwrap().to_path_buf();
+            assert_eq!(
+                run_with(&dir, std::slice::from_ref(&parent)),
+                Ok(".".to_owned())
+            );
+            // A change is still told, the objects only come from the base.
+            fs::write(dir.join("a.txt"), "changed").unwrap();
+            assert_eq!(run_with(&dir, &[parent]), Ok(".\n.M\ta.txt".to_owned()));
+            // Another base, or none, does not reach it.
+            let other = scratch("base-other").canonicalize().unwrap();
+            assert_eq!(
+                run_with(&dir, std::slice::from_ref(&other)),
+                Err(OUTSIDE.to_owned())
+            );
+            assert_eq!(run(&dir), Err(OUTSIDE.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(base);
+            let _ = fs::remove_dir_all(other);
+        }
+
+        #[test]
+        fn a_relative_alternate_is_refused_even_under_a_base() {
+            let (dir, base) = borrowing("base-rel", |b| {
+                format!("../../../{}", b.file_name().unwrap().to_str().unwrap())
+            });
+            let parent = base.parent().unwrap().to_path_buf();
+            assert_eq!(run_with(&dir, &[parent]), Err(OUTSIDE.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_dir_all(base);
+        }
+
+        #[test]
+        fn a_link_inside_a_base_is_not_followed() {
+            let (dir, base) = borrowing("base-link", |b| b.display().to_string());
+            // The base's objects directory becomes a link to where they went.
+            let moved = scratch("base-link-moved").canonicalize().unwrap();
+            fs::remove_dir_all(&moved).unwrap();
+            fs::rename(&base, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &base).unwrap();
+            let parent = base.parent().unwrap().to_path_buf();
+            assert_eq!(run_with(&dir, &[parent]), Err(NO_HEAD.to_owned()));
+            let _ = fs::remove_dir_all(dir);
+            let _ = fs::remove_file(base);
+            let _ = fs::remove_dir_all(moved);
+        }
+
+        #[test]
         fn a_linked_repository_file_is_not_followed() {
             let (dir, _) = committed("gitlinks");
             let out = scratch("gitlinks-out");
@@ -594,7 +703,7 @@ mod linux {
             let tight = |f: fn(&mut Bounds)| {
                 let mut b = Bounds::DEFAULT;
                 f(&mut b);
-                touched_by(&Workspace::open(&dir), b)
+                touched_by(&Workspace::open(&dir), &[], b)
             };
             assert_eq!(tight(|b| b.entries = 1), Err(TOO_BIG.to_owned()));
             assert_eq!(tight(|b| b.hashed = 3), Err(TOO_BIG.to_owned()));

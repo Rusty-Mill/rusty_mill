@@ -120,6 +120,7 @@ fn real_server_with(udp: Option<Duration>) -> (PathBuf, Option<u16>) {
                 console_host: ConsoleHost::default(),
                 state_dir: None,
                 protected: Default::default(),
+                git_bases: Vec::new(),
                 grapheme_clustering: false,
                 config_file: None,
             };
