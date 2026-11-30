@@ -446,6 +446,11 @@ pub(crate) fn resolve(name: &str, env: &Env, stop: &Stop) -> Result<Reached, (Ex
     })?;
     let mut reasons = Vec::new();
     for address in &host.addresses {
+        // Out of time: the rest are not tried (a TLS probe cannot be cut short).
+        if let Err(e) = stop.check() {
+            reasons.push(format!("  {}: {e}", address.describe()));
+            continue;
+        }
         match reach(name, address, env, stop) {
             Ok(reached) => return Ok(reached),
             // A changed certificate is no reason to try the next address:

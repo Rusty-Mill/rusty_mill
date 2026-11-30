@@ -15,6 +15,9 @@ use crate::{Env, Exit, run_until};
 /// How long one host gets, connecting and listing.
 const HOST_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long past its deadline a host that ignores it is waited for.
+const GRACE: Duration = Duration::from_secs(1);
+
 /// What one host said.
 struct Answer {
     host: String,
@@ -38,26 +41,46 @@ pub(crate) fn run(
     if names.is_empty() {
         return crate::report(err, Exit::Usage, "no hosts: add one with `hosts add`");
     }
-    let stop = match Instant::now().checked_add(HOST_PATIENCE) {
-        Some(deadline) => stop.sooner(deadline),
-        None => stop.clone(),
-    };
-    let answers: Vec<Answer> = std::thread::scope(|scope| {
-        let asks: Vec<_> = names
-            .iter()
-            .map(|name| scope.spawn(|| ask(name, env, json, &stop)))
-            .collect();
-        asks.into_iter()
-            .zip(&names)
-            .map(|(ask, name)| {
-                ask.join().unwrap_or_else(|_| Answer {
-                    host: (*name).to_owned(),
-                    exit: Exit::Failed,
-                    lines: vec!["its listing panicked".into()],
-                })
+    let deadline = Instant::now().checked_add(HOST_PATIENCE);
+    let stop = deadline.map_or_else(|| stop.clone(), |d| stop.sooner(d));
+    let (sent, received) = std::sync::mpsc::channel();
+    for (index, name) in names.iter().enumerate() {
+        let (name, env, stop, sent) = ((*name).to_owned(), env.clone(), stop.clone(), sent.clone());
+        // Detached: a connect that ignores the deadline (DNS, a TLS probe)
+        // must not hold the listing; the process ends it.
+        let spawned = std::thread::Builder::new()
+            .name("hub-host".into())
+            .spawn(move || {
+                let _gone = sent.send((index, ask(&name, &env, json, &stop)));
+            });
+        if let Err(e) = spawned {
+            return crate::report(err, Exit::Failed, &format!("cannot ask hosts: {e}"));
+        }
+    }
+    drop(sent);
+    // A host that has not answered a second past its deadline is down.
+    let give_up = deadline.map(|d| d + GRACE);
+    let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
+    while slots.iter().any(Option::is_none) {
+        let wait = give_up.map_or(Duration::from_secs(3600), |d| {
+            d.saturating_duration_since(Instant::now())
+        });
+        match received.recv_timeout(wait) {
+            Ok((index, answer)) => slots[index] = Some(answer),
+            Err(_) => break,
+        }
+    }
+    let answers: Vec<Answer> = slots
+        .into_iter()
+        .zip(&names)
+        .map(|(slot, name)| {
+            slot.unwrap_or_else(|| Answer {
+                host: (*name).to_owned(),
+                exit: Exit::Unreachable,
+                lines: vec![format!("no answer within {} s", HOST_PATIENCE.as_secs())],
             })
-            .collect()
-    });
+        })
+        .collect();
     let written = answers
         .iter()
         .flat_map(|a| render(a, json))
@@ -122,6 +145,8 @@ fn render(answer: &Answer, json: bool) -> Vec<String> {
                     .lines
                     .iter()
                     .filter_map(|l| Value::from_json_str(l).ok())
+                    // Not the `{"method":"list","ok":true}` closing record.
+                    .filter(|v| v.get("kind").is_some())
                     .collect();
                 Value::Array(parsed)
             } else {
@@ -169,8 +194,17 @@ mod tests {
 
     #[test]
     fn json_is_one_object_per_host() {
-        let up = render(&answer(Exit::Ok, &[r#"{"a":1}"#]), true);
-        assert_eq!(up, [r#"{"entries":[{"a":1}],"host":"box","status":"ok"}"#]);
+        let up = render(
+            &answer(
+                Exit::Ok,
+                &[r#"{"kind":"session"}"#, r#"{"method":"list","ok":true}"#],
+            ),
+            true,
+        );
+        assert_eq!(
+            up,
+            [r#"{"entries":[{"kind":"session"}],"host":"box","status":"ok"}"#]
+        );
         let down = render(&answer(Exit::Unreachable, &["gone"]), true);
         assert_eq!(
             down,
