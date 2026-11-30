@@ -142,9 +142,10 @@ fn input_without_the_lease_is_refused() {
     }
 }
 
-/// Linux only: it relies on the exact output volume, which ConPTY's
-/// re-rendering changes, and the budget it covers is the same on every OS.
-#[cfg(target_os = "linux")]
+/// More than the 4 MiB attach budget of real output, from a local command.
+/// On Windows the pseudo console is our own host (rusty_conhost, the
+/// default), so the volume is the same as on Unix; the `^` keeps the marker
+/// out of the echoed command line.
 #[test]
 fn reattach_after_more_than_four_mib_of_real_pty_output() {
     let path = start_server();
@@ -152,11 +153,17 @@ fn reattach_after_more_than_four_mib_of_real_pty_output() {
     a.parse = false;
     let block = block_for(&mut a);
     // A verbose command must not consume an attach lifetime budget. The test
-    // uses local /dev/zero only and waits for actual PTY output completion.
-    a.input(
-        block,
-        b"head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nBIG_%s\\n' DONE\r",
-    );
+    // uses local commands only and waits for actual PTY output completion.
+    if cfg!(windows) {
+        let line = "x".repeat(78);
+        let cmd = format!("(for /l %i in (1,1,70000) do @echo {line}) & echo BIG_^DONE\r");
+        a.input(block, cmd.as_bytes());
+    } else {
+        a.input(
+            block,
+            b"head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nBIG_%s\\n' DONE\r",
+        );
+    }
     a.wait_for(block, "BIG_DONE");
     let mut b = Client::connect(&path);
     let mut c = Client::connect(&path);
