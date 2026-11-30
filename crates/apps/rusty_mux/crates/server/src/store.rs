@@ -23,6 +23,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::park::Unsealed;
 use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
 use rusty_multimodal_db_engine::generic::{
@@ -49,6 +50,8 @@ type Sessions = GenericMmapStore<SessionRecord, ByGenerated, ByOrder>;
 #[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
+    /// Seals each saved screen (C28).
+    keys: Arc<crate::park::Keys>,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -82,8 +85,10 @@ impl Store {
             saves: 0,
             _lock: lock,
         };
+        let keys = crate::park::Keys::open(&dir.join("keys"))?;
         Ok(Self {
             dir,
+            keys: Arc::new(keys),
             inner: Arc::new(Mutex::new(inner)),
         })
     }
@@ -197,6 +202,15 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
             Err(e) => return warn(block, &e.to_string()),
         };
+        let data = match self.keys.open_sealed(block, &data) {
+            Ok(plain) => plain,
+            // A screen saved before C28; the next save seals it.
+            Err(Unsealed::Plain) => data,
+            Err(Unsealed::NoKey(id)) => {
+                return warn(block, &format!("sealed under key {id}, which is not held"));
+            }
+            Err(Unsealed::Damaged) => return warn(block, "its seal does not open"),
+        };
         match crate::checkpoint::restore(&data) {
             Ok((grid, parser)) => Some((block, grid, parser)),
             Err(e) => warn(block, &e),
@@ -218,7 +232,7 @@ impl Store {
             return Ok(());
         }
         for (block, data) in screens {
-            replace(&self.screen(*block), data)?;
+            replace(&self.screen(*block), &self.keys.seal(*block, data)?)?;
         }
         let sessions = inner
             .sessions
@@ -337,7 +351,7 @@ fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Makes `dir` (and its parents) if missing, owner-only, and returns the
 /// path to use for it.
 #[cfg(unix)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     fs::DirBuilder::new()
         .recursive(true)
@@ -354,7 +368,7 @@ fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
 /// ones inherit the directory's entry. A junction or link as `dir` or in
 /// it is refused: restricting one would leave its target as it was.
 #[cfg(windows)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     refuse_link(dir)?;
     let real = fs::canonicalize(dir)?;
@@ -395,7 +409,7 @@ fn restrict_tree(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     Ok(dir.to_path_buf())
 }

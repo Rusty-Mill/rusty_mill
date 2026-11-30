@@ -46,6 +46,8 @@ mod login;
 #[cfg(any(target_os = "linux", windows))]
 mod outbox;
 #[cfg(any(target_os = "linux", windows))]
+mod park;
+#[cfg(any(target_os = "linux", windows))]
 mod passed;
 #[cfg(any(target_os = "linux", windows))]
 mod ports;

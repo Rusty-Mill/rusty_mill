@@ -74,6 +74,51 @@ fn saves_and_loads_the_manifest_and_screens() {
 }
 
 #[test]
+fn a_saved_screen_is_sealed_and_a_plain_one_from_before_still_loads() {
+    let store = Scratch::new("sealed");
+    let (manifest, block) = one_block();
+    store.0.load().unwrap();
+    store
+        .0
+        .save(1, &manifest, &[(block, screen(b"TOPSECRET"))])
+        .unwrap();
+    let file = store.0.screen(block);
+    let on_disk = fs::read(&file).unwrap();
+    assert!(on_disk.starts_with(b"RMPK"));
+    assert!(!on_disk.windows(9).any(|w| w == b"TOPSECRET"));
+    assert_eq!(store.0.load().unwrap().unwrap().screens.len(), 1);
+    // A screen written before C28 is plain: it loads, and the next save seals it.
+    fs::write(&file, screen(b"old")).unwrap();
+    assert_eq!(store.0.load().unwrap().unwrap().screens.len(), 1);
+    store
+        .0
+        .save(2, &manifest, &[(block, screen(b"new"))])
+        .unwrap();
+    assert!(fs::read(&file).unwrap().starts_with(b"RMPK"));
+}
+
+#[test]
+fn a_screen_that_does_not_open_restarts_blank() {
+    let store = Scratch::new("unopened");
+    let (manifest, block) = one_block();
+    store.0.load().unwrap();
+    store
+        .0
+        .save(1, &manifest, &[(block, screen(b"x"))])
+        .unwrap();
+    let file = store.0.screen(block);
+    let mut data = fs::read(&file).unwrap();
+    let last = data.len() - 1;
+    data[last] ^= 1;
+    fs::write(&file, data).unwrap();
+    let loaded = store.0.load().unwrap().unwrap();
+    assert!(
+        loaded.screens.is_empty(),
+        "a damaged seal restores blank, never fails the server"
+    );
+}
+
+#[test]
 fn a_bad_screen_restarts_blank_and_a_closed_block_loses_its_screen() {
     let store = Scratch::new("stale");
     let (manifest, block) = one_block();

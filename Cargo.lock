@@ -11080,6 +11080,7 @@ dependencies = [
  "platform",
  "platform-linux",
  "platform-windows",
+ "rusty_aead",
  "rusty_base64",
  "rusty_conhost",
  "rusty_crypto_key",
