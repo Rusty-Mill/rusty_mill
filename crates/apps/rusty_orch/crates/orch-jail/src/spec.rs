@@ -115,6 +115,7 @@ struct Handles {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
     binds: Vec<Bind>,
+    cwd: Bind,
 }
 
 /// A validated jail spec.
@@ -124,6 +125,9 @@ pub struct JailSpec {
     status: PathBuf,
     sandbox: SandboxSpec,
     handles: Option<Handles>,
+    /// The cwd's handle inside the namespace, once [`JailSpec::with_cwd`]
+    /// set it.
+    cwd: Option<PathBuf>,
     token: Option<Token>,
     program: OsString,
     args: Vec<OsString>,
@@ -181,6 +185,7 @@ impl JailSpec {
             status,
             sandbox,
             handles: None,
+            cwd: None,
             token,
             program: file.program.into(),
             args: file.args.into_iter().map(Into::into).collect(),
@@ -226,6 +231,11 @@ impl JailSpec {
                 std::slice::from_ref(&cwd),
             ),
         ]);
+        let cwd_bind = Bind {
+            asked: self.sandbox.cwd().clone(),
+            real: cwd.real.clone(),
+            handle: cwd.handle.clone(),
+        };
         let reals = |r: &[Resolved]| r.iter().map(|r| r.real.clone()).collect::<Vec<_>>();
         let handles = |r: &[Resolved]| r.iter().map(|r| r.handle.clone()).collect::<Vec<_>>();
         let sandbox = SandboxSpec::new(
@@ -247,6 +257,7 @@ impl JailSpec {
                 read: handles(&read),
                 write: handles(&write),
                 binds,
+                cwd: cwd_bind,
             }),
             token,
             ..self.clone()
@@ -258,6 +269,23 @@ impl JailSpec {
     #[must_use]
     pub fn binds(&self) -> &[Bind] {
         self.handles.as_ref().map_or(&[], |h| &h.binds)
+    }
+
+    /// The cwd as pinned, `None` before [`JailSpec::resolve`].
+    #[must_use]
+    pub fn cwd_pin(&self) -> Option<&Bind> {
+        self.handles.as_ref().map(|h| &h.cwd)
+    }
+
+    /// The same spec with the agent's cwd entered through `cwd`, a handle
+    /// to the pinned directory opened inside the namespace, rather than by
+    /// its name, which a rename on the host could move.
+    #[must_use]
+    pub fn with_cwd(self, cwd: PathBuf) -> Self {
+        Self {
+            cwd: Some(cwd),
+            ..self
+        }
     }
 
     /// The same spec with setup errors going to `status`, a name for the
@@ -283,9 +311,8 @@ impl JailSpec {
         if let (Some(token), Some(value)) = (&self.token, token_value) {
             env.push((token.var.clone(), value));
         }
-        // The cwd goes by name: inside the namespace that name is a bind of
-        // the pinned directory, so it can't be redirected, and the agent's
-        // working directory stays inside its root.
+        // The cwd goes by the handle `with_cwd` gave, opened inside the
+        // namespace, so `getcwd` names it there; else by name.
         let (read, write) = match &self.handles {
             Some(h) => (h.read.clone(), h.write.clone()),
             None => (
@@ -295,7 +322,10 @@ impl JailSpec {
         };
         HelperRequest {
             status: self.status.clone(),
-            cwd: self.sandbox.cwd().clone(),
+            cwd: self
+                .cwd
+                .clone()
+                .unwrap_or_else(|| self.sandbox.cwd().clone()),
             cpu_secs: limits.cpu().as_secs(),
             memory_bytes: limits.memory_bytes(),
             file_bytes: limits.file_bytes(),
@@ -562,6 +592,13 @@ mod tests {
         assert!(spec.binds().is_empty(), "nothing to bind before resolve");
         let moved = pinned.with_status(fd(16));
         assert_eq!(moved.helper_request(None).status, fd(16));
+        assert_eq!(moved.cwd_pin().map(|b| b.handle.clone()), Some(fd(14)));
+        let entered = moved.with_cwd(fd(17));
+        assert_eq!(
+            entered.helper_request(None).cwd,
+            fd(17),
+            "the handle once given"
+        );
     }
 
     #[test]

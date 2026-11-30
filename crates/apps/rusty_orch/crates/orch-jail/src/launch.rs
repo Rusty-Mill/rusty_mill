@@ -107,6 +107,13 @@ fn prepare(
     let token = spec.token().map(|t| read_token(&t.file)).transpose()?;
     before_handoff();
     crate::ns::isolate(spec.binds())?;
+    let spec = match spec.cwd_pin() {
+        Some(cwd) => {
+            let handle = crate::ns::enter_cwd(cwd)?;
+            spec.with_cwd(handle)
+        }
+        None => spec,
+    };
     Ok((spec, token))
 }
 

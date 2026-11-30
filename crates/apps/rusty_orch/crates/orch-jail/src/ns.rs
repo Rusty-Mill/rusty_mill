@@ -128,6 +128,20 @@ fn plan(binds: &[Bind]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     Ok(plan)
 }
 
+/// The pinned cwd, opened by its name inside the jail once the root is
+/// switched, and checked to be the pinned directory. The agent then enters
+/// it through this handle: a host process that renames a directory under a
+/// bound root dissolves the bind on that name, so the name alone could
+/// later lead elsewhere.
+///
+/// # Errors
+/// It can't be opened, or isn't the pinned directory.
+pub fn enter_cwd(cwd: &Bind) -> Result<PathBuf, String> {
+    let handle = open_path(&cwd.real)?;
+    same_object(&cwd.real, &handle, &cwd.handle)?;
+    Ok(handle)
+}
+
 /// The pinned object again, opened by `real` in the new mount namespace:
 /// the kernel binds only from mounts in the caller's own namespace, and the
 /// pin was taken in the host's. Refused unless it is the same object
@@ -137,24 +151,40 @@ fn reopen(real: &Path, pinned: &Path) -> Result<PathBuf, String> {
     if real == pinned {
         return Ok(real.to_path_buf());
     }
+    let handle = open_path(real)?;
+    same_object(real, &handle, pinned)?;
+    Ok(handle)
+}
+
+/// An `O_PATH` descriptor for `path`, as a `/proc/self/fd/N` name; it
+/// closes at the agent's exec.
+fn open_path(path: &Path) -> Result<PathBuf, String> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_PATH)
-        .open(real)
-        .map_err(|e| format!("reopening {} in the jail's namespace: {e}", real.display()))?;
-    let handle = PathBuf::from(format!("/proc/self/fd/{}", file.into_raw_fd()));
+        .open(path)
+        .map_err(|e| format!("reopening {} in the jail's namespace: {e}", path.display()))?;
+    Ok(PathBuf::from(format!(
+        "/proc/self/fd/{}",
+        file.into_raw_fd()
+    )))
+}
+
+/// Refuses unless `handle` and `pinned` are the same object (device and
+/// inode).
+fn same_object(real: &Path, handle: &Path, pinned: &Path) -> Result<(), String> {
     let id = |p: &Path| {
         std::fs::metadata(p)
             .map(|m| (m.dev(), m.ino()))
             .map_err(|e| format!("checking {}: {e}", p.display()))
     };
-    if id(&handle)? != id(pinned)? {
+    if id(handle)? != id(pinned)? {
         return Err(format!(
             "{} changed after it was checked; refusing the launch",
             real.display()
         ));
     }
-    Ok(handle)
+    Ok(())
 }
 
 /// `path` under `stage`: absolute paths only, as the spec guarantees.
