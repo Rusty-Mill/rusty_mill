@@ -7,8 +7,6 @@ use std::time::Duration;
 
 /// Error text of `orch_store::StoreError::Locked`.
 const STORE_LOCKED: &str = "is in use by another process";
-/// Error prefix of `consolidate`'s repository lock.
-const CONSOLIDATE_LOCKED: &str = "another consolidate run owns this repository";
 
 /// Retries `f` for up to two seconds while its error says a lock is held.
 pub(crate) fn retry_locked<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
@@ -21,8 +19,10 @@ pub(crate) fn retry_locked<T>(mut f: impl FnMut() -> Result<T, String>) -> Resul
     f()
 }
 
+/// A held store, or a `File::try_lock` that would block (bare, or wrapped
+/// as consolidate's "another consolidate run owns this repository: ...").
 fn is_locked(e: &str) -> bool {
-    e.ends_with(STORE_LOCKED) || e.starts_with(CONSOLIDATE_LOCKED)
+    e.ends_with(STORE_LOCKED) || e.ends_with(&std::fs::TryLockError::WouldBlock.to_string())
 }
 
 #[cfg(test)]
@@ -37,7 +37,10 @@ mod tests {
             tries.set(tries.get() + 1);
             match tries.get() {
                 1 => Err("/s is in use by another process".to_owned()),
-                2 => Err("another consolidate run owns this repository: busy".to_owned()),
+                2 => Err(format!(
+                    "another consolidate run owns this repository: {}",
+                    std::fs::TryLockError::WouldBlock
+                )),
                 _ => Ok(7),
             }
         });

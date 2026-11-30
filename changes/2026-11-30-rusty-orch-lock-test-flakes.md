@@ -4,7 +4,7 @@ changelog: rusty_orch lib tests no longer fail when a forked child briefly holds
 ---
 ## 2026-11-30 - rusty_orch lock tests stop flaking on many-core hosts
 
-- **Fixed:** the builder store, lens bbp and consolidate tests that take a
+- **Fixed:** the builder store, lens bbp, consolidate and maintenance lock tests that take a
   lock again straight after dropping it now retry for up to two seconds.
   A child process another test forks shares the lock's open file until it
   execs, so on BaileyAi (32 cores) 19 of 20 parallel runs failed 1 to 3
