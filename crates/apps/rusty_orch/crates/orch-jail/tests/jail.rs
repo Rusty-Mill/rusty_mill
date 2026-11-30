@@ -560,3 +560,40 @@ fn pinned_handles_do_not_spend_the_agents_open_file_budget() {
     let n = opened(&stdout);
     assert!(n > 0 && n <= 16 - 5, "{stdout}");
 }
+
+/// #1412 (Codex review): a cwd below its write root, not equal to it, is
+/// entered through the handle checked inside the jail, and `getcwd` names
+/// it there.
+#[test]
+fn a_nested_cwd_is_entered_and_named_inside_the_jail() {
+    let _serial = serial();
+    let mut fx = Fixture::new("nested-cwd");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+    };
+    let nested = fx.root.join("work/deep/er");
+    std::fs::create_dir_all(&nested).unwrap();
+    let spec = fx.write_spec(&cgroup);
+    let work = fx.root.join("work").display().to_string();
+    let json = std::fs::read_to_string(&spec).unwrap().replacen(
+        &format!(r#""cwd": {work:?}"#),
+        &format!(r#""cwd": {:?}"#, nested.display().to_string()),
+        1,
+    );
+    std::fs::write(&spec, json).unwrap();
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let out = run_jail(&spec, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let log = format!(
+        "{stdout}{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        fx.status()
+    );
+    assert!(out.status.success(), "{log}");
+    assert!(
+        stdout.contains(&format!("cwd={}\n", nested.display())),
+        "{log}"
+    );
+}

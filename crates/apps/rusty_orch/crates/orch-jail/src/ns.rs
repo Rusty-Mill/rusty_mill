@@ -280,6 +280,47 @@ fn failed(what: &str, errno: rusty_libc::arch::Errno) -> String {
 mod tests {
     use super::*;
 
+    /// A fresh directory for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lel-ns-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_cwd_is_entered_only_when_its_name_still_holds_the_pinned_directory() {
+        let dir = scratch("cwd");
+        let (work, other) = (dir.join("work"), dir.join("other"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let pinned = open_path(&work).unwrap();
+        let bind = |real: &Path| Bind {
+            asked: work.clone(),
+            real: real.to_path_buf(),
+            handle: pinned.clone(),
+        };
+        // Happy path: a handle to the same directory, under the /proc name
+        // the helper chdirs through.
+        let handle = enter_cwd(&bind(&work)).unwrap();
+        assert!(handle.starts_with("/proc/self/fd/"), "{}", handle.display());
+        let id = |p: &Path| std::fs::metadata(p).map(|m| (m.dev(), m.ino())).unwrap();
+        assert_eq!(id(&handle), id(&work));
+        // The name now leads to another directory: refused.
+        let err = enter_cwd(&bind(&other)).unwrap_err();
+        assert!(err.contains("changed after it was checked"), "{err}");
+        // A swap after the pin: the name holds a new directory.
+        std::fs::rename(&work, dir.join("moved")).unwrap();
+        std::fs::create_dir(&work).unwrap();
+        let err = enter_cwd(&bind(&work)).unwrap_err();
+        assert!(err.contains("changed after it was checked"), "{err}");
+        // The name is gone: refused, not skipped.
+        std::fs::remove_dir(&work).unwrap();
+        let err = enter_cwd(&bind(&work)).unwrap_err();
+        assert!(err.contains("reopening"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn b(asked: &str, real: &str, handle: &str) -> Bind {
         Bind {
             asked: asked.into(),
