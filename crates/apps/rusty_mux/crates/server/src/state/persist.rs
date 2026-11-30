@@ -66,10 +66,15 @@ impl State {
         let Some(Loaded { manifest, screens }) = loaded else {
             return;
         };
-        let mux = match Mux::restore(manifest.saved) {
+        let mut mux = match Mux::restore(manifest.saved) {
             Ok(mux) => mux,
             Err(why) => return drop(set_aside(&store, &why.to_string())),
         };
+        // A shared server stays one: its lease, attach and archive rules
+        // must not lapse because sessions were restored (C26, D391).
+        if let Some(account) = self.shared.clone() {
+            mux.share_leases(account);
+        }
         self.mux = mux;
         let mut screens: HashMap<_, _> = screens.into_iter().map(|(b, g, p)| (b, (g, p))).collect();
         let mut started = manifest.started;

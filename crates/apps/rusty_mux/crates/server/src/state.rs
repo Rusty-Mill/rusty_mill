@@ -573,6 +573,9 @@ pub(crate) struct State {
     /// The server's own account, set by [`State::serve_as`]: unrestricted
     /// on a server other principals share (D164).
     account: Option<Principal>,
+    /// The account [`State::share_leases`] made this a shared server for,
+    /// applied again to a mux restored from the store.
+    shared: Option<Principal>,
     /// Set by [`State::stop_on_request`]: the stop the server's own
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
@@ -640,6 +643,7 @@ impl State {
             saved_at: None,
             generation: 0,
             account: None,
+            shared: None,
             shutdown: None,
         }))
     }
@@ -807,6 +811,7 @@ impl State {
     /// Makes this a shared server (C26, D232): input leases go by the
     /// principal that created a block's session; see [`Mux::share_leases`].
     pub(crate) fn share_leases(&mut self, account: Principal) {
+        self.shared = Some(account.clone());
         self.mux.share_leases(account);
     }
 
@@ -4568,6 +4573,48 @@ mod regression {
                 queued(&state, mine) > mine_before,
                 "the same account did not"
             );
+        });
+    }
+
+    /// A shared server restored from its store is still shared: the
+    /// restored mux keeps the lease and attach rules (C26) and refuses a
+    /// sensitive replay (D391).
+    #[test]
+    fn a_shared_server_stays_shared_after_a_restore() {
+        runtime().block_on(async {
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-mux-shared-restore-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let config = || Config {
+                program: "/bin/sh".into(),
+                args: vec![],
+                cwd: "/".into(),
+                console_host: ConsoleHost::default(),
+                state_dir: Some(dir.clone()),
+                protected: Default::default(),
+                git_bases: Default::default(),
+                grapheme_clustering: false,
+                config_file: None,
+            };
+            let first = State::shared(config(), None);
+            first.borrow_mut().restore(&first);
+            {
+                let mut state = first.borrow_mut();
+                let session = state.mux.create_session("s").unwrap();
+                state.mux.create_window(session, "w").unwrap();
+                state.save_now();
+            }
+            drop(first);
+            let second = State::shared(config(), None);
+            second.borrow_mut().share_leases(test_owner());
+            second.borrow_mut().restore(&second);
+            {
+                let state = second.borrow();
+                assert_eq!(state.mux.sessions().count(), 1, "restored");
+                assert!(state.mux.is_shared(), "still shared after a restore");
+            }
+            drop(second);
+            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 
