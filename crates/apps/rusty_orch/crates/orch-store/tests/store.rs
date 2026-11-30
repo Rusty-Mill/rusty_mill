@@ -1207,3 +1207,52 @@ mod shadows {
         assert_eq!(Store::read_shadows(&d, "t").expect("read"), vec![]);
     }
 }
+
+mod questions {
+    use orch_core::AgentId;
+    use orch_lens::ask::{Gap, QuestionRow};
+    use orch_store::Store;
+
+    use super::dir;
+
+    fn row(task: &str, claim: u64, gap: Gap, lens: &str) -> QuestionRow {
+        QuestionRow {
+            task: task.to_owned(),
+            run: "r".to_owned(),
+            pass: 1,
+            claim,
+            epoch: 0,
+            gap,
+            lens: lens.to_owned(),
+            provider: AgentId::new("claude").expect("id"),
+            value: 400,
+            asked_ms: 5,
+            answered: true,
+            posts: vec![100],
+        }
+    }
+
+    #[test]
+    fn question_records_survive_reopening_once_per_ask() {
+        let d = dir("question_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            s.save_question(&row("t", 8, Gap::Contested, "operator"))
+                .expect("save");
+            s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+                .expect("save");
+            s.save_question(&row("u", 7, Gap::NoSource, "adversary"))
+                .expect("other task");
+            let mut again = row("t", 7, Gap::NoSource, "adversary");
+            again.answered = false;
+            again.posts = vec![];
+            s.save_question(&again).expect("save again");
+        }
+        let s = Store::open(&d).expect("reopen");
+        let rows = s.questions("t").expect("questions");
+        let keys: Vec<(u64, Gap)> = rows.iter().map(|r| (r.claim, r.gap)).collect();
+        assert_eq!(keys, [(7, Gap::NoSource), (8, Gap::Contested)]);
+        assert!(!rows[0].answered, "the later save replaced the row");
+        assert!(s.questions("v").expect("none").is_empty());
+    }
+}

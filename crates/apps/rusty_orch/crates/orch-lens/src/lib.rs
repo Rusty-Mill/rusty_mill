@@ -29,6 +29,7 @@
 //! - [`value`] and [`policy`]: the #596 value score, and the policies that
 //!   pick a round's jobs (event-driven baseline, value-driven).
 //! - [`shadow`]: #596 Phase A's shadow rows and their summary.
+//! - [`ask`]: #596 "the board asks": a claim's gap and the lens asked.
 
 #![cfg_attr(
     not(test),
@@ -36,6 +37,7 @@
 )]
 
 pub mod alien;
+pub mod ask;
 pub mod breaker;
 pub mod builder;
 pub mod call;

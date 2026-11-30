@@ -27,7 +27,7 @@ use orch_lens::taint::Taints;
 use orch_lens::{LensConfig, Post};
 use rusty_bbp::{
     ArtId, ArtifactKind, ArtifactPayload, ArtifactRecord, Body, ClaimBody, ClaimStatus, ClaimView,
-    Code, Direction, EvidenceKind, MsgId, Ref, Response, Rev, Stakes,
+    Code, Direction, EvidenceKind, MsgId, PrincipalId, Ref, Response, Rev, Stakes,
 };
 use rusty_serde::Value;
 
@@ -441,7 +441,8 @@ impl<R: Rpc> Session<R> {
             .values()
             .filter_map(|v| {
                 let body = self.claims.get(&v.id)?;
-                let mut card = Card::from_view(v, body, config);
+                let author = PrincipalId(self.authors.get(&v.id)?.clone());
+                let mut card = Card::from_view(v, body, author, config);
                 self.taints.apply(&mut card);
                 Some(card)
             })
@@ -620,7 +621,8 @@ impl<R: Rpc> Session<R> {
     /// applied, or the claim's own taint when its body is not read.
     fn tainted(&self, id: MsgId, config: &LensConfig) -> orch_lens::DataClass {
         let card = self.views.get(&id).zip(self.claims.get(&id)).map(|(v, b)| {
-            let mut card = Card::from_view(v, b, config);
+            let author = PrincipalId(self.authors.get(&id).cloned().unwrap_or_default());
+            let mut card = Card::from_view(v, b, author, config);
             self.taints.apply(&mut card);
             card.class
         });

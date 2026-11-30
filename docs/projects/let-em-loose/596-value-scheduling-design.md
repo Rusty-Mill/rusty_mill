@@ -39,7 +39,7 @@ value = uncertainty × stakes × reversibility × dependents × 100 / cost
 - Ties go to the older claim.
 - Weights may move during Phase A and are frozen before Phase B (D~lel:596:value-weights).
 - `ValueDriven` ranks by value × (1 + rounds waited), so no claim starves. Whether to keep this
-  aging is open as Q77.
+  aging is open as Q82.
 
 ## 2. The board asks
 

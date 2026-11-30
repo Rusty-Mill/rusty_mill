@@ -27,6 +27,7 @@ mod lens_states;
 mod lessons;
 mod meters;
 mod probes;
+mod questions;
 mod record;
 mod shadows;
 mod taints;
@@ -60,11 +61,13 @@ use lens_states::LensStateRecord;
 use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
+use orch_lens::ask::QuestionRow;
 use orch_lens::builder::Session;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
 use orch_lens::shadow::ShadowRow;
 use probes::ProbeRecord;
+use questions::QuestionRecord;
 use record::{ById, GoalRecord, Revision};
 use shadows::ShadowRecord;
 use taints::TaintRecord;
@@ -95,6 +98,8 @@ const LENS_RECORDS_FILE: &str = "lens-records.mmap";
 const LESSONS_FILE: &str = "lessons.mmap";
 /// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
 const SHADOWS_FILE: &str = "shadows.mmap";
+/// #596 question records, one per ask that made a call (lel:596:question-record).
+const QUESTIONS_FILE: &str = "questions.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
@@ -191,6 +196,7 @@ pub struct Store {
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
     shadows: GenericMmapStore<ShadowRecord, ById, Revision>,
+    questions: GenericMmapStore<QuestionRecord, ById, Revision>,
     _lock: DirLock,
 }
 
@@ -277,6 +283,12 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
+        let path = dir.join(QUESTIONS_FILE);
+        let questions = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
         let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
         let legacy = if path.exists() {
             Some(GenericMmapStore::open_portable(&path)?)
@@ -297,6 +309,7 @@ impl Store {
             lens_records,
             lessons,
             shadows,
+            questions,
             _lock: lock,
         })
     }
@@ -586,6 +599,55 @@ impl Store {
             }
         }
         rows.sort_by(|a, b| (&a.run, a.pass, &a.lens).cmp(&(&b.run, b.pass, &b.lens)));
+        Ok(rows)
+    }
+
+    /// Save one ask that made a call (#596, lel:596:question-record),
+    /// replacing an earlier save of the same (task, claim, epoch, gap, lens).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another ask;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_question(&mut self, row: &QuestionRow) -> Result<(), StoreError> {
+        let existing = self.questions.get(questions::key(row));
+        if let Some(r) = &existing {
+            if !r.is(row) {
+                return Err(StoreError::Corrupt(
+                    "question key holds another ask".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = QuestionRecord::new(row, revision);
+        let written = if existing.is_none() {
+            self.questions.insert(record).map_err(engine_error)
+        } else {
+            self.questions.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// Every question record of `task`, sorted by claim, epoch, gap and
+    /// lens.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when a record does not check out.
+    pub fn questions(&self, task: &str) -> Result<Vec<QuestionRow>, StoreError> {
+        let mut rows = Vec::new();
+        for id in self.questions.all_ids() {
+            let Some(record) = self.questions.get(id) else {
+                continue;
+            };
+            let row = record.into_row()?;
+            if row.task == task {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| {
+            (a.claim, a.epoch, a.gap, &a.lens).cmp(&(b.claim, b.epoch, b.gap, &b.lens))
+        });
         Ok(rows)
     }
 

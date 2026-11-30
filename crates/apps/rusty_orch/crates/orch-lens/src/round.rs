@@ -23,6 +23,7 @@ use orch_core::AgentId;
 use orch_dispatch::ClassifiedError;
 use rusty_bbp::{Direction, MsgId};
 
+use crate::ask::{asks, Asked, Gap};
 use crate::call::{call, Ctx, End, Models};
 use crate::card::Card;
 use crate::class::DataClass;
@@ -92,6 +93,26 @@ pub struct View<'a> {
     /// Each lens's track-record line, by lens id; a lens without one gets
     /// none.
     pub records: &'a BTreeMap<String, String>,
+    /// The task's past asks, from its question records (lel:596:ask-slot).
+    pub asked: &'a [Asked],
+    /// Every lens, for the ask rotation: a round may run on one lens's
+    /// config, but the rotation is across all of them.
+    pub whole: &'a LensConfig,
+}
+
+/// One ask that made a call (lel:596:question-record): the shell saves it
+/// as a question record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskEnd {
+    pub key: JobKey,
+    pub epoch: u32,
+    pub gap: Gap,
+    /// The provider the call ended on.
+    pub provider: AgentId,
+    /// It answered; otherwise it failed.
+    pub answered: bool,
+    /// The posts that landed.
+    pub posts: Vec<MsgId>,
 }
 
 /// The policy a round runs, and one it only reports (#596 Phase A).
@@ -130,6 +151,8 @@ pub struct Report {
     pub trimmed: Vec<(JobKey, AgentId, Vec<String>)>,
     /// The jobs the shadow policy would have run, in its order (#596).
     pub shadow: Option<Vec<JobKey>>,
+    /// Asks that made a call, in order (lel:596:ask-slot).
+    pub asks: Vec<AskEnd>,
     pub halt: Option<Halt>,
 }
 
@@ -162,13 +185,34 @@ pub fn round(
     for s in &skipped {
         state.unservable(s);
     }
+    let asking = policies.run.asks() || policies.shadow.as_ref().is_some_and(|p| p.asks());
+    let mut offered_asks: Vec<Job> = Vec::new();
+    if asking {
+        offered_asks = asks(view.whole, view.cards, state, view.asked)
+            .into_iter()
+            .filter(|j| config.lens(&j.key.lens).is_some())
+            .collect();
+    }
+    let offer = |p: &dyn Policy| -> Vec<Job> {
+        let extra = if p.asks() {
+            offered_asks.as_slice()
+        } else {
+            &[]
+        };
+        jobs.iter().chain(extra).cloned().collect()
+    };
     let shadow = policies.shadow.map(|p| {
+        let offered = offer(&*p);
         keys(only_scheduled(
-            &jobs,
-            p.pick(view.cards, state, jobs.clone()),
+            &offered,
+            p.pick(view.cards, state, offered.clone()),
         ))
     });
-    let jobs = only_scheduled(&jobs, policies.run.pick(view.cards, state, jobs.clone()));
+    let offered = offer(&*policies.run);
+    let jobs = only_scheduled(
+        &offered,
+        policies.run.pick(view.cards, state, offered.clone()),
+    );
     let by_id: BTreeMap<MsgId, &Card> = view.cards.iter().map(|c| (c.id, c)).collect();
     let mut out = Report {
         ran: Vec::new(),
@@ -177,6 +221,7 @@ pub fn round(
         taints: Vec::new(),
         trimmed: Vec::new(),
         shadow,
+        asks: Vec::new(),
         halt: None,
     };
     for job in &jobs {
@@ -213,8 +258,11 @@ pub fn round(
         );
         let (row, halted, landed) = settle(job, card, &called.end, state, board, &mut *ahead);
         let class = seen(&parts, &called.end, providers);
+        let landed_ids = landed.clone();
         out.taints.extend(landed.into_iter().map(|id| (id, class)));
         out.reviews.extend(row);
+        out.asks
+            .extend(ask_end(job, &called.end, halted.as_ref(), &landed_ids));
         let halt = halted.or_else(|| called.unsaved.clone().map(Halt::Unsaved));
         out.ran.push((job.key.clone(), called.end));
         if halt.is_some() {
@@ -236,6 +284,31 @@ fn only_scheduled(scheduled: &[Job], picked: Vec<Job>) -> Vec<Job> {
         .filter_map(|p| by_key.remove(&p.key))
         .cloned()
         .collect()
+}
+
+/// The record of an ask job that made a call: answered, or failed. An
+/// answer whose post the board refused with nothing landing was abandoned,
+/// so it is asked again and records nothing.
+fn ask_end(job: &Job, end: &End, halted: Option<&Halt>, landed: &[MsgId]) -> Option<AskEnd> {
+    let Slot::Ask(gap) = job.key.slot else {
+        return None;
+    };
+    let (provider, answered) = match end {
+        End::Answered { provider, .. } => (*provider, true),
+        End::Failed { provider, .. } => (*provider, false),
+        _ => return None,
+    };
+    if answered && landed.is_empty() && matches!(halted, Some(Halt::Board(_))) {
+        return None;
+    }
+    Some(AskEnd {
+        key: job.key.clone(),
+        epoch: job.epoch,
+        gap,
+        provider,
+        answered,
+        posts: landed.to_vec(),
+    })
 }
 
 fn keys(jobs: Vec<Job>) -> Vec<JobKey> {
@@ -272,7 +345,7 @@ fn review(job: &Job, items: Vec<MsgId>) -> Option<Review> {
     let blind = match job.key.slot {
         Slot::Review => job.phase == Phase::Blind,
         Slot::LookHarder => true,
-        Slot::Propose(_) | Slot::Rebel => false,
+        Slot::Propose(_) | Slot::Rebel | Slot::Ask(_) => false,
     };
     blind.then(|| Review {
         lens: job.key.lens.clone(),
@@ -309,7 +382,9 @@ fn settle(
                 Err(e) => return partial(job, card, *provider, posts, e, state),
             };
             state.answered(job, *provider, posts.len(), counters(posts));
-            if let (Slot::Review | Slot::LookHarder, Some(q)) = (job.key.slot, card.answers) {
+            if let (Slot::Review | Slot::LookHarder | Slot::Ask(_), Some(q)) =
+                (job.key.slot, card.answers)
+            {
                 state.attacked(q, card.id, card.epoch);
             }
             (review(job, ids.clone()), None, ids)
@@ -363,7 +438,8 @@ fn partial(
     }
     let landed = &posts[..e.posted.len().min(posts.len())];
     state.answered(job, provider, landed.len(), counters(landed));
-    if let (Slot::Review | Slot::LookHarder, Some(q)) = (job.key.slot, card.answers) {
+    if let (Slot::Review | Slot::LookHarder | Slot::Ask(_), Some(q)) = (job.key.slot, card.answers)
+    {
         state.attacked(q, card.id, card.epoch);
     }
     let landed = e.posted;
@@ -428,8 +504,13 @@ mod tests {
     const USD: u64 = 1_000_000;
     const LENSES: [&str; 4] = ["adversary", "architect", "operator", "research"];
 
+    /// STARTER, with adversary answering the `no_execution` gap.
     fn config() -> LensConfig {
-        LensConfig::parse(STARTER).expect("config")
+        let text = STARTER.replace(
+            r#""id": "adversary","#,
+            r#""id": "adversary", "gaps": ["no_execution"],"#,
+        );
+        LensConfig::parse(&text).expect("config")
     }
 
     fn plain(n: u64) -> Card {
@@ -588,6 +669,8 @@ mod tests {
             prefixes,
             composed,
             records: &records,
+            asked: &[],
+            whole: &cfg,
         };
         let ctx = Ctx {
             task: "task-1",
@@ -644,6 +727,8 @@ mod tests {
             prefixes: &prefixes,
             composed: &BTreeMap::new(),
             records: &records,
+            asked: &[],
+            whole: &cfg,
         };
         let ctx = Ctx {
             task: "task-1",
@@ -1180,5 +1265,133 @@ mod tests {
             assert_eq!(*tools, job.tools);
             assert_eq!(q.shape, crate::port::Shape::Posts(job.allowed.clone()));
         }
+    }
+
+    /// Every review lens has its blind pass and look-harder recorded on
+    /// claim 7, so nothing is scheduled there and it may be asked.
+    fn reviewed() -> State {
+        let mut s = State::default();
+        for l in ["adversary", "operator", "research"] {
+            let pass = Some(crate::schedule::Pass {
+                provider: AgentId::new("claude").expect("id"),
+                posted: 0,
+                found_counter: false,
+            });
+            s.progress.insert(
+                (l.to_owned(), MsgId(7)),
+                crate::schedule::Progress {
+                    blind: pass,
+                    look_harder: pass,
+                    foreign_seen: 0,
+                    epoch: 0,
+                },
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn only_an_asking_policy_is_offered_the_boards_asks() {
+        let run = |policies: Policies<'_>| {
+            go_policies(
+                &[plain(7)],
+                (
+                    reviewed(),
+                    400,
+                    Echo::new(Ok(vec![counter(7)])),
+                    Posted::default(),
+                ),
+                &prefixes(),
+                &BTreeMap::new(),
+                policies,
+            )
+        };
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let out = run(Policies {
+            run: &mut value,
+            shadow: Some(&mut EventDriven),
+        });
+        let ask = JobKey {
+            lens: "adversary".to_owned(),
+            claim: MsgId(7),
+            slot: Slot::Ask(Gap::NoExecution),
+        };
+        let ran: Vec<&JobKey> = out.report.ran.iter().map(|(k, _)| k).collect();
+        assert_eq!(ran, [&ask]);
+        assert_eq!(
+            out.report.shadow,
+            Some(vec![]),
+            "the baseline is not offered asks"
+        );
+        assert_eq!(out.report.asks.len(), 1);
+        let end = &out.report.asks[0];
+        assert_eq!(
+            (&end.key, end.gap, end.answered),
+            (&ask, Gap::NoExecution, true)
+        );
+        assert_eq!(end.posts, vec![MsgId(100)]);
+        let q = &out.echo.asked[0].2;
+        assert!(
+            q.body.contains(Gap::NoExecution.template()),
+            "the template is appended"
+        );
+        let p = &out.state.progress[&("adversary".to_owned(), MsgId(7))];
+        assert!(
+            p.blind.is_some() && p.foreign_seen == 0,
+            "settled like an informed review"
+        );
+        assert!(out.state.in_flight.is_empty());
+
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let shadowed = run(Policies {
+            run: &mut EventDriven,
+            shadow: Some(&mut value),
+        });
+        assert!(shadowed.report.ran.is_empty(), "the baseline asks nothing");
+        assert!(shadowed.report.asks.is_empty());
+        assert_eq!(
+            shadowed.report.shadow,
+            Some(vec![ask]),
+            "the value shadow would ask"
+        );
+    }
+
+    #[test]
+    fn a_failed_ask_is_recorded_and_an_abandoned_one_is_not() {
+        let err = Err(ClassifiedError::Permanent(AgentError("no".into())));
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let out = go_policies(
+            &[plain(7)],
+            (reviewed(), 400, Echo::new(err), Posted::default()),
+            &prefixes(),
+            &BTreeMap::new(),
+            Policies {
+                run: &mut value,
+                shadow: None,
+            },
+        );
+        assert_eq!(out.report.asks.len(), 1);
+        assert!(!out.report.asks[0].answered);
+        assert!(out.report.asks[0].posts.is_empty());
+        let refusing = Posted {
+            refuse: true,
+            ..Posted::default()
+        };
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let out = go_policies(
+            &[plain(7)],
+            (reviewed(), 400, Echo::new(Ok(vec![counter(7)])), refusing),
+            &prefixes(),
+            &BTreeMap::new(),
+            Policies {
+                run: &mut value,
+                shadow: None,
+            },
+        );
+        assert!(matches!(out.report.halt, Some(Halt::Board(_))));
+        assert!(
+            out.report.asks.is_empty(),
+            "nothing landed: asked again later"
+        );
     }
 }
