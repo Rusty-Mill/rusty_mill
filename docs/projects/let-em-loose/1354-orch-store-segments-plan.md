@@ -64,8 +64,11 @@ Each slice is one PR with a change fragment.
      of the slice 2 command's preflight (it needs no command of its own).
    - Gated: this is a data change (§8 E2).
 2. **Migration and rollback, store still on the map layout.** Two new modules and two new commands
-   (§8 E1). `Store::open` keeps the map layout and gains one guard: it refuses a directory holding a
-   `migrating` marker, so an interrupted rollback's output can never be opened by this build:
+   (§8 E1). `Store::open` keeps the map layout. One guard is added to every entry point that reads a
+   directory: `Store::open`, the static readers (`read_table`) and both commands' source. Each refuses a
+   directory holding a `migrating` marker, checked after taking its `lock`. Slice 3 keeps the same
+   guard. So neither build can read an interrupted migrate's or rollback's output, and neither can
+   migrate it again as if it were complete:
    - `orch_store::migrate::to_segments(src, dst)` and `to_map(src, dst)` (§4, §5). These return a
      report: per table, the record count and the result of the verify.
    - `rusty_orch store migrate --state <dir> --to <dir>` and
@@ -74,9 +77,9 @@ Each slice is one PR with a change fragment.
      that still runs the old layout.
    - Tests: PAGED-T7 on orch-store's shapes, every table populated, the legacy file present and absent.
      A held `<state>/lock` makes the command fail with `Locked`. `dst` that exists and is not empty is
-     refused. A half-migrated `dst` (killed before the marker is removed) is refused by `migrate` and
-     `rollback` reruns, by this slice's `Store::open` (an interrupted rollback) and by slice 3's (an
-     interrupted migrate).
+     refused. A half-migrated directory (killed before the marker is removed) is refused as a target and
+     as a source by `migrate` and `rollback`, and by `Store::open` and each static reader in both
+     builds: slice 2's for an interrupted rollback, slice 3's for an interrupted migrate.
    - Both commands are tested with the binaries §6 uses: `migrate` from the slice 3 build against a
      map-layout source, and `rollback` from the slice 3 build with its output opened by the slice 2
      build.
@@ -99,7 +102,8 @@ Each slice is one PR with a change fragment.
 
 1. Refuse if `D` exists and is not empty.
 2. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
-   makes this step fail, so nothing below runs alongside it.
+   makes this step fail, so nothing below runs alongside it. Refuse if `S` holds a `migrating` marker:
+   it is an interrupted copy, not a source.
 3. Clean-close the source with the opener for its layout, inside the migrate module and never through
    `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
    existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
