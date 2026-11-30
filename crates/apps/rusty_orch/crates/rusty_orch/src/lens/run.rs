@@ -41,10 +41,10 @@ use orch_lens::config::Tools;
 use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
-use orch_lens::round::{round, Board, Composing, Halt, View};
+use orch_lens::round::{round, Board, Composing, Halt, Policies, View};
 use orch_lens::schedule::State;
 use orch_lens::taint::Taints;
-use orch_lens::{LensConfig, Model};
+use orch_lens::{EventDriven, LensConfig, Model};
 use orch_store::Store;
 use rusty_bbp::ArtId;
 
@@ -513,6 +513,10 @@ pub fn passes(
             let report = round(
                 &one,
                 &view,
+                Policies {
+                    run: &mut EventDriven,
+                    shadow: None,
+                },
                 state,
                 ctx,
                 models,
