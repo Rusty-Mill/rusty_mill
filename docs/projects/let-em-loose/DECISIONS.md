@@ -266,6 +266,7 @@ Precise contracts used by this guide:
 | D266 | #1236: the new INTENT.md lands by re-creating dedup-manager with one commit holding only it; the v0.1-stage1 commit is deleted | [stated] 2026-11-29 (1236) |
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
+| D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
 
 ## D1. Lenses, not stages
 
@@ -2646,3 +2647,16 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:1236:intent-and-design-approved
 **Numbering.** First recorded as D268. It was renumbered to D273 on 2026-11-29, after review comment 7254523349 on #1966, because #1964 uses D268 and D269 and holds D270 to D272. The wording and source are unchanged.
 **Source.** Nano tapped option 0 "Approve both" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M7AftD5DZRrv2sBHFWAzT9` ("Approve the intent 0.1.1-stage1 text and the #1236 design?"), 2026-11-29T02:44:21Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4S1XvgMJZyZY9ir9v8yArgB`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. The byte count and sha256 were checked against `b378a24d`.
+
+## D274. #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS
+
+**Decision.** Inside the approved jail (D101: "namespaces and a cgroup"; D107; D189):
+1. **Cap.** `rusty_orch builder run` enables `+memory` in `<--cgroup-parent>/cgroup.subtree_control` (idempotent) and writes `memory.max` = 16 GiB on the builder's cgroup after `bbp cgroup-open`, before `slot-hold` and the launch. If either write fails or `memory.max` is missing, the session ends `failed` before the agent starts, so nothing paid runs. 16 GiB is the value `jail_file` already used.
+2. **Backstop.** `jail_file`'s `limits.memory_bytes` (RLIMIT_AS, set by `rusty_sandbox` `set_limits`) becomes `1 << 40` (1 TiB): an address-space backstop, no longer the memory cap. `jail.json`, `orch-jail`, `rusty_sandbox`, BBP and the orch config schema don't change, and other `rusty_sandbox` users keep their RLIMIT_AS.
+3. **Scripts.** `1318-acp-handshake.py` and `1318-toy-run.sh` do the same. A cgroup with processes can't enable controllers for its children, so processes move to leaf cgroups first: the handshake's python into its own leaf, the run's mux server into `$CG/mux`. If the user manager doesn't delegate the memory controller, the script stops and prints the fix for Nano and never runs it (D197 item 5).
+4. **Run gate unchanged.** The paid run still waits for a clean free pass from merged `main` (D167, D197). A pass whose `lel-jail` stderr shows the wasm abort is not clean.
+**Why.** The free pass of 2026-11-30 04:39Z printed `handshake ok`, but `lel-jail` stderr showed V8's "WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance". RLIMIT_AS caps virtual address space, and V8 reserves about 10 GiB of it per wasm memory (guard regions) on top of its own reservations. The CLI is a child process and inherits the limit. So 16 GiB of RLIMIT_AS breaks Node while bounding resident memory only loosely. `memory.max` bounds real memory, with OOM kills inside the builder's own cgroup. It sits in the cgroup the design already has, and needs no spec, BBP or config change.
+**Rejected.** b) Only raising RLIMIT_AS: it leaves builders with no real memory bound on BaileyAi, where system RAM is the tight spot. c) Node or V8 flags to shrink reservations: V8-internal and fragile. A new `jail.json` limit kind, or `lel-jail` writing `memory.max`: either changes the merged `orch-jail` contract for something orch can do alone. `memory.swap.max`: left to the host default.
+**Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
+**Key.** lel:1318:builder-memory-cap-cgroup
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).

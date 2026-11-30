@@ -2028,6 +2028,9 @@ jobs:
           sudo mkdir -p /sys/fs/cgroup/lel-ci/runner
           sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/lel-ci
           echo $$ | sudo tee /sys/fs/cgroup/lel-ci/runner/cgroup.procs > /dev/null
+          # D274: orch caps each builder with its cgroup's memory.max, so
+          # lel-ci hands the memory controller down to the board's scopes.
+          echo +memory | sudo tee /sys/fs/cgroup/lel-ci/cgroup.subtree_control > /dev/null
           export LEL_TEST_CGROUP=/sys/fs/cgroup/lel-ci
           python3 .github/scripts/orch_bbp_acceptance.py --output acceptance-results
       - name: Publish each mode's result

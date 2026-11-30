@@ -117,6 +117,13 @@ for _ in $(seq 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || die "the mux server never bound $SOCK: journalctl --user -u $UNIT"
 CG=/sys/fs/cgroup$(systemctl --user show -P ControlGroup "$UNIT")
 [ -w "$CG/cgroup.procs" ] || die "$CG is not delegated to $(id -un)"
+# D274: builders' memory cap is their cgroup's memory.max, so the mux moves to a leaf and $CG
+# hands the memory controller down (a cgroup with processes can't). Free, so it is checked now.
+MEMFIX="as root, write /etc/systemd/system/user@.service.d/delegate.conf with [Service] and Delegate=cpu cpuset io memory pids, run systemctl daemon-reload, then log out and in"
+grep -qw memory "$CG/cgroup.controllers" || die "the user manager does not delegate the memory controller: $MEMFIX"
+mkdir "$CG/mux"
+for pid in $(cat "$CG/cgroup.procs"); do echo "$pid" >"$CG/mux/cgroup.procs"; done
+echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below $CG: $MEMFIX"
 
 # ---- 4. No-cost handshake: claude-code-acp starts in the jail and answers initialize and session/new.
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
