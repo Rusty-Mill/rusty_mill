@@ -20,6 +20,8 @@ pub struct GitBases(Arc<Vec<Base>>);
 struct Base {
     /// The real path, for matching an alternate's absolute path against.
     path: PathBuf,
+    /// Read by the Linux walk only; nothing is held elsewhere (`open`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     dir: File,
 }
 
