@@ -267,6 +267,9 @@ Precise contracts used by this guide:
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 | D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D275 | #1456: the Survey lens is an optional `survey` config entry run once per brownfield task by `lens run --survey`, before the ordinary passes | [default] 2026-11-30 (1456) |
+| D276 | #1456: Survey claims are ordinary `tests`-domain claims with no `answers`, capped by `max_claims` (default 10), accepted like any claim | [default] 2026-11-30 (1456) |
+| D277 | #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing | [default] 2026-11-30 (1456) |
 
 ## D1. Lenses, not stages
 
@@ -2660,3 +2663,30 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
 **Key.** lel:1318:builder-memory-cap-cgroup
 **Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
+
+## D275. #1456: the Survey lens is an optional `survey` config entry run once per brownfield task by `lens run --survey`, before the ordinary passes
+
+**Decision.** The lens config takes an optional top-level `"survey": {"id", "prompt", "providers", "max_claims"}`, like D99's `alien` entry, instead of a lens `kind` key (GOLDFISH-REVIEW M6). Its id is its own BBP role and may not be an ordinary lens's id. Its calls use read-only tools, so its providers must be CLI ones. A cloud provider reads only the filtered view. `lens run --survey` (off by default) runs one Survey pass before the ordinary passes, only when the task's frozen profile set names a `baseline` (`bbp open --base`, D62). The pass is skipped when the task already holds a claim authored by the survey role, so it runs once per task with no orch-store record. Its calls go through the meter, the task ceilings and the breaker like any lens call.
+**Why.** This is a layout choice inside the approved Survey kind (D62) and PLAN PR 2. A runner pass outside the scheduler follows D78/D99 and avoids a `lens_states` schema tag. Deriving "already surveyed" from BBP adds no store schema and is the most reversible option.
+**Rejected.** A lens `kind` key, which mixes Survey into the scheduler. An orch-store survey marker. Running on tasks with no `baseline` (see the open greenfield-seed question in `1456-survey-intent-lenses-design.md`).
+**Tag.** [default] · remind-me: pending
+**Key.** lel:1456:survey-runner-pass
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D62, D78, D99, D138, 598-build/PLAN.md PR 2, GOLDFISH-REVIEW M6, `orch-lens/src/config.rs` LENS_KEYS.
+
+## D276. #1456: Survey claims are ordinary `tests`-domain claims with no `answers`, capped by `max_claims` (default 10), accepted like any claim
+
+**Decision.** Each Survey post is one claim with no `answers`. Its `domains` are `tests` plus the code-area domain. Its text states one observable behaviour of the base at the `baseline` commit, with file refs in `refs` (D149). Survey posts no evidence. Origin is shown by the author role, with no new field. A reply past `max_claims` (default 10) keeps the first ten and logs the rest. The claims are scored by the review lenses like any claim, and the author never reviews them (D34). Their characterisation tests arrive as builder candidates on those `tests` claims, under the protected-path exemption and the non-author support rule (addendum § Protected test paths; D37). Nano sees them only through the existing escalation rules.
+**Why.** BBP's `answers` is optional (addendum Records), so no BBP change is needed. The `tests` claim path is the one PLAN PR 2 names. A cap bounds spend and is a config value.
+**Rejected.** A new claim field or BBP schema bump. Survey writing test files itself (lenses post only claims and evidence). Special Nano acceptance for Survey claims.
+**Tag.** [default] · remind-me: pending
+**Key.** lel:1456:survey-claim-shape
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D34, D37, D149, `bbp-claims-addendum.md` Records and § Protected test paths, 598-build/PLAN.md PR 2.
+
+## D277. #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing
+
+**Decision.** `rusty_orch lens intent --dir D --task T --draft FILE` reads the current brief, the draft brief at FILE and the task's claim lines, asks the configured Intent lens once, and prints a suggested `bbp human intent --brief FILE --claims … --domains …` line (comma-separated lists, PLAN B4). It posts nothing to BBP, the inbox or the board. Its prefix is raw, like D99. Its providers must clear the context class (the highest class of the claims shown), and its call goes through the task's meter and ceilings. Nano confirms `affects` by running or editing the printed command, which keeps `intent_revised` a human operation (D59).
+**Why.** S11 in the adopted PLAN v1: a suggestion is neither a claim nor evidence, so it has no BBP channel. Printing only is the most reversible option.
+**Rejected.** Posting the suggestion to BBP. Showing it in the Mill Board inbox (new board API, ask-first; Q71). Applying `affects` automatically.
+**Tag.** [default] · remind-me: pending
+**Key.** lel:1456:intent-cli-suggestion
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D59, D62, D86, D99, 598-build/PLAN.md PR 3 and v1 S11, GOLDFISH-REVIEW S11.
