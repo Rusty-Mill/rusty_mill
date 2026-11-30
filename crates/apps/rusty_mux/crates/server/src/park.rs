@@ -146,17 +146,36 @@ fn parse(bytes: &[u8]) -> io::Result<Keys> {
 /// Publish `bytes` at `path` only once whole: written and synced to a private
 /// temp file, then hard-linked into place, which fails if `path` exists, so a
 /// short write or crash leaves no partial key and a racing key is never
-/// replaced. A stale temp from an earlier crash is cleared first.
+/// replaced. A stale temp from an earlier crash is cleared first. The parent
+/// directory is then synced and a failure there is an error, so no caller
+/// seals data under a key whose name might not survive a crash.
 fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    create_with(path, bytes, sync_dir)
+}
+
+fn create_with(
+    path: &Path,
+    bytes: &[u8],
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let staged = stage(&tmp, bytes).and_then(|()| fs::hard_link(&tmp, path));
     let _ = fs::remove_file(&tmp);
     staged?;
-    match path.parent().map(fs::File::open) {
-        Some(Ok(dir)) => dir.sync_all().or(Ok(())),
-        _ => Ok(()),
-    }
+    sync(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// Make a directory entry durable. Unix: fsync the directory. Windows has no
+/// directory handle to sync; NTFS journals the link, so this is a no-op there.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]

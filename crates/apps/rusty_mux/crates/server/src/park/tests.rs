@@ -138,3 +138,19 @@ fn the_published_key_is_owner_only() {
     assert_eq!(mode & 0o777, 0o600);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_failed_directory_sync_fails_the_open_instead_of_going_on() {
+    let dir = scratch("dirsync");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("parking.key");
+    let bytes = fresh_file().unwrap();
+    let err = create_with(&path, &bytes, |_| Err(io::Error::other("no sync"))).unwrap_err();
+    assert_eq!(err.to_string(), "no sync");
+    // Fail closed: the key is whole and immutable, so the next open reads it.
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(Keys::open(&dir).is_ok());
+    #[cfg(unix)]
+    assert!(sync_dir(&dir.join("missing")).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
