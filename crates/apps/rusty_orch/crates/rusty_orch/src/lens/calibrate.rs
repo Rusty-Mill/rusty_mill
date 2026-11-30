@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use orch_cli::{CommandRunner, StdCommand};
 use orch_lens::calibrate::{
     any_golden, nominal, outcome, propose, tally, units, Cell, Change, Count, Judged, Kind, Leave,
-    Proposal, Rule, Seen, Step, Unit, MIN_KNOWN,
+    Line as AcceptLine, Proposal, Rule, Seen, Step, Unit, MIN_KNOWN,
 };
 use orch_lens::record::{ArtId, MsgId, Review};
 use orch_store::Store;
@@ -53,7 +53,12 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
             "--dir" => &mut dir,
             "--state" => &mut state,
             "--task" => {
-                tasks.push(value(&mut args, &arg)?);
+                let task = value(&mut args, &arg)?;
+                if tasks.contains(&task) {
+                    // Each settlement must count once.
+                    return Err(ArgsError::Usage(format!("duplicate --task {task}")));
+                }
+                tasks.push(task);
                 continue;
             }
             "--propose" => return Err(ArgsError::Usage("duplicate --propose".to_owned())),
@@ -172,6 +177,7 @@ fn lenses(reviews: &[Review], unit: &Unit) -> BTreeSet<String> {
 #[derive(Serialize)]
 struct Line<'a> {
     line: i64,
+    min_authors: u32,
     #[rusty_serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'a str>,
     #[rusty_serde(skip_serializing_if = "Option::is_none")]
@@ -205,6 +211,7 @@ struct Proposed<'a> {
 
 #[derive(Serialize)]
 struct RuleJson {
+    min_authors: u32,
     accept_at: i64,
     accept_at_strict: i64,
     executed_pass: i64,
@@ -216,6 +223,7 @@ struct RuleJson {
 impl From<Rule> for RuleJson {
     fn from(r: Rule) -> Self {
         RuleJson {
+            min_authors: r.min_authors,
             accept_at: r.accept_at,
             accept_at_strict: r.accept_at_strict,
             executed_pass: r.executed_pass,
@@ -239,7 +247,8 @@ fn line<'a>(cell: &'a Cell, c: &Count) -> Line<'a> {
     };
     let interval = c.wilson();
     Line {
-        line: cell.line(),
+        line: cell.line().at,
+        min_authors: cell.line().min_authors,
         kind,
         lens,
         known: c.known(),
@@ -249,7 +258,7 @@ fn line<'a>(cell: &'a Cell, c: &Count) -> Line<'a> {
         rate: c.rate().map(round),
         low: interval.map(|i| round(i.0)),
         high: interval.map(|i| round(i.1)),
-        nominal: round(nominal(cell.line())),
+        nominal: round(nominal(cell.line().at)),
     }
 }
 
@@ -359,7 +368,13 @@ fn status_changes(s: &Value, status: &str) -> Result<Vec<Change>, String> {
             None => None,
             Some(h) => Some(ArtId(h.as_u64().ok_or("no holdout report id")?)),
         };
-        let line = l["accept_at"].as_i64().ok_or("line has no accept_at")?;
+        let line = AcceptLine {
+            at: l["accept_at"].as_i64().ok_or("line has no accept_at")?,
+            min_authors: l["min_authors"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("line has no min_authors")?,
+        };
         out.push(Change::Accept { line, holdout });
     }
     if from == "Accepted" && status != "Accepted" {
@@ -450,6 +465,7 @@ mod tests {
             &["calibrate", "--bbp", "b", "--bbp", "c"],
             &["calibrate", "--task"],
             &["calibrate", "--propose", "--propose"],
+            &["calibrate", "--task", "t", "--task", "t"],
             &["calibrate", "x"],
         ] {
             assert!(
@@ -474,7 +490,10 @@ mod tests {
         assert_eq!(
             steps[3].change,
             Change::Accept {
-                line: 8,
+                line: AcceptLine {
+                    at: 8,
+                    min_authors: 2
+                },
                 holdout: Some(ArtId(30))
             }
         );
@@ -525,7 +544,10 @@ mod tests {
     #[test]
     fn render_prints_cells_then_the_proposal_line() {
         let cells = BTreeMap::from([(
-            Cell::Band(8),
+            Cell::Band(AcceptLine {
+                at: 8,
+                min_authors: 2,
+            }),
             Count {
                 held: 1,
                 reversed: 1,
@@ -537,7 +559,7 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(
             lines[0].starts_with(
-                r#"{"line":8,"known":2,"held":1,"reversed":1,"unknown":2,"rate":0.5,"#
+                r#"{"line":8,"min_authors":2,"known":2,"held":1,"reversed":1,"unknown":2,"rate":0.5,"#
             ),
             "{}",
             lines[0]
@@ -589,14 +611,22 @@ mod tests {
         std::fs::create_dir_all(&state).expect("state");
         let first = run_with(&StdCommand, &o, 1_000).expect("first run");
         assert!(
-            first.contains(r#""line":8,"known":0,"held":0,"reversed":0,"unknown":1"#),
+            first.contains(
+                r#""line":8,"min_authors":2,"known":0,"held":0,"reversed":0,"unknown":1"#
+            ),
             "{first}"
         );
         let held = run_with(&StdCommand, &o, 1_000 + HORIZON_MS).expect("past horizon");
-        assert!(held.contains(r#""line":8,"known":1,"held":1"#), "{held}");
+        assert!(
+            held.contains(r#""line":8,"min_authors":2,"known":1,"held":1"#),
+            "{held}"
+        );
         fake_bbp(&d, HISTORY);
         let later = run_with(&StdCommand, &o, 1_000 + 2 * HORIZON_MS).expect("later");
-        assert!(later.contains(r#""line":8,"known":1,"held":1"#), "{later}");
+        assert!(
+            later.contains(r#""line":8,"min_authors":2,"known":1,"held":1"#),
+            "{later}"
+        );
         // A fresh store whose first look past the horizon is two days late
         // missed it: the reversal can't be dated, so the outcome is unknown.
         std::fs::remove_dir_all(&state).expect("reset");
@@ -604,7 +634,9 @@ mod tests {
         run_with(&StdCommand, &o, 1_000).expect("stamp");
         let late = run_with(&StdCommand, &o, 1_000 + HORIZON_MS + 2 * GRACE_MS).expect("late");
         assert!(
-            late.contains(r#""line":8,"known":0,"held":0,"reversed":0,"unknown":1"#),
+            late.contains(
+                r#""line":8,"min_authors":2,"known":0,"held":0,"reversed":0,"unknown":1"#
+            ),
             "{late}"
         );
         let _ = std::fs::remove_dir_all(&d);

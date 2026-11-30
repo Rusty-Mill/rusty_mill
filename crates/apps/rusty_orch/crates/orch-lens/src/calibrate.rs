@@ -78,7 +78,7 @@ pub enum Change {
     /// An `AcceptLine` status change into `Accepted`, with the holdout
     /// report that spoke for the code then.
     Accept {
-        line: i64,
+        line: Line,
         holdout: Option<ArtId>,
     },
     /// A status change out of `Accepted`.
@@ -110,8 +110,8 @@ pub struct Unit {
     pub epoch: u32,
     /// The rev of the settlement step: with claim and epoch, its identity.
     pub rev: u64,
-    /// The accept line it crossed.
-    pub line: i64,
+    /// The accept line it crossed, with the task's author minimum.
+    pub line: Line,
     /// The kind that gave the most support score; `None` with no support.
     pub carrying: Option<Kind>,
     /// The scoring support items at settlement.
@@ -292,17 +292,27 @@ pub fn any_golden<S: AsRef<str>>(failed: &[S]) -> bool {
     failed.iter().any(|p| p.as_ref().starts_with(GOLDEN))
 }
 
+/// An accept line as a settlement's rule step records it: the score and
+/// the task's distinct-author minimum. Settlements under different lines
+/// are never pooled. (Weights are D29's constants for every task until a
+/// rule carries them; slice 3 adds them here.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Line {
+    pub at: i64,
+    pub min_authors: u32,
+}
+
 /// A report row: one accept line, optionally narrowed to a carrying kind
 /// or a lens. Ordered bands first, so a proposal tie picks a line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cell {
-    Band(i64),
-    Kind(i64, Kind),
-    Lens(i64, String),
+    Band(Line),
+    Kind(Line, Kind),
+    Lens(Line, String),
 }
 
 impl Cell {
-    pub fn line(&self) -> i64 {
+    pub fn line(&self) -> Line {
         match self {
             Cell::Band(l) | Cell::Kind(l, _) | Cell::Lens(l, _) => *l,
         }
@@ -380,6 +390,8 @@ pub fn tally(judged: &[Judged]) -> BTreeMap<Cell, Count> {
 /// The confidence rule a proposal changes: D29's lines and weights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rule {
+    /// Picks which cells speak for this rule; no proposal moves it.
+    pub min_authors: u32,
     pub accept_at: i64,
     pub accept_at_strict: i64,
     pub executed_pass: i64,
@@ -392,6 +404,7 @@ impl Default for Rule {
     /// D29, rule v0.
     fn default() -> Self {
         Rule {
+            min_authors: 2,
             accept_at: 8,
             accept_at_strict: 12,
             executed_pass: 4,
@@ -438,7 +451,7 @@ pub fn propose(cells: &BTreeMap<Cell, Count>, rule: &Rule) -> Option<Proposal> {
         if matches!(cell, Cell::Lens(..)) || count.known() < MIN_KNOWN {
             continue;
         }
-        let (Some(interval), p) = (count.wilson(), nominal(cell.line())) else {
+        let (Some(interval), p) = (count.wilson(), nominal(cell.line().at)) else {
             continue;
         };
         let (miss, tighten) = if interval.1 < p {
@@ -468,23 +481,26 @@ pub fn propose(cells: &BTreeMap<Cell, Count>, rule: &Rule) -> Option<Proposal> {
 }
 
 /// `rule` one step tighter (accepting less readily) or looser for `cell`;
-/// `None` when the cell's line isn't one of `rule`'s.
+/// `None` when the cell's line or author minimum isn't `rule`'s.
 fn step(cell: &Cell, rule: &Rule, tighten: bool) -> Option<Rule> {
     let sign = if tighten { 1 } else { -1 };
     let mut to = *rule;
+    let line = cell.line();
+    if line.min_authors != rule.min_authors {
+        return None;
+    }
+    let (strict, normal) = (line.at == rule.accept_at_strict, line.at == rule.accept_at);
     match cell {
-        Cell::Band(line) if *line == rule.accept_at_strict => to.accept_at_strict += 2 * sign,
-        Cell::Band(line) if *line == rule.accept_at => to.accept_at += 2 * sign,
-        Cell::Kind(line, kind) if *line == rule.accept_at || *line == rule.accept_at_strict => {
-            match kind {
-                Kind::Executed => {
-                    to.executed_pass -= sign;
-                    to.executed_fail -= 2 * sign;
-                }
-                Kind::Cited => to.cited -= sign,
-                Kind::Opinion => to.opinion -= sign,
+        Cell::Band(_) if strict => to.accept_at_strict += 2 * sign,
+        Cell::Band(_) if normal => to.accept_at += 2 * sign,
+        Cell::Kind(_, kind) if strict || normal => match kind {
+            Kind::Executed => {
+                to.executed_pass -= sign;
+                to.executed_fail -= 2 * sign;
             }
-        }
+            Kind::Cited => to.cited -= sign,
+            Kind::Opinion => to.opinion -= sign,
+        },
         _ => return None,
     }
     Some(to)
@@ -508,12 +524,17 @@ mod tests {
         }
     }
 
+    /// Accept line `at` under D29's author minimum.
+    fn l(at: i64) -> Line {
+        Line { at, min_authors: 2 }
+    }
+
     fn accept(rev: u64, epoch: u32, holdout: Option<u64>) -> Step {
         Step {
             rev,
             epoch,
             change: Change::Accept {
-                line: 8,
+                line: l(8),
                 holdout: holdout.map(ArtId),
             },
         }
@@ -553,7 +574,7 @@ mod tests {
         steps.push(accept(9, 1, None));
         let units = units(MsgId(1), &steps);
         assert_eq!(units.len(), 2);
-        assert_eq!((units[0].epoch, units[0].rev, units[0].line), (0, 4, 8));
+        assert_eq!((units[0].epoch, units[0].rev, units[0].line), (0, 4, l(8)));
         assert_eq!(units[0].carrying, Some(Kind::Executed));
         assert_eq!(
             units[0].support,
@@ -685,7 +706,7 @@ mod tests {
         );
     }
 
-    fn judged(line: i64, carrying: Kind, outcome: Outcome, lens: &str) -> Judged {
+    fn judged(line: Line, carrying: Kind, outcome: Outcome, lens: &str) -> Judged {
         Judged {
             unit: Unit {
                 claim: MsgId(1),
@@ -704,14 +725,38 @@ mod tests {
     #[test]
     fn tally_counts_band_kind_and_lens_cells() {
         let cells = tally(&[
-            judged(8, Kind::Cited, Outcome::Held, "a"),
-            judged(8, Kind::Executed, Outcome::Reversed, "a"),
-            judged(12, Kind::Cited, Outcome::Unknown, "b"),
+            judged(l(8), Kind::Cited, Outcome::Held, "a"),
+            judged(l(8), Kind::Executed, Outcome::Reversed, "a"),
+            judged(l(12), Kind::Cited, Outcome::Unknown, "b"),
         ]);
-        assert_eq!(cells[&Cell::Band(8)].known(), 2);
-        assert_eq!(cells[&Cell::Kind(8, Kind::Cited)].held, 1);
-        assert_eq!(cells[&Cell::Lens(8, "a".to_owned())].reversed, 1);
-        assert_eq!(cells[&Cell::Band(12)].unknown, 1);
+        assert_eq!(cells[&Cell::Band(l(8))].known(), 2);
+        assert_eq!(cells[&Cell::Kind(l(8), Kind::Cited)].held, 1);
+        assert_eq!(cells[&Cell::Lens(l(8), "a".to_owned())].reversed, 1);
+        assert_eq!(cells[&Cell::Band(l(12))].unknown, 1);
+    }
+
+    #[test]
+    fn different_author_minimums_are_never_pooled_or_proposed_for() {
+        let three = Line {
+            at: 8,
+            min_authors: 3,
+        };
+        let cells = tally(&[
+            judged(l(8), Kind::Cited, Outcome::Held, "a"),
+            judged(three, Kind::Cited, Outcome::Reversed, "a"),
+        ]);
+        assert_eq!(cells[&Cell::Band(l(8))].held, 1);
+        assert_eq!(cells[&Cell::Band(l(8))].reversed, 0);
+        assert_eq!(cells[&Cell::Band(three)].reversed, 1);
+        let only_three = BTreeMap::from([(
+            Cell::Band(three),
+            Count {
+                held: 10,
+                reversed: 10,
+                unknown: 0,
+            },
+        )]);
+        assert_eq!(propose(&only_three, &Rule::default()), None);
     }
 
     fn cells(cell: Cell, held: u32, reversed: u32) -> BTreeMap<Cell, Count> {
@@ -728,45 +773,45 @@ mod tests {
     #[test]
     fn too_confident_band_raises_its_line() {
         let r = Rule::default();
-        let p = propose(&cells(Cell::Band(8), 12, 8), &r).expect("proposal");
+        let p = propose(&cells(Cell::Band(l(8)), 12, 8), &r).expect("proposal");
         assert_eq!(p.to.accept_at, 10);
         assert_eq!(p.to.accept_at_strict, 12);
-        let p = propose(&cells(Cell::Band(12), 15, 5), &r).expect("proposal");
+        let p = propose(&cells(Cell::Band(l(12)), 15, 5), &r).expect("proposal");
         assert_eq!(p.to.accept_at_strict, 14);
     }
 
     #[test]
     fn too_cautious_band_lowers_its_line_inside_the_floors() {
         let r = Rule::default();
-        let p = propose(&cells(Cell::Band(8), 40, 0), &r).expect("proposal");
+        let p = propose(&cells(Cell::Band(l(8)), 40, 0), &r).expect("proposal");
         assert_eq!(p.to.accept_at, 6);
         // Lowering the strict line to the normal one's +2 is the floor.
         let tight = Rule {
             accept_at_strict: 10,
             ..r
         };
-        assert_eq!(propose(&cells(Cell::Band(10), 200, 0), &tight), None);
+        assert_eq!(propose(&cells(Cell::Band(l(10)), 200, 0), &tight), None);
     }
 
     #[test]
     fn kind_cells_move_one_weight_and_executed_stays_two_to_one() {
         let r = Rule::default();
-        let p = propose(&cells(Cell::Kind(8, Kind::Executed), 40, 0), &r).expect("raise");
+        let p = propose(&cells(Cell::Kind(l(8), Kind::Executed), 40, 0), &r).expect("raise");
         assert_eq!((p.to.executed_pass, p.to.executed_fail), (5, 10));
         // Lowering executed pass to 3 keeps cited (2) below it.
-        let p = propose(&cells(Cell::Kind(8, Kind::Executed), 10, 10), &r).expect("lower");
+        let p = propose(&cells(Cell::Kind(l(8), Kind::Executed), 10, 10), &r).expect("lower");
         assert_eq!((p.to.executed_pass, p.to.executed_fail), (3, 6));
         // Raising cited to 3 still sits below pass (4); to 4 would not.
-        let p = propose(&cells(Cell::Kind(8, Kind::Cited), 40, 0), &r).expect("cited");
+        let p = propose(&cells(Cell::Kind(l(8), Kind::Cited), 40, 0), &r).expect("cited");
         assert_eq!(p.to.cited, 3);
         let r3 = Rule { cited: 3, ..r };
         assert_eq!(
-            propose(&cells(Cell::Kind(8, Kind::Cited), 40, 0), &r3),
+            propose(&cells(Cell::Kind(l(8), Kind::Cited), 40, 0), &r3),
             None
         );
         // Opinion can't fall below 1.
         assert_eq!(
-            propose(&cells(Cell::Kind(8, Kind::Opinion), 10, 10), &r),
+            propose(&cells(Cell::Kind(l(8), Kind::Opinion), 10, 10), &r),
             None
         );
     }
@@ -774,22 +819,22 @@ mod tests {
     #[test]
     fn no_proposal_below_twenty_known_or_inside_the_interval_or_for_lenses() {
         let r = Rule::default();
-        assert_eq!(propose(&cells(Cell::Band(8), 10, 9), &r), None);
-        assert_eq!(propose(&cells(Cell::Band(8), 18, 2), &r), None);
+        assert_eq!(propose(&cells(Cell::Band(l(8)), 10, 9), &r), None);
+        assert_eq!(propose(&cells(Cell::Band(l(8)), 18, 2), &r), None);
         assert_eq!(
-            propose(&cells(Cell::Lens(8, "a".to_owned()), 10, 10), &r),
+            propose(&cells(Cell::Lens(l(8), "a".to_owned()), 10, 10), &r),
             None
         );
         // A line no rule uses proposes nothing.
-        assert_eq!(propose(&cells(Cell::Band(9), 10, 10), &r), None);
+        assert_eq!(propose(&cells(Cell::Band(l(9)), 10, 10), &r), None);
     }
 
     #[test]
     fn the_furthest_miss_wins_and_only_one_change_is_proposed() {
-        let mut c = cells(Cell::Band(8), 15, 5);
-        c.extend(cells(Cell::Kind(8, Kind::Executed), 5, 15));
+        let mut c = cells(Cell::Band(l(8)), 15, 5);
+        c.extend(cells(Cell::Kind(l(8), Kind::Executed), 5, 15));
         let p = propose(&c, &Rule::default()).expect("proposal");
-        assert_eq!(p.cell, Cell::Kind(8, Kind::Executed));
+        assert_eq!(p.cell, Cell::Kind(l(8), Kind::Executed));
         assert_eq!(
             p.to,
             Rule {
@@ -800,7 +845,7 @@ mod tests {
         );
         // A bigger miss whose step would break a floor is passed over.
         c.insert(
-            Cell::Kind(8, Kind::Cited),
+            Cell::Kind(l(8), Kind::Cited),
             Count {
                 held: 0,
                 reversed: 20,
@@ -808,7 +853,7 @@ mod tests {
             },
         );
         let p = propose(&c, &Rule::default()).expect("proposal");
-        assert_eq!(p.cell, Cell::Kind(8, Kind::Executed));
+        assert_eq!(p.cell, Cell::Kind(l(8), Kind::Executed));
     }
 
     #[test]
