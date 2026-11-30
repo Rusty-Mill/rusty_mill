@@ -370,10 +370,9 @@ impl ListArgs {
     /// is bound to.
     fn canonical(&self) -> String {
         format!(
-            "column={:?};project={:?};tag={:?};archived={:?};done_days={:?};created={:?},{:?};updated={:?},{:?};moved={:?},{:?};view={:?}",
+            "column={:?};project={:?};archived={:?};done_days={:?};created={:?},{:?};updated={:?},{:?};moved={:?},{:?};view={:?}",
             self.column.as_ref().map(Column::as_str),
             self.project,
-            self.tag,
             self.archived,
             self.done_days,
             self.created_from,
@@ -394,6 +393,13 @@ impl ListArgs {
                 format!(";project_status={names:?}")
             })
             .unwrap_or_default()
+            // Only when supplied, so an untagged query keeps the text (and the cursors) it had
+            // before the filter existed.
+            + &self
+                .tag
+                .as_ref()
+                .map(|t| format!(";tag={t:?}"))
+                .unwrap_or_default()
     }
 
     /// Whether a card of a project with `status` is listed.
@@ -1910,6 +1916,51 @@ mod tests {
             "entering the board counts"
         );
         assert_eq!(titles(json!({})).len(), 2);
+    }
+
+    #[test]
+    fn a_cursor_from_before_the_tag_filter_still_continues_an_untagged_query() {
+        use crate::page::{Cursor, query_hash};
+        let board: Shared = Board::new(Box::new(MemStore::default()), Roles::default());
+        let human = json!({"actor": "nano", "role": "human"});
+        for (i, tag) in ["a", "a", "b"].into_iter().enumerate() {
+            let mut args = human.clone();
+            args["title"] = json!(format!("card {i}"));
+            args["tags"] = json!([tag]);
+            call_as(&board, None, "card_add", args).expect("add");
+        }
+        let list = |args: Value| call_as(&board, None, "board_list", args);
+        let first = list(json!({"limit": 1})).expect("page");
+        let card = &first["cards"][0];
+        let after = (
+            card["created_ms"].as_i64().expect("created"),
+            card["id"].as_str().expect("id").parse().expect("uuid"),
+        );
+        // The query text exactly as it was before `tag`, for a bare paged call.
+        let legacy = "column=None;project=None;archived=Exclude;done_days=None;created=None,None;updated=None,None;moved=None,None;view=Summary";
+        let old = Cursor {
+            after,
+            query: query_hash(legacy),
+        }
+        .encode();
+        assert_eq!(
+            first["next_cursor"], old,
+            "an untagged cursor is the old one, byte for byte"
+        );
+        let next = list(json!({"limit": 1, "cursor": old})).expect("an old cursor continues");
+        assert_eq!(next["cards"].as_array().expect("cards").len(), 1);
+        // A tagged cursor belongs to its tag only.
+        let tagged = list(json!({"limit": 1, "tag": "a"})).expect("tagged");
+        let cursor = tagged["next_cursor"].as_str().expect("more tagged cards");
+        let with = |extra: Value| {
+            let mut args = extra;
+            args["limit"] = json!(1);
+            args["cursor"] = json!(cursor);
+            list(args)
+        };
+        assert!(with(json!({"tag": "a"})).is_ok());
+        assert!(with(json!({"tag": "b"})).is_err(), "another tag");
+        assert!(with(json!({})).is_err(), "no tag");
     }
 
     #[test]

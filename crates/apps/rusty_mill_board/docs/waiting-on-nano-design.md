@@ -41,6 +41,8 @@ active projects; done cards excluded unless noted):
 
 ## Migration (one time, after approval)
 
+Each write passes the `rev` from the migration's own read of the card; a refused write (the card
+changed since) is skipped and re-read, never forced, so a stale read cannot undo someone's edit.
 A dry-run table first (card, old tags, new tag, one-line reason), which Nano can skim by voice, then
 applied with `card_update` on the tag list only. Rules of thumb, from the card title and state line:
 
@@ -59,7 +61,9 @@ decisions (#365, #371-#373, #757, #763-#765, #1094, #1196, #1199, #1650-#1652, #
 Add one argument to `board_list`: `tag` (exact match, also usable with `column` and `project`).
 Small: the summary view already carries tags. The pass is then:
 
-1. `board_list tag=needs-nano`, open and parked columns, read each card's title and state line aloud.
+1. `board_list tag=needs-nano`, skipping any card whose column is `done` (recent Done cards still
+   list; the board strips the tags on close and on later tag edits, but the query does not rely on
+   it), read each card's title and state line aloud.
 2. After the decisions, `board_list tag=needs-hands-on` and list the tasks without reading them out.
 
 Parked cards are included: most of today's `needs-nano` cards are parked, and a parked card waiting

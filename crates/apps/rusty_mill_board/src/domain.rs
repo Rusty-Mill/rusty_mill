@@ -1797,7 +1797,12 @@ impl Card {
         }
         if let Some(t) = tags {
             check_tags(&t)?;
-            next.tags = t;
+            // A closed card waits on no one: a stale write cannot put the wait back.
+            next.tags = if self.column == Column::DONE {
+                without_wait_tags(&t)
+            } else {
+                t
+            };
         }
         Ok(next)
     }
@@ -2176,6 +2181,22 @@ mod tests {
             assert_eq!(tags(done), ["ops"]);
         }
         assert_eq!(tags(&waiting).len(), 3, "a card that stays open keeps them");
+    }
+
+    #[test]
+    fn editing_a_done_card_cannot_bring_the_wait_tags_back() {
+        let human = actor("nano", &[Capability::Triage, Capability::Close]);
+        let done = card()
+            .move_to(&flow(), &Column::READY, &human, 1)
+            .and_then(|c| c.move_freely(&flow(), &Column::DONE, &human, 2))
+            .expect("done");
+        let stale = vec!["needs-nano".into(), "ops".into(), "needs-hands-on".into()];
+        let edited = done.edit(None, None, Some(stale.clone()), 3).expect("edit");
+        assert_eq!(edited.tags, ["ops"]);
+        let open = card()
+            .edit(None, None, Some(stale.clone()), 3)
+            .expect("edit");
+        assert_eq!(open.tags, stale, "an open card keeps its wait tags");
     }
 
     #[test]
