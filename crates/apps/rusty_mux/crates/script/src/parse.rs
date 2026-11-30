@@ -6,7 +6,7 @@ use rusty_mux_proto::schema::{self, Method, Param, Presence, Ty};
 use crate::hosts::{self, Declared};
 use crate::{
     Action, Bind, CLIENT_ACTIONS, CLIENT_PREFIX, Call, Config, Defaults, EVENTS, Problem, ROOT,
-    Rule, Run, TABLE_PREFIX, is_arg_name, placeholders,
+    Rule, Run, TABLE_PREFIX, canonical_sequence, is_arg_name, placeholders,
 };
 
 /// The config in `text`, or every problem in it. A config is an object
@@ -131,9 +131,17 @@ impl Check {
                 continue;
             };
             for other in binds.iter().filter(|b| b.table == bind.table) {
-                if other.keys == bind.keys {
+                let (a, b) = (
+                    canonical_sequence(&other.keys),
+                    canonical_sequence(&bind.keys),
+                );
+                let (a, b) = (
+                    a.unwrap_or_else(|| vec![other.keys.clone()]),
+                    b.unwrap_or_else(|| vec![bind.keys.clone()]),
+                );
+                if a == b {
                     self.problem(&at, format!("`{}` is bound twice", bind.keys));
-                } else if starts(&other.keys, &bind.keys) || starts(&bind.keys, &other.keys) {
+                } else if a.starts_with(&b) || b.starts_with(&a) {
                     self.problem(&at, format!("`{}` and `{}` overlap", other.keys, bind.keys));
                 }
             }
@@ -592,12 +600,6 @@ fn is_action_name(name: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn is_key_sequence_for_tests(keys: &str) -> bool {
     is_key_sequence(keys)
-}
-
-/// Whether sequence `long` begins with the chords of `short`.
-fn starts(long: &str, short: &str) -> bool {
-    let mut long = long.split('>');
-    short.split('>').all(|chord| long.next() == Some(chord))
 }
 
 /// Letters, digits, `-` and `_`.

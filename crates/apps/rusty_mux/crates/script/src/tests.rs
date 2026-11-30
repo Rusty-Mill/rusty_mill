@@ -482,7 +482,10 @@ fn bad_tables_overlaps_and_client_actions_are_problems() {
       {"keys": "ctrl+b>c", "table": "t", "action": "client:close"},
       {"keys": "x", "table": "t", "action": "client:nope"},
       {"keys": "y", "table": "a b", "action": "table:"},
-      {"keys": "z", "action": "client:close", "args": {"a": "b"}}
+      {"keys": "z", "action": "client:close", "args": {"a": "b"}},
+      {"keys": "Ctrl+B>x", "action": "client:close"},
+      {"keys": "return", "action": "client:close"},
+      {"keys": "Enter", "action": "client:close"}
     ]}"#;
     assert_eq!(
         problems(text),
@@ -491,6 +494,8 @@ fn bad_tables_overlaps_and_client_actions_are_problems() {
             "binds[3]: `client:nope` is not a client action",
             "binds[4]: `a b` is not a table name",
             "binds[5]: `client:close` takes no arguments",
+            "binds[6]: `ctrl+b` and `Ctrl+B>x` overlap",
+            "binds[8]: `Enter` is bound twice",
         ]
     );
 }

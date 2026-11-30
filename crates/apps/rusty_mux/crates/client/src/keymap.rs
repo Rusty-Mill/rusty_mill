@@ -20,38 +20,7 @@ pub struct Key(String);
 impl Key {
     /// A key named as the config names it; `None` if it names nothing.
     pub fn parse(name: &str) -> Option<Key> {
-        let (mods, key) = match name.rsplit_once('+') {
-            Some((mods, key)) if !key.is_empty() => (mods, key),
-            _ if name == "+" => ("", "+"),
-            Some((mods, _)) => (mods.strip_suffix('+')?, "+"),
-            None => ("", name),
-        };
-        let key = match key.to_ascii_lowercase().as_str() {
-            "return" => "enter".to_owned(),
-            "escape" => "esc".to_owned(),
-            named @ ("enter" | "tab" | "esc" | "space" | "backspace" | "up" | "down" | "left"
-            | "right") => named.to_owned(),
-            _ if key.chars().count() == 1 => key.to_owned(),
-            _ => return None,
-        };
-        let mut seen = BTreeSet::new();
-        for m in mods.split('+').filter(|m| !m.is_empty()) {
-            match m.to_ascii_lowercase().as_str() {
-                m @ ("ctrl" | "alt") if seen.insert(m.to_owned()) => {}
-                _ => return None,
-            }
-        }
-        let mods: String = ["ctrl", "alt"]
-            .into_iter()
-            .filter(|m| seen.contains(*m))
-            .map(|m| format!("{m}+"))
-            .collect();
-        // A control key has no case: ctrl+B is ctrl+b.
-        let key = match seen.contains("ctrl") {
-            true => key.to_lowercase(),
-            false => key,
-        };
-        Some(Key(format!("{mods}{key}")))
+        rusty_mux_script::canonical_key(name).map(Key)
     }
 
     /// The name, as the config writes it.
@@ -86,7 +55,7 @@ pub fn first(rest: &[u8]) -> Option<(Key, usize)> {
 fn one(rest: &[u8]) -> Option<(String, usize)> {
     let b = rest[0];
     if b != 0x1b {
-        return Some(plain(rest));
+        return plain(rest);
     }
     match rest.get(1) {
         None => Some(("esc".to_owned(), 1)),
@@ -102,10 +71,11 @@ fn one(rest: &[u8]) -> Option<(String, usize)> {
             Some((name.to_owned(), end))
         }
         Some(_) => {
-            let (name, len) = plain(&rest[1..]);
+            let (name, len) = plain(&rest[1..])?;
             let alt = match name.as_str() {
                 "" => String::new(),
-                n if n.starts_with("ctrl+") || n.chars().count() == 1 => format!("alt+{n}"),
+                n if n.starts_with("ctrl+") => format!("ctrl+alt+{}", &n["ctrl+".len()..]),
+                n if n.chars().count() == 1 => format!("alt+{n}"),
                 _ => String::new(),
             };
             Some((alt, len + 1))
@@ -115,7 +85,7 @@ fn one(rest: &[u8]) -> Option<(String, usize)> {
 
 /// A key that is not an escape sequence; an unnamed one has an empty name,
 /// which no binding matches.
-fn plain(rest: &[u8]) -> (String, usize) {
+fn plain(rest: &[u8]) -> Option<(String, usize)> {
     let b = rest[0];
     let name = match b {
         b'\r' => "enter".to_owned(),
@@ -128,17 +98,21 @@ fn plain(rest: &[u8]) -> (String, usize) {
         _ => String::new(),
     };
     if b < 0x80 {
-        return (name, 1);
+        return Some((name, 1));
     }
     let len = match b {
         0xc0..=0xdf => 2,
         0xe0..=0xef => 3,
         _ => 4,
+    };
+    let have = len.min(rest.len());
+    // A valid start of a character whose end is in the next read.
+    if have < len && std::str::from_utf8(&rest[..have]).is_err_and(|e| e.error_len().is_none()) {
+        return None;
     }
-    .min(rest.len());
-    match std::str::from_utf8(&rest[..len]) {
-        Ok(text) => (text.to_owned(), len),
-        Err(_) => (String::new(), 1),
+    match std::str::from_utf8(&rest[..have]) {
+        Ok(text) => Some((text.to_owned(), have)),
+        Err(_) => Some((String::new(), 1)),
     }
 }
 
@@ -436,6 +410,17 @@ mod tests {
         assert_eq!(Key::parse("ctrl+"), None);
         assert_eq!(Key::parse("hyper+x"), None);
         assert_eq!(Key::parse("ctrl+ctrl+x"), None);
+    }
+
+    #[test]
+    fn split_characters_and_alt_control_keys_are_one_key() {
+        assert_eq!(decode(b"\xc3").1, 1, "half a character waits");
+        assert_eq!(decode(b"\xe2\x82").1, 2);
+        assert_eq!(
+            decode(b"\x1b\x02").0[0].0,
+            Key::parse("alt+ctrl+b").unwrap()
+        );
+        assert_eq!(Key::parse("Ctrl+B"), Key::parse("ctrl+b"));
     }
 
     #[test]

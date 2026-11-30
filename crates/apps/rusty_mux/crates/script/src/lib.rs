@@ -346,3 +346,47 @@ fn is_arg_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// A key as the config names it, in its one canonical spelling: modifiers
+/// `ctrl` then `alt`, names in lower case (`Return` is `enter`), and a
+/// control key without case (`ctrl+B` is `ctrl+b`); `None` if it names no
+/// key.
+pub fn canonical_key(name: &str) -> Option<String> {
+    let (mods, key) = match name.rsplit_once('+') {
+        Some((mods, key)) if !key.is_empty() => (mods, key),
+        _ if name == "+" => ("", "+"),
+        Some((mods, _)) => (mods.strip_suffix('+')?, "+"),
+        None => ("", name),
+    };
+    let key = match key.to_ascii_lowercase().as_str() {
+        "return" => "enter".to_owned(),
+        "escape" => "esc".to_owned(),
+        named @ ("enter" | "tab" | "esc" | "space" | "backspace" | "up" | "down" | "left"
+        | "right") => named.to_owned(),
+        _ if key.chars().count() == 1 => key.to_owned(),
+        _ => return None,
+    };
+    let (mut ctrl, mut alt) = (false, false);
+    for m in mods.split('+').filter(|m| !m.is_empty()) {
+        let seen = match m.to_ascii_lowercase().as_str() {
+            "ctrl" => &mut ctrl,
+            "alt" => &mut alt,
+            _ => return None,
+        };
+        if std::mem::replace(seen, true) {
+            return None;
+        }
+    }
+    let key = if ctrl { key.to_lowercase() } else { key };
+    Some(format!(
+        "{}{}{key}",
+        if ctrl { "ctrl+" } else { "" },
+        if alt { "alt+" } else { "" }
+    ))
+}
+
+/// The chords of a key sequence such as `ctrl+b>c`, canonical; `None` if
+/// any names no key.
+pub fn canonical_sequence(keys: &str) -> Option<Vec<String>> {
+    keys.split('>').map(canonical_key).collect()
+}
