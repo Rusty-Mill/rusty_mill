@@ -1,10 +1,10 @@
 # #596 Value-driven scheduling: design
 
-Card #596 · design v0 of 2026-11-02, approved by Nano (D36, D~lel:596:schema-api-approved) · rebuilt 2026-11-30
+Card #596 · design v0 of 2026-11-02, approved by Nano (D36, D301) · rebuilt 2026-11-30
 
 > **Provenance.** The original file lived only in project files and was lost (see D94 for the rule
 > this breaks). This copy is rebuilt from card #596's design comment of 2026-11-02, the status
-> comment of 2026-11-02 20:40Z, and D36, D57, D~lel:596:value-weights, D~lel:596:pending-runs-cost and D~lel:596:schema-api-approved. Where those sources disagree, the
+> comment of 2026-11-02 20:40Z, and D36, D57, D299, D300 and D301. Where those sources disagree, the
 > DECISIONS.md row wins. Nothing here is new design.
 
 ## Why
@@ -30,14 +30,14 @@ value = uncertainty × stakes × reversibility × dependents × 100 / cost
 | Term | Definition |
 | --- | --- |
 | uncertainty | the claim's frozen accept line − \|score\|; floor 1 while the claim is open |
-| stakes | Low 1, Medium 2, High 4 (D~lel:596:value-weights, same ratio as D29's budgets) |
-| reversibility | reversible 1, irreversible 2 (D~lel:596:value-weights) |
+| stakes | Low 1, Medium 2, High 4 (D299, same ratio as D29's budgets) |
+| reversibility | reversible 1, irreversible 2 (D299) |
 | dependents | 1 + open transitive dependents, capped at 8, cycle-safe |
-| cost | 1 + the claim's in-flight jobs in orch's scheduler state + 3 while nothing is built; a question never pays the +3 (D~lel:596:pending-runs-cost) |
+| cost | 1 + the claim's in-flight jobs in orch's scheduler state + 3 while nothing is built; a question never pays the +3 (D300) |
 
 - A settled or over-budget claim scores 0.
 - Ties go to the older claim.
-- Weights may move during Phase A and are frozen before Phase B (D~lel:596:value-weights).
+- Weights may move during Phase A and are frozen before Phase B (D299).
 - `ValueDriven` ranks by value × (1 + rounds waited), so no claim starves. Whether to keep this
   aging is open as Q82.
 
@@ -97,7 +97,7 @@ once per arm in a fresh repo, fork off.
 3. total escalations no higher than the baseline;
 4. erosion delta no worse than the baseline's on at least 4 of 5.
 
-## 5. Approved schema and API items (D~lel:596:schema-api-approved)
+## 5. Approved schema and API items (D301)
 
 - the orch-lens `Policy` trait and its config;
 - orch-store question and shadow records;
