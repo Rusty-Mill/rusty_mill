@@ -17,7 +17,7 @@ C56's WebSocket (card #685, an owner gate of its own) and passes the Phase 4 con
 | Decoder | `rusty_mux_proto --features screen` and `rusty_term_core` compiled to `wasm32-unknown-unknown` (D400) | One source of truth with `message.rs`. Both build for wasm today with no change (`cargo check -p rusty_mux_proto --features screen --target wasm32-unknown-unknown`). |
 | Glue | Plain `extern "C"` exports in a thin `cdylib` crate, no `wasm-bindgen` (D23) | Third-party dependency avoided. Needs `unsafe`, so it is its own crate: a new name, Nano's approval. |
 | Renderer | Canvas 2D cell grid painted from checkpoint cells; WebGL only on a measured need (D401) | xterm.js would need synthesized VT and a second parser beside `rusty_term_core` (D11). Look and layout go to `rusty-term-design-expert` (D10). |
-| Transport | C56 WebSocket, auth by C25 principals, off by default | Not built here. |
+| Transport | C56 WebSocket, off by default | Not built here. Browser authentication and admission are an unresolved C56 contract, to settle before W2: a WebSocket has no OS socket credentials, so the server's `peer_check` cannot supply them; the remote TLS path (`server/src/tls.rs::serve_peer`) verifies a token and checks the allowlist before `conn::run`, which is the model to follow. C25 then represents the identity that check verified; it does not authenticate. |
 | Input | Committed IME text as `Input` bytes; key names per C32 | Slice 1 has no predictive echo (needs the echo ack, PREDICTIVE-ECHO.md). |
 | Resume | D44 grace and token, D46 lease re-ask, D83 grant survives grace, D120 `RequestLease` (D402) | The web client has no rules of its own. |
 
