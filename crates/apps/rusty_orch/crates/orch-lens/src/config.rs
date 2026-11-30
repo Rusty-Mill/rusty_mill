@@ -646,9 +646,16 @@ fn intent(
     if let Some(p) = list.iter().find(|p| !providers.contains_key(*p)) {
         return Err(format!("providers: provider {p} is not configured"));
     }
+    let prompt = string(m, "prompt")?.to_owned();
+    let no_tool_less = list
+        .iter()
+        .find(|p| providers.get(*p).is_some_and(|q| !q.kind.tool_less()));
+    if let Some(p) = no_tool_less {
+        return Err(format!("providers: {p} can't run tool-less"));
+    }
     Ok(Intent {
         id: id.to_owned(),
-        prompt: string(m, "prompt")?.to_owned(),
+        prompt,
         providers: list,
     })
 }
@@ -1261,9 +1268,9 @@ pub(crate) mod tests {
             ("intent", "lenses/intent.md")
         );
         let ids: Vec<&str> = i.providers.iter().map(AgentId::as_str).collect();
-        assert_eq!(ids, ["local", "claude"], "any provider kind");
+        assert_eq!(ids, ["local", "claude"], "any kind that can run tool-less");
         let survey = format!(
-            r#""survey": {{"id": "seer", "prompt": "s", "providers": ["codex"], {COLLECT}}},"#
+            r#""survey": {{"id": "seer", "prompt": "s", "providers": ["local"], {COLLECT}}},"#
         );
         for (intent, extra, expected) in [
             (
@@ -1300,6 +1307,11 @@ pub(crate) mod tests {
                 r#"{"id": "intent", "prompt": "p", "providers": ["codex"], "tools": "read-only"}"#,
                 "",
                 "intent: unknown field \"tools\"",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["local", "codex"]}"#,
+                "",
+                "intent.providers: codex can't run tool-less",
             ),
         ] {
             let e = LensConfig::parse(&with_intent(intent, extra)).expect_err(expected);
