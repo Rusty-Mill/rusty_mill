@@ -54,9 +54,7 @@ fn placements_ride_with_background_history_too() {
 use rusty_mux_core::BlockId;
 use rusty_mux_proto::schema::Value;
 
-const READ: Features = Features::CHECKPOINT_V6
-    .union(Features::BLOCK_CALL)
-    .union(Features::BLOB_READ);
+const READ: Features = Features::CHECKPOINT_V6.union(Features::BLOCK_CALL);
 
 fn blob(client: &mut Client, block: BlockId, args: &[(&str, u32)]) -> Message {
     let args = args
@@ -116,27 +114,32 @@ fn blob_read_pages_the_image_and_refuses_what_is_not_there() {
 }
 
 #[test]
-fn blob_read_has_its_own_bit_apart_from_placements() {
+fn blob_read_needs_no_bit_and_a_missing_method_says_so() {
     let path = start_server();
-    let args = [("image", 7), ("offset", 0)];
-    // A peer with placements only (an S2-only client) cannot call it.
-    let mut placements = Client::connect_with(
-        &path,
-        Features::CHECKPOINT_V6
-            .union(Features::BLOCK_CALL)
-            .union(Features::IMAGES),
-        None,
-    );
-    let block = block_for(&mut placements);
-    let answer = blob(&mut placements, block, &args);
-    assert!(!matches!(answer, Message::Text { .. }), "{answer:?}");
-    // One with the read bit alone can, and gets no placements.
+    // Placements and blob reads are separate: the reader asks for no IMAGES.
     let mut reader = Client::connect_with(&path, READ, None);
-    reader.request(|req| Message::Attach { req, block });
-    reader.wait_ready(block);
-    assert_eq!(reader.placements(block), 0);
+    let block = block_for(&mut reader);
+    reader.input(block, DRAW);
+    reader.wait_for(block, "DRAWN2");
+    let whole = text(blob(&mut reader, block, &[("image", 7), ("offset", 0)]));
+    assert!(whole.starts_with("12\n"), "{whole}");
+    // How a client finds out a server lacks a method (an S2-only server
+    // lacks this one): it answers `MethodNotFound`, which a client treats as
+    // "no image reads here".
+    let mut answer = reader.answer(move |req| Message::BlockCall {
+        req,
+        block,
+        method: "terminal.no-such-method".into(),
+        args: Vec::new(),
+    });
     assert!(
-        matches!(blob(&mut reader, block, &args), Message::Failed { .. }),
-        "no image 7 yet"
+        matches!(
+            answer.remove(0),
+            Message::Failed {
+                code: Some(rusty_mux_proto::Code::MethodNotFound),
+                ..
+            }
+        ),
+        "a missing method must say so"
     );
 }

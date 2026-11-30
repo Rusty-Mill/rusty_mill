@@ -167,7 +167,6 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             (_, _, "terminal.prompts" | "terminal.find") => {
                 Features::BLOCK_CALL.union(Features::TERMINAL_FIND)
             }
-            (_, _, "terminal.blob-read") => Features::BLOCK_CALL.union(Features::BLOB_READ),
             (_, _, "terminal.ports") => Features::BLOCK_CALL.union(Features::PORTS),
             (_, _, "terminal.download") => Features::BLOCK_CALL.union(Features::DOWNLOAD),
             (_, _, "terminal.upload") => Features::BLOCK_CALL.union(Features::UPLOAD),

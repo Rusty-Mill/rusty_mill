@@ -131,7 +131,6 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::FLOATS)
     .union(Features::TERMINAL_FIND)
     .union(Features::IMAGES)
-    .union(Features::BLOB_READ)
     .union(Features::AGENT_META)
     .union(Features::UPLOAD)
     .union(Features::PORT_FORWARD)

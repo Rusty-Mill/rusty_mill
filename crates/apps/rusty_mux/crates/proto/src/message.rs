@@ -340,13 +340,6 @@ impl Features {
     /// and an image shows as its half-block cells.
     pub const IMAGES: Self = Self(1 << 61);
 
-    /// The block method `terminal.blob-read` (C53 S4): a stored image's
-    /// pixels, a page at a time. It travels as [`Message::BlockCall`], so
-    /// the bit only says the server knows it. Apart from [`Features::IMAGES`]
-    /// so a peer that has only placements is never told it can fetch; a
-    /// server that grants it grants `IMAGES` too. The last free bit.
-    pub const BLOB_READ: Self = Self(1 << 63);
-
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
@@ -464,7 +457,6 @@ const NAMES: &[(Features, &str)] = &[
         "which block changed a workspace file",
     ),
     (Features::IMAGES, "image placements"),
-    (Features::BLOB_READ, "reading image pixels"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
