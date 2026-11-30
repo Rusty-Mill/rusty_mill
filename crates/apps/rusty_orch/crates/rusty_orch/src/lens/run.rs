@@ -60,7 +60,7 @@ use crate::args::ArgsError;
 /// Passes when none is named.
 pub const DEFAULT_MAX_PASSES: u32 = 20;
 
-pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien] [--baseline <commit>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, with --baseline and no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state.\n\n--baseline  the task's pinned baseline commit (full id), as stated by the operator.";
+pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, when the task pins a baseline (read with `bbp profile-set`) and has no base\nclaim yet, up to max_claims claims on what the base code does, read by CLI providers\nin a detached worktree of that commit under --state.";
 
 /// What to run.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,9 +77,6 @@ pub struct Options {
     pub max_passes: u32,
     /// Run the alien lens's pass after the ordinary passes (#708).
     pub alien: bool,
-    /// The task's pinned baseline, for the Survey base call (#1456). A
-    /// stopgap stated by the operator until BBP can be asked.
-    pub baseline: Option<String>,
 }
 
 /// Parse `run <config> --bbp … --dir … --task … --state … --experiment …`.
@@ -93,7 +90,7 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
     let mut config = None;
     let mut alien = false;
     let mut flags: BTreeMap<&'static str, String> = BTreeMap::new();
-    const FLAGS: [&str; 10] = [
+    const FLAGS: [&str; 9] = [
         "--bbp",
         "--dir",
         "--task",
@@ -103,7 +100,6 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         "--assertions",
         "--repo",
         "--max-passes",
-        "--baseline",
     ];
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
@@ -154,7 +150,6 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         repo: take("--repo").map(PathBuf::from).unwrap_or(cwd),
         max_passes,
         alien,
-        baseline: take("--baseline"),
     })
 }
 
@@ -824,8 +819,9 @@ pub fn run(o: &Options) -> Result<String, String> {
 }
 
 /// Open the Survey lens and run its pass (#1456). The base call gets a
-/// detached worktree of `--baseline` and adapters working in it; a base
-/// that can't be read skips that call only.
+/// detached worktree of the baseline the task's frozen profile set pins
+/// (`bbp profile-set`, D~lel:1456:profile-set-read) and adapters working in
+/// it; a baseline that can't be read skips that call only.
 #[allow(clippy::too_many_arguments)]
 fn survey_pass(
     config: &LensConfig,
@@ -845,10 +841,10 @@ fn survey_pass(
         prompt: &kit.prompt,
         rules,
     };
-    let tree = o
-        .baseline
-        .as_deref()
-        .map(|c| BaseTree::open(&o.repo, &o.state, c));
+    let tree = match super::bbp::profile_set(&o.bbp, &o.dir, &o.task) {
+        Ok(set) => set.baseline.map(|c| BaseTree::open(&o.repo, &o.state, &c)),
+        Err(e) => Some(Err(e)),
+    };
     let mut base_models = match &tree {
         Some(Ok(t)) => Some(Registry::build(config, t.dir(), grants)?),
         _ => None,
@@ -2279,13 +2275,6 @@ mod tests {
         assert_eq!(o.repo, PathBuf::from("/cwd"));
         assert_eq!(o.rules, None);
         assert!(!o.alien, "the alien lens is off by default");
-        assert_eq!(o.baseline, None);
-        let based = options(
-            argv("run c.json --bbp /b --dir /d --task t1 --state /s --experiment e --baseline abc"),
-            PathBuf::new(),
-        )
-        .expect("options");
-        assert_eq!(based.baseline.as_deref(), Some("abc"));
         let on = options(
             argv("run c.json --alien --bbp /b --dir /d --task t1 --state /s --experiment e"),
             PathBuf::new(),

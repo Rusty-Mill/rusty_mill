@@ -937,7 +937,6 @@ mod tests {
             repo: "/nonexistent/repo".into(),
             max_passes: 1,
             alien: true,
-            baseline: None,
         };
         let mut without = config();
         without.alien = None;
