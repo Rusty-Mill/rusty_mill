@@ -488,6 +488,10 @@ pub enum Code {
     NotFound,
     /// The block's type has no method of the requested name.
     MethodNotFound,
+    /// A production limit (C23) refused the request: too many blocks or
+    /// sessions, or input faster than the server's rate. Trying again later,
+    /// or after something closes, may succeed.
+    LimitReached,
 }
 
 /// Who echoes typed characters on a block's terminal, read from its termios.
@@ -3257,6 +3261,7 @@ impl Code {
         match self {
             Self::NotFound => 1,
             Self::MethodNotFound => 2,
+            Self::LimitReached => 3,
         }
     }
 
@@ -3264,6 +3269,7 @@ impl Code {
         match value {
             1 => Some(Self::NotFound),
             2 => Some(Self::MethodNotFound),
+            3 => Some(Self::LimitReached),
             _ => None,
         }
     }

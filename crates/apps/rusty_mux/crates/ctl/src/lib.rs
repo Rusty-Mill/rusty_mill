@@ -1691,7 +1691,9 @@ impl<S: io::Read + Write> Session<'_, S> {
                     let reason = format!("{name}: {reason}");
                     return Err(match code {
                         Some(Code::NotFound) => Failure::Missing(reason),
-                        Some(Code::MethodNotFound) | None => Failure::Failed(reason),
+                        Some(Code::MethodNotFound | Code::LimitReached) | None => {
+                            Failure::Failed(reason)
+                        }
                     });
                 }
                 _ => {}

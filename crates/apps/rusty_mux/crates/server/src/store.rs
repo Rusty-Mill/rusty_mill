@@ -337,7 +337,7 @@ fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Makes `dir` (and its parents) if missing, owner-only, and returns the
 /// path to use for it.
 #[cfg(unix)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     fs::DirBuilder::new()
         .recursive(true)
@@ -354,7 +354,7 @@ fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
 /// ones inherit the directory's entry. A junction or link as `dir` or in
 /// it is refused: restricting one would leave its target as it was.
 #[cfg(windows)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     refuse_link(dir)?;
     let real = fs::canonicalize(dir)?;
@@ -395,7 +395,7 @@ fn restrict_tree(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     Ok(dir.to_path_buf())
 }

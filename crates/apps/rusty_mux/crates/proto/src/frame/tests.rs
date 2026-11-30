@@ -434,6 +434,11 @@ fn every_message_round_trips() {
             reason: "no such method".into(),
             code: Some(Code::MethodNotFound),
         },
+        Message::Failed {
+            req: 13,
+            reason: "limit_reached(blocks)".into(),
+            code: Some(Code::LimitReached),
+        },
         Message::Snapshot {
             block,
             data: vec![0; 70_000],
