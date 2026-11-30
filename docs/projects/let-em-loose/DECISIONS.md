@@ -2773,12 +2773,12 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 
 ## D~lel:596:policy-flags. #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run
 
-**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q80 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D~lel:596:value-weights weights: it may change in Phase A and is frozen with them, and with the Q80 aging rule, before the Phase B paired runs (D36).
+**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q82 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D~lel:596:value-weights weights: it may change in Phase A and is frozen with them, and with the Q82 aging rule, before the Phase B paired runs (D36).
 **Why.** D~lel:596:schema-api-approved approved the flags; their shape is implementation detail, and defaulting to today's behaviour keeps the change inert until someone opts in.
-**Rejected.** Persisting aging in the lens state record (a schema change for a rule Q80 may remove). Making `value` the default (D36: value becomes the default only by the pre-registered rule).
+**Rejected.** Persisting aging in the lens state record (a schema change for a rule Q82 may remove). Making `value` the default (D36: value becomes the default only by the pre-registered rule).
 **Tag.** [default] · remind-me: mem_b5e26065f76342deab95383635db2256
 **Key.** lel:596:policy-flags
-**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D36, D~lel:596:value-weights, D~lel:596:schema-api-approved; OPEN_QUESTIONS Q80; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D36, D~lel:596:value-weights, D~lel:596:schema-api-approved; OPEN_QUESTIONS Q82; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
 
 ## D~lel:596:shadow-record. #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set
 
