@@ -1,4 +1,4 @@
-//! `rusty_orch lens intent` (#1456, D301, D~lel:1456:intent-lens-config):
+//! `rusty_orch lens intent` (#1456, D301, D312):
 //! ask the configured Intent lens once which claims and domains a draft
 //! intent revision affects, and print the `bbp human … intent` line for
 //! Nano to run or edit. Posts nothing to BBP, the inbox or the board.
