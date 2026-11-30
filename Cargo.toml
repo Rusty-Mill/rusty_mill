@@ -847,7 +847,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ring = "0.17"
 regex = "1"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
 eventsource-stream = "0.2"
 
 # Hoisted from rusty_yirp's own former `[workspace.dependencies]`. Its
