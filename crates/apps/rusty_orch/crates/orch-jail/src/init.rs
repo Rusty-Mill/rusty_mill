@@ -16,8 +16,12 @@
 //! grace period, and a Ctrl-C at takeover interrupts the agent, not what
 //! keeps it running. The agent sets them back to the default before it
 //! execs, since an ignored signal stays ignored across `exec`. `SIGKILL`
-//! can't be ignored; the init dies with the launcher (`PR_SET_PDEATHSIG`),
-//! and orch's `cgroup.kill` ends all three.
+//! can't be ignored; the init dies with the launcher (`PR_SET_PDEATHSIG`,
+//! plus a socketpair for a launcher that died before that was set), and
+//! orch's `cgroup.kill` ends all three.
+
+use std::io::{ErrorKind, Read};
+use std::os::unix::net::UnixStream;
 
 use rusty_libc::signal::{SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGTERM, SIGTSTP, SIG_DFL, SIG_IGN};
 use rusty_libc::wait::{waitpid, wexitstatus, wifexited, wifsignaled, wtermsig};
@@ -33,22 +37,48 @@ const GROUP: [i32; 5] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 /// A fork, or a signal setting, failed before the agent was started.
 pub fn split() -> Result<(), String> {
     set_group(SIG_IGN)?;
+    let (launcher, init_end) =
+        UnixStream::pair().map_err(|e| format!("pairing with the jail's init: {e}"))?;
     let init = fork("the jail's init")?;
     if init != 0 {
+        // `launcher` stays open until this process exits.
+        drop(init_end);
         std::process::exit(wait_for(init));
     }
-    // The init: gone with the launcher, whatever ends it.
+    drop(launcher);
+    tie_to_launcher(&init_end)?;
+    drop(init_end);
+    let agent = fork("the agent")?;
+    if agent != 0 {
+        std::process::exit(reap_until(agent));
+    }
+    set_group(SIG_DFL)
+}
+
+/// Makes the init die with the launcher, whatever ends it.
+/// `PR_SET_PDEATHSIG` covers a launcher that dies from now on; a launcher
+/// that died before it was set is caught by [`launcher_alive`].
+fn tie_to_launcher(ours: &UnixStream) -> Result<(), String> {
     rusty_libc::process::set_pdeathsig(SIGKILL).map_err(|e| {
         format!(
             "tying the init to the launcher: {}",
             std::io::Error::from(e)
         )
     })?;
-    let agent = fork("the agent")?;
-    if agent != 0 {
-        std::process::exit(reap_until(agent));
+    launcher_alive(ours)
+}
+
+/// Whether the far end of `ours` is still open. The launcher never writes
+/// to it, so end-of-file means it has exited. (A `getppid` check can't
+/// tell: the init's parent is outside its PID namespace, so it reads 0.)
+fn launcher_alive(ours: &UnixStream) -> Result<(), String> {
+    ours.set_nonblocking(true)
+        .map_err(|e| format!("checking the launcher: {e}"))?;
+    match (&*ours).read(&mut [0u8; 1]) {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(()),
+        Err(e) => Err(format!("checking the launcher: {e}")),
+        Ok(_) => Err("the launcher is gone".to_owned()),
     }
-    set_group(SIG_DFL)
 }
 
 /// Sets every [`GROUP`] signal's handler to `handler`.
@@ -103,7 +133,19 @@ fn exit_code(status: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::exit_code;
+    use super::{exit_code, launcher_alive};
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn the_init_goes_on_only_while_the_launcher_holds_its_end() {
+        let (launcher, init) = UnixStream::pair().unwrap();
+        assert_eq!(launcher_alive(&init), Ok(()));
+        drop(launcher);
+        assert_eq!(
+            launcher_alive(&init),
+            Err("the launcher is gone".to_owned())
+        );
+    }
 
     #[test]
     fn statuses_read_as_a_shell_reports_them() {
