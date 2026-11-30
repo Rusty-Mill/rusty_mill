@@ -124,7 +124,7 @@ ship() {
     [[ -z $mnt ]] || mountpoint -q -- "$mnt" || die "$mnt is not mounted: not shipping"
     # mountpoint passes for a bind of an empty local folder too: require a file only the real share holds.
     local marker=${MILL_BOARD_BACKUP_REQUIRE_FILE:-}
-    [[ -z $marker || -e $marker ]] || die "$marker is missing, so the destination is not the expected share: not shipping"
+    [[ -z $marker || (-f $marker && ! -L $marker) ]] || die "$marker is not a regular file, so the destination is not the expected share: not shipping"
     # One subdirectory per host, so hosts sharing a destination never prune each other.
     local dest here there stage names listing n
     dest="$base/$(hostname -s)"

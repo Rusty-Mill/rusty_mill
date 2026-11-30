@@ -442,10 +442,31 @@ fn a_missing_marker_file_is_refused_and_a_present_one_ships() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not the expected share"));
     assert!(!dest_host(&rig).exists(), "nothing shipped");
+    fs::create_dir(&marker).expect("dir");
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success(), "a directory is not a marker");
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
+    fs::remove_dir(&marker).expect("rm dir");
     fs::write(&marker, "").expect("marker");
     ok(&rig.run("ship", 1, None, &env));
     assert!(
         !pairs(&dest_host(&rig)).is_empty(),
         "shipped once the marker exists"
     );
+}
+
+#[test]
+fn a_symlinked_marker_is_refused() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let target = rig.root.join("target");
+    fs::write(&target, "").expect("target");
+    let marker = rig.root.join(".beast-share");
+    std::os::unix::fs::symlink(&target, &marker).expect("symlink");
+    let env = [(
+        "MILL_BOARD_BACKUP_REQUIRE_FILE",
+        marker.to_str().expect("utf-8"),
+    )];
+    assert!(!rig.run("ship", 1, None, &env).status.success());
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
 }
