@@ -457,3 +457,40 @@ fn bad_declared_hosts_are_reported() {
     assert!(parse_declared("[]").is_err());
     assert!(parse_declared("not json").is_err());
 }
+
+#[test]
+fn bindings_name_tables_modes_and_client_actions() {
+    let config = parse(
+        r#"{"binds": [
+          {"keys": "ctrl+r", "action": "table:resize"},
+          {"keys": "h", "table": "resize", "keep": true, "action": "client:focus-left"},
+          {"keys": "esc", "table": "resize", "action": "table:"}
+        ]}"#,
+    )
+    .expect("valid");
+    assert_eq!(config.binds[0].table, "root");
+    assert!(!config.binds[0].keep);
+    assert_eq!(config.binds[1].table, "resize");
+    assert!(config.binds[1].keep);
+}
+
+#[test]
+fn bad_tables_overlaps_and_client_actions_are_problems() {
+    let text = r#"{"binds": [
+      {"keys": "ctrl+b", "action": "table:t"},
+      {"keys": "ctrl+b>c", "action": "client:close"},
+      {"keys": "ctrl+b>c", "table": "t", "action": "client:close"},
+      {"keys": "x", "table": "t", "action": "client:nope"},
+      {"keys": "y", "table": "a b", "action": "table:"},
+      {"keys": "z", "action": "client:close", "args": {"a": "b"}}
+    ]}"#;
+    assert_eq!(
+        problems(text),
+        [
+            "binds[1]: `ctrl+b` and `ctrl+b>c` overlap",
+            "binds[3]: `client:nope` is not a client action",
+            "binds[4]: `a b` is not a table name",
+            "binds[5]: `client:close` takes no arguments",
+        ]
+    );
+}

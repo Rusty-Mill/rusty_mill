@@ -19,6 +19,8 @@
 //!
 //! Any other key is dropped.
 
+use rusty_mux_client::keymap::{self, Keymap, Matcher, Step, Target};
+
 /// Ctrl-].
 pub const PREFIX: u8 = 0x1d;
 
@@ -114,45 +116,101 @@ enum State {
 #[derive(Debug, Default)]
 pub struct Keys {
     state: State,
+    /// The user's bindings (C43), tried before typing reaches the block;
+    /// empty without a config.
+    map: Keymap,
+    matcher: Matcher,
+    /// The start of a key whose end is in the next read.
+    tail: Vec<u8>,
 }
 
 impl Keys {
+    /// Keys that also run the bindings of `map`.
+    pub fn with_keymap(map: Keymap) -> Keys {
+        Keys {
+            map,
+            ..Keys::default()
+        }
+    }
+
+    /// The table and keys of a binding under way, with the keys that may
+    /// come next, for a hint; `None` when idle.
+    pub fn hint(&self) -> Option<Hint> {
+        if !self.matcher.is_active() {
+            return None;
+        }
+        let pending = self.matcher.pending();
+        let next = self
+            .map
+            .next(self.matcher.table(), &pending)
+            .into_iter()
+            .map(|(key, end)| (key.name().to_owned(), end.map(label)))
+            .collect();
+        Some(Hint {
+            table: self.matcher.table().to_owned(),
+            pending: pending.iter().map(|k| k.name().to_owned()).collect(),
+            next,
+        })
+    }
+
     /// The actions in `bytes`, in order; typed runs are merged into one
     /// [`Action::Input`].
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Action> {
-        let mut actions = Vec::new();
-        let mut typed = Vec::new();
-        for &b in bytes {
-            let action = match self.state {
-                State::Typing if b == PREFIX => self.go(State::Prefix, None),
-                State::Typing => {
-                    typed.push(b);
-                    None
-                }
-                State::Prefix => self.command(b),
-                State::Escape if b == b'[' || b == b'O' => self.go(State::Arrow, None),
-                State::Escape => self.go(State::Typing, Some(Action::Unknown)),
-                State::Arrow => self.go(State::Typing, Some(arrow(b))),
-                State::Move => self.go(State::Typing, Some(step(b))),
-            };
-            let Some(action) = action else {
+        let mut out = Out::default();
+        if self.map.is_empty() {
+            for &b in bytes {
+                out.push(self.byte(b));
+            }
+            return out.done();
+        }
+        let mut data = std::mem::take(&mut self.tail);
+        data.extend_from_slice(bytes);
+        let mut at = 0;
+        while at < data.len() {
+            let prefix = data[at] == PREFIX && !self.matcher.is_active();
+            if self.state != State::Typing || prefix {
+                out.push(self.byte(data[at]));
+                at += 1;
                 continue;
+            }
+            let Some((key, len)) = keymap::first(&data[at..]) else {
+                self.tail = data[at..].to_vec();
+                break;
             };
-            let input = std::mem::take(&mut typed);
-            match action {
-                Action::Input(more) => typed = [input, more].concat(),
-                other => {
-                    if !input.is_empty() {
-                        actions.push(Action::Input(input));
-                    }
-                    actions.push(other);
-                }
+            let raw = &data[at..at + len];
+            at += len;
+            match self.matcher.feed(&self.map, key, raw) {
+                Step::Pending => {}
+                Step::Miss(typed) if typed.is_empty() => {}
+                Step::Miss(typed) => out.push(Some(Action::Input(typed))),
+                Step::Hit(target) => out.push(self.target(target)),
             }
         }
-        if !typed.is_empty() {
-            actions.push(Action::Input(typed));
+        out.done()
+    }
+
+    /// What a binding that ended asks for; entering and leaving a table
+    /// asks for nothing. A server action is not run by this client yet.
+    fn target(&mut self, target: Target) -> Option<Action> {
+        match target {
+            Target::Client(name) => Some(client_action(&name)),
+            Target::Run { .. } => Some(Action::Unknown),
+            Target::Enter(_) | Target::Leave => None,
         }
-        actions
+    }
+
+    /// One byte of the built-in prefix machine; typing is returned a byte
+    /// at a time.
+    fn byte(&mut self, b: u8) -> Option<Action> {
+        match self.state {
+            State::Typing if b == PREFIX => self.go(State::Prefix, None),
+            State::Typing => Some(Action::Input(vec![b])),
+            State::Prefix => self.command(b),
+            State::Escape if b == b'[' || b == b'O' => self.go(State::Arrow, None),
+            State::Escape => self.go(State::Typing, Some(Action::Unknown)),
+            State::Arrow => self.go(State::Typing, Some(arrow(b))),
+            State::Move => self.go(State::Typing, Some(step(b))),
+        }
     }
 
     fn go(&mut self, state: State, action: Option<Action>) -> Option<Action> {
@@ -194,6 +252,80 @@ impl Keys {
             _ => Action::Unknown,
         };
         self.go(State::Typing, Some(action))
+    }
+}
+
+/// Collects actions, merging typed runs into one [`Action::Input`].
+#[derive(Default)]
+struct Out {
+    typed: Vec<u8>,
+    actions: Vec<Action>,
+}
+
+impl Out {
+    fn push(&mut self, action: Option<Action>) {
+        match action {
+            None => {}
+            Some(Action::Input(more)) => self.typed.extend(more),
+            Some(other) => {
+                self.flush();
+                self.actions.push(other);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.typed.is_empty() {
+            self.actions
+                .push(Action::Input(std::mem::take(&mut self.typed)));
+        }
+    }
+
+    fn done(mut self) -> Vec<Action> {
+        self.flush();
+        self.actions
+    }
+}
+
+/// A hint for the binding under way (C43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    /// The key table, `root` unless a mode is entered.
+    pub table: String,
+    /// The keys typed so far of the sequence.
+    pub pending: Vec<String>,
+    /// Each key that may come next and, if it ends a sequence, what it does.
+    pub next: Vec<(String, Option<String>)>,
+}
+
+/// What a binding's target is called in a hint.
+fn label(target: &Target) -> String {
+    match target {
+        Target::Client(name) => name.clone(),
+        Target::Enter(table) => format!("mode {table}"),
+        Target::Leave => "leave mode".to_owned(),
+        Target::Run { action, .. } => action.clone(),
+    }
+}
+
+/// The client action a `client:NAME` binding names; script checks the
+/// names, so an unknown one means nothing here.
+fn client_action(name: &str) -> Action {
+    match name {
+        "detach" => Action::Detach,
+        "focus-left" => Action::Focus(Dir::Left),
+        "focus-down" => Action::Focus(Dir::Down),
+        "focus-up" => Action::Focus(Dir::Up),
+        "focus-right" => Action::Focus(Dir::Right),
+        "zoom" => Action::ToggleZoom,
+        "split-right" => Action::Split { beside: true },
+        "split-down" => Action::Split { beside: false },
+        "close" => Action::Close,
+        "find" => Action::Find,
+        "cycle" => Action::Cycle,
+        "float" => Action::Float,
+        "send-prefix" => Action::Input(vec![PREFIX]),
+        _ => Action::Unknown,
     }
 }
 
@@ -316,5 +448,83 @@ mod tests {
         for (bytes, action) in cases {
             assert_eq!(Keys::default().feed(bytes), vec![action], "{bytes:?}");
         }
+    }
+
+    fn custom() -> Keys {
+        let map = Keymap::from_json(
+            r#"{"binds": [
+              {"keys": "ctrl+b>d", "action": "client:detach"},
+              {"keys": "ctrl+r", "action": "table:resize"},
+              {"keys": "h", "table": "resize", "keep": true, "action": "client:focus-left"},
+              {"keys": "esc", "table": "resize", "action": "table:"},
+              {"keys": "ctrl+g", "action": "list"}
+            ]}"#,
+        )
+        .expect("valid");
+        Keys::with_keymap(map)
+    }
+
+    #[test]
+    fn bound_sequences_run_and_the_rest_is_typed() {
+        let mut keys = custom();
+        assert_eq!(
+            keys.feed(b"ab\x02d c"),
+            vec![
+                Action::Input(b"ab".to_vec()),
+                Action::Detach,
+                Action::Input(b" c".to_vec()),
+            ]
+        );
+        assert_eq!(keys.feed(b"\x02x"), vec![Action::Input(b"\x02x".to_vec())]);
+    }
+
+    #[test]
+    fn a_mode_takes_keys_until_it_is_left() {
+        let mut keys = custom();
+        assert_eq!(keys.feed(b"\x12"), vec![]);
+        assert_eq!(keys.hint().map(|h| h.table), Some("resize".to_owned()));
+        assert_eq!(
+            keys.feed(b"hhq"),
+            vec![Action::Focus(Dir::Left), Action::Focus(Dir::Left)]
+        );
+        assert_eq!(keys.hint(), None);
+        assert_eq!(keys.feed(b"z"), vec![Action::Input(b"z".to_vec())]);
+    }
+
+    #[test]
+    fn a_key_may_span_reads_and_the_builtin_prefix_still_works() {
+        let mut keys = custom();
+        assert_eq!(keys.feed(b"\x02"), vec![]);
+        assert_eq!(keys.feed(b"d"), vec![Action::Detach]);
+        assert_eq!(
+            keys.feed(b"a\x1dzb"),
+            vec![
+                Action::Input(b"a".to_vec()),
+                Action::ToggleZoom,
+                Action::Input(b"b".to_vec()),
+            ]
+        );
+        // A function key is not a binding of ours; it is typed whole.
+        assert_eq!(keys.feed(b"\x1b[1"), vec![]);
+        assert_eq!(keys.feed(b"5~"), vec![Action::Input(b"\x1b[15~".to_vec())]);
+    }
+
+    #[test]
+    fn hints_name_the_next_keys() {
+        let mut keys = custom();
+        keys.feed(b"\x02");
+        let hint = keys.hint().expect("under way");
+        assert_eq!(hint.pending, ["ctrl+b"]);
+        assert_eq!(hint.next, [("d".to_owned(), Some("detach".to_owned()))]);
+    }
+
+    #[test]
+    fn a_server_action_rings_until_clients_run_them() {
+        assert_eq!(custom().feed(b"\x07"), vec![Action::Unknown]);
+        // An unbound function key is typed whole.
+        assert_eq!(
+            custom().feed(b"\x1bOP"),
+            vec![Action::Input(b"\x1bOP".to_vec())]
+        );
     }
 }

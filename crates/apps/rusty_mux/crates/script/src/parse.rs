@@ -5,7 +5,8 @@ use rusty_mux_proto::schema::{self, Method, Param, Presence, Ty};
 
 use crate::hosts::{self, Declared};
 use crate::{
-    Action, Bind, Call, Config, Defaults, EVENTS, Problem, Rule, Run, is_arg_name, placeholders,
+    Action, Bind, CLIENT_ACTIONS, CLIENT_PREFIX, Call, Config, Defaults, EVENTS, Problem, ROOT,
+    Rule, Run, TABLE_PREFIX, is_arg_name, placeholders,
 };
 
 /// The config in `text`, or every problem in it. A config is an object
@@ -19,10 +20,14 @@ use crate::{
 ///   declared argument (other `${...}`, such as `${HOME}`, is left alone);
 ///   every parameter but an id is required, since an id can come from the
 ///   environment, and a value without a placeholder must suit its type;
-/// - a binding is `{"keys", "action", "args"?}`: chords joined by `>`, each
-///   keys joined by `+` (`ctrl+b>c`), and an action given all its
-///   arguments, which then make valid values, or a catalog method given its
-///   parameters as a request would be;
+/// - a binding is `{"keys", "table"?, "keep"?, "action", "args"?}`: chords
+///   joined by `>`, each keys joined by `+` (`ctrl+b>c`), in the key table
+///   `table` (`root` when absent; `keep` stays in it afterwards, a mode),
+///   and an action given all its arguments, which then make valid values, or
+///   a catalog method given its parameters as a request would be, or
+///   `client:NAME` ([`crate::CLIENT_ACTIONS`]) or `table:NAME` (enter a
+///   table, or `table:` to leave one), which take no arguments; a sequence
+///   may not be the start of another in the same table;
 /// - a rule is `{"event", "action", "args"?}`: one of [`EVENTS`] and what
 ///   it runs, as a binding, whose values may also hold the event's
 ///   `${field}`s; a value with one is checked once the event fills it;
@@ -125,8 +130,12 @@ impl Check {
             let Some(bind) = self.bind(&at, value, &actions) else {
                 continue;
             };
-            if binds.iter().any(|b| b.keys == bind.keys) {
-                self.problem(&at, format!("`{}` is bound twice", bind.keys));
+            for other in binds.iter().filter(|b| b.table == bind.table) {
+                if other.keys == bind.keys {
+                    self.problem(&at, format!("`{}` is bound twice", bind.keys));
+                } else if starts(&other.keys, &bind.keys) || starts(&bind.keys, &other.keys) {
+                    self.problem(&at, format!("`{}` and `{}` overlap", other.keys, bind.keys));
+                }
             }
             binds.push(bind);
         }
@@ -303,8 +312,19 @@ impl Check {
     }
 
     fn bind(&mut self, at: &str, value: &Value, actions: &[Action]) -> Option<Bind> {
-        let map = self.object(at, value, &["keys", "action", "args"])?;
+        let map = self.object(at, value, &["keys", "table", "keep", "action", "args"])?;
         let keys = self.string(&format!("{at}.keys"), map.get("keys"))?;
+        let table = match map.get("table") {
+            None => ROOT,
+            Some(_) => self.string(&format!("{at}.table"), map.get("table"))?,
+        };
+        if !is_table_name(table) {
+            self.problem(at, format!("`{table}` is not a table name"));
+        }
+        let keep = match map.get("keep") {
+            None => false,
+            Some(v) => self.boolean(&format!("{at}.keep"), v)?,
+        };
         if !is_key_sequence(keys) {
             self.problem(
                 at,
@@ -313,9 +333,24 @@ impl Check {
         }
         let name = self.string(&format!("{at}.action"), map.get("action"))?;
         let args = self.params(&format!("{at}.args"), map.get("args"));
-        self.target(at, name, &args, actions, false);
+        if let Some(own) = name.strip_prefix(CLIENT_PREFIX) {
+            if !CLIENT_ACTIONS.contains(&own) {
+                self.problem(at, format!("`{name}` is not a client action"));
+            }
+        } else if let Some(to) = name.strip_prefix(TABLE_PREFIX) {
+            if !to.is_empty() && !is_table_name(to) {
+                self.problem(at, format!("`{to}` is not a table name"));
+            }
+        } else {
+            self.target(at, name, &args, actions, false);
+        }
+        if (name.starts_with(CLIENT_PREFIX) || name.starts_with(TABLE_PREFIX)) && !args.is_empty() {
+            self.problem(at, format!("`{name}` takes no arguments"));
+        }
         Some(Bind {
             keys: keys.to_owned(),
+            table: table.to_owned(),
+            keep,
             action: name.to_owned(),
             args,
         })
@@ -557,6 +592,20 @@ fn is_action_name(name: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn is_key_sequence_for_tests(keys: &str) -> bool {
     is_key_sequence(keys)
+}
+
+/// Whether sequence `long` begins with the chords of `short`.
+fn starts(long: &str, short: &str) -> bool {
+    let mut long = long.split('>');
+    short.split('>').all(|chord| long.next() == Some(chord))
+}
+
+/// Letters, digits, `-` and `_`.
+fn is_table_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Chords joined by `>`, each non-empty keys joined by `+`, no spaces.

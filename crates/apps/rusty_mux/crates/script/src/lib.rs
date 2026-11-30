@@ -145,11 +145,43 @@ pub struct Call {
     pub params: Vec<(&'static str, String)>,
 }
 
+/// The key table every key starts in (C43).
+pub const ROOT: &str = "root";
+
+/// The client's own actions a binding may name as `client:NAME`; the
+/// terminal and GUI clients run them themselves, never the server.
+pub const CLIENT_ACTIONS: &[&str] = &[
+    "detach",
+    "focus-left",
+    "focus-down",
+    "focus-up",
+    "focus-right",
+    "zoom",
+    "split-right",
+    "split-down",
+    "close",
+    "find",
+    "cycle",
+    "float",
+    "send-prefix",
+];
+
+/// What a binding runs besides a catalog request or an action chain:
+/// the prefix `client:` names one of [`CLIENT_ACTIONS`], and `table:NAME`
+/// enters a key table (`table:` alone leaves it).
+pub const CLIENT_PREFIX: &str = "client:";
+pub const TABLE_PREFIX: &str = "table:";
+
 /// A key chord sequence, such as `ctrl+b>c`, and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bind {
     pub keys: String,
-    /// An action's name or a catalog method.
+    /// The key table the sequence belongs to; [`ROOT`] when not given.
+    pub table: String,
+    /// Stay in `table` after the binding runs (a mode), instead of going
+    /// back to [`ROOT`].
+    pub keep: bool,
+    /// An action's name, a catalog method, `client:NAME` or `table:NAME`.
     pub action: String,
     /// Its arguments or parameters, as text.
     pub args: Vec<(String, String)>,

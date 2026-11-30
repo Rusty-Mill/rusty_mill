@@ -70,6 +70,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The keyboard with the bindings of the config file (C43); a config that
+/// does not check is named once and the built-in keys stay.
+fn configured_keys() -> rusty_mux_tui::keys::Keys {
+    match rusty_mux_client::keymap::Keymap::load(|name| std::env::var_os(name)) {
+        Ok(map) => rusty_mux_tui::keys::Keys::with_keymap(map),
+        Err(why) => {
+            eprintln!("rusty-mux: key bindings not used: {why}");
+            rusty_mux_tui::keys::Keys::default()
+        }
+    }
+}
+
 /// The socket when none is named: `$RUSTY_MUX_SOCKET`, else the default,
 /// on which a server is started if nothing answers (C69).
 fn default_socket() -> Result<std::path::PathBuf, String> {
@@ -1043,7 +1055,7 @@ mod client {
             floats: shape.floats,
             focus: block,
             panes: HashMap::new(),
-            keys: Keys::default(),
+            keys: crate::configured_keys(),
             area,
             shown: Shown::Nothing,
             browsing: false,
