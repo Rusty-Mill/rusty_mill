@@ -497,6 +497,40 @@ impl<R: Rpc> Session<R> {
             .collect()
     }
 
+    /// Every claim `author` posted, as of the last refresh: its id, refs
+    /// as posted, and card when the session follows its domain.
+    pub fn claims_by(&self, author: &str) -> Vec<(MsgId, &[Ref], Option<&ClaimView>)> {
+        self.refs
+            .iter()
+            .filter(|(id, _)| self.authors.get(*id).is_some_and(|a| a == author))
+            .map(|(id, refs)| (*id, refs.as_slice(), self.views.get(id)))
+            .collect()
+    }
+
+    /// Artifact `id` as the seal reads it (#1456,
+    /// D~lel:1456:seal-shell-reads item 2). Each first read is charged
+    /// once to the role (R11).
+    ///
+    /// # Errors
+    ///
+    /// A failed call or an unreadable answer. An id that does not resolve
+    /// and a refused read are answers, not errors.
+    pub fn stored(&mut self, id: ArtId) -> Result<Stored, String> {
+        let (rec, content) = match self.artifact(id)? {
+            Got::Read(rec, content) => (rec, content),
+            Got::Forbidden(why) => return Ok(Stored::Forbidden(why)),
+            Got::Missing(_) => return Ok(Stored::Missing),
+        };
+        Ok(match rec.payload {
+            ArtifactPayload::Candidate(c) => Stored::Candidate {
+                base: c.base,
+                diffs: c.diffs,
+            },
+            _ if rec.kind == ArtifactKind::Diff => Stored::Diff(content),
+            _ => Stored::Other,
+        })
+    }
+
     /// The task revision this session's view is current to.
     pub fn rev(&self) -> u64 {
         self.rev.0
@@ -573,6 +607,7 @@ impl<R: Rpc> Session<R> {
         let (rec, _) = match self.artifact(id)? {
             Got::Read(rec, content) => (rec, content),
             Got::Forbidden(why) => return Ok(Diffs::Forbidden(why)),
+            Got::Missing(why) => return Err(why),
         };
         let ArtifactPayload::Candidate(candidate) = rec.payload else {
             return Err(format!("get_artifact: {id} is not a candidate"));
@@ -582,6 +617,7 @@ impl<R: Rpc> Session<R> {
             let (rec, content) = match self.artifact(diff)? {
                 Got::Read(rec, content) => (rec, content),
                 Got::Forbidden(why) => return Ok(Diffs::Forbidden(why)),
+                Got::Missing(why) => return Err(why),
             };
             if rec.kind != ArtifactKind::Diff {
                 return Err(format!(
@@ -597,13 +633,19 @@ impl<R: Rpc> Session<R> {
     }
 
     /// One artifact's record and text; a `role_forbidden` refusal is
-    /// [`Got::Forbidden`].
+    /// [`Got::Forbidden`] and a `ref_unresolved` one [`Got::Missing`].
     fn artifact(&mut self, id: ArtId) -> Result<Got, String> {
         const TOOL: &str = "get_artifact";
         let reply = self.rpc.call(TOOL, map(vec![("id", id.0.into())]));
         if let Err(CallError::Answered(text)) = &reply {
-            if let Some(r) = forbidden(text) {
-                return Ok(Got::Forbidden(rejected(&format!("{TOOL} {id}"), &r)));
+            match rejection(text) {
+                Some(r) if r.code == Code::RoleForbidden => {
+                    return Ok(Got::Forbidden(rejected(&format!("{TOOL} {id}"), &r)));
+                }
+                Some(r) if r.code == Code::RefUnresolved => {
+                    return Ok(Got::Missing(rejected(&format!("{TOOL} {id}"), &r)));
+                }
+                _ => {}
             }
         }
         let text = reply.map_err(|e| failed(e, TOOL))?;
@@ -735,6 +777,22 @@ pub enum Diffs {
 enum Got {
     Read(Box<ArtifactRecord>, String),
     Forbidden(String),
+    Missing(String),
+}
+
+/// One artifact as the seal reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    /// A code candidate: its base and the diffs it lists, in order.
+    Candidate { base: String, diffs: Vec<ArtId> },
+    /// A diff's text.
+    Diff(String),
+    /// Any other kind.
+    Other,
+    /// The id does not resolve.
+    Missing,
+    /// The role may not read it; the host's reason.
+    Forbidden(String),
 }
 
 /// A call's outcome as a response; a rejection or any other error is an
@@ -758,10 +816,10 @@ fn failed(e: CallError, tool: &str) -> String {
     }
 }
 
-/// BBP's `role_forbidden` refusal, if this answered error is one.
-fn forbidden(text: &str) -> Option<rusty_bbp::Rejection> {
+/// BBP's refusal, if this answered error is one.
+fn rejection(text: &str) -> Option<rusty_bbp::Rejection> {
     match rusty_serde::json::from_str(text) {
-        Ok(Response::Rejected(r)) if r.code == Code::RoleForbidden => Some(r),
+        Ok(Response::Rejected(r)) => Some(r),
         _ => None,
     }
 }
@@ -1798,6 +1856,29 @@ mod tests {
             let err = reading(answers).candidate_diffs(ArtId(5)).expect_err(want);
             assert!(err.contains(want), "{err} lacks {want}");
         }
+    }
+
+    #[test]
+    fn the_seal_reads_any_artifact_and_a_missing_id_is_an_answer() {
+        let missing = rusty_bbp::Rejection::new(Code::RefUnresolved, "art:9");
+        let missing = rusty_serde::json::to_string(&Response::Rejected(missing)).expect("encode");
+        let mut s = reading(vec![
+            artifact(5, candidate(&[3]), "{}"),
+            artifact(3, ArtifactPayload::Diff, "the diff"),
+            artifact(4, ArtifactPayload::Log, "x"),
+            Err(CallError::Answered(missing)),
+            forbid(),
+            Err(CallError::Lost("timed out".to_owned())),
+        ]);
+        let got = (5..=8)
+            .map(|n| s.stored(ArtId(n)).expect("answer"))
+            .collect::<Vec<_>>();
+        assert!(matches!(&got[0], Stored::Candidate { diffs, .. } if diffs == &[ArtId(3)]));
+        assert_eq!(got[1], Stored::Diff("the diff".to_owned()));
+        assert_eq!(got[2], Stored::Other);
+        assert_eq!(got[3], Stored::Missing);
+        assert!(matches!(s.stored(ArtId(9)), Ok(Stored::Forbidden(_))));
+        assert!(s.stored(ArtId(10)).is_err_and(|e| e.contains("timed out")));
     }
 
     #[test]

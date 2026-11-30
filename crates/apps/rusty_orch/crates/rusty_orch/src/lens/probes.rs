@@ -237,7 +237,7 @@ where
         pkg: &str,
         probe: &Probe<'_>,
     ) -> Result<Ran, String> {
-        let spec = self.spec(tree, target)?;
+        let spec = cargo_spec(self.toolchain, &tree.src, &tree.tmp, target)?;
         let program = self.toolchain.bin.join("cargo");
         let program = program.to_str().ok_or("non-UTF-8 cargo path")?;
         let built = self.exec(&spec, program, &cargo_args(pkg, probe, true))?;
@@ -259,50 +259,54 @@ where
             .map(|out| out.termination)
             .map_err(|e| format!("sandbox: {e}"))
     }
+}
 
-    /// Read the toolchain and the tree; write the tree, its target dir,
-    /// its own temp dir (holding its private cargo home), and `/dev/null`
-    /// on Unix.
-    fn spec(&self, tree: &Tree, target: &Path) -> Result<SandboxSpec, String> {
-        let tmp = &tree.tmp;
-        let t = self.toolchain;
-        let mut read: Vec<PathBuf> = SYSTEM_ROOTS
+/// Read the toolchain and the tree; write the tree `src`, its `target`
+/// dir, its own temp dir `tmp` (holding its private cargo home, created
+/// here), and `/dev/null` on Unix. Shared by the probes and the #1456 seal's
+/// `collect` runs.
+pub(super) fn cargo_spec(
+    t: &Toolchain,
+    src: &Path,
+    tmp: &Path,
+    target: &Path,
+) -> Result<SandboxSpec, String> {
+    let mut read: Vec<PathBuf> = SYSTEM_ROOTS
+        .iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.exists())
+        .collect();
+    read.push(t.sysroot.clone());
+    read.extend(
+        CARGO_CACHES
             .iter()
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.exists())
-            .collect();
-        read.push(t.sysroot.clone());
-        read.extend(
-            CARGO_CACHES
-                .iter()
-                .map(|c| t.cargo_home.join(c))
-                .filter(|p| p.exists()),
-        );
-        let home = tmp.join("cargo-home");
-        cargo_home(&home, &t.cargo_home)?;
-        std::fs::create_dir_all(target).map_err(|e| format!("{}: {e}", target.display()))?;
-        let path = |p: &Path| p.to_string_lossy().into_owned();
-        let env = vec![
-            ("PATH".to_owned(), format!("{}:/usr/bin:/bin", path(&t.bin))),
-            ("CARGO_HOME".to_owned(), path(&home)),
-            ("CARGO_TARGET_DIR".to_owned(), path(target)),
-            ("HOME".to_owned(), path(tmp)),
-            ("TMPDIR".to_owned(), path(tmp)),
-            ("CARGO_TERM_COLOR".to_owned(), "never".to_owned()),
-        ];
-        let limits = Limits::new(
-            PROBE_CARGO_LIMIT,
-            PROBE_CARGO_LIMIT,
-            16 << 30,
-            4 << 30,
-            4096,
-            4096,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut write = vec![tree.src.clone(), target.to_path_buf(), tmp.clone()];
-        write.extend(DEV_NULL.map(PathBuf::from));
-        SandboxSpec::new(read, write, tree.src.clone(), env, limits).map_err(|e| e.to_string())
-    }
+            .map(|c| t.cargo_home.join(c))
+            .filter(|p| p.exists()),
+    );
+    let home = tmp.join("cargo-home");
+    cargo_home(&home, &t.cargo_home)?;
+    std::fs::create_dir_all(target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let env = vec![
+        ("PATH".to_owned(), format!("{}:/usr/bin:/bin", path(&t.bin))),
+        ("CARGO_HOME".to_owned(), path(&home)),
+        ("CARGO_TARGET_DIR".to_owned(), path(target)),
+        ("HOME".to_owned(), path(tmp)),
+        ("TMPDIR".to_owned(), path(tmp)),
+        ("CARGO_TERM_COLOR".to_owned(), "never".to_owned()),
+    ];
+    let limits = Limits::new(
+        PROBE_CARGO_LIMIT,
+        PROBE_CARGO_LIMIT,
+        16 << 30,
+        4 << 30,
+        4096,
+        4096,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut write = vec![src.to_path_buf(), target.to_path_buf(), tmp.to_path_buf()];
+    write.extend(DEV_NULL.map(PathBuf::from));
+    SandboxSpec::new(read, write, src.to_path_buf(), env, limits).map_err(|e| e.to_string())
 }
 
 impl<E: Executor> Probes for SandboxProbes<'_, E>
@@ -406,6 +410,17 @@ impl Drop for Trees<'_> {
 /// Apply one diff to the worktree at `tree`, through its admin dir (its
 /// `.git` file is not trusted), with inherited `GIT_*` variables removed.
 fn apply(repo: &Repo, tree: &Path, diff: &str) -> Result<(), String> {
+    git_apply(repo, tree, &[], diff).map(|_| ())
+}
+
+/// `git apply <args> -` on `diff` in the worktree at `tree`, as [`apply`]
+/// runs it; its stdout.
+pub(super) fn git_apply(
+    repo: &Repo,
+    tree: &Path,
+    args: &[&str],
+    diff: &str,
+) -> Result<Vec<u8>, String> {
     let admin = git_path(&repo.admin_dir(tree)?)?;
     let work = git_path(tree)?;
     let mut cmd = Command::new("git");
@@ -419,10 +434,12 @@ fn apply(repo: &Repo, tree: &Path, diff: &str) -> Result<(), String> {
         .arg(&admin)
         .arg("--work-tree")
         .arg(&work)
-        .args(["apply", "-"])
+        .arg("apply")
+        .args(args)
+        .arg("-")
         .current_dir(tree)
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("git apply: {e}"))?;
@@ -440,7 +457,7 @@ fn apply(repo: &Repo, tree: &Path, diff: &str) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    Ok(())
+    Ok(out.stdout)
 }
 
 /// Write the probe into the crate its site names in `tree`, and give that
@@ -1092,25 +1109,15 @@ mod tests {
 
     #[test]
     fn the_sandbox_writes_only_the_tree_cache_and_temp() {
-        let (root, repo) = repo("spec");
-        let exec = Fake::new(ok);
+        let (root, _repo) = repo("spec");
         let tc = toolchain(&root);
-        let dirs = Dirs {
-            probes: root.join("p"),
-            target: root.join("target"),
-        };
-        let candidate = Candidate {
-            base: String::new(),
-            diffs: vec![],
-        };
-        let probes = SandboxProbes::new(&exec, &repo, &tc, candidate, dirs).expect("new");
         let tmp = root.join("tmp");
         std::fs::create_dir_all(&tmp).expect("mkdir");
         let tree = Tree {
             src: root.join("tree"),
             tmp: tmp.clone(),
         };
-        let spec = probes.spec(&tree, &root.join("target")).expect("spec");
+        let spec = cargo_spec(&tc, &tree.src, &tree.tmp, &root.join("target")).expect("spec");
         let mut write: Vec<PathBuf> = vec![root.join("tree"), root.join("target"), tmp.clone()];
         write.extend(DEV_NULL.map(PathBuf::from));
         assert_eq!(spec.write_roots(), write.as_slice());

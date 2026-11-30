@@ -1,0 +1,1113 @@
+//! `rusty_orch lens seal` (#1456, D290, D295-D296,
+//! D~lel:1456:seal-output-and-admission, D~lel:1456:seal-shell-reads):
+//! seal a seed task and write its seed commit.
+//!
+//! The shell around [`orch_lens::seal`]. It reads the Survey claims through
+//! the Survey role's own session, asks `bbp why` whether each dropped claim
+//! was the human's, and scans the stored candidates for each diff's owner.
+//! In a scratch worktree of `baseline` it reads each diff's paths
+//! (`git apply --numstat`) and applies the plan's diffs. It then runs
+//! `survey.collect` sandboxed (D96) on that tree and on `baseline`, and
+//! writes `seed/<task>`. It stores nothing else and posts nothing.
+//! Re-seed inheritance (D297) and the admission gate are later slices.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use orch_lens::config::Survey;
+use orch_lens::frozen::Frozen;
+use orch_lens::seal::{self, Cand, Claim, Diff, Listings, Seal, Sort, Standing};
+use orch_lens::survey::{self as lines, is_base, line_of};
+use orch_lens::LensConfig;
+use rusty_bbp::{ArtId, ClaimStatus, ClaimView, MsgId, Ref, Sha256};
+use rusty_sandbox::{Executor, Termination};
+use rusty_serde::Value;
+use rusty_worktree::{git_path, Repo};
+
+use super::bbp::{profile_set, run_id, Child, Rpc, Session, Stored};
+use super::probes::{cargo_spec, git_apply, NoNet, Toolchain};
+use crate::args::ArgsError;
+
+pub const USAGE: &str = "usage: rusty_orch lens seal --bbp <bbp binary> --dir <bbp dir> --task <seed task>\n           --config <lens config> --repo <git repo> --state <orch state dir>\n\nSeal a seed task (#1456): check that every intent line is covered, apply the accepted\ncandidates' diffs to the task's baseline, run survey.collect sandboxed on that tree, and\nwrite the branch seed/<task>. Prints {commit, digest, report} as one JSON line, or every\nfailure. The admission gate does not check seed commits yet.";
+
+/// Where the seal's test listings are bound to files (D296).
+pub const FROZEN: &str = "tests/frozen";
+
+/// What to seal.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Options {
+    pub bbp: PathBuf,
+    pub dir: PathBuf,
+    pub task: String,
+    pub config: PathBuf,
+    pub repo: PathBuf,
+    pub state: PathBuf,
+}
+
+/// Parse `seal --bbp … --dir … --task … --config … --repo … --state …`.
+///
+/// # Errors
+///
+/// A missing, repeated or unknown flag, or a task name unfit for a branch.
+pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
+    let mut args = argv.into_iter();
+    if args.next().as_deref() != Some("seal") {
+        return Err(ArgsError::Help);
+    }
+    let mut slots: [(&str, Option<String>); 6] = [
+        ("--bbp", None),
+        ("--dir", None),
+        ("--task", None),
+        ("--config", None),
+        ("--repo", None),
+        ("--state", None),
+    ];
+    while let Some(arg) = args.next() {
+        if arg == "-h" || arg == "--help" {
+            return Err(ArgsError::Help);
+        }
+        let Some((_, slot)) = slots.iter_mut().find(|(f, _)| *f == arg) else {
+            return Err(ArgsError::Usage(format!("unexpected argument {arg:?}")));
+        };
+        if slot.is_some() {
+            return Err(ArgsError::Usage(format!("duplicate {arg}")));
+        }
+        let value = args
+            .next()
+            .filter(|v| !v.is_empty() && !v.starts_with('-'))
+            .ok_or_else(|| ArgsError::Usage(format!("{arg} needs a value")))?;
+        *slot = Some(value);
+    }
+    let [bbp, dir, task, config, repo, state] =
+        slots.map(|(f, v)| v.ok_or_else(|| ArgsError::Usage(format!("{f} is required"))));
+    let task = task?;
+    if !task_name(&task) {
+        return Err(ArgsError::Usage(format!(
+            "--task {task:?}: letters, digits, '.', '_' and '-' only, not starting with '.'"
+        )));
+    }
+    Ok(Options {
+        bbp: bbp?.into(),
+        dir: dir?.into(),
+        task,
+        config: config?.into(),
+        repo: repo?.into(),
+        state: state?.into(),
+    })
+}
+
+/// A task name that is safe as a path component and a branch name.
+fn task_name(t: &str) -> bool {
+    !t.is_empty()
+        && !t.starts_with('.')
+        && !t.ends_with(".lock")
+        && !t.contains("..")
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Seal the task and print `{commit, digest, report}`.
+///
+/// # Errors
+///
+/// Anything unreadable, and every seal failure, one per line.
+pub fn run(o: &Options) -> Result<String, String> {
+    let text =
+        std::fs::read_to_string(&o.config).map_err(|e| format!("{}: {e}", o.config.display()))?;
+    let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
+    let survey = config
+        .survey
+        .clone()
+        .ok_or("the lens config has no survey entry")?;
+    let frozen = profile_set(&o.bbp, &o.dir, &o.task)?;
+    let baseline = frozen
+        .baseline
+        .clone()
+        .ok_or("the task's profile set has no baseline: a seed task needs one")?;
+    let child = Child::spawn(&o.bbp, &o.dir, &o.task, &survey.id)?;
+    let mut session = Session::new(&survey.id, child, &run_id()?).follow_every_domain();
+    session.refresh(&config)?;
+    let brief = session.brief()?;
+    let why = |c: MsgId| super::record::why(&o.bbp, &o.dir, &o.task, c, None);
+    let board = read_board(&mut session, &survey.id, &why)?;
+    let root = std::fs::canonicalize(&o.state)
+        .map_err(|e| format!("{}: {e}", o.state.display()))?
+        .join("seal");
+    let lister = Sandboxed {
+        exec: NoNet::current(&root.join(format!("{}-sandbox", o.task)))?,
+        toolchain: Toolchain::detect()?,
+        survey: &survey,
+    };
+    let sealing = Sealing {
+        repo: &Repo::open(&o.repo)?,
+        root: &root.join(&o.task),
+        task: &o.task,
+        baseline: &baseline,
+        frozen: &frozen,
+        brief: &brief,
+    };
+    let (sealed, commit) = sealing.seal(&board, &lister)?;
+    Ok(format!("{}\n", report(&sealed, &commit)))
+}
+
+/// Everything the git half of the seal works from.
+struct Sealing<'a> {
+    repo: &'a Repo,
+    /// The scratch root for this task's trees, replaced if it exists.
+    root: &'a Path,
+    task: &'a str,
+    baseline: &'a str,
+    frozen: &'a Frozen,
+    brief: &'a str,
+}
+
+impl Sealing<'_> {
+    /// Plan, build the seal tree, collect, and write the seed commit.
+    fn seal(&self, board: &Board, lister: &dyn Lister) -> Result<(Seal, String), String> {
+        let intent = lines::lines(self.brief)?.lines;
+        let trees = Trees::open(self.repo, self.root, self.baseline)?;
+        let claims = board.claims(&|d| trees.seal.paths(d))?;
+        let plan = seal::plan(&intent, &claims, &|p| self.frozen.protects(p)).map_err(failed)?;
+        if plan.baseline != self.baseline {
+            return Err(format!(
+                "the accepted candidates are on {}, not the task's baseline {}",
+                plan.baseline, self.baseline
+            ));
+        }
+        for d in &plan.diffs {
+            let text = board.texts.get(d).ok_or(format!("diff {d} was not read"))?;
+            trees
+                .seal
+                .apply(text)
+                .map_err(|e| format!("diff {d}: {e}"))?;
+        }
+        let tree = trees.seal.stage()?;
+        let got = trees.listings(lister, self.frozen, &tree)?;
+        let brief = Sha256::of(self.brief.as_bytes());
+        let sealed = seal::collect(plan, brief, got).map_err(failed)?;
+        let commit = seed_commit(self.repo, self.task, &tree, self.baseline)?;
+        Ok((sealed, commit))
+    }
+}
+
+/// Every seal failure, one per line.
+fn failed(all: seal::Failures) -> String {
+    let mut s = "seal failed:".to_owned();
+    for f in all {
+        s.push_str("\n- ");
+        s.push_str(&f);
+    }
+    s
+}
+
+// ------------------------------------------------------------------ BBP
+
+/// One Survey claim as BBP shows it, before any git work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    id: MsgId,
+    sort: Sort,
+    standing: Standing,
+    current: Option<ArtId>,
+}
+
+/// What the seal read from BBP.
+#[derive(Debug, Default)]
+struct Board {
+    claims: Vec<Seen>,
+    /// Every candidate read: its base and listed diffs.
+    cands: BTreeMap<ArtId, (String, Vec<ArtId>)>,
+    /// Every diff read, by id.
+    texts: BTreeMap<ArtId, String>,
+}
+
+/// The Survey claims, each dropped one's cause, and every stored artifact
+/// from 1 up to the highest current candidate of an accepted claim
+/// (D~lel:1456:seal-shell-reads items 1 and 2).
+fn read_board<R: Rpc>(
+    session: &mut Session<R>,
+    survey: &str,
+    why: &dyn Fn(MsgId) -> Result<String, String>,
+) -> Result<Board, String> {
+    let mut board = Board::default();
+    for (id, refs, view) in session.claims_by(survey) {
+        let view = view.ok_or(format!("claim {id} has no card"))?;
+        board.claims.push(Seen {
+            id,
+            sort: sort_of(id, refs)?,
+            standing: standing(view, why)?,
+            current: view.current,
+        });
+    }
+    let top = board
+        .claims
+        .iter()
+        .filter(|c| c.standing == Standing::Accepted)
+        .filter_map(|c| c.current)
+        .max();
+    for n in 1..=top.map_or(0, |a| a.0) {
+        match session.stored(ArtId(n))? {
+            Stored::Candidate { base, diffs } => {
+                board.cands.insert(ArtId(n), (base, diffs));
+            }
+            Stored::Diff(text) => {
+                board.texts.insert(ArtId(n), text);
+            }
+            Stored::Forbidden(reason) => return Err(format!("seal failed: {reason}")),
+            Stored::Other | Stored::Missing => {}
+        }
+    }
+    Ok(board)
+}
+
+/// What a Survey claim covers, from its refs: a `line/` fragment or a
+/// `base/` one.
+fn sort_of(id: MsgId, refs: &[Ref]) -> Result<Sort, String> {
+    if let Some(h) = refs.iter().find_map(line_of) {
+        return Ok(Sort::Line(h.to_owned()));
+    }
+    match refs.iter().any(is_base) {
+        true => Ok(Sort::Base),
+        false => Err(format!(
+            "survey claim {id} cites no intent line or base file"
+        )),
+    }
+}
+
+/// A claim's standing; a dropped one asks `why` for its history.
+fn standing(
+    view: &ClaimView,
+    why: &dyn Fn(MsgId) -> Result<String, String>,
+) -> Result<Standing, String> {
+    Ok(match view.status {
+        ClaimStatus::Accepted => Standing::Accepted,
+        ClaimStatus::Dropped => Standing::Dropped {
+            by_nano: human_drop(&why(view.id)?)?,
+        },
+        other => Standing::Unsettled(other.name().to_owned()),
+    })
+}
+
+/// Was the drop the human's? Only if the history's last status step has
+/// rule `Human { accept: false }` and no evidence step follows it.
+///
+/// # Errors
+///
+/// A history that is not `bbp why --claim` JSON.
+fn human_drop(history: &str) -> Result<bool, String> {
+    let v: Value = rusty_serde::json::from_str(history).map_err(|e| format!("bbp why: {e}"))?;
+    let Some(Value::Seq(steps)) = v.get("steps") else {
+        return Err("bbp why: no steps".to_owned());
+    };
+    let change = |s: &Value, k: &str| s.get("change").and_then(|c| c.get(k)).cloned();
+    let Some(last) = steps.iter().rposition(|s| change(s, "Status").is_some()) else {
+        return Ok(false);
+    };
+    let rule = change(&steps[last], "Status").and_then(|s| s.get("rule").cloned());
+    let human = rule
+        .as_ref()
+        .and_then(|r| r.get("Human"))
+        .and_then(|h| h.get("accept"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let later = steps[last + 1..]
+        .iter()
+        .any(|s| change(s, "Evidence").is_some());
+    Ok(human && !later)
+}
+
+impl Board {
+    /// The seal core's claims, each accepted one with its current candidate,
+    /// every diff with its owner (the lowest candidate listing it) and
+    /// paths.
+    fn claims(
+        &self,
+        paths: &dyn Fn(&str) -> Result<Vec<String>, String>,
+    ) -> Result<Vec<Claim>, String> {
+        let owners = owners(&self.cands);
+        let mut out = Vec::with_capacity(self.claims.len());
+        for c in &self.claims {
+            let candidate = match (c.standing == Standing::Accepted, c.current) {
+                (true, Some(a)) => Some(self.cand(a, &owners, paths)?),
+                _ => None,
+            };
+            out.push(Claim {
+                id: c.id,
+                sort: c.sort.clone(),
+                standing: c.standing.clone(),
+                candidate,
+            });
+        }
+        Ok(out)
+    }
+
+    fn cand(
+        &self,
+        id: ArtId,
+        owners: &BTreeMap<ArtId, ArtId>,
+        paths: &dyn Fn(&str) -> Result<Vec<String>, String>,
+    ) -> Result<Cand, String> {
+        let (base, listed) = self
+            .cands
+            .get(&id)
+            .ok_or(format!("candidate {id} was not read"))?;
+        let mut diffs = Vec::with_capacity(listed.len());
+        for d in listed {
+            let text = self.texts.get(d).ok_or(format!("diff {d} was not read"))?;
+            diffs.push(Diff {
+                id: *d,
+                owner: *owners.get(d).ok_or(format!("diff {d} has no owner"))?,
+                paths: paths(text).map_err(|e| format!("diff {d}: {e}"))?,
+            });
+        }
+        Ok(Cand {
+            id,
+            base: base.clone(),
+            diffs,
+        })
+    }
+}
+
+/// Each diff's owner: the lowest-id candidate that lists it.
+fn owners(cands: &BTreeMap<ArtId, (String, Vec<ArtId>)>) -> BTreeMap<ArtId, ArtId> {
+    let mut out = BTreeMap::new();
+    for (c, (_, diffs)) in cands {
+        for d in diffs {
+            out.entry(*d).or_insert(*c);
+        }
+    }
+    out
+}
+
+/// The paths `git apply --numstat -z` names: both sides of a rename.
+///
+/// # Errors
+///
+/// Output not in that shape, or a path that is not UTF-8.
+fn numstat(out: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(out).map_err(|_| "numstat: a path is not UTF-8")?;
+    let mut fields = text.split('\0');
+    let mut paths = Vec::new();
+    while let Some(entry) = fields.next().filter(|e| !e.is_empty()) {
+        let mut cols = entry.splitn(3, '\t');
+        let (Some(_), Some(_), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
+            return Err(format!("numstat: {entry:?} is not a numstat entry"));
+        };
+        if !path.is_empty() {
+            paths.push(path.to_owned());
+            continue;
+        }
+        for _ in 0..2 {
+            let p = fields.next().filter(|p| !p.is_empty());
+            paths.push(p.ok_or("numstat: a rename lacks a path")?.to_owned());
+        }
+    }
+    Ok(paths)
+}
+
+// ------------------------------------------------------------------ git
+
+/// Run git with inherited `GIT_*` variables removed; its stdout.
+fn git(args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    let mut cmd = Command::new("git");
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GIT_") {
+            cmd.env_remove(k);
+        }
+    }
+    let out = cmd
+        .args(args)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    match out.status.success() {
+        true => Ok(out.stdout),
+        false => Err(format!(
+            "git {}: {}",
+            args.iter().find(|a| !a.starts_with('-')).unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}
+
+fn text(out: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(out)
+        .map(|s| s.trim_end().to_owned())
+        .map_err(|_| "git printed something that is not UTF-8".to_owned())
+}
+
+/// NUL-separated names, as `-z` prints them.
+fn names(out: &[u8]) -> Result<Vec<String>, String> {
+    std::str::from_utf8(out)
+        .map_err(|_| "a path is not UTF-8".to_owned())
+        .map(|s| {
+            s.split('\0')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+}
+
+/// One detached worktree, addressed through its admin dir (its `.git`
+/// file is not trusted).
+struct Tree<'a> {
+    repo: &'a Repo,
+    dir: PathBuf,
+    admin: PathBuf,
+}
+
+impl Tree<'_> {
+    fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let admin = self.admin.to_string_lossy().into_owned();
+        let work = git_path(&self.dir)?.to_string_lossy().into_owned();
+        let mut all = vec!["--git-dir", &admin, "--work-tree", &work];
+        all.extend_from_slice(args);
+        git(&all, &[])
+    }
+
+    /// The paths `diff` adds, changes or deletes.
+    fn paths(&self, diff: &str) -> Result<Vec<String>, String> {
+        numstat(&git_apply(
+            self.repo,
+            &self.dir,
+            &["--numstat", "-z"],
+            diff,
+        )?)
+    }
+
+    fn apply(&self, diff: &str) -> Result<(), String> {
+        git_apply(self.repo, &self.dir, &[], diff).map(|_| ())
+    }
+
+    /// Stage everything, ignored files included, and give the tree id.
+    fn stage(&self) -> Result<String, String> {
+        self.git(&["add", "-A", "-f", "--", "."])?;
+        text(self.git(&["write-tree"])?)
+    }
+
+    /// Everything `git status` sees, to prove a run changed nothing.
+    fn status(&self) -> Result<Vec<u8>, String> {
+        self.git(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+    }
+
+    /// `(path, sha256)` of every protected file, from disk.
+    fn hashes(&self, frozen: &Frozen, rev: &str) -> Result<Vec<(String, Sha256)>, String> {
+        let all = names(&self.git(&["ls-tree", "-r", "-z", "--name-only", rev])?)?;
+        all.into_iter()
+            .filter(|p| frozen.protects(p))
+            .map(|p| {
+                let bytes = std::fs::read(self.dir.join(&p)).map_err(|e| format!("{p}: {e}"))?;
+                Ok((p, Sha256::of(&bytes)))
+            })
+            .collect()
+    }
+}
+
+/// The seal tree and the baseline tree under `root`, with a scratch dir;
+/// all removed when dropped.
+struct Trees<'a> {
+    seal: Tree<'a>,
+    base: Tree<'a>,
+    baseline: String,
+    scratch: PathBuf,
+    root: PathBuf,
+}
+
+impl<'a> Trees<'a> {
+    fn open(repo: &'a Repo, root: &Path, baseline: &str) -> Result<Self, String> {
+        if root.symlink_metadata().is_ok() {
+            std::fs::remove_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        }
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        let add = |name: &str| -> Result<Tree<'a>, String> {
+            let dir = repo.add_detached(&root.join(name), baseline)?;
+            let admin = git_path(&repo.admin_dir(&dir)?)?;
+            Ok(Tree { repo, dir, admin })
+        };
+        Ok(Self {
+            seal: add("seal")?,
+            base: add("base")?,
+            baseline: baseline.to_owned(),
+            scratch,
+            root: root.to_path_buf(),
+        })
+    }
+
+    /// Every listing D296 asks for, with the trees proven unchanged by
+    /// each run and the protected files hashed before and after.
+    fn listings(
+        &self,
+        lister: &dyn Lister,
+        frozen: &Frozen,
+        tree: &str,
+    ) -> Result<Listings, String> {
+        let files = self.seal.hashes(frozen, tree)?;
+        let (seal_status, base_status) = (self.seal.status()?, self.base.status()?);
+        let at_seal =
+            names(
+                &self
+                    .seal
+                    .git(&["ls-tree", "-r", "-z", "--name-only", tree, "--", FROZEN])?,
+            )?;
+        let at_base: BTreeSet<String> = names(&self.seal.git(&[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            &self.baseline,
+            "--",
+            FROZEN,
+        ])?)?
+        .into_iter()
+        .collect();
+        let changed = names(&self.seal.git(&[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            &self.baseline,
+            tree,
+            "--",
+            FROZEN,
+        ])?)?;
+        let mut runs = 0;
+        let mut list = |t: &Tree<'_>, before: &[u8], path: &str| -> Result<Vec<String>, String> {
+            runs += 1;
+            let out = lister.list(&t.dir, &self.scratch.join(format!("run-{runs}")), path)?;
+            if t.status()? != before {
+                return Err(format!("seal failed: collect on {path} changed the tree"));
+            }
+            seal::listing(&out).map_err(|e| format!("seal failed: collect on {path}: {e}"))
+        };
+        let mut got = Listings {
+            changed,
+            files,
+            ..Listings::default()
+        };
+        for f in &at_seal {
+            got.seal
+                .insert(f.clone(), list(&self.seal, &seal_status, f)?);
+            if at_base.contains(f) {
+                got.base
+                    .insert(f.clone(), list(&self.base, &base_status, f)?);
+            }
+        }
+        got.whole = list(&self.seal, &seal_status, FROZEN)?;
+        if self.seal.hashes(frozen, tree)? != got.files {
+            return Err("seal failed: a protected file changed during collect".to_owned());
+        }
+        Ok(got)
+    }
+}
+
+impl Drop for Trees<'_> {
+    fn drop(&mut self) {
+        for t in [&self.seal, &self.base] {
+            if let Err(e) = t.repo.remove(&t.dir) {
+                eprintln!("rusty_orch: removing seal tree {}: {e}", t.dir.display());
+            }
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.root) {
+            eprintln!("rusty_orch: removing {}: {e}", self.root.display());
+        }
+    }
+}
+
+/// One `collect` run: its stdout.
+trait Lister {
+    /// List `path` (a test file, or [`FROZEN`]) in the tree `dir`, with
+    /// `scratch` (new, outside the tree) for build output and temp files.
+    fn list(&self, dir: &Path, scratch: &Path, path: &str) -> Result<String, String>;
+}
+
+/// `survey.collect` through the D96 sandbox: no network, D97 limits, the
+/// tree as cwd, build output under `scratch`.
+struct Sandboxed<'a, E> {
+    exec: E,
+    toolchain: Toolchain,
+    survey: &'a Survey,
+}
+
+impl<E: Executor> Lister for Sandboxed<'_, E>
+where
+    E::Error: std::fmt::Display,
+{
+    fn list(&self, dir: &Path, scratch: &Path, path: &str) -> Result<String, String> {
+        let tmp = scratch.join("tmp");
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let tmp = std::fs::canonicalize(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let spec = cargo_spec(&self.toolchain, dir, &tmp, &tmp.join("target"))?;
+        let argv = self.survey.collect_argv(path);
+        let (program, args) = argv.split_first().ok_or("survey.collect is empty")?;
+        let program = match program.contains('/') && !program.starts_with('/') {
+            true => dir.join(program).to_string_lossy().into_owned(),
+            false => program.clone(),
+        };
+        let out = self
+            .exec
+            .exec(&spec, &program, args)
+            .map_err(|e| format!("collect on {path}: sandbox: {e}"))?;
+        if out.termination != Termination::Exited(0) {
+            return Err(format!(
+                "seal failed: collect on {path} ended {:?}: {}",
+                out.termination,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        if out.stdout.len() >= rusty_sandbox::DEFAULT_CAPTURE_BYTES {
+            return Err(format!(
+                "seal failed: collect on {path} printed more than the capture holds"
+            ));
+        }
+        String::from_utf8(out.stdout)
+            .map_err(|_| format!("seal failed: collect on {path} printed non-UTF-8"))
+    }
+}
+
+/// The seed commit: `tree` on `baseline` with a `Seed-Task` trailer, on a
+/// new `seed/<task>`. An existing branch is reused only when it has the
+/// same tree, parent and trailer; it is never moved.
+fn seed_commit(repo: &Repo, task: &str, tree: &str, baseline: &str) -> Result<String, String> {
+    let root = repo.root().to_string_lossy().into_owned();
+    let at = |args: &[&str]| -> Result<Vec<u8>, String> {
+        let mut all = vec!["-C", root.as_str()];
+        all.extend_from_slice(args);
+        git(&all, &[])
+    };
+    let branch = format!("refs/heads/seed/{task}");
+    if let Ok(found) = at(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("{branch}^{{commit}}"),
+    ]) {
+        let found = text(found)?;
+        let shape = text(at(&[
+            "log",
+            "-1",
+            "--format=%T %P%n%(trailers:key=Seed-Task,valueonly)",
+            &found,
+        ])?)?;
+        return match shape == format!("{tree} {baseline}\n{task}") {
+            true => Ok(found),
+            false => Err(format!("seed/{task} exists at {found} with another tree, parent or task; it is never moved")),
+        };
+    }
+    let date = text(at(&["log", "-1", "--format=%cI", baseline])?)?;
+    let who = [
+        ("GIT_AUTHOR_NAME", "rusty_orch seal"),
+        ("GIT_AUTHOR_EMAIL", "seal@rusty-orch.invalid"),
+        ("GIT_AUTHOR_DATE", date.as_str()),
+        ("GIT_COMMITTER_NAME", "rusty_orch seal"),
+        ("GIT_COMMITTER_EMAIL", "seal@rusty-orch.invalid"),
+        ("GIT_COMMITTER_DATE", date.as_str()),
+    ];
+    let message = format!("seed: {task}\n\nSeed-Task: {task}\n");
+    let commit = text(git(
+        &[
+            "-C",
+            &root,
+            "commit-tree",
+            tree,
+            "-p",
+            baseline,
+            "-m",
+            &message,
+        ],
+        &who,
+    )?)?;
+    // The empty old value makes the update fail if the branch appeared meanwhile.
+    at(&["update-ref", &branch, &commit, ""])?;
+    Ok(commit)
+}
+
+// ------------------------------------------------------------------ report
+
+/// `{commit, digest, report}` as one JSON line.
+fn report(s: &Seal, commit: &str) -> String {
+    let strs = |v: &[String]| Value::Seq(v.iter().map(|x| Value::from(x.as_str())).collect());
+    let pairs = s
+        .plan
+        .picks
+        .iter()
+        .map(|(c, k)| Value::Seq(vec![Value::UInt(c.0), Value::UInt(k.0)]))
+        .collect();
+    let evidence = s
+        .evidence
+        .iter()
+        .map(|e| {
+            Value::Map(vec![
+                ("claim".to_owned(), Value::UInt(e.claim.0)),
+                ("file".to_owned(), Value::from(e.file.as_str())),
+                ("id".to_owned(), Value::from(e.id.as_str())),
+            ])
+        })
+        .collect();
+    let body = Value::Map(vec![
+        ("baseline".to_owned(), Value::from(s.plan.baseline.as_str())),
+        ("brief".to_owned(), Value::from(s.brief.hex().as_str())),
+        ("lines".to_owned(), strs(&s.plan.lines)),
+        ("uncovered".to_owned(), strs(&s.plan.uncovered)),
+        ("picks".to_owned(), Value::Seq(pairs)),
+        (
+            "diffs".to_owned(),
+            Value::Seq(s.plan.diffs.iter().map(|d| Value::UInt(d.0)).collect()),
+        ),
+        ("files".to_owned(), Value::UInt(s.files.len() as u64)),
+        ("tests".to_owned(), Value::UInt(s.full.len() as u64)),
+        ("evidence".to_owned(), Value::Seq(evidence)),
+    ]);
+    Value::Map(vec![
+        ("commit".to_owned(), Value::from(commit)),
+        ("digest".to_owned(), Value::from(s.digest().hex().as_str())),
+        ("report".to_owned(), body),
+    ])
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    const FLAGS: [&str; 13] = [
+        "seal", "--bbp", "b", "--dir", "/d", "--task", "seed-1", "--config", "c.json", "--repo",
+        "/r", "--state", "/s",
+    ];
+
+    #[test]
+    fn options_need_every_flag_and_a_branch_safe_task() {
+        let o = options(args(&FLAGS)).unwrap();
+        assert_eq!(o.task, "seed-1");
+        assert_eq!(o.repo, PathBuf::from("/r"));
+        assert_eq!(options(args(&["seal", "--help"])), Err(ArgsError::Help));
+        for (bad, want) in [
+            (args(&FLAGS[..11]), "--state is required"),
+            (
+                [&FLAGS[..], &["--task", "x"]]
+                    .concat()
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect(),
+                "duplicate --task",
+            ),
+            (args(&["seal", "--nope", "x"]), "unexpected argument"),
+        ] {
+            let Err(ArgsError::Usage(e)) = options(bad) else {
+                panic!("{want}: not a usage error");
+            };
+            assert!(e.contains(want), "{want:?} not in {e:?}");
+        }
+        for task in ["a/b", ".x", "x..y", "x.lock", ""] {
+            assert!(!task_name(task), "{task:?}");
+        }
+    }
+
+    #[test]
+    fn a_claims_sort_comes_from_its_refs() {
+        let line = Ref::Art {
+            id: ArtId(1),
+            fragment: Some("line/abc".to_owned()),
+        };
+        let base = Ref::Art {
+            id: ArtId(1),
+            fragment: Some("base/src/a.rs".to_owned()),
+        };
+        assert_eq!(
+            sort_of(MsgId(5), &[base.clone(), line]),
+            Ok(Sort::Line("abc".to_owned()))
+        );
+        assert_eq!(sort_of(MsgId(5), &[base]), Ok(Sort::Base));
+        let e = sort_of(MsgId(5), &[Ref::art(ArtId(1))]).unwrap_err();
+        assert!(e.contains("cites no intent line"), "{e}");
+    }
+
+    fn history(steps: &str) -> String {
+        format!(r#"{{"claim":4,"steps":[{{"rev":1,"change":"Posted","status":"Open"}},{steps}]}}"#)
+    }
+
+    const HUMAN: &str = r#"{"rev":3,"change":{"Status":{"from":"Open","rule":{"Human":{"accept":false}}}},"status":"Dropped"}"#;
+    const EVIDENCE: &str =
+        r#"{"rev":4,"change":{"Evidence":{"msg":9,"author":"red"}},"status":"Dropped"}"#;
+
+    #[test]
+    fn only_a_last_human_drop_with_no_later_evidence_is_the_humans() {
+        assert_eq!(human_drop(&history(HUMAN)), Ok(true));
+        assert_eq!(
+            human_drop(&history(&format!("{EVIDENCE},{HUMAN}"))),
+            Ok(true)
+        );
+        assert_eq!(
+            human_drop(&history(&format!("{HUMAN},{EVIDENCE}"))),
+            Ok(false)
+        );
+        let line = r#"{"rev":3,"change":{"Status":{"from":"Open","rule":{"DropLine":{"drop_at":-8,"counter_authors":2,"min_authors":2}}}},"status":"Dropped"}"#;
+        assert_eq!(human_drop(&history(&format!("{HUMAN},{line}"))), Ok(false));
+        let accept = HUMAN.replace("false", "true");
+        assert_eq!(human_drop(&history(&accept)), Ok(false));
+        assert_eq!(human_drop(&history(EVIDENCE)), Ok(false));
+        assert!(human_drop("nope").is_err());
+        assert!(human_drop(r#"{"claim":4}"#).is_err());
+    }
+
+    #[test]
+    fn a_diffs_owner_is_the_lowest_candidate_listing_it() {
+        let cands = BTreeMap::from([
+            (ArtId(5), ("b".to_owned(), vec![ArtId(2), ArtId(4)])),
+            (ArtId(3), ("b".to_owned(), vec![ArtId(2)])),
+        ]);
+        assert_eq!(
+            owners(&cands),
+            BTreeMap::from([(ArtId(2), ArtId(3)), (ArtId(4), ArtId(5))])
+        );
+    }
+
+    #[test]
+    fn numstat_names_both_sides_of_a_rename() {
+        let out = b"1\t0\ta.rs\x00-\t-\tbin.dat\x000\t0\t\x00old.rs\x00new.rs\x00";
+        assert_eq!(
+            numstat(out),
+            Ok(vec!["a.rs", "bin.dat", "old.rs", "new.rs"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect())
+        );
+        assert!(numstat(b"junk\0").is_err());
+        assert!(numstat(b"0\t0\t\0old.rs\0").is_err());
+    }
+
+    // ---------------------------------------------------------- git
+
+    const BRIEF: &str = "always:\n  - keeps every copy\n";
+    const DIFF: &str = "diff --git a/tests/frozen/b.rs b/tests/frozen/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/tests/frozen/b.rs\n@@ -0,0 +1 @@\n+fn keeps_every_copy() {}\n";
+
+    fn git_ok(dir: &Path, a: &[&str]) -> String {
+        let mut all = vec!["-C", dir.to_str().unwrap()];
+        all.extend_from_slice(a);
+        text(git(&all, &[]).unwrap()).unwrap()
+    }
+
+    /// A repo whose baseline has `src/lib.rs` and no frozen tests.
+    fn repo(name: &str) -> (PathBuf, String) {
+        let root = std::env::temp_dir().join(format!("orch_seal_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        );
+        let head = git_ok(&repo, &["rev-parse", "HEAD"]);
+        (root, head)
+    }
+
+    fn board(baseline: &str) -> Board {
+        let line = lines::lines(BRIEF).unwrap().lines.remove(0);
+        Board {
+            claims: vec![Seen {
+                id: MsgId(10),
+                sort: Sort::Line(line.hash()),
+                standing: Standing::Accepted,
+                current: Some(ArtId(3)),
+            }],
+            cands: BTreeMap::from([(ArtId(3), (baseline.to_owned(), vec![ArtId(2)]))]),
+            texts: BTreeMap::from([(ArtId(2), DIFF.to_owned())]),
+        }
+    }
+
+    fn frozen(baseline: &str) -> Frozen {
+        Frozen {
+            baseline: Some(baseline.to_owned()),
+            protected: vec!["tests/frozen/**".to_owned()],
+            ..Frozen::default()
+        }
+    }
+
+    /// Lists `fn` names: of one file, or of every file under the dir.
+    struct Names {
+        runs: Cell<usize>,
+        dirty: bool,
+    }
+
+    impl Lister for Names {
+        fn list(&self, dir: &Path, _scratch: &Path, path: &str) -> Result<String, String> {
+            self.runs.set(self.runs.get() + 1);
+            if self.dirty {
+                std::fs::write(dir.join("junk"), "x").unwrap();
+            }
+            let at = dir.join(path);
+            let files: Vec<PathBuf> = match at.is_dir() {
+                true => std::fs::read_dir(&at)
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .collect(),
+                false => vec![at],
+            };
+            let mut out = String::new();
+            for f in files {
+                for l in std::fs::read_to_string(f).unwrap().lines() {
+                    if let Some(name) = l.strip_prefix("fn ").and_then(|r| r.split('(').next()) {
+                        out.push_str(name);
+                        out.push('\n');
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    #[test]
+    fn a_covered_seed_task_seals_and_its_branch_is_reused_never_moved() {
+        let (root, base) = repo("ok");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let fz = frozen(&base);
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/seed-1"),
+            task: "seed-1",
+            baseline: &base,
+            frozen: &fz,
+            brief: BRIEF,
+        };
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: false,
+        };
+        let (sealed, commit) = sealing.seal(&board(&base), &names).unwrap();
+        assert_eq!(
+            names.runs.get(),
+            2,
+            "b.rs once (new at the seal) and the whole listing"
+        );
+        assert_eq!(sealed.plan.picks, [(MsgId(10), ArtId(3))]);
+        assert_eq!(
+            sealed.full,
+            [(
+                "tests/frozen/b.rs".to_owned(),
+                "keeps_every_copy".to_owned()
+            )]
+        );
+        assert_eq!(sealed.evidence.len(), 1);
+        assert_eq!(sealed.files.len(), 1);
+        let repo_dir = root.join("repo");
+        assert_eq!(git_ok(&repo_dir, &["rev-parse", "seed/seed-1"]), commit);
+        assert_eq!(
+            git_ok(&repo_dir, &["rev-parse", &format!("{commit}^")]),
+            base
+        );
+        assert_eq!(
+            git_ok(
+                &repo_dir,
+                &[
+                    "log",
+                    "-1",
+                    "--format=%(trailers:key=Seed-Task,valueonly)",
+                    &commit
+                ]
+            ),
+            "seed-1"
+        );
+        assert!(
+            !root.join("state/seal/seed-1").exists(),
+            "scratch trees removed"
+        );
+        let again = sealing.seal(&board(&base), &names).unwrap().1;
+        assert_eq!(again, commit, "same tree, parent and task: reused");
+        let line = report(&sealed, &commit);
+        assert!(line.contains(&format!("\"commit\":\"{commit}\"")), "{line}");
+        assert!(line.contains(&sealed.digest().hex()), "{line}");
+        let tree = git_ok(&repo_dir, &["rev-parse", &format!("{base}^{{tree}}")]);
+        let e = seed_commit(&repo, "seed-1", &tree, &base).unwrap_err();
+        assert!(e.contains("never moved"), "{e}");
+        assert_eq!(git_ok(&repo_dir, &["rev-parse", "seed/seed-1"]), commit);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_collect_run_that_changes_the_tree_fails_the_seal() {
+        let (root, base) = repo("dirty");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let fz = frozen(&base);
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/seed-2"),
+            task: "seed-2",
+            baseline: &base,
+            frozen: &fz,
+            brief: BRIEF,
+        };
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: true,
+        };
+        let e = sealing.seal(&board(&base), &names).unwrap_err();
+        assert!(e.contains("changed the tree"), "{e}");
+        assert!(git(
+            &[
+                "-C",
+                root.join("repo").to_str().unwrap(),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "seed/seed-2"
+            ],
+            &[]
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_uncovered_line_or_an_unprotected_diff_fails_with_every_reason() {
+        let (root, base) = repo("plan");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let fz = frozen(&base);
+        let brief = "always:\n  - keeps every copy\nnever:\n  - follows links\n";
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/seed-3"),
+            task: "seed-3",
+            baseline: &base,
+            frozen: &fz,
+            brief,
+        };
+        let mut b = board(&base);
+        b.texts
+            .insert(ArtId(2), DIFF.replace("tests/frozen/b.rs", "src/b.rs"));
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: false,
+        };
+        let e = sealing.seal(&b, &names).unwrap_err();
+        assert!(e.contains("\"follows links\" has no survey claim"), "{e}");
+        assert!(e.contains("touches unprotected \"src/b.rs\""), "{e}");
+        assert_eq!(names.runs.get(), 0, "nothing collected");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

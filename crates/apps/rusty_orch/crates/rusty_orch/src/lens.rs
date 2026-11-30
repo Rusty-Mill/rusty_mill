@@ -21,6 +21,7 @@
 //! - [`probes`]: the #708 alien lens's sandboxed probe runner (D96).
 //! - [`intent`]: `rusty_orch lens intent`, the #1456 Intent lens's suggested `affects`.
 //! - [`survey`]: the #1456 Survey lens's pass in `lens run`.
+//! - [`seal`]: `rusty_orch lens seal`, the #1456 seed-task seal and seed commit.
 //! - [`hunts`]: the #708 alien lens's pass in `lens run --alien` (D99).
 
 pub mod alien;
@@ -38,6 +39,7 @@ pub mod record;
 pub mod registry;
 pub mod remind_me;
 pub mod run;
+pub mod seal;
 pub mod survey;
 pub mod untested;
 pub mod why;
