@@ -75,8 +75,7 @@ fn one(rest: &[u8]) -> Option<(String, usize)> {
             let alt = match name.as_str() {
                 "" => String::new(),
                 n if n.starts_with("ctrl+") => format!("ctrl+alt+{}", &n["ctrl+".len()..]),
-                n if n.chars().count() == 1 => format!("alt+{n}"),
-                _ => String::new(),
+                n => format!("alt+{n}"),
             };
             Some((alt, len + 1))
         }
@@ -152,12 +151,16 @@ impl Keymap {
     pub fn new(binds: &[Bind]) -> Result<Keymap, String> {
         let mut entries = Vec::new();
         for bind in binds {
-            let keys = bind
+            // A chord this client cannot type (a GUI `cmd+shift+l` in a
+            // shared config) leaves the other bindings alone.
+            let Some(keys) = bind
                 .keys
                 .split('>')
                 .map(Key::parse)
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("`{}` names a key that is not known", bind.keys))?;
+            else {
+                continue;
+            };
             let target = match bind.action.as_str() {
                 own if own.starts_with(CLIENT_PREFIX) => {
                     Target::Client(own[CLIENT_PREFIX.len()..].to_owned())
@@ -421,6 +424,20 @@ mod tests {
             Key::parse("alt+ctrl+b").unwrap()
         );
         assert_eq!(Key::parse("Ctrl+B"), Key::parse("ctrl+b"));
+        for (config, byte) in [
+            ("ctrl+i", &b"\t"[..]),
+            ("ctrl+m", b"\r"),
+            ("ctrl+h", b"\x08"),
+            ("ctrl+[", b"\x1b"),
+            ("alt+enter", b"\x1b\r"),
+            ("alt+tab", b"\x1b\t"),
+        ] {
+            assert_eq!(
+                Some(decode(byte).0[0].0.clone()),
+                Key::parse(config),
+                "{config}"
+            );
+        }
     }
 
     #[test]
@@ -504,7 +521,15 @@ mod tests {
     fn a_table_nobody_enters_is_refused() {
         let err = Keymap::new(&[bind("h", "lost", "client:close", false)]).unwrap_err();
         assert_eq!(err, "table `lost` is never entered");
-        let err = Keymap::new(&[bind("ctrl+nope", ROOT, "client:close", false)]).unwrap_err();
-        assert!(err.contains("ctrl+nope"));
+        let kept = Keymap::new(&[
+            bind("cmd+shift+l", ROOT, "client:close", false),
+            bind("ctrl+x", ROOT, "client:close", false),
+        ])
+        .expect("valid");
+        assert_eq!(
+            kept.next(ROOT, &[]).len(),
+            1,
+            "only the typable chord stays"
+        );
     }
 }

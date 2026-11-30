@@ -377,7 +377,20 @@ pub fn canonical_key(name: &str) -> Option<String> {
             return None;
         }
     }
-    let key = if ctrl { key.to_lowercase() } else { key };
+    let mut key = if ctrl { key.to_lowercase() } else { key };
+    // A terminal sends these control keys as the byte of the named key.
+    if ctrl {
+        let named = match key.as_str() {
+            "i" => Some("tab"),
+            "m" => Some("enter"),
+            "h" => Some("backspace"),
+            "[" => Some("esc"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            (ctrl, key) = (false, named.to_owned());
+        }
+    }
     Some(format!(
         "{}{}{key}",
         if ctrl { "ctrl+" } else { "" },
