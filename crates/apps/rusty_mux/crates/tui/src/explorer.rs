@@ -218,22 +218,25 @@ pub fn render(explorer: &Explorer, width: usize, height: usize) -> Vec<String> {
     let status = match (explorer.note(), explorer.waiting()) {
         (Some(note), _) => Some(note),
         (None, true) => Some("reading..."),
-        (None, false) if explorer.attributed() => {
-            Some("marks: this block's changes since HEAD (launcher label, unverified)")
-        }
         (None, false) => None,
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let stat = explorer.stat_line(now);
-    let foot = usize::from(status.is_some()) + usize::from(stat.is_some());
+    // Shown whenever attributed marks are, beside a warning or pending status.
+    let cue = explorer
+        .attributed()
+        .then_some("marks: this block's changes since HEAD (launcher label, unverified)");
+    let foot =
+        usize::from(status.is_some()) + usize::from(stat.is_some()) + usize::from(cue.is_some());
     let room = height.saturating_sub(1 + foot);
     if let Some(tree) = explorer.tree() {
         lines.extend(render_tree(tree, width, room));
     }
     lines.truncate(height.saturating_sub(foot));
     lines.extend(stat.map(|s| clip(&s, width)));
+    lines.extend(cue.map(|s| clip(s, width)));
     lines.extend(status.map(|s| clip(s, width)));
     lines.truncate(height);
     lines
@@ -249,6 +252,30 @@ mod tests {
 
     fn root() -> Listing {
         parse(".\nd\tsrc\nf\tREADME.md\nl\tlink\no\tsock").unwrap()
+    }
+
+    #[test]
+    fn the_attribution_cue_stays_beside_a_warning() {
+        let mut e = Explorer::opened(true);
+        e.attribute();
+        e.load(".\nf\ta\n");
+        e.load_touched_by(".\n.M\ta\n!\t2\n");
+        assert!(e.note().is_some(), "the unreadable-path warning is set");
+        let screen = render(&e, 90, 10);
+        assert!(screen.iter().any(|l| l.contains("not UTF-8")), "{screen:?}");
+        assert!(
+            screen.iter().any(|l| l.contains("unverified")),
+            "{screen:?}"
+        );
+        // And while a request is pending.
+        e.clear_note();
+        e.set_waiting(true);
+        let screen = render(&e, 90, 10);
+        assert!(screen.iter().any(|l| l.contains("reading")), "{screen:?}");
+        assert!(
+            screen.iter().any(|l| l.contains("unverified")),
+            "{screen:?}"
+        );
     }
 
     #[test]
