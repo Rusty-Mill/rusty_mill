@@ -28,6 +28,7 @@ mod lessons;
 mod meters;
 mod probes;
 mod record;
+mod settlements;
 mod taints;
 mod watch;
 
@@ -60,10 +61,12 @@ use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
 use orch_lens::builder::Session;
+use orch_lens::calibrate::Seen;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
 use probes::ProbeRecord;
 use record::{ById, GoalRecord, Revision};
+use settlements::SettlementSeenRecord;
 use taints::TaintRecord;
 use watch::WatchRecord;
 pub use watch::{PendingPost, WatchFinding, WatchSlot};
@@ -90,6 +93,8 @@ const WATCH_FILE: &str = "watch.mmap";
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
 /// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
 const LESSONS_FILE: &str = "lessons.mmap";
+/// When orch first saw each accept-line settlement (#1397, `settlement_seen`).
+const SETTLEMENTS_FILE: &str = "settlement-seen.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
@@ -185,6 +190,7 @@ pub struct Store {
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
+    settlements: GenericMmapStore<SettlementSeenRecord, ById, Revision>,
     _lock: DirLock,
 }
 
@@ -265,6 +271,12 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
+        let path = dir.join(SETTLEMENTS_FILE);
+        let settlements = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
         let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
         let legacy = if path.exists() {
             Some(GenericMmapStore::open_portable(&path)?)
@@ -284,6 +296,7 @@ impl Store {
             watch,
             lens_records,
             lessons,
+            settlements,
             _lock: lock,
         })
     }
@@ -776,6 +789,73 @@ impl Store {
             self.lessons.insert(record).map_err(engine_error)
         } else {
             self.lessons.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The `settlement_seen` stamp of `board`'s settlement `s` names
+    /// (claim, epoch and rev; its times are ignored).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another settlement or the
+    /// record does not check out.
+    pub fn settlement_seen(&self, board: &str, s: &Seen) -> Result<Option<Seen>, StoreError> {
+        let Some(r) = self
+            .settlements
+            .get(settlements::key(board, s.claim, s.epoch, s.rev))
+        else {
+            return Ok(None);
+        };
+        if !r.is(board, s) {
+            return Err(StoreError::Corrupt(
+                "settlement stamp key holds another settlement".to_owned(),
+            ));
+        }
+        r.into_seen().map(Some)
+    }
+
+    /// Save `s` as `board`'s stamp for its settlement. A stamp is insert
+    /// only: a saved one may gain its horizon (rev and time) once, and nothing else
+    /// about it changes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another settlement or `s`
+    /// would change a saved stamp; [`StoreError::Engine`] when the write
+    /// fails.
+    pub fn save_settlement_seen(&mut self, board: &str, s: &Seen) -> Result<(), StoreError> {
+        let existing = self
+            .settlements
+            .get(settlements::key(board, s.claim, s.epoch, s.rev));
+        if let Some(r) = &existing {
+            if !r.is(board, s) {
+                return Err(StoreError::Corrupt(
+                    "settlement stamp key holds another settlement".to_owned(),
+                ));
+            }
+            let old = r.clone().into_seen()?;
+            let gains_horizon = old.horizon_rev.is_none()
+                && Seen {
+                    horizon_rev: None,
+                    horizon_ms: None,
+                    ..*s
+                } == old;
+            if old == *s {
+                return Ok(());
+            }
+            if !gains_horizon {
+                return Err(StoreError::Corrupt(
+                    "a settlement stamp cannot change".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = SettlementSeenRecord::new(board, s, revision);
+        let written = if existing.is_none() {
+            self.settlements.insert(record).map_err(engine_error)
+        } else {
+            self.settlements.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }

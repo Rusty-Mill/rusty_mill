@@ -35,6 +35,11 @@ fn main() -> ExitCode {
             }
             return lens_command(builder::USAGE, builder::options(argv), builder::run);
         }
+        Some("calibrate") => {
+            use rusty_orch::lens::calibrate;
+            let argv = std::iter::once("calibrate".to_owned()).chain(argv);
+            return lens_command(calibrate::USAGE, calibrate::options(argv), calibrate::run);
+        }
         Some("lessons") => {
             use rusty_orch::lens::lessons;
             let argv = std::iter::once("lessons".to_owned()).chain(argv);
