@@ -17,7 +17,7 @@ const PROBE: &str = "LEL_JAIL_PROBE";
 /// root: the probe reports whether it exists.
 const MUX_DIR: &str = "LEL_JAIL_MUX_DIR";
 /// The namespaces the probe reports, by `/proc/self/ns` name.
-const NAMESPACES: [&str; 5] = ["user", "mnt", "ipc", "uts", "net"];
+const NAMESPACES: [&str; 6] = ["user", "mnt", "ipc", "uts", "pid", "net"];
 
 fn cwd() -> String {
     std::env::current_dir().map_or_else(|e| format!("error: {e}"), |d| d.display().to_string())
@@ -62,6 +62,7 @@ fn probe() {
         exists(std::ffi::OsStr::new(&format!("{}/../tokens/c-1", cwd())))
     );
     println!("cwd={}", cwd());
+    println!("pid={}", std::process::id());
     for ns in NAMESPACES {
         let link = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap_or_default();
         println!("ns.{ns}={}", link.display());
@@ -261,7 +262,13 @@ fn run_jail(spec: &Path, fds: &[i32]) -> Output {
 }
 
 /// Runs `command` as the mux would run the launcher (see [`run_jail`]).
-fn run_launcher(mut command: Command, fds: &[i32]) -> Output {
+fn run_launcher(command: Command, fds: &[i32]) -> Output {
+    spawn_launcher(command, fds).wait_with_output().unwrap()
+}
+
+/// Starts `command` as the mux would start the launcher, in a process
+/// group of its own as a mux block is.
+fn spawn_launcher(mut command: Command, fds: &[i32]) -> std::process::Child {
     use rusty_libc::fd::{close, dup2, fcntl, F_DUPFD_CLOEXEC, F_GETFD};
     let stray = File::open("/dev/null").unwrap();
     let held: Vec<i32> = [3, 4, 7]
@@ -291,11 +298,15 @@ fn run_launcher(mut command: Command, fds: &[i32]) -> Output {
             Ok(())
         });
     }
-    let out = command.output().unwrap();
+    command
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = command.spawn().unwrap();
     for fd in held.into_iter().chain(fds).chain([stray_fd]) {
         close(fd).unwrap();
     }
-    out
+    child
 }
 
 #[test]
@@ -331,6 +342,8 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
         stdout.contains(&format!("cwd={}\n", work.display())),
         "{log}"
     );
+    // #1412: the agent is PID 2, under the jail's init.
+    assert!(stdout.contains("pid=2\n"), "{log}");
     for ns in NAMESPACES {
         let host = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap();
         let line = format!("ns.{ns}={}\n", host.display());
@@ -620,4 +633,38 @@ fn a_nested_cwd_is_entered_and_named_inside_the_jail() {
         stdout.contains(&format!("cwd={}\n", nested.display())),
         "{log}"
     );
+}
+
+/// #1412: the mux signals a block's whole process group (C76). The
+/// launcher and the jail's init ignore it, so the agent alone gets the
+/// signal, and the launcher exits as the agent did: 128 + SIGTERM.
+#[test]
+fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
+    let _serial = serial();
+    let mut fx = Fixture::new("signal");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+    };
+    let spec = fx.write_spec(&cgroup);
+    let json = std::fs::read_to_string(&spec).unwrap();
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    let json = json.replace(&format!("{exe:?}"), r#""/usr/bin/sh""#).replace(
+        r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
+        r#"["-c", "echo started; exec sleep 30"]"#,
+    );
+    std::fs::write(&spec, json).unwrap();
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
+    command.arg(&spec);
+    let mut child = spawn_launcher(command, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    let group = i32::try_from(child.id()).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 8];
+    std::io::Read::read_exact(&mut stdout, &mut first).unwrap();
+    assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    rusty_libc::process::killpg(group, rusty_libc::signal::SIGTERM).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(128 + 15), "{status:?} {}", fx.status());
 }

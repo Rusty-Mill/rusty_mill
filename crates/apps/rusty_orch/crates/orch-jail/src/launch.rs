@@ -6,7 +6,8 @@
 //! an `O_PATH` descriptor and check the token is out of reach on what those
 //! descriptors are, read the token through its descriptor, enter the
 //! namespaces whose root holds only those pinned objects ([`crate::ns`],
-//! #1412), then hand off to rusty_sandbox's helper with `/proc/self/fd/N`
+//! #1412), split into the launcher, the PID namespace's init and the agent
+//! ([`crate::init`]), then, in the agent, hand off to rusty_sandbox's helper with `/proc/self/fd/N`
 //! for each root and the status file. The
 //! helper's Landlock rules then land on the pinned objects, which no later
 //! rename or symlink, by a confined peer or anyone else, can redirect. It
@@ -114,6 +115,8 @@ fn prepare(
         }
         None => spec,
     };
+    // Only the agent comes back: the launcher and the jail's init wait.
+    crate::init::split()?;
     Ok((spec, token))
 }
 
