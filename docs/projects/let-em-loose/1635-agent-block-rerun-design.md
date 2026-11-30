@@ -1,0 +1,50 @@
+# Agent block re-run: design (card #1635)
+
+Let Em Loose, 2026-11-30. Status: **draft**, one open question for Nano (§5). Child of card #1569.
+
+## 0. What it builds on
+
+- **D338** (Nano 2026-11-18): agent blocks re-run through the orchestrator and the profile, never by replaying argv, because their tokens are scoped and short-lived. A held non-agent block already re-runs in place (`terminal.rerun`, PR #1846; TUI key #1919; GUI key #1944). Restore runs nothing (D72).
+- **Launch profiles** (`1571-launch-profiles-design.md`, D160-D162): orch resolves the profile, mints credentials, launches through a `rusty-mux-ctl own` child, revokes at end. The mux grants at launch, each service revokes, orch holds both keys.
+- **Orch is the only executor** (`mux-hosted-agents-design.md` §2-§3): the mux never starts or stops an agent on its own.
+- **Today** the mux server refuses `terminal.rerun` for a block launched with its own environment, descriptors or owner (`rerun` in `rusty_mux_server/src/state.rs`).
+
+## 1. Decisions to log as `[default]` (reversible)
+
+| Point | Default | Why |
+|---|---|---|
+| Initiator | The mux server relays the re-run request to orch; orch does the work as the block's owner through `rusty-mux-ctl own`. The mux never calls a service itself. | D338 and orch-only execution; a client holding orch's keys would break "orch holds both keys". |
+| Same block or new | A **new** block in the same window; the old held block stays, labelled. The new `Launch` carries `agent`, `role`, `card` (D336). | The old block holds the archive and evidence (#1570); C46 ownership is per launch. |
+| Reuse | `resolve(agent, project, lens, card)` and preflight unchanged; the card's worktree or a fresh one; the profile decides isolation. | One launch path, no second one to keep safe. |
+| Tokens | Revoke the old run's credentials first, then mint new ones: never both live. New records, not renewed ones. | No overlap window for a stolen token. |
+| Claims, lease | A new orch run under the same claim and epoch, with a fresh lease and slot; the old lease is released first. It spends budget like any rerun: an agent-requested one after the budget is spent is refused, a human one becomes an inbox escalation (D33). | Keeps D33 and the claim log whole. |
+| Until built | Reword the mux refusal to: "re-run: agent blocks are re-run by the orchestrator through the agent's profile, which is not built yet; start the run again from its card". | Tells the user what to do now. |
+
+## 2. Flow
+
+1. User presses the re-run key on an ended agent block; the client sends `terminal.rerun`.
+2. The mux server sees an agent block (`agent` set) and, instead of refusing, sends orch a re-run request naming block, card, role.
+3. Orch checks the claim, budget (D33) and that the old run is over; revokes the old credentials; resolves the profile; mints new ones; launches through `rusty-mux-ctl own`.
+4. The new block appears beside the old one; the client's reply says which. Any failure after minting revokes what was minted and refuses, with the reason shown in the client.
+
+## 3. Cost and trust
+
+A re-run key starts a paid model run from one keypress. Paid calls are on Nano's ask-first list, so the key is shown only to a lease holder, the client names the agent and card in its confirmation line, and a human re-run that would exceed budget becomes an inbox item, not a launch.
+
+## 4. Not in this note
+
+No change to restore (D72), no store or schema change, no argv replay, no new executor in the mux.
+
+## 5. Open question (Nano)
+
+On an ended agent block, should the key **resume** its saved conversation or start a **clean** run that only reuses the profile?
+
+- a) Resume when a provider session id was captured, else clean (recommended; matches `432-codex-session-resume-design.md` and `600-builder-session-design.md`).
+- b) Always clean.
+- c) Ask on each re-run.
+
+## 6. Build order once approved
+
+1. Mux: relay request to orch and the reworded refusal (small, cloud-buildable).
+2. Orch: the re-run command over the existing launch path, with revoke-then-mint and budget check.
+3. Client line naming the agent and card.
