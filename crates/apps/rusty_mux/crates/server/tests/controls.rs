@@ -198,3 +198,42 @@ fn the_audit_log_records_actions_and_refusals_but_no_terminal_content() {
     }
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn send_keys_spends_the_same_input_budget() {
+    use rusty_mux_proto::Features;
+    use rusty_mux_proto::schema::Value;
+    let path = server(Controls {
+        input_rate: 1,
+        ..Controls::default()
+    });
+    let features = Features::CHECKPOINT_V6
+        .union(Features::INSPECT)
+        .union(Features::BLOCK_CALL)
+        .union(Features::TERMINAL_CONTROL);
+    let mut client = Client::connect_with(&path, features, None);
+    let block = common::block_for(&mut client);
+    // A budget of 4 bytes: the first run of keys takes it all (a write past
+    // the bucket needs it full), the second is refused.
+    let keys = Value::Words(vec!["a".into(); 64]);
+    let call = |req| Message::BlockCall {
+        req,
+        block,
+        method: "terminal.send-keys".into(),
+        args: vec![("key".into(), keys.clone())],
+    };
+    client.send(&call(900));
+    client.send(&call(901));
+    let (reason, code) = loop {
+        if let Message::Failed {
+            req: 901,
+            reason,
+            code,
+        } = client.recv()
+        {
+            break (reason, code);
+        }
+    };
+    assert_eq!(code, Some(Code::LimitReached));
+    assert!(reason.starts_with("limit_reached(input-rate)"), "{reason}");
+}

@@ -2257,6 +2257,7 @@ impl State {
                 let live = rt.live()?;
                 let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
                 let report = self.reporting(client, block)?;
+                self.check_input_rate(client, data.len())?;
                 return Ok(Outcome::Write(PtyWrite {
                     pty,
                     revoke,
@@ -2621,10 +2622,16 @@ impl State {
         checked.map_err(|limit| self.limited(client, limit))
     }
 
-    /// Whether `client`'s principal may start another block (C23): the
-    /// server's total, and the blocks in sessions that principal created.
-    fn check_block_limit(&mut self, client: ClientId) -> Result<(), Refusal> {
-        let me = self.mux.client(client).map(|c| c.principal().clone());
+    /// Whether `session` may take another block (C23): the server's total,
+    /// and the quota of the principal that created `session`, whose count
+    /// the new block raises whoever asks (a guest in another's session
+    /// spends the session owner's share, not a share of its own).
+    fn check_block_limit(
+        &mut self,
+        client: ClientId,
+        session: rusty_mux_core::SessionId,
+    ) -> Result<(), Refusal> {
+        let me = self.mux.session(session).and_then(|s| s.creator().cloned());
         let mine = self
             .blocks
             .keys()
@@ -2850,13 +2857,13 @@ impl State {
             return Err(String::from("the server is stopping").into());
         }
         validate_size(size)?;
-        self.check_block_limit(client)?;
-        let config = launched(&self.config, launch)?;
         let session = self
             .mux
             .window(window)
             .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
             .session();
+        self.check_block_limit(client, session)?;
+        let config = launched(&self.config, launch)?;
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
         // The program starts in the very directory the workspace holds: the
