@@ -328,6 +328,13 @@ impl Features {
     /// [`Features::WORKSPACE_STATUS`] and [`Features::WORKSPACE`] too.
     pub const WORKSPACE_ATTRIBUTION: Self = Self(1 << 59);
 
+    /// Client actions (C44): [`Message::SetActions`] tells the server which
+    /// named actions this client can run, [`Message::ListActions`] reads
+    /// another client's, and [`Message::RunAction`] asks it to run one,
+    /// which it hears as [`Message::ActionRun`]. Bits 60 and 61 are other
+    /// capabilities'.
+    pub const CLIENT_ACTIONS: Self = Self(1 << 62);
+
     /// The block methods `terminal.prompts` and `terminal.find` (C55): the
     /// rows where the shell's prompts started (OSC 133/633 `A`) and the rows
     /// holding a text, over the block's scrollback and screen. They travel as
@@ -450,6 +457,7 @@ const NAMES: &[(Features, &str)] = &[
         Features::WORKSPACE_ATTRIBUTION,
         "which block changed a workspace file",
     ),
+    (Features::CLIENT_ACTIONS, "client actions"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -1117,6 +1125,33 @@ pub enum Message {
         req: u64,
         id: String,
     },
+    /// Tells the server the actions this client can run, replacing any told
+    /// before (C44): names of 1 to 64 bytes of `a-z`, `0-9` and `-`, at
+    /// most 128, unique. Done once stored; it goes with the client's
+    /// connection. Negotiated with [`Features::CLIENT_ACTIONS`].
+    SetActions {
+        req: u64,
+        actions: Vec<String>,
+    },
+    /// Lists the actions `client` told the server, one name per line, as
+    /// [`Message::Text`]. Refused for a client of another account unless
+    /// the sender is the server's own account. Negotiated with
+    /// [`Features::CLIENT_ACTIONS`].
+    ListActions {
+        req: u64,
+        client: ClientId,
+    },
+    /// Asks `client` to run `action`, one it listed (C44). Done once it is
+    /// sent: the client hears [`Message::ActionRun`] and decides for
+    /// itself. Refused for an action the client didn't list, a client of
+    /// another account (unless the sender is the server's own account),
+    /// the sender itself, and past the sender's rate limit. Negotiated
+    /// with [`Features::CLIENT_ACTIONS`].
+    RunAction {
+        req: u64,
+        client: ClientId,
+        action: String,
+    },
     // Server to client.
     /// With [`Features::EVENT_SEQ`], `cursor` is where this client's event
     /// stream starts: events after it follow, the replayed ones first. It
@@ -1244,6 +1279,13 @@ pub enum Message {
         session: SessionId,
         by: ClientId,
     },
+    /// Client `by` asks this client to run `action`, one it listed (C44);
+    /// never an event, never replayed after a reconnect. Negotiated with
+    /// [`Features::CLIENT_ACTIONS`].
+    ActionRun {
+        action: String,
+        by: ClientId,
+    },
     /// The block's [`Echo`] changed, or the client just attached; it
     /// precedes the Output read after the change. Negotiated with
     /// [`Features::ECHO_ACK`].
@@ -1369,6 +1411,8 @@ const ROLE: u32 = 73;
 const CARD: u32 = 74;
 /// A forward's id, the client's choice (C81).
 const FORWARD: u32 = 75;
+/// A client action's name, or the names a client lists, joined by `\n` (C44).
+const ACTION: u32 = 79;
 /// Bytes of credit a [`Message::ForwardAck`] gives back.
 const CREDIT: u32 = 76;
 /// An archive record's id (C84).
@@ -1379,8 +1423,8 @@ const WORKSPACE_OF: u32 = 78;
 const FLOATS: u32 = 67;
 /// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
 const TOP: u32 = 68;
-// IDs 1..=ARCHIVE are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = WORKSPACE_OF as usize;
+// IDs 1..=ACTION are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = ACTION as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1432,6 +1476,9 @@ mod ty {
     pub const ARCHIVE_BLOCK: u8 = 0x31;
     pub const ARCHIVE_LIST: u8 = 0x32;
     pub const ARCHIVE_SHOW: u8 = 0x33;
+    pub const SET_ACTIONS: u8 = 0x35;
+    pub const LIST_ACTIONS: u8 = 0x36;
+    pub const RUN_ACTION: u8 = 0x37;
     pub const PLACE_FLOAT: u8 = 0x2e;
     pub const STACK_FLOAT: u8 = 0x2f;
     pub const WELCOME: u8 = 0x81;
@@ -1452,6 +1499,7 @@ mod ty {
     pub const HISTORY: u8 = 0x90;
     pub const CLIPBOARD_READ: u8 = 0x91;
     pub const SESSION_SHOWN: u8 = 0x92;
+    pub const ACTION_RUN: u8 = 0x93;
 }
 
 impl Message {
@@ -1643,6 +1691,25 @@ impl Message {
                 out.varint(REQ, *req).bytes(ARCHIVE, id.as_bytes());
                 ty::ARCHIVE_SHOW
             }
+            M::SetActions { req, actions } => {
+                out.varint(REQ, *req)
+                    .bytes(ACTION, actions.join("\n").as_bytes());
+                ty::SET_ACTIONS
+            }
+            M::ListActions { req, client } => {
+                out.varint(REQ, *req).uuid(CLIENT, client.uuid());
+                ty::LIST_ACTIONS
+            }
+            M::RunAction {
+                req,
+                client,
+                action,
+            } => {
+                out.varint(REQ, *req)
+                    .uuid(CLIENT, client.uuid())
+                    .bytes(ACTION, action.as_bytes());
+                ty::RUN_ACTION
+            }
             M::ShowSession { req, session, to } => {
                 out.varint(REQ, *req).uuid(SESSION, session.uuid());
                 match to {
@@ -1800,6 +1867,10 @@ impl Message {
             M::SessionShown { session, by } => {
                 out.uuid(SESSION, session.uuid()).uuid(CLIENT, by.uuid());
                 ty::SESSION_SHOWN
+            }
+            M::ActionRun { action, by } => {
+                out.bytes(ACTION, action.as_bytes()).uuid(CLIENT, by.uuid());
+                ty::ACTION_RUN
             }
             M::ClipboardRead { block, selection } => {
                 out.uuid(BLOCK, block.uuid())
@@ -2068,6 +2139,29 @@ impl Message {
                     (None, Some(1)) => ShowTo::Others,
                     _ => return Err(f.invalid(EVERY)),
                 },
+            },
+            ty::SET_ACTIONS => M::SetActions {
+                req: f.varint(REQ)?,
+                // No names is no field.
+                actions: f
+                    .opt(ACTION, In::string)?
+                    .filter(|names| !names.is_empty())
+                    .map_or_else(Vec::new, |names| {
+                        names.split('\n').map(str::to_owned).collect()
+                    }),
+            },
+            ty::LIST_ACTIONS => M::ListActions {
+                req: f.varint(REQ)?,
+                client: client(&f, CLIENT)?,
+            },
+            ty::RUN_ACTION => M::RunAction {
+                req: f.varint(REQ)?,
+                client: client(&f, CLIENT)?,
+                action: f.string(ACTION)?,
+            },
+            ty::ACTION_RUN => M::ActionRun {
+                action: f.string(ACTION)?,
+                by: client(&f, CLIENT)?,
             },
             ty::SESSION_SHOWN => M::SessionShown {
                 session: session(&f, SESSION)?,

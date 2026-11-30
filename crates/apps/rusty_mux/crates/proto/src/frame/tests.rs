@@ -531,6 +531,27 @@ fn every_message_round_trips() {
             session,
             by: ClientId::from_uuid(Uuid::new_v4()),
         },
+        Message::SetActions {
+            req: 36,
+            actions: vec!["zoom".into(), "open-switcher".into()],
+        },
+        Message::SetActions {
+            req: 37,
+            actions: Vec::new(),
+        },
+        Message::ListActions {
+            req: 38,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+        },
+        Message::RunAction {
+            req: 39,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            action: "zoom".into(),
+        },
+        Message::ActionRun {
+            action: "zoom".into(),
+            by: ClientId::from_uuid(Uuid::new_v4()),
+        },
         Message::ClipboardReply {
             req: 27,
             block,

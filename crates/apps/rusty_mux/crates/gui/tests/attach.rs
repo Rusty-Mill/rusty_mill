@@ -1451,6 +1451,90 @@ fn a_window_asks_another_to_show_a_session_and_the_asked_hears_who() {
 }
 
 #[test]
+fn another_client_lists_the_windows_actions_and_asks_it_to_run_one() {
+    let socket = start_server();
+    let window = attach(&socket, None).expect("window");
+    let (tx, outs) = channel();
+    let events = window.events;
+    std::thread::spawn(move || events.run(|out| tx.send(out).is_ok()));
+
+    let features = CONTROL
+        .union(Features::LABELS)
+        .union(Features::CLIENT_ACTIONS);
+    let mut tool = control_with(&socket, features);
+    let mut req = Requests {
+        conn: &mut tool,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    // The window is the one client the server can ask to show a session.
+    let id = req
+        .call(|req| Message::List { req })
+        .expect("list")
+        .iter()
+        .find_map(|m| match m {
+            Message::Entry {
+                entry:
+                    Entry::Client {
+                        client,
+                        showable: Some(true),
+                        ..
+                    },
+                ..
+            } => Some(*client),
+            _ => None,
+        })
+        .expect("the window is a client");
+    // It tells the server its actions as it starts following.
+    let deadline = Instant::now() + PATIENCE;
+    let told = loop {
+        let n = 900;
+        req.conn
+            .send(&Message::ListActions { req: n, client: id })
+            .expect("send");
+        let text = loop {
+            match req.conn.recv().expect("an answer") {
+                Message::Text { req: r, text } if r == n => break text,
+                Message::Failed { req: r, reason, .. } if r == n => panic!("{reason}"),
+                _ => {}
+            }
+        };
+        if !text.is_empty() || Instant::now() > deadline {
+            break text;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let names: Vec<&str> = told.lines().collect();
+    assert!(
+        names.contains(&"zoom") && names.contains(&"switcher"),
+        "{told}"
+    );
+    assert_eq!(names, rusty_term::gui::source::action_names());
+
+    req.call(|req| Message::RunAction {
+        req,
+        client: id,
+        action: "zoom".into(),
+    })
+    .expect("asked");
+    assert_eq!(
+        next_out(&outs, |o| matches!(o, Out::Action(_))),
+        Out::Action("zoom".into())
+    );
+    // A name the window never told is refused by the server.
+    assert!(
+        req.call(|req| Message::RunAction {
+            req,
+            client: id,
+            action: "quit".into(),
+        })
+        .is_err()
+    );
+}
+
+#[test]
 fn a_file_is_sent_to_the_blocks_host_once_the_pane_holds_the_lease() {
     let state = std::env::temp_dir().join(format!("rusty-mux-gui-up-{}", std::process::id()));
     std::fs::create_dir_all(&state).expect("mkdir");
