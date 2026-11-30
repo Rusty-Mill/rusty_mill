@@ -1,6 +1,6 @@
 # Pair a device by QR code (C57, card #686): design note
 
-Status: Proposed. Nothing is built. Owner gates before code: arc 5 go and this row's go,
+Status: Proposed; PQ1-PQ3 answered. Nothing is built. Owner gates before code: arc 5 go and this row's go,
 the QR encoder choice (PQ2), and card #276's manual tailnet check (the board refuses the
 card until #276 is Done). Labels P1-P6 and PQ1-PQ3 below are provisional, not pack
 IDs: other open PRs overlap the numbers D391-D396 and Q112+, so the pack's expert maps them
@@ -98,9 +98,10 @@ principal on the server, with no password and no manual allowlist edit.
 
 ## Questions for Nano
 
-- **PQ1.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed
-  (recommended), or also a returned device-specific credential (needs a wire message, an
-  owner gate)?
-- **PQ2.** First-party QR encoder (recommended, no dependency) or the `qrcode` crate
-  (new dependency, owner gate)?
-- **PQ3.** Default token lifetime 5 minutes, maximum 1 hour (recommended)?
+Answered "recommend" to all three (2026-11-30, project thread cmsg_014f6o52E2iAAAgMm9v8hh1wFKzm2mz61NBR4hbMnXq8d3, replying to the recommendations in the same thread). The pack's expert maps PQ1-PQ3 to real IDs.
+
+- **PQ1.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed. No returned device-specific credential, so no wire change.
+- **PQ2.** First-party QR encoder, no dependency.
+- **PQ3.** Default token lifetime 5 minutes, maximum 1 hour.
+
+Still gated before code: card #276 (manual tailnet check) and the arc 5 go for this row.
