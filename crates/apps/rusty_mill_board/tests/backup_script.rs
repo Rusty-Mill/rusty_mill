@@ -291,7 +291,10 @@ fn a_destination_that_is_not_visible_is_waited_for_then_refused() {
     ];
     ok(&rig.run("ship", 1, None, &slow));
     t.join().expect("thread");
-    assert!(!pairs(&late.join(host())).is_empty(), "shipped once visible");
+    assert!(
+        !pairs(&late.join(host())).is_empty(),
+        "shipped once visible"
+    );
 }
 
 #[test]
