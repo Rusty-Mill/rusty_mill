@@ -155,8 +155,11 @@ fn reattach_after_more_than_four_mib_of_real_pty_output() {
     // A verbose command must not consume an attach lifetime budget. The test
     // uses local commands only and waits for actual PTY output completion.
     if cfg!(windows) {
-        let line = "x".repeat(78);
-        let cmd = format!("(for /l %i in (1,1,70000) do @echo {line}) & echo BIG_^DONE\r");
+        // Long lines: cmd's per-iteration cost dominates, so 2,800 x 2 KB
+        // (5.6 MB) is far faster than 70,000 short lines were (16 s, against
+        // a 20 s patience, and it timed out in the merge queue).
+        let line = "x".repeat(2000);
+        let cmd = format!("(for /l %i in (1,1,2800) do @echo {line}) & echo BIG_^DONE\r");
         a.input(block, cmd.as_bytes());
     } else {
         a.input(
