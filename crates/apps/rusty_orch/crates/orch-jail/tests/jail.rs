@@ -644,7 +644,7 @@ fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
     let mut fx = Fixture::new("signal");
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
-        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
     };
     let spec = fx.write_spec(&cgroup);
     let json = std::fs::read_to_string(&spec).unwrap();
