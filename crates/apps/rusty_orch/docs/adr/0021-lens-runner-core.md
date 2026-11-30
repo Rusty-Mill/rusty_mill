@@ -56,5 +56,12 @@ providers and posts.
   what a lens that cannot read the candidate sees. The in-flight term is 0
   while `round` runs one job at a time. The shadow report carries job
   keys only; per-claim values for weight tuning come with the shadow
-  records. Shadow and question records, `--policy`/`--shadow` and
-  `lens shadow` come in the next #596 slice.
+  records.
+- `lens run --policy`/`--shadow` take `event` or `value:<N>` (D299); one
+  instance of each lives for the run, so a value policy's aging is shared
+  by every lens and forgotten at exit, like the breaker's window. With a
+  shadow, each round saves a `ShadowRecord::v1` row (D300: what ran, what
+  the shadow picked, every card's value) before the lens state, and a
+  failed save ends the run. `lens shadow` reads them back as one JSON line
+  of divergence counts and value percentiles (D301). Question records
+  come with "the board asks" (D302).

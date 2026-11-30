@@ -12,6 +12,7 @@
 //!   budget).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::num::NonZeroUsize;
 
 use rusty_bbp::MsgId;
@@ -88,6 +89,49 @@ impl Policy for ValueDriven {
         jobs.retain(|j| order.contains_key(&j.key.claim));
         jobs.sort_by_key(|j| order.get(&j.key.claim).copied());
         jobs
+    }
+}
+
+/// A policy as `lens run --policy`/`--shadow` names it (D299): `event`, or
+/// `value:<N>` for [`ValueDriven`] over the top N claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicySpec {
+    Event,
+    Value(NonZeroUsize),
+}
+
+impl PolicySpec {
+    /// Parse `event` or `value:<N>` with N at least 1.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the text when it is neither.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text == "event" {
+            return Ok(Self::Event);
+        }
+        text.strip_prefix("value:")
+            .and_then(|n| n.parse::<NonZeroUsize>().ok())
+            .map(Self::Value)
+            .ok_or_else(|| format!("policy {text:?} is not `event` or `value:<N>` with N >= 1"))
+    }
+
+    /// A fresh policy of this kind; a value policy starts with nothing
+    /// waited.
+    pub fn build(self) -> Box<dyn Policy> {
+        match self {
+            Self::Event => Box::new(EventDriven),
+            Self::Value(n) => Box::new(ValueDriven::new(n)),
+        }
+    }
+}
+
+impl fmt::Display for PolicySpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Event => f.write_str("event"),
+            Self::Value(n) => write!(f, "value:{n}"),
+        }
     }
 }
 
@@ -184,5 +228,20 @@ mod tests {
             .collect();
         assert_eq!(picks[0], [2]);
         assert!(picks.iter().any(|p| p == &[1]), "{picks:?}");
+    }
+
+    #[test]
+    fn specs_parse_print_and_refuse() {
+        assert_eq!(PolicySpec::parse("event"), Ok(PolicySpec::Event));
+        let three = PolicySpec::parse("value:3").expect("value:3");
+        assert_eq!(three, PolicySpec::Value(NonZeroUsize::new(3).expect("3")));
+        assert_eq!(three.to_string(), "value:3");
+        assert_eq!(PolicySpec::Event.to_string(), "event");
+        for bad in [
+            "", "value", "value:", "value:0", "value:-1", "value:x", "Event", "loop",
+        ] {
+            let err = PolicySpec::parse(bad).expect_err(bad);
+            assert!(err.contains(&format!("{bad:?}")), "{err}");
+        }
     }
 }
