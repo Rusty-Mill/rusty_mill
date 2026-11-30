@@ -150,10 +150,22 @@ pub fn pass(
         .filter(|l| !covered.contains(&l.hash()))
         .collect();
     let prefix = raw_prefix(&text, lens.rules, lens.prompt);
+    let brief_only = lens.survey.brief_providers(&lens.config.providers);
+    for p in lens
+        .survey
+        .providers
+        .iter()
+        .filter(|p| !brief_only.contains(p))
+    {
+        let _ = writeln!(
+            log,
+            "survey: {p} skipped for the intent-line call: it can't run tool-less"
+        );
+    }
     if !owed.is_empty() {
         let body = lines_body(&owed);
         let call = Call {
-            providers: &lens.survey.providers,
+            providers: &brief_only,
             tools: Tools::None,
             prefix: &prefix,
             body: &body,
@@ -709,6 +721,13 @@ mod tests {
         assert_eq!(out.taints.of(MsgId(101)), Some(DataClass::Sensitive));
         assert_eq!(out.saved, 1);
         assert!(out.log.contains("posted 2 claims"), "{}", out.log);
+        assert!(
+            out.log
+                .contains("codex skipped for the intent-line call: it can't run tool-less"),
+            "{}",
+            out.log
+        );
+        assert!(models.asked.iter().all(|(who, ..)| who != &id("codex")));
     }
 
     #[test]
