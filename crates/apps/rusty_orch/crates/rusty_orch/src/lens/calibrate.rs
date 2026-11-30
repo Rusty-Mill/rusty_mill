@@ -407,7 +407,10 @@ fn id(v: &Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orch_lens::calibrate::{Horizon, Outcome, GRACE_MS, HORIZON_MS};
+    use orch_lens::calibrate::{Horizon, Outcome};
+    #[cfg(unix)]
+    use orch_lens::calibrate::{GRACE_MS, HORIZON_MS};
+    #[cfg(unix)]
     use std::path::Path;
 
     fn args(a: &[&str]) -> Vec<String> {
