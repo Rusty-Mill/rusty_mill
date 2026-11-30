@@ -37,13 +37,20 @@ principal on the server, with no password and no manual allowlist edit.
      principal (`ts:LOGIN` or `ts-node:NAME`) to the allowlist as `NAME`, consumes the
      token, and serves the connection. The durable credential is the tailnet identity, so
      nothing secret is returned to the device.
+   - **Scope is the identity, not the device.** An untagged phone is named `ts:LOGIN`, the
+     user's login, so pairing admits every device of that login and revoking it removes
+     them all. Only a tagged node (`ts-node:NAME`) is device-scoped. The pairing step
+     therefore says which it grants before the token is made: `pair NAME` prints "admits
+     ts:LOGIN (all devices of this login)" or "admits ts-node:NAME (this node only)", and the
+     owner must confirm with `--yes`. Device-scoped pairing for an untagged phone needs a
+     device-specific credential (Q112 option 2, a wire change).
    - **TLS token listener.** A pairing token is a `token:NAME` that expires. It cannot be
      single-use there, since the device needs a durable secret and returning one needs a
      wire message. Left out of slice 1 (Q112).
 4. **Single use, expiry, revocation (D394).** The server compares in constant time, deletes
    the entry on first success or at expiry, and allows 3 bad tokens per source before a
    5-minute hold. `rusty-mux-ctl pair list|revoke NAME` shows pending tokens; `paired
-   list|revoke NAME` removes a paired device's allowlist line, and a SIGHUP reload closes
+   list|revoke NAME` removes a paired principal's allowlist line (every device of that login), and a SIGHUP reload closes
    its connections (as for any allowlist change).
 5. **Allowlist file (D395).** Paired lines go in a separate `paired` file the server writes
    (the operator's `ALLOW` file stays hand-edited and is never rewritten). It is read with
@@ -55,9 +62,12 @@ principal on the server, with no password and no manual allowlist edit.
 ## Threat model
 
 - A photographed or shoulder-surfed QR is usable only until it expires or is used once;
-  the first scan wins, so a second device is refused and the owner sees `pair list` empty.
+  the first scan wins and a later scan of the same token is refused. A different device of an
+  already admitted login needs no token at all (see scope above).
 - A peer on the tailnet who is not in the allowlist can only try 3 tokens per source.
-- A paired device has the power of its allowlist entry, no more (D232): its own blocks.
+- Admission is account-level power: blocks run as the server's account, so the enrollment
+  consent discloses this, as shared mode does (SHARED-MODE, D232). Block ownership and attach
+  limits are not account isolation.
 - Out of scope: a hostile local root, and a phone that is already compromised.
 
 ## Slices
@@ -69,8 +79,9 @@ principal on the server, with no password and no manual allowlist edit.
 
 ## Questions for Nano
 
-- **Q112.** Tailnet-identity pairing only (recommended), or also a returned credential for
-  the TLS listener (needs a wire message, an owner gate)?
+- **Q112.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed
+  (recommended), or also a returned device-specific credential (needs a wire message, an
+  owner gate)?
 - **Q113.** First-party QR encoder (recommended, no dependency) or the `qrcode` crate
   (new dependency, owner gate)?
 - **Q114.** Default token lifetime 5 minutes, maximum 1 hour (recommended)?
