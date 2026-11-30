@@ -23,8 +23,16 @@ with red seed tests written in a separate seed task (D290).
 
 ```json
 "survey": { "id": "survey", "prompt": "lenses/survey.md", "providers": ["…"], "max_claims": 10,
-            "collect": ["cargo", "test", "--", "--list"] }
+            "collect": ["…", "{path}"] }
 ```
+
+`collect` is the **listing** argv that orch runs itself at the seal (D296). `{path}` is replaced
+by one test file, or by `tests/frozen` for the whole set. The command must exit 0 and print one
+test id per line: non-empty, no duplicates, nothing else on stdout. For Rust it is a wrapper that
+maps the file to its test target and runs `cargo test --test <target> -- --list`; for the dedup
+seam tests it is the seam test runner's list mode. It is not the seed
+task's compile-only `build-tests` profile (below), which runs no listing and proves nothing about
+collection.
 
 No lens `kind` key (GOLDFISH-REVIEW M6): Survey is a pass outside the scheduler, so it never
 enters `lens_states`. Its `id` is its own BBP role, distinct from every ordinary lens id.
@@ -75,9 +83,10 @@ gets a seed task". This is the design's reading, not Nano's words.
 `--base` at the real task's intended base: the intent commit for greenfield (D266), the existing
 base for brownfield. Its frozen profile set:
 - `protected` = `tests/frozen/**`;
-- `collect`: compiles the tests and lists them without running them (Rust: `cargo test --no-run`).
-  It is green at base. A tests claim's candidate fails it only if its tests don't build, so D30
-  holds without blocking red-by-design tests;
+- `build-tests`: **compile only**, no listing and no run (Rust: `cargo test --no-run`). It is
+  green at base. A tests claim's candidate fails it only if its tests don't build, so D30 holds
+  without blocking red-by-design tests. It is a runner profile; collection is `survey.collect`,
+  which orch runs (step 3.4);
 - `suite:base` (brownfield only): the base-behaviour tests. They must pass at base, since they
   characterise it.
 
@@ -97,13 +106,32 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
    apply together fail closed. The manifest holds the accepted claim and candidate ids, plus
    `(path, sha256)` of **every** file matching `protected` in the seal tree, so modifications
    and deletions count, not only additions.
-4. **Non-empty and collected.** The manifest has at least one test file, and every accepted
-   claim has at least one collected test. A runner report can't show this: `ProfileResult` holds
-   only `name`, `exit_code` and `failed` (`rusty_bbp/src/record.rs`), so zero tests looks like a
-   pass, and test code can print into the `log` artifact. Decided (D296): orch runs `survey.collect`
-   itself, read-only and sandboxed on the seal tree, as it does alien probes (D96).
+4. **Collected, per claim (D296).** A runner report can't show collection: `ProfileResult` holds
+   only `name`, `exit_code` and `failed` (`rusty_bbp/src/record.rs`). So orch runs `survey.collect`
+   itself, read-only and sandboxed on the seal tree, as it does alien probes (D96). Binding is by
+   file, through BBP data alone:
+   - **File map.** Each file under `tests/frozen/**` that differs from `baseline` maps to the one
+     accepted claim whose current candidate's **own** diffs add or change it. Own diffs are the
+     ones first stored with that candidate, not diffs it lists from another accepted claim.
+   - **Per-file listing.** orch runs `collect` once per mapped file. Those ids belong to that
+     file's claim.
+   - **Whole listing.** orch runs `collect` once on `tests/frozen`, and once on `baseline` for
+     brownfield. The seal-tree ids minus the baseline ids must equal the union of the per-file
+     ids.
+   - The seal records the `(claim, file, test id)` triples in the seal report and the manifest
+     digest.
 
-Every failure fails closed: no seal, and the real task can't be opened from it.
+   Why by file: listing each candidate alone, against `baseline`, double-counts any candidate
+   that lists another claim's diffs. Ids that carry no path can't be traced by name. The file
+   map comes straight from stored diffs, which no lens or builder can rewrite.
+
+Every failure fails closed: no seal, and the real task can't be opened from it. That includes,
+for collection:
+- an accepted claim whose mapped files list zero tests;
+- a changed file touched by the own diffs of two candidates, or of none;
+- a new id in the whole listing that is missing from every per-file listing (unmapped);
+- an id listed under two files or two claims;
+- a listing that exits non-zero, times out, or prints empty or duplicate lines.
 
 **4. Land the seal.** `rusty_orch lens seal --task <task>-seed --repo R` re-runs step 3. It then
 writes one commit, `baseline` plus the manifest's diffs, on the branch `seed/<task>` in the
@@ -119,7 +147,8 @@ with `bbp open --base <that commit>`.
   `base_test_changed` (D86).
 - Design candidates must turn `suite:intent` green to be accepted (D30). This is intended.
 - At the first design-builder admission, orch checks that `baseline` is a sealed seed commit:
-  its protected tree equals a seal manifest. A real task opened on an unsealed base gets no
+  its protected tree equals a seal manifest, and re-running `collect` on it gives the sealed
+  `(file, test id)` set. Any difference fails closed. A real task opened on an unsealed base gets no
   design builders.
 - The real task runs no Survey pass, because its lines are already covered in the seed task.
 
