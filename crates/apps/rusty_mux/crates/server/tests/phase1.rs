@@ -164,7 +164,10 @@ fn reattach_after_more_than_four_mib_of_real_pty_output() {
             b"head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nBIG_%s\\n' DONE\r",
         );
     }
-    a.wait_for(block, "BIG_DONE");
+    // As text: `cmd.exe` also puts the command (carets dropped) in the window
+    // title, which must not count as the flood being done.
+    a.wait_for_text(block, "BIG_DONE");
+    assert!(a.output(block).len() > 4 << 20, "the flood must pass 4 MiB");
     let mut b = Client::connect(&path);
     let mut c = Client::connect(&path);
     c.request(|req| Message::Attach { req, block });
