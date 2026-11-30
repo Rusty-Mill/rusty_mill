@@ -7,7 +7,7 @@
 //! cgroup, keeps only fds 0-4, then confines itself with rusty_sandbox
 //! (Landlock, seccomp refusing every socket but IPv4/IPv6, rlimits) and
 //! execs the agent. Before that it moves into its own user, mount, IPC and
-//! UTS namespaces, whose root holds only the spec's roots ([`ns`], #1412);
+//! UTS and PID namespaces, whose root holds only the spec's roots ([`ns`], #1412);
 //! the rest of the #726 layers come later behind the same file (D107).
 
 //!
@@ -24,6 +24,9 @@ pub mod launch;
 
 #[cfg(target_os = "linux")]
 pub mod ns;
+
+#[cfg(target_os = "linux")]
+pub mod init;
 
 #[cfg(target_os = "linux")]
 pub use spec::{Bind, FileLimits, FileToken, JailFile, JailSpec, Resolved, Token, CGROUP_ROOT};

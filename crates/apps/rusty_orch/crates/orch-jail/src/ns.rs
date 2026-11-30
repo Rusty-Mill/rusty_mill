@@ -1,6 +1,6 @@
 //! The jail's namespaces (LEL #1412; 726-sandbox-design.md §9 step 1).
 //!
-//! `lel-jail` moves into new user, mount, IPC and UTS namespaces and makes
+//! `lel-jail` moves into new user, mount, IPC, UTS and PID namespaces and makes
 //! a root that holds only its roots and the cwd, each bound from the object
 //! it pinned and checked, at the path it resolved to. Nothing else exists
 //! inside, so the mux socket's path, the token file and orch's signing key
@@ -8,9 +8,9 @@
 //! and seccomp still decide what the agent may do with what it sees (D107).
 //!
 //! The user namespace maps only this user, to itself, so files keep their
-//! owners. The network stays the host's until gateway-only egress lands
-//! with its model route (D290); a PID namespace needs an init to reap and
-//! forward signals and is a slice of its own.
+//! owners. The PID namespace takes effect from the next child on, which
+//! [`crate::init::split`] makes. The network stays the host's until
+//! gateway-only egress lands with its model route (D290).
 
 use std::ffi::CString;
 use std::os::fd::IntoRawFd;
@@ -19,8 +19,9 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use rusty_libc::mount::{
-    mount, pivot_root, umount2, unshare, CLONE_NEWIPC, CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWUTS,
-    MNT_DETACH, MS_BIND, MS_NODEV, MS_NOSUID, MS_PRIVATE, MS_RDONLY, MS_REC, MS_REMOUNT,
+    mount, pivot_root, umount2, unshare, CLONE_NEWIPC, CLONE_NEWNS, CLONE_NEWPID, CLONE_NEWUSER,
+    CLONE_NEWUTS, MNT_DETACH, MS_BIND, MS_NODEV, MS_NOSUID, MS_PRIVATE, MS_RDONLY, MS_REC,
+    MS_REMOUNT,
 };
 
 use crate::spec::Bind;
@@ -55,8 +56,8 @@ fn enter() -> Result<(), String> {
         rusty_libc::process::geteuid(),
         rusty_libc::process::getegid(),
     );
-    unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS)
-        .map_err(|e| failed("creating the user, mount, IPC and UTS namespaces", e))?;
+    unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID)
+        .map_err(|e| failed("creating the user, mount, IPC, UTS and PID namespaces", e))?;
     write("/proc/self/setgroups", "deny")?;
     write("/proc/self/uid_map", &format!("{uid} {uid} 1"))?;
     write("/proc/self/gid_map", &format!("{gid} {gid} 1"))?;

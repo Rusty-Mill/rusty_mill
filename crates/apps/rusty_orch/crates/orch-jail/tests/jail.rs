@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -17,7 +17,7 @@ const PROBE: &str = "LEL_JAIL_PROBE";
 /// root: the probe reports whether it exists.
 const MUX_DIR: &str = "LEL_JAIL_MUX_DIR";
 /// The namespaces the probe reports, by `/proc/self/ns` name.
-const NAMESPACES: [&str; 5] = ["user", "mnt", "ipc", "uts", "net"];
+const NAMESPACES: [&str; 6] = ["user", "mnt", "ipc", "uts", "pid", "net"];
 
 fn cwd() -> String {
     std::env::current_dir().map_or_else(|e| format!("error: {e}"), |d| d.display().to_string())
@@ -62,6 +62,7 @@ fn probe() {
         exists(std::ffi::OsStr::new(&format!("{}/../tokens/c-1", cwd())))
     );
     println!("cwd={}", cwd());
+    println!("pid={}", std::process::id());
     for ns in NAMESPACES {
         let link = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap_or_default();
         println!("ns.{ns}={}", link.display());
@@ -261,7 +262,23 @@ fn run_jail(spec: &Path, fds: &[i32]) -> Output {
 }
 
 /// Runs `command` as the mux would run the launcher (see [`run_jail`]).
-fn run_launcher(mut command: Command, fds: &[i32]) -> Output {
+fn run_launcher(command: Command, fds: &[i32]) -> Output {
+    spawn_launcher(command, fds).wait_with_output().unwrap()
+}
+
+/// Starts `command` as the mux would start the launcher, in a process
+/// group of its own as a mux block is.
+fn spawn_launcher(command: Command, fds: &[i32]) -> std::process::Child {
+    spawn_launcher_on(command, fds, None)
+}
+
+/// [`spawn_launcher`], but with `tty` set the launcher leads a session of
+/// its own with that terminal as its controlling terminal, as under the mux.
+fn spawn_launcher_on(
+    mut command: Command,
+    fds: &[i32],
+    tty: Option<std::ffi::CString>,
+) -> std::process::Child {
     use rusty_libc::fd::{close, dup2, fcntl, F_DUPFD_CLOEXEC, F_GETFD};
     let stray = File::open("/dev/null").unwrap();
     let held: Vec<i32> = [3, 4, 7]
@@ -276,6 +293,7 @@ fn run_launcher(mut command: Command, fds: &[i32]) -> Output {
     let fds: Vec<i32> = fds.iter().copied().map(high).collect();
     let stray_fd = high(stray.as_raw_fd());
     let sources = fds.clone();
+    let tty_is_none = tty.is_none();
     command.env("RUSTY_MUX_SOCKET", "/run/user/0/rusty-mux/sock");
     // SAFETY: only raw close/dup2 syscalls run between fork and exec.
     unsafe {
@@ -288,14 +306,25 @@ fn run_launcher(mut command: Command, fds: &[i32]) -> Output {
                 dup2(fd, target).map_err(failed)?;
             }
             dup2(stray_fd, 7).map_err(failed)?;
+            if let Some(tty) = &tty {
+                // A session leader that opens a terminal makes it its own.
+                rusty_libc::process::setsid().map_err(failed)?;
+                rusty_libc::fd::open(tty, rusty_libc::fd::O_RDWR, 0).map_err(failed)?;
+            }
             Ok(())
         });
     }
-    let out = command.output().unwrap();
+    if tty_is_none {
+        command.process_group(0);
+    }
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = command.spawn().unwrap();
     for fd in held.into_iter().chain(fds).chain([stray_fd]) {
         close(fd).unwrap();
     }
-    out
+    child
 }
 
 #[test]
@@ -331,6 +360,8 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
         stdout.contains(&format!("cwd={}\n", work.display())),
         "{log}"
     );
+    // #1412: the agent is PID 2, under the jail's init.
+    assert!(stdout.contains("pid=2\n"), "{log}");
     for ns in NAMESPACES {
         let host = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap();
         let line = format!("ns.{ns}={}\n", host.display());
@@ -620,4 +651,182 @@ fn a_nested_cwd_is_entered_and_named_inside_the_jail() {
         stdout.contains(&format!("cwd={}\n", nested.display())),
         "{log}"
     );
+}
+
+/// #1412: the mux signals a block's whole process group (C76). The
+/// launcher and the jail's init ignore it, so the agent alone gets the
+/// signal, and the launcher exits as the agent did: 128 + SIGTERM.
+#[test]
+fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
+    let _serial = serial();
+    let mut fx = Fixture::new("signal");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
+    };
+    let spec = fx.write_spec(&cgroup);
+    let json = std::fs::read_to_string(&spec).unwrap();
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    let json = json
+        .replace(&format!("{exe:?}"), r#""/usr/bin/sh""#)
+        .replace(
+            r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
+            r#"["-c", "echo started; exec sleep 30"]"#,
+        );
+    std::fs::write(&spec, json).unwrap();
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
+    command.arg(&spec);
+    let mut child = spawn_launcher(command, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    let group = i32::try_from(child.id()).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut first = [0u8; 8];
+    std::io::Read::read_exact(&mut stdout, &mut first).unwrap();
+    assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    rusty_libc::process::killpg(group, rusty_libc::signal::SIGTERM).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(128 + 15), "{status:?} {}", fx.status());
+}
+
+/// Writes a spec whose agent runs `sh -c script`.
+fn shell_spec(fx: &Fixture, cgroup: &Path, script: &str) -> PathBuf {
+    let spec = fx.write_spec(cgroup);
+    let json = std::fs::read_to_string(&spec).unwrap();
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    let json = json
+        .replace(&format!("{exe:?}"), r#""/usr/bin/sh""#)
+        .replace(
+            r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
+            &format!(r#"["-c", {script:?}]"#),
+        );
+    std::fs::write(&spec, json).unwrap();
+    spec
+}
+
+/// Waits up to five seconds for `cgroup` to hold no process.
+fn emptied(cgroup: &Path) -> Result<(), String> {
+    let procs = cgroup.join("cgroup.procs");
+    for _ in 0..500 {
+        let left = std::fs::read_to_string(&procs).map_err(|e| e.to_string())?;
+        if left.trim().is_empty() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Err(format!(
+        "still in {}: {}",
+        procs.display(),
+        std::fs::read_to_string(&procs).unwrap_or_default()
+    ))
+}
+
+/// #1412: the agent leaves an orphan behind and exits 3. The init adopts
+/// the orphan, exits with the agent's status, and the kernel ends the
+/// orphan with the namespace: nothing is left in the block's cgroup.
+#[test]
+fn the_agents_status_comes_back_and_its_orphans_end_with_it() {
+    let _serial = serial();
+    let mut fx = Fixture::new("orphans");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
+    };
+    let spec = shell_spec(&fx, &cgroup, "sh -c 'sleep 30 >/dev/null 2>&1 &'; exit 3");
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let started = std::time::Instant::now();
+    let out = run_jail(&spec, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    assert_eq!(out.status.code(), Some(3), "{:?} {}", out, fx.status());
+    assert!(started.elapsed().as_secs() < 10, "waited for the orphan");
+    emptied(&cgroup).unwrap();
+}
+
+/// #1412: a launcher killed outright takes the init with it
+/// (`PR_SET_PDEATHSIG`), and the init's end takes the agent.
+#[test]
+fn a_killed_launcher_takes_the_jail_with_it() {
+    let _serial = serial();
+    let mut fx = Fixture::new("launcher-killed");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
+    };
+    let spec = shell_spec(&fx, &cgroup, "echo started; exec sleep 30");
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
+    command.arg(&spec);
+    let mut child = spawn_launcher(command, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    let mut first = [0u8; 8];
+    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut first).unwrap();
+    assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    child.kill().unwrap();
+    child.wait().unwrap();
+    emptied(&cgroup).unwrap();
+}
+
+/// #1412: closing the pty's master sends SIGHUP to the session leader
+/// alone, which is now the launcher. It passes the hang-up on, so the agent
+/// ends by it and its status comes back: 128 + SIGHUP.
+#[test]
+fn a_terminal_hang_up_reaches_the_agent() {
+    hang_up_after(true);
+}
+
+/// #1412: a hang-up while the jail is still starting never leaves an agent
+/// running. Before the launcher blocks SIGHUP the hang-up ends it, and with
+/// it the jail; after, it waits until the agent has exec'd and then ends
+/// the agent.
+#[test]
+fn a_hang_up_during_startup_still_reaches_the_agent() {
+    hang_up_after(false);
+}
+
+/// Runs an agent under a pty and closes the master, after the agent says
+/// `started` or straight away, and checks the agent ended by SIGHUP.
+fn hang_up_after(started: bool) {
+    let _serial = serial();
+    let mut fx = Fixture::new("hang-up");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
+    };
+    let spec = shell_spec(&fx, &cgroup, "echo started; exec sleep 30");
+    let (master, slave) = rusty_libc::tty::openpty().unwrap();
+    // SAFETY: openpty just returned both, and nothing else owns them.
+    let (master, slave) = unsafe {
+        use std::os::fd::FromRawFd;
+        (
+            std::os::fd::OwnedFd::from_raw_fd(master),
+            std::os::fd::OwnedFd::from_raw_fd(slave),
+        )
+    };
+    for fd in [&master, &slave] {
+        rusty_libc::fd::fcntl(
+            fd.as_raw_fd(),
+            rusty_libc::fd::F_SETFD,
+            rusty_libc::fd::FD_CLOEXEC,
+        )
+        .unwrap();
+    }
+    let name = std::fs::read_link(format!("/proc/self/fd/{}", slave.as_raw_fd())).unwrap();
+    let tty = std::ffi::CString::new(name.into_os_string().into_encoded_bytes()).unwrap();
+    drop(slave);
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
+    command.arg(&spec);
+    let mut child = spawn_launcher_on(command, &[slot.as_raw_fd(), acp.as_raw_fd()], Some(tty));
+    if started {
+        let mut first = [0u8; 8];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut first).unwrap();
+        assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    }
+    drop(master);
+    let status = child.wait().unwrap();
+    let by_hang_up = status.code() == Some(128 + 1);
+    let launcher_hung_up = !started && status.signal() == Some(1);
+    assert!(by_hang_up || launcher_hung_up, "{status:?} {}", fx.status());
+    emptied(&cgroup).unwrap();
 }

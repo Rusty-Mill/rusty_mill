@@ -6,6 +6,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 ## [Unreleased]
 
 ### Security
+- `lel-jail` PID namespace (Let Em Loose #1412): the launcher forks the namespace's init (PID 1), which forks the agent (PID 2), reaps orphans and exits with the agent's status. The launcher exits with that status too (code, or 128 + signal). The launcher and the init ignore SIGHUP, SIGINT, SIGQUIT, SIGTERM and SIGTSTP, so the mux's group signals and a Ctrl-C reach the agent alone; the agent restores the defaults before exec. The init dies with the launcher (`PR_SET_PDEATHSIG`).
 - `lel-jail` namespaces (Let Em Loose #1412 S1, D290): after its checks it enters new user (only the launching user, mapped to itself), mount, IPC and UTS namespaces, and pivots into a read-only tmpfs root. That root holds each root and the cwd, bound from the pinned object at the path it resolved to, and only if that path still holds the same device and inode, so a swap after the check refuses the launch. It also holds links for names that resolved elsewhere, and `/proc`. Nothing else exists inside: not the mux socket, the token or orch's signing key. The agent's cwd is its bound directory's name, and the status file is written through a handle. No `jail.json` change. It fails closed where unprivileged user namespaces are refused. No network or PID namespace yet. New `rusty_libc::mount`.
 
 ### Added

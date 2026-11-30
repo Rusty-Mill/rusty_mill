@@ -4,6 +4,18 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## The jailed agent gets its own process tree
+**2026-11-30**
+
+- The agent now runs as PID 2 in its own PID namespace, under a small
+  init that cleans up after it. Its process IDs are its own, but `/proc`
+  is still the host's, so a jail that lists `/proc` as a root shows host
+  processes there.
+- `term`, Ctrl-C and hang-ups still reach the agent, and its exit status
+  comes back to the mux as before.
+
+---
+
 ## The agent jail shows only its own roots
 **2026-11-30**
 
