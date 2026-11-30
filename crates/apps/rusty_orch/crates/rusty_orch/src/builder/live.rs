@@ -81,6 +81,9 @@ pub fn run(o: &Options) -> Result<String, String> {
             )
         })?;
     if seal::gated(&config, &card.domains) {
+        // The recompute's scratch lives under the state dir, which a fresh
+        // `--state` has not created yet (#2049 review).
+        std::fs::create_dir_all(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
         let brief = seat.brief()?;
         seal::admission(&seal_options(o), &config, &base, &brief)?;
     }

@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use orch_lens::config::Survey;
 use orch_lens::frozen::Frozen;
@@ -157,8 +158,9 @@ pub fn recompute(o: &Options, config: &LensConfig, scratch: &str) -> Result<Seal
     let root = std::fs::canonicalize(&o.state)
         .map_err(|e| format!("{}: {e}", o.state.display()))?
         .join("seal");
+    let sandbox = root.join(format!("{scratch}-sandbox"));
     let lister = Sandboxed {
-        exec: NoNet::current(&root.join(format!("{scratch}-sandbox")))?,
+        exec: NoNet::current(&sandbox)?,
         toolchain: Toolchain::detect()?,
         survey: &survey,
     };
@@ -169,7 +171,24 @@ pub fn recompute(o: &Options, config: &LensConfig, scratch: &str) -> Result<Seal
         frozen: &frozen,
         brief: &brief,
     };
-    sealing.seal(&board, &lister)
+    let sealed = sealing.seal(&board, &lister);
+    if sandbox.symlink_metadata().is_ok() {
+        if let Err(e) = std::fs::remove_dir_all(&sandbox) {
+            eprintln!("rusty_orch: removing {}: {e}", sandbox.display());
+        }
+    }
+    sealed
+}
+
+/// A scratch name for one admission's recompute: unique to this process
+/// and call, so concurrent builders on one task never share (or remove)
+/// each other's trees, and with the task id hashed, since BBP does not
+/// limit a task id to one path component (#2049 review).
+fn admission_scratch(task: &str) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = Sha256::of(task.as_bytes()).hex();
+    format!("admit-{}-{}-{n}", &id[..16], std::process::id())
 }
 
 /// Does the admission gate apply (D~lel:1456:admission-gate-scope)? Only
@@ -213,7 +232,7 @@ pub fn admission(o: &Options, config: &LensConfig, base: &str, brief: &str) -> R
         repo: o.repo.clone(),
         state: o.state.clone(),
     };
-    let sealed = recompute(&seed_task, config, &format!("admit-{}", o.task)).map_err(|e| {
+    let sealed = recompute(&seed_task, config, &admission_scratch(&o.task)).map_err(|e| {
         unsealed(format!(
             "seed task {task} does not seal (a closed seed task can't be read): {e}"
         ))
@@ -941,6 +960,20 @@ mod tests {
         "/r", "--state", "/s",
     ];
 
+    /// #2049 review: two admissions never share a scratch dir, and a task
+    /// id with path components stays one plain component.
+    #[test]
+    fn admission_scratch_is_unique_and_one_plain_component() {
+        let (a, b) = (
+            admission_scratch("x/../../builders"),
+            admission_scratch("x/../../builders"),
+        );
+        assert_ne!(a, b);
+        for s in [&a, &b] {
+            assert!(task_name(s), "{s}");
+            assert!(s.starts_with("admit-"), "{s}");
+        }
+    }
     #[test]
     fn options_need_every_flag_and_a_branch_safe_task() {
         let o = options(args(&FLAGS)).unwrap();
