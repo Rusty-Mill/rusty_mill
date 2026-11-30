@@ -1,0 +1,51 @@
+[package]
+name = "lel_e2e"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Let Em Loose #1382 slice 4: end-to-end tests that orch-minted tokens work, and only work, through the real gateway. Test-only; depends on both sides so neither imports the other (D102)."
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Tools may depend on apps; apps of different families may not depend on each
+# other (ADR-0003, check_workspace_layers.py), which is why this lives here.
+[package.metadata.rusty_mill]
+layer = "tools"
+
+# The gateway suites' stdio MCP fixture, built from their source rather than
+# copied. Renamed so it never shares an output file with agentgateway's own.
+[[example]]
+name = "lel_mock_mcp_server"
+path = "../../apps/rusty_agent_gateway/crates/agentgateway/examples/mock_mcp_server.rs"
+
+[dev-dependencies]
+# The two sides of the D-b contract: orch mints, the gateway checks.
+orch-token = { path = "../../apps/rusty_orch/crates/orch-token" }
+agentgateway = { path = "../../apps/rusty_agent_gateway/crates/agentgateway" }
+agentgateway-config = { workspace = true }
+# What the gateway suites' `tests/common` helpers and the fixture need, with
+# the same features agentgateway's dev-dependencies use.
+anyhow = { workspace = true }
+fs4 = "0.13"
+rusty_axum = { workspace = true, features = ["http2"] }
+rusty_hyper = { workspace = true, features = ["rusty-tokio"] }
+rusty_mcp_client_native = { workspace = true, features = ["http"] }
+rusty_mcp_middleware = { workspace = true, default-features = false, features = ["otel"] }
+rusty_mcp_server = { workspace = true, features = ["http"] }
+rusty_request = { workspace = true }
+rusty_tokio = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+todo = "warn"
+unwrap_used = "warn"
+
+# orch's own launch path: the signer, the token guard and the revoked list.
+# Its token module is Linux-only, as is the suite.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rusty_orch = { path = "../../apps/rusty_orch/crates/rusty_orch" }
