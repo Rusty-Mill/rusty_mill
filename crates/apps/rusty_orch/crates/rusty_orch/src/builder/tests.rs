@@ -187,7 +187,8 @@ fn rows_save_through_the_store_lock() {
     });
     assert_eq!(saved, Ok(()));
     // Held by another opener: the wait gives up with an error, not a hang.
-    let held = Store::open(&dir).expect("hold");
+    let held = crate::test_lock::retry_locked(|| Store::open(&dir).map_err(|e| e.to_string()))
+        .expect("hold");
     let start = std::time::Instant::now();
     let wait = Duration::from_millis(300);
     assert!(with_store_waiting(&dir, wait, |_| Ok(())).is_err());

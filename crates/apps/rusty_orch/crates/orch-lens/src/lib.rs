@@ -42,6 +42,7 @@ pub mod compose;
 pub mod config;
 pub mod context;
 pub mod hunt;
+pub mod lesson;
 pub mod meter;
 pub mod port;
 pub mod post;
