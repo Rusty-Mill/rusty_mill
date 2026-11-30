@@ -4,7 +4,7 @@
 //! already does.
 //!
 //! [`lines`] enumerates the frozen intent's lines (D178's identity: the
-//! text alone, as [`untested::normal`] gives it). The prompt numbers them;
+//! text alone, as [`crate::untested::normal`] gives it). The prompt numbers them;
 //! a reply ([`parse`]) names each line by number and never echoes its text.
 //! [`plan`] turns a reply into ordinary claims: it adds the `tests` domain,
 //! builds every ref itself (the brief artifact with a `line/<sha256>` or
