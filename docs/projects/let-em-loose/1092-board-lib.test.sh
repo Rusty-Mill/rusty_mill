@@ -91,10 +91,16 @@ no uec 0 "$(show "DropInPaths=$SU.d/lel.conf /etc/systemd/system/service.d/10-al
 # Fedora's all-service drop-in is exempt only at its exact path and only with its stock content. The file is a fixture.
 VD=/usr/lib/systemd/system/service.d/10-timeout-abort.conf
 VFX=$(mktemp); trap 'rm -rf "$T" "$VFX"' EXIT
-vendor_dropin_body() { [ "$1" = "$VD" ] || return 1; sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^[#;]/d' -- "$VFX"; }
+VFAIL=
+vendor_dropin_body() {   # VFAIL: print the body, then fail like a read cut short
+  [ "$1" = "$VD" ] || return 1
+  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^[#;]/d' -- "$VFX"
+  [ -z "$VFAIL" ]
+}
 printf '%s\n' '#  SPDX-License-Identifier: LGPL-2.1-or-later' '# Abort a stuck stop.' '' '[Service]' 'TimeoutStopFailureMode=abort' >"$VFX"
 ok uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # unchanged stock file
 no uec 0 "$(show "DropInPaths=$VD")"                                        # without this script's drop-in
+VFAIL=1; no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"; VFAIL=          # stock body, but the read failed
 no uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/20-other.conf $SU.d/lel.conf")"
 no uec 0 "$(show "DropInPaths=/etc/systemd/system/service.d/10-timeout-abort.conf $SU.d/lel.conf")"
 printf '%s\n' '[Service]' 'TimeoutStopFailureMode=abort' 'ExecStartPre=/bin/true' >"$VFX"

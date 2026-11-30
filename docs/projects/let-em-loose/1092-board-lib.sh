@@ -138,12 +138,13 @@ unit_normalize() {
 }
 
 # drop_vendor PATHS: the space-separated drop-in paths (split literally, no pathname expansion) without
-# VENDOR_DROPIN, which is dropped only when its content is exactly VENDOR_DROPIN_BODY.
+# VENDOR_DROPIN, which is dropped only when reading it succeeds and its content is exactly VENDOR_DROPIN_BODY.
 drop_vendor() {
-  local paths p out=()
+  local paths p body out=()
   read -r -a paths <<<"$1"
   for p in "${paths[@]}"; do
-    if [ "$p" = "$VENDOR_DROPIN" ] && [ "$(vendor_dropin_body "$p" 2>/dev/null)" = "$VENDOR_DROPIN_BODY" ]; then continue; fi
+    # Exempt only after a read that succeeded (exit 0) and matched; stdout alone proves nothing.
+    if [ "$p" = "$VENDOR_DROPIN" ] && body=$(vendor_dropin_body "$p") && [ "$body" = "$VENDOR_DROPIN_BODY" ]; then continue; fi
     out+=("$p")
   done
   echo "${out[*]}"
