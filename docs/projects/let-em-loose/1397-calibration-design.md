@@ -34,9 +34,11 @@ and `Choose` settlements are left out: the score didn't decide them (D92's pivot
 **Clock.** The BBP log has no wall time, so orch-store dates each settlement, as D88 does for
 erosion. A new insert-only record, `settlement_seen` (own schema tag, no migration), maps
 `(task, claim, epoch)` to `seen_ms` and `seen_rev` when orch first sees the settlement. Both
-`lens run` and `calibrate` write it. At the first look past 14 days, `horizon_rev` is added. A
-settlement seen late starts its clock late, which only delays "held". The stamp is stored; the
-outcome is not. `calibrate` writes these stamps and nothing else.
+`lens run` and `calibrate` write it. At the first look past 14 days, `horizon_rev` and
+`horizon_ms` are added. If that look comes more than a day after day 14, the horizon was
+**missed**: the log can't tell a reversal before day 14 from one after, so the outcome is unknown
+(run `calibrate` daily). A settlement first seen late starts its clock late, which only delays
+"held". The stamp is stored; the outcome is not. `calibrate` writes these stamps and nothing else.
 
 **Outcome**, folded at read time from `bbp why --claim --at horizon_rev` (D58), so a reversal
 after the horizon never changes it and every read gives the same answer:
@@ -45,7 +47,7 @@ after the horizon never changes it and every read gives the same answer:
 | --- | --- |
 | reversed | the claim leaves `Accepted` through contrary executed evidence (a reopen, even if later re-accepted: under D28 the re-acceptance is a new unit in a new epoch); a contrary executed result on a claim already acted on (D28 escalates it); a later `Human` step out of `Accepted` (D93's "later Nano reversal"); or a failed `golden:` profile in the D112 report named on the settlement |
 | held | none of the above, and the horizon has passed. A passed golden report never marks a claim held early |
-| unknown | horizon not reached; `Dep` or `Intent` reopen; `intent_changed` escalation; superseded; task abandoned. Counted and shown, never in a rate |
+| unknown | horizon not reached or missed; `Dep` or `Intent` reopen; `intent_changed` escalation; superseded; task abandoned. Counted and shown, never in a rate |
 
 **Bands.** The nominal hold rate of an accept line is the addendum's
 `p = 1 / (1 + 3^(−score/4))` at the line's score, not at the score reached: 8 → 90%,
