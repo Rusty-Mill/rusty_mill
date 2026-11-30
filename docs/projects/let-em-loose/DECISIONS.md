@@ -2816,7 +2816,7 @@ Review and merge rules, paid-run gates (D134) and deployment authorisation are u
    - Added and changed lines get fresh claims with at least one new id. A changed line's candidate must delete or rewrite the old text's tests.
    - A removed line gets one retirement claim, whose candidate deletes its tests.
 3. **Nano's gate.** Changing or deleting tests at the seed task's base is refused `base_test_changed` unless the claim is `reversible: false` (D86). So changed-line and retirement claims are posted `reversible: false`, and C-R6 sends them to Nano.
-4. **Orphans.** A full-listing id that is not evidence for a current line or an accepted base-behaviour claim is an orphan and blocks the seal.
+4. **Orphans.** A full-listing id that a seal in the chain added and that is now evidence for no current line or accepted base-behaviour claim is an orphan and blocks the seal. Ids under `tests/frozen/**` at the first seed task's `baseline` are recorded as `pre_existing`, inherited by re-seeds, need no claim, and must stay listed.
 **Why.** Without inheritance, a re-seed could not meet step 3.4's new-id rule for unchanged lines, and the tests of changed or removed lines would stay in the suite. The recompute needs no stored state or schema, and `base_test_changed` already routes test removal to Nano.
 **Rejected.** Re-claiming every line on a re-seed, which fails the new-id rule. Trusting the commit trailer alone, which anyone with repo write could forge. Deleting old tests without Nano.
 **Tag.** [default] · remind-me: mem_261140d69ff04f8eb756be9e0d882dea

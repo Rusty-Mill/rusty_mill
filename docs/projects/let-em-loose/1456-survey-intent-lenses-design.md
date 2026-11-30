@@ -137,11 +137,16 @@ for collection:
 - an id in the whole listing that is missing from every per-file listing (no file binding);
 - an id listed under two files or two claims;
 - a listing that exits non-zero, times out, or prints empty or duplicate lines;
-- an **orphan**: a full-listing id that is not evidence for a current intent line or an accepted
-  base-behaviour claim (fresh or inherited). The seal report lists each orphan by file and id.
-  For a first seed task this only covers ids at `baseline` under `tests/frozen/**`, which
-  brownfield bases may have. Those ids can be claimed by a base-behaviour claim, or they stay
-  orphans and block the seal.
+- an **orphan**: a full-listing id that some seal in the chain added (fresh evidence in this seal
+  or an earlier one) and that is now evidence for no current intent line or accepted
+  base-behaviour claim. The seal report lists each orphan by file and id.
+
+  **Pre-existing tests are not orphans.** Ids already under `tests/frozen/**` at a *first* seed
+  task's `baseline` are the project's own frozen tests, green at base (`suite:base`). The seal
+  records them as the `pre_existing` set of `(file, id)` pairs; a re-seed inherits its parent's
+  set unchanged. They are evidence for no claim and need none. They must stay in the full
+  listing: one that disappears fails closed, and changing their files is already
+  `base_test_changed` (D86), so it reaches Nano through C-R6.
 
 **Re-seed after an intent revision (D297).** The new seed task opens on the old seed commit (step 5).
 Its parent seal is authenticated without stored state:
