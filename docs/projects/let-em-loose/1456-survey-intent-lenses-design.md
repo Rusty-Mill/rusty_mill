@@ -1,15 +1,15 @@
 # #1456 Survey and Intent lenses
 
-Status: approved by Nano as written, 2026-11-30 (D~lel:1456:design-approved; satisfies D25). Q72 answered (D~lel:1456:q72-orch-run-collection).
+Status: approved by Nano as written, 2026-11-30 (D295; satisfies D25). Q72 answered (D296).
 Card: Mill Board #1456 (`bbp_factory`), split from #758 item 4 (D128). D62 approved the two
 lens kinds only; this document is their behaviour. Released by D164 (freeze lifted).
-Defaults recorded as D~lel:1456:survey-runner-pass, D~lel:1456:survey-claim-shape, D~lel:1456:intent-cli-suggestion, Q71 and Q72. Nano chose Survey for greenfield seeding too (D~lel:1456:survey-seeds-both),
-with red seed tests written in a separate seed task (D~lel:1456:seed-task-for-red-tests).
+Defaults recorded as D290, D291, D292, Q71 and Q72. Nano chose Survey for greenfield seeding too (D293),
+with red seed tests written in a separate seed task (D294).
 
 ## Gap
 
 - **Seeding.** The approved #600 design (D66, `600-builder-session-design.md` §3) seeds one claim
-  per intent line before design starts, but no lens does it yet. Survey does, on every task (D~lel:1456:survey-seeds-both).
+  per intent line before design starts, but no lens does it yet. Survey does, on every task (D293).
 - **Brownfield.** `bbp open --base` pins a green baseline (D62, D86), but nothing writes down
   what the existing code already does. Builders can break unstated behaviour that no frozen test
   covers. Survey also states that behaviour as claims, so it gets scored, tested and held.
@@ -17,7 +17,7 @@ with red seed tests written in a separate seed task (D~lel:1456:seed-task-for-re
   intent change affects (D59). Nano picks `affects` by hand from the claim list. The Intent lens
   suggests it; Nano still states it (Q3).
 
-## Survey lens (D~lel:1456:survey-runner-pass, D~lel:1456:survey-claim-shape, D~lel:1456:survey-seeds-both)
+## Survey lens (D290, D291, D293)
 
 **Config.** One optional top-level entry in the lens config, like `alien` (D78, D99):
 
@@ -26,7 +26,7 @@ with red seed tests written in a separate seed task (D~lel:1456:seed-task-for-re
             "collect": ["…", "{path}"] }
 ```
 
-`collect` is the **listing** argv that orch runs itself at the seal (D~lel:1456:q72-orch-run-collection). `{path}` is replaced
+`collect` is the **listing** argv that orch runs itself at the seal (D296). `{path}` is replaced
 by one test file, or by `tests/frozen` for the whole set. The command must exit 0 and print one
 test id per line: non-empty, no duplicates, nothing else on stdout. For Rust it is a wrapper that
 maps the file to its test target and runs `cargo test --test <target> -- --list`; for the dedup
@@ -40,7 +40,7 @@ enters `lens_states`. Its `id` is its own BBP role, distinct from every ordinary
 **Trigger.** When the `survey` entry is configured, `rusty_orch lens run` runs one Survey pass on
 every task, before the ordinary passes. There is no flag. Once per task, judged from BBP with no
 orch-store record: a rerun posts only for intent lines that have no survey claim yet, and
-base-behaviour claims only when the task has none. Under D~lel:1456:seed-task-for-red-tests this pass runs in the seed task, and the real task
+base-behaviour claims only when the task has none. Under D294 this pass runs in the seed task, and the real task
 runs none (see Seed task).
 
 **Input.** The frozen brief, always. With a `baseline`, also the base tree at that commit, read
@@ -66,17 +66,17 @@ Survey posts no evidence and no tests. Review lenses score its claims like any o
 reviews its own (D34). Tests arrive as builder candidates on those `tests` claims, through the
 protected-path exemption and the non-author support rule (D37). For the intent-line claims these
 are #600's visible `suite:*` tests. They are written in a seed task and land in the real task's
-`baseline` (D~lel:1456:seed-task-for-red-tests; see below). The holdout suite is not touched (D261, D264).
+`baseline` (D294; see below). The holdout suite is not touched (D261, D264).
 
 **Cost.** Every call goes through the meter, the task ceilings and the breaker (observe, D86).
 Default providers are local; a paid provider needs Nano's yes (D134).
 
-## Seed task and suite seal (D~lel:1456:seed-task-for-red-tests, D~lel:1456:q72-orch-run-collection)
+## Seed task and suite seal (D294, D296)
 
 Intent-line tests are red until the feature exists, and a red run blocks acceptance (D30). So
 they are written and accepted in a **seed task** before the real task, and they reach the real
-task as part of its `baseline`, frozen at open as #600 §2 says (D66, D~lel:1456:seed-task-for-red-tests). Survey's claims
-(D~lel:1456:survey-claim-shape, D~lel:1456:survey-seeds-both) live in the seed task. "Survey runs on every task" (D~lel:1456:survey-seeds-both) reads as "every real task
+task as part of its `baseline`, frozen at open as #600 §2 says (D66, D294). Survey's claims
+(D291, D293) live in the seed task. "Survey runs on every task" (D293) reads as "every real task
 gets a seed task". This is the design's reading, not Nano's words.
 
 **1. Open the seed task.** A claims-mode task `<task>-seed` on the same repo, opened with
@@ -90,8 +90,8 @@ base for brownfield. Its frozen profile set:
 - `suite:base` (brownfield only): the base-behaviour tests. They must pass at base, since they
   characterise it.
 
-**2. Survey posts there.** The Survey pass runs in the seed task (D~lel:1456:survey-runner-pass): one claim per intent line,
-plus base-behaviour claims with a `baseline` (D~lel:1456:survey-claim-shape). Builders write each claim's tests as a
+**2. Survey posts there.** The Survey pass runs in the seed task (D290): one claim per intent line,
+plus base-behaviour claims with a `baseline` (D291). Builders write each claim's tests as a
 `tests`-only candidate (protected-path exemption; non-author support, D37).
 
 **3. Seal the seed task.** orch checks, at one BBP revision:
@@ -106,7 +106,7 @@ plus base-behaviour claims with a `baseline` (D~lel:1456:survey-claim-shape). Bu
    apply together fail closed. The manifest holds the accepted claim and candidate ids, plus
    `(path, sha256)` of **every** file matching `protected` in the seal tree, so modifications
    and deletions count, not only additions.
-4. **Collected, per claim (D~lel:1456:q72-orch-run-collection).** A runner report can't show collection: `ProfileResult` holds
+4. **Collected, per claim (D296).** A runner report can't show collection: `ProfileResult` holds
    only `name`, `exit_code` and `failed` (`rusty_bbp/src/record.rs`). So orch runs `survey.collect`
    itself, read-only and sandboxed on the seal tree, as it does alien probes (D96). Binding is by
    file, through BBP data alone:
@@ -148,7 +148,7 @@ for collection:
   listing: one that disappears fails closed, and changing their files is already
   `base_test_changed` (D86), so it reaches Nano through C-R6.
 
-**Re-seed after an intent revision (D~lel:1456:reseed-inheritance).** The new seed task opens on the old seed commit (step 5).
+**Re-seed after an intent revision (D297).** The new seed task opens on the old seed commit (step 5).
 Its parent seal is authenticated without stored state:
 - `lens seal` writes the parent seed task id as a trailer in the seed commit.
 - orch recomputes that task's seal from its BBP log, and requires the manifest to equal the new
@@ -157,7 +157,7 @@ Its parent seal is authenticated without stored state:
 Lines are compared by their canonical record (section, D178 id, text; see Intent identity) between
 the parent's sealed intent and the current brief:
 - **Unchanged line:** its parent evidence triples are inherited if every `(file, id)` is still in
-  the new full listing. Survey posts no claim for it, refining D~lel:1456:survey-claim-shape's "one per line" for a re-seed.
+  the new full listing. Survey posts no claim for it, refining D291's "one per line" for a re-seed.
   If any inherited id is gone, the line needs a fresh claim.
 - **Added line:** a fresh Survey claim, which needs at least one new id.
 - **Changed line:** same D178 id, but a different section or text. Moving a bullet between
@@ -213,14 +213,14 @@ with `bbp open --base <that commit>`.
   admits.
 - The real task runs no Survey pass, because its lines are already covered in the seed task.
 
-**6. The `--base` exclusion (host change, approved D~lel:1456:design-approved).** `bbp open --base` runs every frozen profile at
+**6. The `--base` exclusion (host change, approved D295).** `bbp open --base` runs every frozen profile at
 `baseline` and refuses `baseline_red` unless all pass (`rusty_bbp_host/src/baseline.rs`). The real
 task's `suite:intent` profiles are red there by design. The flag: `bbp open --base REF
 --baseline-skip suite:intent*`. The baseline report lists the skipped profiles, which puts them
 in `baseline_digest`. A skipped profile must match `protected` test paths only. `suite:base`
-and the build profiles still must be green. Approved as specified (D~lel:1456:design-approved, on D~lel:1456:seed-task-for-red-tests).
+and the build profiles still must be green. Approved as specified (D295, on D294).
 
-## Intent lens (D~lel:1456:intent-cli-suggestion)
+## Intent lens (D292)
 
 `rusty_orch lens intent --dir D --task T --draft FILE`:
 
@@ -242,13 +242,13 @@ No BBP or orch-store schema. Lenses still post only claims and evidence. Nano st
 merge authority, no erosion override, holdouts untouched, breaker stays in observe, no paid calls
 without Nano.
 
-## Nano's approval (D~lel:1456:design-approved, D~lel:1456:q72-orch-run-collection)
+## Nano's approval (D295, D296)
 
 1. **This design**, including the `lens intent` CLI surface and the `survey` config entry:
-   approved as written (D~lel:1456:design-approved).
+   approved as written (D295).
 2. **The seed-task surfaces**, `bbp open --base --baseline-skip` with its baseline-report field
-   and `rusty_orch lens seal`: approved as specified (D~lel:1456:design-approved, on D~lel:1456:seed-task-for-red-tests).
-3. **Q72, collection proof**: orch runs `survey.collect` itself, with no schema change (D~lel:1456:q72-orch-run-collection).
+   and `rusty_orch lens seal`: approved as specified (D295, on D294).
+3. **Q72, collection proof**: orch runs `survey.collect` itself, with no schema change (D296).
 
 Review, merge, paid-run (D134) and deployment gates are unchanged.
 
