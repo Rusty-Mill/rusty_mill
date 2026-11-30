@@ -2217,6 +2217,21 @@ impl State {
                 }
                 terminal::find(&rt.grid, query, limit, REPLY_MAX - REPLY_FRAME)
             }
+            // Image bytes follow screen visibility (D394): `authorize_attach`
+            // above is the whole check, and no lease is taken.
+            "terminal.blob-read" => terminal::blob(
+                &rt.grid,
+                lines(&named, "image"),
+                lines(&named, "offset"),
+                named
+                    .iter()
+                    .find_map(|(n, v)| match v {
+                        Value::Lines(len) if *n == "length" => Some(*len),
+                        _ => None,
+                    })
+                    .unwrap_or(terminal::BLOB_MAX),
+            )
+            .map_err(|e| format!("{method}: {e}"))?,
             "terminal.send-keys" => {
                 self.mux
                     .authorize_input(client, block)
@@ -4749,6 +4764,7 @@ mod regression {
                 "terminal.title",
                 "terminal.prompts",
                 "terminal.find",
+                "terminal.blob-read",
             ] {
                 let refused = state
                     .block_call(guest, 1, block, method, Vec::new())

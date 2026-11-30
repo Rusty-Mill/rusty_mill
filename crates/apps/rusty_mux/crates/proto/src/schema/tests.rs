@@ -148,6 +148,7 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             "terminal.history",
             "terminal.prompts",
             "terminal.find",
+            "terminal.blob-read",
             "terminal.ports",
             "terminal.rerun"
         ]
@@ -166,6 +167,7 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             (_, _, "terminal.prompts" | "terminal.find") => {
                 Features::BLOCK_CALL.union(Features::TERMINAL_FIND)
             }
+            (_, _, "terminal.blob-read") => Features::BLOCK_CALL.union(Features::IMAGES),
             (_, _, "terminal.ports") => Features::BLOCK_CALL.union(Features::PORTS),
             (_, _, "terminal.download") => Features::BLOCK_CALL.union(Features::DOWNLOAD),
             (_, _, "terminal.upload") => Features::BLOCK_CALL.union(Features::UPLOAD),
@@ -382,7 +384,8 @@ fn optional_parameters_add_their_features_only_when_given() {
             "trim",
             "unwrap",
             "vt",
-            "limit"
+            "limit",
+            "length"
         ]
     );
     let history = method("terminal.history").expect("history");
