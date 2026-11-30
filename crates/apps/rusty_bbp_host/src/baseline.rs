@@ -13,7 +13,7 @@
 //! `base_test_changed` unless its claim is `reversible: false` (owner answer
 //! Q2), which the core then never accepts without a human decision.
 
-use crate::profiles::path_matches;
+use crate::profiles::{path_matches, ProfileSet};
 use rusty_bbp::*;
 use rusty_serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -35,6 +35,11 @@ pub struct Baseline {
     /// Why the run could not start, if it could not.
     #[rusty_serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Profiles `--baseline-skip` left out of this run (#1456, D295): seed
+    /// tests that are red at the base by design. Covered by the digest;
+    /// never written when empty, so earlier baselines keep their bytes.
+    #[rusty_serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 impl Baseline {
@@ -77,6 +82,76 @@ impl Baseline {
             .map(String::into_bytes)
             .map_err(|e| e.to_string())
     }
+}
+
+/// The brownfield seed suite, which characterises the base: never skipped.
+pub const BASE_SUITE: &str = "suite:base";
+
+/// `--baseline-skip PATTERNS` (#1456, D295, D~lel:1456:baseline-skip-matching): split `set` into the set the
+/// base runs and the names it skips. PATTERNS is comma-separated profile
+/// names; a trailing `*` matches a name prefix. Fails closed: each pattern
+/// must match a profile, the set must have `protected` paths, `suite:base`
+/// never skips, something must still run, and every skipped profile must
+/// name at least one path argument (one holding `/`), each matching a
+/// `protected` glob, so only protected seed tests skip. The names come
+/// back sorted, to be stored in the baseline report.
+pub fn skip(set: &ProfileSet, patterns: &str) -> Result<(ProfileSet, Vec<String>), String> {
+    let patterns: Vec<&str> = patterns.split(',').map(str::trim).collect();
+    if patterns.iter().any(|p| p.is_empty() || *p == "*") {
+        return Err("--baseline-skip: empty or bare `*` pattern".into());
+    }
+    if set.protected.is_empty() {
+        return Err("--baseline-skip: the profile set has no protected paths".into());
+    }
+    let hits = |p: &str, name: &str| match p.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == p,
+    };
+    if let Some(p) = patterns
+        .iter()
+        .find(|p| !set.profiles.iter().any(|f| hits(p, &f.name)))
+    {
+        return Err(format!("--baseline-skip: {p} names no profile"));
+    }
+    let (skipped, run): (Vec<_>, Vec<_>) = set
+        .profiles
+        .iter()
+        .cloned()
+        .partition(|f| patterns.iter().any(|p| hits(p, &f.name)));
+    if let Some(f) = skipped.iter().find(|f| f.name == BASE_SUITE) {
+        return Err(format!(
+            "--baseline-skip: {} characterises the base and must pass there",
+            f.name
+        ));
+    }
+    if run.is_empty() {
+        return Err("--baseline-skip: no profile would run at the base".into());
+    }
+    if let Some(f) = skipped.iter().find(|f| !protected_only(set, f)) {
+        return Err(format!(
+            "--baseline-skip: profile {} does not run only protected test paths",
+            f.name
+        ));
+    }
+    let mut names: Vec<String> = skipped.into_iter().map(|f| f.name).collect();
+    names.sort();
+    Ok((
+        ProfileSet {
+            profiles: run,
+            ..set.clone()
+        },
+        names,
+    ))
+}
+
+/// At least one path argument, and every one inside `protected`.
+fn protected_only(set: &ProfileSet, f: &crate::profiles::Profile) -> bool {
+    let paths: Vec<&String> = f.args.iter().filter(|a| a.contains('/')).collect();
+    !paths.is_empty()
+        && paths.iter().all(|a| {
+            let a = a.trim_end_matches('/');
+            set.protected.iter().any(|g| path_matches(g, a))
+        })
 }
 
 /// `<dir>/baseline/<sha256(task id)>.json`.
@@ -209,6 +284,7 @@ mod tests {
             }],
             tests: vec!["tests/a.rs".into(), "tests/b.rs".into()],
             error: None,
+            skipped: vec![],
         }
     }
 
@@ -263,5 +339,109 @@ mod tests {
         assert_eq!(r.code, Code::BaseTestChanged);
         assert!(r.detail.contains("tests/b.rs"));
         assert!(verdict(&st, &[], None).is_none(), "an added test is fine");
+    }
+
+    fn set(profiles: &[(&str, &[&str])], protected: &[&str]) -> ProfileSet {
+        let mut s = ProfileSet::shell("build", "cargo build");
+        s.profiles = profiles
+            .iter()
+            .map(|(name, args)| crate::profiles::Profile {
+                name: (*name).into(),
+                program: "runner".into(),
+                args: args.iter().map(|a| (*a).to_owned()).collect(),
+            })
+            .collect();
+        s.protected = protected.iter().map(|p| (*p).to_owned()).collect();
+        s
+    }
+
+    #[test]
+    fn baseline_skip_leaves_out_protected_seed_profiles_only() {
+        let s = set(
+            &[
+                ("build-tests", &["--no-run"]),
+                ("suite:intent-a", &["tests/frozen/a.rs"]),
+                ("suite:intent-b", &["--dir", "tests/frozen/"]),
+                ("suite:base", &["tests/frozen/base.rs"]),
+            ],
+            &["tests/frozen/**"],
+        );
+        let (run, skipped) = skip(&s, "suite:intent*").unwrap();
+        assert_eq!(skipped, ["suite:intent-a", "suite:intent-b"]);
+        let names: Vec<&str> = run.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["build-tests", "suite:base"],
+            "build and base still run"
+        );
+        assert_eq!(run.protected, s.protected);
+        let (_, exact) = skip(&s, "suite:intent-b, suite:intent-a").unwrap();
+        assert_eq!(exact, ["suite:intent-a", "suite:intent-b"], "sorted names");
+    }
+
+    #[test]
+    fn baseline_skip_fails_closed() {
+        let s = set(
+            &[
+                ("build-tests", &["--no-run"]),
+                ("suite:intent-a", &["tests/frozen/a.rs", "src/lib.rs"]),
+                ("suite:intent-b", &["tests/frozen/b.rs"]),
+            ],
+            &["tests/frozen/**"],
+        );
+        for (patterns, expected) in [
+            ("suite:nothing*", "names no profile"),
+            ("", "empty or bare"),
+            ("*", "empty or bare"),
+            ("suite:intent-b,", "empty or bare"),
+            ("suite:intent-a", "only protected test paths"),
+            ("build-tests", "only protected test paths"),
+        ] {
+            let e = skip(&s, patterns).unwrap_err();
+            assert!(
+                e.contains(expected),
+                "{patterns:?}: {expected:?} not in {e:?}"
+            );
+        }
+        let base = set(
+            &[
+                ("build", &["--no-run"]),
+                ("suite:base", &["tests/frozen/base.rs"]),
+            ],
+            &["tests/frozen/**"],
+        );
+        assert!(skip(&base, "suite:*")
+            .unwrap_err()
+            .contains("must pass there"));
+        let only = set(
+            &[("suite:intent-b", &["tests/frozen/b.rs"])],
+            &["tests/frozen/**"],
+        );
+        assert!(skip(&only, "suite:intent-b")
+            .unwrap_err()
+            .contains("no profile would run"));
+        let open = set(&[("suite:intent-b", &["tests/frozen/b.rs"])], &[]);
+        assert!(skip(&open, "suite:intent-b")
+            .unwrap_err()
+            .contains("no protected paths"));
+    }
+
+    #[test]
+    fn skipped_profiles_change_the_digest_and_none_keep_old_bytes() {
+        let b = green();
+        let old = String::from_utf8(b.bytes().unwrap()).unwrap();
+        assert!(
+            !old.contains("skipped"),
+            "earlier baselines keep their bytes"
+        );
+        let with = Baseline {
+            skipped: vec!["suite:intent-a".into()],
+            ..green()
+        };
+        assert_ne!(
+            Sha256::of(&with.bytes().unwrap()),
+            Sha256::of(old.as_bytes())
+        );
+        assert!(with.green(), "skipped profiles do not make a baseline red");
     }
 }

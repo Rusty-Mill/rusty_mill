@@ -283,6 +283,7 @@ Precise contracts used by this guide:
 | D~lel:1456:intent-lens-config | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
 | D~lel:1456:survey-provider-split | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D275) | [stated] 2026-11-30 (#1456) |
 | D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
+| D~lel:1456:baseline-skip-matching | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2871,3 +2872,12 @@ This narrows D275's rule that Survey's providers must be CLI ones (approved with
 **Tag.** [default] · remind-me: mem_52fb59b002be4255908918c2a7875d16
 **Key.** lel:1456:survey-base-tree-read
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 2 build question. D97, D99, D276.
+
+## D~lel:1456:baseline-skip-matching. #1456: how `bbp open --baseline-skip` matches and checks profiles
+
+**Decision.** Build detail inside D295 item 2. `--baseline-skip` takes comma-separated profile-name patterns: exact, or a prefix match when the pattern ends in `*`. Each pattern must match at least one profile. A matched profile is refused `bad_claims_config`, with the reason, when it is `suite:base`, when it has no argument containing `/`, or when any argument containing `/` does not match a `protected` glob (`profiles::path_matches`). Also refused: `--baseline-skip` without `--base`, an empty `protected`, and a skip that leaves no profile to run. Skipped profiles are not run at base. The stored `Baseline` gains `skipped: Vec<String>`: the resolved profile names, sorted, serde default and not written when empty, so existing baseline files and digests are unchanged. It is covered by `baseline_digest`. Results for skipped profiles are left out of `profiles`, so `green()` and `red_detail()` are unchanged.
+**Why.** A host `Profile` has only `name`, `program` and `args`, so its args are the only paths the host can check against `protected`; anything else fails closed. D295 requires `suite:base` and the build profiles to pass. Storing resolved names pins the exact skipped set.
+**Rejected.** A path list on `Profile` (profile-set format change). Storing the patterns. A new rejection code.
+**Tag.** [default] · remind-me: mem_cc00296baaf54724b748e3a731d31b52
+**Key.** lel:1456:baseline-skip-matching
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 2. D290, D295; `rusty_bbp_host/src/baseline.rs`, `profiles.rs`.
