@@ -129,6 +129,32 @@ fn paused_launch(spec: &Path, gate: &Path) -> ! {
     std::process::exit(125);
 }
 
+/// A cgroup2 directory this user owns, provisioned by CI's acceptance job
+/// (#1412). With it set the suite runs under it and never skips: a missing
+/// prerequisite there fails the test instead.
+const CGROUP_BASE: &str = "LEL_TEST_CGROUP";
+
+/// The cgroup2 mount under `/sys/fs/cgroup`.
+fn cgroup2_mount() -> Result<PathBuf, String> {
+    let mounts = std::fs::read_to_string("/proc/self/mounts").map_err(|e| e.to_string())?;
+    mounts
+        .lines()
+        .map(|l| l.split(' ').collect::<Vec<_>>())
+        .find(|f| f.len() > 2 && f[2] == "cgroup2" && f[1].starts_with("/sys/fs/cgroup"))
+        .map(|f| PathBuf::from(f[1]))
+        .ok_or_else(|| "no cgroup2 mount under /sys/fs/cgroup".to_owned())
+}
+
+/// Skips a test whose prerequisite this host lacks; fails it where
+/// [`CGROUP_BASE`] says the host was provisioned to run it.
+fn skip(why: &str) {
+    assert!(
+        std::env::var_os(CGROUP_BASE).is_none(),
+        "{CGROUP_BASE} is set, so this test must run: {why}"
+    );
+    eprintln!("skipping: {why}");
+}
+
 struct Fixture {
     root: PathBuf,
     cgroup: Option<PathBuf>,
@@ -151,15 +177,13 @@ impl Fixture {
         self.root.join("tokens/c-1")
     }
 
-    /// A fresh cgroup under the cgroup2 mount, or why there can't be one.
+    /// A fresh cgroup under [`CGROUP_BASE`] or else the cgroup2 mount, or
+    /// why there can't be one.
     fn make_cgroup(&mut self) -> Result<PathBuf, String> {
-        let mounts = std::fs::read_to_string("/proc/self/mounts").map_err(|e| e.to_string())?;
-        let base = mounts
-            .lines()
-            .map(|l| l.split(' ').collect::<Vec<_>>())
-            .find(|f| f.len() > 2 && f[2] == "cgroup2" && f[1].starts_with("/sys/fs/cgroup"))
-            .map(|f| PathBuf::from(f[1]))
-            .ok_or("no cgroup2 mount under /sys/fs/cgroup")?;
+        let base = match std::env::var_os(CGROUP_BASE) {
+            Some(base) => PathBuf::from(base),
+            None => cgroup2_mount()?,
+        };
         let dir = base.join(format!("lel-jail-test-{}", std::process::id()));
         std::fs::create_dir(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
         self.cgroup = Some(dir.clone());
@@ -280,7 +304,7 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
     let mut fx = Fixture::new("ok");
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
-        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
     };
     let spec = fx.write_spec(&cgroup);
     let slot = File::create(fx.root.join("slot.lock")).unwrap();
@@ -293,7 +317,7 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
         fx.status()
     );
     if log.contains("Landlock filesystem confinement is NotEnforced") {
-        return eprintln!("kernel without Landlock; skipping: {log}");
+        return skip(&format!("kernel without Landlock: {log}"));
     }
     assert!(out.status.success(), "{log}");
     assert!(stdout.contains("fds=0,1,2,3,4\n"), "{log}");
@@ -362,7 +386,7 @@ fn launch_refused(fx: &mut Fixture, spec: impl Fn(&Fixture, &Path) -> PathBuf) -
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
         Err(why) => {
-            eprintln!("no writable cgroup; skipping: {why}");
+            skip(&format!("no writable cgroup: {why}"));
             return None;
         }
     };
@@ -431,7 +455,7 @@ fn a_root_swapped_after_the_check_refuses_the_launch() {
     let mut fx = Fixture::new("swap");
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
-        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
     };
     let tools = fx.root.join("shared/tools");
     std::fs::create_dir_all(&tools).unwrap();
@@ -490,7 +514,7 @@ fn launch_with_budget(name: &str, extra: usize, limit: u64) -> Option<String> {
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
         Err(why) => {
-            eprintln!("no writable cgroup; skipping: {why}");
+            skip(&format!("no writable cgroup: {why}"));
             return None;
         }
     };
@@ -515,7 +539,7 @@ fn launch_with_budget(name: &str, extra: usize, limit: u64) -> Option<String> {
         fx.status()
     );
     if log.contains("Landlock filesystem confinement is NotEnforced") {
-        eprintln!("kernel without Landlock; skipping: {log}");
+        skip(&format!("kernel without Landlock: {log}"));
         return None;
     }
     assert!(out.status.success(), "{log}");
@@ -570,7 +594,7 @@ fn a_nested_cwd_is_entered_and_named_inside_the_jail() {
     let mut fx = Fixture::new("nested-cwd");
     let cgroup = match fx.make_cgroup() {
         Ok(cgroup) => cgroup,
-        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
     };
     let nested = fx.root.join("work/deep/er");
     std::fs::create_dir_all(&nested).unwrap();
