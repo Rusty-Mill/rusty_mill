@@ -305,8 +305,8 @@ fn ceiling_reason(stop: Stop) -> Option<&'static str> {
     }
 }
 
-/// The #596 policies a run picks its jobs with (D299), and where a
-/// shadowed round's row goes (D300).
+/// The #596 policies a run picks its jobs with (lel:596:policy-flags), and where a
+/// shadowed round's row goes (lel:596:shadow-record).
 pub struct Scheduling<'a> {
     pub policy: PolicySpec,
     /// Picks reported beside the run's, never run.
@@ -488,7 +488,7 @@ pub fn passes(
         prompts,
     } = lenses;
     // One of each for the whole run: a value policy's aging lives as long
-    // as the run, like the breaker's window (D299).
+    // as the run, like the breaker's window (lel:596:policy-flags).
     let mut policy = scheduling.policy.build();
     let mut shadow = scheduling.shadow.map(PolicySpec::build);
     let mut prefixes = Prefixes::default();

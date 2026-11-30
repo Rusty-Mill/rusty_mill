@@ -93,7 +93,7 @@ const WATCH_FILE: &str = "watch.mmap";
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
 /// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
 const LESSONS_FILE: &str = "lessons.mmap";
-/// #596 Phase A shadow rows, one per shadowed round (D300).
+/// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
 const SHADOWS_FILE: &str = "shadows.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
@@ -542,7 +542,7 @@ impl Store {
         written.map_err(StoreError::Engine)
     }
 
-    /// Save one shadowed round (#596, D300), replacing an earlier save of
+    /// Save one shadowed round (#596, lel:596:shadow-record), replacing an earlier save of
     /// the same (task, run, pass, lens).
     ///
     /// # Errors

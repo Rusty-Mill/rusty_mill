@@ -1,4 +1,4 @@
-//! The on-disk shape of one #596 shadow row (D300): one lens's round in one
+//! The on-disk shape of one #596 shadow row (lel:596:shadow-record): one lens's round in one
 //! pass of one `lens run`, saved only when a shadow policy is set.
 //!
 //! Positional bincode under the schema tag below: the v1 layout is the

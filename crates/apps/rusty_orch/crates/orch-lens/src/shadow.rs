@@ -1,5 +1,5 @@
-//! #596 Phase A: one row per shadowed round (D300), and the read-only
-//! summary `rusty_orch lens shadow` prints (D301).
+//! #596 Phase A: one row per shadowed round (lel:596:shadow-record), and the read-only
+//! summary `rusty_orch lens shadow` prints (lel:596:lens-shadow-report).
 //!
 //! A row holds what the run policy ran, what the shadow policy would have
 //! run, both in order, and the value of every card the lens saw. The

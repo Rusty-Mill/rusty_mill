@@ -1,4 +1,4 @@
-//! `rusty_orch lens shadow` (#596 Phase A, D301): a read-only report on a
+//! `rusty_orch lens shadow` (#596 Phase A, lel:596:lens-shadow-report): a read-only report on a
 //! task's shadow rows, which `lens run --shadow` saves.
 //!
 //! It measures divergence only: how often the shadow policy would have

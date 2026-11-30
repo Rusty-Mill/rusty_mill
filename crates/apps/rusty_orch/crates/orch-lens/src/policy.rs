@@ -92,7 +92,7 @@ impl Policy for ValueDriven {
     }
 }
 
-/// A policy as `lens run --policy`/`--shadow` names it (D299): `event`, or
+/// A policy as `lens run --policy`/`--shadow` names it (lel:596:policy-flags): `event`, or
 /// `value:<N>` for [`ValueDriven`] over the top N claims.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicySpec {

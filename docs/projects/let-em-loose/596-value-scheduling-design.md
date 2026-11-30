@@ -1,10 +1,10 @@
 # #596 Value-driven scheduling: design
 
-Card #596 · design v0 of 2026-11-02, approved by Nano (D36, D73) · rebuilt 2026-11-30
+Card #596 · design v0 of 2026-11-02, approved by Nano (D36, D~lel:596:schema-api-approved) · rebuilt 2026-11-30
 
 > **Provenance.** The original file lived only in project files and was lost (see D94 for the rule
 > this breaks). This copy is rebuilt from card #596's design comment of 2026-11-02, the status
-> comment of 2026-11-02 20:40Z, and D36, D57, D71-D73. Where those sources disagree, the
+> comment of 2026-11-02 20:40Z, and D36, D57, D~lel:596:value-weights, D~lel:596:pending-runs-cost and D~lel:596:schema-api-approved. Where those sources disagree, the
 > DECISIONS.md row wins. Nothing here is new design.
 
 ## Why
@@ -30,14 +30,14 @@ value = uncertainty × stakes × reversibility × dependents × 100 / cost
 | Term | Definition |
 | --- | --- |
 | uncertainty | the claim's frozen accept line − \|score\|; floor 1 while the claim is open |
-| stakes | Low 1, Medium 2, High 4 (D71, same ratio as D29's budgets) |
-| reversibility | reversible 1, irreversible 2 (D71) |
+| stakes | Low 1, Medium 2, High 4 (D~lel:596:value-weights, same ratio as D29's budgets) |
+| reversibility | reversible 1, irreversible 2 (D~lel:596:value-weights) |
 | dependents | 1 + open transitive dependents, capped at 8, cycle-safe |
-| cost | 1 + the claim's in-flight jobs in orch's scheduler state + 3 while nothing is built; a question never pays the +3 (D72) |
+| cost | 1 + the claim's in-flight jobs in orch's scheduler state + 3 while nothing is built; a question never pays the +3 (D~lel:596:pending-runs-cost) |
 
 - A settled or over-budget claim scores 0.
 - Ties go to the older claim.
-- Weights may move during Phase A and are frozen before Phase B (D71).
+- Weights may move during Phase A and are frozen before Phase B (D~lel:596:value-weights).
 - `ValueDriven` ranks by value × (1 + rounds waited), so no claim starves. Whether to keep this
   aging is open as Q77.
 
@@ -51,9 +51,12 @@ Each admission slot takes the top-value claim and names the gap that stops it se
 4. no source;
 5. untested risk.
 
-The gap becomes one templated question, sent to the first lens whose config `answers` that gap
-kind. The #594 independence rules still apply (blind first, no lens answers its own claim). The
-answer is an ordinary BBP post. The question record lives in orch-store, not in BBP.
+The gap becomes one templated question. Nano approved the design with lens rotation
+(remind-me mem_f4df31cb57b840bc8f88e140b13ba3cc): the lens asked rotates across the lenses
+and models eligible for that gap kind, and never the claim's author. This replaces the v0
+card wording, "the first lens whose config answers that gap kind". The #594 independence rules
+still apply: blind first, and no lens answers its own claim. The answer is an ordinary BBP
+post. The question record lives in orch-store, not in BBP.
 
 #708's alien review lens is one more answering lens this routing can pick; its trigger is this
 score (D75 Q1).
@@ -94,7 +97,7 @@ once per arm in a fresh repo, fork off.
 3. total escalations no higher than the baseline;
 4. erosion delta no worse than the baseline's on at least 4 of 5.
 
-## 5. Approved schema and API items (D73)
+## 5. Approved schema and API items (D~lel:596:schema-api-approved)
 
 - the orch-lens `Policy` trait and its config;
 - orch-store question and shadow records;
