@@ -82,6 +82,9 @@ pub struct Plan {
     pub diffs: Vec<ArtId>,
     /// Lines Nano dropped, reported as uncovered.
     pub uncovered: Vec<String>,
+    /// The checked intent lines' coverage keys (`<section>/<text>`), in
+    /// order: the sealed intent.
+    pub lines: Vec<String>,
     /// Accepted claims whose new ids count as evidence: every base claim
     /// and each line claim for a current line.
     pub live: BTreeSet<MsgId>,
@@ -149,6 +152,7 @@ pub fn plan(
             diffs,
             uncovered,
             live,
+            lines: lines.iter().map(Line::key).collect(),
             own: own_paths(&picked),
         }),
         (true, None) => Err(vec!["no accepted candidate to seal".to_owned()]),
@@ -280,9 +284,8 @@ pub struct Evidence {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seal {
     pub plan: Plan,
-    /// The frozen intent: the brief's sha256 and its line ids in order.
+    /// The frozen intent: the brief's sha256; its lines are `plan.lines`.
     pub brief: Sha256,
-    pub lines: Vec<String>,
     pub files: Vec<(String, Sha256)>,
     /// `(file, test id)`, sorted.
     pub full: Vec<(String, String)>,
@@ -296,10 +299,11 @@ pub struct Seal {
 /// Every failure: a changed file owned by no candidate or by two, an id
 /// under two files, the whole listing and the per-file listings differing
 /// as sets, an accepted claim with no new id, an orphan id.
-pub fn collect(plan: Plan, brief: Sha256, lines: &[Line], got: Listings) -> Result<Seal, Failures> {
+pub fn collect(plan: Plan, brief: Sha256, got: Listings) -> Result<Seal, Failures> {
     let mut fail = Failures::new();
     let map = file_map(&plan, &got.changed, &mut fail);
     let full = full_listing(&got, &mut fail);
+    let files = protected_files(got.files, &mut fail);
     let mut evidence = Vec::new();
     for (file, claim) in &map {
         let before: BTreeSet<&String> = got.base.get(file).into_iter().flatten().collect();
@@ -335,13 +339,22 @@ pub fn collect(plan: Plan, brief: Sha256, lines: &[Line], got: Listings) -> Resu
         true => Ok(Seal {
             plan,
             brief,
-            lines: lines.iter().map(|l| l.id.clone()).collect(),
-            files: got.files,
+            files,
             full,
             evidence,
         }),
         false => Err(fail),
     }
+}
+
+/// The protected files sorted by path, so the digest doesn't depend on the
+/// shell's enumeration order; a path listed twice fails.
+fn protected_files(mut files: Vec<(String, Sha256)>, fail: &mut Failures) -> Vec<(String, Sha256)> {
+    files.sort();
+    for w in files.windows(2).filter(|w| w[0].0 == w[1].0) {
+        fail.push(format!("protected file {:?} is listed twice", w[0].0));
+    }
+    files
 }
 
 /// Each changed file to the one claim whose candidate's own diffs touch it.
@@ -402,7 +415,7 @@ impl Seal {
             self.plan.baseline,
             self.brief.hex()
         );
-        for l in &self.lines {
+        for l in &self.plan.lines {
             let _ = writeln!(t, "line {l:?}");
         }
         for (c, k) in &self.plan.picks {
@@ -495,7 +508,7 @@ mod tests {
 
     fn seal(claims: &[Claim], got: Listings) -> Result<Seal, Failures> {
         let p = plan(&brief(), claims, &frozen)?;
-        collect(p, Sha256::of(b"brief"), &brief(), got)
+        collect(p, Sha256::of(b"brief"), got)
     }
 
     #[test]
@@ -618,6 +631,29 @@ mod tests {
         let mut other = got();
         other.files[0].1 = Sha256::of(b"changed");
         assert_ne!(s.digest(), seal(&board(), other).unwrap().digest());
+    }
+
+    #[test]
+    fn the_digest_ignores_file_order_and_refuses_a_doubled_path() {
+        let mut flipped = got();
+        flipped.files.reverse();
+        assert_eq!(
+            seal(&board(), got()).unwrap().digest(),
+            seal(&board(), flipped).unwrap().digest()
+        );
+        let mut doubled = got();
+        doubled.files.push((A.to_owned(), Sha256::of(b"other")));
+        let e = seal(&board(), doubled).unwrap_err();
+        assert_eq!(e, ["protected file \"tests/frozen/a.rs\" is listed twice"]);
+    }
+
+    #[test]
+    fn the_sealed_lines_are_the_checked_ones() {
+        let s = seal(&board(), got()).unwrap();
+        assert_eq!(
+            s.plan.lines,
+            ["always/keeps every copy", "never/follows links"]
+        );
     }
 
     #[test]
