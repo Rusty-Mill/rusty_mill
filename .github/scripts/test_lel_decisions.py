@@ -1,12 +1,16 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import lel_decisions as d
 
 LOG = "| D1 | a | x |\n| D2 | b | x |\n\n## D1. a\n\n## D2. b\n"
-NEW = "| D~lel:9:one | c | x |\n| D~lel:9:two.v | e | x |\n\n## D~lel:9:one. c\nSee D~lel:9:two.v and D1.\n\n## D~lel:9:two.v. e\n"
+NEW = ("| D~lel:9:one | c | x |\n| D~lel:9:two.v | e | x |\n\n## D~lel:9:one. c\n"
+       "See D~lel:9:two.v and D1.\n\n## D~lel:9:two.v. e\n")
 
 
-class LelDecisions(unittest.TestCase):
+class Check(unittest.TestCase):
     def test_clean_log_passes(self) -> None:
         self.assertEqual(d.check(LOG, True), [])
 
@@ -17,17 +21,66 @@ class LelDecisions(unittest.TestCase):
 
     def test_pending_allowed_in_pr_not_final(self) -> None:
         self.assertEqual(d.check(LOG + NEW, False), [])
-        self.assertEqual(len(d.check(LOG + NEW, True)), 2)
+        self.assertTrue(any("still pending" in e for e in d.check(LOG + NEW, True)))
 
-    def test_stamp_uses_highest_of_base_and_file_in_order(self) -> None:
-        base = LOG + "| D7 | main took it | x |\n"
-        mapping, out = d.stamp(LOG + NEW, base)
+    def test_orphan_prose_reference(self) -> None:
+        errs = d.check(LOG + "Text cites D~lel:1:ghost here.\n", False)
+        self.assertEqual(errs, ["DECISIONS.md: D~lel:1:ghost has no index row"])
+
+    def test_orphan_and_pending_in_reference_file(self) -> None:
+        others = {"1236/NOTE.md": "see D~lel:9:one and D~lel:9:gone"}
+        errs = d.check(LOG + NEW, False, others)
+        self.assertEqual(errs, ["1236/NOTE.md: D~lel:9:gone has no index row"])
+        self.assertIn("1236/NOTE.md: D~lel:9:one is still pending: run stamp", d.check(LOG + NEW, True, others))
+
+    def test_syntax_examples_are_not_references(self) -> None:
+        self.assertEqual(d.check(LOG + "Write `D~<key>` and D~key.\n", True), [])
+
+    def test_stale_stamp_against_base(self) -> None:
+        mine = LOG + "| D3 | mine | x |\n\n## D3. mine\n"
+        self.assertEqual(d.check(mine, True, None, LOG), [])
+        self.assertIn("D3 is new but not above main's D4: re-run stamp",
+                      d.check(mine, True, None, LOG + "| D4 | y | x |\n"))
+
+
+class Stamp(unittest.TestCase):
+    def tree(self) -> Path:
+        root = Path(tempfile.mkdtemp())
+        base = root / d.LOG.parent
+        (base / "1236").mkdir(parents=True)
+        (root / d.LOG).write_text(LOG + NEW)
+        (base / "1236" / "NOTE.md").write_text("cites D~lel:9:two.v\n")
+        self.addCleanup(lambda: __import__("shutil").rmtree(root))
+        return root
+
+    def test_numbers_follow_highest_of_base_and_file_in_row_order(self) -> None:
+        mapping = d.stamp(LOG + NEW, LOG + "| D7 | main took it | x |\n")
         self.assertEqual(mapping, {"D~lel:9:one": "D8", "D~lel:9:two.v": "D9"})
-        self.assertIn("## D8. c\nSee D9 and D1.", out)
-        self.assertEqual(d.check(out, True), [])
 
-    def test_stamp_without_pending_is_a_noop(self) -> None:
-        self.assertEqual(d.stamp(LOG, LOG), ({}, LOG))
+    def test_tree_stamp_rewrites_prose_and_reference_files(self) -> None:
+        root = self.tree()
+        d.stamp_tree(root, LOG)
+        log = (root / d.LOG).read_text()
+        self.assertIn("## D3. c\nSee D4 and D1.", log)
+        self.assertEqual((root / d.LOG.parent / "1236/NOTE.md").read_text(), "cites D4\n")
+        self.assertEqual(d.check(log, True), [])
+
+    def test_interrupted_stamp_is_finished_by_a_rerun(self) -> None:
+        root = self.tree()
+        real = d.write_atomic
+        def die_on_log(path: Path, text: str) -> None:
+            if path == root / d.LOG:
+                raise OSError("disk full")
+            real(path, text)
+        with mock.patch.object(d, "write_atomic", die_on_log), self.assertRaises(OSError):
+            d.stamp_tree(root, LOG)
+        self.assertIn("D~lel:9:one", (root / d.LOG).read_text())  # index still pending
+        self.assertEqual(d.stamp_tree(root, LOG), {"D~lel:9:one": "D3", "D~lel:9:two.v": "D4"})
+        self.assertEqual((root / d.LOG.parent / "1236/NOTE.md").read_text(), "cites D4\n")
+        self.assertEqual(d.check((root / d.LOG).read_text(), True), [])
+
+    def test_nothing_pending_is_a_noop(self) -> None:
+        self.assertEqual(d.stamp(LOG, LOG), {})
 
 
 if __name__ == "__main__":
