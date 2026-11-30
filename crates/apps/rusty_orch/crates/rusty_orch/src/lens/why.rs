@@ -248,7 +248,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn run_reads_the_history_through_bbp_why_with_at() {
-        use super::super::record::tests::retry_locked;
+        use crate::test_lock::retry_locked;
         use std::os::unix::fs::PermissionsExt as _;
         let d = std::env::temp_dir().join(format!("orch-lens-why-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

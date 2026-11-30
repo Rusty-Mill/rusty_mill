@@ -82,7 +82,7 @@ published last, and the gzip must match it): retention, shipping and pruning ign
 it. The destination is pruned only after a checksum comparison shows its copies equal the verified local pairs, and never when this host
 holds fewer copies than it should and fewer than the destination (a wiped local directory). A
 failed shipment prunes nothing, and runs are serialized by a lock in the backup directory. Set `MILL_BOARD_BACKUP_REQUIRE_MOUNT` to refuse to ship when the
-destination's mount is absent. The unit is sandboxed (`ProtectSystem=strict`): it may write
+destination's mount is absent, and `MILL_BOARD_BACKUP_REQUIRE_FILE` (a marker file kept on the share) to refuse a mount point that is not the share, such as a bind of an empty local folder. The unit is sandboxed (`ProtectSystem=strict`): it may write
 `~/.mill-board` and `/mnt/beast/mill-board`; for any other destination add a `ReadWritePaths=`
 drop-in. The destination directory must already exist (rsync makes only the `<host>/` level).
 

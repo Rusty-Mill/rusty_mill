@@ -40,3 +40,6 @@ pub mod millboard;
 pub mod report;
 pub mod run;
 pub mod watch;
+
+#[cfg(test)]
+pub(crate) mod test_lock;
