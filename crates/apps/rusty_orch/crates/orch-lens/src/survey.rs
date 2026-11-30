@@ -108,13 +108,19 @@ pub fn lines(intent: &str) -> Result<Lines, String> {
     let mut out = Lines::default();
     let mut seen: BTreeMap<String, Section> = BTreeMap::new();
     let mut example_keys = BTreeSet::new();
-    let mut section = None;
+    let mut section: Option<Section> = None;
     for raw in intent.lines() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if !raw.starts_with([' ', '\t']) {
+            if let (Some(s), true) = (section, trimmed.starts_with('-')) {
+                return Err(format!(
+                    "intent line {trimmed:?} under {} is not indented; indent its items",
+                    s.name()
+                ));
+            }
             section = top_level(trimmed)?;
             if section == Some(Section::Examples) {
                 example_keys.insert(trimmed.trim_end_matches(':').trim().to_owned());
@@ -577,6 +583,13 @@ mod tests {
         let e = lines("example:\n  - a -> b\nexamples:\n  - c -> d\n").unwrap_err();
         assert!(e.contains("both `example` and `examples`"), "{e}");
         assert!(lines("examples:\n  - a -> b\nexamples:\n  - c -> d\n").is_ok());
+    }
+
+    #[test]
+    fn an_unindented_item_under_a_section_fails_closed() {
+        let e = lines("always:\n- keep a copy\nnever:\n  - keep a copy\n").unwrap_err();
+        assert!(e.contains("is not indented"), "{e}");
+        assert!(lines("goal: x\n- loose item\nalways:\n  - a\n").is_ok());
     }
 
     #[test]
