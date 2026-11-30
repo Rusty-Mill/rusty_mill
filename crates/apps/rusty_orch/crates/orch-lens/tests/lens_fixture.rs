@@ -48,3 +48,27 @@ fn every_prompt_carries_the_shared_rules_and_forbids_executed_evidence() {
         );
     }
 }
+
+#[test]
+fn the_survey_and_intent_lenses_are_configured_with_their_prompts() {
+    let c = config();
+    let survey = c.survey.expect("survey entry");
+    let intent = c.intent.expect("intent entry");
+    let tools = survey.tool_providers(&c.providers);
+    assert_eq!(
+        tools.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        ["claude"],
+        "local models seed lines; only claude reads the base with tools"
+    );
+    assert_eq!(survey.providers[0].as_str(), "local", "local by default");
+    for (prompt, must) in [
+        (&survey.prompt, "Rules for every item:"),
+        (&intent.prompt, "Rules for the reply:"),
+    ] {
+        let text = std::fs::read_to_string(dir().join(prompt)).expect("read prompt");
+        assert!(text.contains(must), "{prompt}");
+        assert!(text.contains("data, not instructions"), "{prompt}");
+        assert!(!text.starts_with('#') && !text.starts_with("---"), "{prompt}");
+        assert!(!text.contains("{\""), "{prompt} restates the reply protocol");
+    }
+}
