@@ -20,22 +20,33 @@
 //! and orch's `cgroup.kill` ends all three.
 
 use rusty_libc::signal::{SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGTERM, SIGTSTP, SIG_DFL, SIG_IGN};
+use std::os::unix::net::UnixStream;
+
+use crate::spec::Net;
 use rusty_libc::wait::{waitpid, wexitstatus, wifexited, wifsignaled, wtermsig};
 
 /// The signals the mux or the pty send the block's whole process group
 /// that would otherwise end or stop the launcher.
 const GROUP: [i32; 5] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 
+/// With `net` (and the forwarder's socketpair end, from
+/// [`crate::net::spawn`]), the init moves into the jail's network namespace
+/// first and hands its listener to the forwarder.
+///
 /// Returns in the agent only. The launcher and the init exit here with the
 /// agent's status: its exit code, or 128 plus the signal that killed it.
 ///
 /// # Errors
 /// A fork, or a signal setting, failed before the agent was started.
-pub fn split() -> Result<(), String> {
+pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     set_group(SIG_IGN)?;
     let init = fork("the jail's init")?;
     if init != 0 {
+        drop(net);
         std::process::exit(wait_for(init));
+    }
+    if let Some((net, to_forwarder)) = net {
+        crate::net::enter(net.listen, &to_forwarder)?;
     }
     // The init: gone with the launcher, whatever ends it.
     rusty_libc::process::set_pdeathsig(SIGKILL).map_err(|e| {
@@ -49,6 +60,15 @@ pub fn split() -> Result<(), String> {
         std::process::exit(reap_until(agent));
     }
     set_group(SIG_DFL)
+}
+
+/// Makes the calling process ignore the block's group signals, as the
+/// launcher and the init do.
+///
+/// # Errors
+/// A signal setting failed.
+pub fn ignore_group_signals() -> Result<(), String> {
+    set_group(SIG_IGN)
 }
 
 /// Sets every [`GROUP`] signal's handler to `handler`.

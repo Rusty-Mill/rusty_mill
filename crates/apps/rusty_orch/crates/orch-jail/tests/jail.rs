@@ -19,6 +19,35 @@ const MUX_DIR: &str = "LEL_JAIL_MUX_DIR";
 /// The namespaces the probe reports, by `/proc/self/ns` name.
 const NAMESPACES: [&str; 6] = ["user", "mnt", "ipc", "uts", "pid", "net"];
 
+/// With gateway-only egress: the jail's port to the gateway, and the
+/// gateway's own address, which must not be reachable directly.
+const NET_PORT: &str = "LEL_JAIL_NET_PORT";
+const NET_GATEWAY: &str = "LEL_JAIL_NET_GATEWAY";
+
+/// Reports what the jail's network reaches: the gateway through its port,
+/// the gateway directly, and an address on the internet.
+fn net_probe(port: &str) {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let wait = std::time::Duration::from_secs(2);
+    let via = TcpStream::connect(format!("127.0.0.1:{port}")).and_then(|mut s| {
+        s.write_all(b"ping")?;
+        s.shutdown(std::net::Shutdown::Write)?;
+        let mut reply = String::new();
+        s.read_to_string(&mut reply)?;
+        Ok(reply)
+    });
+    println!("via={}", via.unwrap_or_else(|e| format!("error {e}")));
+    let gateway = std::env::var(NET_GATEWAY).unwrap_or_default();
+    let reach = |addr: &str| match addr.parse() {
+        Ok(addr) => TcpStream::connect_timeout(&addr, wait)
+            .map_or_else(|e| format!("{:?}", e.kind()), |_| "ok".into()),
+        Err(_) => "bad address".into(),
+    };
+    println!("direct={}", reach(&gateway));
+    println!("internet={}", reach("192.0.2.1:80"));
+}
+
 fn cwd() -> String {
     std::env::current_dir().map_or_else(|e| format!("error: {e}"), |d| d.display().to_string())
 }
@@ -63,6 +92,9 @@ fn probe() {
     );
     println!("cwd={}", cwd());
     println!("pid={}", std::process::id());
+    if let Some(port) = std::env::var_os(NET_PORT) {
+        net_probe(&port.to_string_lossy());
+    }
     for ns in NAMESPACES {
         let link = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap_or_default();
         println!("ns.{ns}={}", link.display());
@@ -649,10 +681,12 @@ fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
     let spec = fx.write_spec(&cgroup);
     let json = std::fs::read_to_string(&spec).unwrap();
     let exe = std::env::current_exe().unwrap().display().to_string();
-    let json = json.replace(&format!("{exe:?}"), r#""/usr/bin/sh""#).replace(
-        r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
-        r#"["-c", "echo started; exec sleep 30"]"#,
-    );
+    let json = json
+        .replace(&format!("{exe:?}"), r#""/usr/bin/sh""#)
+        .replace(
+            r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
+            r#"["-c", "echo started; exec sleep 30"]"#,
+        );
     std::fs::write(&spec, json).unwrap();
     let slot = File::create(fx.root.join("slot.lock")).unwrap();
     let (acp, _orch) = UnixStream::pair().unwrap();
@@ -667,4 +701,64 @@ fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
     rusty_libc::process::killpg(group, rusty_libc::signal::SIGTERM).unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(128 + 15), "{status:?} {}", fx.status());
+}
+
+/// #1412 S2: with `net`, the jail's only way out is its port to the
+/// gateway. The gateway's own address and the internet are unreachable.
+#[test]
+fn with_net_the_only_way_out_is_the_gateway() {
+    use std::io::{Read, Write};
+    let _serial = serial();
+    let mut fx = Fixture::new("net");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return eprintln!("no writable cgroup; skipping: {why}"),
+    };
+    let gateway = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = gateway.local_addr().unwrap();
+    // The gateway accepts only once the launcher is placed: an accept in
+    // flight holds the lowest free descriptor, which the placing needs.
+    let (placed, go) = std::sync::mpsc::channel::<()>();
+    let served = std::thread::spawn(move || {
+        go.recv().unwrap();
+        let (mut conn, _) = gateway.accept().unwrap();
+        let mut asked = String::new();
+        conn.read_to_string(&mut asked).unwrap();
+        conn.write_all(format!("pong:{asked}").as_bytes()).unwrap();
+    });
+    let spec = fx.write_spec(&cgroup);
+    let json = std::fs::read_to_string(&spec)
+        .unwrap()
+        .replace(
+            r#""PATH": "/usr/bin:/bin""#,
+            &format!(r#""PATH": "/usr/bin:/bin", "{NET_PORT}": "9750", "{NET_GATEWAY}": "{at}""#),
+        )
+        .replace(
+            r#""program""#,
+            &format!(r#""net": {{"gateway": "{at}", "listen": 9750}}, "program""#),
+        );
+    std::fs::write(&spec, json).unwrap();
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
+    command.arg(&spec);
+    let child = spawn_launcher(command, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    placed.send(()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let log = format!(
+        "{stdout}{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        fx.status()
+    );
+    assert!(out.status.success(), "{log}");
+    served.join().unwrap();
+    assert!(stdout.contains("via=pong:ping\n"), "{log}");
+    assert!(stdout.contains("direct=ConnectionRefused\n"), "{log}");
+    assert!(stdout.contains("internet=NetworkUnreachable\n"), "{log}");
+    let host = std::fs::read_link("/proc/self/ns/net").unwrap();
+    assert!(
+        !stdout.contains(&format!("ns.net={}\n", host.display())),
+        "{log}"
+    );
 }

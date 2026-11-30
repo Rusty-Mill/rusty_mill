@@ -107,6 +107,11 @@ fn prepare(
     let spec = spec.resolve(pin)?;
     let token = spec.token().map(|t| read_token(&t.file)).transpose()?;
     before_handoff();
+    // Before any namespace: the forwarder keeps the host's network.
+    let net = spec
+        .net()
+        .map(|net| crate::net::spawn(net).map(|end| (net, end)))
+        .transpose()?;
     crate::ns::isolate(spec.binds())?;
     let spec = match spec.cwd_pin() {
         Some(cwd) => {
@@ -116,7 +121,7 @@ fn prepare(
         None => spec,
     };
     // Only the agent comes back: the launcher and the jail's init wait.
-    crate::init::split()?;
+    crate::init::split(net)?;
     Ok((spec, token))
 }
 
