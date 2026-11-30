@@ -161,6 +161,24 @@ Per D262:
 - In the same scratch task, a dry candidate that adds `tests/frozen/x` must be
   refused `protected_path` with the path named. That is the card's done check.
 
+**Dry freeze, 2026-11-30** (`1236/dry-freeze.sh`, run by Nano on BaileyAi, bbp at
+`/opt/lel/85d3e3709`):
+
+- Holdout digest: `b5c7e554e431dea6189bf8d37d2bda6ca9de520f6cd53fb7e972e7e287b09dc4`,
+  over root `/srv/lel/dedup-manager-holdout` and
+  `/srv/lel/dedup-manager-holdout.profiles.json`. Files: match.py `be3bb474…`, image.py
+  `076aefcf…`, safety.py `4644d831…`, resume.py `7e17e860…` (full hashes on #1236).
+- A candidate adding `tests/frozen/x`, `golden/y` and `src/dry.txt` on base
+  `8dcac919ee2a97f04f60355561da1d395bcb7cf5` was refused `ProtectedPath`, naming
+  `golden/y` and `tests/frozen/x` only. Nothing was stored; the log verified (4 lines,
+  0 unchained).
+- The pin went in as `baseline` in the build profile set, not `--base`: `--base` runs
+  the build suite on that commit first, and an intent-only repo would be refused
+  `baseline_red`. The real #1320 open does the same until the base has code.
+- The digest is provisional on one input: the holdout profiles have no Rust toolchain
+  or dependency-mirror read roots yet (#1318). Adding them changes the digest; it is
+  then re-recorded here and on #600 before the real open.
+
 The same frozen suite serves both arms of #596 (D57: "holdout no worse on 5 of
 5"), and it is the operator-supplied holdout input for D44 cleanups while Q37 is
 open (D113).
