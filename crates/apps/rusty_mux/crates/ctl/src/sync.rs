@@ -47,7 +47,8 @@ const READ: &str = concat!(
     "else echo \"${m}$1 none $2\"; fi; }; ",
     "f hosts \"$b/rusty_mux/hosts.json\"; ",
     "c=\"${RUSTY_MUX_CONFIG:-$b/rusty_mux/config.json}\"; f config \"$c\"; ",
-    "f overlay \"${RUSTY_MUX_OVERLAY:-${c%/*}/overlay.json}\""
+    "case \"$c\" in */*) d=\"${c%/*}\";; *) d=.;; esac; ",
+    "f overlay \"${RUSTY_MUX_OVERLAY:-$d/overlay.json}\""
 );
 
 /// Writes stdin to the remote `hosts.json` through a private temp file in
@@ -487,6 +488,28 @@ mod tests {
         assert_eq!(run(READ, "relative/home").ok(), Some(Some(1)));
         assert_eq!(run(WRITE, "relative/home").ok(), Some(Some(1)));
         assert_eq!(run(READ, "/nonexistent-home").ok(), Some(Some(0)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_read_script_finds_the_overlay_beside_a_slash_free_config_path() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("overlay.json"), "{}").unwrap();
+        let out = Command::new("sh")
+            .args(["-c", READ, "sh"])
+            .current_dir(&dir)
+            .env("HOME", "/nonexistent-home")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("RUSTY_MUX_OVERLAY")
+            .env("RUSTY_MUX_CONFIG", "config.json")
+            .stdin(Stdio::null())
+            .output()
+            .expect("sh runs");
+        let answer = parse_answer(&out.stdout).expect("parses");
+        assert_eq!(answer.overlay.path, "./overlay.json");
+        assert!(answer.overlay.body.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

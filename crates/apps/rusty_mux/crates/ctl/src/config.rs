@@ -226,11 +226,15 @@ fn publish(path: &Path, text: &str) -> std::io::Result<()> {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
-    let written = std::fs::OpenOptions::new()
+    // Only a file this call created is ever removed: a failed open means
+    // the name was someone else's.
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .open(&tmp)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         // Best effort: the error being returned is the one that matters.
@@ -406,6 +410,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), CONFIG);
         // No stray temporary file either.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn publishing_never_removes_a_file_it_did_not_create() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-owned-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("overlay.json");
+        // The name its first temporary file would get already exists.
+        let squatter = dir.join(format!("overlay.json.{}.0.tmp", std::process::id()));
+        std::fs::write(&squatter, "keep").unwrap();
+        // The counter is shared by the process; make every plausible name taken.
+        for n in 0..64 {
+            let p = dir.join(format!("overlay.json.{}.{n}.tmp", std::process::id()));
+            std::fs::write(p, "keep").unwrap();
+        }
+        let _ = publish(&path, "{}");
+        for n in 0..64 {
+            let p = dir.join(format!("overlay.json.{}.{n}.tmp", std::process::id()));
+            if p.exists() {
+                assert_eq!(std::fs::read_to_string(p).unwrap(), "keep");
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
