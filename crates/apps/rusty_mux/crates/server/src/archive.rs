@@ -221,6 +221,34 @@ pub(crate) fn show(state: &Path, id: &str) -> io::Result<String> {
     fs::read_to_string(state.join(DIR).join(format!("{id}.txt")))
 }
 
+/// A record split into its header lines and its transcript, or `None`
+/// for text that is not a record (no blank line ends a header).
+pub(crate) fn split(record: &str) -> Option<(&str, &str)> {
+    record.split_once("\n\n")
+}
+
+/// Whether a record's `header` says `sensitive: yes`.
+pub(crate) fn is_sensitive(header: &str) -> bool {
+    header.lines().any(|l| l == "sensitive: yes")
+}
+
+/// `transcript` as bytes for a terminal: each line ended `\r\n`, and any
+/// control character but a tab made a space, so a record never drives
+/// the terminal (no escape sequence, clipboard or title from it).
+pub(crate) fn screen_bytes(transcript: &str) -> Vec<u8> {
+    let mut out = String::with_capacity(transcript.len() + transcript.len() / 32);
+    for (i, line) in transcript.split('\n').enumerate() {
+        if i > 0 {
+            out.push_str("\r\n");
+        }
+        out.extend(
+            line.chars()
+                .map(|c| if c.is_control() && c != '\t' { ' ' } else { c }),
+        );
+    }
+    out.into_bytes()
+}
+
 /// Whether `text` looks like it holds a secret: a private key, a token of a
 /// known shape, or a `password`, `token` or similar name given a value. It
 /// errs toward yes: a false hit only marks a record (D339).
@@ -381,6 +409,23 @@ mod tests {
         ] {
             assert!(sensitive(text), "{text}");
         }
+    }
+
+    #[test]
+    fn a_record_splits_and_says_whether_it_is_sensitive() {
+        let (head, body) = split("id: 1\nsensitive: yes\n\nout\n\nmore").expect("record");
+        assert!(is_sensitive(head));
+        assert_eq!(body, "out\n\nmore");
+        assert!(!is_sensitive("id: 1\nsensitive: no"));
+        assert!(split("no blank line").is_none());
+    }
+
+    #[test]
+    fn a_transcript_cannot_drive_the_terminal() {
+        assert_eq!(
+            screen_bytes("a\nb\tc\x1b]52;c;eA==\x07"),
+            b"a\r\nb\tc ]52;c;eA== "
+        );
     }
 
     #[test]

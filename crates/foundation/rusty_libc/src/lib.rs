@@ -35,6 +35,7 @@ pub mod fd;
 pub mod fs;
 pub mod inotify;
 pub mod mmap;
+pub mod mount;
 pub mod process;
 pub mod ptrace;
 pub mod rand;
