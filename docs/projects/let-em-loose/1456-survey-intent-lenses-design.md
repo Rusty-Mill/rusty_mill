@@ -138,8 +138,8 @@ for collection:
 - an id listed under two files or two claims;
 - a listing that exits non-zero, times out, or prints empty or duplicate lines;
 - an **orphan**: a full-listing id that some seal in the chain added (fresh evidence in this seal
-  or an earlier one) and that is now evidence for no current intent line or accepted
-  base-behaviour claim. The seal report lists each orphan by file and id.
+  or an earlier one) and that is now evidence for no current intent line or accepted or
+  inherited base-behaviour claim. The seal report lists each orphan by file and id.
 
   **Pre-existing tests are not orphans.** Ids already under `tests/frozen/**` at a *first* seed
   task's `baseline` are the project's own frozen tests, green at base (`suite:base`). The seal
@@ -166,6 +166,16 @@ the parent's sealed intent and the current brief:
   delete or rewrite the parent tests of the old line; any that remain are orphans.
 - **Removed line:** Survey posts one retirement claim ("line X removed; its tests are retired"),
   whose candidate deletes those tests. It needs no new ids.
+
+**Base-behaviour evidence.** The parent's accepted base-behaviour claims describe the base tree,
+not intent lines, so an intent revision does not touch them. Each one's evidence triples are
+inherited, under the parent's claim id and text, if every `(file, id)` is still in the new full
+listing. Inherited triples count as current evidence, so their tests are not orphans. A re-seed
+with any inherited base-behaviour evidence counts as having base-behaviour claims, so Survey posts
+no new ones (D291's "only when the task has none"). To drop one, Survey or a lens posts a
+retirement claim for it, `reversible: false` like the line retirements below, whose candidate
+deletes its tests. If an inherited id is gone without one, the behaviour is listed as lost in the
+seal report and the seal fails closed.
 
 Changing or deleting a test file already at the seed task's `baseline` is refused
 `base_test_changed` unless the claim is `reversible: false` (D86). So Survey posts changed-line
