@@ -1,10 +1,10 @@
 # Pair a device by QR code (C57, card #686): design note
 
 Status: Proposed. Nothing is built. Owner gates before code: arc 5 go and this row's go,
-the QR encoder choice (Q113), and card #276's manual tailnet check (the board refuses the
-card until #276 is Done). IDs below (D391-D396, Q112-Q114) are reserved, not yet in the
-pack; the pack's expert appends them once Nano answers. Reserved range shifted up by one
-because D390 went to the Q110 answer (#2033).
+the QR encoder choice (PQ2), and card #276's manual tailnet check (the board refuses the
+card until #276 is Done). Labels P1-P6 and PQ1-PQ3 below are provisional, not pack
+IDs: other open PRs overlap the numbers D391-D396 and Q112+, so the pack's expert maps them
+to real D and Q IDs when it records Nano's answers, after those PRs land.
 
 ## Goal
 
@@ -21,15 +21,15 @@ principal on the server, with no password and no manual allowlist edit.
 
 ## Proposed design
 
-1. **Pairing token (D391).** `rusty-mux-ctl pair NAME --for PRINCIPAL [--ttl 5m]` (`PRINCIPAL` is `ts:LOGIN` or `ts-node:NAME`, required) makes a random 256-bit
+1. **Pairing token (P1).** `rusty-mux-ctl pair NAME --for PRINCIPAL [--ttl 5m]` (`PRINCIPAL` is `ts:LOGIN` or `ts-node:NAME`, required) makes a random 256-bit
    token, keeps only its SHA-256, name, the expected principal, expiry and a `once` flag in a pairing file beside
    the token file (0600, atomic rename, same module `rusty_mux_script::token`). Default
    lifetime 5 minutes, at most 1 hour. It is printed once, never logged.
-2. **QR payload (D392).** `rustymux://pair?h=HOST:PORT&t=BASE64URL` plus, on a TLS listener,
+2. **QR payload (P2).** `rustymux://pair?h=HOST:PORT&t=BASE64URL` plus, on a TLS listener,
    `&f=<cert SHA-256>` so the phone pins on first use (D235). About 100 bytes: QR version 6,
    level L, byte mode. The terminal prints it in half-block characters; `--png` is out of
    scope. The same text is shown as a link for a device with no camera.
-3. **Two paths, no wire change (D393).**
+3. **Two paths, no wire change (P3).**
    - **Tailnet (recommended).** The phone connects to the `--tailnet` listener. It is
      unlisted, which today means closed; instead, an unlisted peer may send the 32-byte
      pairing token as its first frame. A listed peer sends none, so existing clients see
@@ -46,21 +46,34 @@ principal on the server, with no password and no manual allowlist edit.
      principal is stored with the pending token and redemption must match it: a peer whose
      `Whois` principal differs is refused, counts as a bad token, and leaves the token
      unused. Device-scoped pairing for an untagged phone needs a
-     device-specific credential (Q112 option 2, a wire change).
+     device-specific credential (PQ1 option 2, a wire change).
    - **TLS token listener.** A pairing token is a `token:NAME` that expires. It cannot be
      single-use there, since the device needs a durable secret and returning one needs a
-     wire message. Left out of slice 1 (Q112).
-4. **Single use, expiry, revocation (D394).** The server compares in constant time, deletes
+     wire message. Left out of slice 1 (PQ1).
+4. **Single use, expiry, revocation (P4).** The server compares in constant time, deletes
    the entry on first success or at expiry, and allows 3 bad tokens per source before a
    5-minute hold. `rusty-mux-ctl pair list|revoke NAME` shows pending tokens; `paired
    list|revoke NAME` removes a paired principal's allowlist line (every device of that login), and a SIGHUP reload closes
    its connections (as for any allowlist change).
-5. **Allowlist file (D395).** Paired lines go in a separate `paired` file the server writes
+5. **Allowlist file (P5).** Paired lines go in a separate `paired` file the server writes
    (the operator's `ALLOW` file stays hand-edited and is never rewritten). It is read with
    `ALLOW` on reload. Each line names the principal, the pairing name and the date.
-6. **QR encoder (D396, Q113).** First-party, in `rusty_mux_script::qr`: byte mode,
+6. **QR encoder (P6, PQ2).** First-party, in `rusty_mux_script::qr`: byte mode,
    versions 1-10, level L/M, about 250 lines, tested against known vectors and a round
    trip through a reference decoder in dev tests only. No new crate, no dependency.
+
+7. **Redemption is one serialized, recoverable operation (P7).** Admission and consuming
+   the token are two files, so a crash or a race must not leave a spent token usable or a
+   principal admitted without its token spent. The server takes one lock for the whole
+   operation and does, in order: (a) verify token, expiry and the expected principal against
+   the pending entry; (b) write the new `paired` file and the pending file with the entry
+   removed, each to a temp file, fsync, and atomic rename, `paired` first; (c) only after
+   both renames succeed, admit the connection. Recovery on start: a pending entry whose
+   principal is already in `paired` is dropped (the crash fell between the renames), so a
+   spent token never comes back, and a principal appears in `paired` only with a recorded
+   pairing name, expiry and date, never without an authorization that existed. Two peers
+   redeeming the same token race for the lock; the second finds the entry gone and is
+   refused. Any write error refuses the peer and keeps the pending entry.
 
 ## Threat model
 
@@ -76,15 +89,18 @@ principal on the server, with no password and no manual allowlist edit.
 ## Slices
 
 1. Encoder and `ctl pair` / `pair list|revoke`, the pairing file, tests (expiry, single use,
-   revoke, bad-token hold).
-2. Server: unlisted tailnet peer may pair; `paired` file; reload closes revoked devices.
+   revoke, bad-token hold, principal mismatch).
+2. Server: unlisted tailnet peer may pair; `paired` file; reload closes revoked devices;
+   tests for concurrent redemption of one token (exactly one admitted) and for a kill at
+   each point between the two renames and after them (restart never restores a spent
+   token, never leaves a principal admitted without its authorization).
 3. Client QR display in the TUI; GUI QR display once the client overlay (C59) lands.
 
 ## Questions for Nano
 
-- **Q112.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed
+- **PQ1.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed
   (recommended), or also a returned device-specific credential (needs a wire message, an
   owner gate)?
-- **Q113.** First-party QR encoder (recommended, no dependency) or the `qrcode` crate
+- **PQ2.** First-party QR encoder (recommended, no dependency) or the `qrcode` crate
   (new dependency, owner gate)?
-- **Q114.** Default token lifetime 5 minutes, maximum 1 hour (recommended)?
+- **PQ3.** Default token lifetime 5 minutes, maximum 1 hour (recommended)?
