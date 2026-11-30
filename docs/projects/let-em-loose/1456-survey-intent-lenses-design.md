@@ -121,8 +121,10 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
      `baseline` (empty when greenfield). The seal-tree ids minus the baseline ids must equal the
      union of the per-file new ids. Both sides subtract `baseline` the same way, so a test added
      to an existing frozen file seals.
-   - The seal records the `(claim, file, test id)` triples in the seal report and the manifest
-     digest.
+   - The seal records two sets in the seal report and the manifest digest: the **evidence**
+     triples `(claim, file, new test id)`, and the **full listing** `(file, test id)` of
+     `tests/frozen` in the seal tree, baseline ids included. Evidence proves each claim; the
+     full listing is what admission re-checks.
 
    Why by file: listing each candidate alone, against `baseline`, double-counts any candidate
    that lists another claim's diffs. Ids that carry no path can't be traced by name. The file
@@ -156,8 +158,9 @@ with `bbp open --base <that commit>`.
   `base_test_changed` (D86).
 - Design candidates must turn `suite:intent` green to be accepted (D30). This is intended.
 - At **every** design-builder admission, orch checks that `baseline` is a sealed seed commit. Its
-  protected tree must equal a seal manifest, and re-running `collect` on it must give the sealed
-  `(file, test id)` set. The real task's **current** brief must equal the sealed intent: same
+  protected tree must equal a seal manifest, and re-running `collect` on `tests/frozen` in it must give
+  exactly the sealed full listing (baseline ids included, no subtraction), so a retained test
+  and a new one in the same file both match. The real task's **current** brief must equal the sealed intent: same
   brief sha256, or the same line ids and texts. Any difference fails closed. A real task opened
   on an unsealed base gets no design builders.
 - **Intent mismatch** is refused as `intent_unsealed`, a reason in orch's admission report, not a
