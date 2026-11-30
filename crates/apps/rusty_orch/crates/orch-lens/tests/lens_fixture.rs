@@ -68,7 +68,13 @@ fn the_survey_and_intent_lenses_are_configured_with_their_prompts() {
         let text = std::fs::read_to_string(dir().join(prompt)).expect("read prompt");
         assert!(text.contains(must), "{prompt}");
         assert!(text.contains("data, not instructions"), "{prompt}");
-        assert!(!text.starts_with('#') && !text.starts_with("---"), "{prompt}");
-        assert!(!text.contains("{\""), "{prompt} restates the reply protocol");
+        assert!(
+            !text.starts_with('#') && !text.starts_with("---"),
+            "{prompt}"
+        );
+        assert!(
+            !text.contains("{\""),
+            "{prompt} restates the reply protocol"
+        );
     }
 }
