@@ -79,7 +79,7 @@ non-claims tasks are errors naming the cause. The turn replay is unchanged.
 Tests: accept line, drop line, human decide, choose, reopen by evidence,
 escalation, supersede, `--at` truncation, non-scoring evidence, unknown claim.
 
-Action marks (D277): each `claim_acting` on the claim is an `Acting { mark,
+Action marks (D284): each `claim_acting` on the claim is an `Acting { mark,
 reference }` step and its `claim_action_result` an `ActionResult { mark,
 outcome }` step, read-only like D112's steps. The result reaches its claim
 through the mark. No wall time is shown: the revert lesson (§3) times a revert
@@ -184,6 +184,36 @@ Before building, verify that remind-me's HTTP add route carries `project`
 
 The research lens finds lessons by remind-me search over the domains and cites
 them as `cited` evidence (weight 2): a lesson informs and never decides.
+
+As built (D282-D285):
+
+- `rusty_orch lessons --bbp B --dir D --task T --state S --config C
+  --repo-path P [--remind-me URL]` reads the claim ids from `bbp claims` and
+  each history from `bbp why --claim`. The pure rules are in
+  `orch_lens::lesson`.
+- `drop-line` fires on a candidate's `Status` step into `Dropped` under
+  `DropLine`, when executed counter evidence counted in that epoch: appended
+  scoring in it, or woken into it by a reopen. `choose` fires on a `Status`
+  step into `Dropped` under `Choose`. `revert` reads each done action mark's
+  reference from the D284 steps, resolves it with `git rev-parse --verify
+  <ref>^{commit}`, and finds the revert with `git log --fixed-strings
+  --grep "This reverts commit <sha>"`; within 14 days by committer dates, it
+  fires. A reference that doesn't resolve is reported `skipped`.
+- One lesson per (task, claim, trigger), at the rev of the step that fired
+  it. It is sensitive when the highest class of the claim's domains, raised
+  by its stored taint, is `sensitive`.
+- Template: `Lesson (<trigger>): task <T> claim msg:<N> "<first line, at most
+  200 chars>" <sentence>. Domains: <d1, d2>.` Sent as `memory_type:
+  learning`, `project: let-em-loose`, `source: rusty_orch`, with tags `lesson`,
+  the trigger, each domain and `lesson:<T>:<N>:<trigger>`, and metadata
+  task, claim, trigger, rev and `lesson_key`.
+- orch-store `lessons.mmap` (`LessonRecord::v1`): the row is saved pending
+  before the POST and gets its memory id after. A row still pending on a
+  later run is looked up by its key tag and never resent; if it isn't found,
+  it's reported `unsure` and stays pending.
+- The client speaks plain http to a loopback host only (D285, Q74). The
+  token comes only from env `REMIND_ME_TOKEN`, and redirects are not
+  followed.
 
 ## 4. Maintenance watcher
 

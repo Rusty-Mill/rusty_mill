@@ -1066,3 +1066,63 @@ mod lens_records {
         }
     }
 }
+
+mod lessons {
+    use super::*;
+    use orch_lens::lesson::{Trigger, Written};
+
+    fn row(claim: u64, trigger: Trigger, memory_id: Option<&str>) -> Written {
+        Written {
+            claim,
+            trigger,
+            rev: 9,
+            memory_id: memory_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_pending_lesson_survives_reopening_and_is_confirmed_once() {
+        let d = dir("lessons_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.lesson("b1", 4, Trigger::Choose).expect("read"), None);
+            s.save_lesson("b1", &row(4, Trigger::Choose, None))
+                .expect("pending");
+            s.save_lesson("b1", &row(4, Trigger::Revert, Some("mem_r")))
+                .expect("written");
+            s.save_lesson("b2", &row(4, Trigger::Choose, Some("mem_b2")))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        let pending = s.lesson("b1", 4, Trigger::Choose).expect("read");
+        assert_eq!(pending, Some(row(4, Trigger::Choose, None)));
+        assert!(pending.is_some_and(|w| w.pending()));
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("confirm");
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+        assert_eq!(
+            s.lesson("b2", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_b2")))
+        );
+        assert_eq!(s.lesson("b1", 4, Trigger::DropLine).expect("read"), None);
+    }
+
+    #[test]
+    fn a_written_lesson_never_becomes_pending_again() {
+        let d = dir("lessons_no_unwrite");
+        let mut s = Store::open(&d).expect("open");
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("written");
+        assert!(matches!(
+            s.save_lesson("b1", &row(4, Trigger::Choose, None)),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+    }
+}

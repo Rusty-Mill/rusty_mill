@@ -24,6 +24,7 @@ mod builder_sessions;
 mod hunts;
 mod lens_records;
 mod lens_states;
+mod lessons;
 mod meters;
 mod probes;
 mod record;
@@ -55,9 +56,11 @@ use builder_sessions::BuilderSessionRecord;
 use hunts::HuntRecord;
 use lens_records::LensRecordRecord;
 use lens_states::LensStateRecord;
+use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
 use orch_lens::builder::Session;
+use orch_lens::lesson::{Trigger, Written};
 use orch_lens::record::Review;
 use probes::ProbeRecord;
 use record::{ById, GoalRecord, Revision};
@@ -85,6 +88,8 @@ const LENS_STATES_FILE: &str = "lens-states.mmap";
 const WATCH_FILE: &str = "watch.mmap";
 /// Blind review jobs for lens track records (#599, `lens_record`).
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
+/// Lessons sent to remind-me (#599 §3, `lesson_written`, D282).
+const LESSONS_FILE: &str = "lessons.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
@@ -179,6 +184,7 @@ pub struct Store {
     builder_sessions: GenericMmapStore<BuilderSessionRecord, ById, Revision>,
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
+    lessons: GenericMmapStore<LessonRecord, ById, Revision>,
     _lock: DirLock,
 }
 
@@ -253,6 +259,12 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
+        let path = dir.join(LESSONS_FILE);
+        let lessons = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
         let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
         let legacy = if path.exists() {
             Some(GenericMmapStore::open_portable(&path)?)
@@ -271,6 +283,7 @@ impl Store {
             builder_sessions,
             watch,
             lens_records,
+            lessons,
             _lock: lock,
         })
     }
@@ -705,6 +718,64 @@ impl Store {
             self.lens_records.insert(record).map_err(engine_error)
         } else {
             self.lens_records.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The `lesson_written` row for `claim`'s `trigger` lesson on `board`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another lesson or the
+    /// record does not check out.
+    pub fn lesson(
+        &self,
+        board: &str,
+        claim: u64,
+        trigger: Trigger,
+    ) -> Result<Option<Written>, StoreError> {
+        let Some(r) = self.lessons.get(lessons::key(board, claim, trigger)) else {
+            return Ok(None);
+        };
+        if !r.is(board, claim, trigger) {
+            return Err(StoreError::Corrupt(
+                "lesson key holds another lesson".to_owned(),
+            ));
+        }
+        r.into_row().map(Some)
+    }
+
+    /// Save `row` as `board`'s lesson row: pending before it is sent, with
+    /// its memory id once remind-me confirmed it. A confirmed row is never
+    /// made pending again.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another lesson, or `row`
+    /// would make a confirmed lesson pending; [`StoreError::Engine`] when
+    /// the write fails.
+    pub fn save_lesson(&mut self, board: &str, row: &Written) -> Result<(), StoreError> {
+        let existing = self
+            .lessons
+            .get(lessons::key(board, row.claim, row.trigger));
+        if let Some(r) = &existing {
+            if !r.is(board, row.claim, row.trigger) {
+                return Err(StoreError::Corrupt(
+                    "lesson key holds another lesson".to_owned(),
+                ));
+            }
+            if !r.clone().into_row()?.pending() && row.pending() {
+                return Err(StoreError::Corrupt(
+                    "a written lesson cannot become pending".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = LessonRecord::new(board, row, revision);
+        let written = if existing.is_none() {
+            self.lessons.insert(record).map_err(engine_error)
+        } else {
+            self.lessons.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }
