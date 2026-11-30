@@ -55,7 +55,7 @@ completion, and releases the lock.
 Each slice is one PR with a change fragment.
 
 1. **Retire the legacy read-through.** Behaviour first:
-   - If Q77 finds no real directory holding `assignments.mmap`, drop the read-through. `Store::open`
+   - If Q79 finds no real directory holding `assignments.mmap`, drop the read-through. `Store::open`
      refuses a directory that still has the file and names it. No data changes.
    - Otherwise add the fold. For each goal with a v1 record and no v2 record, write
      `AssignmentRecord::from(v1)` into `assignments-v2`, check that `load_factory` returns the same
@@ -163,7 +163,7 @@ D25, E1 and E2 were approved on 2026-11-30 (D~lel:1354:orch-store-segments-plan-
 - **E1.** Add `rusty_orch store migrate` and `rusty_orch store rollback` as new public commands (D199
   requires asking). Recommended: yes, these two only. Alternative: a separate `orch-store-migrate`
   binary, which is also a new public tool.
-- **E2.** Slice 1's legacy fold merging and running on real state, if Q77 finds the file. Recommended:
+- **E2.** Slice 1's legacy fold merging and running on real state, if Q79 finds the file. Recommended:
   yes. `load_factory` gives the same result before and after, and the file is renamed, not deleted.
   Alternative: no fold; refuse such directories and decide case by case.
 - **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Asked again when its PR is
