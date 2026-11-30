@@ -119,11 +119,11 @@ impl Tab {
                 self.list = List::new(&rows, Some(&self.list));
                 self.rows = rows;
                 self.note = None;
-                // The row a preview was for may be gone or changed.
-                self.phase = Phase::Browse;
             }
             Err(why) => self.note = Some(why),
         }
+        // The read is over, whether or not it could be shown: keys work again.
+        self.phase = Phase::Browse;
     }
 
     /// A key. Returns the call to make, if any.
@@ -426,5 +426,21 @@ mod tests {
         assert_eq!(t.key(Key::Approve), None, "keys wait for the re-read");
         t.loaded(Ok(INBOX));
         assert!(t.key(Key::Approve).is_some());
+    }
+
+    #[test]
+    fn a_failed_read_releases_the_wait() {
+        let mut t = tab();
+        assert_eq!(t.key(Key::Refresh), Some(Call::Inbox));
+        t.loaded(Err("HTTP 502"));
+        assert_eq!(t.note(), Some("HTTP 502"));
+        assert_eq!(t.list().items().len(), 3, "the list stays");
+        assert_eq!(t.key(Key::Refresh), Some(Call::Inbox), "retry is possible");
+        t.loaded(Ok("not json"));
+        assert!(t.note().is_some());
+        assert!(
+            t.key(Key::Approve).is_some(),
+            "keys work after a malformed reply"
+        );
     }
 }
