@@ -69,7 +69,7 @@ are #600's visible `suite:*` tests. They are written in a seed task and land in 
 `baseline` (D290; see below). The holdout suite is not touched (D261, D264).
 
 **Cost.** Every call goes through the meter, the task ceilings and the breaker (observe, D86).
-Default providers are local; a paid provider needs Nano's yes (D134).
+Default providers are local: the intent-line call, which reads only the brief, may use local providers, and the base-behaviour call, which uses read-only tools, only the CLI ones (D~lel:1456:survey-provider-split). A paid provider needs Nano's yes (D134). Line ids, line refs and the reply shape are D~lel:1456:survey-line-ids-and-reply; the Intent lens's config entry is D~lel:1456:intent-lens-config.
 
 ## Seed task and suite seal (D290, D296)
 

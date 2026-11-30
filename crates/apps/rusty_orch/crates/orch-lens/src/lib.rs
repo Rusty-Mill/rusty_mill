@@ -20,6 +20,7 @@
 //! - [`meter`]: integer micro-dollars, reserved before every call.
 //! - [`breaker`]: pause a task whose spend rises while its claims stay flat.
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
+//! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
 //! - [`record`]: a lens's track record, one informational line.
@@ -50,6 +51,7 @@ pub mod record;
 pub mod round;
 pub mod saved;
 pub mod schedule;
+pub mod survey;
 pub mod taint;
 pub mod tier;
 pub mod untested;
