@@ -10,7 +10,7 @@
 //! The user namespace maps only this user, to itself, so files keep their
 //! owners. The PID namespace takes effect from the next child on, which
 //! [`crate::init::split`] makes. The network stays the host's until
-//! gateway-only egress lands with its model route (D282).
+//! gateway-only egress lands with its model route (D290).
 
 use std::ffi::CString;
 use std::os::fd::IntoRawFd;

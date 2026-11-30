@@ -42,7 +42,7 @@ pub struct JailFile {
     /// `Launch` or in this file.
     #[rusty_serde(default)]
     pub token: Option<FileToken>,
-    /// Gateway-only egress (#1412, D292, D293). With it, the agent's only
+    /// Gateway-only egress (#1412). With it, the agent's only
     /// network is a loopback whose one open port leads to the gateway;
     /// without it, v0's IPv4/IPv6 egress (D107) until the model route lands.
     #[rusty_serde(default)]

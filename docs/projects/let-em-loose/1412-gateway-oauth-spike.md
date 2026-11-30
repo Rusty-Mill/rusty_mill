@@ -1,4 +1,4 @@
-# #1412 spike: Claude subscription login through the gateway (D292, D293)
+# #1412 spike: Claude subscription login through the gateway (D~lel:1412:gateway-only-egress-provider-login, D~lel:1412:s2-net-field-and-forwarder)
 
 Let Em Loose, 2026-11-30. Status: **ready for Nano to run.** Nano approved this
 one live-token spike on 2026-11-30 (decision card

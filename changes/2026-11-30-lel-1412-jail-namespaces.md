@@ -1,8 +1,8 @@
 ---
 category: Security
-changelog: lel-jail enters its own user, mount, IPC and UTS namespaces whose root holds only the jail's roots, so paths outside them (the mux socket, the token, orch's signing key) don't exist inside (#1412 S1, D282).
+changelog: lel-jail enters its own user, mount, IPC and UTS namespaces whose root holds only the jail's roots, so paths outside them (the mux socket, the token, orch's signing key) don't exist inside (#1412 S1, D290).
 ---
-## 2026-11-30 - lel-jail: namespaces, and a root with only the jail's roots (#1412 S1, D282)
+## 2026-11-30 - lel-jail: namespaces, and a root with only the jail's roots (#1412 S1, D290)
 
 - **Security:** after its checks, `lel-jail` enters new user, mount, IPC and UTS namespaces. The user namespace maps only the launching user, to itself. The new root is a read-only tmpfs. Each root and the cwd are bound into it from the object `lel-jail` pinned and checked, at the path that object resolved to, and only if that path still holds the same object (device and inode). A swap after the check refuses the launch. Names that resolved elsewhere, such as `/bin` on a merged-usr host, are linked. `/proc` is always bound so the helper can reach its handles; Landlock still refuses it to the agent unless it is a root. Everything else, including the mux's runtime directory, the token file and orch's signing key, doesn't exist inside. This completes mux-hosted-agents-design §4's "socket path doesn't exist" test. Landlock, seccomp and rlimits are unchanged (D107), and `jail.json` gains no field.
 - **Changed:** the agent's cwd is now the name of its bound directory, not a `/proc/self/fd` link. Setup errors reach the status file through a handle opened before the namespace hides its path. The swap test now expects a refused launch.

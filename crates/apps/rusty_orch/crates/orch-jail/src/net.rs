@@ -1,5 +1,4 @@
-//! Gateway-only egress (LEL #1412 S2; 726-sandbox-design.md §9 step 4;
-//! D292, D293).
+//! Gateway-only egress (LEL #1412 S2; 726-sandbox-design.md §9 step 4).
 //!
 //! With `jail.json`'s `net`, `lel-jail` forks a **forwarder** before it
 //! enters any namespace ([`spawn`]). The forwarder keeps the host's network
