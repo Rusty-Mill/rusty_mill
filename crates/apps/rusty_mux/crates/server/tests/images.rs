@@ -56,7 +56,7 @@ use rusty_mux_proto::schema::Value;
 
 const READ: Features = Features::CHECKPOINT_V6
     .union(Features::BLOCK_CALL)
-    .union(Features::IMAGES);
+    .union(Features::BLOB_READ);
 
 fn blob(client: &mut Client, block: BlockId, args: &[(&str, u32)]) -> Message {
     let args = args
@@ -116,14 +116,27 @@ fn blob_read_pages_the_image_and_refuses_what_is_not_there() {
 }
 
 #[test]
-fn blob_read_needs_the_images_bit() {
+fn blob_read_has_its_own_bit_apart_from_placements() {
     let path = start_server();
-    let mut a = Client::connect_with(
+    let args = [("image", 7), ("offset", 0)];
+    // A peer with placements only (an S2-only client) cannot call it.
+    let mut placements = Client::connect_with(
         &path,
-        Features::CHECKPOINT_V6.union(Features::BLOCK_CALL),
+        Features::CHECKPOINT_V6
+            .union(Features::BLOCK_CALL)
+            .union(Features::IMAGES),
         None,
     );
-    let block = block_for(&mut a);
-    let answer = blob(&mut a, block, &[("image", 7), ("offset", 0)]);
+    let block = block_for(&mut placements);
+    let answer = blob(&mut placements, block, &args);
     assert!(!matches!(answer, Message::Text { .. }), "{answer:?}");
+    // One with the read bit alone can, and gets no placements.
+    let mut reader = Client::connect_with(&path, READ, None);
+    reader.request(|req| Message::Attach { req, block });
+    reader.wait_ready(block);
+    assert_eq!(reader.placements(block), 0);
+    assert!(
+        matches!(blob(&mut reader, block, &args), Message::Failed { .. }),
+        "no image 7 yet"
+    );
 }

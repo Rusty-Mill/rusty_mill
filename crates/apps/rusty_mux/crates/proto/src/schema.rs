@@ -621,7 +621,7 @@ const TERMINAL_HISTORY: Features = Features::BLOCK_CALL.union(Features::TERMINAL
 const TERMINAL_FIND: Features = Features::BLOCK_CALL.union(Features::TERMINAL_FIND);
 
 /// What `terminal.blob-read` needs.
-const TERMINAL_IMAGES: Features = Features::BLOCK_CALL.union(Features::IMAGES);
+const TERMINAL_IMAGES: Features = Features::BLOCK_CALL.union(Features::BLOB_READ);
 
 /// An optional parameter of `terminal.blob-read`.
 const fn images_param(name: &'static str, ty: Ty, doc: &'static str) -> Param {
@@ -630,7 +630,7 @@ const fn images_param(name: &'static str, ty: Ty, doc: &'static str) -> Param {
         ty,
         doc,
         presence: Presence::Optional {
-            needs: Features::IMAGES,
+            needs: Features::BLOB_READ,
         },
     }
 }
