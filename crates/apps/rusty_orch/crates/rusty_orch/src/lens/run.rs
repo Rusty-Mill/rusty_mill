@@ -604,7 +604,7 @@ pub fn board(dir: &Path, task: &str) -> Result<String, String> {
 }
 
 /// The scheduler's memory saved for `board`, or a fresh one.
-fn load_state(store: &Store, board: &str) -> Result<State, String> {
+pub(super) fn load_state(store: &Store, board: &str) -> Result<State, String> {
     match store.load_lens_state(board).map_err(|e| e.to_string())? {
         Some(saved) => State::restore(&saved).map_err(|e| format!("lens state: {e}")),
         None => Ok(State::default()),
