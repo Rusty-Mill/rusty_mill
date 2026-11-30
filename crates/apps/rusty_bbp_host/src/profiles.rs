@@ -291,13 +291,15 @@ impl From<ProfileSet> for Public {
 }
 
 /// `bbp profile-set`: the task's frozen set, checked against its
-/// `profile_digest`, as [`Public`] JSON.
+/// `profile_digest`, as [`Public`] JSON. The digest comes from a replay
+/// of a private copy of the task's log ([`crate::inbox::replay`]), so the
+/// read needs no master secret and never writes the store.
 ///
 /// # Errors
 ///
 /// An unknown task, a missing profile set or a digest mismatch.
 pub fn public_json(dir: &Path, task: &TaskId) -> Result<String, String> {
-    let digest = crate::open_driver(dir, task)?.state.profile_digest;
+    let digest = crate::inbox::replay(dir, task, crate::inbox::MAX_LOG)?.profile_digest;
     let set = load(dir, task, digest)?;
     rusty_serde::json::to_string(&Public::from(set)).map_err(|e| e.to_string())
 }
