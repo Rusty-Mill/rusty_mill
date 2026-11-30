@@ -109,13 +109,20 @@ exec_argv() {
   echo "$argv"
 }
 
-# Distribution drop-ins that apply to every service and are allowed beside this script's own, by exact path.
-# Fedora ships 10-timeout-abort.conf (TimeoutStopFailureMode=abort) with systemd. Every property in UNIT_PROPS is
-# still compared, so an allowed drop-in that changed the user, groups, environment or Exec lines would be refused.
-VENDOR_DROPINS="/usr/lib/systemd/system/service.d/10-timeout-abort.conf"
+# Distribution drop-ins that apply to every service and are allowed beside this script's own: exact path and the
+# only content allowed in it (comments and blank lines aside). Fedora's systemd ships 10-timeout-abort.conf. A file
+# at that path with anything else in it is not exempt, so it fails the DropInPaths comparison (fail closed): the
+# UNIT_PROPS comparison alone does not cover every systemd directive.
+VENDOR_DROPIN=/usr/lib/systemd/system/service.d/10-timeout-abort.conf
+VENDOR_DROPIN_BODY=$'[Service]\nTimeoutStopFailureMode=abort'
+
+# vendor_dropin_body PATH: the file's directives, one per line, without comments, blank lines or edge whitespace.
+vendor_dropin_body() {
+  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^[#;]/d' -- "$1"
+}
 
 # unit_normalize < `systemctl show` output: UNIT_PROPS as PROP=VALUE lines, missing ones empty, Exec values as
-# their argv, environment files without their ignore_errors flags, DropInPaths without VENDOR_DROPINS.
+# their argv, environment files without their ignore_errors flags, DropInPaths without a stock VENDOR_DROPIN.
 unit_normalize() {
   local show k v
   show=$(cat)
@@ -130,11 +137,13 @@ unit_normalize() {
   done
 }
 
-# drop_vendor PATHS: the space-separated drop-in paths without the exact entries of VENDOR_DROPINS.
+# drop_vendor PATHS: the space-separated drop-in paths (split literally, no pathname expansion) without
+# VENDOR_DROPIN, which is dropped only when its content is exactly VENDOR_DROPIN_BODY.
 drop_vendor() {
-  local p out=() v
-  for p in $1; do
-    for v in $VENDOR_DROPINS; do [ "$p" = "$v" ] && continue 2; done
+  local paths p out=()
+  read -r -a paths <<<"$1"
+  for p in "${paths[@]}"; do
+    if [ "$p" = "$VENDOR_DROPIN" ] && [ "$(vendor_dropin_body "$p" 2>/dev/null)" = "$VENDOR_DROPIN_BODY" ]; then continue; fi
     out+=("$p")
   done
   echo "${out[*]}"
