@@ -86,3 +86,55 @@ fn the_key_and_its_directory_are_owner_only() {
     assert_eq!(mode(&dir.join("parking.key")), 0o600);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_crash_while_staging_the_key_leaves_no_partial_key_to_block_a_reopen() {
+    let dir = scratch("stage");
+    fs::create_dir_all(&dir).unwrap();
+    // What an interrupted earlier run leaves: a short temp, never the key.
+    let stale = dir.join(format!("parking.{}.tmp", std::process::id()));
+    fs::write(&stale, &KEY_FILE[..3]).unwrap();
+    let keys = Keys::open(&dir).unwrap();
+    assert!(!stale.exists());
+    let b = block();
+    let sealed = keys.seal(b, b"screen").unwrap();
+    assert_eq!(
+        Keys::open(&dir).unwrap().open_sealed(b, &sealed),
+        Ok(b"screen".to_vec())
+    );
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn publishing_a_key_never_replaces_one_already_there() {
+    let dir = scratch("keep");
+    let keys = Keys::open(&dir).unwrap();
+    let path = dir.join("parking.key");
+    let before = fs::read(&path).unwrap();
+    let other = fresh_file().unwrap();
+    let err = create(&path, &other).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let b = block();
+    let sealed = keys.seal(b, b"screen").unwrap();
+    assert_eq!(
+        Keys::open(&dir).unwrap().open_sealed(b, &sealed),
+        Ok(b"screen".to_vec())
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_published_key_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("mode");
+    Keys::open(&dir).unwrap();
+    let mode = fs::metadata(dir.join("parking.key"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    fs::remove_dir_all(dir).unwrap();
+}

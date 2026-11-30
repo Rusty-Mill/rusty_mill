@@ -50,8 +50,12 @@ impl Keys {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let bytes = fresh_file()?;
-                create(&path, &bytes)?;
-                bytes
+                match create(&path, &bytes) {
+                    Ok(()) => bytes,
+                    // Another opener published first: use its key, never replace it.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => fs::read(&path)?,
+                    Err(e) => return Err(e),
+                }
             }
             Err(e) => return Err(e),
         };
@@ -139,24 +143,40 @@ fn parse(bytes: &[u8]) -> io::Result<Keys> {
     Ok(Keys { held })
 }
 
-#[cfg(unix)]
+/// Publish `bytes` at `path` only once whole: written and synced to a private
+/// temp file, then hard-linked into place, which fails if `path` exists, so a
+/// short write or crash leaves no partial key and a racing key is never
+/// replaced. A stale temp from an earlier crash is cleared first.
 fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let staged = stage(&tmp, bytes).and_then(|()| fs::hard_link(&tmp, path));
+    let _ = fs::remove_file(&tmp);
+    staged?;
+    match path.parent().map(fs::File::open) {
+        Some(Ok(dir)) => dir.sync_all().or(Ok(())),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn stage(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
+        .open(tmp)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
 
 #[cfg(not(unix))]
-fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn stage(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)?;
+        .open(tmp)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
