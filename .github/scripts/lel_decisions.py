@@ -17,10 +17,21 @@ first and the log last, atomically per file, so an interrupted run leaves the
 index pending and a rerun against the same base finishes with the same numbers.
 Stamp after refreshing main; reviewers queue one number-allocating PR at a
 time and run ``check --final --base origin/main`` on the pushed stamped head.
+``check --base`` also rejects a number whose ``**Key.**`` differs from the one
+it has in REF (another decision took it); amendments keep the key and pass.
+
+Recovery. ``stamp`` first writes ``.stamp-in-progress.json`` (its mapping) and
+removes it when the log is written. If it stops midway: rerun it against the
+same base (it resumes), or run ``unstamp`` to restore the pending references,
+then refresh main and ``stamp`` again; it refuses to start over from a changed
+base. After a finished stamp that main has overtaken, run ``unstamp`` *before*
+merging main (it reverses the numbers new since the merge-base), merge main,
+then ``stamp``.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -31,11 +42,22 @@ LOG = Path("docs/projects/let-em-loose/DECISIONS.md")
 ID = r"D(?:\d+|~lel:[a-z0-9_-]+:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)"
 ROW = re.compile(rf"^\| ({ID}) \|", re.M)
 HEAD = re.compile(rf"^## ({ID})\. ", re.M)
+NUMBER_TOKEN = re.compile(r"\bD\d+\b")
+KEY = re.compile(r"^\*\*Key\.\*\* `?(\S+?)`?\s*$", re.M)
+MARK = LOG.parent / ".stamp-in-progress.json"
 PENDING = re.compile(r"D~lel:[a-z0-9_-]+:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
 
 
 def numbers(text: str) -> list[int]:
     return [int(m[1:]) for m in ROW.findall(text) if m[1:].isdigit()]
+
+
+def keys(text: str) -> dict[str, str]:
+    """Entry id -> its ``**Key.**`` line, for the entries that have one."""
+    spans = list(HEAD.finditer(text))
+    ends = [m.start() for m in spans[1:]] + [len(text)]
+    found = {m[1]: KEY.search(text, m.end(), e) for m, e in zip(spans, ends)}
+    return {i: k[1] for i, k in found.items() if k}
 
 
 def scope(root: Path = Path(".")) -> list[Path]:
@@ -60,10 +82,11 @@ def check(text: str, final: bool, others: dict[str, str] | None = None,
     if final:
         errors += [f"{i} is still pending: run stamp" for i in dict.fromkeys(rows) if "~" in i]
     if base is not None:
-        old = set(ROW.findall(base))
-        top = max(numbers(base), default=0)
-        errors += [f"{i} is new but not above main's D{top}: re-run stamp"
+        old, top, bk, hk = set(ROW.findall(base)), max(numbers(base), default=0), keys(base), keys(text)
+        errors += [f"{i} is new but not above main's D{top}: unstamp, merge main, stamp"
                    for i in dict.fromkeys(rows) if i not in old and i[1:].isdigit() and int(i[1:]) <= top]
+        errors += [f"{i} is {hk.get(i, 'keyless')} here but {k} on main: unstamp, merge main, stamp"
+                   for i, k in bk.items() if i in rows and hk.get(i) != k]
     return errors
 
 
@@ -84,17 +107,45 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def stamp_tree(root: Path, base: str) -> dict[str, str]:
-    """Stamp the scope under `root`: other files first, the log last."""
+def rewrite(root: Path, mapping: dict[str, str], pattern: re.Pattern[str]) -> None:
+    """Apply `mapping` in the scope, other files first and the log last."""
     log = root / LOG
-    mapping = stamp(log.read_text(encoding="utf-8"), base)
-    if not mapping:
-        return mapping
     for path in [p for p in scope(root) if p != log] + [log]:
         old = path.read_text(encoding="utf-8")
-        if PENDING.search(old):
-            write_atomic(path, apply(old, mapping))
+        new = pattern.sub(lambda m: mapping.get(m[0], m[0]), old)
+        if new != old:
+            write_atomic(path, new)
+
+
+def stamp_tree(root: Path, base: str) -> dict[str, str]:
+    """Stamp the scope under `root`; refuses to resume an interrupted stamp from another base."""
+    mapping = stamp((root / LOG).read_text(encoding="utf-8"), base)
+    mark = root / MARK
+    if mark.exists() and json.loads(mark.read_text(encoding="utf-8")) != mapping:
+        sys.exit("an interrupted stamp used another base: rerun against that base, or run unstamp")
+    if not mapping:
+        return mapping
+    write_atomic(mark, json.dumps(mapping))
+    rewrite(root, mapping, PENDING)
+    mark.unlink()
     return mapping
+
+
+def unstamp_tree(root: Path, base: str) -> dict[str, str]:
+    """Restore pending references: an interrupted stamp's, else the numbers new since `base`."""
+    log, mark = (root / LOG).read_text(encoding="utf-8"), root / MARK
+    if mark.exists():
+        back = {n: p for p, n in json.loads(mark.read_text(encoding="utf-8")).items()}
+    else:
+        old, top = set(keys(base).values()), max(numbers(base), default=0)
+        back = {i: f"D~{k}" for i, k in keys(log).items() if i[1:].isdigit() and k not in old}
+        if any(int(i[1:]) <= top for i in back):
+            sys.exit(f"a new number is not above the base's D{top}: unstamp before merging main")
+    if not back:
+        return back
+    rewrite(root, back, NUMBER_TOKEN)
+    mark.unlink(missing_ok=True)
+    return back
 
 
 def base_text(ref: str) -> str:
@@ -106,9 +157,9 @@ def base_text(ref: str) -> str:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("cmd", choices=["check", "stamp"])
+    ap.add_argument("cmd", choices=["check", "stamp", "unstamp"])
     ap.add_argument("--final", action="store_true", help="check: reject pending ids (merge queue)")
-    ap.add_argument("--base", help="check: new numbers must exceed this ref's; stamp: ref holding the log (default origin/main)")
+    ap.add_argument("--base", help="check: new numbers must exceed this ref's; stamp: ref holding the log (default origin/main); unstamp: default the merge-base with origin/main")
     args = ap.parse_args(argv)
     root = Path(".")
     if args.cmd == "check":
@@ -116,10 +167,16 @@ def main(argv: list[str]) -> int:
                   for p in scope(root) if p != root / LOG}
         base = base_text(args.base) if args.base else None
         errors = check((root / LOG).read_text(encoding="utf-8"), args.final, others, base)
+        errors += [f"{MARK} exists: an interrupted stamp; rerun stamp or run unstamp"] * (root / MARK).exists()
         print("\n".join(errors) or "decision log ok")
         return 1 if errors else 0
-    mapping = stamp_tree(root, base_text(args.base or "origin/main"))
-    print("\n".join(f"{p} -> {n}" for p, n in mapping.items()) or "nothing pending")
+    if args.cmd == "unstamp":
+        ref = args.base or subprocess.run(["git", "merge-base", "HEAD", "origin/main"],
+                                          capture_output=True, text=True, check=True).stdout.strip()
+        mapping = unstamp_tree(root, base_text(ref))
+    else:
+        mapping = stamp_tree(root, base_text(args.base or "origin/main"))
+    print("\n".join(f"{p} -> {n}" for p, n in mapping.items()) or "nothing to do")
     return 0
 
 

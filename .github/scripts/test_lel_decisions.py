@@ -36,10 +36,18 @@ class Check(unittest.TestCase):
     def test_syntax_examples_are_not_references(self) -> None:
         self.assertEqual(d.check(LOG + "Write `D~<key>` and D~key.\n", True), [])
 
+    def test_number_taken_by_another_decision_is_rejected_amendments_pass(self) -> None:
+        base = LOG + "| D3 | y | x |\n\n## D3. y\n**Key.** lel:1:y\nbody\n"
+        mine = LOG + "| D3 | x | x |\n\n## D3. x\n**Key.** lel:1:x\nbody\n"
+        amended = base.replace("body", "body, amended")
+        self.assertEqual(d.check(amended, True, None, base), [])
+        self.assertIn("D3 is lel:1:x here but lel:1:y on main: unstamp, merge main, stamp",
+                      d.check(mine, True, None, base))
+
     def test_stale_stamp_against_base(self) -> None:
         mine = LOG + "| D3 | mine | x |\n\n## D3. mine\n"
         self.assertEqual(d.check(mine, True, None, LOG), [])
-        self.assertIn("D3 is new but not above main's D4: re-run stamp",
+        self.assertIn("D3 is new but not above main's D4: unstamp, merge main, stamp",
                       d.check(mine, True, None, LOG + "| D4 | y | x |\n"))
 
 
@@ -78,6 +86,35 @@ class Stamp(unittest.TestCase):
         self.assertEqual(d.stamp_tree(root, LOG), {"D~lel:9:one": "D3", "D~lel:9:two.v": "D4"})
         self.assertEqual((root / d.LOG.parent / "1236/NOTE.md").read_text(), "cites D4\n")
         self.assertEqual(d.check((root / d.LOG).read_text(), True), [])
+
+    def test_interrupted_stamp_refuses_a_changed_base_then_unstamp_restores(self) -> None:
+        root = self.tree()
+        real = d.write_atomic
+        def die_on_log(path: Path, text: str) -> None:
+            if path == root / d.LOG:
+                raise OSError("disk full")
+            real(path, text)
+        with mock.patch.object(d, "write_atomic", die_on_log), self.assertRaises(OSError):
+            d.stamp_tree(root, LOG)
+        self.assertTrue((root / d.MARK).exists())
+        with self.assertRaises(SystemExit):
+            d.stamp_tree(root, LOG + "| D3 | main moved | x |\n")
+        d.unstamp_tree(root, LOG)
+        self.assertEqual((root / d.LOG.parent / "1236/NOTE.md").read_text(), "cites D~lel:9:two.v\n")
+        self.assertFalse((root / d.MARK).exists())
+        self.assertEqual(d.stamp_tree(root, LOG + "| D3 | main moved | x |\n"),
+                         {"D~lel:9:one": "D4", "D~lel:9:two.v": "D5"})
+
+    def test_unstamp_after_finished_stamp_then_restamp_over_a_moved_main(self) -> None:
+        root = self.tree()
+        d.stamp_tree(root, LOG)
+        self.assertEqual(d.unstamp_tree(root, LOG), {})  # keyless entries cannot be traced back: nothing is guessed
+        keyed = ("| D~lel:9:one | c | x |\n\n## D~lel:9:one. c\n**Key.** lel:9:one\nSee D~lel:9:one.\n")
+        (root / d.LOG).write_text(LOG + keyed)
+        d.stamp_tree(root, LOG)
+        self.assertEqual(d.unstamp_tree(root, LOG), {"D3": "D~lel:9:one"})
+        self.assertIn("See D~lel:9:one.", (root / d.LOG).read_text())
+        self.assertEqual(d.stamp_tree(root, LOG + "| D3 | main | x |\n"), {"D~lel:9:one": "D4"})
 
     def test_nothing_pending_is_a_noop(self) -> None:
         self.assertEqual(d.stamp(LOG, LOG), {})
