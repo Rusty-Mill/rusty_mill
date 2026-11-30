@@ -23,6 +23,8 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusty_libc::mount::{unshare, CLONE_NEWNET};
@@ -31,6 +33,12 @@ use crate::spec::Net;
 
 /// How long the forwarder waits for the gateway to accept a connection.
 const CONNECT: Duration = Duration::from_secs(10);
+
+/// Most connections the forwarder carries at once. Each costs two threads
+/// and four descriptors outside the jail's `RLIMIT_NPROC`/`RLIMIT_NOFILE`
+/// (the forwarder forks before they apply), so past it a new connection is
+/// closed at once rather than given workers. A model client needs a few.
+const MAX_CONNECTIONS: usize = 64;
 
 /// Forks the forwarder for `net` and returns the end of its socketpair
 /// that the jail's init sends the listener through. Call it while the
@@ -149,18 +157,64 @@ fn serve(from_init: &UnixStream, net: Net) {
 }
 
 fn accept_loop(listener: &TcpListener, gateway: SocketAddr) {
+    let budget = Budget::new(MAX_CONNECTIONS);
     for conn in listener.incoming() {
-        match conn {
-            Ok(agent) => {
-                let spawned = std::thread::Builder::new()
-                    .name("lel-jail-conn".into())
-                    .spawn(move || forward(agent, gateway));
-                if let Err(e) = spawned {
-                    warn(&format!("forwarding a connection: {e}"));
-                }
+        let agent = match conn {
+            Ok(agent) => agent,
+            Err(e) => {
+                warn(&format!("accepting in the jail: {e}"));
+                continue;
             }
-            Err(e) => warn(&format!("accepting in the jail: {e}")),
+        };
+        let Some(slot) = budget.take() else {
+            warn(&format!(
+                "refusing a connection: {MAX_CONNECTIONS} already open"
+            ));
+            continue;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("lel-jail-conn".into())
+            .spawn(move || {
+                forward(agent, gateway);
+                drop(slot);
+            });
+        if let Err(e) = spawned {
+            warn(&format!("forwarding a connection: {e}"));
         }
+    }
+}
+
+/// A count of open connections with a ceiling.
+struct Budget {
+    open: Arc<AtomicUsize>,
+    max: usize,
+}
+
+/// One connection's place in its [`Budget`], given back when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Budget {
+    fn new(max: usize) -> Self {
+        Self {
+            open: Arc::new(AtomicUsize::new(0)),
+            max,
+        }
+    }
+
+    /// A slot, or `None` when `max` are open.
+    fn take(&self) -> Option<Slot> {
+        self.open
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < self.max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Slot(Arc::clone(&self.open)))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -204,4 +258,25 @@ fn pump(mut from: TcpStream, mut to: TcpStream) {
 /// ends one connection, never the session.
 fn warn(what: &str) {
     eprintln!("lel-jail: {what}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Budget;
+
+    #[test]
+    fn the_budget_refuses_past_its_ceiling_and_frees_a_place_on_drop() {
+        let budget = Budget::new(2);
+        let first = budget.take().expect("first");
+        let _second = budget.take().expect("second");
+        assert!(
+            budget.take().is_none(),
+            "a third connection must be refused"
+        );
+        drop(first);
+        assert!(
+            budget.take().is_some(),
+            "a closed connection frees its place"
+        );
+    }
 }
