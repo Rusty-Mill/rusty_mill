@@ -116,6 +116,29 @@ pub fn run(o: &Options) -> Result<String, String> {
     let text =
         std::fs::read_to_string(&o.config).map_err(|e| format!("{}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
+    let sealed = recompute(o, &config, &o.task)?;
+    let repo = Repo::open(&o.repo)?;
+    let commit = seed_commit(&repo, &o.task, &sealed.tree, &sealed.seal.plan.baseline)?;
+    Ok(format!("{}\n", report(&sealed.seal, &commit)))
+}
+
+/// A seal computed from the seed task's BBP log, and the tree it built.
+#[derive(Debug)]
+pub struct Sealed {
+    pub seal: Seal,
+    /// The seal tree's git tree id.
+    pub tree: String,
+}
+
+/// Seal `o.task` from its BBP log, writing nothing: the seed commit's check
+/// (`lens seal`) and admission's recompute
+/// (D~lel:1456:seal-output-and-admission). Scratch trees live under
+/// `<state>/seal/<scratch>` and are removed after.
+///
+/// # Errors
+///
+/// Anything unreadable, and every seal failure, one per line.
+pub fn recompute(o: &Options, config: &LensConfig, scratch: &str) -> Result<Sealed, String> {
     let survey = config
         .survey
         .clone()
@@ -127,7 +150,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         .ok_or("the task's profile set has no baseline: a seed task needs one")?;
     let child = Child::spawn(&o.bbp, &o.dir, &o.task, &survey.id)?;
     let mut session = Session::new(&survey.id, child, &run_id()?).follow_every_domain();
-    session.refresh(&config)?;
+    session.refresh(config)?;
     let brief = session.brief()?;
     let why = |c: MsgId| super::record::why(&o.bbp, &o.dir, &o.task, c, None);
     let board = read_board(&mut session, &survey.id, &why)?;
@@ -135,20 +158,150 @@ pub fn run(o: &Options) -> Result<String, String> {
         .map_err(|e| format!("{}: {e}", o.state.display()))?
         .join("seal");
     let lister = Sandboxed {
-        exec: NoNet::current(&root.join(format!("{}-sandbox", o.task)))?,
+        exec: NoNet::current(&root.join(format!("{scratch}-sandbox")))?,
         toolchain: Toolchain::detect()?,
         survey: &survey,
     };
     let sealing = Sealing {
         repo: &Repo::open(&o.repo)?,
-        root: &root.join(&o.task),
-        task: &o.task,
+        root: &root.join(scratch),
         baseline: &baseline,
         frozen: &frozen,
         brief: &brief,
     };
-    let (sealed, commit) = sealing.seal(&board, &lister)?;
-    Ok(format!("{}\n", report(&sealed, &commit)))
+    sealing.seal(&board, &lister)
+}
+
+/// Does the admission gate apply (D~lel:1456:admission-gate-scope)? Only
+/// with a `survey` entry configured, and only to a claim outside the
+/// `tests` domain: seed work builds the tests themselves.
+pub fn gated(config: &LensConfig, domains: &[String]) -> bool {
+    config.survey.is_some() && !domains.iter().any(|d| d == "tests")
+}
+
+/// The design-builder admission gate (design §5,
+/// D~lel:1456:seal-output-and-admission item 3): the real task's pinned
+/// `baseline` must be a seed commit whose seed task still seals to that
+/// commit's tree on that commit's parent, and the real task's current
+/// `brief` must be the sealed intent. `o.task` is the real task; `base` is
+/// the commit the builder will work on.
+///
+/// # Errors
+///
+/// `intent_unsealed: …` with the reason, or the recomputed seal's failures.
+pub fn admission(o: &Options, config: &LensConfig, base: &str, brief: &str) -> Result<(), String> {
+    let unsealed = |why: String| format!("intent_unsealed: {why}");
+    let baseline = profile_set(&o.bbp, &o.dir, &o.task)?
+        .baseline
+        .ok_or_else(|| unsealed(format!("task {} pins no baseline", o.task)))?;
+    if base != baseline {
+        return Err(unsealed(format!(
+            "the builder's base {base} is not the task's pinned baseline {baseline}"
+        )));
+    }
+    let repo = Repo::open(&o.repo)?;
+    let seed = seed_of(&repo, &baseline)?;
+    let task = seed
+        .task
+        .clone()
+        .ok_or_else(|| unsealed(format!("baseline {baseline} has no Seed-Task trailer")))?;
+    let seed_task = Options {
+        task: task.clone(),
+        bbp: o.bbp.clone(),
+        dir: o.dir.clone(),
+        config: o.config.clone(),
+        repo: o.repo.clone(),
+        state: o.state.clone(),
+    };
+    let sealed = recompute(&seed_task, config, &format!("admit-{}", o.task)).map_err(|e| {
+        unsealed(format!(
+            "seed task {task} does not seal (a closed seed task can't be read): {e}"
+        ))
+    })?;
+    if seed.tree != sealed.tree || seed.parents != [sealed.seal.plan.baseline.clone()] {
+        return Err(unsealed(format!(
+            "baseline {baseline} is not the tree seed task {task} seals to on {}",
+            sealed.seal.plan.baseline
+        )));
+    }
+    intent_sealed(&sealed.seal, brief).map_err(unsealed)
+}
+
+/// Is `brief` the sealed intent: the same text, or the same line keys in
+/// the same order?
+///
+/// # Errors
+///
+/// Every added and removed line, by key; or a brief whose lines don't parse.
+fn intent_sealed(seal: &Seal, brief: &str) -> Result<(), String> {
+    if Sha256::of(brief.as_bytes()) == seal.brief {
+        return Ok(());
+    }
+    let keys: Vec<String> = lines::lines(brief)?
+        .lines
+        .iter()
+        .map(lines::Line::key)
+        .collect();
+    if keys == seal.plan.lines {
+        return Ok(());
+    }
+    let now: BTreeSet<String> = keys.into_iter().collect();
+    let then: BTreeSet<String> = seal.plan.lines.iter().cloned().collect();
+    if now == then {
+        return Err("the brief's lines are the sealed ones in another order".to_owned());
+    }
+    let list = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+        a.difference(b)
+            .map(|k| format!("{k:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Err(format!(
+        "the brief's lines differ from the sealed intent: added [{}]; removed [{}]",
+        list(&now, &then),
+        list(&then, &now)
+    ))
+}
+
+/// A commit's tree, parents and `Seed-Task` trailer.
+#[derive(Debug, PartialEq, Eq)]
+struct SeedCommit {
+    tree: String,
+    parents: Vec<String>,
+    task: Option<String>,
+}
+
+fn seed_of(repo: &Repo, commit: &str) -> Result<SeedCommit, String> {
+    let root = repo.root().to_string_lossy().into_owned();
+    let out = text(git(
+        &[
+            "-C",
+            &root,
+            "log",
+            "-1",
+            "--format=%T%n%P%n%(trailers:key=Seed-Task,valueonly)",
+            commit,
+        ],
+        &[],
+    )?)?;
+    let mut rows = out.lines();
+    let tree = rows.next().unwrap_or_default().to_owned();
+    let parents = rows
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let tasks: Vec<&str> = rows.filter(|r| !r.trim().is_empty()).collect();
+    let task = match tasks.as_slice() {
+        [one] if task_name(one) => Some((*one).to_owned()),
+        _ => None,
+    };
+    Ok(SeedCommit {
+        tree,
+        parents,
+        task,
+    })
 }
 
 /// Everything the git half of the seal works from.
@@ -156,15 +309,14 @@ struct Sealing<'a> {
     repo: &'a Repo,
     /// The scratch root for this task's trees, replaced if it exists.
     root: &'a Path,
-    task: &'a str,
     baseline: &'a str,
     frozen: &'a Frozen,
     brief: &'a str,
 }
 
 impl Sealing<'_> {
-    /// Plan, build the seal tree, collect, and write the seed commit.
-    fn seal(&self, board: &Board, lister: &dyn Lister) -> Result<(Seal, String), String> {
+    /// Plan, build the seal tree and collect.
+    fn seal(&self, board: &Board, lister: &dyn Lister) -> Result<Sealed, String> {
         let intent = lines::lines(self.brief)?.lines;
         let trees = Trees::open(self.repo, self.root, self.baseline)?;
         let claims = board.claims(&|d| trees.seal.paths(d))?;
@@ -185,9 +337,8 @@ impl Sealing<'_> {
         let tree = trees.seal.stage()?;
         let got = trees.listings(lister, self.frozen, &tree)?;
         let brief = Sha256::of(self.brief.as_bytes());
-        let sealed = seal::collect(plan, brief, got).map_err(failed)?;
-        let commit = seed_commit(self.repo, self.task, &tree, self.baseline)?;
-        Ok((sealed, commit))
+        let seal = seal::collect(plan, brief, got).map_err(failed)?;
+        Ok(Sealed { seal, tree })
     }
 }
 
@@ -990,7 +1141,6 @@ mod tests {
         let sealing = Sealing {
             repo: &repo,
             root: &root.join("state/seal/seed-1"),
-            task: "seed-1",
             baseline: &base,
             frozen: &fz,
             brief: BRIEF,
@@ -999,7 +1149,8 @@ mod tests {
             runs: Cell::new(0),
             dirty: false,
         };
-        let (sealed, commit) = sealing.seal(&board(&base), &names).unwrap();
+        let Sealed { seal: sealed, tree } = sealing.seal(&board(&base), &names).unwrap();
+        let commit = seed_commit(&repo, "seed-1", &tree, &base).unwrap();
         assert_eq!(
             names.runs.get(),
             2,
@@ -1037,15 +1188,110 @@ mod tests {
             !root.join("state/seal/seed-1").exists(),
             "scratch trees removed"
         );
-        let again = sealing.seal(&board(&base), &names).unwrap().1;
+        let again = sealing.seal(&board(&base), &names).unwrap();
+        assert_eq!(again.tree, tree, "the same log seals to the same tree");
+        let again = seed_commit(&repo, "seed-1", &again.tree, &base).unwrap();
         assert_eq!(again, commit, "same tree, parent and task: reused");
         let line = report(&sealed, &commit);
         assert!(line.contains(&format!("\"commit\":\"{commit}\"")), "{line}");
         assert!(line.contains(&sealed.digest().hex()), "{line}");
-        let tree = git_ok(&repo_dir, &["rev-parse", &format!("{base}^{{tree}}")]);
-        let e = seed_commit(&repo, "seed-1", &tree, &base).unwrap_err();
+        let other = git_ok(&repo_dir, &["rev-parse", &format!("{base}^{{tree}}")]);
+        let e = seed_commit(&repo, "seed-1", &other, &base).unwrap_err();
         assert!(e.contains("never moved"), "{e}");
         assert_eq!(git_ok(&repo_dir, &["rev-parse", "seed/seed-1"]), commit);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const CONFIG: &str = r#"{
+      "providers": {
+        "local": {"kind": "openai-http", "base_url": "http://127.0.0.1:8080/v1", "model": "m",
+                  "context_tokens": 32768, "price": {"input": 0, "output": 0, "cached_input": 0}}
+      },
+      "ceilings": {"experiment_usd": 1, "task_usd": 1, "task_calls": 10},
+      "lenses": [
+        {"id": "adversary", "prompt": "p", "domains": ["*"],
+         "may_post": {"evidence": ["counter"]},
+         "models": {"routine": ["local"], "contested": ["local"]}}
+      ]SURVEY
+    }"#;
+
+    #[test]
+    fn the_gate_holds_only_with_survey_and_outside_tests() {
+        let with = LensConfig::parse(&CONFIG.replace(
+            "SURVEY",
+            r#", "survey": {"id": "survey", "prompt": "s", "providers": ["local"], "collect": ["list", "{path}"]}"#,
+        ))
+        .unwrap();
+        let without = LensConfig::parse(&CONFIG.replace("SURVEY", "")).unwrap();
+        let d = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(gated(&with, &d(&["dedup"])));
+        assert!(!gated(&with, &d(&["dedup", "tests"])));
+        assert!(!gated(&without, &d(&["dedup"])));
+    }
+
+    fn sealed_on(brief: &str) -> Seal {
+        let (root, base) = repo(&format!("intent{}", brief.len()));
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let fz = frozen(&base);
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/s"),
+            baseline: &base,
+            frozen: &fz,
+            brief,
+        };
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: false,
+        };
+        let seal = sealing.seal(&board(&base), &names).unwrap().seal;
+        let _ = std::fs::remove_dir_all(&root);
+        seal
+    }
+
+    #[test]
+    fn a_brief_is_sealed_by_its_text_or_its_lines_in_order() {
+        let seal = sealed_on(BRIEF);
+        assert_eq!(intent_sealed(&seal, BRIEF), Ok(()));
+        assert_eq!(
+            intent_sealed(&seal, &format!("# a comment\n{BRIEF}")),
+            Ok(())
+        );
+        let e = intent_sealed(
+            &seal,
+            "always:\n  - keeps every copy\nnever:\n  - follows links\n",
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("added [\"never/follows links\"]; removed []"),
+            "{e}"
+        );
+        let e = intent_sealed(&seal, "always:\n  - keeps no copy\n").unwrap_err();
+        assert!(
+            e.contains("added [\"always/keeps no copy\"]; removed [\"always/keeps every copy\"]"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_seed_commit_names_its_task_once() {
+        let (root, base) = repo("seedof");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let tree = git_ok(
+            &root.join("repo"),
+            &["rev-parse", &format!("{base}^{{tree}}")],
+        );
+        let commit = seed_commit(&repo, "seed-9", &tree, &base).unwrap();
+        assert_eq!(
+            seed_of(&repo, &commit).unwrap(),
+            SeedCommit {
+                tree: tree.clone(),
+                parents: vec![base.clone()],
+                task: Some("seed-9".to_owned())
+            }
+        );
+        assert_eq!(seed_of(&repo, &base).unwrap().task, None, "no trailer");
+        assert!(seed_of(&repo, "nope").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1057,7 +1303,6 @@ mod tests {
         let sealing = Sealing {
             repo: &repo,
             root: &root.join("state/seal/seed-2"),
-            task: "seed-2",
             baseline: &base,
             frozen: &fz,
             brief: BRIEF,
@@ -1092,7 +1337,6 @@ mod tests {
         let sealing = Sealing {
             repo: &repo,
             root: &root.join("state/seal/seed-3"),
-            task: "seed-3",
             baseline: &base,
             frozen: &fz,
             brief,
