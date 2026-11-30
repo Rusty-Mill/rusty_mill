@@ -140,17 +140,36 @@ fn the_published_key_is_owner_only() {
 }
 
 #[test]
-fn a_failed_directory_sync_fails_the_open_instead_of_going_on() {
+fn every_opener_syncs_and_a_failed_sync_is_not_skipped_on_retry() {
     let dir = scratch("dirsync");
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("parking.key");
-    let bytes = fresh_file().unwrap();
-    let err = create_with(&path, &bytes, |_| Err(io::Error::other("no sync"))).unwrap_err();
-    assert_eq!(err.to_string(), "no sync");
-    // Fail closed: the key is whole and immutable, so the next open reads it.
-    assert_eq!(fs::read(&path).unwrap(), bytes);
-    assert!(Keys::open(&dir).is_ok());
-    #[cfg(unix)]
-    assert!(sync_dir(&dir.join("missing")).is_err());
+    let fail = |_: &Path| Err(io::Error::other("no sync"));
+    assert_eq!(
+        Keys::open_with(&dir, fail).err().unwrap().to_string(),
+        "no sync"
+    );
+    // The key is whole and stays, but a retry still has to sync it.
+    assert!(dir.join("parking.key").exists());
+    assert!(Keys::open_with(&dir, fail).is_err());
+    let calls = std::cell::Cell::new(0);
+    let count = |_: &Path| {
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    let before = fs::read(dir.join("parking.key")).unwrap();
+    Keys::open_with(&dir, count).unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(fs::read(dir.join("parking.key")).unwrap(), before);
+    // A racing opener that finds the key already published syncs it too.
+    Keys::open_with(&dir, count).unwrap();
+    assert_eq!(calls.get(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_real_sync_succeeds_on_a_fresh_key_and_fails_for_a_missing_one() {
+    let dir = scratch("realsync");
+    Keys::open(&dir).unwrap();
+    assert!(sync_entry(&dir.join("parking.key")).is_ok());
+    assert!(sync_entry(&dir.join("missing.key")).is_err());
     fs::remove_dir_all(dir).unwrap();
 }

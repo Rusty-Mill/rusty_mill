@@ -44,6 +44,14 @@ impl Keys {
     /// is made owner-only; a key file that is damaged is an error, never
     /// replaced, since that would strand every screen sealed under it.
     pub(crate) fn open(dir: &Path) -> io::Result<Self> {
+        Self::open_with(dir, sync_entry)
+    }
+
+    /// `open` with the durability step injectable, for tests. Every opener,
+    /// the one that made the key, one that lost the race to publish it, and
+    /// one finding a key a failed run left, runs `sync` on the key's path
+    /// before it may seal anything, so no write relies on an unsynced name.
+    fn open_with(dir: &Path, sync: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Self> {
         let dir = crate::store::make_private_dir(dir)?;
         let path = dir.join("parking.key");
         let bytes = match fs::read(&path) {
@@ -59,7 +67,9 @@ impl Keys {
             }
             Err(e) => return Err(e),
         };
-        parse(&bytes)
+        let keys = parse(&bytes)?;
+        sync(&path)?;
+        Ok(keys)
     }
 
     /// `plain` sealed for `block` under the current key.
@@ -146,36 +156,65 @@ fn parse(bytes: &[u8]) -> io::Result<Keys> {
 /// Publish `bytes` at `path` only once whole: written and synced to a private
 /// temp file, then hard-linked into place, which fails if `path` exists, so a
 /// short write or crash leaves no partial key and a racing key is never
-/// replaced. A stale temp from an earlier crash is cleared first. The parent
-/// directory is then synced and a failure there is an error, so no caller
-/// seals data under a key whose name might not survive a crash.
+/// replaced. A stale temp from an earlier crash is cleared first. Making the
+/// new name durable is the opener's `sync_entry`, run on every open.
 fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    create_with(path, bytes, sync_dir)
-}
-
-fn create_with(
-    path: &Path,
-    bytes: &[u8],
-    sync: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let staged = stage(&tmp, bytes).and_then(|()| fs::hard_link(&tmp, path));
     let _ = fs::remove_file(&tmp);
-    staged?;
-    sync(path.parent().unwrap_or(Path::new(".")))
+    staged
 }
 
-/// Make a directory entry durable. Unix: fsync the directory. Windows has no
-/// directory handle to sync; NTFS journals the link, so this is a no-op there.
+/// Make the key file and its directory entry durable, or say why not. Unix
+/// fsyncs the file and its directory. Windows flushes a write handle to the
+/// file and to the directory (opened with backup semantics); any failure is an
+/// error, so a platform that cannot do it fails closed. Not exercised on
+/// Windows hardware by this change's tests.
+fn sync_entry(path: &Path) -> io::Result<()> {
+    open_for_sync(path)?.sync_all()?;
+    open_dir_for_sync(path.parent().unwrap_or(Path::new(".")))?.sync_all()
+}
+
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
-    fs::File::open(dir)?.sync_all()
+fn open_for_sync(path: &Path) -> io::Result<fs::File> {
+    fs::File::open(path)
 }
 
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> io::Result<()> {
-    Ok(())
+#[cfg(unix)]
+fn open_dir_for_sync(dir: &Path) -> io::Result<fs::File> {
+    fs::File::open(dir)
+}
+
+#[cfg(windows)]
+fn open_for_sync(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new().write(true).open(path)
+}
+
+#[cfg(windows)]
+fn open_dir_for_sync(dir: &Path) -> io::Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_for_sync(_: &Path) -> io::Result<fs::File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no durable key publication on this platform",
+    ))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_dir_for_sync(_: &Path) -> io::Result<fs::File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "no durable key publication on this platform",
+    ))
 }
 
 #[cfg(unix)]
