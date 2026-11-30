@@ -274,6 +274,7 @@ Precise contracts used by this guide:
 | D287 | #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed | [stated] 2026-11-30 (1414) |
 | D288 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
 | D289 | #1414: the lessons remind-me client is http to loopback only for now; https (adding `rusty_tls` to rusty_orch) is ask-first and waits for the live-run step | [default] 2026-11-30 (1414) |
+| D298 | #596 value-driven scheduling unparked; work resumes on the approved design | [stated] 2026-11-30 (#596) |
 
 ## D1. Lenses, not stages
 
@@ -2756,3 +2757,12 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 2. Any error after the first request byte is written (write, read, timeout, a response that does not parse) is **possibly sent**: the row stays `pending` and is only looked up later, never resent.
 3. The lookup confirms only a memory tagged with the exact `lesson:<T>:<I>:<N>:<trigger>` key; several matches are `failed`, fail closed. An `unsure`, `unsent` or `failed` lesson makes `rusty_orch lessons` exit 1.
 *Why.* Only the client knows whether a request byte left; making that the unsent line keeps write-ahead protection and never retries after a possible send.
+
+## D298. #596 value-driven scheduling unparked; work resumes on the approved design
+
+**Decision.** #596 is unparked, ending Nano's parking of 2026-11-04 ("park this"; remind-me mem_ca68359314634c01b1b6d1f2f07b2263). Work resumes on the approved design (D36, D38, D57, D73): slice 1 (value score and `Policy` seam) is ported from the closed PR #1484 onto main as PR #2022, then the shell flags and records, then "the board asks"; fork-and-collapse waits for #1318. Unparking approves no new design and no spend: a deviation from the approved design goes back to Nano (D25), and Phase B paid runs need his fresh OK (D38 as corrected, D134). The card's `parked` tag is stale until the board is updated.
+**Why.** The coordinator listed #596 as held because it was parked and asked whether to start it anyway; Nano answered "start all three".
+**Rejected.** Keeping #596 parked.
+**Tag.** [stated] · remind-me: mem_ea35988808894d08b1059f4512a93307
+**Key.** lel:596:unparked
+**Source.** Coordinator project-chat post `cmsg_014AqbZs58L565hMV2pFkCX5KgFF2mcK5dSVbjbcj4HUtp` (2026-11-30T19:06:47Z, agent): "#596 is tagged parked, from your earlier parking. #1397 is tagged needs-nano. #1354 is a migration, and my notes say to ask you first. Tell me if you want any of the last three started anyway." Nano's next project-chat message `cmsg_014AqbZs58L565hMV2pFkCX5LbvH2fUgJGR6F9zdXzqDGg` (2026-11-30T19:09:37Z, author Nano): "start all three". It is a separate message, not a threaded reply, so the link is adjacency; the expert read both bodies. #1397 and #1354 are not Let Em Loose decisions and are not recorded here. Numbered D298 because main ends at D289 and open PRs use up to D297.
