@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **draft, 2026-11-30. Plan only.** Nothing here is built, and no migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D~lel:1354:orch-store-segments-plan-approved: D25, E1, E2). Plan only.** Nothing here is built, and no migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -156,6 +156,8 @@ D197's toy-run state under `~baileyrd` follows the same steps, or is simply recr
 - Agents run nothing on real state. Every real-data step is in §6, and Nano runs it.
 
 ## 8. Ask Nano
+
+D25, E1 and E2 were approved on 2026-11-30 (D~lel:1354:orch-store-segments-plan-approved). E3 is still open.
 
 - **D25.** Approve this plan, so slices start once §1's dependencies land.
 - **E1.** Add `rusty_orch store migrate` and `rusty_orch store rollback` as new public commands (D199
