@@ -64,7 +64,8 @@ Each slice is one PR with a change fragment.
      of the slice 2 command's preflight (it needs no command of its own).
    - Gated: this is a data change (§8 E2).
 2. **Migration and rollback, store still on the map layout.** Two new modules and two new commands
-   (§8 E1); `Store::open` is unchanged:
+   (§8 E1). `Store::open` keeps the map layout and gains one guard: it refuses a directory holding a
+   `migrating` marker, so an interrupted rollback's output can never be opened by this build:
    - `orch_store::migrate::to_segments(src, dst)` and `to_map(src, dst)` (§4, §5). These return a
      report: per table, the record count and the result of the verify.
    - `rusty_orch store migrate --state <dir> --to <dir>` and
@@ -73,8 +74,12 @@ Each slice is one PR with a change fragment.
      that still runs the old layout.
    - Tests: PAGED-T7 on orch-store's shapes, every table populated, the legacy file present and absent.
      A held `<state>/lock` makes the command fail with `Locked`. `dst` that exists and is not empty is
-     refused. A half-migrated `dst` (killed before the marker is removed) is refused by both `migrate`
-     reruns and slice 3's `Store::open`.
+     refused. A half-migrated `dst` (killed before the marker is removed) is refused by `migrate` and
+     `rollback` reruns, by this slice's `Store::open` (an interrupted rollback) and by slice 3's (an
+     interrupted migrate).
+   - Both commands are tested with the binaries §6 uses: `migrate` from the slice 3 build against a
+     map-layout source, and `rollback` from the slice 3 build with its output opened by the slice 2
+     build.
 3. **Switch.** `Store::open` opens every table with `open_segments` and creates new ones with
    `create_segments`. Every read goes through `TryGetById`, so `load`, `revision`, `load_factory` and
    the rest return the engine's `Corrupt` as `StoreError::Engine` instead of `None`.
@@ -93,19 +98,24 @@ Each slice is one PR with a change fragment.
 `rusty_orch store migrate --state S --to D`:
 
 1. Refuse if `D` exists and is not empty.
-2. Open `S` through `Store::open` and drop it. This is the design's clean close (it runs recovery and
-   may create empty missing tables). Slice 1's fold runs here if `S` still has the legacy file.
-3. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
+2. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
    makes this step fail, so nothing below runs alongside it.
-4. Write `D/migrating`. While it exists, no command opens `D`.
+3. Clean-close the source with the opener for its layout, inside the migrate module and never through
+   `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
+   existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
+   recovery. A table with no file is skipped and `D` gets an empty one. Slice 1's fold runs here, under
+   the same lock, if `S` still has the legacy file. This is the only write to `S`, and it changes no
+   record.
+4. Write `D/migrating`. While it exists, no build's `Store::open` opens `D`.
 5. For each of the 11 tables: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
 6. Sync `D`, write `D/migration.json` (source path, per-table counts, binary version), remove
    `D/migrating`, and sync `D` again. That removal is the recorded cutover point.
-7. Release both locks and print the report. `S` is untouched. The operator swaps the names (ADR-0066).
+7. Release both locks and print the report. `S`'s records are untouched. The operator swaps the names
+   (ADR-0066).
 
-Any error stops the command. `D` stays marked `migrating` and is deleted by hand. `S` is never touched,
-so a retry starts again from step 1 against a fresh `D`.
+Any error stops the command. `D` stays marked `migrating` and is deleted by hand. No record in `S`
+changes, so a retry starts again from step 1 against a fresh `D`.
 
 ## 5. Rollback
 
@@ -115,9 +125,11 @@ Two windows (design §10 phase 4, §11):
   `/opt/lel/current` to the previous build. The old directory was never written to, so nothing is
   lost.
 - **After that:** the old directory is stale. With orch stopped, run
-  `rusty_orch store rollback --state <segments dir> --to <fresh dir>`, the same steps as §4 in the
-  other direction (`migrate_to_map`, verify through `open_portable`). Then swap the names and repoint
-  to the previous build. The slice 3 round trip test covers this.
+  `rusty_orch store rollback --state <segments dir> --to <fresh dir>` with the slice 3 build, the same
+  steps as §4 in the other direction: step 3 clean-closes each source table with `open_segments`, then
+  `migrate_to_map` copies it and verifies through `open_portable`. Then swap the names and repoint to
+  the previous build. The slice 3 round trip test covers this, and the `migrating` marker keeps an
+  interrupted rollback's output closed to the previous build (slice 2's guard).
 
 The slice 3 binary opens segments only, and the previous one opens the map layout only. So a rollback
 always pairs the directory with its binary.
@@ -147,7 +159,8 @@ D197's toy-run state under `~baileyrd` follows the same steps, or is simply recr
 
 ## 7. Data safety
 
-- The source is never written by the migration. The engine opens it read-only, and the copy goes to a
+- No source record is written by the migration. The source gets only the engine's clean-close
+  recovery (and slice 1's fold, if needed), the engine reads it for the copy, and the copy goes to a
   fresh directory.
 - Each table is verified record for record before the cutover point. A half-finished destination is
   marked and cannot be opened.
