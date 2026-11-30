@@ -1117,11 +1117,16 @@ mod client {
         Ok(())
     }
 
-    /// Whether `RUSTY_MUX_ATTRIBUTION=on` lets the workspace tree ask which
-    /// block changed what (D381). Off by default: the badges stay gated on
-    /// the builder-layout check (Q111).
+    /// Whether the workspace tree may ask which block changed what (D381).
+    /// On unless `RUSTY_MUX_ATTRIBUTION=off`: Nano's go lifted the Q111 gate
+    /// once the builder-layout check passed (#2017).
     fn attribution_on() -> bool {
-        std::env::var_os("RUSTY_MUX_ATTRIBUTION").is_some_and(|v| v == "on")
+        attribution_from(std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref())
+    }
+
+    /// [`attribution_on`] for a given variable value, so it tests without the environment.
+    fn attribution_from(value: Option<&std::ffi::OsStr>) -> bool {
+        value.is_none_or(|v| v != "off")
     }
 
     /// Whether to try UDP: unless `RUSTY_MUX_UDP=off`.
@@ -1355,8 +1360,8 @@ mod client {
         /// Whether it also tells what is in it: [`Features::WORKSPACE_STATUS`].
         status: bool,
         /// Whether `terminal.workspace-touched-by` may be asked: the server
-        /// grants [`Features::WORKSPACE_ATTRIBUTION`] and `RUSTY_MUX_ATTRIBUTION=on`
-        /// (off until the builder-layout check, Q111).
+        /// grants [`Features::WORKSPACE_ATTRIBUTION`] and `RUSTY_MUX_ATTRIBUTION`
+        /// is not `off` (on by default since the builder-layout check, Q111).
         attributed: bool,
         /// Whether the server re-runs this block's command: `terminal.rerun`
         /// needs [`Features::BLOCK_CALL`] over [`Features::HOLD`].
@@ -5559,6 +5564,15 @@ mod client {
         }
 
         #[cfg(unix)]
+        #[test]
+        fn attribution_is_on_unless_the_variable_says_off() {
+            use std::ffi::OsStr;
+            assert!(attribution_from(None));
+            assert!(attribution_from(Some(OsStr::new("on"))));
+            assert!(attribution_from(Some(OsStr::new(""))));
+            assert!(!attribution_from(Some(OsStr::new("off"))));
+        }
+
         #[test]
         fn a_refused_touched_asks_touched_by_when_attribution_is_on() {
             let (mut app, _inbox, far) = app(None);
