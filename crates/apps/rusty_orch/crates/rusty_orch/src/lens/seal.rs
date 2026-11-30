@@ -5,8 +5,9 @@
 //! The shell around [`orch_lens::seal`]. It reads the Survey claims through
 //! the Survey role's own session, asks `bbp why` whether each dropped claim
 //! was the human's, and scans the stored candidates for each diff's owner.
-//! In a scratch worktree of `baseline` it reads each diff's paths
-//! (`git apply --numstat`) and applies the plan's diffs. It then runs
+//! In a scratch worktree of `baseline` it reads each diff's paths (the
+//! index paths git changes when it applies the candidate's diffs in order,
+//! rename sources included) and applies the plan's diffs. It then runs
 //! `survey.collect` sandboxed (D96) on that tree and on `baseline`, and
 //! writes `seed/<task>`. It stores nothing else and posts nothing.
 //! Re-seed inheritance (D297) and the admission gate are later slices.
@@ -167,7 +168,7 @@ impl Sealing<'_> {
     fn seal(&self, board: &Board, lister: &dyn Lister) -> Result<(Seal, String), String> {
         let intent = lines::lines(self.brief)?.lines;
         let trees = Trees::open(self.repo, self.root, self.baseline)?;
-        let claims = board.claims(&|d| trees.seal.paths(d))?;
+        let claims = board.claims(&|base, diffs| trees.paths(base, diffs))?;
         let plan = seal::plan(&intent, &claims, &|p| self.frozen.protects(p)).map_err(failed)?;
         if plan.baseline != self.baseline {
             return Err(format!(
@@ -321,10 +322,7 @@ impl Board {
     /// The seal core's claims, each accepted one with its current candidate,
     /// every diff with its owner (the lowest candidate listing it) and
     /// paths.
-    fn claims(
-        &self,
-        paths: &dyn Fn(&str) -> Result<Vec<String>, String>,
-    ) -> Result<Vec<Claim>, String> {
+    fn claims(&self, paths: &PathsOf<'_>) -> Result<Vec<Claim>, String> {
         let owners = owners(&self.cands);
         let mut out = Vec::with_capacity(self.claims.len());
         for c in &self.claims {
@@ -346,19 +344,28 @@ impl Board {
         &self,
         id: ArtId,
         owners: &BTreeMap<ArtId, ArtId>,
-        paths: &dyn Fn(&str) -> Result<Vec<String>, String>,
+        paths: &PathsOf<'_>,
     ) -> Result<Cand, String> {
         let (base, listed) = self
             .cands
             .get(&id)
             .ok_or(format!("candidate {id} was not read"))?;
+        let texts = listed
+            .iter()
+            .map(|d| {
+                self.texts
+                    .get(d)
+                    .map(String::as_str)
+                    .ok_or(format!("diff {d} was not read"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let each = paths(base, &texts).map_err(|e| format!("candidate {id}: {e}"))?;
         let mut diffs = Vec::with_capacity(listed.len());
-        for d in listed {
-            let text = self.texts.get(d).ok_or(format!("diff {d} was not read"))?;
+        for (d, paths) in listed.iter().zip(each) {
             diffs.push(Diff {
                 id: *d,
                 owner: *owners.get(d).ok_or(format!("diff {d} has no owner"))?,
-                paths: paths(text).map_err(|e| format!("diff {d}: {e}"))?,
+                paths,
             });
         }
         Ok(Cand {
@@ -380,31 +387,8 @@ fn owners(cands: &BTreeMap<ArtId, (String, Vec<ArtId>)>) -> BTreeMap<ArtId, ArtI
     out
 }
 
-/// The paths `git apply --numstat -z` names: both sides of a rename.
-///
-/// # Errors
-///
-/// Output not in that shape, or a path that is not UTF-8.
-fn numstat(out: &[u8]) -> Result<Vec<String>, String> {
-    let text = std::str::from_utf8(out).map_err(|_| "numstat: a path is not UTF-8")?;
-    let mut fields = text.split('\0');
-    let mut paths = Vec::new();
-    while let Some(entry) = fields.next().filter(|e| !e.is_empty()) {
-        let mut cols = entry.splitn(3, '\t');
-        let (Some(_), Some(_), Some(path)) = (cols.next(), cols.next(), cols.next()) else {
-            return Err(format!("numstat: {entry:?} is not a numstat entry"));
-        };
-        if !path.is_empty() {
-            paths.push(path.to_owned());
-            continue;
-        }
-        for _ in 0..2 {
-            let p = fields.next().filter(|p| !p.is_empty());
-            paths.push(p.ok_or("numstat: a rename lacks a path")?.to_owned());
-        }
-    }
-    Ok(paths)
-}
+/// Each diff's paths, given a candidate's base and its diffs in order.
+type PathsOf<'a> = dyn Fn(&str, &[&str]) -> Result<Vec<Vec<String>>, String> + 'a;
 
 // ------------------------------------------------------------------ git
 
@@ -460,21 +444,16 @@ struct Tree<'a> {
 
 impl Tree<'_> {
     fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
-        let admin = self.admin.to_string_lossy().into_owned();
-        let work = git_path(&self.dir)?.to_string_lossy().into_owned();
-        let mut all = vec!["--git-dir", &admin, "--work-tree", &work];
-        all.extend_from_slice(args);
-        git(&all, &[])
+        self.git_env(args, &[])
     }
 
-    /// The paths `diff` adds, changes or deletes.
-    fn paths(&self, diff: &str) -> Result<Vec<String>, String> {
-        numstat(&git_apply(
-            self.repo,
-            &self.dir,
-            &["--numstat", "-z"],
-            diff,
-        )?)
+    /// Run in the tree, so git's prefix is always its top.
+    fn git_env(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+        let admin = self.admin.to_string_lossy().into_owned();
+        let work = git_path(&self.dir)?.to_string_lossy().into_owned();
+        let mut all = vec!["-C", &work, "--git-dir", &admin, "--work-tree", &work];
+        all.extend_from_slice(args);
+        git(&all, env)
     }
 
     fn apply(&self, diff: &str) -> Result<(), String> {
@@ -498,16 +477,34 @@ impl Tree<'_> {
         ])
     }
 
-    /// `(path, sha256)` of every protected file, from disk.
+    /// `(path, sha256)` of every protected file, from disk. A protected
+    /// entry that is not a regular file (a symlink or submodule), or whose
+    /// path leaves the tree on disk, is refused: its bytes are not the
+    /// tree's own.
     fn hashes(&self, frozen: &Frozen, rev: &str) -> Result<Vec<(String, Sha256)>, String> {
-        let all = names(&self.git(&["ls-tree", "-r", "-z", "--name-only", rev])?)?;
-        all.into_iter()
-            .filter(|p| frozen.protects(p))
-            .map(|p| {
-                let bytes = std::fs::read(self.dir.join(&p)).map_err(|e| format!("{p}: {e}"))?;
-                Ok((p, Sha256::of(&bytes)))
-            })
-            .collect()
+        let top =
+            std::fs::canonicalize(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let mut out = Vec::new();
+        for entry in names(&self.git(&["ls-tree", "-r", "-z", rev])?)? {
+            let (meta, p) = entry
+                .split_once('\t')
+                .ok_or(format!("ls-tree: {entry:?} is not an entry"))?;
+            if !frozen.protects(p) {
+                continue;
+            }
+            if !(meta.starts_with("100644 blob ") || meta.starts_with("100755 blob ")) {
+                return Err(format!("seal failed: protected {p} is not a regular file"));
+            }
+            let at = std::fs::canonicalize(self.dir.join(p)).map_err(|e| format!("{p}: {e}"))?;
+            if !at.starts_with(&top) || !at.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                return Err(format!(
+                    "seal failed: protected {p} is not a file in the tree"
+                ));
+            }
+            let bytes = std::fs::read(&at).map_err(|e| format!("{p}: {e}"))?;
+            out.push((p.to_owned(), Sha256::of(&bytes)));
+        }
+        Ok(out)
     }
 }
 
@@ -540,6 +537,38 @@ impl<'a> Trees<'a> {
             scratch,
             root: root.to_path_buf(),
         })
+    }
+
+    /// Each diff's paths: what git changes in an index of `base` when it
+    /// applies `diffs` in order, both sides of a rename included (`git
+    /// apply` renames on `---`/`+++` lines alone, which `--numstat` would
+    /// not name). The seal tree's own index and files are not touched.
+    fn paths(&self, base: &str, diffs: &[&str]) -> Result<Vec<Vec<String>>, String> {
+        let index = self.scratch.join("paths.index");
+        let patch = self.scratch.join("paths.diff");
+        let _ = std::fs::remove_file(&index);
+        let idx = index.to_string_lossy().into_owned();
+        let env = [("GIT_INDEX_FILE", idx.as_str())];
+        let git = |args: &[&str]| self.seal.git_env(args, &env);
+        git(&["read-tree", base])?;
+        let mut before = text(git(&["write-tree"])?)?;
+        let mut out = Vec::with_capacity(diffs.len());
+        for d in diffs {
+            std::fs::write(&patch, d).map_err(|e| format!("{}: {e}", patch.display()))?;
+            git(&["apply", "--cached", &patch.to_string_lossy()])?;
+            let after = text(git(&["write-tree"])?)?;
+            out.push(names(&git(&[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--no-renames",
+                "--name-only",
+                &before,
+                &after,
+            ])?)?);
+            before = after;
+        }
+        Ok(out)
     }
 
     /// Every listing D296 asks for, with the trees proven unchanged by
@@ -877,20 +906,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn numstat_names_both_sides_of_a_rename() {
-        let out = b"1\t0\ta.rs\x00-\t-\tbin.dat\x000\t0\t\x00old.rs\x00new.rs\x00";
-        assert_eq!(
-            numstat(out),
-            Ok(vec!["a.rs", "bin.dat", "old.rs", "new.rs"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect())
-        );
-        assert!(numstat(b"junk\0").is_err());
-        assert!(numstat(b"0\t0\t\0old.rs\0").is_err());
-    }
-
     // ---------------------------------------------------------- git
 
     const BRIEF: &str = "always:\n  - keeps every copy\n";
@@ -980,6 +995,47 @@ mod tests {
             }
             Ok(out)
         }
+    }
+
+    /// #2048 review: `git apply` renames on `---`/`+++` lines alone; the
+    /// source is one of the diff's paths, and each diff applies on the last.
+    #[test]
+    fn paths_name_an_implicit_rename_source_and_follow_the_diff_order() {
+        let (root, base) = repo("paths");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let trees = Trees::open(&repo, &root.join("state/seal/p"), &base).unwrap();
+        let rename = "diff --git a/tests/frozen/b.rs b/tests/frozen/c.rs\n--- a/tests/frozen/b.rs\n+++ b/tests/frozen/c.rs\n@@ -1 +1 @@\n-fn keeps_every_copy() {}\n+fn keeps_every_copy() { }\n";
+        let got = trees.paths(&base, &[DIFF, rename]).unwrap();
+        assert_eq!(got[0], ["tests/frozen/b.rs"]);
+        assert_eq!(got[1], ["tests/frozen/b.rs", "tests/frozen/c.rs"]);
+        assert!(
+            trees.paths(&base, &[rename]).is_err(),
+            "b.rs is not at the base"
+        );
+        assert_eq!(
+            trees.seal.status().unwrap(),
+            b"",
+            "the seal tree is untouched"
+        );
+        drop(trees);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #2048 review: a protected symlink is never followed out of the tree.
+    #[test]
+    fn a_protected_symlink_is_refused() {
+        let (root, base) = repo("link");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let trees = Trees::open(&repo, &root.join("state/seal/l"), &base).unwrap();
+        let outside = root.join("outside.rs");
+        std::fs::write(&outside, "fn secret() {}\n").unwrap();
+        let link = "diff --git a/tests/frozen/l.rs b/tests/frozen/l.rs\nnew file mode 120000\n--- /dev/null\n+++ b/tests/frozen/l.rs\n@@ -0,0 +1 @@\n+../../../../outside.rs\n\\ No newline at end of file\n";
+        trees.seal.apply(link).unwrap();
+        let tree = trees.seal.stage().unwrap();
+        let e = trees.seal.hashes(&frozen(&base), &tree).unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        drop(trees);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
