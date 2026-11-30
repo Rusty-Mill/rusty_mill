@@ -104,13 +104,16 @@ fn pairs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn dest_host(rig: &Rig) -> PathBuf {
+fn host() -> String {
     let host = Command::new("hostname")
         .arg("-s")
         .output()
         .expect("hostname");
-    rig.dest()
-        .join(String::from_utf8_lossy(&host.stdout).trim())
+    String::from_utf8_lossy(&host.stdout).trim().to_owned()
+}
+
+fn dest_host(rig: &Rig) -> PathBuf {
+    rig.dest().join(host())
 }
 
 fn snap(rig: &Rig, keep: u32) {
@@ -257,6 +260,38 @@ fn a_failed_shipment_prunes_nothing() {
         pairs(&dest_host(&rig)).len() >= 2,
         "nothing pruned before the new copy landed"
     );
+}
+
+#[test]
+fn a_destination_that_is_not_visible_is_waited_for_then_refused() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let late = rig.root.join("late");
+    let late_s = late.to_str().expect("utf-8");
+    let wait = [
+        ("MILL_BOARD_BACKUP_DEST", late_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "2"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "0"),
+    ];
+    let out = rig.run("ship", 1, None, &wait);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not visible"));
+    assert!(!late.exists(), "nothing was created for it");
+
+    // It shows up while the script waits: the shipment goes ahead.
+    let maker = late.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::create_dir_all(maker).expect("late dir");
+    });
+    let slow = [
+        ("MILL_BOARD_BACKUP_DEST", late_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "4"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "1"),
+    ];
+    ok(&rig.run("ship", 1, None, &slow));
+    t.join().expect("thread");
+    assert!(!pairs(&late.join(host())).is_empty(), "shipped once visible");
 }
 
 #[test]

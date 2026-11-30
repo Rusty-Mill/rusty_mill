@@ -117,11 +117,25 @@ stage_intact() {
     [[ $(find "$stage" -mindepth 1 -maxdepth 1 | wc -l) -eq $total ]]
 }
 
+# A network share can look empty on the first access after a long idle, and the mount check
+# still passes (the directory under it is always a mount point). For a local destination, wait
+# until the directory is really there before rsync tries to create the host folder in it.
+wait_for_dir() {
+    [[ $1 == /* ]] || return 0 # an rsync host:path target is not ours to stat
+    local tries=${MILL_BOARD_BACKUP_WAIT_TRIES:-3} secs=${MILL_BOARD_BACKUP_WAIT_SECS:-10} i
+    for ((i = 1; i <= tries; i++)); do
+        ls -- "$1" >/dev/null 2>&1 && [[ -d $1 ]] && return 0
+        ((i == tries)) || sleep "$secs"
+    done
+    die "$1 is not visible after $tries tries (stale share?): not shipping"
+}
+
 ship() {
     local base=${MILL_BOARD_BACKUP_DEST:?set MILL_BOARD_BACKUP_DEST: an rsync target off this host}
     # A mounted destination that is not mounted would fill the local disk under the mount point.
     local mnt=${MILL_BOARD_BACKUP_REQUIRE_MOUNT:-}
     [[ -z $mnt ]] || mountpoint -q -- "$mnt" || die "$mnt is not mounted: not shipping"
+    wait_for_dir "$base"
     # One subdirectory per host, so hosts sharing a destination never prune each other.
     local dest here there stage names listing n
     dest="$base/$(hostname -s)"
