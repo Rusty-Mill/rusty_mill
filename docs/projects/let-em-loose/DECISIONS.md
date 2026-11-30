@@ -267,6 +267,9 @@ Precise contracts used by this guide:
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 | D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D275 | #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written` | [default] 2026-11-30 (1414) |
+| D276 | #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed | [stated] 2026-11-30 (1414) |
+| D277 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
 
 ## D1. Lenses, not stages
 
@@ -2660,3 +2663,39 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
 **Key.** lel:1318:builder-memory-cap-cgroup
 **Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
+
+## D275. #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written`
+
+**Decision.** Build detail for `rusty_orch lessons --task T` (599-build-plan.md §3), inside D58, D81 and D219:
+- **Inputs.** `bbp claims --task T` (D220) lists the claim ids; `bbp why --claim N` for each gives the body (`answers`, `domains`, text) and the steps. No new `bbp` verb and no direct read of the store: the host stays the only BBP reader (D220).
+- **Trigger `drop-line`.** A `Status` step into `Dropped` with `Rule::DropLine`, on a claim whose `body.answers` is set, where at least one `Evidence` step with kind `Executed` and direction `Counter` counted in that drop's epoch: appended `scoring` in that epoch, or named in a reopen step's `woke` into it. Any author. Evidence from an earlier epoch that did not count toward the drop does not fire it.
+- **Trigger `choose`.** One lesson per dropped sibling: a `Status` step into `Dropped` with `Rule::Choose` (plan §3, keyed per claim).
+- **Trigger `revert`.** `--repo-path P`, as `bbp canary` (D217). The mark's `ref` is resolved with `git rev-parse --verify <ref>^{commit}`; the revert is found with `git log --fixed-strings --grep "This reverts commit <full sha>"`; timing as D81. A ref that does not resolve is skipped and reported. The mark's `ref` is read from the action steps D277 adds to `bbp why --claim`.
+- **One lesson per (task, claim, trigger)**, whichever step fires first; `rev` is the firing step's rev.
+- **Data class.** The highest `LensConfig::domain_class` over the claim's domains, raised by the claim's stored taint in orch-store, as `lens/bbp.rs` `tainted` does. The lesson is `sensitive` when that is `DataClass::Sensitive` (D59). So the command takes the lens `--config` and `--state`.
+- **Template.** Content: `Lesson (<trigger>): task <T> claim msg:<N> "<first line of the claim text, at most 200 chars>" <sentence>. Domains: <d1, d2>.` The sentence is, per trigger: `dropped by the drop line at rev <R> with executed counter evidence msg:<ids>`; `dropped at rev <R> when a human chose another answer to question msg:<Q>`; `accepted, merged as <sha> and reverted by <sha> after <n> days`. `memory_type: learning`, `project: let-em-loose` (D219), `source: rusty_orch`; tags `lesson`, the trigger, each domain and the `lesson_key`; metadata `task`, `claim`, `trigger`, `rev`, and `lesson_key` = `lesson:<T>:<N>:<trigger>`. The key is a tag as well because remind-me's GET /api/memories filters by `tags` and `source`, not by metadata.
+- **remind-me client.** `--remind-me URL`, falling back to env `REMIND_ME_URL`; the token only from env `REMIND_ME_TOKEN`, sent as a bearer token, never a flag. https only, except http on loopback; redirects not followed. The env names and transport rules are the cloud capture hook's. Uses `rusty_http`, already an orch dependency.
+- **`lesson_written`.** orch-store `lessons.mmap`, `LessonRecord::v1`, keyed (task, claim, trigger), holding `rev`, `memory_id: Option<String>` and `pending: bool`. The row is saved `pending` before the POST and gets the memory id after it succeeds; if saving the pending row fails, nothing is sent. A row still `pending` at the next run is never resent blind: it is looked up with `GET /api/memories?tags=<lesson_key>&source=rusty_orch&include_sensitive=1`, and if it cannot be found it is reported `unsure` and left pending.
+**Why.** These are implementation details inside the approved design. Each reuses a merged verb or pattern: `bbp claims` and `bbp why`, D217's flag, the lens taint rule, D83 and D92's write-ahead rows. Card #599's design comment says the candidate is "dropped by executed evidence", so the evidence must have counted toward the drop. Leaving a lesson unsent costs little, because lessons only inform (D81); a blind resend makes a duplicate.
+**Rejected.** A new `bbp` read verb (public API, ask-first). Reading the BBP store as a library (a second BBP reader; D220). Counter evidence from any epoch. Writing the row only after the POST (a crash then duplicates the lesson). Taking the token as a flag (it shows in the process list).
+**Tag.** [default] · remind-me: mem_4d6c6874b2c3493d87a13edfe4d104e5
+**Key.** lel:1414:lessons-build-defaults
+**Source.** let-em-loose-expert, 2026-11-30, answering the #1414 lessons build thread; 599-build-plan.md §3; D58, D59, D81, D83, D92, D217, D219, D220; card #599 design comment (2026-11-02); `orch-lens` `card.rs` `Card::from_view`, `config.rs` `domain_class`, `taint.rs`; `rusty_orch/src/lens/bbp.rs` `tainted`; `rusty_bbp::history` (action marks make no step); `changes/2026-10-26-remind-me-cloud-capture-hook.md`. Amended 2026-11-30 from the same build thread: the `lesson_key` tag and the lookup query (coordinator, from the remind-me route), and the mark source (D277). Numbered D275: main ends at D274, and no open PR adds a D entry (checked 2026-11-30).
+
+## D276. #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed
+
+**Decision.** The lessons build (`rusty_orch lessons`, 599-build-plan.md §3) starts now, under D275's defaults. For building, D219's "built once it ships" is met by the merge of rusty-remind-me PR #452 (card #1632). Deploying it, and running lessons against the live remind-me, are separate steps that this does not approve. Where trigger 2 reads action marks from is still with Nano.
+**Why.** This is Nano's answer to the direct question, asked after he was told #1632 had merged and was not deployed.
+**Rejected.** Waiting for the deploy before building.
+**Tag.** [stated] · remind-me: mem_a7279d5b338b4503b4ef2a71eb7e5401
+**Key.** lel:1414:lessons-build-start
+**Source.** Nano, "yes", message `cmsg_014AqbZs58L565hMV2pFkCX5Wpse4jE1ZKGoJXvHpQMgSn`, thread `cmsg_014AqbZs58L565hMV2pFkCX5PE69AJuM8XMccee5BsJiwR`, 2026-11-30T14:55:34Z, answering the coordinator's "Want me to start lessons?". The coordinator relayed it, and the expert read the message. Clarifies D219; relates to D58 and D275.
+
+## D277. #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim`
+
+**Decision.** Nano approves an additive, read-only change to `rusty_bbp::history`, shown by `bbp why --claim`. It is a public API change, like D112, with no log or schema change. Each `claim_acting` on the claim becomes a step, and so does its `claim_action_result`. The revert lesson (D81, D275) reads the mark's `ref` and outcome from these steps. [default] shape: two `Change` variants, `Acting { mark, reference }` and `ActionResult { mark, outcome }`. The result step is attached to the claim through its mark, and no wall time is shown (D81 times the revert from git). The change may ship as its own commits in the lessons PR, because the build session can push only one branch.
+**Why.** Action marks made no history step and no verb printed them, so the revert trigger had no input. A view-only step is small, has the D112 precedent, keeps the host the only BBP reader (D220), and lets every trigger be tested.
+**Rejected.** Skipping the revert lesson until something records merges. orch reading the BBP log directly as a library.
+**Tag.** [stated] · remind-me: mem_532976144d3a412b8c29c80ba4cf05fc
+**Key.** lel:1414:history-action-steps
+**Source.** Nano tapped option A, "Add merge steps to bbp why" ("A small read-only PR makes bbp's claim history show each merge record. Then the revert lesson gets built and tested."), on decision card `cmsg_014AqbZs58L565hMV2pFkCX5V6gCmbCdvdN8Fz6Rfbugw7` ("How should lessons read a claim's merge record for the revert trigger?") in thread `cmsg_014AqbZs58L565hMV2pFkCX5PE69AJuM8XMccee5BsJiwR`, 2026-11-30T15:00:47Z (tap message `cmsg_014AqbZs58L565hMV2pFkCX5Sw2Yx4ME6Eufv4ze93JWr2`). The coordinator relayed it, and the expert read the card and the tap. Answers the expert's trigger-2 escalation; relates to D58, D81, D112, D220, D275.

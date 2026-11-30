@@ -79,6 +79,12 @@ non-claims tasks are errors naming the cause. The turn replay is unchanged.
 Tests: accept line, drop line, human decide, choose, reopen by evidence,
 escalation, supersede, `--at` truncation, non-scoring evidence, unknown claim.
 
+Action marks (D277): each `claim_acting` on the claim is an `Acting { mark,
+reference }` step and its `claim_action_result` an `ActionResult { mark,
+outcome }` step, read-only like D112's steps. The result reaches its claim
+through the mark. No wall time is shown: the revert lesson (§3) times a revert
+from git.
+
 ## 2. Track records
 
 Informational only (D29, Q2): never a weight. Replaces #594's unimplemented

@@ -20,12 +20,12 @@
 //! Steps come from the claim's own message, its evidence messages, the
 //! status and `claim_failing` events naming it, each build candidate that
 //! becomes its current one, and each final holdout report that speaks for
-//! the current code (D112). Budget, run-debit and action mark events change
-//! no score or status and make no step.
+//! the current code (D112), and each action mark on it and its result (D277).
+//! Budget and run-debit events change no score or status and make no step.
 
 use crate::claims::{
-    confidence_pct, ClaimBody, ClaimEscalation, ClaimOutcome, ClaimRecord, ClaimStatus, Direction,
-    EvidenceKind, ReopenCause,
+    confidence_pct, mark_owner, ClaimBody, ClaimEscalation, ClaimOutcome, ClaimRecord, ClaimStatus,
+    Direction, EvidenceKind, MarkOutcome, ReopenCause,
 };
 use crate::claims_engine::{builds_current, holdout_truth, manifest, on_tested_tree, report_of};
 use crate::event::Event;
@@ -111,6 +111,18 @@ pub enum Change {
         candidate: ArtId,
         passed: Vec<String>,
         failed: Vec<String>,
+    },
+    /// The host began acting on the accepted claim (D81): action mark `mark`,
+    /// naming what it acts through, such as a PR or a merge commit. View only
+    /// (D277); a revert is timed from git, so no wall time is shown.
+    Acting {
+        mark: u64,
+        reference: String,
+    },
+    /// The host's result for action mark `mark`.
+    ActionResult {
+        mark: u64,
+        outcome: MarkOutcome,
     },
 }
 
@@ -270,7 +282,11 @@ fn touches(e: &Event, claim: MsgId, st: &TaskState) -> bool {
         | Event::ClaimEscalated { claim: c, .. }
         | Event::ClaimReopened { claim: c, .. }
         | Event::ClaimSuperseded { claim: c, .. }
-        | Event::ClaimFailing { claim: c, .. } => *c == claim,
+        | Event::ClaimFailing { claim: c, .. }
+        | Event::ClaimActing { claim: c, .. } => *c == claim,
+        Event::ClaimActionResult { mark, .. } => {
+            mark_owner(&st.claims, *mark).is_some_and(|(c, _)| c == claim)
+        }
         _ => false,
     }
 }
@@ -351,6 +367,16 @@ fn change(
         Event::TestReportStored {
             candidate, report, ..
         } => holdout_report(st, after, *candidate, *report),
+        Event::ClaimActing {
+            mark, reference, ..
+        } => Some(Change::Acting {
+            mark: *mark,
+            reference: reference.clone(),
+        }),
+        Event::ClaimActionResult { mark, outcome } => Some(Change::ActionResult {
+            mark: *mark,
+            outcome: *outcome,
+        }),
         _ => {
             let before = before?;
             Some(Change::Status {
