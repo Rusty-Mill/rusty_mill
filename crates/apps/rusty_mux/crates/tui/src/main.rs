@@ -5563,7 +5563,6 @@ mod client {
             );
         }
 
-        #[cfg(unix)]
         #[test]
         fn attribution_is_on_unless_the_variable_says_off() {
             use std::ffi::OsStr;
@@ -5573,6 +5572,7 @@ mod client {
             assert!(!attribution_from(Some(OsStr::new("off"))));
         }
 
+        #[cfg(unix)]
         #[test]
         fn a_refused_touched_asks_touched_by_when_attribution_is_on() {
             let (mut app, _inbox, far) = app(None);
