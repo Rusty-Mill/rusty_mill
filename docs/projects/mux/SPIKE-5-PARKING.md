@@ -12,8 +12,13 @@ reserved for this thread's pack rows.
   are not counted; they are the same parked or not).
 - **full**: 10,050 lines of coloured build-log output, so the 10k scrollback
   (`SCROLLBACK_MAX`) is full. **prompt**: 20 lines and a prompt, an idle shell.
-  **spill**: C70 on, as the server runs with a store (`spill_evicted(true)`,
-  in-memory scrollback 0, history in the spool on disk).
+  **zero-scrollback** (the last row): `spill_evicted(true)` and
+  `set_scrollback_max(0)`, so history goes straight to the spool. This is
+  **not** what the server does today: `BlockRt::keep_history` spools only the
+  lines evicted past the default 10,000-line cap and leaves the cap alone, so
+  a production block with a full scrollback is the 16 MB row. The row shows
+  what a block would cost if its in-memory scrollback were capped at 0
+  (C23's `--scrollback 0` does that for new blocks).
 - Parking prototype: `checkpoint::encode` (RTCP v6), drop the grid,
   `malloc_trim(0)` (without it glibc keeps the freed pages and RSS does not
   fall, so the first run overstated parked cost). Wake: `checkpoint::decode`.
@@ -30,7 +35,7 @@ reserved for this thread's pack rows.
 | full, no spill | 300 | 16.2 MB | 911 KB | 914 KB | 5.7 ms | 6.7 / 16.5 ms |
 | prompt, no spill | 100 | 115 KB | 3 KB | 10 KB | 37 us | 40 / 123 us |
 | prompt, no spill | 1000 | 113 KB | 3 KB | 6 KB | 35 us | 30 / 140 us |
-| full, spill (C70) | 1000 | 115 KB | 6 KB | 7 KB | 31 us | 32 / 133 us |
+| full, zero scrollback (not today's server) | 1000 | 115 KB | 6 KB | 7 KB | 31 us | 32 / 133 us |
 
 1000 full no-spill blocks need 16 GB live; the run was killed by the OOM
 killer at 16 GB, which is itself the finding for C23.
@@ -40,9 +45,13 @@ killer at 16 GB, which is itself the finding for C23.
 1. A block with a full 10k scrollback costs 16 MB live and 0.9 MB parked
    (18x). Rex's ~5 MB and ~400 KB claims (R8) are the right order for a
    typical block; our worst case is three times their 5 MB.
-2. With C70 on (the server's normal state when a store exists) an idle block
-   already costs ~115 KB live. Parking saves ~110 KB per idle block (about
-   19x): 1000 idle blocks fall from ~115 MB to ~6 MB. Real, small.
+2. C70 does not shrink a block's memory today: the server keeps the full
+   10k-line scrollback in memory and spools only what is evicted past it. An
+   idle shell costs ~115 KB live and ~3-6 KB parked (about 19x), so 1000 idle
+   shells fall from ~115 MB to ~6 MB: real, small. A block that has filled
+   its scrollback is the 16 MB case, and parking it saves 15 MB. With the
+   scrollback capped at 0 a block costs ~115 KB whatever it has printed, the
+   other lever (C23 `--scrollback`).
 3. The history of a spilled block stays on disk in its spool (up to 64 MB,
    D75), not in the snapshot. Parked disk cost is spool + snapshot, so C28
    must cover the spool too, or state that the spool is out of scope.
@@ -54,11 +63,11 @@ killer at 16 GB, which is itself the finding for C23.
 
 ## Recommendation for C22 (#287)
 
-Build it, but as "park idle blocks whose spill is on": encode the grid and
-parser, drop them, rebuild on first input, output, attach or resize. A
-default idle time of 10 minutes keeps wake latency off every interactive
-path. Memory with no spool (a server without a store) is the real saving
-(16 MB to 0.9 MB), so the C23 block limit and C22 matter together: 1000
-unparked full blocks do not fit in 16 GB. C28 encrypts the snapshot (and
+Build it: encode the grid and parser, drop them, rebuild on first input,
+output, attach or resize. A default idle time of 10 minutes keeps wake
+latency off every interactive path. The saving is large for blocks that have
+filled their scrollback (16 MB to 0.9 MB, wake 6-16 ms) and small for idle
+shells (~110 KB), so park by idle time, not by count. The C23 block limit and
+C22 matter together: 1000 unparked full blocks do not fit in 16 GB. C28 encrypts the snapshot (and
 decides about the spool). Encryption needs a crypto choice that is an owner
 gate; the key-management note comes first (#287).
