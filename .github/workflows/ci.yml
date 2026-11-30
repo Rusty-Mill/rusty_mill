@@ -179,6 +179,20 @@ jobs:
       # committed run reproducing the published tables.
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/calibrate -p 'test_*.py' -v
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/scb -p 'test_*.py' -v
+      # Let Em Loose decision ids: no duplicates; pending `D~key` ids are stamped before queueing.
+      - name: Decision ids (pull request)
+        if: github.event_name != 'merge_group'
+        run: python3 .github/scripts/lel_decisions.py check
+      # The queue entry must hold stamped ids that keep main's number-to-key assignments, so
+      # the base-aware check needs the log as it is on the queue's base commit.
+      - name: Decision ids (merge queue)
+        if: github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$BASE_SHA"
+          python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
       # The #1092 inbox board deploy script's checks and fixture flow, against in-memory fakes:
       # no sudo, no bbp, no board (bash and jq only).
       - run: bash docs/projects/let-em-loose/1092-board-lib.test.sh
