@@ -29,6 +29,8 @@
 //! - [`taint`]: what a lens saw marks what it posts; never lowered.
 //! - [`saved`]: the scheduler's memory as plain data, for the store.
 //! - [`untested`]: #600's open-time check for Windows-only intent lines.
+//! - [`value`] and [`policy`]: the #596 value score, and the policies that
+//!   pick a round's jobs (event-driven baseline, value-driven).
 
 #![cfg_attr(
     not(test),
@@ -48,6 +50,7 @@ pub mod hunt;
 pub mod intent;
 pub mod lesson;
 pub mod meter;
+pub mod policy;
 pub mod port;
 pub mod post;
 pub mod record;
@@ -59,8 +62,10 @@ pub mod survey;
 pub mod taint;
 pub mod tier;
 pub mod untested;
+pub mod value;
 
 pub use class::DataClass;
 pub use config::LensConfig;
+pub use policy::{EventDriven, Policy, ValueDriven};
 pub use port::{Answer, Model, Question, Reply, Shape, Usage};
 pub use post::{check, parse, Allowed, Post};
