@@ -16,6 +16,20 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Lessons from claims tasks
+**2026-11-30**
+
+- `rusty_orch lessons` writes a remind-me `learning` for each candidate the
+  drop line dropped on executed counter evidence, each candidate dropped by
+  a human `choose`, and each accepted claim whose merge was reverted within
+  14 days. Each lesson is written once, even across a crash.
+- Known limitations: remind-me must be reached over http on a loopback
+  address (no TLS yet, Q76). Running it against the live remind-me is a
+  separate step that waits on Nano. The research lens doesn't cite lessons
+  yet (Q75).
+
+---
+
 ## Builder sessions revoke their token when they end
 **2026-11-28**
 
