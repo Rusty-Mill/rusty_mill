@@ -54,12 +54,60 @@ Survey total is at most its intent lines plus `max_claims`.
 Survey posts no evidence and no tests. Review lenses score its claims like any other, and it never
 reviews its own (D34). Tests arrive as builder candidates on those `tests` claims, through the
 protected-path exemption and the non-author support rule (D37). For the intent-line claims these
-are #600's visible `suite:*` tests. #600 §2 freezes `suite:*` at open, so the interim is that the
-`suite:*` profiles freeze a command over `tests/frozen/**` and the files arrive on accepted
-`tests` claims before design candidates (Q72). The holdout suite is not touched (D261, D264).
+are #600's visible `suite:*` tests, sealed before the first design candidate by the check below
+(Q72). The holdout suite is not touched (D261, D264).
 
 **Cost.** Every call goes through the meter, the task ceilings and the breaker (observe, D86).
 Default providers are local; a paid provider needs Nano's yes (D134).
+
+## Suite admission check (Q72 interim)
+
+A frozen command alone proves nothing about which tests exist. So orch's builder admission (#600
+§4.1, D66, D177) refuses every **design** builder until the task's suite is sealed. Builders on
+Survey's own `tests` claims are not gated. No BBP schema, no orch-store record: everything is
+derived from the claim log and the repo, which replay deterministically (D28).
+
+**Seal point.** The first BBP revision at which every Survey intent-line claim (and, with a
+`baseline`, every base-behaviour claim) is settled: `accepted`, or `dropped` (any reason). While
+any is `open` or `escalated`, design builders wait. Waiting is not a failure.
+
+**Seal manifest**, computed at the seal revision:
+1. For each accepted Survey claim: its current candidate's diffs touch only `protected` paths and
+   add at least one file under `tests/frozen/**` (the protected-path exemption for `tests` claims,
+   addendum § Protected test paths; non-author support, D37).
+2. Apply those diffs to `baseline`; list `(path, sha256)` for every file they add. This list is
+   the manifest. It is bound to the task by the seal revision, so it needs no stored field.
+3. The runner's final `test_report` on each such candidate (written by the runner principal, so
+   no agent can fake it) names at least one test from that claim's files.
+
+**Each design-builder admission** recomputes the manifest from the current log and compares.
+
+| Fails closed (no design builder admitted) | Caught by |
+|---|---|
+| An accepted Survey claim has no current candidate, or its diffs add nothing under `tests/frozen/**` | manifest step 1 |
+| A manifest file is missing after applying the diffs | manifest step 2 |
+| Zero tests collected, or the report gives no test names to check | manifest step 3 |
+| A sealed claim is reopened, superseded or gets a new candidate, so a path or hash differs | recompute ≠ seal |
+| A builder diff adds, changes or deletes a `tests/frozen/**` file | host `protected_path` refusal (CL-79); `base_test_changed` for files already at base (D86) |
+
+A refusal is a line in the runner log and in the admission report. Raising it in the inbox would
+need a new `task_paused` reason, which is a BBP schema change and is not proposed here.
+
+**Every design candidate** starts from `baseline` plus the manifest's diffs, and lists those diffs
+as the addendum allows for an accepted `tests` claim's current candidate. So its `suite:*` run
+executes exactly the sealed files.
+
+**Reconciling #600 §2 ("frozen at open").** What is frozen at open stays frozen: the `suite:*`
+profile commands, `protected` and `baseline` (all in `profile_digest`). The file set is frozen
+later, at the seal, before any design candidate exists. That keeps §2's purpose (no candidate
+ever sees a suite it could have shaped) but changes its wording. Amending an approved design
+(D66) needs Nano: see below.
+
+**Open conflict: greenfield red tests.** An intent-line test is red until the feature exists. A
+red run puts its profile in `failing(c)`, and a failing profile blocks acceptance (addendum §
+Failing runs block, D30). So as written, a greenfield seed `tests` claim can never be accepted,
+and the seal never happens. Base-behaviour claims are green at `baseline` and are not affected.
+This needs Nano (below).
 
 ## Intent lens (D277)
 
@@ -87,10 +135,17 @@ without Nano.
 
 1. **This design**, including the new `lens intent` CLI surface and the `survey` config entry
    that turns the pass on inside `lens run`.
-2. ~~Greenfield seeding.~~ **Answered (D281):** Survey seeds both, one claim per intent line on
-   every task plus base-behaviour claims when a `baseline` exists (Nano, decision card,
-   2026-11-30). The trigger and cap above follow it (D275, D276). How the seeded tests become the
-   frozen `suite:*` set stays open as Q72, with interim a) above.
+2. **Q72: how seeded tests become the frozen `suite:*` set.** Interim: the suite admission
+   check above. To adopt it, Nano must:
+   - amend #600 §2 (D66) from "frozen at open" to "commands frozen at open, files sealed before
+     the first design candidate";
+   - settle the greenfield red-test conflict with D30 ([agreed]). Options:
+     a) a separate seed task writes and accepts the intent-line tests before the real task
+     opens, so they sit in `baseline`, are frozen at open as §2 says, and need no D30 change.
+     But `bbp open --base` refuses a red baseline unless those profiles are outside the
+     baseline's build suite (D86);
+     b) an addendum change, so a `tests`-only candidate is not blocked by failures in files it
+     adds itself. This reverses part of D30 and is a BBP rule change.
 
 ## Build slices (after approval)
 
