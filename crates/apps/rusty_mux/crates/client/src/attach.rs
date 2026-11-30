@@ -69,6 +69,7 @@ pub const PANE: Features = Features::CHECKPOINT_V6
     .union(Features::BLOCK_CALL)
     .union(Features::WORKSPACE)
     .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION)
     .union(Features::HOLD)
     .union(Features::LAUNCH)
     .union(Features::LAUNCH_IN_WORKSPACE);
