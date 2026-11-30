@@ -138,6 +138,7 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             "terminal.workspace-list",
             "terminal.workspace-stat",
             "terminal.workspace-touched",
+            "terminal.workspace-touched-by",
             "terminal.reset",
             "terminal.set-theme",
             "terminal.modes",
@@ -172,6 +173,9 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             (_, _, "terminal.rerun") => Features::BLOCK_CALL.union(Features::HOLD),
             (_, _, "terminal.workspace-stat" | "terminal.workspace-touched") => {
                 Features::BLOCK_CALL.union(Features::WORKSPACE_STATUS)
+            }
+            (_, _, "terminal.workspace-touched-by") => {
+                Features::BLOCK_CALL.union(Features::WORKSPACE_ATTRIBUTION)
             }
             (_, _, "terminal.list-dir") => Features::BLOCK_CALL.union(Features::DIR_LISTING),
             _ => Features::BLOCK_CALL,

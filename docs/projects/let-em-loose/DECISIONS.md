@@ -258,6 +258,14 @@ Precise contracts used by this guide:
 | D258 | #1380: session admission refuses under a free-space floor; provisional default 40 GiB until BaileyAi's /srv is measured (field is ask-first) | [default] 2026-11-28 (1380) |
 | D259 | #1380: `workspace gc` removes a view when no live session names it and it is older than 24 h | [default] 2026-11-28 (1380) |
 | D260 | #1380: a critic's cwd is a per-session scratch write root; the view stays a read root; no JailSpec change | [default] 2026-11-28 (1380) |
+| D261 | #1236: the holdout leak review is by a local non-builder model other than the author; no Claude session reads holdout test bodies | [default] 2026-11-28 (1236) |
+| D262 | #1236: the stage-1 holdout suite is frozen at `bbp open`, staged at `/srv/lel/dedup-manager-holdout/`, digest proven by a scratch-dir dry open | [default] 2026-11-28 (1236) |
+| D263 | #1236: the stage-1 dedup app is Rust stable, pinned; one toolchain in the mirror and holdout profile | [stated] 2026-11-28 (1236) |
+| D264 | #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen3.6 fallback; the other model does the D261 leak review | [stated] 2026-11-28 (1236) |
+| D265 | #1236: tests reach the dedup app through a CLI line added in a new stage-1 intent version, which replaces v0.1-stage1 (supersedes D179's INTENT.md contents) | [stated] 2026-11-29 (1236) |
+| D266 | #1236: the new INTENT.md lands by re-creating dedup-manager with one commit holding only it; the v0.1-stage1 commit is deleted | [stated] 2026-11-29 (1236) |
+| D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
+| D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 
 ## D1. Lenses, not stages
 
@@ -1894,6 +1902,7 @@ The first three were approved first. The last three were added to Q35 after that
 **Rejected.** `~/repos/dedup-manager` (`orch-runner` may not be able to read it). Reusing `/srv/lel/experiment`. Adding a licence, .gitignore or README. Committing the fenced block.
 **Tag.** [stated] · remind-me: mem_422d9f277cd5480abbf0af36166202aa
 **Key.** lel:1234:experiment-repo-setup
+**Superseded in part.** D265 (2026-11-29): `INTENT.md` becomes intent 0.1.1-stage1 (D267, text approved in D273). D266 (2026-11-29): the repo is re-created with one commit holding only that file, so the HEAD and sha256 above no longer apply once it lands. The rest of D179 stands.
 **Source.** Nano tapped "Approve as proposed" on decision card cmsg_01WgyiM31RsSnZTgNuPX2VE43HJnfjiZdhexUAAkyR3gfC, 2026-11-25T15:51:36Z; proposal in the #1234 card comment of 2026-11-25.
 ## D177. #1404 build defaults from the recovered #600 design
 
@@ -2561,3 +2570,79 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [default] · remind-me: mem_168af027736742d595f8b54d81e6b1c0
 **Key.** lel:1380:critic-scratch-cwd
 **Source.** let-em-loose-expert, 2026-11-28, for the #1380 thread on `1380-layered-workspace-design.md` (draft, uncommitted on branch `claude/project-thread-apbzsw`); inside D180 (`726-sandbox-design.md` §7). Design §4.
+## D261. #1236: the holdout leak review uses a local non-builder model; no Claude reads test bodies
+
+**Decision.** The stage-1 holdout suite's leak review is done by a local model that no builder uses and that did not author the suite (Qwen3.6-35B-A3B when gpt-oss-120b authors). It flags leaked implementation hints by category only. The author model regenerates, and nobody edits test bodies. No Claude session (the builders' family, D64) reads holdout test bodies: the #1236 design thread handles the files by path and hash, and sees only category counts. Every round is logged host-only, not on the card, in the repo or in remind-me. Nano's one spot-check (#596 V2) is the human check.
+**Why.** D37 and the 597 design keep holdout sources out of every lens process and have the suite written on a model no builder uses. This keeps both rules literal without asking Nano whether a Claude reader breaks the separation. Swapping the reviewer changes no frozen file.
+**Rejected.** A Claude reviewer flagging by category (the caller's proposal): it puts the test bodies in front of the builders' model family. A Claude reviewer that edits tests.
+**Tag.** [default] · remind-me: mem_a3b861b39f4749f99b647cad0c559558
+**Key.** lel:1236:leak-review-non-claude
+**Source.** let-em-loose-expert, 2026-11-28, answering the #1236 design thread (Q5); D37, D64, `597-ground-truth-design.md` (holdout isolation, V2 spot-check). The author model itself is still open (600-build-plan §10).
+
+## D262. #1236: the stage-1 holdout suite is frozen at `bbp open`
+
+**Decision.** Stage 1 has no task yet, so the suite is frozen by `bbp open --holdout-profiles --holdout-root` (PR #1419). `bbp holdout` only adopts a new version on a task that is already open, so the card's "freeze with `bbp holdout`" is drift. The suite is staged at `/srv/lel/dedup-manager-holdout/` (owned by orch-runner), and #1238's golden dir sits inside it, because `holdout.rs` refuses a golden set outside the holdout root. The digest is shown by a dry open in a scratch BBP dir that uses the same absolute root path, since the root string is part of the HoldoutSet digest. That open uses protected globs `tests/frozen/**` and `golden/**` (600 design §1), and a dry candidate that touches `tests/frozen/` must be refused `protected_path`. The real #1320 open re-freezes the same files, and the digest is recorded on #600. The host steps go to Nano as a paste-ready prompt.
+**Why.** The merged contract freezes a holdout suite at open. A scratch-dir dry open shows the digest and the refusal without opening the real task. The paths can be changed later.
+**Rejected.** Opening the real task early just to run `bbp holdout`.
+**Tag.** [default] · remind-me: mem_2a2fe84706e04f19a0d4859bba1ad30f
+**Key.** lel:1236:holdout-freeze-at-open
+**Source.** let-em-loose-expert, 2026-11-28, answering the #1236 design thread (Q6); `crates/apps/rusty_bbp_host/src/holdout.rs` (`scan`, golden-inside-root check), PR #1419, `600-builder-session-design.md` §1.
+
+## D263. #1236: the stage-1 dedup app is Rust stable, pinned
+
+**Decision.** The #600 stage-1 dedup app is written in Rust, stable channel, pinned to one toolchain version. The mirror and the holdout profile mount that one toolchain. Where the requirement is written depends on #1236 Q1 (test seam), still open: if Q1 revises INTENT.md, Rust is stated in that same intent revision; if it does not, the Rust requirement goes wherever the seam contract lives.
+**Why.** Erosion is measured for Rust only (D45), and the D57 4-of-5 erosion comparison needs measured code. Rust keeps the results comparable with rusty_fclone.
+**Rejected.** Builders choose the language: several toolchains in the mirror and holdout profile, and non-Rust code is erosion-unmeasured, so the D57 comparison could be unreadable.
+**Tag.** `[stated]` · `remind-me: mem_ee78605aed244f8fb23a04d660f3724b`
+**Key.** lel:1236:stage1-rust-toolchain
+**Source.** Nano tapped option 0 "Rust stable, pinned" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VxNLBqgoz9xCpP8T86GMGQ` ("Fix the dedup app's language to Rust for stage 1?"), 2026-11-28T13:19:35Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE44hJafgRVuKcZz1i2WKvYnF`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Confirms D45 for this experiment. Numbered D263 because origin/main already holds D230 to D243.
+
+## D264. #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen fallback
+
+**Decision.** The #600 stage-1 holdout suite is written by gpt-oss-120b, running locally on BaileyAi ($0, no builder uses it). If the held llama.cpp build returns HTTP 500s (D145, D147), Qwen3.6-35B-A3B writes it instead. Per D261 the leak reviewer is the other model: Qwen reviews when gpt-oss writes, and gpt-oss reviews if Qwen writes. This closes the open author-model point noted in D261.
+**Why.** No builder uses either model (D37, D64), so the suite stays independent of the builders. Local runs cost nothing, which keeps D134 (no paid runs) intact.
+**Rejected.** Codex: paid under D134, so it would need a spend ceiling from Nano first. Qwen3.6 only: avoids the gpt-oss 500s, but it is the weaker model.
+**Tag.** `[stated]` · `remind-me: mem_abc841edcede424eab0cef200bead952`
+**Key.** lel:1236:holdout-author-model
+**Source.** Nano tapped option 0 "gpt-oss-120b, Qwen fallback" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE49ugV4ZaLEvsLSgFHJ2XaNm` ("Which model writes the dedup holdout suite?"), 2026-11-28T13:19:43Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4TruXXsKrZVzJurfb9r8eDK`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Confirms D261's reviewer rule and D134.
+
+## D265. #1236: the test seam is a CLI line in a new stage-1 intent version
+
+**Decision.** Holdout and golden tests reach the #600 stage-1 dedup app through one scriptable CLI line (scan, quarantine, purge, JSON output) plus its contract. Both go into a new stage-1 intent version, which replaces the 1872-byte v0.1-stage1 `INTENT.md`. D263's Rust line goes into the same revision. Builders still get the intent only (D18). This supersedes D179's repo contents only; the rest of D179 stands (repo name, path, owner, local-only, nothing else in the repo). Its label is 0.1.1-stage1 (D267), and Nano approved its text in D273.
+**Why.** It keeps D18 literal, keeps the words Nano's, and costs nothing while no task is open. v0.1 named no interface, so the tests had nothing to call.
+**Rejected.** A separate frozen `tests/frozen/SEAM.md` commit: it gives builders a second input and stretches D18. Testing through the web UI's HTTP API: that API is unspecified too, so the tests would have to guess at it.
+**Tag.** `[stated]` · `remind-me: mem_fc80655a40944fbeb597c0c9613165cb`
+**Key.** lel:1236:test-seam-intent-v0.2
+**Source.** Nano tapped option 0 "Intent v0.2 adds a CLI line" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4Ucj47bAUntXhEa9YQELeAd` ("How should holdout and golden tests reach the dedup app?"), 2026-11-29T02:20:22Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4LmHhsunHeBbwBezZZn6nh4`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 (`INTENT.md` contents); settles D263's placement. Before a task exists, the version label is a human label for the frozen input, not BBP's `intent_version` (D86 fold: 1 at `task_opened`, plus one per `intent_revised`). The first `bbp open` records `intent_version` 1 and emits no `intent_revised`. D178's line-keyed mapping file must be keyed to the new version's lines. The approved `600-builder-session-design.md` §1 ("first commit: v0.1-stage1 ... the `base`") is now read as "the new version's commit is the `base`". The label was settled in D267, because #600's stage-1 comment of 2026-11-02 already reserved "intent v0.2" for the deferred scope (near-duplicates, merged files, cloud) as the intent-change test. How the file lands is D266.
+
+## D266. #1236: the new INTENT.md replaces the root commit of dedup-manager
+
+**Decision.** `/srv/lel/dedup-manager` on BaileyAi is re-created with one commit on `main` holding only the new stage-1 `INTENT.md` (D265). The v0.1-stage1 commit `c0c83a95` is deleted; its text survives in #600's freeze comment of 2026-11-02. Builders see only the new intent, and that commit is the `base`. Everything else in D179 stands: path, `orch-runner` owner, local-only, nothing else in the repo. Nano has approved the deletion, but the work waits for the label card and his approval of the text. Then a paste-ready BaileyAi prompt runs it, and the new HEAD and sha256 are recorded on #600 and #1234.
+**Why.** It keeps D18 (intent only) and D179 (one commit) literal. The repo is local-only and unused, so nothing depends on the old commit.
+**Rejected.** A second commit on top, with `--base` pinned to it: nothing is deleted, but v0.1 stays in git history, where builders can read it.
+**Tag.** `[stated]` · `remind-me: mem_281ed2f8834947e3a33f14e08d573d2d`
+**Key.** lel:1236:intent-replaces-root-commit
+**Source.** Nano tapped option 0 "Replace the root commit" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4AKGY2La5KuuqZw1tg9vCVR` ("How should the new INTENT.md land in the dedup-manager repo?"), 2026-11-29T02:23:47Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4Cg6LMmQ7VmT4G73Pp4gLpM`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 in part (the commit and its digest). This is the approval the deletion needed under the ask-first rule.
+
+## D267. #1236: the seam revision of the intent is labelled 0.1.1-stage1
+
+**Decision.** The D265 revision of the dedup intent (CLI line, its contract, and D263's Rust line) is labelled `version: 0.1.1-stage1`. v0.2 stays reserved for the deferred scope (near-duplicates, merged files, cloud) that #600 planned on 2026-11-02 as the intent-change test. The label belongs to the frozen input. It is not BBP's `intent_version` (D86).
+**Why.** It keeps #600's 2026-11-02 numbering: this is a fix to stage 1 before any task exists, not the planned scope change.
+**Rejected.** 0.2-stage1, which would have pushed the deferred-scope intent to v0.3.
+**Tag.** `[stated]` · `remind-me: mem_d72178beb2a648458373dacd0c915f16`
+**Key.** lel:1236:intent-label-0.1.1-stage1
+**Source.** Nano tapped option 0 "0.1.1-stage1" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PcTeA1xn4LCAHVLWj8B9aU` ("Which version label does the seam revision of the intent get?"), 2026-11-29T02:44:01Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4NHzB12Nfe5irjbEA9rtLjW`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Settles the label left open in D265.
+
+## D273. #1236: the intent 0.1.1-stage1 text and the holdout suite design are approved
+
+**Decision.** Nano approved two documents, both at commit `b378a24d97a2954611b9c37b66cdebf26657a031`, which was pushed at 02:25:42Z, before the card was posted:
+- the intent 0.1.1-stage1 text, `docs/projects/let-em-loose/1236/INTENT-0.1.1-stage1.draft.yaml` (2555 bytes, sha256 `20928a7036f24e74e08a73fa8108ed582aed06e7382dfbc2dcda0a5101014bab`);
+- the #1236 holdout suite design, `docs/projects/let-em-loose/1236-holdout-suite-design.md` (sha256 `7b185d149dd42cc44ee7847e626f014415b30b368aa938a72f99bdea128dbd56`).
+
+This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt re-creates `dedup-manager` with that `INTENT.md` (D266); record the resulting bytes, HEAD and sha256 on #600 and #1234. Then comes the gpt-oss generator prompt (D264), and PR #1966 leaves draft. Review and merge rules still apply. Any change to the intent text after this is a new intent version.
+**Why.** D261 to D267 settled every #1236 design question. The approval fixes the exact intent bytes before the repo is re-created.
+**Rejected.** "Changes needed".
+**Tag.** `[stated]` · `remind-me: mem_6885fdfaa7b4414dab5c634735efd5ca`
+**Key.** lel:1236:intent-and-design-approved
+**Numbering.** First recorded as D268. It was renumbered to D273 on 2026-11-29, after review comment 7254523349 on #1966, because #1964 uses D268 and D269 and holds D270 to D272. The wording and source are unchanged.
+**Source.** Nano tapped option 0 "Approve both" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M7AftD5DZRrv2sBHFWAzT9` ("Approve the intent 0.1.1-stage1 text and the #1236 design?"), 2026-11-29T02:44:21Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4S1XvgMJZyZY9ir9v8yArgB`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. The byte count and sha256 were checked against `b378a24d`.

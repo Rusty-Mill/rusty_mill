@@ -9,7 +9,9 @@
 //! stat-cache fields are always zeroed (see [`index`]); there is no merge and
 //! no remotes.
 
+pub mod fs;
 pub mod gitignore;
+pub mod head;
 pub mod index;
 pub mod objects;
 pub mod pack;

@@ -304,6 +304,22 @@ impl Index {
         Self::from_bytes(&data)
     }
 
+    /// As [`Index::read`], through `budget`: its file system and its total of
+    /// bytes, files and time, for a repository that is not trusted. A file
+    /// over [`MAX_INDEX_BYTES`] or over what the budget has left is
+    /// [`IndexError::TooLarge`].
+    pub fn read_in(
+        git_dir: &Path,
+        budget: &mut crate::pack::Budget<'_>,
+    ) -> Result<Self, IndexError> {
+        match crate::pack::read_capped(&git_dir.join("index"), MAX_INDEX_BYTES, budget) {
+            Ok(Some(data)) => Self::from_bytes(&data),
+            Ok(None) => Ok(Index::new()),
+            Err(crate::pack::Fail::Limit) => Err(IndexError::TooLarge),
+            Err(_) => Err(IndexError::Truncated),
+        }
+    }
+
     /// Writes this index to `git_dir/index`.
     pub fn write(&self, git_dir: &Path) -> std::io::Result<()> {
         fs::write(git_dir.join("index"), self.to_bytes())

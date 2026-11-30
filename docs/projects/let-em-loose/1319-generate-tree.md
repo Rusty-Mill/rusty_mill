@@ -54,4 +54,31 @@ The verify times are information only, because they're taken with a warm page ca
   complete first scan.
 
 ## Result
-_Filled in by PR after the run: date, commit, hardware facts and both manifest digests._
+Run on BaileyAi (host `ai`) on 2026-11-29, report taken at 18:31Z, from commit `46c285f9be73`. The
+digests and hardware facts are also on #1319 and #600.
+
+**Reference hardware (D246)**
+- CPU: AMD Ryzen AI Max+ 395 w/ Radeon 8060S, 32 threads.
+- RAM: 33,252,855,808 bytes (31 GiB).
+- OS: Fedora Linux 44 (Server Edition), kernel 7.3.6-200.fc44.x86_64.
+- Data disk: xfs on the LVM root volume, on one NVMe SSD: KINGSTON OM8PGP42048N-A0, 1.9T,
+  non-rotational (`nvme0n1`, partition 3). The only I/O option is `relatime`. The report left the
+  model blank because the LVM volume has no model of its own; Nano read it with `lsblk -s` on
+  2026-11-29. The script now looks up the physical disk under the mount, and reports `unknown` for
+  any fact lsblk can't give.
+- Free space: 1,139,785,269,248 bytes before and 586,380,484,608 after. That is 553,404,784,640 bytes
+  used against 552,975,188,401 planned, so filesystem overhead was about 0.4 GB.
+
+**Trees** (seed 1319, `profile_source: default`, profile sha256
+`29f6a561a1d15847d6c6d49eeedd6271af78ae2f1634fb0b4bb74fb119a67a41`)
+
+| Tree | Entries | Duplicate groups | Bytes | `manifest.sha256` | Write | Verify |
+|---|---:|---:|---:|---|---:|---:|
+| `seed1319-scale0.1` | 8,129 | 896 | 50,289,832,988 | `7522db88d852039629593a773a10a025c659aa8e6b15d25c94820d77fb8eeb7c` | 145 s | 66 s |
+| `seed1319-scale1.0` | 78,377 | 8,902 | 502,685,355,413 | `4bb65c3775c0f7983e860ffd9f7260d55192d83e166bd4076b6144a3d22f2219` | 4,080 s | 996 s |
+
+Plan time rounded to 0 s for both. Verify ran with a warm page cache, so its times are information
+only. Write times are generation cost, not a `perf` measurement. The full tree wrote at about
+123 MB/s and the slice at about 347 MB/s. Both trees are larger than the 31 GiB of RAM, and one write
+per size does not isolate why the rates differ, so no cause is claimed. The delta has not been applied, and both trees and their manifests stay in place for
+the `perf` runs.
