@@ -1,4 +1,4 @@
-//! The Intent lens's pure core (#1456, D277): suggest which claims and
+//! The Intent lens's pure core (#1456, D301): suggest which claims and
 //! domains a draft intent revision affects, as a `bbp human … intent`
 //! line Nano runs or edits. Nothing here posts; `intent_revised` stays a
 //! human operation (D59).
