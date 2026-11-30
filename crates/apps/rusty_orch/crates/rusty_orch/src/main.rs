@@ -35,6 +35,11 @@ fn main() -> ExitCode {
             }
             return lens_command(builder::USAGE, builder::options(argv), builder::run);
         }
+        Some("lessons") => {
+            use rusty_orch::lens::lessons;
+            let argv = std::iter::once("lessons".to_owned()).chain(argv);
+            return lens_command(lessons::USAGE, lessons::options(argv), lessons::run);
+        }
         Some("dry-run") => {
             use rusty_orch::dry_run;
             let argv = std::iter::once("dry-run".to_owned()).chain(argv);

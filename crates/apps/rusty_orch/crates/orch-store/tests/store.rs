@@ -1066,3 +1066,80 @@ mod lens_records {
         }
     }
 }
+
+mod lessons {
+    use super::*;
+    use orch_lens::lesson::{Sent, Trigger, Written};
+
+    fn row(claim: u64, trigger: Trigger, memory_id: Option<&str>) -> Written {
+        let sent = memory_id.map_or(Sent::Pending, |id| Sent::Written(id.to_owned()));
+        Written {
+            claim,
+            trigger,
+            rev: 9,
+            sent,
+        }
+    }
+
+    #[test]
+    fn a_pending_lesson_survives_reopening_and_is_confirmed_once() {
+        let d = dir("lessons_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.lesson("b1", 4, Trigger::Choose).expect("read"), None);
+            s.save_lesson("b1", &row(4, Trigger::Choose, None))
+                .expect("pending");
+            s.save_lesson("b1", &row(4, Trigger::Revert, Some("mem_r")))
+                .expect("written");
+            s.save_lesson("b2", &row(4, Trigger::Choose, Some("mem_b2")))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        let pending = s.lesson("b1", 4, Trigger::Choose).expect("read");
+        assert_eq!(pending, Some(row(4, Trigger::Choose, None)));
+        assert!(pending.is_some_and(|w| w.sent == Sent::Pending));
+        let unsent = Written {
+            sent: Sent::Unsent,
+            ..row(5, Trigger::Choose, None)
+        };
+        s.save_lesson("b1", &unsent).expect("unsent");
+        assert_eq!(
+            s.lesson("b1", 5, Trigger::Choose).expect("read"),
+            Some(unsent)
+        );
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("confirm");
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+        assert_eq!(
+            s.lesson("b2", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_b2")))
+        );
+        assert_eq!(s.lesson("b1", 4, Trigger::DropLine).expect("read"), None);
+    }
+
+    #[test]
+    fn a_written_lesson_never_changes() {
+        let d = dir("lessons_no_unwrite");
+        let mut s = Store::open(&d).expect("open");
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("written");
+        for other in [
+            row(4, Trigger::Choose, None),
+            row(4, Trigger::Choose, Some("mem_other")),
+        ] {
+            assert!(matches!(
+                s.save_lesson("b1", &other),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("the same written row again");
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+    }
+}

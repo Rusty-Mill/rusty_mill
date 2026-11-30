@@ -147,7 +147,7 @@ pub(super) fn why(
 }
 
 /// [`why`] through `run`, bounded by [`WHY_DEADLINE`] and the stdout cap.
-fn why_with(
+pub(super) fn why_with(
     run: &dyn CommandRunner,
     bbp: &Path,
     dir: &Path,
