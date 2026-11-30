@@ -321,6 +321,7 @@ fn id(v: &Value) -> Option<u64> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::test_lock::retry_locked;
     use orch_lens::record::Scored;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -475,22 +476,6 @@ pub(super) mod tests {
         );
     }
 
-    /// Retries `f` while the store is locked: another test's child process
-    /// can briefly inherit a store lock.
-    #[cfg(unix)]
-    pub(in crate::lens) fn retry_locked<T>(
-        mut f: impl FnMut() -> Result<T, String>,
-    ) -> Result<T, String> {
-        for _ in 0..100 {
-            match f() {
-                Err(e) if e.ends_with("is in use by another process") => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                r => return r,
-            }
-        }
-        f()
-    }
     use rusty_bbp::history::{Change as BbpChange, History, Rule as BbpRule, Step as BbpStep};
     use rusty_bbp::{ClaimBody, EvidenceKind, PrincipalId, Ref, ReopenCause, Rev, Stakes};
 
