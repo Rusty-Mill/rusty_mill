@@ -95,8 +95,8 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
 `tests`-only candidate (protected-path exemption; non-author support, D37).
 
 **3. Seal the seed task.** orch checks, at one BBP revision:
-1. **Full coverage.** Every frozen intent line (D178's line identity) has a Survey claim. Each one
-   is `accepted`, or `dropped` by Nano's own human principal. A drop by the lens or engine blocks
+1. **Full coverage.** Every frozen intent line (D178's line identity) has a Survey claim, or on a
+   re-seed inherited evidence (below). Each claim is `accepted`, or `dropped` by Nano's own human principal. A drop by the lens or engine blocks
    until Nano accepts, reopens or drops the claim himself (C-R8). A line he drops is listed as
    uncovered in the seal report.
 2. **Settled base claims.** Base-behaviour claims are settled, `accepted` or `dropped`. They are
@@ -113,17 +113,17 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
    - **File map.** Each file under `tests/frozen/**` that differs from `baseline` maps to the one
      accepted claim whose current candidate's **own** diffs add or change it. Own diffs are the
      ones first stored with that candidate, not diffs it lists from another accepted claim.
-   - **Per-file listing.** orch runs `collect` once per mapped file on the seal tree and, when
-     the file exists at `baseline`, once on it there. The file's **new ids** are the seal-tree
-     ids minus that file's baseline ids; they belong to the file's claim. Ids a changed file
-     keeps from `baseline` belong to no claim and count as evidence for none.
-   - **Whole listing.** orch runs `collect` once on `tests/frozen` in the seal tree and once in
-     `baseline` (empty when greenfield). The seal-tree ids minus the baseline ids must equal the
-     union of the per-file new ids. Both sides subtract `baseline` the same way, so a test added
-     to an existing frozen file seals.
+   - **Per-file listing, every file.** orch runs `collect` once for **every** file under
+     `tests/frozen/**` in the seal tree, mapped or not, and once for every such file at
+     `baseline`. This gives the **full listing**: `(file, test id)` pairs, with every id bound to
+     its file. A mapped file's **new ids** are its seal-tree ids minus its own baseline ids; they
+     belong to its claim. Ids a file keeps from `baseline`, and ids in unmapped files, are bound
+     to a file but are evidence for no claim (except by inheritance on a re-seed, below).
+   - **Whole listing, cross-check only.** orch runs `collect` once on `tests/frozen` in the seal
+     tree. Its ids must equal the ids of the full listing, as sets. An id in the whole listing
+     that no per-file run printed has no file binding, and the seal fails closed.
    - The seal records two sets in the seal report and the manifest digest: the **evidence**
-     triples `(claim, file, new test id)`, and the **full listing** `(file, test id)` of
-     `tests/frozen` in the seal tree, baseline ids included. Evidence proves each claim; the
+     triples `(claim, file, test id)` and the full listing. Evidence proves each claim; the
      full listing is what admission re-checks.
 
    Why by file: listing each candidate alone, against `baseline`, double-counts any candidate
@@ -134,9 +134,35 @@ Every failure fails closed: no seal, and the real task can't be opened from it. 
 for collection:
 - an accepted claim whose mapped files have zero new ids (ids kept from `baseline` don't count);
 - a changed file touched by the own diffs of two candidates, or of none;
-- a new id in the whole listing that is missing from every per-file listing (unmapped);
+- an id in the whole listing that is missing from every per-file listing (no file binding);
 - an id listed under two files or two claims;
-- a listing that exits non-zero, times out, or prints empty or duplicate lines.
+- a listing that exits non-zero, times out, or prints empty or duplicate lines;
+- an **orphan**: a full-listing id that is not evidence for a current intent line or an accepted
+  base-behaviour claim (fresh or inherited). The seal report lists each orphan by file and id.
+  For a first seed task this only covers ids at `baseline` under `tests/frozen/**`, which
+  brownfield bases may have. Those ids can be claimed by a base-behaviour claim, or they stay
+  orphans and block the seal.
+
+**Re-seed after an intent revision (D297).** The new seed task opens on the old seed commit (step 5).
+Its parent seal is authenticated without stored state:
+- `lens seal` writes the parent seed task id as a trailer in the seed commit.
+- orch recomputes that task's seal from its BBP log, and requires the manifest to equal the new
+  `baseline`'s protected tree. Any mismatch means no parent: every line needs fresh evidence.
+
+Lines are compared by D178 id and text between the parent's sealed intent and the current brief:
+- **Unchanged line:** its parent evidence triples are inherited if every `(file, id)` is still in
+  the new full listing. Survey posts no claim for it, refining D276's "one per line" for a re-seed.
+  If any inherited id is gone, the line needs a fresh claim.
+- **Added line:** a fresh Survey claim, which needs at least one new id.
+- **Changed line:** a fresh Survey claim, which needs at least one new id. Its candidate must also
+  delete or rewrite the parent tests of the old text; any that remain are orphans.
+- **Removed line:** Survey posts one retirement claim ("line X removed; its tests are retired"),
+  whose candidate deletes those tests. It needs no new ids.
+
+Changing or deleting a test file already at the seed task's `baseline` is refused
+`base_test_changed` unless the claim is `reversible: false` (D86). So Survey posts changed-line
+and retirement claims as `reversible: false`, and C-R6 sends them to Nano. No test that a sealed
+line depends on goes away without his decision.
 
 **Intent identity.** The seal also records the seed task's frozen intent: the sha256 of the
 current brief artifact's bytes (the brief at open, or the latest `intent_revised` brief, which
@@ -158,9 +184,9 @@ with `bbp open --base <that commit>`.
   `base_test_changed` (D86).
 - Design candidates must turn `suite:intent` green to be accepted (D30). This is intended.
 - At **every** design-builder admission, orch checks that `baseline` is a sealed seed commit. Its
-  protected tree must equal a seal manifest, and re-running `collect` on `tests/frozen` in it must give
-  exactly the sealed full listing (baseline ids included, no subtraction), so a retained test
-  and a new one in the same file both match. The real task's **current** brief must equal the sealed intent: same
+  protected tree must equal a seal manifest. Re-running `collect` per file over every file under
+  `tests/frozen/**`, plus the whole-listing cross-check, must give exactly the sealed full listing
+  of `(file, test id)` pairs, with no subtraction. The real task's **current** brief must equal the sealed intent: same
   brief sha256, or the same line ids and texts. Any difference fails closed. A real task opened
   on an unsealed base gets no design builders.
 - **Intent mismatch** is refused as `intent_unsealed`, a reason in orch's admission report, not a
@@ -169,8 +195,8 @@ with `bbp open --base <that commit>`.
 - **`intent_revised` after admission.** BBP reopens the affected claims as usual (D59, D86).
   Builders already running finish their sessions. No new design builder is admitted until the
   line set matches a seal again. A real task's `baseline` is frozen, so it can't take new tests.
-  The remedy is a new seed task on the revised intent, opened on the old seed commit, then a new
-  real task opened on its sealed commit. The old real task stays refused; Nano may close it. A
+  The remedy is a new seed task on the revised intent, opened on the old seed commit (see
+  Re-seed, step 3), then a new real task opened on its sealed commit. The old real task stays refused; Nano may close it. A
   revision that changes no line (same ids and texts, say a wording fix outside the lines) still
   admits.
 - The real task runs no Survey pass, because its lines are already covered in the seed task.
