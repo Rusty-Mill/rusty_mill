@@ -109,8 +109,13 @@ exec_argv() {
   echo "$argv"
 }
 
+# Distribution drop-ins that apply to every service and are allowed beside this script's own, by exact path.
+# Fedora ships 10-timeout-abort.conf (TimeoutStopFailureMode=abort) with systemd. Every property in UNIT_PROPS is
+# still compared, so an allowed drop-in that changed the user, groups, environment or Exec lines would be refused.
+VENDOR_DROPINS="/usr/lib/systemd/system/service.d/10-timeout-abort.conf"
+
 # unit_normalize < `systemctl show` output: UNIT_PROPS as PROP=VALUE lines, missing ones empty, Exec values as
-# their argv, environment files without their ignore_errors flags.
+# their argv, environment files without their ignore_errors flags, DropInPaths without VENDOR_DROPINS.
 unit_normalize() {
   local show k v
   show=$(cat)
@@ -119,9 +124,20 @@ unit_normalize() {
     case $k in
       Exec*) v=$(exec_argv "$v") ;;
       EnvironmentFiles) v=${v// (ignore_errors=no)/}; v=${v// (ignore_errors=yes)/} ;;
+      DropInPaths) v=$(drop_vendor "$v") ;;
     esac
     echo "$k=$v"
   done
+}
+
+# drop_vendor PATHS: the space-separated drop-in paths without the exact entries of VENDOR_DROPINS.
+drop_vendor() {
+  local p out=() v
+  for p in $1; do
+    for v in $VENDOR_DROPINS; do [ "$p" = "$v" ] && continue 2; done
+    out+=("$p")
+  done
+  echo "${out[*]}"
 }
 
 # unit_effective_check EXPECTED LOADED < `systemctl show` output: what systemd will actually run equals the

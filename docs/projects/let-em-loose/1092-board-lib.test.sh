@@ -88,6 +88,11 @@ ok uec 0 "$(show)"
 ok uec 0 "$(show)"$'\n'"ExecStartPre="$'\n'"PassEnvironment="     # empty properties printed explicitly
 no uec 0 "$(show LoadState=masked)"
 no uec 0 "$(show "DropInPaths=$SU.d/lel.conf /etc/systemd/system/service.d/10-all.conf")"
+# Fedora's stock all-service drop-in is allowed by exact path; a look-alike or an /etc one is not
+ok uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/10-timeout-abort.conf $SU.d/lel.conf")"
+no uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/10-timeout-abort.conf")"
+no uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/20-other.conf $SU.d/lel.conf")"
+no uec 0 "$(show "DropInPaths=/etc/systemd/system/service.d/10-timeout-abort.conf $SU.d/lel.conf")"
 no uec 0 "$(show FragmentPath=/usr/lib/systemd/system/mill-board.service)"
 no uec 0 "$(show User=root)"
 # D132: the unit may not change the service's groups; the account check alone would miss these
