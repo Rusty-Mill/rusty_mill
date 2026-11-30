@@ -51,6 +51,7 @@ impl Rig {
             .env("MILL_BOARD_BACKUP_DIR", self.local())
             .env("MILL_BOARD_BACKUP_KEEP", keep.to_string())
             .env("MILL_BOARD_BACKUP_DEST", self.dest())
+            .env("MILL_BOARD_BACKUP_WAIT_SECS", "0") // no real waiting unless a test asks
             .envs(extra.iter().copied())
             .output()
             .expect("bash")
@@ -104,13 +105,16 @@ fn pairs(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn dest_host(rig: &Rig) -> PathBuf {
+fn host() -> String {
     let host = Command::new("hostname")
         .arg("-s")
         .output()
         .expect("hostname");
-    rig.dest()
-        .join(String::from_utf8_lossy(&host.stdout).trim())
+    String::from_utf8_lossy(&host.stdout).trim().to_owned()
+}
+
+fn dest_host(rig: &Rig) -> PathBuf {
+    rig.dest().join(host())
 }
 
 fn snap(rig: &Rig, keep: u32) {
@@ -256,6 +260,84 @@ fn a_failed_shipment_prunes_nothing() {
     assert!(
         pairs(&dest_host(&rig)).len() >= 2,
         "nothing pruned before the new copy landed"
+    );
+}
+
+#[test]
+fn a_destination_that_is_not_visible_is_waited_for_then_refused() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let late = rig.root.join("late");
+    let late_s = late.to_str().expect("utf-8");
+    let wait = [
+        ("MILL_BOARD_BACKUP_DEST", late_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "2"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "0"),
+    ];
+    let out = rig.run("ship", 1, None, &wait);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not visible"));
+    assert!(!late.exists(), "nothing was created for it");
+
+    // It shows up while the script waits: the shipment goes ahead.
+    let maker = late.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::create_dir_all(maker).expect("late dir");
+    });
+    let slow = [
+        ("MILL_BOARD_BACKUP_DEST", late_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "4"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "1"),
+    ];
+    ok(&rig.run("ship", 1, None, &slow));
+    t.join().expect("thread");
+    assert!(
+        !pairs(&late.join(host())).is_empty(),
+        "shipped once visible"
+    );
+}
+
+#[test]
+fn the_destination_and_marker_appearing_together_are_waited_for() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let share = rig.root.join("share");
+    let marker = share.join(".beast-share");
+    let (share_s, marker_s) = (
+        share.to_str().expect("utf-8"),
+        marker.to_str().expect("utf-8"),
+    );
+    let env = [
+        ("MILL_BOARD_BACKUP_DEST", share_s),
+        ("MILL_BOARD_BACKUP_REQUIRE_FILE", marker_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "2"),
+    ];
+    // Never appears: refused on the marker, nothing created or shipped.
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not the expected share"));
+    assert!(!share.exists());
+
+    // The directory shows up first, the marker a moment later: the retry sees both.
+    let (d, m) = (share.clone(), marker.clone());
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::create_dir_all(&d).expect("share dir");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::write(m, "").expect("marker");
+    });
+    let slow = [
+        ("MILL_BOARD_BACKUP_DEST", share_s),
+        ("MILL_BOARD_BACKUP_REQUIRE_FILE", marker_s),
+        ("MILL_BOARD_BACKUP_WAIT_TRIES", "6"),
+        ("MILL_BOARD_BACKUP_WAIT_SECS", "1"),
+    ];
+    ok(&rig.run("ship", 1, None, &slow));
+    t.join().expect("thread");
+    assert!(
+        !pairs(&share.join(host())).is_empty(),
+        "shipped once both were visible"
     );
 }
 
