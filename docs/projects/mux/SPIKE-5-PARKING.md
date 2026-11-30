@@ -50,8 +50,11 @@ killer at 16 GB, which is itself the finding for C23.
    idle shell costs ~115 KB live and ~3-6 KB parked (about 19x), so 1000 idle
    shells fall from ~115 MB to ~6 MB: real, small. A block that has filled
    its scrollback is the 16 MB case, and parking it saves 15 MB. With the
-   scrollback capped at 0 a block costs ~115 KB whatever it has printed, the
-   other lever (C23 `--scrollback`).
+   scrollback capped at 0 this build-log workload costs ~115 KB however much it
+   printed. That is not a general cap: the grid's hyperlink (OSC 8) and
+   grapheme-cluster tables only grow, are not freed as lines leave, and are
+   part of the checkpoint, so output with many distinct links can retain
+   megabytes (not measured here; C23 `--scrollback` is the other lever).
 3. The history of a spilled block stays on disk in its spool (up to 64 MB,
    D75), not in the snapshot. Parked disk cost is spool + snapshot, so C28
    must cover the spool too, or state that the spool is out of scope.
