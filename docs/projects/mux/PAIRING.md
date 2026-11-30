@@ -71,10 +71,14 @@ principal on the server, with no password and no manual allowlist edit.
    the paired line added; (c) writes it to a temp file, fsyncs the file, renames it over
    `pairing`, and fsyncs the parent directory; (d) only if every step returned success,
    updates its memory and admits the connection. Admission therefore follows durability of
-   the consumption. Any error in (c): the peer is refused, the server re-reads `pairing` and
-   adopts whatever it holds (the file is the truth, so memory never diverges, and a rename
-   that landed but whose directory sync failed is simply the new state), and no further
-   redemption, reload or revocation runs until that re-read succeeds. Revocation and expiry
+   the consumption. Any error in (c): the peer is refused and the server marks the state
+   *unconfirmed*. Re-reading `pairing` shows only what is visible, not what is durable, so
+   the server re-runs the file fsync and the parent-directory fsync until both succeed,
+   and until then activates nothing from the file: no principal it adds is admitted (a
+   paired principal reconnecting without a token is refused), and no redemption, reload or
+   revocation runs. Once both syncs succeed the file is adopted as the truth. The same
+   file and directory sync runs once at start before the file is activated, so a state
+   that reached the disk cache but not the disk is never trusted. Revocation and expiry
    use the same replace, so revoking a paired principal cannot bring back its token (a
    redeemed token is already gone from the file). Two peers racing for one token meet at
    the lock; the second finds no line and is refused.
@@ -98,8 +102,10 @@ principal on the server, with no password and no manual allowlist edit.
    tests for concurrent redemption of one token (exactly one admitted) and for a kill at
    each step of the replace (before and after the rename and the directory sync; restart
    never restores a spent token, never leaves a principal admitted without its
-   authorization), an injected write error at each step (refused, state re-read, nothing
-   usable restored), and revocation after a failed redemption. Power-loss durability is
+   authorization), an injected write error at each step (refused, state unconfirmed, nothing
+   activated or restored), a failed directory sync followed by a reconnect of the newly
+   listed principal (refused until the sync succeeds) and then power loss (old pending
+   token and authorization are consistent), and revocation after a failed redemption. Power-loss durability is
    argued from the fsync order and checked on a filesystem that drops unsynced writes,
    not by kill tests alone.
 3. Client QR display in the TUI; GUI QR display once the client overlay (C59) lands.
