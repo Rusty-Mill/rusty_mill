@@ -649,10 +649,12 @@ fn a_group_signal_reaches_the_agent_and_its_status_comes_back() {
     let spec = fx.write_spec(&cgroup);
     let json = std::fs::read_to_string(&spec).unwrap();
     let exe = std::env::current_exe().unwrap().display().to_string();
-    let json = json.replace(&format!("{exe:?}"), r#""/usr/bin/sh""#).replace(
-        r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
-        r#"["-c", "echo started; exec sleep 30"]"#,
-    );
+    let json = json
+        .replace(&format!("{exe:?}"), r#""/usr/bin/sh""#)
+        .replace(
+            r#"["--exact", "probe", "--nocapture", "--test-threads=1"]"#,
+            r#"["-c", "echo started; exec sleep 30"]"#,
+        );
     std::fs::write(&spec, json).unwrap();
     let slot = File::create(fx.root.join("slot.lock")).unwrap();
     let (acp, _orch) = UnixStream::pair().unwrap();
