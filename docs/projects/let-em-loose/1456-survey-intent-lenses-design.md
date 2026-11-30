@@ -1,6 +1,6 @@
 # #1456 Survey and Intent lenses
 
-Status: design, awaiting Nano's approval. No code before it (D25).
+Status: approved by Nano as written, 2026-11-30 (D295; satisfies D25). Q72 answered (D296).
 Card: Mill Board #1456 (`bbp_factory`), split from #758 item 4 (D128). D62 approved the two
 lens kinds only; this document is their behaviour. Released by D164 (freeze lifted).
 Defaults recorded as D275-D277, Q71 and Q72. Nano chose Survey for greenfield seeding too (D281),
@@ -63,7 +63,7 @@ are #600's visible `suite:*` tests. They are written in a seed task and land in 
 **Cost.** Every call goes through the meter, the task ceilings and the breaker (observe, D86).
 Default providers are local; a paid provider needs Nano's yes (D134).
 
-## Seed task and suite seal (D290; Q72 open on collection)
+## Seed task and suite seal (D290, D296)
 
 Intent-line tests are red until the feature exists, and a red run blocks acceptance (D30). So
 they are written and accepted in a **seed task** before the real task, and they reach the real
@@ -100,8 +100,8 @@ plus base-behaviour claims with a `baseline` (D276). Builders write each claim's
 4. **Non-empty and collected.** The manifest has at least one test file, and every accepted
    claim has at least one collected test. A runner report can't show this: `ProfileResult` holds
    only `name`, `exit_code` and `failed` (`rusty_bbp/src/record.rs`), so zero tests looks like a
-   pass, and test code can print into the `log` artifact. Interim: orch runs `survey.collect`
-   itself, read-only and sandboxed on the seal tree, as it does alien probes (D96). Open: Q72.
+   pass, and test code can print into the `log` artifact. Decided (D296): orch runs `survey.collect`
+   itself, read-only and sandboxed on the seal tree, as it does alien probes (D96).
 
 Every failure fails closed: no seal, and the real task can't be opened from it.
 
@@ -153,18 +153,17 @@ No BBP or orch-store schema. Lenses still post only claims and evidence. Nano st
 merge authority, no erosion override, holdouts untouched, breaker stays in observe, no paid calls
 without Nano.
 
-## Needs Nano's approval
+## Nano's approval (D295, D296)
 
-1. **This design**, including the new `lens intent` CLI surface and the `survey` config entry
-   that turns the pass on inside `lens run`.
-2. **The seed-task surfaces (D290 accepted the approach):** the `bbp open --base
-   --baseline-skip` flag and its baseline-report field (a host public API change), and the new
-   `rusty_orch lens seal` command, which writes one commit to the experiment repo.
-3. **Q72, still open: proof that tests were collected.** Interim: orch runs `survey.collect` itself
-   (no schema change). Alternative: a `collected` count in the runner's `ProfileResult` (a BBP
-   schema change).
+1. **This design**, including the `lens intent` CLI surface and the `survey` config entry:
+   approved as written (D295).
+2. **The seed-task surfaces**, `bbp open --base --baseline-skip` with its baseline-report field
+   and `rusty_orch lens seal`: approved as specified (D295, on D290).
+3. **Q72, collection proof**: orch runs `survey.collect` itself, with no schema change (D296).
 
-## Build slices (after approval)
+Review, merge, paid-run (D134) and deployment gates are unchanged.
+
+## Build slices
 
 1. `orch-lens`: `survey` config parse + validation, claim-shape check, cap. Pure, unit tested.
 2. `rusty_orch lens run` Survey pass: intent-line enumeration, the per-line once-per-task check
