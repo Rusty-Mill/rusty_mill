@@ -83,6 +83,8 @@ service_check() {
 # The properties the approved unit is compared on, and how `systemctl show` is asked for them.
 UNIT_PROPS="LoadState FragmentPath DropInPaths User Group SupplementaryGroups EnvironmentFiles Environment PassEnvironment UnsetEnvironment
 ExecCondition ExecStartPre ExecStart ExecStartPost ExecReload ExecStop ExecStopPost"
+# What `systemctl show` is asked for: UNIT_PROPS plus NeedDaemonReload, which only gates the VENDOR_DROPIN exemption.
+UNIT_SHOW_PROPS="$UNIT_PROPS NeedDaemonReload"
 
 # unit_expected UNIT STATE BIN LIBEXEC DIR: the approved effective unit, one PROP=VALUE per line in UNIT_PROPS
 # order: the shipped fragment, only this script's drop-in, mill-board with no unit-set Group or
@@ -109,19 +111,49 @@ exec_argv() {
   echo "$argv"
 }
 
+# Distribution drop-ins that apply to every service and are allowed beside this script's own: exact path and the
+# only content allowed in it (comments and blank lines aside). Fedora's systemd ships 10-timeout-abort.conf. A file
+# at that path with anything else in it is not exempt, so it fails the DropInPaths comparison (fail closed): the
+# UNIT_PROPS comparison alone does not cover every systemd directive.
+VENDOR_DROPIN=/usr/lib/systemd/system/service.d/10-timeout-abort.conf
+VENDOR_DROPIN_BODY=$'[Service]\nTimeoutStopFailureMode=abort'
+
+# vendor_dropin_body PATH: the file's directives, one per line, without comments, blank lines or edge whitespace.
+vendor_dropin_body() {
+  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^[#;]/d' -- "$1"
+}
+
 # unit_normalize < `systemctl show` output: UNIT_PROPS as PROP=VALUE lines, missing ones empty, Exec values as
-# their argv, environment files without their ignore_errors flags.
+# their argv, environment files without their ignore_errors flags, DropInPaths without a stock VENDOR_DROPIN.
+# The exemption reads the file on disk, so it is granted only when systemd reports NeedDaemonReload=no: otherwise
+# the loaded drop-in may differ from the file (fail closed, including when the property is missing).
 unit_normalize() {
-  local show k v
+  local show k v fresh=0
   show=$(cat)
+  [ "$(env_value NeedDaemonReload <<<"$show")" = no ] && fresh=1
   for k in $UNIT_PROPS; do
     v=$(env_value "$k" <<<"$show")
     case $k in
       Exec*) v=$(exec_argv "$v") ;;
       EnvironmentFiles) v=${v// (ignore_errors=no)/}; v=${v// (ignore_errors=yes)/} ;;
+      DropInPaths) v=$(drop_vendor "$v" "$fresh") ;;
     esac
     echo "$k=$v"
   done
+}
+
+# drop_vendor PATHS FRESH: the space-separated drop-in paths (split literally, no pathname expansion) without
+# VENDOR_DROPIN, which is dropped only when FRESH is 1 (loaded state matches disk), reading it succeeds and its
+# content is exactly VENDOR_DROPIN_BODY.
+drop_vendor() {
+  local paths p body fresh=$2 out=()
+  read -r -a paths <<<"$1"
+  for p in "${paths[@]}"; do
+    # Exempt only after a read that succeeded (exit 0) and matched; stdout alone proves nothing.
+    if [ "$fresh" = 1 ] && [ "$p" = "$VENDOR_DROPIN" ] && body=$(vendor_dropin_body "$p") && [ "$body" = "$VENDOR_DROPIN_BODY" ]; then continue; fi
+    out+=("$p")
+  done
+  echo "${out[*]}"
 }
 
 # unit_effective_check EXPECTED LOADED < `systemctl show` output: what systemd will actually run equals the

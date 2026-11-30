@@ -71,7 +71,7 @@ loopback_check "$HTTP" || die "listener"
 unit_check "$UNIT" "$STATE" || die "mill-board.service is not this inbox board's"
 # What systemd would actually run, every drop-in directory included. A failed inspection stops the script.
 EXPECTED=$(unit_expected "$UNIT" "$STATE" "$BIN" "$LIBEXEC" "$D")
-unit_show() { systemctl show -p "$(tr -s ' \n' ',' <<<"$UNIT_PROPS" | sed 's/,$//')" mill-board; }
+unit_show() { systemctl show -p "$(tr -s ' \n' ',' <<<"$UNIT_SHOW_PROPS" | sed 's/,$//')" mill-board; }
 SHOW=$(unit_show) || die "cannot inspect mill-board.service"
 unit_effective_check "$EXPECTED" 0 <<<"$SHOW" || die "mill-board.service is not the approved unit; nothing changed"
 SVC=$(systemctl show -p ActiveState,User,MainPID mill-board) || die "cannot inspect mill-board.service"
