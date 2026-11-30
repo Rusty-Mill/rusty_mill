@@ -1,0 +1,168 @@
+# #1354 orch-store on segment stores: migration plan
+
+Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
+losslessly, with a working rollback.
+
+Status: **draft, 2026-11-30. Plan only.** Nothing here is built, and no migration runs on real data.
+The engine behaviour is fixed by the accepted paged-records design
+(`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
+§7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
+inside the design are D~lel:1354:orch-store-segments-plan-defaults. §8 lists what needs Nano's yes.
+
+## 1. Dependencies
+
+Code starts only when all of these are true:
+
+| Needs | Card / PR | State 2026-11-30 |
+|---|---|---|
+| `SegmentStore`, `create_segments`/`open_segments`, `_segments` helpers, compaction | #1647, PR #1987 | draft |
+| `migrate_to_segments`, `migrate_to_map` (design §11) | #1648 | no PR |
+| Server backup and metrics (phase 3 complete) | #1649 | no PR |
+| Phase M: rollout order and the G4 target per consumer | #1112, `phase-m.md` | parked; file does not exist |
+| Nano approves this plan (D25) | this PR | open |
+
+**G4.** The target is set by #1112. This plan assumes orch-store is not body-heavy unless phase M says
+it is. If it is, slice 3 also carries the G4 number for orch-store's shape.
+
+## 2. What orch-store holds
+
+One directory (`--state`, `RUSTY_ORCH_STATE`; `/srv/lel/orch-state` on BaileyAi, owned by
+`orch-runner`) holds one directory lock, `lock`, and these tables. Each is a
+`GenericMmapStore<_, ById, Revision>`:
+
+| Table | File | Card |
+|---|---|---|
+| goals | `goals.mmap` | ADR-0010 |
+| assignments | `assignments-v2.mmap` | leases |
+| legacy assignments (read-through, optional) | `assignments.mmap` | v1 |
+| meters | `meters.mmap` | #594 |
+| taints | `taints.mmap` | #598 |
+| probes, hunts | `probes.mmap`, `hunts.mmap` | #708 |
+| lens states | `lens-states.mmap` | #594 |
+| watch, lens records, lessons | `watch.mmap`, `lens-records.mmap`, `lessons.mmap` | #599, #1414 |
+| builder sessions | `builder-sessions.mmap` | #600 |
+
+That is 11 tables plus the legacy one, not the "three stores" the card names. All 11 migrate in one
+command. The legacy table is retired before that (slice 1), so the segment code never sees it.
+
+Four static readers (`read_builder_sessions`, `read_lens_reviews`, `read_meter`, `read_taints`) take
+`lock` with `acquire_existing` and read through `read_checked_records`. Callers: `lens record`,
+`lens why`, the lens breaker and `builder`. `rusty_orch` is not a daemon. Each command opens the store, runs to
+completion, and releases the lock.
+
+## 3. Slices
+
+Each slice is one PR with a change fragment.
+
+1. **Retire the legacy read-through.** Behaviour first:
+   - If Q77 finds no real directory holding `assignments.mmap`, drop the read-through. `Store::open`
+     refuses a directory that still has the file and names it. No data changes.
+   - Otherwise add the fold. For each goal with a v1 record and no v2 record, write
+     `AssignmentRecord::from(v1)` into `assignments-v2`, check that `load_factory` returns the same
+     `Factory` for every goal before and after, and rename `assignments.mmap` (and its companions) to
+     `assignments.mmap.retired-<date>`. Nothing is deleted. The fold runs under `lock`, once, as part
+     of the slice 2 command's preflight (it needs no command of its own).
+   - Gated: this is a data change (§8 E2).
+2. **Migration and rollback, store still on the map layout.** Two new modules and two new commands
+   (§8 E1); `Store::open` is unchanged:
+   - `orch_store::migrate::to_segments(src, dst)` and `to_map(src, dst)` (§4, §5). These return a
+     report: per table, the record count and the result of the verify.
+   - `rusty_orch store migrate --state <dir> --to <dir>` and
+     `rusty_orch store rollback --state <dir> --to <dir>`.
+   - Shipping these before the switch lets the operator rehearse on a copy (§6 step 3) with a binary
+     that still runs the old layout.
+   - Tests: PAGED-T7 on orch-store's shapes, every table populated, the legacy file present and absent.
+     A held `<state>/lock` makes the command fail with `Locked`. `dst` that exists and is not empty is
+     refused. A half-migrated `dst` (killed before the marker is removed) is refused by both `migrate`
+     reruns and slice 3's `Store::open`.
+3. **Switch.** `Store::open` opens every table with `open_segments` and creates new ones with
+   `create_segments`. Every read goes through `TryGetById`, so `load`, `revision`, `load_factory` and
+   the rest return the engine's `Corrupt` as `StoreError::Engine` instead of `None`.
+   - An old-layout directory, or one that mixes layouts, returns a new
+     `StoreError::NeedsMigration(dir)`. The message names `rusty_orch store migrate`.
+   - No dual-layout path and no migrate-on-open (design §11).
+   - The static readers open segments while holding `lock`. They never write a record. Engine
+     housekeeping (per-table `<file>.lock`, temp and hint cleanup, torn-tail recovery) is allowed, and
+     the "writes nothing" doc comments are reworded to "writes no record".
+   - Tests: the whole orch-store suite on segments; a migrate, write, rollback round trip keeps every
+     write made after cutover; `NeedsMigration` on old and mixed directories.
+   - Gated: a schema/data change (§8 E3). Its change fragment carries the §6 operator steps.
+
+## 4. The migrate command
+
+`rusty_orch store migrate --state S --to D`:
+
+1. Refuse if `D` exists and is not empty.
+2. Open `S` through `Store::open` and drop it. This is the design's clean close (it runs recovery and
+   may create empty missing tables). Slice 1's fold runs here if `S` still has the legacy file.
+3. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
+   makes this step fail, so nothing below runs alongside it.
+4. Write `D/migrating`. While it exists, no command opens `D`.
+5. For each of the 11 tables: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
+   The engine verifies each table record for record and never writes to `S`.
+6. Sync `D`, write `D/migration.json` (source path, per-table counts, binary version), remove
+   `D/migrating`, and sync `D` again. That removal is the recorded cutover point.
+7. Release both locks and print the report. `S` is untouched. The operator swaps the names (ADR-0066).
+
+Any error stops the command. `D` stays marked `migrating` and is deleted by hand. `S` is never touched,
+so a retry starts again from step 1 against a fresh `D`.
+
+## 5. Rollback
+
+Two windows (design §10 phase 4, §11):
+
+- **Before orch writes to the migrated directory:** stop, swap the names back, and repoint
+  `/opt/lel/current` to the previous build. The old directory was never written to, so nothing is
+  lost.
+- **After that:** the old directory is stale. With orch stopped, run
+  `rusty_orch store rollback --state <segments dir> --to <fresh dir>`, the same steps as §4 in the
+  other direction (`migrate_to_map`, verify through `open_portable`). Then swap the names and repoint
+  to the previous build. The slice 3 round trip test covers this.
+
+The slice 3 binary opens segments only, and the previous one opens the map layout only. So a rollback
+always pairs the directory with its binary.
+
+## 6. What runs on Nano's machines
+
+Only after slice 3 is approved and merged. The steps are for BaileyAi as `orch-runner`, with
+`/srv/lel/orch-state` as the live state (the only deployed orch state in `1092-deploy-layout.md`). They follow the
+existing drain-then-flip order in `1092-deploy-layout.md`:
+
+1. **Drain.** No open tasks (`bbp inbox`); `rusty_orch run --cancel <reason>` for any left over. No
+   `rusty_orch` process running.
+2. **Back up.** `cp -a /srv/lel/orch-state /srv/lel/orch-state.bak-<date>`. This copy is never touched.
+3. **Rehearse** on the backup with the slice 3 build:
+   `rusty_orch store migrate --state /srv/lel/orch-state.bak-<date> --to /tmp/orch-rehearsal` and check
+   the report. Delete `/tmp/orch-rehearsal`.
+4. **Migrate:**
+   `rusty_orch store migrate --state /srv/lel/orch-state --to /srv/lel/orch-state.segments`.
+5. **Swap:** `mv /srv/lel/orch-state /srv/lel/orch-state.map-<date>` then
+   `mv /srv/lel/orch-state.segments /srv/lel/orch-state`.
+6. **Flip:** build to `/opt/lel/<new-sha>` and `ln -sfn` it to `current`.
+7. **Check:** `rusty_orch lens alien report --state /srv/lel/orch-state` and `lens record` on a known
+   task give the same output as before step 4.
+8. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
+
+D197's toy-run state under `~baileyrd` follows the same steps, or is simply recreated.
+
+## 7. Data safety
+
+- The source is never written by the migration. The engine opens it read-only, and the copy goes to a
+  fresh directory.
+- Each table is verified record for record before the cutover point. A half-finished destination is
+  marked and cannot be opened.
+- A running orch cannot race the command: both directory locks are held for the whole run.
+- Rollback exists in both windows. The pre-migration backup (§6 step 2) stays as a third copy.
+- Agents run nothing on real state. Every real-data step is in §6, and Nano runs it.
+
+## 8. Ask Nano
+
+- **D25.** Approve this plan, so slices start once §1's dependencies land.
+- **E1.** Add `rusty_orch store migrate` and `rusty_orch store rollback` as new public commands (D199
+  requires asking). Recommended: yes, these two only. Alternative: a separate `orch-store-migrate`
+  binary, which is also a new public tool.
+- **E2.** Slice 1's legacy fold merging and running on real state, if Q77 finds the file. Recommended:
+  yes. `load_factory` gives the same result before and after, and the file is renamed, not deleted.
+  Alternative: no fold; refuse such directories and decide case by case.
+- **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Asked again when its PR is
+  green, with the rehearsal report.
