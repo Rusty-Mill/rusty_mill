@@ -133,11 +133,11 @@ cleaned up.
    `decision_key`, `source`. If the session crashes after this, the next
    run's key search finds the memory and step 3 reuses its id.
 3. **Then `LEL/DECISIONS.md`.** Re-read the file. Append an index row
-   `| D<n> | <title> | [tag] <date> (<card>) |` after the last row, and a
+   `| D~<key> | <title> | [tag] <date> (<card>) |` after the last row, and a
    section at the end:
-   `## D<n>. <title>` then **Decision.**, **Why.**, **Rejected.**,
+   `## D~<key>. <title>` then **Decision.**, **Why.**, **Rejected.**,
    **Tag.** `[default]` or `[stated]` · `remind-me: <id>`, **Key.** `<key>`,
-   **Source.** `<n>` is the highest existing D-number plus one. No remind-me?
+   **Source.** Never pick a number: `D~<key>` is the pending id (use it in references too). The PR owner runs `python3 .github/scripts/lel_decisions.py stamp` just before queueing, which assigns the next free `D<n>` and rewrites every `D~<key>`. In the remind-me content and your reply to the caller, say the key until the PR is stamped. No remind-me?
    Write `remind-me: pending`; a later run with remind-me does step 2 and
    replaces it.
 4. **`OPEN_QUESTIONS.md`:** tick the item if it was listed and point it at D<n>.

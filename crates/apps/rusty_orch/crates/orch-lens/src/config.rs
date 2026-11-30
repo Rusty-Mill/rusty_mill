@@ -103,12 +103,12 @@ pub struct Alien {
     pub providers: Vec<AgentId>,
 }
 
-/// The #1456 Survey lens (D275, D276, D281): one pass per task, outside the
+/// The #1456 Survey lens (D299, D300, D302): one pass per task, outside the
 /// scheduler, that seeds one claim per intent line and, with a `baseline`,
 /// up to `max_claims` base-behaviour claims. Its id is its own BBP role.
 /// The intent-line call reads only the brief, so any provider may take it;
 /// the base-behaviour call uses read-only tools, so only the CLI providers
-/// in `providers` take that one (Nano, 2026-11-30, narrowing D275).
+/// in `providers` take that one (Nano, 2026-11-30, narrowing D299).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Survey {
     pub id: String,
@@ -118,7 +118,7 @@ pub struct Survey {
     /// Most base-behaviour claims one pass keeps (intent-line claims are
     /// not capped).
     pub max_claims: usize,
-    /// The test-listing argv the seed-task seal runs (D296); exactly one
+    /// The test-listing argv the seed-task seal runs (D305); exactly one
     /// argument holds [`Survey::PATH`].
     pub collect: Vec<String>,
 }
@@ -126,7 +126,7 @@ pub struct Survey {
 impl Survey {
     /// Replaced in `collect` by one test file, or by `tests/frozen`.
     pub const PATH: &'static str = "{path}";
-    /// `max_claims` when the key is absent (D276).
+    /// `max_claims` when the key is absent (D300).
     pub const MAX_CLAIMS: usize = 10;
     /// The largest `max_claims` a config may set.
     pub const MAX_CLAIMS_CAP: usize = 50;
@@ -164,7 +164,7 @@ pub struct LensConfig {
     /// The alien lens, when configured; `lens run --alien` needs it.
     pub alien: Option<Alien>,
     /// The Survey lens, when configured; `lens run` then runs its pass on
-    /// every task (D275).
+    /// every task (D299).
     pub survey: Option<Survey>,
     /// #723: compose each lens prompt per claim from the Factory catalog
     /// beside this config and the target repo's `DOMAIN.md`. Off when absent.

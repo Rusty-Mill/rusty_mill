@@ -1,4 +1,4 @@
-//! The Survey lens's pure core (#1456, D275, D276, D281,
+//! The Survey lens's pure core (#1456, D299, D300, D302,
 //! D~lel:1456:survey-line-ids-and-reply): seed claims for a task, one per
 //! intent line and, with a `baseline`, a few that state what the base code
 //! already does.
@@ -22,7 +22,7 @@ use rusty_json::{Map, Value};
 use crate::post::{Post, MAX_TEXT};
 use crate::untested::normal;
 
-/// The domain every Survey claim carries (D276).
+/// The domain every Survey claim carries (D300).
 pub const TESTS: &str = "tests";
 /// Most files one base-behaviour claim may cite.
 pub const MAX_FILES: usize = 4;
