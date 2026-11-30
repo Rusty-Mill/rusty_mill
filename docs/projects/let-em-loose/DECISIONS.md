@@ -267,6 +267,9 @@ Precise contracts used by this guide:
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 | D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D278 | #1318: a builder jail also reads the directory of `/etc/resolv.conf`'s target when it lies outside the read roots; the free handshake checks DNS in the jail | [default] 2026-11-30 (1318) |
+| D279 | #1318: a builder turn that ends in an error writes that error as an orch line to `acp.log`, so the log is never empty | [default] 2026-11-30 (1318) |
+| D280 | #1318: one rerun of the D167 paid run is allowed after the DNS fix merges and a free pass with the in-jail DNS check is clean; the first run is a launch failure with 0 spent | [stated] 2026-11-30 (1318) |
 
 ## D1. Lenses, not stages
 
@@ -2660,3 +2663,32 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
 **Key.** lel:1318:builder-memory-cap-cgroup
 **Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
+
+## D278. #1318: a builder jail reads the resolver config's directory when it lies outside the read roots
+
+**Decision.** Implementation default inside the approved #1318 design (D188) and D107's launch contract:
+1. **orch.** `builder/live.rs` `jail_file` resolves `/etc/resolv.conf` to its canonical target. When that target is under no existing read root, the target's parent directory is added as a read root (on BaileyAi `/run/systemd/resolve`, whose `stub-resolv.conf` names `nameserver 127.0.0.53`). When `/etc/resolv.conf` is missing or doesn't resolve, nothing is added. The `jail.json` format, `Sockets::InternetOnly` and every other root are unchanged.
+2. **Free check.** `1318-acp-handshake.py` builds the same root and, inside the same jail, runs a DNS check: node `dns.lookup` of the Claude API host, with no HTTP request. The free pass fails when it fails, so a clean free pass proves name resolution before any paid call. The 2026-11-30 free pass could not catch this: the handshake never resolves a name.
+**Why.** The 2026-11-30 D167 run failed both builders at `session/prompt` with `EAI_AGAIN`. On BaileyAi `/etc/resolv.conf` resolves to `/run/systemd/resolve/stub-resolv.conf` and nsswitch reads `hosts: files myhostname resolve [!UNAVAIL=return] dns` (Nano's host output, relayed in `cmsg_014AqbZs58L565hMV2pFkCX5CtFK9MxDrqgP8NDMCnocRP`). In the jail nss-resolve can't reach its varlink socket (AF_UNIX is refused by `InternetOnly`), returns UNAVAIL and falls through to `dns`, which can't read the resolver config because `/run` is no read root. Reading it adds no egress (v0 egress is already open, D107 known gap) and no Unix socket. D107 is a `[default]` with no fixed root list; D166 concerns only `~/.claude`; D101's long-term egress rule is untouched. A directory rather than the file because systemd-resolved replaces the stub by rename, and a Landlock file rule binds the old inode.
+**Rejected.** b) A fixed list of resolver paths: host-specific and misses other layouts. c) A mount-namespace bind of a `resolv.conf`: larger, and belongs to #1412's mount namespace. All of `/run`: exposes user runtime dirs, the mux socket path among them (D13). The single file: see Why. #1412 (mount and network namespaces) must keep resolution working on its own terms when it lands.
+**Tag.** [default] · remind-me: mem_a5def2bda7c749c6bdbb44342c7413b8
+**Key.** lel:1318:jail-reads-resolver-config
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the D167 run Nano started (message `cmsg_014AqbZs58L565hMV2pFkCX5AypnTdndMut51kNKRPC8aB`) failed at launch; D101, D107, D166, D188, D197; `rusty_orch/src/builder/live.rs` `jail_file` and `SYSTEM`; `rusty_sandbox/src/helper.rs` `confine`; `1318-acp-handshake.py`. Numbered D278: main ends at D274, and D275 to D277 are taken by #1414 work in flight (remind-me `mem_a7279d5b338b4503b4ef2a71eb7e5401`, `mem_532976144d3a412b8c29c80ba4cf05fc`).
+
+## D279. #1318: a builder turn that ends in an error writes the error to `acp.log`
+
+**Decision.** When `Client::turn` (`orch-bbp/src/acp.rs`) ends in a `TurnError` (an error answer, a closed socket, a malformed line), it writes one orch line for it to `acp.log` before returning, at column zero and starting with `[`, for example `[error] session/prompt: -32603 Internal error: ...`. An I/O error on the log itself is not retried. So a failed turn never leaves `acp.log` empty, and `1318-toy-run.sh`'s non-empty check stays as written. The module comment's "every request and answer is written to the log" is corrected to what the client logs.
+**Why.** The client logs only `session/update`, permission requests, refused requests and the final stop line, so the 2026-11-30 run's error answer to `session/prompt` left both logs empty and the script reported "no acp.log". D197 item 6 wants the log to render for both rows. The log stays a display aid, never evidence (design §6), so an error line changes no outcome.
+**Rejected.** Relaxing the script check to "exists": it would pass a log that shows nothing. A header line at session start: it would hide the same gap.
+**Tag.** [default] · remind-me: mem_b8d348d100ef4f00aad5da4b75e8c9e4
+**Key.** lel:1318:acp-log-records-turn-error
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30; `orch-bbp/src/acp.rs` (`turn`, `call`, `notified`, `Render`); `rusty_orch/src/builder/live.rs` `start_turn`; `1318-toy-run.sh` result checks; D197 item 6. Numbered after D278.
+
+## D280. #1318: one rerun of the D167 paid run after the DNS fix
+
+**Decision.** The 2026-11-30 14:52Z D167 run is logged as a launch failure with 0 spent (both builders failed at `session/prompt` with `EAI_AGAIN`, `tokens_in`/`tokens_out` 0). D167 allows one rerun of the same run (2 builders, 45 minutes each, one claim, the `no_overage` assertion still in place), once the DNS fix (D278) has merged and a free pass from merged `main` with the in-jail DNS check is clean. This amends D167's "ONE paid run" for this case only; #1320 and any other paid call stay ask-first, and if the rerun also fails, a further run needs Nano again.
+**Why.** Nothing was spent and the cause was a jail launch bug (the resolver config was unreadable), not the run. The new DNS check fails the free pass before any paid call if the fix doesn't work.
+**Rejected.** b) "No, D167 is used up": D167 closes as spent and a new paid run is asked for after the fix merges.
+**Tag.** [stated] · remind-me: mem_9cde79b5113748228e0a6c3ffceecd37
+**Key.** lel:1318:one-rerun-after-dns-fix
+**Source.** Nano, decision card `cmsg_014AqbZs58L565hMV2pFkCX5AzL6gm2SUdpXpUBJZZpmoQ` in the #1318 toy-run thread `cmsg_014AqbZs58L565hMV2pFkCX5U3MxEPisbtPvB4aZZbXVtN`, tapped 2026-11-30T15:04:10Z (decide record `cmsg_014AqbZs58L565hMV2pFkCX5KXJPPJTbi4j1zyZtpRcdMr`, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, the account behind Nano's messages in that thread): option a "Yes, one rerun under D167", whose consequence read "Log this as a launch failure with 0 spent; one rerun (2 builders, 45 min) after the fix merges and a free pass with the in-jail DNS check is clean." The question was "Allow one rerun of the #1318 paid run after the DNS fix merges?" Amends D167; relates to D197, D278, D279. Review, merge and ask-first gates still apply to the fix PR. Numbered D280: D275 to D277 are taken by #1414 work in flight, D278 and D279 are on this branch.
