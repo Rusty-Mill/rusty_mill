@@ -5,7 +5,7 @@ to the go on waves 2 and 3). **Status: plan only.** No code, no wire change. Eve
 *proposed* and goes to Nano on a decision card before its slice is coded.
 
 Ids: handoff D333-D338 and Q92-Q94 are reserved for this work; gui-design D97-D100 are reserved for the look
-(cite them as "gui-design D97", the handoff pack has its own D97-D100). Wire: `Features::IMAGES` = bit 52.
+(cite them as "gui-design D97", the handoff pack has its own D97-D100). Wire: `Features::IMAGES` = bit 61 (bit 52 went to `AGENT_META`; D396).
 D-rows are written by `rusty-term-expert` when a slice's decision lands, not in this PR.
 
 ## What exists
@@ -29,8 +29,8 @@ wire bit and Q92 are settled once.
 
 | # | Slice | Crates | Gate |
 |---|---|---|---|
-| S1 | Headless placements (built, card #1558). A bounded list of `{image id, cell rect, scroll serial, stamp}` kept by the headless grid beside the store, dropped with eviction and when the anchor leaves scrollback; checkpoint carries it (RTCP version decided with the code). A per-store change stamp so a delta can skip unchanged images (DELTA.md open question). Half-block fallback cells stay in the grid, so a client without bit 52 sees what it sees today. Prefer a new headless type over moving `GridImage` out of `gui` (more reversible) | `rusty_term_core` | none: engine detail, logged `[default]` |
-| S2 | Server snapshot and stream. `Features::IMAGES` (bit 52). Attach and delta carry *descriptors* only (id, w, h, stamp, placement); bytes are fetched, not pushed. Server-wide budget; over budget the client keeps the fallback cells | `rusty_mux_proto`, `rusty_mux_server`, `rusty_mux_client` | wire change, Nano (Q93, Q94) |
+| S1 | Headless placements (built, card #1558). A bounded list of `{image id, cell rect, scroll serial, stamp}` kept by the headless grid beside the store, dropped with eviction and when the anchor leaves scrollback; checkpoint carries it (RTCP version decided with the code). A per-store change stamp so a delta can skip unchanged images (DELTA.md open question). Half-block fallback cells stay in the grid, so a client without bit 61 sees what it sees today. Prefer a new headless type over moving `GridImage` out of `gui` (more reversible) | `rusty_term_core` | none: engine detail, logged `[default]` |
+| S2 | Server snapshot. **Built as the minimal slice (D397, Nano 2026-11-30):** `Features::IMAGES` (bit 61); a client that asks gets the checkpoint's trailing placements section (`encode_with_images`). Pixels stay in the checkpoint as today, because the store already rides every attach and live `Output` is raw PTY bytes. S2b (descriptors only, bytes by `blob_read`, per Q93) waits for the size problem to show (UDP, big attach). Server-wide budget (D395) goes with S2b | `rusty_mux_proto`, `rusty_mux_server`, `rusty_mux_client` | wire change, Nano (Q93, Q94) |
 | S3 | Client draw. `rusty_mux_gui` fetches bytes for visible placements and draws them through the existing gpu and cpu image paths. TUI and web keep half-block cells. Look per the gui-design rows below | `rusty_mux_gui`, `rusty_term` (gui) | look reviewed by `rusty-term-design-expert` |
 | S4 | `terminal.blob_read` block method: image bytes by id, with offset and length paging, on the reliable channel. This is the fetch path for S3 and the REX-APP C1 method | `rusty_mux_proto`, `rusty_mux_server`, `rusty_mux_ctl` | security, Nano (Q92) |
 
