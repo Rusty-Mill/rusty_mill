@@ -1137,6 +1137,21 @@ fn a_skipped_seed_profile_lets_a_red_by_design_base_open() {
             "env value of {k} leaked: {shown}"
         );
     }
+    let master = dir.join("master");
+    std::fs::rename(&master, dir.join("master.away")).unwrap();
+    let log = rusty_bbp::log_path_for(&dir, &task());
+    let before = std::fs::read(&log).unwrap();
+    assert_eq!(
+        rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap(),
+        shown,
+        "no master secret needed"
+    );
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        before,
+        "the log is not touched"
+    );
+    std::fs::rename(dir.join("master.away"), &master).unwrap();
     let unknown = TaskId("no-such-task".into());
     assert!(rusty_bbp_host::profiles::public_json(&dir, &unknown).is_err());
     let file = rusty_bbp_host::profiles::path(&dir, &task());
