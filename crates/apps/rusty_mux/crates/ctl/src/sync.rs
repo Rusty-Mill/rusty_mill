@@ -37,7 +37,7 @@ macro_rules! base {
     };
 }
 
-/// Prints, for `hosts` then `config`, a marker line with the file's
+/// Prints, for `hosts`, `config` then `overlay`, a marker line with the file's
 /// `cksum` (or `none`) and its path, then its bytes and a newline.
 const READ: &str = concat!(
     "m=rusty-mux-hosts:; ",
@@ -46,7 +46,8 @@ const READ: &str = concat!(
     "echo \"${m}$1 $k $2\"; cat \"$2\" || exit 1; echo; ",
     "else echo \"${m}$1 none $2\"; fi; }; ",
     "f hosts \"$b/rusty_mux/hosts.json\"; ",
-    "f config \"${RUSTY_MUX_CONFIG:-$b/rusty_mux/config.json}\""
+    "c=\"${RUSTY_MUX_CONFIG:-$b/rusty_mux/config.json}\"; f config \"$c\"; ",
+    "f overlay \"${RUSTY_MUX_OVERLAY:-${c%/*}/overlay.json}\""
 );
 
 /// Writes stdin to the remote `hosts.json` through a private temp file in
@@ -88,6 +89,8 @@ struct File {
 struct Answer {
     hosts: File,
     config: File,
+    /// The client settings overlay (C59), laid over `config`.
+    overlay: File,
 }
 
 /// Runs a pull or a push and prints one line per host that changed or was
@@ -122,7 +125,7 @@ pub(crate) fn run(
             merged
         }
         Way::Push => {
-            let declared = remote_declared(&sync.dest, &answer.config)?;
+            let declared = remote_declared(&sync.dest, &answer.config, &answer.overlay)?;
             let theirs = remote_hosts(&sync.dest, &answer.hosts)?;
             let merged = hosts::merge(&theirs, &mine, &declared, sync.replace);
             if !sync.dry_run && merged.hosts != theirs {
@@ -157,12 +160,22 @@ fn remote_hosts(dest: &str, file: &File) -> Result<Vec<Host>, (Exit, String)> {
     })
 }
 
+/// The text of `file`, if it exists.
+fn text_of(file: &File) -> Option<&str> {
+    file.body.as_ref().map(|(_, text)| text.as_str())
+}
+
 /// The names the remote's config.json declares, which push never writes.
-fn remote_declared(dest: &str, file: &File) -> Result<Declared, (Exit, String)> {
-    let Some((_, text)) = &file.body else {
+fn remote_declared(dest: &str, file: &File, overlay: &File) -> Result<Declared, (Exit, String)> {
+    if file.body.is_none() && overlay.body.is_none() {
         return Ok(Declared::default());
-    };
-    rusty_mux_script::parse_declared(text).map_err(|problems| {
+    }
+    let text = rusty_mux_script::overlay::merge(
+        text_of(file).unwrap_or_default(),
+        text_of(overlay).unwrap_or_default(),
+    )
+    .map_err(|e| failed(format!("{dest}:{}: {e}", overlay.path)))?;
+    rusty_mux_script::parse_declared(&text).map_err(|problems| {
         let lines: Vec<String> = problems
             .iter()
             .map(|p| format!("{dest}:{}: {p}", file.path))
@@ -264,8 +277,13 @@ fn read_capped(child: &mut Child, dest: &str) -> Result<Vec<u8>, (Exit, String)>
 /// The script's answer in `bytes`, past any rc-file noise before it.
 fn parse_answer(bytes: &[u8]) -> Option<Answer> {
     let (hosts, rest) = parse_file(bytes, "hosts")?;
-    let (config, _) = parse_file(rest, "config")?;
-    Some(Answer { hosts, config })
+    let (config, rest) = parse_file(rest, "config")?;
+    let (overlay, _) = parse_file(rest, "overlay")?;
+    Some(Answer {
+        hosts,
+        config,
+        overlay,
+    })
 }
 
 /// The file the `tag` marker describes, and the bytes after it.
@@ -374,7 +392,7 @@ mod tests {
         let body = "{\"hosts\": []}\n";
         let answer = format!(
             "motd\nnoise rusty-mux-hosts:hosts 99 {} /h/.config/rusty_mux/hosts.json\n{body}\n\
-             rusty-mux-hosts:config none /h/c.json\n",
+             rusty-mux-hosts:config none /h/c.json\nrusty-mux-hosts:overlay none /h/overlay.json\n",
             body.len()
         );
         let parsed = parse_answer(answer.as_bytes()).expect("parses");
@@ -397,11 +415,48 @@ mod tests {
     fn a_body_is_taken_by_size_even_if_it_holds_a_marker() {
         let body = "rusty-mux-hosts:config none /fake";
         let answer = format!(
-            "rusty-mux-hosts:hosts 1 {} /p\n{body}\nrusty-mux-hosts:config none /c\n",
+            "rusty-mux-hosts:hosts 1 {} /p\n{body}\nrusty-mux-hosts:config none /c\nrusty-mux-hosts:overlay none /o\n",
             body.len()
         );
         let parsed = parse_answer(answer.as_bytes()).expect("parses");
         assert_eq!(parsed.config.path, "/c");
+        assert_eq!(parsed.overlay.path, "/o");
+    }
+
+    #[test]
+    fn the_remote_overlay_decides_what_it_declares() {
+        let file = |path: &str, text: Option<&str>| File {
+            path: path.into(),
+            body: text.map(|t| {
+                (
+                    Sum {
+                        crc: 1,
+                        size: t.len(),
+                    },
+                    t.to_owned(),
+                )
+            }),
+        };
+        let config = file("/c", Some(r#"{"home":"a"}"#));
+        let none = file("/o", None);
+        let home = |d: Declared| d.home;
+        assert_eq!(
+            home(remote_declared("r", &config, &none).unwrap()).as_deref(),
+            Some("a")
+        );
+        let over = file("/o", Some(r#"{"home":"b"}"#));
+        assert_eq!(
+            home(remote_declared("r", &config, &over).unwrap()).as_deref(),
+            Some("b")
+        );
+        // An overlay with no config file still declares.
+        let missing = file("/c", None);
+        assert_eq!(
+            home(remote_declared("r", &missing, &over).unwrap()).as_deref(),
+            Some("b")
+        );
+        let bad = file("/o", Some("{"));
+        assert!(remote_declared("r", &config, &bad).is_err());
     }
 
     #[test]
@@ -409,9 +464,9 @@ mod tests {
         for bad in [
             "just a shell banner\n",
             "rusty-mux-hosts:hosts none /p\n",
-            "rusty-mux-hosts:hosts x 3 /p\nabc\nrusty-mux-hosts:config none /c\n",
-            "rusty-mux-hosts:hosts 1 99 /p\nshort\nrusty-mux-hosts:config none /c\n",
-            "rusty-mux-hosts:hosts 1 -3 /p\nabc\nrusty-mux-hosts:config none /c\n",
+            "rusty-mux-hosts:hosts x 3 /p\nabc\nrusty-mux-hosts:config none /c\nrusty-mux-hosts:overlay none /o\n",
+            "rusty-mux-hosts:hosts 1 99 /p\nshort\nrusty-mux-hosts:config none /c\nrusty-mux-hosts:overlay none /o\n",
+            "rusty-mux-hosts:hosts 1 -3 /p\nabc\nrusty-mux-hosts:config none /c\nrusty-mux-hosts:overlay none /o\n",
         ] {
             assert_eq!(parse_answer(bad.as_bytes()), None, "{bad}");
         }
