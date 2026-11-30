@@ -24,12 +24,16 @@
 //! kernel sends `SIGHUP` to the session leader alone. That used to be the
 //! agent and is now the launcher, so the launcher passes a hang-up the
 //! kernel sent on to its process group, where only the agent acts on it.
+//! A hang-up before the agent can act on it waits: the agent holds one end
+//! of the launcher's socketpair until it execs, and the launcher passes the
+//! hang-up on once that end closes.
 
 use std::io::{ErrorKind, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use rusty_libc::arch::Errno;
+use rusty_libc::fd::{poll, PollFd, POLLIN};
 use rusty_libc::signal::{
     sigmask, signalfd, sigprocmask, SFD_CLOEXEC, SIGCHLD, SIGHUP, SIGINT, SIGKILL, SIGQUIT,
     SIGTERM, SIGTSTP, SIG_BLOCK, SIG_DFL, SIG_IGN, SIG_SETMASK,
@@ -61,30 +65,36 @@ pub fn split() -> Result<(), String> {
     if init != 0 {
         // `launcher` stays open until this process exits.
         drop(init_end);
-        std::process::exit(supervise(init, watched));
+        std::process::exit(supervise(init, watched, &launcher));
     }
     sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
     tie_to_launcher(&init_end)?;
-    drop(init_end);
     let agent = fork("the agent")?;
     if agent != 0 {
+        drop(init_end);
         std::process::exit(reap_until(agent));
     }
-    set_group(SIG_DFL)
+    set_group(SIG_DFL)?;
+    // The agent's copy closes when it execs (close-on-exec), which tells
+    // the launcher a hang-up now reaches a process that acts on it.
+    let _ = init_end.into_raw_fd();
+    Ok(())
 }
 
 /// The launcher's life: waits for the init and returns its status, passing
 /// on the terminal's hang-up. If it can't watch for signals it says so and
 /// just waits.
-fn supervise(init: i32, watched: u64) -> i32 {
-    watch(init, watched).unwrap_or_else(|e| {
+fn supervise(init: i32, watched: u64, agent: &UnixStream) -> i32 {
+    watch(init, watched, agent).unwrap_or_else(|e| {
         eprintln!("lel-jail: {e}");
         wait_for(init)
     })
 }
 
-fn watch(init: i32, watched: u64) -> Result<i32, String> {
+/// `agent` reads end-of-file once the agent has exec'd (or every holder of
+/// its far end is gone).
+fn watch(init: i32, watched: u64, agent: &UnixStream) -> Result<i32, String> {
     // SAFETY: SIG_DFL installs no code to run. SIGHUP stays blocked, so a
     // hang-up queues for the signalfd instead of ending the launcher.
     unsafe { rusty_libc::signal::signal(SIGHUP, SIG_DFL) }
@@ -92,16 +102,69 @@ fn watch(init: i32, watched: u64) -> Result<i32, String> {
     let fd = signalfd(-1, watched, SFD_CLOEXEC).map_err(errno("watching for a hang-up"))?;
     // SAFETY: the kernel just returned `fd`, and nothing else owns it.
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut fds = [
+        PollFd {
+            fd: fd.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        },
+        PollFd {
+            fd: agent.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        },
+    ];
+    let mut hang_up = HangUp::default();
     loop {
         if let Some(code) = exited(init)? {
             return Ok(code);
         }
-        let (signo, code) = next_signal(&fd)?;
-        if is_hangup(signo, code) {
-            // The launcher's own copy comes back as SI_USER and is dropped;
-            // the init ignores it.
-            rusty_libc::process::kill(0, SIGHUP).map_err(errno("passing on the hang-up"))?;
+        match poll(&mut fds, -1) {
+            Ok(_) => {}
+            Err(e) if e == Errno::EINTR => continue,
+            Err(e) => return Err(format!("waiting for signals: {}", std::io::Error::from(e))),
         }
+        // Nothing is ever written to `agent`, so any event is its close.
+        if fds[1].revents != 0 {
+            fds[1].fd = -1;
+            if hang_up.agent_ready() {
+                pass_on_hang_up()?;
+            }
+        }
+        if fds[0].revents & POLLIN != 0 {
+            let (signo, code) = next_signal(&fd)?;
+            if is_hangup(signo, code) && hang_up.arrived() {
+                pass_on_hang_up()?;
+            }
+        }
+    }
+}
+
+/// Sends `SIGHUP` to the launcher's process group. The launcher's own copy
+/// comes back as `SI_USER` and is dropped; the init ignores it.
+fn pass_on_hang_up() -> Result<(), String> {
+    rusty_libc::process::kill(0, SIGHUP).map_err(errno("passing on the hang-up"))
+}
+
+/// When to pass the terminal's hang-up on: not before the agent has
+/// exec'd with its signals back at their defaults, or it would be lost.
+#[derive(Debug, Default)]
+struct HangUp {
+    ready: bool,
+    pending: bool,
+}
+
+impl HangUp {
+    /// The kernel hung up the terminal: whether to pass it on now.
+    fn arrived(&mut self) -> bool {
+        self.pending = !self.ready;
+        self.ready
+    }
+
+    /// The agent can act on a hang-up now: whether one was waiting.
+    fn agent_ready(&mut self) -> bool {
+        self.ready = true;
+        std::mem::take(&mut self.pending)
     }
 }
 
@@ -220,7 +283,7 @@ fn exit_code(status: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{exit_code, is_hangup, launcher_alive, SI_KERNEL};
+    use super::{exit_code, is_hangup, launcher_alive, HangUp, SI_KERNEL};
     use rusty_libc::signal::{SIGCHLD, SIGHUP};
     use std::os::unix::net::UnixStream;
 
@@ -235,6 +298,18 @@ mod tests {
             "a group SIGHUP already reaches the agent"
         );
         assert!(!is_hangup(SIGCHLD as u32, SI_KERNEL), "not a hang-up");
+    }
+
+    #[test]
+    fn a_hang_up_waits_for_the_agent_and_is_passed_on_once() {
+        let mut early = HangUp::default();
+        assert!(!early.arrived(), "no agent to act on it yet");
+        assert!(early.agent_ready(), "passed on once the agent can");
+        assert!(early.arrived(), "later ones go straight on");
+
+        let mut none = HangUp::default();
+        assert!(!none.agent_ready(), "nothing waited");
+        assert!(none.arrived());
     }
 
     #[test]

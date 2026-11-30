@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixStream};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -771,6 +771,21 @@ fn a_killed_launcher_takes_the_jail_with_it() {
 /// ends by it and its status comes back: 128 + SIGHUP.
 #[test]
 fn a_terminal_hang_up_reaches_the_agent() {
+    hang_up_after(true);
+}
+
+/// #1412: a hang-up while the jail is still starting never leaves an agent
+/// running. Before the launcher blocks SIGHUP the hang-up ends it, and with
+/// it the jail; after, it waits until the agent has exec'd and then ends
+/// the agent.
+#[test]
+fn a_hang_up_during_startup_still_reaches_the_agent() {
+    hang_up_after(false);
+}
+
+/// Runs an agent under a pty and closes the master, after the agent says
+/// `started` or straight away, and checks the agent ended by SIGHUP.
+fn hang_up_after(started: bool) {
     let _serial = serial();
     let mut fx = Fixture::new("hang-up");
     let cgroup = match fx.make_cgroup() {
@@ -803,10 +818,15 @@ fn a_terminal_hang_up_reaches_the_agent() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_lel-jail"));
     command.arg(&spec);
     let mut child = spawn_launcher_on(command, &[slot.as_raw_fd(), acp.as_raw_fd()], Some(tty));
-    let mut first = [0u8; 8];
-    std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut first).unwrap();
-    assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    if started {
+        let mut first = [0u8; 8];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut first).unwrap();
+        assert_eq!(&first, b"started\n", "status: {}", fx.status());
+    }
     drop(master);
     let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(128 + 1), "{status:?} {}", fx.status());
+    let by_hang_up = status.code() == Some(128 + 1);
+    let launcher_hung_up = !started && status.signal() == Some(1);
+    assert!(by_hang_up || launcher_hung_up, "{status:?} {}", fx.status());
+    emptied(&cgroup).unwrap();
 }
