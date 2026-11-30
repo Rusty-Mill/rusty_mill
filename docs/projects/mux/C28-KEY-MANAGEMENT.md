@@ -10,12 +10,12 @@ Card #287. Written first, as the card asks; nothing is built until the owner ans
 
 ## Where the key lives
 
-- One 32-byte random key per server state directory, `<state dir>/keys/parking.key`, mode 0600 in a 0700 directory (the store's `make_private_dir`; the Windows ACL path as the store). Made on first park with `rusty_rand`. Never logged, never in the audit log, never sent to a client, held in memory only while the server runs (zeroed on drop).
-- It sits beside the data it protects, so it defends against a copied or backed-up parked file, not against a reader of the whole state directory as the same user. That is the threat the card names (no plaintext terminal text on disk) and no more; an OS keystore or a passphrase would defend further and cannot start unattended (question 2).
+- One 32-byte random key per server state directory, `<state dir>/keys/parking.key`, mode 0600 in a 0700 directory (the store's `make_private_dir`; the Windows ACL path as the store). Made on first park with `rusty_rand`. Never logged, never in the audit log, never sent to a client, held in memory only while the server runs (`rusty_aead` wipes its copy on drop).
+- It sits beside the data it protects, so it defends against a copied or backed-up parked file, not against a reader of the whole state directory as the same user. That is the threat the card names (no plaintext terminal text on disk) and no more; an OS keystore would defend further. Whether one can start unattended depends on the backend: the Windows Credential Manager read does not prompt, so it can; a Linux desktop keyring usually needs a login session, which a service has not got; a passphrase always needs a person (question 2).
 
 ## Rotation
 
-The key file holds the current key and the previous one, each with its id. `rusty-mux-ctl` gains no new call: a rotate is `rusty-mux-server --rotate-key` run against a stopped server's state directory, which makes a new key, re-encrypts every parked file under it, then drops the old one. A file naming a key id the file does not hold is refused (below).
+The key file holds the current key and the previous one, each with its id. `rusty-mux-ctl` gains no new call: a rotate is `rusty-mux-server --rotate-key` run against a stopped server's state directory, which makes a new key, re-encrypts every parked file under it, then drops the old one. Rotation is resumable, so a stop half way loses nothing: the key file is first rewritten, durably, to hold the new key and the current one (never dropping one a parked file still needs); then each file is re-sealed through a `.tmp` and renamed; only when every file opens under the new key is the old one dropped. Running the rotation again after an interruption resumes with the keys the file already holds and makes no further key while a file still names the older one. A test stops a rotation after some files and re-runs it. A file naming a key id the file does not hold is refused (below).
 
 ## A lost or wrong key
 
