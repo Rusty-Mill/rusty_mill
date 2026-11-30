@@ -267,6 +267,7 @@ Precise contracts used by this guide:
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 | D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D282 | #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices | [default] 2026-11-30 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -2660,3 +2661,20 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
 **Key.** lel:1318:builder-memory-cap-cgroup
 **Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
+
+## D282. #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices
+
+**Decision.** First slice of 726-sandbox-design.md §9, with no new `jail.json` field:
+1. **Namespaces.** `lel-jail` always unshares user (only the launching uid/gid, mapped to itself; `setgroups` deny), mount, IPC and UTS. If unshare or any mount step fails, the launch fails closed before handoff (status file, stderr, exit 125, as D107). Tests skip with a printed reason where unprivileged user namespaces are unavailable.
+2. **No PID namespace yet.** It needs a fork plus an init that reaps and forwards signals (otherwise a SIGINT at the pty kills the outer launcher), so it is its own #1412 slice.
+3. **No network namespace yet.** v0 egress (`Sockets::InternetOnly`, D107) stays until the network namespace, the host-side gateway forwarder, the `net` field and the §9.5 model route land together, after Nano's yes on `net` and the provider login (§11). A loopback-only namespace alone would cut the jailed CLI's model traffic.
+4. **Minimal root.** The mount namespace pivots into a read-only tmpfs. Each pinned root and the cwd are bound at their resolved real paths, `/proc` is always bound (the helper uses `/proc/self/fd` handles), and asked names that resolve elsewhere (`/bin` -> `/usr/bin`) get symlinks. So the mux runtime dir, the token file and orch's signing key don't exist inside; this completes mux-hosted-agents-design §4's test and the §2 note that the mount namespace hides the key. Landlock, seccomp and rlimits are unchanged, so nothing outside the existing roots was reachable before either.
+5. **Pins hold across the namespace.** The kernel won't bind from another mount namespace's mount, so after unshare each root is reopened by its real path and must match the pinned object's (dev, ino), or the launch is refused. A swap between check and namespace now refuses the launch instead of granting the checked directory.
+6. **cwd and status.** The agent's cwd is the bound real path (so `getcwd` works); status errors go through a handle opened before the pivot.
+7. **Code and CI.** New additive `rusty_libc::mount` module (unshare, mount, umount2, pivot_root). The confined acceptance CI job sets `kernel.apparmor_restrict_unprivileged_userns=0` on its own ephemeral runner (Ubuntu 24.04 refuses mounts in unprivileged user namespaces); no host is touched.
+8. **Order after S1.** PID namespace slice; network namespace + forwarder + `net` + model route as one unit (ask-first); overlay `mounts` after #1380 (ask-first, D257 layout); witness pieces as their inputs exist, posted as non-scoring messages (D183).
+**Why.** These namespaces need no field and break nothing that works today, while a network namespace without the gateway route would. A minimal root is the plainest way to make the socket, token and key paths absent, and it matches what Landlock already allowed. Failing closed keeps D107's rule that nothing weakens the jail silently.
+**Rejected.** Hiding only the mux dir (leaves the token and key paths visible); a network namespace gated on a `net` field in S1 (the field is ask-first and useless without the model route); a PID namespace without an init (signals kill the launcher); falling back to no namespaces when unshare fails (silent weakening).
+**Tag.** [default] · remind-me: mem_a0567aac5f9d417f9cac21b551cb41f1
+**Key.** lel:1412:s1-namespaces-without-netns
+**Source.** Caller questions from the #1412 thread, 2026-11-30, and the S1 change as built; 726-sandbox-design.md §2, §9, §10, §11; D107, D180, D183, D257. Authority to start ahead of #1380: Nano, "Start on 1412", thread message `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`, 2026-11-30T14:54:15Z, posted after the thread said #1382 slice 4 waits on #1412; it lifts the card's #1318/#1380 sequencing gate for work that doesn't need #1380 and approves no §11 item. Numbered D282: main ends at D274, PR #2006 holds D275–D277 and D281, PR #2007 holds D278–D280 (checked 2026-11-30).

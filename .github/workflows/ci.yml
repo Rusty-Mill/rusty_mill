@@ -2032,6 +2032,11 @@ jobs:
           # lel-ci hands the memory controller down to the board's scopes.
           echo +memory | sudo tee /sys/fs/cgroup/lel-ci/cgroup.subtree_control > /dev/null
           export LEL_TEST_CGROUP=/sys/fs/cgroup/lel-ci
+          # #1412: lel-jail enters its own user and mount namespaces, which
+          # Ubuntu's AppArmor default refuses to unprivileged processes.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           python3 .github/scripts/orch_bbp_acceptance.py --output acceptance-results
       - name: Publish each mode's result
         if: always()

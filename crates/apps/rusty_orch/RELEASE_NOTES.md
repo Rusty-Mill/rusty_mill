@@ -4,6 +4,18 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## The agent jail shows only its own roots
+**2026-11-30**
+
+- `lel-jail` now runs the agent in its own user, mount, IPC and UTS
+  namespaces. Inside, only the jail's roots exist: the mux socket, the
+  token file and orch's signing key are absent, not just refused.
+- A root swapped after its check refuses the launch.
+- The host must allow unprivileged user namespaces, or `lel-jail` refuses
+  to start (exit 125).
+
+---
+
 ## Builder sessions revoke their token when they end
 **2026-11-28**
 
