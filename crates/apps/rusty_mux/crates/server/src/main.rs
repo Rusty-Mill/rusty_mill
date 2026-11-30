@@ -24,7 +24,9 @@
 //! Each `--git-base DIR` names a directory whose repositories a workspace's own
 //! repository may borrow objects from through `objects/info/alternates`, which
 //! `terminal.workspace-touched-by` then reads (absolute alternates only, read
-//! without following links). Without one, a repository that borrows is refused.
+//! without following links). Each base is opened once at start and read through
+//! that descriptor; a bad one stops the server. Without one, a repository that
+//! borrows is refused.
 //!
 //! With `--udp` the server also listens for UDP on `ADDR`, port 60001 unless
 //! given, and offers each client an association there to move its
@@ -476,22 +478,6 @@ fn ports(flag: &str, value: &str) -> Result<UdpPorts, String> {
     value.parse().map_err(|why| format!("{flag} {why}"))
 }
 
-/// Each `--git-base` as the real directory it names, so a link in the
-/// operator's own path is resolved once, here, and never by a call.
-fn git_bases(given: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
-    given
-        .iter()
-        .map(|dir| {
-            std::fs::canonicalize(dir)
-                .ok()
-                .filter(|real| real.is_dir())
-                .ok_or_else(|| {
-                    std::io::Error::other(format!("--git-base {}: not a directory", dir.display()))
-                })
-        })
-        .collect()
-}
-
 fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     if let Mode::Login {
@@ -518,7 +504,7 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         .config
         .or_else(|| rusty_mux_script::default_path(|name| std::env::var_os(name)));
     let mut config = default_config(console_host, config_file);
-    config.git_bases = git_bases(&args.git_bases)?;
+    config.git_bases = rusty_mux_server::GitBases::open(&args.git_bases)?;
     config.state_dir = match args.state {
         StateDir::Off => None,
         StateDir::At(dir) => Some(dir),
@@ -795,7 +781,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         config_file,
         state_dir: None,
         protected: Default::default(),
-        git_bases: Vec::new(),
+        git_bases: Default::default(),
     }
 }
 
@@ -810,7 +796,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         config_file,
         state_dir: None,
         protected: Default::default(),
-        git_bases: Vec::new(),
+        git_bases: Default::default(),
     }
 }
 

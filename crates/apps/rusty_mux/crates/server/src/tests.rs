@@ -25,7 +25,7 @@ fn a_client_of_another_user_is_refused() {
                 console_host: ConsoleHost::default(),
                 state_dir: None,
                 protected: Default::default(),
-                git_bases: Vec::new(),
+                git_bases: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
             };

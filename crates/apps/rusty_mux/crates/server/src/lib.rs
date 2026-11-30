@@ -35,6 +35,7 @@ pub mod endpoint;
 #[cfg(any(target_os = "linux", windows))]
 mod forward;
 #[cfg(any(target_os = "linux", windows))]
+mod gitbases;
 mod history;
 #[cfg(any(target_os = "linux", windows))]
 mod keys;
@@ -73,6 +74,7 @@ mod tls;
 mod udp_ports;
 mod upload;
 
+pub use gitbases::GitBases;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::time::Duration;
@@ -122,10 +124,10 @@ pub struct Config {
     /// fills in its own as it loads them.
     pub protected: Protected,
     /// Directories whose repositories a workspace's own may borrow objects
-    /// from through an alternates link (`--git-base`, D389): only the
-    /// operator names them, so an agent that writes `objects/info/alternates`
+    /// from through an alternates link (`--git-base`, D389), opened once at
+    /// start and held: only the operator names them, so an agent that writes `objects/info/alternates`
     /// cannot widen what `terminal.workspace-touched-by` reads. Empty: none.
-    pub git_bases: Vec<std::path::PathBuf>,
+    pub git_bases: GitBases,
 }
 
 /// The Windows console host behind each block.

@@ -54,7 +54,7 @@ fn serve(state: Option<PathBuf>) -> PathBuf {
     start_server_with(Config {
         state_dir: state,
         protected: Default::default(),
-        git_bases: Vec::new(),
+        git_bases: Default::default(),
         ..shell()
     })
 }

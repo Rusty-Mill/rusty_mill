@@ -71,7 +71,7 @@ fn shell() -> Config {
         console_host,
         state_dir: None,
         protected: Default::default(),
-        git_bases: Vec::new(),
+        git_bases: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     }

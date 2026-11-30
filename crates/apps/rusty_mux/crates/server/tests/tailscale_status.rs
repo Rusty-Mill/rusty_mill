@@ -112,7 +112,7 @@ fn start(dir: &Path, whois: PathBuf) -> (PathBuf, std::net::SocketAddr, oneshot:
                     console_host: rusty_mux_server::ConsoleHost::default(),
                     state_dir: None,
                     protected: Default::default(),
-                    git_bases: Vec::new(),
+                    git_bases: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
