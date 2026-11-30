@@ -1,0 +1,36 @@
+# Web client (C15): plan
+
+Status: Proposed, plan only. Card #284 (C15/C16). No code, no wire change, no new crate. Decisions D400 to D402
+and Q113 are in the rusty_term handoff pack (`[default]`, Proposed); D403 to D409 and Q114 to Q119 are reserved
+for this plan's later rows.
+
+## Where it stands
+
+C16's native part is done (`rusty-mux-gui`), the TUI exists. What is left is a browser client that attaches over
+C56's WebSocket (card #685, an owner gate of its own) and passes the Phase 4 convergence test against the TUI and GUI.
+`crates/libs/ui/rusty_term/web` ("Nebula") is a PTY-bridge prototype, not a mux client; it stays one.
+
+## Shape
+
+| Part | Choice | Why |
+|---|---|---|
+| Decoder | `rusty_mux_proto --features screen` and `rusty_term_core` compiled to `wasm32-unknown-unknown` (D400) | One source of truth with `message.rs`. Both build for wasm today with no change (`cargo check -p rusty_mux_proto --features screen --target wasm32-unknown-unknown`). |
+| Glue | Plain `extern "C"` exports in a thin `cdylib` crate, no `wasm-bindgen` (D23) | Third-party dependency avoided. Needs `unsafe`, so it is its own crate: a new name, Nano's approval. |
+| Renderer | Canvas 2D cell grid painted from checkpoint cells; WebGL only on a measured need (D401) | xterm.js would need synthesized VT and a second parser beside `rusty_term_core` (D11). Look and layout go to `rusty-term-design-expert` (D10). |
+| Transport | C56 WebSocket, auth by C25 principals, off by default | Not built here. |
+| Input | Committed IME text as `Input` bytes; key names per C32 | Slice 1 has no predictive echo (needs the echo ack, PREDICTIVE-ECHO.md). |
+| Resume | D44 grace and token, D46 lease re-ask, D83 grant survives grace, D120 `RequestLease` (D402) | The web client has no rules of its own. |
+
+## Slices (child cards after the plan merges, parent #284)
+
+1. W1 wasm glue crate: decode a checkpoint and delta, expose a cell buffer; native round-trip tests on the same bytes.
+2. W2 attach and render: connect, draw, resync, over C56.
+3. W3 input and lease: keys, IME, lease ask and re-ask.
+4. W4 reconnect and convergence test against TUI and GUI.
+
+W1 can start before C56; W2 onwards waits on #685.
+
+## Needs Nano (Q113, non-blocking until the build)
+
+The start of the C15 build row (D37, D190); the glue crate's name; a CI `wasm32` step (target install); any npm
+dependency or lockfile change for the web assets. C56's own gate stays on card #685.

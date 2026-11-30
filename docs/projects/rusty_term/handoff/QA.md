@@ -111,3 +111,7 @@ Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
 ## Where does the attribution reader live, and in what order is it built?
 Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
 Source: D382; D381; Q109.
+
+## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
+Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D400); canvas cell grid, not xterm.js (D401); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D402). Transport is C56 (card #685), not built here. Open owner calls: Q113.
+Source: D400; D401; D402; D23; D11; D10.
