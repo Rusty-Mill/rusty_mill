@@ -12,7 +12,8 @@ class GitHub:
         self.actual_head = HEAD
         self.queued = False
         self.gate = "success"
-        self.bypass = []
+        self.bypass = None
+        self.ruleset_revision = "first"
         self.app = APP_SLUG
         self.extra_repo = False
         self.mutation_lost = False
@@ -39,7 +40,8 @@ class GitHub:
                     "head": {"sha": self.actual_head},
                     "base": {"ref": "main", "repo": {"full_name": "Rusty-Mill/rusty_mill"}}}
         if path == f"{ROOT}/rulesets/{RULESET}":
-            return {"enforcement": "active", "bypass_actors": self.bypass,
+            return {"id": RULESET, "updated_at": self.ruleset_revision, "enforcement": "active",
+                    **({} if self.bypass is None else {"bypass_actors": self.bypass}),
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
                     "rules": [
                         {"type": "merge_queue", "parameters": {"merge_method": "MERGE"}},
@@ -69,9 +71,14 @@ class GitHub:
 class QueueTests(unittest.TestCase):
     def setUp(self):
         self.gh = GitHub()
+        baseline = GitHub()
+        baseline.bypass = []
+        self.audited = baseline("test-auditor", "GET", f"{ROOT}/rulesets/{RULESET}")
 
     def submit(self, enqueue=True, number=1994, head=HEAD):
-        return submit(number, head, enqueue=enqueue, signer=lambda _: b"mock-signature", call=self.gh)
+        return submit(number, head, enqueue=enqueue, signer=lambda _: b"mock-signature",
+                      call=self.gh, check_review=lambda n, h: n == 1994 and h == HEAD,
+                      read_audited_rule=lambda: self.audited)
 
     def test_one_exact_queued_head(self):
         self.assertEqual(self.submit()["entry"], "mock-entry")
@@ -93,13 +100,26 @@ class QueueTests(unittest.TestCase):
 
     def test_rejects_changed_scope_head_or_gate_and_existing_entry(self):
         for attr, value in [("actual_head", "b" * 40), ("queued", True), ("gate", "failure"),
-                            ("bypass", [{"actor_id": 10}]), ("app", "wrong"), ("extra_repo", True)]:
+                            ("ruleset_revision", "changed"), ("bypass", [{"actor_id": 10}]), ("app", "wrong"), ("extra_repo", True)]:
             with self.subTest(attr=attr):
                 self.setUp()
                 setattr(self.gh, attr, value)
                 with self.assertRaises(Refused):
                     self.submit()
                 self.assertFalse(self.gh.mutations())
+
+    def test_untrusted_or_missing_review_does_not_mint_token(self):
+        for check in [None, lambda n, h: False, lambda n, h: "approved"]:
+            with self.subTest(check=check), self.assertRaisesRegex(Refused, "No trusted"):
+                submit(1994, HEAD, enqueue=True, signer=lambda _: b"mock-signature",
+                       call=self.gh, check_review=check)
+        self.assertFalse(self.gh.ops)
+
+    def test_missing_bypass_visibility_never_creates_a_token(self):
+        self.audited.pop("bypass_actors")
+        with self.assertRaisesRegex(Refused, "No bypass-visible"):
+            self.submit()
+        self.assertFalse(self.gh.ops)
 
     def test_lost_response_not_retried(self):
         self.gh.mutation_lost = True
