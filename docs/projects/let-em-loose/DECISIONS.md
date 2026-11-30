@@ -273,6 +273,14 @@ Precise contracts used by this guide:
 | D288 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
 | D289 | #1414: the lessons remind-me client is http to loopback only for now; https (adding `rusty_tls` to rusty_orch) is ask-first and waits for the live-run step | [default] 2026-11-30 (1414) |
 | D298 | #1382 slice 4 splits: 4a gateway/token end-to-end in a test-only `crates/tools/lel_e2e` now; 4b jailed toy agent and egress after #1412 | [default] 2026-11-30 (1382) |
+| D299 | #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302) | [default] 2026-11-30 (1456) |
+| D300 | #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302) | [default] 2026-11-30 (1456) |
+| D301 | #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing | [default] 2026-11-30 (1456) |
+| D302 | #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists (amends D299, D300) | [stated] 2026-11-30 (1456, 600) |
+| D303 | #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one, so they are frozen at open; `--base` skips those profiles | [stated] 2026-11-30 (1456, 600) |
+| D304 | #1456: the Survey and Intent lens design is approved as written (D25), including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal` | [stated] 2026-11-30 (1456, 600) |
+| D305 | #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself; no report-count schema change | [stated] 2026-11-30 (1456) |
+| D306 | #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed` | [default] 2026-11-30 (1456) |
 
 ## D1. Lenses, not stages
 
@@ -2754,3 +2762,93 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Tag.** [default] · remind-me: mem_392a4e05e4554d599dfb38557b40f6df
 **Key.** lel:1382:e2e-slice4-split
 **Source.** Let Em Loose expert, 2026-11-30, answering the #1382 build thread's slice 4 question; `1382-token-slices.md` §2 item 4; `726-sandbox-design.md` §2 (`iss` = `lel-orch@<host>`); `orch-token/src/lib.rs` (`issuer: format!("lel-orch@{host}")`). Slice 4 is security-sensitive and still gets independent review (slice plan §2). Numbered D298 because D290 to D297 are taken on open PRs (#2006, #2013, #2015).
+
+## D299. #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302)
+
+**Decision.** The lens config takes an optional top-level `"survey": {"id", "prompt", "providers", "max_claims", "collect"}`, like D99's `alien` entry, instead of a lens `kind` key (GOLDFISH-REVIEW M6). Its id is its own BBP role and may not be an ordinary lens's id. Its calls use read-only tools, so its providers must be CLI ones. A cloud provider reads only the filtered view. When the entry is configured, `lens run` runs one Survey pass on every task before the ordinary passes; there is no `--survey` flag. The pass always seeds the intent-line claims, and adds base-behaviour claims when the task's frozen profile set names a `baseline` (`bbp open --base`, D62) (D300, D302). It runs once per task, judged from BBP with no orch-store record: a rerun posts only for intent lines that have no survey claim yet, and base-behaviour claims only when the task has none. `collect` is the argv of the read-only test-listing command that the seed-task seal runs (D305), with a `{path}` placeholder for one test file or `tests/frozen`, for Rust a wrapper running `cargo test --test <target> -- --list` for the file's target. It prints one test id per line, and it is required when `survey` is present. It is distinct from the seed task's compile-only `build-tests` runner profile (clarified 2026-11-30 after PR #2006 review). Under D303 the pass runs in the seed task. A real task whose `baseline` is a sealed seed commit runs none, because its lines are covered there. Its calls go through the meter, the task ceilings and the breaker like any lens call.
+**Why.** This is a layout choice inside the approved Survey kind (D62) and PLAN PR 2. A runner pass outside the scheduler follows D78/D99 and avoids a `lens_states` schema tag. Deriving "already surveyed" from BBP adds no store schema and is the most reversible option. Enabling by config, not a flag, matches D302's "runs on every task"; per-line resumption keeps a crashed pass from leaving intent lines unseeded for good.
+**Rejected.** A lens `kind` key, which mixes Survey into the scheduler. An orch-store survey marker. A `--survey` flag that is off by default. Brownfield-only runs, as first drafted (D302 chose every task). Skipping the whole pass once any survey claim exists.
+**Tag.** [default] · remind-me: mem_5f2c41d3b2f24b3fba3db6db3ef3a827
+**Key.** lel:1456:survey-runner-pass
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D62, D78, D99, D138, 598-build/PLAN.md PR 2, GOLDFISH-REVIEW M6, `orch-lens/src/config.rs` LENS_KEYS. Amended the same day after Nano's D302.
+
+## D300. #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302)
+
+**Decision.** Each Survey post is one claim with no `answers`. Survey posts no evidence. Origin is shown by the author role, with no new field. There are two sorts (D302):
+1. **Intent-line claims, every task.** Exactly one per `always`/`never`/`example`/target line of the frozen intent, the line identity D178 uses (`600-builder-session-design.md` §3). `domains` are `tests` plus the line's domain, `reversible` is set per line, and `refs` name the brief and the line. They are not capped: the frozen, human-written intent already bounds them, and a cap would drop intent lines silently. A line the reply leaves out or doubles is logged, and the next run fills it (D299).
+2. **Base-behaviour claims, only with a `baseline`.** Each states one observable behaviour of the base at the `baseline` commit. `domains` are `tests` plus the code-area domain, and `refs` hold the file refs (D149). They are capped by `max_claims` (default 10): a reply past it keeps the first ten and logs the rest.
+
+So a task's Survey total is at most its intent lines plus `max_claims`. The claims are scored by the review lenses like any claim, and the author never reviews them (D34). Their characterisation tests arrive as builder candidates on those `tests` claims, under the protected-path exemption and the non-author support rule (addendum § Protected test paths; D37). Nano sees them only through the existing escalation rules.
+**Why.** BBP's `answers` is optional (addendum Records), so no BBP change is needed. The `tests` claim path is the one PLAN PR 2 names. The intent bounds its own seed count; the base survey is open-ended, so a config cap bounds its spend.
+**Rejected.** A new claim field or BBP schema bump. Survey writing test files itself (lenses post only claims and evidence). Special Nano acceptance for Survey claims. One shared cap of "intent lines + 10": same total, but a long reply of base claims could crowd out intent lines.
+**Tag.** [default] · remind-me: mem_1873175c117746b3807f224e06f45819
+**Key.** lel:1456:survey-claim-shape
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D34, D37, D149, D178, `600-builder-session-design.md` §3, `bbp-claims-addendum.md` Records and § Protected test paths, 598-build/PLAN.md PR 2. Amended the same day after Nano's D302.
+
+## D301. #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing
+
+**Decision.** `rusty_orch lens intent --dir D --task T --draft FILE` reads the current brief, the draft brief at FILE and the task's claim lines, asks the configured Intent lens once, and prints a suggested `bbp human intent --brief FILE --claims … --domains …` line (comma-separated lists, PLAN B4). It posts nothing to BBP, the inbox or the board. Its prefix is raw, like D99. Its providers must clear the context class (the highest class of the claims shown), and its call goes through the task's meter and ceilings. Nano confirms `affects` by running or editing the printed command, which keeps `intent_revised` a human operation (D59).
+**Why.** S11 in the adopted PLAN v1: a suggestion is neither a claim nor evidence, so it has no BBP channel. Printing only is the most reversible option.
+**Rejected.** Posting the suggestion to BBP. Showing it in the Mill Board inbox (new board API, ask-first; Q71). Applying `affects` automatically.
+**Tag.** [default] · remind-me: mem_4696886f11b647cfb4592780c065ee6f
+**Key.** lel:1456:intent-cli-suggestion
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D59, D62, D86, D99, 598-build/PLAN.md PR 3 and v1 S11, GOLDFISH-REVIEW S11.
+
+## D302. #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists
+
+**Decision.** Nano chose option a) for the greenfield-seed question: the Survey lens runs on every task. It posts one claim per intent line, plus base-behaviour claims when a `baseline` exists. Survey therefore carries the seed step of the approved #600 design (D66, `600-builder-session-design.md` §3), so no third lens is added. The Intent lens stays a CLI suggestion that posts nothing (D301). This amends D299 (the trigger becomes every task) and D300 (the intent-line claim sort). His words do not settle how the `suite:*` tests, which #600 §2 freezes at open, come from claims posted after open; that is Q72. The #1456 design as a whole still needs his approval (D25).
+**Why.** It keeps D66's approved seed step without a third lens, using the existing `tests` claim path (the card's recommendation reason).
+**Rejected.** b) Survey brownfield only, as the card first said, with #600's intent-line seed and `suite:*` moved to a new card. c) The Intent lens gains a posting role and seeds greenfield, while Survey stays brownfield.
+**Tag.** [stated] · remind-me: mem_39d4a1c420394445a2df129e839bb0f3
+**Key.** lel:1456:survey-seeds-both
+**Source.** Nano tapped option A "Survey seeds both" ("Survey runs on every task: one claim per intent line, plus base-behaviour claims when a baseline exists.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX57Vz2HgaiYQFrsu8mNVEAh5` ("Which lens seeds greenfield intent-line claims for #600?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX5WXtJCFqP8XJgPUuwmwDPWX` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251), at 2026-11-30T15:03:46Z. Read by the expert. Amends D299 and D300; relates to D66, D301. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D303. #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one; `--base` skips those profiles
+
+**Decision.** Nano chose option a) on how red greenfield seed tests reach the frozen suite. The tests are written and accepted in a seed task opened before the real task. They then sit in the real task's `baseline`, so they are frozen at open, as #600 §2 (D66) says, and §2 needs no amendment. D30 (Failing runs block) is unchanged. The real task's `bbp open --base` must skip the profiles that run those tests, because they are red until the feature exists. That exclusion is accepted in principle. Its exact CLI and baseline-report shape is a host public API change, and it still needs his approval with the #1456 design (D25). How the seal proves tests were collected (orch-run collection or a report count) stays open in Q72.
+**Why.** It keeps D30 and #600's frozen-at-open rule intact; only the `--base` check needs a narrow exclusion (the card's recommendation reason).
+**Rejected.** b) An addendum change so that a tests-only candidate is not blocked by failures in files it adds. That would partly reverse D30 and change a BBP rule.
+**Tag.** [stated] · remind-me: mem_34fc485ec5f442da89b80beb4c02d0c1
+**Key.** lel:1456:seed-task-for-red-tests
+**Source.** Nano tapped option A "Separate seed task" ("Seed tests are written and accepted in a task before the real one, so they are frozen at open as #600 says; --base must skip those profiles.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX5LCJH8EVSipkxAzX8aHvraR` ("How should red greenfield seed tests get into the frozen suite (Q72)?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX58aZFP9EVaoGeHtLtiFmxFh` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251 and D302), at 2026-11-30T15:44:46Z. Read by the expert. Answers part of Q72; relates to D30, D66, D86, D302. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D304. #1456: the Survey and Intent lens design is approved as written, including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal`
+
+**Decision.** Nano approved `1456-survey-intent-lenses-design.md` (PR #2006) as written. This satisfies D25, and the build may start in its slices. The approval covers:
+1. Reading D302: every real task gets a seed task first (D303). Survey runs in the seed task, and the real task runs no Survey pass.
+2. A host public API change: `bbp open --base REF --baseline-skip <profiles>`. It may skip only seed-test profiles whose paths are protected test paths. The baseline report lists the skipped profiles, so they fall under `baseline_digest`. Build profiles and `suite:base` must still pass.
+3. A new command, `rusty_orch lens seal`. It re-runs the seal check, writes one commit (`baseline` plus the manifest's diffs) on `seed/<task>` in the experiment repo, checks the commit against the sealed manifest, and prints its id.
+4. The defaults D299 to D301 as amended, and the `lens intent` surface.
+
+Review and merge rules, paid-run gates (D134) and deployment authorisation are unchanged.
+**Why.** No BBP schema change. Intent only prints a suggestion. Survey's claims are reviewed like any claim. The two commands are the smallest way to build the seed task Nano chose.
+**Rejected.** None put to him beyond D302's and D303's alternatives.
+**Tag.** [stated] · remind-me: mem_413b208364134376b7eaf8e900eb3484
+**Key.** lel:1456:design-approved
+**Source.** Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D305. #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself
+
+**Decision.** The seed-task seal proves that each accepted Survey claim has at least one collected test. orch runs the `survey.collect` command itself (D299), read-only and sandboxed on the seal tree, as it runs alien probes (D96). The listing must show at least one test from each accepted claim's files. Ids are bound to claims by file, through each candidate's own diffs; the mechanism and its fail-closed cases are in `1456-survey-intent-lenses-design.md` § Seed task, step 3.4 (clarified after PR #2006 review; the decision is unchanged). No BBP schema change. Accepted trade-off: the runner does not vouch for the listing. A `collected` count in the runner's `ProfileResult` may be added later if that matters. Closes Q72.
+**Why.** `ProfileResult` holds only `name`, `exit_code` and `failed`, so a runner report cannot tell a zero-test run from a pass. orch is the gatekeeper, and this needs no schema change.
+**Rejected.** b) A `collected` count in the runner's report (BBP schema change), for now.
+**Tag.** [stated] · remind-me: mem_6628b386ecfc441896272edcd8e4db2e
+**Key.** lel:1456:q72-orch-run-collection
+**Source.** Same exchange as D304, item 3 of the recommendation. Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D306. #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed`
+
+**Decision.** This is the re-seed after an intent revision, inside D304's approved seed-task design.
+1. **Parent.** The new seed task opens on the old seed commit. `lens seal` writes the seed task id as a commit trailer. orch authenticates the parent by recomputing its seal from that task's BBP log and requiring its manifest to equal the new `baseline`'s protected tree. With no match there is no parent, and every line needs fresh evidence.
+2. **Lines,** compared by their canonical record `(section, D178 id, text)`, the section being the brief heading (`always`, `never`, `example`, `target`). The section sits beside the D178 id, so D178 references are unchanged. A line whose section or text changed is a changed line and inherits nothing:
+   - An unchanged line inherits the parent's evidence triples if every `(file, id)` is still in the new full listing. Survey posts no claim for it, which refines D300's "one per line" for a re-seed.
+   - Added and changed lines get fresh claims with at least one new id. A changed line's candidate must delete or rewrite the old text's tests.
+   - A removed line gets one retirement claim, whose candidate deletes its tests.
+   - The parent's accepted base-behaviour claims are inherited the same way, by claim id and text, if every `(file, id)` is still listed; their tests are not orphans, and Survey posts no new base-behaviour claims on that re-seed. Dropping one takes a `reversible: false` retirement claim; an inherited id gone without one fails the seal.
+3. **Nano's gate.** Changing or deleting tests at the seed task's base is refused `base_test_changed` unless the claim is `reversible: false` (D86). So changed-line and retirement claims are posted `reversible: false`, and C-R6 sends them to Nano.
+4. **Orphans.** A full-listing id that a seal in the chain added and that is now evidence for no current line or accepted or inherited base-behaviour claim is an orphan and blocks the seal. Ids under `tests/frozen/**` at the first seed task's `baseline` are recorded as `pre_existing`, inherited by re-seeds, need no claim, and must stay listed.
+**Why.** Without inheritance, a re-seed could not meet step 3.4's new-id rule for unchanged lines, and the tests of changed or removed lines would stay in the suite. The recompute needs no stored state or schema, and `base_test_changed` already routes test removal to Nano.
+**Rejected.** Re-claiming every line on a re-seed, which fails the new-id rule. Trusting the commit trailer alone, which anyone with repo write could forge. Deleting old tests without Nano.
+**Tag.** [default] · remind-me: mem_261140d69ff04f8eb756be9e0d882dea
+**Key.** lel:1456:reseed-inheritance
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 thread, answering Codex's P2 finding on PR #2006 head 1f763e2be. D86, D178, D300, D303, D304, D305, addendum C-R6. Numbered at merge (`lel_decisions.py stamp`, #2011). Amended 2026-11-30 after the PR #2006 source review (comment 7289381871): lines and the admission fallback compare section as well as id and text. Amended again after Codex finding 4744437084: accepted base-behaviour evidence is inherited too.
