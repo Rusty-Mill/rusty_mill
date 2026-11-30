@@ -283,7 +283,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_orch | orch-core | Orchestrator domain: goals, task cards, blackboard. Pure, no I/O. |
 | apps | rusty_orch | orch-dispatch | Orchestrator dispatcher: routes task cards to agents and drives a Plan to completion. In-memory, synchronous. |
 | apps | rusty_orch | orch-fs-shell | The fs/shell MCP server for one agent session's root (Let Em Loose #1379): read, list, stat, write and exec over stdio. It confines nothing; running it inside lel-jail as a gateway target is future work. |
-| apps | rusty_orch | orch-jail | The jail spec (jail.json) and \`lel-jail\`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, then confines itself with rusty_sandbox and execs the agent. |
+| apps | rusty_orch | orch-jail | The jail spec (jail.json) and \`lel-jail\`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, enters its own namespaces with only its roots mounted, then confines itself with rusty_sandbox and execs the agent. |
 | apps | rusty_orch | orch-lens | Orchestrator lens runner core: critic lenses over a BBP claims board. Reply protocol, context assembly, tiering, data classes and the money meter. Pure, no I/O. |
 | apps | rusty_orch | orch-ollama | Orchestrator adapter: Agent::Local over the Ollama CLI. Prompt on stdin, one JSON object out. |
 | apps | rusty_orch | orch-openai | Orchestrator adapter: one OpenAI-compatible chat completion over plain HTTP/1.1, to loopback and private addresses only (llama-swap in v0). |
@@ -320,6 +320,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_yirp | sessionmgr-protocol | Wire types shared by the sessionmgr daemon, its workers, and its clients. Serde only, no I/O. |
 | apps | rusty_yirp | sessionmgr-pty | PTY adapter for sessionmgr: hosts a session's process on a real terminal (ConPTY or our own console host on Windows) via rustils' platform Pty capability. |
 | apps | rusty_yirp | sessionmgr-tui | The sessionmgr TUI: a grid of session panes over the daemon's public socket. Depends on sessionmgr-protocol only -- never sessionmgr-proc or sessionmgr-agents -- so a UI that cannot name a process type cannot accidentally spawn one. |
+| tools | lel_e2e | lel_e2e | Let Em Loose #1382 slice 4: end-to-end tests that orch-minted tokens work, and only work, through the real gateway. Test-only; depends on both sides so neither imports the other (D102). |
 | tools | lel_treegen | lel_treegen | Seeded synthetic dedup test tree for Let Em Loose #1319: pure plan, manifest and digest |
 | tools | rusty_baseline | rusty_baseline | Per-product baseline: binary size, dependency closure, clean and incremental build, startup, idle and peak RSS |
 | tools | rusty_boot | rusty_boot | A #![no_std] + alloc sovereign bootstrapper demonstrating kernel-to-application execution without Rust std |
