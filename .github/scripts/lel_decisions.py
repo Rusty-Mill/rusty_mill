@@ -60,6 +60,22 @@ def keys(text: str) -> dict[str, str]:
     return {i: k[1] for i, k in found.items() if k}
 
 
+def pending_errors(text: str) -> list[str]:
+    """Each pending entry must carry exactly its own key, which no other entry uses."""
+    hk, rows = keys(text), ROW.findall(text)
+    used = list(hk.values())
+    errors: list[str] = []
+    for i in dict.fromkeys(r for r in rows if "~" in r):
+        key = i[2:]
+        if i not in hk:
+            errors.append(f"{i} has no **Key.** line")
+        elif hk[i] != key:
+            errors.append(f"{i} has **Key.** {hk[i]}, expected {key}")
+        if used.count(key) > 1:
+            errors.append(f"{i}: key {key} is used by more than one entry")
+    return errors
+
+
 def scope(root: Path = Path(".")) -> list[Path]:
     """The reference scope: the log and every other markdown file beside it."""
     return sorted((root / LOG.parent).rglob("*.md"))
@@ -74,6 +90,7 @@ def check(text: str, final: bool, others: dict[str, str] | None = None,
         errors += [f"duplicate {kind} {i}" for i in sorted(set(ids)) if ids.count(i) > 1]
     errors += [f"{i} has no heading" for i in rows if i not in heads]
     errors += [f"{i} has no index row" for i in heads if i not in rows]
+    errors += pending_errors(text)
     refs = {"DECISIONS.md": PENDING.findall(text), **{n: PENDING.findall(s) for n, s in (others or {}).items()}}
     for name, found in refs.items():
         errors += [f"{name}: {r} has no index row" for r in dict.fromkeys(found) if r not in rows]
@@ -85,6 +102,8 @@ def check(text: str, final: bool, others: dict[str, str] | None = None,
         old, top, bk, hk = set(ROW.findall(base)), max(numbers(base), default=0), keys(base), keys(text)
         errors += [f"{i} is new but not above main's D{top}: unstamp, merge main, stamp"
                    for i in dict.fromkeys(rows) if i not in old and i[1:].isdigit() and int(i[1:]) <= top]
+        errors += [f"{i} is newly numbered but has no **Key.**: it could not be unstamped"
+                   for i in dict.fromkeys(rows) if i not in old and i[1:].isdigit() and i not in hk]
         errors += [f"{i} is {hk.get(i, 'keyless')} here but {k} on main: unstamp, merge main, stamp"
                    for i, k in bk.items() if i in rows and hk.get(i) != k]
     return errors
@@ -119,10 +138,16 @@ def rewrite(root: Path, mapping: dict[str, str], pattern: re.Pattern[str]) -> No
 
 def stamp_tree(root: Path, base: str) -> dict[str, str]:
     """Stamp the scope under `root`; refuses to resume an interrupted stamp from another base."""
-    mapping = stamp((root / LOG).read_text(encoding="utf-8"), base)
-    mark = root / MARK
+    text = (root / LOG).read_text(encoding="utf-8")
+    mapping, mark = stamp(text, base), root / MARK
+    if mark.exists() and not mapping:  # interrupted after the log write: the stamp is complete
+        done = json.loads(mark.read_text(encoding="utf-8"))
+        mark.unlink()
+        return done
     if mark.exists() and json.loads(mark.read_text(encoding="utf-8")) != mapping:
         sys.exit("an interrupted stamp used another base: rerun against that base, or run unstamp")
+    if errors := pending_errors(text):
+        sys.exit("; ".join(errors))
     if not mapping:
         return mapping
     write_atomic(mark, json.dumps(mapping))

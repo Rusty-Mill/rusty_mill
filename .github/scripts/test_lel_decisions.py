@@ -6,8 +6,8 @@ from unittest import mock
 import lel_decisions as d
 
 LOG = "| D1 | a | x |\n| D2 | b | x |\n\n## D1. a\n\n## D2. b\n"
-NEW = ("| D~lel:9:one | c | x |\n| D~lel:9:two.v | e | x |\n\n## D~lel:9:one. c\n"
-       "See D~lel:9:two.v and D1.\n\n## D~lel:9:two.v. e\n")
+NEW = ("| D~lel:9:one | c | x |\n| D~lel:9:two.v | e | x |\n\n## D~lel:9:one. c\n**Key.** lel:9:one\n"
+       "See D~lel:9:two.v and D1.\n\n## D~lel:9:two.v. e\n**Key.** lel:9:two.v\n")
 
 
 class Check(unittest.TestCase):
@@ -44,8 +44,26 @@ class Check(unittest.TestCase):
         self.assertIn("D3 is lel:1:x here but lel:1:y on main: unstamp, merge main, stamp",
                       d.check(mine, True, None, base))
 
+    def test_new_pending_entry_needs_its_own_unique_key(self) -> None:
+        keyless = LOG + "| D~lel:9:a | c | x |\n\n## D~lel:9:a. c\n"
+        self.assertEqual(d.check(keyless, False), ["D~lel:9:a has no **Key.** line"])
+        wrong = keyless + "**Key.** lel:9:b\n"
+        self.assertEqual(d.check(wrong, False), ["D~lel:9:a has **Key.** lel:9:b, expected lel:9:a"])
+        dup = LOG + "| D~lel:9:a | c | x |\n\n## D~lel:9:a. c\n**Key.** lel:9:a\n\n## D2. b\n**Key.** lel:9:a\n"
+        self.assertIn("D~lel:9:a: key lel:9:a is used by more than one entry", d.check(dup, False))
+
+    def test_newly_numbered_keyless_rejected_historical_keyless_kept(self) -> None:
+        base = LOG
+        self.assertEqual(d.check(LOG, True, None, base), [])  # D1, D2 are keyless history
+        new = LOG + "| D3 | n | x |\n\n## D3. n\n"
+        self.assertEqual(d.check(new, True, None, base),
+                         ["D3 is newly numbered but has no **Key.**: it could not be unstamped"])
+        keyed_base = LOG + "| D3 | y | x |\n\n## D3. y\n**Key.** lel:1:y\n"
+        self.assertIn("D3 is keyless here but lel:1:y on main: unstamp, merge main, stamp",
+                      d.check(new, True, None, keyed_base))
+
     def test_stale_stamp_against_base(self) -> None:
-        mine = LOG + "| D3 | mine | x |\n\n## D3. mine\n"
+        mine = LOG + "| D3 | mine | x |\n\n## D3. mine\n**Key.** lel:1:mine\n"
         self.assertEqual(d.check(mine, True, None, LOG), [])
         self.assertIn("D3 is new but not above main's D4: unstamp, merge main, stamp",
                       d.check(mine, True, None, LOG + "| D4 | y | x |\n"))
@@ -69,7 +87,7 @@ class Stamp(unittest.TestCase):
         root = self.tree()
         d.stamp_tree(root, LOG)
         log = (root / d.LOG).read_text()
-        self.assertIn("## D3. c\nSee D4 and D1.", log)
+        self.assertIn("## D3. c\n**Key.** lel:9:one\nSee D4 and D1.", log)
         self.assertEqual((root / d.LOG.parent / "1236/NOTE.md").read_text(), "cites D4\n")
         self.assertEqual(d.check(log, True), [])
 
@@ -108,13 +126,31 @@ class Stamp(unittest.TestCase):
     def test_unstamp_after_finished_stamp_then_restamp_over_a_moved_main(self) -> None:
         root = self.tree()
         d.stamp_tree(root, LOG)
-        self.assertEqual(d.unstamp_tree(root, LOG), {})  # keyless entries cannot be traced back: nothing is guessed
+        self.assertEqual(d.unstamp_tree(root, LOG), {"D3": "D~lel:9:one", "D4": "D~lel:9:two.v"})
+        self.assertEqual((root / d.LOG).read_text(), LOG + NEW)
         keyed = ("| D~lel:9:one | c | x |\n\n## D~lel:9:one. c\n**Key.** lel:9:one\nSee D~lel:9:one.\n")
         (root / d.LOG).write_text(LOG + keyed)
         d.stamp_tree(root, LOG)
         self.assertEqual(d.unstamp_tree(root, LOG), {"D3": "D~lel:9:one"})
         self.assertIn("See D~lel:9:one.", (root / d.LOG).read_text())
         self.assertEqual(d.stamp_tree(root, LOG + "| D3 | main | x |\n"), {"D~lel:9:one": "D4"})
+
+    def test_stamp_refuses_a_keyless_pending_entry_before_writing(self) -> None:
+        root = self.tree()
+        (root / d.LOG).write_text(LOG + NEW.replace("**Key.** lel:9:one\n", ""))
+        with self.assertRaises(SystemExit):
+            d.stamp_tree(root, LOG)
+        self.assertFalse((root / d.MARK).exists())
+        self.assertIn("D~lel:9:two.v", (root / d.LOG.parent / "1236/NOTE.md").read_text())
+
+    def test_interruption_after_the_log_write_is_recognised_as_complete(self) -> None:
+        root = self.tree()
+        with mock.patch.object(Path, "unlink", side_effect=OSError("killed")), self.assertRaises(OSError):
+            d.stamp_tree(root, LOG)
+        self.assertTrue((root / d.MARK).exists())
+        self.assertEqual(d.stamp_tree(root, LOG), {"D~lel:9:one": "D3", "D~lel:9:two.v": "D4"})
+        self.assertFalse((root / d.MARK).exists())
+        self.assertEqual(d.check((root / d.LOG).read_text(), True), [])
 
     def test_nothing_pending_is_a_noop(self) -> None:
         self.assertEqual(d.stamp(LOG, LOG), {})
