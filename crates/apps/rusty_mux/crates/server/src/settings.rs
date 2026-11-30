@@ -80,9 +80,8 @@ pub(crate) fn read(base: &Config, when: When) -> Result<Config, String> {
     };
     let text = match bounded(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound && when == When::Start => {
-            return Ok(base.clone());
-        }
+        // A missing file at start is an empty one, so an overlay alone still applies.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && when == When::Start => "{}".into(),
         Err(err) => return Err(format!("{}: {err}", path.display())),
     };
     let text = layered(path, &text)?;
@@ -215,6 +214,15 @@ mod tests {
         assert_eq!(both.cwd, PathBuf::from("/"));
         assert_eq!(both.program, "/bin/zsh");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A missing file at start with an overlay beside it: the overlay applies.
+        std::fs::write(dir.join("overlay.json"), r#"{"server":{"cwd":"/"}}"#).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            read(&base(Some(file.clone())), When::Start).unwrap().cwd,
+            PathBuf::from("/")
+        );
+        assert!(read(&base(Some(file.clone())), When::Reload).is_err());
+        std::fs::write(&file, text).unwrap();
         // A bad overlay is refused and names its file.
         std::fs::write(dir.join("overlay.json"), "{").unwrap();
         let err = read(&base(Some(file)), When::Reload).unwrap_err();
