@@ -2750,7 +2750,7 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 
 ## D~lel:1354:orch-store-segments-plan-approved. #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2)
 
-**Decision.** Nano approves `1354-orch-store-segments-plan.md` (PR #2019) as recommended. Option A: "Plan approved (D25), the two rusty_orch store commands allowed (E1), and the legacy fold allowed if Q79 finds the file (E2). Code still waits on phase 3 and phase M."
+**Decision.** Nano approves `1354-orch-store-segments-plan.md` (PR #2019) as recommended. Option A: "Plan approved (D25), the two rusty_orch store commands allowed (E1), and the legacy fold allowed if Q77 finds the file (E2). Code still waits on phase 3 and phase M." (The card said Q77; that question is now Q79, renumbered because Q77 was taken by other PRs.)
 1. **D25.** The plan is approved, and #1354 code may start once its dependencies land: #1647, #1648 and #1649 (paged phase 3) and #1112 (phase M).
 2. **E1.** Two new public commands are allowed: `rusty_orch store migrate --state <dir> --to <dir>` and `rusty_orch store rollback --state <dir> --to <dir>`. The approval covers these two only. Any other new `rusty_orch` command or flag is still ask-first (D199).
 3. **E2.** If Q79 finds a v1 `assignments.mmap` in a real orch state directory, the legacy fold (D~lel:1354:orch-store-segments-plan-defaults, point 2) may merge and may run on that state. The fold renames the v1 file and never deletes it. If Q79 finds no such file, the retire PR only drops the read-through and refuses directories that still hold the file.
