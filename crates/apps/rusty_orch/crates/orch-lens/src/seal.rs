@@ -46,8 +46,8 @@ pub enum Standing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
     pub id: ArtId,
-    /// The candidate the diff was first stored with.
-    pub owner: MsgId,
+    /// The candidate artifact the diff was first stored with.
+    pub owner: ArtId,
     /// The paths it adds, changes or deletes.
     pub paths: Vec<String>,
 }
@@ -55,7 +55,7 @@ pub struct Diff {
 /// A claim's current candidate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cand {
-    pub id: MsgId,
+    pub id: ArtId,
     /// The commit the candidate was built on.
     pub base: String,
     /// In the candidate's own list order.
@@ -76,8 +76,8 @@ pub struct Claim {
 pub struct Plan {
     /// The shared base of every accepted candidate.
     pub baseline: String,
-    /// `(claim, candidate)`, ascending by claim id.
-    pub picks: Vec<(MsgId, MsgId)>,
+    /// `(claim, candidate artifact)`, ascending by claim id.
+    pub picks: Vec<(MsgId, ArtId)>,
     /// Each diff once, in apply order.
     pub diffs: Vec<ArtId>,
     /// Lines Nano dropped, reported as uncovered.
@@ -461,7 +461,7 @@ mod tests {
             sort,
             standing: Standing::Accepted,
             candidate: Some(Cand {
-                id: MsgId(cand),
+                id: ArtId(cand),
                 base: "b0".to_owned(),
                 diffs,
             }),
@@ -471,7 +471,7 @@ mod tests {
     fn diff(id: u64, owner: u64, path: &str) -> Diff {
         Diff {
             id: ArtId(id),
-            owner: MsgId(owner),
+            owner: ArtId(owner),
             paths: vec![path.to_owned()],
         }
     }
@@ -515,7 +515,7 @@ mod tests {
     fn the_plan_orders_claims_and_applies_each_diff_once() {
         let p = plan(&brief(), &board(), &frozen).unwrap();
         assert_eq!(p.baseline, "b0");
-        assert_eq!(p.picks, [(MsgId(10), MsgId(20)), (MsgId(11), MsgId(21))]);
+        assert_eq!(p.picks, [(MsgId(10), ArtId(20)), (MsgId(11), ArtId(21))]);
         assert_eq!(p.diffs, [ArtId(30), ArtId(31)]);
         assert!(p.uncovered.is_empty());
     }
