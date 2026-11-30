@@ -63,9 +63,14 @@ pub struct Line {
 }
 
 impl Line {
+    /// The sha256 hex of the id, as [`line_of`] reads it back.
+    pub fn hash(&self) -> String {
+        Sha256::of(self.id.as_bytes()).hex()
+    }
+
     /// The ref fragment that names this line: `line/<sha256 hex of the id>`.
     pub fn fragment(&self) -> String {
-        format!("{LINE}{}", Sha256::of(self.id.as_bytes()).hex())
+        format!("{LINE}{}", self.hash())
     }
 }
 
@@ -139,6 +144,11 @@ pub fn line_of(r: &Ref) -> Option<&str> {
         } => f.strip_prefix(LINE),
         _ => None,
     }
+}
+
+/// Is `r` a base-behaviour file ref (`base/<path>`)?
+pub fn is_base(r: &Ref) -> bool {
+    matches!(r, Ref::Art { fragment: Some(f), .. } if f.starts_with(BASE))
 }
 
 /// The part of a claim both sorts share.
@@ -320,7 +330,7 @@ pub struct Task<'a> {
     /// The current brief artifact, which every ref names.
     pub brief: ArtId,
     pub lines: &'a [Line],
-    /// Line fragments (`line/<hex>`, as [`line_of`] gives the hex) already
+    /// Line hashes ([`Line::hash`], as [`line_of`] reads them) already
     /// on a Survey claim in this task, in any state.
     pub covered: &'a BTreeSet<String>,
     /// The task has a `baseline` and no base-behaviour claim yet.
@@ -345,9 +355,7 @@ pub fn plan(reply: &Reply, task: Task, exists: &dyn Fn(&str) -> bool) -> Plan {
             out.log.push(format!("line {}: no such line", c.line));
             continue;
         };
-        let fragment = line.fragment();
-        let hex = &fragment[LINE.len()..];
-        if task.covered.contains(hex) {
+        if task.covered.contains(&line.hash()) {
             out.log.push(format!("line {}: already surveyed", c.line));
             continue;
         }
@@ -358,13 +366,12 @@ pub fn plan(reply: &Reply, task: Task, exists: &dyn Fn(&str) -> bool) -> Plan {
         }
         let refs = vec![Ref::Art {
             id: task.brief,
-            fragment: Some(fragment),
+            fragment: Some(line.fragment()),
         }];
         out.posts.push(claim(&c.shape, refs));
     }
     for n in (1..=task.lines.len()).filter(|n| !posted.contains(n)) {
-        let hex = &task.lines[n - 1].fragment()[LINE.len()..];
-        if !task.covered.contains(hex) {
+        if !task.covered.contains(&task.lines[n - 1].hash()) {
             out.log
                 .push(format!("line {n}: missing; the next run fills it"));
         }
@@ -525,6 +532,13 @@ mod tests {
         };
         assert_eq!(line_of(&r), Some(&f[5..]));
         assert_eq!(line_of(&Ref::art(ArtId(3))), None);
+        assert!(!is_base(&r));
+        let b = Ref::Art {
+            id: ArtId(3),
+            fragment: Some("base/src/a.rs".to_owned()),
+        };
+        assert!(is_base(&b));
+        assert_eq!(line_of(&b), None);
     }
 
     fn item(line: usize, domain: &str) -> String {
@@ -691,7 +705,7 @@ mod tests {
     #[test]
     fn covered_doubled_and_missing_lines_are_logged_not_posted() {
         let lines = task_lines();
-        let covered: BTreeSet<String> = [lines[0].fragment()[5..].to_owned()].into();
+        let covered: BTreeSet<String> = [lines[0].hash()].into();
         let r = reply(&[(1, "a"), (2, "a"), (2, "b")], vec![]);
         let p = plan(&r, task(&lines, &covered, false), &|_| true);
         assert_eq!(p.posts.len(), 1);
@@ -711,7 +725,7 @@ mod tests {
     #[test]
     fn base_claims_wait_for_a_baseline_and_none_yet() {
         let lines = task_lines();
-        let all: BTreeSet<String> = lines.iter().map(|l| l.fragment()[5..].to_owned()).collect();
+        let all: BTreeSet<String> = lines.iter().map(|l| l.hash()).collect();
         let r = reply(&[], vec![base_claim_of(&["src/a.rs"])]);
         let p = plan(&r, task(&lines, &all, false), &|_| true);
         assert!(p.posts.is_empty());
@@ -721,7 +735,7 @@ mod tests {
     #[test]
     fn base_claims_cite_their_files_and_are_capped() {
         let lines = task_lines();
-        let all: BTreeSet<String> = lines.iter().map(|l| l.fragment()[5..].to_owned()).collect();
+        let all: BTreeSet<String> = lines.iter().map(|l| l.hash()).collect();
         let long = format!("src/{}.rs", "x".repeat(FRAGMENT_CAP));
         let r = reply(
             &[],

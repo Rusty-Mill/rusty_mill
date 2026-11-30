@@ -282,6 +282,7 @@ Precise contracts used by this guide:
 | D~lel:1456:survey-line-ids-and-reply | #1456: Survey intent-line ids, line refs and reply shape | [default] 2026-11-30 (#1456) |
 | D~lel:1456:intent-lens-config | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
 | D~lel:1456:survey-provider-split | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D275) | [stated] 2026-11-30 (#1456) |
+| D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2861,3 +2862,12 @@ This narrows D275's rule that Survey's providers must be CLI ones (approved with
 **Tag.** [stated] · remind-me: mem_be8406f450d64ef598b6f515088182ca
 **Key.** lel:1456:survey-provider-split
 **Source.** Nano tapped option B "Split: brief-only call may be local" ("The intent-line call (brief only) may use local models; the base-behaviour call with read-only tools stays CLI only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PX7tEY166Qv2t1k7129U3u` ("Which providers may the Survey lens use for intent-line seeding?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GM8xyox4zXHERSmPVNvhV5` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D281 and D290), at 2026-11-30T19:15:16Z. Read by the expert. Narrows D275; relates to D134, D295, D~lel:1456:survey-line-ids-and-reply.
+
+## D~lel:1456:survey-base-tree-read. #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout
+
+**Decision.** Build detail inside D276 and D~lel:1456:survey-provider-split. The Survey base-behaviour call reads the base tree from a temporary detached worktree of `baseline` in `--repo` (`git worktree add --detach`, under the orch state dir, removed afterwards), the way the alien pass builds its trees (D99). `baseline` must be a full lowercase commit id present in `--repo`; otherwise the base call is skipped and logged, and the intent-line call is unaffected. A file named in the reply must be a blob at `baseline` (`git cat-file -t <baseline>:<path>` is `blob`), or it is dropped (D~lel:1456:survey-line-ids-and-reply item 4).
+**Why.** A HEAD check does not catch uncommitted changes in the checkout, so the tools could read files that are not the base. A worktree at the pinned commit reads exactly the base, follows the alien precedent and leaves the operator's checkout alone.
+**Rejected.** Requiring `--repo` HEAD == `baseline`. `git cat-file -e`, which also accepts directories.
+**Tag.** [default] · remind-me: mem_52fb59b002be4255908918c2a7875d16
+**Key.** lel:1456:survey-base-tree-read
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 2 build question. D97, D99, D276.

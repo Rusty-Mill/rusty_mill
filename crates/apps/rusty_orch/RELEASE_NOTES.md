@@ -4,6 +4,18 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Survey pass in lens run
+**2026-11-30**
+
+- With a `survey` entry in the lens config, `lens run` first seeds one
+  claim per intent line not seeded yet and, with `--baseline`, a few claims
+  on what the base code already does, read from a clean checkout of that
+  commit.
+- Known limitations: `--baseline` is typed by the operator until BBP can
+  report it; the Survey prompt ships in a later slice.
+
+---
+
 ## Survey lens config and core
 **2026-11-30**
 
