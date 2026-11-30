@@ -5558,6 +5558,7 @@ mod client {
             );
         }
 
+        #[cfg(unix)]
         #[test]
         fn a_refused_touched_asks_touched_by_when_attribution_is_on() {
             let (mut app, _inbox, far) = app(None);
