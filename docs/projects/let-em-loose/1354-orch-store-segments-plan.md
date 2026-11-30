@@ -76,6 +76,9 @@ Each slice is one PR with a change fragment.
    - Shipping these before the switch lets the operator rehearse on a copy (§6 step 3) with a binary
      that still runs the old layout.
    - Tests: PAGED-T7 on orch-store's shapes, every table populated, the legacy file present and absent.
+     A crash test, not only a process kill, covers marker durability. It uses the engine's
+     `test_support::Fault::SkipDirSync` (PAGED-T2): if the directory sync after writing the marker is
+     dropped, the command must not go on to create table files.
      A held `<state>/lock` makes the command fail with `Locked`. `dst` that exists and is not empty is
      refused. A half-migrated directory (killed before the marker is removed) is refused as a target and
      as a source by `migrate` and `rollback`, and by `Store::open` and each static reader in both
@@ -110,7 +113,9 @@ Each slice is one PR with a change fragment.
    recovery. A table with no file is skipped and `D` gets an empty one. Slice 1's fold runs here, under
    the same lock, if `S` still has the legacy file. This is the only write to `S`, and it changes no
    record.
-4. Write `D/migrating`. While it exists, no build's `Store::open` opens `D`.
+4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is
+   therefore durable before any partial table can be. While it exists, no entry point opens `D`.
+   `rollback` follows the same order.
 5. For each of the 11 tables: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
 6. Sync `D`, write `D/migration.json` (source path, per-table counts, binary version), remove
@@ -147,9 +152,11 @@ existing drain-then-flip order in `1092-deploy-layout.md`:
 1. **Drain.** No open tasks (`bbp inbox`); `rusty_orch run --cancel <reason>` for any left over. No
    `rusty_orch` process running.
 2. **Back up.** `cp -a /srv/lel/orch-state /srv/lel/orch-state.bak-<date>`. This copy is never touched.
-3. **Rehearse** on the backup with the slice 3 build:
-   `rusty_orch store migrate --state /srv/lel/orch-state.bak-<date> --to /tmp/orch-rehearsal` and check
-   the report. Delete `/tmp/orch-rehearsal`.
+3. **Rehearse** on a throwaway copy of the backup, never on the backup itself, because the source
+   clean-close and the legacy fold write to the source. Use the slice 3 build:
+   `cp -a /srv/lel/orch-state.bak-<date> /tmp/orch-rehearsal-src`, then
+   `rusty_orch store migrate --state /tmp/orch-rehearsal-src --to /tmp/orch-rehearsal` and check the
+   report. Delete both `/tmp` directories.
 4. **Migrate:**
    `rusty_orch store migrate --state /srv/lel/orch-state --to /srv/lel/orch-state.segments`.
 5. **Swap:** `mv /srv/lel/orch-state /srv/lel/orch-state.map-<date>` then
