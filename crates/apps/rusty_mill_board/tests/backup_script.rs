@@ -428,3 +428,18 @@ fn a_staging_directory_with_the_right_count_but_the_wrong_names_never_prunes() {
         "every off-host copy survives"
     );
 }
+
+#[test]
+fn a_missing_marker_file_is_refused_and_a_present_one_ships() {
+    let rig = Rig::new();
+    snap(&rig, 1);
+    let marker = rig.root.join(".beast-share");
+    let env = [("MILL_BOARD_BACKUP_REQUIRE_FILE", marker.to_str().expect("utf-8"))];
+    let out = rig.run("ship", 1, None, &env);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not the expected share"));
+    assert!(!dest_host(&rig).exists(), "nothing shipped");
+    fs::write(&marker, "").expect("marker");
+    ok(&rig.run("ship", 1, None, &env));
+    assert!(!pairs(&dest_host(&rig)).is_empty(), "shipped once the marker exists");
+}
