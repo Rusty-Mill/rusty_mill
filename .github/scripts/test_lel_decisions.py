@@ -50,7 +50,10 @@ class Check(unittest.TestCase):
         wrong = keyless + "**Key.** lel:9:b\n"
         self.assertEqual(d.check(wrong, False), ["D~lel:9:a has **Key.** lel:9:b, expected lel:9:a"])
         dup = LOG + "| D~lel:9:a | c | x |\n\n## D~lel:9:a. c\n**Key.** lel:9:a\n\n## D2. b\n**Key.** lel:9:a\n"
-        self.assertIn("D~lel:9:a: key lel:9:a is used by more than one entry", d.check(dup, False))
+        self.assertIn("key lel:9:a is used by D2, D~lel:9:a", d.check(dup, False))
+        old = LOG.replace("## D1. a\n", "## D1. a\n**Key.** lel:1:old\n")
+        both = old + "| D3 | n | x |\n\n## D3. n\n**Key.** lel:1:old\n"
+        self.assertEqual(d.check(both, True, None, old), ["key lel:1:old is used by D1, D3"])
 
     def test_newly_numbered_keyless_rejected_historical_keyless_kept(self) -> None:
         base = LOG

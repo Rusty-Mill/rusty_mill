@@ -61,18 +61,16 @@ def keys(text: str) -> dict[str, str]:
 
 
 def pending_errors(text: str) -> list[str]:
-    """Each pending entry must carry exactly its own key, which no other entry uses."""
+    """Each pending entry must carry exactly its own key; no two entries share a key."""
     hk, rows = keys(text), ROW.findall(text)
-    used = list(hk.values())
-    errors: list[str] = []
+    errors = [f"key {k} is used by {', '.join(i for i, v in hk.items() if v == k)}"
+              for k in dict.fromkeys(hk.values()) if list(hk.values()).count(k) > 1]
     for i in dict.fromkeys(r for r in rows if "~" in r):
         key = i[2:]
         if i not in hk:
             errors.append(f"{i} has no **Key.** line")
         elif hk[i] != key:
             errors.append(f"{i} has **Key.** {hk[i]}, expected {key}")
-        if used.count(key) > 1:
-            errors.append(f"{i}: key {key} is used by more than one entry")
     return errors
 
 
