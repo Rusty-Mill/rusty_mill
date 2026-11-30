@@ -1,5 +1,5 @@
 //! The Survey lens's pure core (#1456, D299, D300, D302,
-//! D~lel:1456:survey-line-ids-and-reply): seed claims for a task, one per
+//! D311): seed claims for a task, one per
 //! intent line and, with a `baseline`, a few that state what the base code
 //! already does.
 //!
