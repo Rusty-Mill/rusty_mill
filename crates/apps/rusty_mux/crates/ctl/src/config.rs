@@ -212,6 +212,33 @@ pub(crate) fn overlay_lines(keys: &[String], json: bool) -> String {
     keys.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
+/// Whether `a` and `b` are one file: the same path, or the same file by
+/// canonical path (links and `..`) when both exist.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// `text` as the file `path`, whole or not at all: written to a temporary
+/// file of its own (exclusive, so concurrent writers never share one),
+/// then renamed over it. Two writers race to last-wins, never to a mix.
+fn publish(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        // Best effort: the error being returned is the one that matters.
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// Writes the overlay `text` beside the config: whole or not at all, and
 /// only after the config it makes checks. The user's own file is never
 /// opened for writing.
@@ -224,10 +251,13 @@ pub(crate) fn write_overlay(config: Option<&Path>, text: &str) -> Result<(), Str
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    if same_file(file, &path) {
+        return Err(format!(
+            "{}: the overlay is the config file; set RUSTY_MUX_OVERLAY to another file",
+            path.display()
+        ));
+    }
+    publish(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -361,6 +391,33 @@ mod tests {
         write_overlay(path, &rusty_mux_script::overlay::reset(&one, None).unwrap()).unwrap();
         assert_eq!(load_layered(path).unwrap().declared.home, None);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_overlay_that_is_the_config_file_is_refused_and_nothing_is_lost() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-alias-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A config file that is itself called overlay.json.
+        let file = dir.join("overlay.json");
+        std::fs::write(&file, CONFIG).unwrap();
+        let err = write_overlay(Some(&file), "{}").unwrap_err();
+        assert!(err.contains("is the config file"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), CONFIG);
+        // No stray temporary file either.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn publishing_leaves_no_temporary_file_behind() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-publish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("overlay.json");
+        publish(&path, "{\"a\":1}").unwrap();
+        publish(&path, "{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":2}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
