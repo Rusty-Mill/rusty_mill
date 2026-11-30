@@ -284,6 +284,7 @@ Precise contracts used by this guide:
 | D~lel:1456:survey-provider-split | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D275) | [stated] 2026-11-30 (#1456) |
 | D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D~lel:1456:baseline-skip-matching | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
+| D~lel:1456:seal-output-and-admission | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2881,3 +2882,16 @@ This narrows D275's rule that Survey's providers must be CLI ones (approved with
 **Tag.** [default] · remind-me: mem_cc00296baaf54724b748e3a731d31b52
 **Key.** lel:1456:baseline-skip-matching
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 2. D290, D295; `rusty_bbp_host/src/baseline.rs`, `profiles.rs`.
+
+## D~lel:1456:seal-output-and-admission. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
+
+**Decision.** Build detail inside D295 to D297.
+1. `lens seal` prints the seal report and manifest as JSON and stores nothing in orch-store or BBP. The seed commit carries the seed task id as a trailer (D297). Every later check (design-builder admission, a re-seed's parent) recomputes the seal from that task's BBP log.
+2. The seal takes the seed task's `baseline` from its accepted candidates' `base`. The host holds that equal to the pinned baseline when `protected` is set (addendum § Protected test paths). Differing bases fail closed.
+3. Design-builder admission is a precondition in `rusty_orch builder` (`builder/live.rs`), checked before the pure `orch_lens::builder::admit`, which is unchanged (no new `Refusal` variant). It applies to builders on claims outside the `tests` domain; tests-claim builders (seed work) skip it. A failure is reported as `intent_unsealed`, or as the seal failure, in orch's admission report.
+4. Admission needs the real task's pinned baseline before any candidate exists, so it waits on a verified baseline lookup (the open `bbp baseline` escalation). An operator-stated baseline must not feed this gate. Until then the lookup sits behind a seam that is faked in tests, and the gate is not enabled.
+**Why.** The design says no orch-store schema, and D297 already authenticates seals by recomputing them from BBP. Keeping `admit` pure and unchanged avoids an orch-lens API change. Candidate `base` is enforced by the host, so the seal needs no lookup; admission before any candidate does.
+**Rejected.** An orch-store seal record. A new `Refusal` variant in orch-lens. Trusting an operator-stated baseline at admission.
+**Tag.** [default] · remind-me: mem_5d100b7c791947129d4814de9ce389b3
+**Key.** lel:1456:seal-output-and-admission
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 3. D295, D296, D297; `rusty_bbp/src/record.rs` (`Candidate.base`); `orch-lens/src/builder.rs`; `rusty_orch/src/builder/live.rs`.
