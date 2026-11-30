@@ -122,6 +122,12 @@ impl State {
             grid.resize(cols, rows);
         }
         let before = revive.before;
+        if before
+            .as_ref()
+            .is_some_and(|b| b.program == super::REPLAY_PROGRAM)
+        {
+            return Err("an archive replay is not kept across a restart; replay it again".into());
+        }
         let already = before.as_ref().is_some_and(|b| b.read_only);
         if !already {
             // What the marker scrolls out of a full scrollback goes to the
@@ -196,7 +202,9 @@ impl State {
         let seq = self.history.cursor().seq;
         let mut screens = Vec::new();
         for (block, rt) in &mut self.blocks {
-            if !rt.unsaved {
+            // A replay's screen is its archive record's, which stays out of
+            // the sessions store (D339).
+            if !rt.unsaved || rt.replay.is_some() {
                 continue;
             }
             match rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser) {
