@@ -4,6 +4,17 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## lens intent
+**2026-11-30**
+
+- `rusty_orch lens intent` suggests which claims and domains a draft
+  intent revision affects and prints the `bbp human ... intent` command
+  for Nano to run or edit. It posts nothing.
+- Known limitations: the suggestion is not shown in the Mill Board inbox
+  (Q71); the Intent prompt ships in a later slice.
+
+---
+
 ## Survey pass in lens run
 **2026-11-30**
 
