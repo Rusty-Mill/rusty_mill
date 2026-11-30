@@ -3,18 +3,20 @@
 Status: design, awaiting Nano's approval. No code before it (D25).
 Card: Mill Board #1456 (`bbp_factory`), split from #758 item 4 (D128). D62 approved the two
 lens kinds only; this document is their behaviour. Released by D164 (freeze lifted).
-Defaults recorded as D275-D277 and Q71; one question for Nano below.
+Defaults recorded as D275-D277, Q71 and Q72. Nano chose Survey for greenfield seeding too (D281).
 
 ## Gap
 
+- **Seeding.** The approved #600 design (D66, `600-builder-session-design.md` §3) seeds one claim
+  per intent line before design starts, but no lens does it yet. Survey does, on every task (D281).
 - **Brownfield.** `bbp open --base` pins a green baseline (D62, D86), but nothing writes down
   what the existing code already does. Builders can break unstated behaviour that no frozen test
-  covers. The Survey lens states that behaviour as claims, so it gets scored, tested and held.
+  covers. Survey also states that behaviour as claims, so it gets scored, tested and held.
 - **Intent revisions.** `bbp human intent --brief F --claims … --domains …` reopens the claims an
   intent change affects (D59). Nano picks `affects` by hand from the claim list. The Intent lens
   suggests it; Nano still states it (Q3).
 
-## Survey lens (D275, D276)
+## Survey lens (D275, D276, D281)
 
 **Config.** One optional top-level entry in the lens config, like `alien` (D78, D99):
 
@@ -25,28 +27,36 @@ Defaults recorded as D275-D277 and Q71; one question for Nano below.
 No lens `kind` key (GOLDFISH-REVIEW M6): Survey is a pass outside the scheduler, so it never
 enters `lens_states`. Its `id` is its own BBP role, distinct from every ordinary lens id.
 
-**Trigger.** `rusty_orch lens run --survey` (off by default) runs one Survey pass before the
-ordinary passes, and only when the task's frozen profile set names a `baseline`. It is skipped
-when the task already holds a claim authored by the survey role, so it runs once per task with
-no orch-store record.
+**Trigger.** When the `survey` entry is configured, `rusty_orch lens run` runs one Survey pass on
+every task, before the ordinary passes. There is no flag. Once per task, judged from BBP with no
+orch-store record: a rerun posts only for intent lines that have no survey claim yet, and
+base-behaviour claims only when the task has none.
 
-**Input.** The base tree at `baseline`, read-only tools, plus the brief. A cloud provider reads
+**Input.** The frozen brief, always. With a `baseline`, also the base tree at that commit, read
+with read-only tools. A cloud provider reads
 only the filtered view (D138); `sensitive` stays local (D59). Taint applies as for any lens: each
 post's class is the maximum of its domain's class and the highest class in its context.
 
-**Output.** Up to `max_claims` ordinary claims (extra replies are dropped and logged):
+**Output.** Ordinary claims with no `answers` (optional in BBP), in two sorts:
 
-| Field | Value |
-|---|---|
-| `answers` | none (optional in BBP) |
-| `domains` | `tests` plus the code-area domain |
-| text | one observable behaviour of the base at `baseline` |
-| `refs` | the files it was read from (D149) |
+| | Intent-line claims | Base-behaviour claims |
+|---|---|---|
+| When | every task | only with a `baseline` |
+| How many | exactly one per `always`/`never`/`example`/target line (D178's line identity) | up to `max_claims`, default 10; extras dropped and logged |
+| `domains` | `tests` plus the line's domain | `tests` plus the code-area domain |
+| text | the line, stated as testable behaviour; `reversible` set per line | one observable behaviour of the base at `baseline` |
+| `refs` | the brief and the line | the files it was read from (D149) |
+
+Intent-line claims are not capped: the frozen intent already bounds them, and a cap would drop
+lines silently. A line the reply misses or doubles is logged, and the next run fills it. A task's
+Survey total is at most its intent lines plus `max_claims`.
 
 Survey posts no evidence and no tests. Review lenses score its claims like any other, and it never
-reviews its own (D34). Characterisation tests arrive as builder candidates on those `tests` claims,
-through the protected-path exemption and the non-author support rule (D37). The holdout suite is
-not touched (D261, D264).
+reviews its own (D34). Tests arrive as builder candidates on those `tests` claims, through the
+protected-path exemption and the non-author support rule (D37). For the intent-line claims these
+are #600's visible `suite:*` tests. #600 §2 freezes `suite:*` at open, so the interim is that the
+`suite:*` profiles freeze a command over `tests/frozen/**` and the files arrive on accepted
+`tests` claims before design candidates (Q72). The holdout suite is not touched (D261, D264).
 
 **Cost.** Every call goes through the meter, the task ceilings and the breaker (observe, D86).
 Default providers are local; a paid provider needs Nano's yes (D134).
@@ -75,26 +85,18 @@ without Nano.
 
 ## Needs Nano's approval
 
-1. **This design**, including the two new CLI surfaces: `lens run --survey` and `lens intent`.
-2. **Greenfield seeding (conflict with #600).** The approved #600 design (D66,
-   `600-builder-session-design.md` §2-§3) says a "Survey/Intent lens" seeds one claim per intent
-   `always`/`never`/`example`/target line and writes the `suite:*` tests, on every task. The card
-   gives Survey brownfield only. Which lens seeds greenfield?
-   - **a) (recommended)** Survey seeds both: one claim per intent line on every task, plus
-     base-behaviour claims when a `baseline` exists. `suite:*` files come from builders on those
-     `tests` claims, before design candidates. Keeps D66's seed step without a third lens; a lens
-     cannot write files, so this is the existing path.
-   - b) Survey is brownfield-only, as the card says; #600's intent-line seed and `suite:*` move to
-     a new card.
-   - c) The Intent lens also seeds greenfield; Survey stays brownfield.
-
-   With a), the trigger becomes "once per task" instead of "once per brownfield task", and the
-   default cap rises to cover the intent lines (proposed: intent lines + 10).
+1. **This design**, including the new `lens intent` CLI surface and the `survey` config entry
+   that turns the pass on inside `lens run`.
+2. ~~Greenfield seeding.~~ **Answered (D281):** Survey seeds both, one claim per intent line on
+   every task plus base-behaviour claims when a `baseline` exists (Nano, decision card,
+   2026-11-30). The trigger and cap above follow it (D275, D276). How the seeded tests become the
+   frozen `suite:*` set stays open as Q72, with interim a) above.
 
 ## Build slices (after approval)
 
 1. `orch-lens`: `survey` config parse + validation, claim-shape check, cap. Pure, unit tested.
-2. `rusty_orch lens run --survey`: the pass, the once-per-task check against BBP, meter wiring.
+2. `rusty_orch lens run` Survey pass: intent-line enumeration, the per-line once-per-task check
+   against BBP, meter wiring.
    Test against a scripted provider (no paid API).
 3. `rusty_orch lens intent`: context assembly, suggestion parse, printed line. Scripted-provider
    test; golden for the printed command.
