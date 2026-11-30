@@ -22,8 +22,8 @@ principal on the server, with no password and no manual allowlist edit.
 ## Proposed design
 
 1. **Pairing token (P1).** `rusty-mux-ctl pair NAME --for PRINCIPAL [--ttl 5m]` (`PRINCIPAL` is `ts:LOGIN` or `ts-node:NAME`, required) makes a random 256-bit
-   token, keeps only its SHA-256, name, the expected principal, expiry and a `once` flag in a pairing file beside
-   the token file (0600, atomic rename, same module `rusty_mux_script::token`). Default
+   token, keeps only its SHA-256, name, the expected principal, expiry and a `once` flag in the one pairing state file
+   (P5; 0600, same module `rusty_mux_script::token`). Default
    lifetime 5 minutes, at most 1 hour. It is printed once, never logged.
 2. **QR payload (P2).** `rustymux://pair?h=HOST:PORT&t=BASE64URL` plus, on a TLS listener,
    `&f=<cert SHA-256>` so the phone pins on first use (D235). About 100 bytes: QR version 6,
@@ -55,25 +55,29 @@ principal on the server, with no password and no manual allowlist edit.
    5-minute hold. `rusty-mux-ctl pair list|revoke NAME` shows pending tokens; `paired
    list|revoke NAME` removes a paired principal's allowlist line (every device of that login), and a SIGHUP reload closes
    its connections (as for any allowlist change).
-5. **Allowlist file (P5).** Paired lines go in a separate `paired` file the server writes
-   (the operator's `ALLOW` file stays hand-edited and is never rewritten). It is read with
-   `ALLOW` on reload. Each line names the principal, the pairing name and the date.
+5. **One state file (P5).** Pending tokens and paired principals live in a single `pairing`
+   file the server writes (the operator's `ALLOW` file stays hand-edited and is never
+   rewritten); it is read with `ALLOW` on reload. A pending line holds the hash, name,
+   expected principal and expiry; a paired line holds the principal, the pairing name and
+   the date. Every change replaces the whole file, so pending and paired can never disagree.
 6. **QR encoder (P6, PQ2).** First-party, in `rusty_mux_script::qr`: byte mode,
    versions 1-10, level L/M, about 250 lines, tested against known vectors and a round
    trip through a reference decoder in dev tests only. No new crate, no dependency.
 
-7. **Redemption is one serialized, recoverable operation (P7).** Admission and consuming
-   the token are two files, so a crash or a race must not leave a spent token usable or a
-   principal admitted without its token spent. The server takes one lock for the whole
-   operation and does, in order: (a) verify token, expiry and the expected principal against
-   the pending entry; (b) write the new `paired` file and the pending file with the entry
-   removed, each to a temp file, fsync, and atomic rename, `paired` first; (c) only after
-   both renames succeed, admit the connection. Recovery on start: a pending entry whose
-   principal is already in `paired` is dropped (the crash fell between the renames), so a
-   spent token never comes back, and a principal appears in `paired` only with a recorded
-   pairing name, expiry and date, never without an authorization that existed. Two peers
-   redeeming the same token race for the lock; the second finds the entry gone and is
-   refused. Any write error refuses the peer and keeps the pending entry.
+7. **Redemption is one serialized, durable replace (P7).** One file means one atomic
+   step, so no crash or race can leave a spent token usable or a principal admitted without
+   its token spent. Under one lock the server (a) verifies token, expiry and the expected
+   principal against the pending line; (b) builds the new state with that line removed and
+   the paired line added; (c) writes it to a temp file, fsyncs the file, renames it over
+   `pairing`, and fsyncs the parent directory; (d) only if every step returned success,
+   updates its memory and admits the connection. Admission therefore follows durability of
+   the consumption. Any error in (c): the peer is refused, the server re-reads `pairing` and
+   adopts whatever it holds (the file is the truth, so memory never diverges, and a rename
+   that landed but whose directory sync failed is simply the new state), and no further
+   redemption, reload or revocation runs until that re-read succeeds. Revocation and expiry
+   use the same replace, so revoking a paired principal cannot bring back its token (a
+   redeemed token is already gone from the file). Two peers racing for one token meet at
+   the lock; the second finds no line and is refused.
 
 ## Threat model
 
@@ -90,10 +94,14 @@ principal on the server, with no password and no manual allowlist edit.
 
 1. Encoder and `ctl pair` / `pair list|revoke`, the pairing file, tests (expiry, single use,
    revoke, bad-token hold, principal mismatch).
-2. Server: unlisted tailnet peer may pair; `paired` file; reload closes revoked devices;
+2. Server: unlisted tailnet peer may pair; `pairing` state file; reload closes revoked devices;
    tests for concurrent redemption of one token (exactly one admitted) and for a kill at
-   each point between the two renames and after them (restart never restores a spent
-   token, never leaves a principal admitted without its authorization).
+   each step of the replace (before and after the rename and the directory sync; restart
+   never restores a spent token, never leaves a principal admitted without its
+   authorization), an injected write error at each step (refused, state re-read, nothing
+   usable restored), and revocation after a failed redemption. Power-loss durability is
+   argued from the fsync order and checked on a filesystem that drops unsynced writes,
+   not by kill tests alone.
 3. Client QR display in the TUI; GUI QR display once the client overlay (C59) lands.
 
 ## Questions for Nano
