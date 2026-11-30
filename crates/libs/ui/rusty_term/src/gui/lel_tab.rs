@@ -6,7 +6,9 @@
 //! token in the GUI), and the shell feeds the reply back with [`Tab::loaded`]
 //! or [`Tab::acted`]. A decision always goes as a dry run first, then waits
 //! for [`Key::Confirm`]; a stale `rev` re-reads the inbox and never retries
-//! (D173). Not here: the claims map and spend meter, which need the task's id
+//! (D173). At most one call is in flight: keys wait for its reply, and a
+//! reply that does not match the phase is dropped, so a late read can never
+//! reset a pending decision and a preview can authorize only its own request. Not here: the claims map and spend meter, which need the task's id
 //! (a later slice).
 
 use super::lel::{Row, parse};
@@ -50,10 +52,14 @@ enum Phase {
     },
     /// The real call is out; keys wait for its reply.
     Applying(Request),
+    /// An inbox read is out; keys wait for its reply.
+    Reading,
     /// The preview is shown; [`Key::Confirm`] sends it.
     Review {
         req: Request,
         confirm: Option<Confirm>,
+        /// The board's own reply to the dry run, for the view to show.
+        preview: String,
     },
 }
 
@@ -85,13 +91,26 @@ impl Tab {
         }
     }
 
+    /// The board's reply to the dry run, while a previewed decision awaits [`Key::Confirm`].
+    pub(crate) fn preview_text(&self) -> Option<&str> {
+        match &self.phase {
+            Phase::Review { preview, .. } => Some(preview),
+            _ => None,
+        }
+    }
+
     /// Whether a previewed decision awaits [`Key::Confirm`].
     pub(crate) fn reviewing(&self) -> bool {
         matches!(self.phase, Phase::Review { .. })
     }
 
     /// Takes an `inbox_list` reply. A bad one keeps the list on screen and says why.
+    /// A reply that arrives while a decision is pending or being previewed is
+    /// dropped: it cannot be the read this tab asked for.
     pub(crate) fn loaded(&mut self, reply: Result<&str, &str>) {
+        if !matches!(self.phase, Phase::Browse | Phase::Reading) {
+            return;
+        }
         match reply
             .map_err(str::to_owned)
             .and_then(|t| parse(t).map_err(|e| e.to_string()))
@@ -110,7 +129,7 @@ impl Tab {
     /// A key. Returns the call to make, if any.
     pub(crate) fn key(&mut self, key: Key) -> Option<Call> {
         match (&self.phase, key) {
-            (Phase::Previewing { .. } | Phase::Applying(_), _) => None,
+            (Phase::Previewing { .. } | Phase::Applying(_) | Phase::Reading, _) => None,
             (Phase::Review { req, .. }, Key::Confirm) => {
                 let req = req.apply();
                 let call = Call::Act(req.args());
@@ -124,7 +143,7 @@ impl Tab {
             (Phase::Review { .. }, _) => None,
             (Phase::Browse, Key::Up) => self.step(-1),
             (Phase::Browse, Key::Down) => self.step(1),
-            (Phase::Browse, Key::Refresh) => Some(Call::Inbox),
+            (Phase::Browse, Key::Refresh) => self.read(),
             (Phase::Browse, Key::Approve) => self.preview(Act::Approve),
             (Phase::Browse, Key::Reject(why)) => self.preview(Act::Reject(why)),
             (Phase::Browse, Key::Choose(id)) => self.preview(Act::Choose(id)),
@@ -145,16 +164,21 @@ impl Tab {
         match answer(&req, ok, body) {
             Answer::Previewed => {
                 let confirm = shown.flatten();
-                self.phase = Phase::Review { req, confirm };
+                let preview = body.to_owned();
+                self.phase = Phase::Review {
+                    req,
+                    confirm,
+                    preview,
+                };
                 None
             }
             Answer::Done => {
                 self.note = None;
-                Some(Call::Inbox)
+                self.read()
             }
             Answer::Stale(why) => {
                 self.note = Some(why);
-                Some(Call::Inbox)
+                self.read()
             }
             Answer::Refused(why) => {
                 self.note = Some(why);
@@ -166,6 +190,12 @@ impl Tab {
     fn selected_row(&self) -> Option<&Row> {
         let id = &self.list.selected()?.id;
         self.rows.iter().find(|r| &r.id == id)
+    }
+
+    /// Asks for the inbox; keys wait until it answers.
+    fn read(&mut self) -> Option<Call> {
+        self.phase = Phase::Reading;
+        Some(Call::Inbox)
     }
 
     fn step(&mut self, delta: isize) -> Option<Call> {
@@ -329,5 +359,72 @@ mod tests {
         t.loaded(Ok("[]"));
         assert_eq!(t.key(Key::Approve), None);
         assert_eq!(t.list().chip(), "No decisions waiting");
+    }
+
+    #[test]
+    fn a_late_read_cannot_reset_a_pending_preview() {
+        let mut t = tab();
+        // Refresh goes out; nothing else may start until it answers.
+        assert_eq!(t.key(Key::Refresh), Some(Call::Inbox));
+        assert_eq!(t.key(Key::Approve), None, "keys wait for the read");
+        t.loaded(Ok(INBOX));
+        // A preview is out for the first row; a second read must not be possible.
+        args(t.key(Key::Approve));
+        assert_eq!(t.key(Key::Refresh), None);
+        // A stray read reply is dropped and does not reset the phase.
+        t.loaded(Ok(INBOX));
+        assert_eq!(t.key(Key::Down), None, "still waiting for the preview");
+        assert_eq!(t.acted(true, DRY), None);
+        assert!(
+            t.reviewing(),
+            "the preview reply still lands on its request"
+        );
+        // And a read reply while reviewing does not drop the review.
+        t.loaded(Ok("[]"));
+        assert!(t.reviewing());
+        assert_eq!(t.list().items().len(), 3);
+    }
+
+    #[test]
+    fn a_preview_cannot_authorize_another_action() {
+        let mut t = tab();
+        let first = args(t.key(Key::Approve));
+        t.acted(true, DRY);
+        // No second action can start while the first awaits its confirm.
+        assert_eq!(t.key(Key::Approve), None);
+        assert_eq!(t.key(Key::Refresh), None);
+        // Confirm sends the exact request that was previewed.
+        let sent = args(t.key(Key::Confirm));
+        assert_eq!(sent, first.replace("\"dry_run\":true", "\"dry_run\":false"));
+        // A reply to the real call is not mistaken for a preview.
+        assert_eq!(t.acted(true, DRY), None);
+        assert!(!t.reviewing());
+        assert!(
+            t.note().is_some(),
+            "a dry-run shape for a real call is a refusal"
+        );
+    }
+
+    #[test]
+    fn the_boards_own_preview_is_kept_for_the_view() {
+        let mut t = tab();
+        assert_eq!(t.preview_text(), None);
+        args(t.key(Key::Approve));
+        t.acted(true, DRY);
+        assert_eq!(t.preview_text(), Some(DRY));
+        t.key(Key::Cancel);
+        assert_eq!(t.preview_text(), None);
+    }
+
+    #[test]
+    fn a_finished_decision_waits_for_its_reread() {
+        let mut t = tab();
+        args(t.key(Key::Approve));
+        t.acted(true, DRY);
+        args(t.key(Key::Confirm));
+        assert_eq!(t.acted(true, DONE), Some(Call::Inbox));
+        assert_eq!(t.key(Key::Approve), None, "keys wait for the re-read");
+        t.loaded(Ok(INBOX));
+        assert!(t.key(Key::Approve).is_some());
     }
 }
