@@ -103,6 +103,53 @@ pub struct Alien {
     pub providers: Vec<AgentId>,
 }
 
+/// The #1456 Survey lens (D299, D300, D302): one pass per task, outside the
+/// scheduler, that seeds one claim per intent line and, with a `baseline`,
+/// up to `max_claims` base-behaviour claims. Its id is its own BBP role.
+/// The intent-line call reads only the brief, so any provider may take it;
+/// the base-behaviour call uses read-only tools, so only the CLI providers
+/// in `providers` take that one (Nano, 2026-11-30, narrowing D299).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    pub id: String,
+    pub prompt: String,
+    /// In fallback order.
+    pub providers: Vec<AgentId>,
+    /// Most base-behaviour claims one pass keeps (intent-line claims are
+    /// not capped).
+    pub max_claims: usize,
+    /// The test-listing argv the seed-task seal runs (D305); exactly one
+    /// argument holds [`Survey::PATH`].
+    pub collect: Vec<String>,
+}
+
+impl Survey {
+    /// Replaced in `collect` by one test file, or by `tests/frozen`.
+    pub const PATH: &'static str = "{path}";
+    /// `max_claims` when the key is absent (D300).
+    pub const MAX_CLAIMS: usize = 10;
+    /// The largest `max_claims` a config may set.
+    pub const MAX_CLAIMS_CAP: usize = 50;
+
+    /// The providers that may take the base-behaviour call, which uses
+    /// read-only tools: the CLI ones, in fallback order.
+    pub fn tool_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
+        self.providers
+            .iter()
+            .filter(|p| providers.get(*p).is_some_and(|q| q.kind.has_tools()))
+            .copied()
+            .collect()
+    }
+
+    /// `collect` with [`Survey::PATH`] replaced by `path`.
+    pub fn collect_argv(&self, path: &str) -> Vec<String> {
+        self.collect
+            .iter()
+            .map(|a| a.replace(Self::PATH, path))
+            .collect()
+    }
+}
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensConfig {
@@ -116,6 +163,9 @@ pub struct LensConfig {
     pub lenses: Vec<Lens>,
     /// The alien lens, when configured; `lens run --alien` needs it.
     pub alien: Option<Alien>,
+    /// The Survey lens, when configured; `lens run` then runs its pass on
+    /// every task (D299).
+    pub survey: Option<Survey>,
     /// #723: compose each lens prompt per claim from the Factory catalog
     /// beside this config and the target repo's `DOMAIN.md`. Off when absent.
     pub compose: bool,
@@ -136,6 +186,7 @@ impl LensConfig {
                 "builders",
                 "lenses",
                 "alien",
+                "survey",
                 "compose",
             ],
             "config",
@@ -159,6 +210,13 @@ impl LensConfig {
             None => None,
             Some(a) => Some(alien(a, &providers, &lenses).map_err(|e| format!("alien.{e}"))?),
         };
+        let survey = match top.get("survey") {
+            None => None,
+            Some(v) => Some(
+                survey(v, &providers, &lenses, alien.as_ref())
+                    .map_err(|e| format!("survey.{e}"))?,
+            ),
+        };
         let compose = match top.get("compose") {
             None => false,
             Some(c) => c.as_bool().ok_or("compose: true or false")?,
@@ -171,6 +229,7 @@ impl LensConfig {
             builders,
             lenses,
             alien,
+            survey,
             compose,
         })
     }
@@ -475,6 +534,64 @@ fn alien(
         prompt: string(m, "prompt")?.to_owned(),
         providers: list,
     })
+}
+
+fn survey(
+    v: &Value,
+    providers: &BTreeMap<AgentId, Provider>,
+    lenses: &[Lens],
+    alien: Option<&Alien>,
+) -> Result<Survey, String> {
+    let m = obj(v, "survey")?;
+    only(
+        m,
+        &["id", "prompt", "providers", "max_claims", "collect"],
+        "survey",
+    )?;
+    let id = string(m, "id")?;
+    AgentId::new(id).map_err(|e| format!("id: {e}"))?;
+    if lenses.iter().any(|l| l.id == id) || alien.is_some_and(|a| a.id == id) {
+        return Err(format!("id: {id:?} is already a lens"));
+    }
+    let list = ids(m, "providers")?;
+    if list.is_empty() {
+        return Err("providers: at least one required".to_owned());
+    }
+    if let Some(p) = list.iter().find(|p| !providers.contains_key(*p)) {
+        return Err(format!("providers: provider {p} is not configured"));
+    }
+    let max_claims = match m.get("max_claims") {
+        None => Survey::MAX_CLAIMS,
+        Some(_) => usize::try_from(uint(m, "max_claims")?)
+            .ok()
+            .filter(|n| (1..=Survey::MAX_CLAIMS_CAP).contains(n))
+            .ok_or_else(|| format!("max_claims: 1 to {} required", Survey::MAX_CLAIMS_CAP))?,
+    };
+    Ok(Survey {
+        id: id.to_owned(),
+        prompt: string(m, "prompt")?.to_owned(),
+        providers: list,
+        max_claims,
+        collect: collect(m)?,
+    })
+}
+
+/// A non-empty argv of non-empty strings with exactly one `{path}` argument.
+fn collect(m: &Map) -> Result<Vec<String>, String> {
+    let argv = strings(m, "collect")?;
+    if argv.is_empty() {
+        return Err("collect: the listing argv is required".to_owned());
+    }
+    if argv.iter().any(|a| a.trim().is_empty()) {
+        return Err("collect: empty argument".to_owned());
+    }
+    match argv.iter().filter(|a| a.contains(Survey::PATH)).count() {
+        1 => Ok(argv),
+        n => Err(format!(
+            "collect: exactly one argument must hold {}, {n} do",
+            Survey::PATH
+        )),
+    }
 }
 
 fn may_post(v: &Value) -> Result<(BTreeSet<DirectionKey>, bool), String> {
@@ -927,5 +1044,116 @@ pub(crate) mod tests {
             let e = LensConfig::parse(&with_alien(alien)).expect_err(expected);
             assert!(e.contains(expected), "{expected:?} not in {e:?}");
         }
+    }
+
+    /// STARTER with a Survey lens added.
+    fn with_survey(survey: &str) -> String {
+        let at = STARTER.rfind(']').expect("lenses end");
+        format!("{}],\n  \"survey\": {survey}\n}}", &STARTER[..at])
+    }
+
+    const COLLECT: &str = r#""collect": ["tools/list-tests", "{path}"]"#;
+
+    #[test]
+    fn the_survey_lens_is_optional_and_defaults_its_cap() {
+        assert_eq!(LensConfig::parse(STARTER).expect("loads").survey, None);
+        let good = format!(
+            r#"{{"id": "survey", "prompt": "lenses/survey.md", "providers": ["local", "codex", "claude"], {COLLECT}}}"#
+        );
+        let c = LensConfig::parse(&with_survey(&good)).expect("loads");
+        let s = c.survey.clone().expect("survey");
+        assert_eq!(s.id, "survey");
+        assert_eq!(s.prompt, "lenses/survey.md");
+        assert_eq!(s.max_claims, Survey::MAX_CLAIMS);
+        let ids: Vec<&str> = s.providers.iter().map(AgentId::as_str).collect();
+        assert_eq!(ids, ["local", "codex", "claude"]);
+        let tools: Vec<AgentId> = s.tool_providers(&c.providers);
+        let tools: Vec<&str> = tools.iter().map(AgentId::as_str).collect();
+        assert_eq!(tools, ["codex", "claude"], "local models take no tool call");
+        assert_eq!(
+            s.collect_argv("tests/frozen/a.rs"),
+            ["tools/list-tests", "tests/frozen/a.rs"]
+        );
+    }
+
+    #[test]
+    fn max_claims_is_bounded() {
+        for (n, ok) in [
+            (1, true),
+            (Survey::MAX_CLAIMS_CAP, true),
+            (0, false),
+            (51, false),
+        ] {
+            let v = format!(
+                r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "max_claims": {n}, {COLLECT}}}"#
+            );
+            let got = LensConfig::parse(&with_survey(&v));
+            match ok {
+                true => assert_eq!(got.expect("loads").survey.expect("survey").max_claims, n),
+                false => assert!(got
+                    .expect_err("refused")
+                    .contains("survey.max_claims: 1 to 50")),
+            }
+        }
+    }
+
+    #[test]
+    fn survey_refusals_name_the_field() {
+        for (survey, expected) in [
+            (
+                format!(r#"{{"id": "research", "prompt": "p", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.id: \"research\" is already a lens",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": [], {COLLECT}}}"#),
+                "survey.providers: at least one required",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["gemini"], {COLLECT}}}"#),
+                "survey.providers: provider gemini is not configured",
+            ),
+            (
+                format!(r#"{{"id": "survey", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.prompt: non-empty string required",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "max_claims": "x", {COLLECT}}}"#),
+                "survey.max_claims: whole number required",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"]}"#.to_owned(),
+                "survey.collect: the listing argv is required",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["ls"]}"#.to_owned(),
+                "survey.collect: exactly one argument must hold {path}, 0 do",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["{path}", "{path}"]}"#.to_owned(),
+                "2 do",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["", "{path}"]}"#.to_owned(),
+                "survey.collect: empty argument",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "domains": ["*"], {COLLECT}}}"#),
+                "survey: unknown field \"domains\"",
+            ),
+        ] {
+            let e = LensConfig::parse(&with_survey(&survey)).expect_err(expected);
+            assert!(e.contains(expected), "{expected:?} not in {e:?}");
+        }
+    }
+
+    #[test]
+    fn the_survey_id_may_not_be_the_alien_id() {
+        let at = STARTER.rfind(']').expect("lenses end");
+        let text = format!(
+            "{}],\n\"alien\": {{\"id\": \"seer\", \"prompt\": \"a\", \"providers\": [\"codex\"]}},\n\"survey\": {{\"id\": \"seer\", \"prompt\": \"s\", \"providers\": [\"codex\"], {COLLECT}}}\n}}",
+            &STARTER[..at]
+        );
+        let e = LensConfig::parse(&text).expect_err("clash");
+        assert!(e.contains("survey.id: \"seer\" is already a lens"), "{e}");
     }
 }
