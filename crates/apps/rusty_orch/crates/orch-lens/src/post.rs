@@ -184,7 +184,7 @@ fn post(v: &Value, allowed: &Allowed) -> Result<Post, String> {
 
 /// The BBP host's domain rule, checked here so a bad reply is refused at
 /// the protocol boundary rather than at posting.
-fn domain_ok(d: &str) -> bool {
+pub(crate) fn domain_ok(d: &str) -> bool {
     (1..=DOMAIN_CAP).contains(&d.len())
         && d.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
@@ -391,7 +391,7 @@ fn reference(s: &str) -> Option<Ref> {
     }
 }
 
-fn stakes(s: &str) -> Result<Stakes, String> {
+pub(crate) fn stakes(s: &str) -> Result<Stakes, String> {
     match s {
         "low" => Ok(Stakes::Low),
         "medium" => Ok(Stakes::Medium),

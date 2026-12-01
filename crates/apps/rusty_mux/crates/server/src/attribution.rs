@@ -704,6 +704,206 @@ mod linux {
             let _ = fs::remove_dir_all(dir);
         }
 
+        /// Runs real `git` in `dir`; the builder layout is whatever it writes.
+        fn git(dir: &Path, args: &[&str]) {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+                .args(args)
+                .status()
+                .expect("git must be installed for the builder-layout check");
+            assert!(ok.success(), "git {args:?} failed in {}", dir.display());
+        }
+
+        fn git_out(dir: &Path, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .expect("git must be installed for the builder-layout check");
+            assert!(out.status.success(), "git {args:?} failed");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+
+        /// A source repository as an operator keeps it: two commits by real
+        /// `git`, then fully repacked, so `HEAD`'s commit, trees and blobs
+        /// sit in a pack (with deltas) and the refs in `packed-refs`.
+        fn packed_source(name: &str, bare: bool) -> PathBuf {
+            let work = scratch(name).canonicalize().unwrap();
+            git(&work, &["init", "--quiet", "--initial-branch=main"]);
+            fs::create_dir_all(work.join("sub/deep")).unwrap();
+            let long: String = (0..200).map(|i| format!("line {i} of a.txt\n")).collect();
+            fs::write(work.join("a.txt"), &long).unwrap();
+            fs::write(work.join("sub/b.txt"), "bbbb").unwrap();
+            fs::write(work.join("sub/deep/c.txt"), "cccc").unwrap();
+            git(&work, &["add", "-A"]);
+            git(&work, &["commit", "--quiet", "-m", "one"]);
+            // A shorter `a.txt` and a new tree under `sub`: git keeps the
+            // larger, older version whole and stores this one as a delta.
+            fs::write(work.join("a.txt"), &long[..long.len() / 2]).unwrap();
+            fs::write(work.join("sub/deep/c.txt"), "cccc2").unwrap();
+            git(&work, &["commit", "--quiet", "-am", "two"]);
+            git(
+                &work,
+                &[
+                    "repack",
+                    "-a",
+                    "-d",
+                    "-f",
+                    "--quiet",
+                    "--depth=50",
+                    "--window=250",
+                ],
+            );
+            git(&work, &["pack-refs", "--all"]);
+            git(&work, &["prune-packed"]);
+            if !bare {
+                return work;
+            }
+            let bare_dir = scratch(&format!("{name}-bare")).canonicalize().unwrap();
+            fs::remove_dir_all(&bare_dir).unwrap();
+            git(
+                &work,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--bare",
+                    "--",
+                    ".",
+                    bare_dir.to_str().unwrap(),
+                ],
+            );
+            git(
+                &bare_dir,
+                &[
+                    "repack",
+                    "-a",
+                    "-d",
+                    "-f",
+                    "--quiet",
+                    "--depth=50",
+                    "--window=250",
+                ],
+            );
+            let _ = fs::remove_dir_all(&work);
+            bare_dir
+        }
+
+        /// The builder worktree exactly as `rusty_bbp_host`'s `prepare_cwd`
+        /// makes a confined author's: `clone --shared --no-checkout`, a
+        /// detached checkout of `HEAD`, no `origin`. Its objects are all in
+        /// the source's store, reached through an absolute alternate.
+        fn builder_worktree(name: &str, source: &Path) -> PathBuf {
+            let root = scratch(name).canonicalize().unwrap();
+            let target = root.join("workspace");
+            let source = source.to_str().unwrap();
+            let target_s = target.to_str().unwrap();
+            git(
+                &root,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--shared",
+                    "--no-checkout",
+                    "--",
+                    source,
+                    target_s,
+                ],
+            );
+            git(&target, &["checkout", "--quiet", "--detach", "HEAD"]);
+            git(&target, &["remote", "remove", "origin"]);
+            target
+        }
+
+        /// Q111's gate (owner's note on #1988, D389): a positive check on the
+        /// supported builder layout before explorer badges are enabled.
+        fn builder_layout_is_attributed(bare: bool) {
+            let tag = if bare { "bl-bare" } else { "bl-work" };
+            let source = packed_source(&format!("{tag}-src"), bare);
+            let git_dir = if bare {
+                source.clone()
+            } else {
+                source.join(".git")
+            };
+            // The fixture is what it claims: packed, with deltas, no loose
+            // objects, and the worktree borrows every object.
+            let verify = fs::read_dir(git_dir.join("objects/pack"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "idx"))
+                .expect("source is packed");
+            let chains = git_out(&git_dir, &["verify-pack", "-v", verify.to_str().unwrap()]);
+            assert!(chains.contains("chain length = 1"), "pack has deltas");
+            let work = builder_worktree(&format!("{tag}-ws"), &source);
+            let alternates = fs::read_to_string(work.join(".git/objects/info/alternates")).unwrap();
+            assert_eq!(alternates.trim(), git_dir.join("objects").to_str().unwrap());
+            let loose = fs::read_dir(work.join(".git/objects"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().len() == 2)
+                .count();
+            assert_eq!(loose, 0, "the worktree has no objects of its own");
+            let base = bases(&source);
+
+            // Without a base it is refused (D388); with one, clean is clean.
+            assert_eq!(run(&work), Err(OUTSIDE.to_owned()));
+            assert_eq!(run_with(&work, &base), Ok(".".to_owned()));
+
+            // An agent's edits, as `git status` would class them.
+            fs::write(work.join("a.txt"), "rewritten").unwrap();
+            fs::remove_file(work.join("sub/b.txt")).unwrap();
+            fs::write(work.join("sub/deep/c.txt"), "cccc3").unwrap();
+            fs::write(work.join("new.txt"), "n").unwrap();
+            git(&work, &["add", "new.txt"]);
+            fs::write(work.join("untracked.txt"), "u").unwrap();
+            let want = ".\n.M\ta.txt\n.A\tnew.txt\n.D\tsub/b.txt\n.M\tsub/deep/c.txt";
+            assert_eq!(run_with(&work, &base), Ok(want.to_owned()));
+            let status = git_out(&work, &["status", "--porcelain=v1", "--untracked-files=no"]);
+            let mut theirs: Vec<String> = status
+                .lines()
+                .map(|l| format!("{}\t{}", l[..2].trim(), &l[3..]))
+                .collect();
+            theirs.sort_by(|a, b| a.split('\t').nth(1).cmp(&b.split('\t').nth(1)));
+            assert_eq!(
+                theirs,
+                [
+                    "M\ta.txt",
+                    "A\tnew.txt",
+                    "D\tsub/b.txt",
+                    "M\tsub/deep/c.txt"
+                ]
+            );
+
+            // A commit in the worktree: new loose objects of its own on top
+            // of the borrowed pack, and `HEAD` moves, so the change is hidden.
+            git(&work, &["add", "-A", "a.txt", "sub", "new.txt"]);
+            git(&work, &["commit", "--quiet", "-m", "agent"]);
+            assert_eq!(run_with(&work, &base), Ok(".".to_owned()));
+            fs::write(work.join("sub/deep/c.txt"), "cccc4").unwrap();
+            assert_eq!(
+                run_with(&work, &base),
+                Ok(".\n.M\tsub/deep/c.txt".to_owned())
+            );
+
+            let _ = fs::remove_dir_all(work.parent().unwrap());
+            let _ = fs::remove_dir_all(source);
+        }
+
+        #[test]
+        fn a_builder_worktree_of_a_packed_repository_is_attributed() {
+            builder_layout_is_attributed(false);
+        }
+
+        #[test]
+        /// The planned LEL layout (726-sandbox-design.md §7): a bare base.
+        fn a_builder_worktree_of_a_bare_repository_is_attributed() {
+            builder_layout_is_attributed(true);
+        }
+
         #[test]
         fn past_a_bound_the_answer_is_a_refusal_not_a_partial_list() {
             let (dir, _) = committed("bounds");
