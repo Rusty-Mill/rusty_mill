@@ -45,6 +45,13 @@ impl ProviderKind {
     pub fn has_tools(self) -> bool {
         self.is_cloud()
     }
+
+    /// Whether the kind's adapter can enforce a tool-less call. Codex has
+    /// no tool-less mode: its read-only sandbox reads the whole filesystem
+    /// (D329).
+    pub fn tool_less(self) -> bool {
+        !matches!(self, Self::CodexCli)
+    }
 }
 
 /// One configured provider.
@@ -130,6 +137,17 @@ impl Survey {
     pub const MAX_CLAIMS: usize = 10;
     /// The largest `max_claims` a config may set.
     pub const MAX_CLAIMS_CAP: usize = 50;
+
+    /// The providers that may take the brief-only intent-line call, which
+    /// must be tool-less: those whose adapter enforces it, in fallback
+    /// order (D329).
+    pub fn brief_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
+        self.providers
+            .iter()
+            .filter(|p| providers.get(*p).is_some_and(|q| q.kind.tool_less()))
+            .copied()
+            .collect()
+    }
 
     /// The providers that may take the base-behaviour call, which uses
     /// read-only tools: the CLI ones, in fallback order.
@@ -567,13 +585,17 @@ fn survey(
             .filter(|n| (1..=Survey::MAX_CLAIMS_CAP).contains(n))
             .ok_or_else(|| format!("max_claims: 1 to {} required", Survey::MAX_CLAIMS_CAP))?,
     };
-    Ok(Survey {
+    let s = Survey {
         id: id.to_owned(),
         prompt: string(m, "prompt")?.to_owned(),
         providers: list,
         max_claims,
         collect: collect(m)?,
-    })
+    };
+    match s.brief_providers(providers).is_empty() {
+        true => Err("providers: none can make the tool-less intent-line call".to_owned()),
+        false => Ok(s),
+    }
 }
 
 /// A non-empty argv of non-empty strings with exactly one `{path}` argument.
@@ -1070,6 +1092,9 @@ pub(crate) mod tests {
         let tools: Vec<AgentId> = s.tool_providers(&c.providers);
         let tools: Vec<&str> = tools.iter().map(AgentId::as_str).collect();
         assert_eq!(tools, ["codex", "claude"], "local models take no tool call");
+        let brief: Vec<AgentId> = s.brief_providers(&c.providers);
+        let brief: Vec<&str> = brief.iter().map(AgentId::as_str).collect();
+        assert_eq!(brief, ["local", "claude"], "codex has no tool-less mode");
         assert_eq!(
             s.collect_argv("tests/frozen/a.rs"),
             ["tools/list-tests", "tests/frozen/a.rs"]
@@ -1085,7 +1110,7 @@ pub(crate) mod tests {
             (51, false),
         ] {
             let v = format!(
-                r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "max_claims": {n}, {COLLECT}}}"#
+                r#"{{"id": "survey", "prompt": "p", "providers": ["claude"], "max_claims": {n}, {COLLECT}}}"#
             );
             let got = LensConfig::parse(&with_survey(&v));
             match ok {
@@ -1135,6 +1160,10 @@ pub(crate) mod tests {
             (
                 r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["", "{path}"]}"#.to_owned(),
                 "survey.collect: empty argument",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.providers: none can make the tool-less intent-line call",
             ),
             (
                 format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "domains": ["*"], {COLLECT}}}"#),

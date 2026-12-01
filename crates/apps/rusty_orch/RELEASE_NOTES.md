@@ -4,6 +4,19 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Survey pass in lens run
+**2026-12-01**
+
+- With a `survey` entry in the lens config, `lens run` first seeds one
+  claim per intent line not seeded yet, asking only models that run with
+  no tools.
+- Known limitations: the claims on what the base code already does are
+  held, because cloud models may read only a filtered copy of the code and
+  that copy doesn't exist yet. `--baseline` is typed by the operator until
+  BBP can report it; the Survey prompt ships in a later slice.
+
+---
+
 ## The jail can be limited to the gateway
 **2026-11-30**
 

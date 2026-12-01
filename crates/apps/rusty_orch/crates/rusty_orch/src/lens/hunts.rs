@@ -939,6 +939,7 @@ mod tests {
             alien: true,
             policy: orch_lens::PolicySpec::Event,
             shadow: None,
+            baseline: None,
         };
         let mut without = config();
         without.alien = None;
