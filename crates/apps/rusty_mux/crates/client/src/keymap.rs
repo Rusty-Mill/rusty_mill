@@ -115,6 +115,25 @@ fn plain(rest: &[u8]) -> Option<(String, usize)> {
     }
 }
 
+/// A config file's text, empty when it is missing; the most the readers
+/// accept, as the server reads it.
+fn read_or_empty(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut text = String::new();
+    file.take(rusty_mux_script::overlay::MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match text.len() as u64 > rusty_mux_script::overlay::MAX_BYTES {
+        true => Err(format!("{}: too large", path.display())),
+        false => Ok(text),
+    }
+}
+
 /// What a binding does once its sequence is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -202,17 +221,22 @@ impl Keymap {
     }
 
     /// The keymap of the config file `var("RUSTY_MUX_CONFIG")` or the
-    /// default path names; empty when there is no file. The error names
-    /// the file and the problems.
+    /// default path names, with its settings overlay laid over it as the
+    /// server and `rusty-mux-ctl` read it; empty when neither file exists.
+    /// The error names the file and the problems.
     pub fn load(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Keymap, String> {
-        let Some(path) = rusty_mux_script::default_path(var) else {
+        let Some(path) = rusty_mux_script::default_path(&var) else {
             return Ok(Keymap::default());
         };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Keymap::default()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
+        let overlay_path = rusty_mux_script::overlay::path(&var, Some(&path));
+        let (file, overlay) = (
+            read_or_empty(&path)?,
+            overlay_path.map_or(Ok(String::new()), |p| read_or_empty(&p))?,
+        );
+        if file.trim().is_empty() && overlay.trim().is_empty() {
+            return Ok(Keymap::default());
+        }
+        let text = rusty_mux_script::overlay::merge(&file, &overlay)?;
         Keymap::from_json(&text).map_err(|e| {
             let lines: Vec<String> = e
                 .lines()
@@ -515,6 +539,32 @@ mod tests {
         let names: Vec<&str> = next.iter().map(|(k, _)| k.name()).collect();
         assert_eq!(names, ["c", "d"]);
         assert_eq!(next[1].1, Some(&Target::Client("detach".into())));
+    }
+
+    #[test]
+    fn an_overlay_replaces_and_supplies_bindings() {
+        let dir = std::env::temp_dir().join(format!("keymap-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let config = dir.join("config.json");
+        let var =
+            |name: &str| (name == "RUSTY_MUX_CONFIG").then(|| config.clone().into_os_string());
+        assert!(Keymap::load(var).expect("none").is_empty());
+        let base = r#"{"binds": [{"keys": "ctrl+x", "action": "client:close"}]}"#;
+        std::fs::write(&config, base).expect("write");
+        assert!(!Keymap::load(var).expect("base").is_empty());
+        std::fs::write(dir.join("overlay.json"), r#"{"binds": []}"#).expect("write");
+        assert!(
+            Keymap::load(var).expect("overlay").is_empty(),
+            "overlay wins"
+        );
+        std::fs::remove_file(&config).expect("rm");
+        std::fs::write(
+            dir.join("overlay.json"),
+            r#"{"binds": [{"keys": "ctrl+y", "action": "client:close"}]}"#,
+        )
+        .expect("write");
+        assert!(!Keymap::load(var).expect("overlay only").is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
