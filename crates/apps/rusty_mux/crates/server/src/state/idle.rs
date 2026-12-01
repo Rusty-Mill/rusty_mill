@@ -18,7 +18,7 @@ const PER_PASS: usize = 4;
 
 /// What a parked block keeps of its screen.
 pub(super) struct Parked {
-    snapshot: Vec<u8>,
+    pub(super) snapshot: Vec<u8>,
     /// What the checkpoint leaves out and the server still reads (the
     /// `Grid` fields it excludes are host state: pending signals the server
     /// drains after every output, and client views, none of which it keeps).
@@ -109,17 +109,19 @@ impl State {
         self.config.park_after
     }
 
-    /// Parks up to [`PER_PASS`] blocks idle for `after`; how many it did.
+    /// Tries to park up to [`PER_PASS`] blocks idle for `after`, counting
+    /// failed attempts too; how many it parked.
     pub(crate) fn park_idle(&mut self, after: Duration) -> usize {
         let stored = self.store.is_some();
-        let mut parked = 0;
+        let (mut parked, mut tried) = (0, 0);
         for (block, rt) in &mut self.blocks {
-            if parked == PER_PASS {
+            if tried == PER_PASS {
                 break;
             }
             if !rt.parkable(after, stored) {
                 continue;
             }
+            tried += 1;
             match rt.park() {
                 Ok(()) => parked += 1,
                 Err(e) => {

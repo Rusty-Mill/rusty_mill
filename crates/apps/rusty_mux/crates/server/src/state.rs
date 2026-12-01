@@ -3438,8 +3438,10 @@ impl State {
             .map_err(Refusal::from)?;
         let rt = self
             .blocks
-            .get(&block)
+            .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
+        // Wake first: a failed wake must leave every geometry unchanged.
+        rt.rouse()?;
         // A read-only block's grid resizes alone.
         if let Some(live) = &rt.live {
             live.pty
@@ -3449,11 +3451,6 @@ impl State {
         self.mux
             .resize_block(client, block, size)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get_mut(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?;
-        rt.rouse()?;
         rt.grid.resize(size.cols().into(), size.rows().into());
         rt.unsaved = true;
         Ok(Outcome::Done(None))
@@ -4481,6 +4478,48 @@ mod regression {
             drop(state);
             drop(inbox.next());
             drop(shared);
+        });
+    }
+
+    /// A pass tries at most `PER_PASS` blocks, however many are idle.
+    #[test]
+    fn a_pass_parks_a_bounded_number_of_blocks() {
+        runtime().block_on(async {
+            let (shared, _client, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            for _ in 0..8 {
+                let mut rt = spilling_block();
+                rt.spool = None;
+                rt.grid.spill_evicted(false);
+                rt.unsaved = false;
+                rt.active = Instant::now() - Duration::from_secs(3600);
+                state.blocks.insert(BlockId::from_uuid(Uuid::new_v4()), rt);
+            }
+            let first = state.park_idle(Duration::from_secs(60));
+            assert!(first <= 4 && first > 0, "{first}");
+            drop(state);
+        });
+    }
+
+    /// A failed wake refuses a resize before any geometry changes.
+    #[test]
+    fn a_failed_wake_leaves_the_size_alone() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.mux.acquire_lease(client, block).ok();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            let was = state.mux.block(block).unwrap().size();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.parked.as_mut().unwrap().snapshot.truncate(8);
+            let size = Size::new(100, 30).unwrap();
+            assert!(state.resize(client, block, size).is_err());
+            assert_eq!(state.mux.block(block).unwrap().size(), was);
+            assert!(state.blocks[&block].is_parked());
+            drop(state);
         });
     }
 
