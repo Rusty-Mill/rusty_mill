@@ -29,6 +29,7 @@ pub mod api;
 pub mod backfill;
 pub mod bbp_cli;
 pub mod board;
+pub mod client;
 pub mod domain;
 pub mod drain;
 pub mod duties;

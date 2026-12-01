@@ -3,7 +3,7 @@ name = "orch-jail"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-description = "The jail spec (jail.json) and `lel-jail`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, then confines itself with rusty_sandbox and execs the agent."
+description = "The jail spec (jail.json) and `lel-jail`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, enters its own namespaces with only its roots mounted, then confines itself with rusty_sandbox and execs the agent."
 license = "MIT"
 
 [package.metadata.rusty_mill]

@@ -66,10 +66,15 @@ impl State {
         let Some(Loaded { manifest, screens }) = loaded else {
             return;
         };
-        let mux = match Mux::restore(manifest.saved) {
+        let mut mux = match Mux::restore(manifest.saved) {
             Ok(mux) => mux,
             Err(why) => return drop(set_aside(&store, &why.to_string())),
         };
+        // A shared server stays one: its lease, attach and archive rules
+        // must not lapse because sessions were restored (C26, D391).
+        if let Some(account) = self.shared.clone() {
+            mux.share_leases(account);
+        }
         self.mux = mux;
         let mut screens: HashMap<_, _> = screens.into_iter().map(|(b, g, p)| (b, (g, p))).collect();
         let mut started = manifest.started;
@@ -122,6 +127,12 @@ impl State {
             grid.resize(cols, rows);
         }
         let before = revive.before;
+        if before
+            .as_ref()
+            .is_some_and(|b| b.program == super::REPLAY_PROGRAM)
+        {
+            return Err("an archive replay is not kept across a restart; replay it again".into());
+        }
         let already = before.as_ref().is_some_and(|b| b.read_only);
         if !already {
             // What the marker scrolls out of a full scrollback goes to the
@@ -196,7 +207,9 @@ impl State {
         let seq = self.history.cursor().seq;
         let mut screens = Vec::new();
         for (block, rt) in &mut self.blocks {
-            if !rt.unsaved {
+            // A replay's screen is its archive record's, which stays out of
+            // the sessions store (D339).
+            if !rt.unsaved || rt.replay.is_some() {
                 continue;
             }
             match rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser) {

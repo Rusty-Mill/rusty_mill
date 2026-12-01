@@ -28,12 +28,29 @@ impl Http {
     /// # Errors
     /// If the private runtime cannot start.
     pub fn new(timeout: Duration) -> Result<Self, String> {
+        Self::with(timeout, false)
+    }
+
+    /// Like [`Http::new`], but a 3xx comes back as the response and is never
+    /// followed: for calls that carry a credential that must stay on one origin.
+    ///
+    /// # Errors
+    /// If the private runtime cannot start.
+    pub fn without_redirects(timeout: Duration) -> Result<Self, String> {
+        Self::with(timeout, true)
+    }
+
+    fn with(timeout: Duration, no_redirects: bool) -> Result<Self, String> {
         let rt = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(text)?;
+        let mut client = Client::builder().timeout(timeout).no_pool();
+        if no_redirects {
+            client = client.no_redirects();
+        }
         Ok(Self {
-            client: Client::builder().timeout(timeout).no_pool().build(),
+            client: client.build(),
             rt,
         })
     }

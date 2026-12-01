@@ -1,6 +1,6 @@
 ---
 category: Added
-changelog: Design note for re-running an ended agent block through the orchestrator and its profile (card #1635, D338).
+changelog: Design note for re-running an ended agent block through the orchestrator and its profile (card #1635, rusty_term handoff D338).
 ---
 ## 2026-11-30 - agent block re-run design
 

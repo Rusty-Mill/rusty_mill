@@ -4,7 +4,7 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 
 ## 0. What it builds on
 
-- **D338** (Nano 2026-11-18): agent blocks re-run through the orchestrator and the profile, never by replaying argv, because their tokens are scoped and short-lived. A held non-agent block already re-runs in place (`terminal.rerun`, PR #1846; TUI key #1919; GUI key #1944). Restore runs nothing (D72).
+- **rusty_term handoff D338** (`docs/projects/rusty_term/handoff/DECISIONS.md`, Nano 2026-11-18; its held-block wording narrowed by D366 and D375, the agent-block rule stands): agent blocks re-run through the orchestrator and the profile, never by replaying argv, because their tokens are scoped and short-lived. A held non-agent block already re-runs in place (`terminal.rerun`, PR #1846; TUI key #1919; GUI key #1944). Restore runs nothing (rusty_term handoff D72).
 - **Launch profiles** (`1571-launch-profiles-design.md`, D160-D162): orch resolves the profile, mints credentials, launches through a `rusty-mux-ctl own` child, revokes at end. The mux grants at launch, each service revokes, orch holds both keys.
 - **Orch is the only executor** (`mux-hosted-agents-design.md` §2-§3): the mux never starts or stops an agent on its own.
 - **Today** the mux server refuses `terminal.rerun` for a block launched with its own environment, descriptors or owner (`rerun` in `rusty_mux_server/src/state.rs`).
@@ -13,8 +13,8 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 
 | Point | Default | Why |
 |---|---|---|
-| Initiator | The mux server relays the re-run request to orch; orch does the work as the block's owner through `rusty-mux-ctl own`. The mux never calls a service itself. | D338 and orch-only execution; a client holding orch's keys would break "orch holds both keys". |
-| Same block or new | A **new** block in the same window; the old held block stays, labelled. The new `Launch` carries `agent`, `role`, `card` (D336). | The old block holds the archive and evidence (#1570); C46 ownership is per launch. |
+| Initiator | The mux server relays the re-run request to orch; orch does the work as the block's owner through `rusty-mux-ctl own`. The mux never calls a service itself. | rusty_term handoff D338 and orch-only execution; a client holding orch's keys would break "orch holds both keys". |
+| Same block or new | A **new** block in the same window; the old held block stays, labelled. The new `Launch` carries `agent`, `role`, `card` (rusty_term handoff D336). | The old block holds the archive and evidence (#1570); C46 ownership is per launch. |
 | Reuse | `resolve(agent, project, lens, card)` and preflight unchanged; the card's worktree or a fresh one; the profile decides isolation. | One launch path, no second one to keep safe. |
 | Tokens | Revoke the old run's credentials first, then mint new ones: never both live. New records, not renewed ones. | No overlap window for a stolen token. |
 | Admission | A builder re-run goes through the **same atomic admission** as a first launch: `orch_lens::builder::admit` under the store lock held across loading sessions, admission and saving the new row (`rusty_orch/src/builder/live.rs`). It refuses a claim whose latest session is live or whose candidate is stored with tests pending or passed, and enforces the per-claim and board-wide limits. Completed rows are kept; the re-run takes a **new session number** before any credential is minted. Order is fixed (§2): checks that need no state first, then reservation, then mint and launch; a failure after reservation releases the slot and saves the row `failed` at once. | Retrying an archived block, or two overlapping requests, must not launch duplicate builders. |
@@ -36,11 +36,11 @@ A re-run key starts a paid model run from one keypress. Paid calls are on Nano's
 
 ## 4. Not in this note
 
-No change to restore (D72), no store or schema change, no argv replay, no new executor in the mux.
+No change to restore (rusty_term handoff D72), no store or schema change, no argv replay, no new executor in the mux.
 
 ## 5. Resume or clean (Nano, 2026-11-30)
 
-Nano chose **ask on each re-run** on the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" (thread decision `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, option C).
+Nano chose **ask on each re-run** on the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" (thread decision `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, option C), recorded as D~lel:1635:rerun-ask-resume-or-clean.
 
 So the key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone, with the reason. The choice is one more field on the re-run request to orch (`resume: bool`), not a stored setting.
 

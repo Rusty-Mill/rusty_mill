@@ -606,3 +606,86 @@ fn a_restored_command_block_takes_no_download() {
         args,
     );
 }
+
+/// An archive replay (C84 slice 2) is not kept across a restart: its screen
+/// is the record's, and the archive is not loaded at a start (D339).
+#[cfg(unix)]
+#[test]
+fn an_archive_replay_is_not_restored() {
+    use rusty_mux_proto::{Launch, Program};
+    let dir = state_dir("replay");
+    let server = Server::start(&dir);
+    let features = Features::CHECKPOINT_V6
+        .union(Features::LAUNCH)
+        .union(Features::INSPECT)
+        .union(Features::HOLD)
+        .union(Features::ARCHIVE)
+        .union(Features::ARCHIVE_REPLAY);
+    let mut client = Client::connect_with(&server.socket, features, None);
+    let window = common::window_for(&mut client);
+    let size = rusty_mux_core::Size::new(80, 24).expect("size");
+    let launch = Launch {
+        program: Some(Program {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo REPLAY-GONE".into()],
+        }),
+        hold: true,
+        ..Launch::default()
+    };
+    let block = rusty_mux_core::BlockId::from_uuid(
+        client
+            .request(|req| Message::CreateBlock {
+                req,
+                window,
+                size,
+                launch,
+            })
+            .expect("id"),
+    );
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let answer = client.answer(|req| Message::ArchiveBlock {
+            req,
+            block,
+            card: None,
+            label: None,
+            why: None,
+        });
+        if matches!(answer.as_slice(), [Message::Done { .. }]) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{answer:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let Some(Message::Text { text, .. }) = client
+        .answer(|req| Message::ArchiveList {
+            req,
+            card: None,
+            before: None,
+        })
+        .pop()
+    else {
+        panic!("no listing");
+    };
+    let id = text.split('\t').next().expect("id").to_owned();
+    let replayed = client
+        .request(|req| Message::ArchiveReplay {
+            req,
+            window,
+            size,
+            id,
+        })
+        .expect("replayed");
+    drop(client);
+    server.stop();
+
+    let server = Server::start(&dir);
+    let mut client = inspecting(&server.socket);
+    let kept = listing(&mut client)
+        .into_iter()
+        .any(|e| matches!(e, Entry::Block { block, .. } if block.uuid() == replayed));
+    assert!(!kept, "the replay came back");
+    drop(client);
+    server.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
