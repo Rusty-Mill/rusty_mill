@@ -20,6 +20,7 @@
 //! - [`meter`]: integer micro-dollars, reserved before every call.
 //! - [`breaker`]: pause a task whose spend rises while its claims stay flat.
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
+//! - [`intent`]: #1456 Intent lens: suggest an intent revision's `affects`.
 //! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
@@ -46,6 +47,7 @@ pub mod compose;
 pub mod config;
 pub mod context;
 pub mod hunt;
+pub mod intent;
 pub mod lesson;
 pub mod meter;
 pub mod policy;
