@@ -10,7 +10,10 @@
 //!    with no tools.
 //! 2. **Base behaviour.** Only with a `baseline` and no base claim yet:
 //!    asked of the listed CLI providers only, with read-only tools working
-//!    in a detached worktree of `baseline`.
+//!    in a detached worktree of `baseline`. A cloud provider reads only a
+//!    filtered view (D138, D59), which that worktree is not, so the call
+//!    goes to no cloud provider for now and, every CLI being cloud, is
+//!    skipped and logged (D~lel:1456:survey-base-call-held).
 //!
 //! Every call is metered against the task. A ceiling ends the pass and is
 //! returned, so the caller pauses the task. A reply that does not parse, or
@@ -90,9 +93,11 @@ pub enum Base<'a> {
     /// A `baseline` the pass can't read; the reason is logged.
     Unready(String),
     /// A `baseline` checked out for the call, with the models that work in
-    /// it.
+    /// it. `filtered` says whether the tree is the filtered view a cloud
+    /// provider may read.
     Ready {
         commit: &'a str,
+        filtered: bool,
         exists: &'a dyn Fn(&str) -> bool,
         models: &'a mut dyn Models,
     },
@@ -213,7 +218,7 @@ fn base_call(
     tainting: &mut Tainting<'_>,
     log: &mut String,
 ) -> Result<Option<Stop>, String> {
-    let (commit, exists, models) = match base {
+    let (commit, filtered, exists, models) = match base {
         Base::None => return Ok(None),
         Base::Unready(why) => {
             let _ = writeln!(log, "survey: base call skipped: {why}");
@@ -221,16 +226,14 @@ fn base_call(
         }
         Base::Ready {
             commit,
+            filtered,
             exists,
             models,
-        } => (commit, exists, models),
+        } => (commit, filtered, exists, models),
     };
-    let tools = lens.survey.tool_providers(&lens.config.providers);
+    let tools = base_providers(lens, filtered);
     if tools.is_empty() {
-        let _ = writeln!(
-            log,
-            "survey: base call skipped: no CLI provider is listed for read-only tools"
-        );
+        let _ = writeln!(log, "survey: base call skipped: {}", held_reason(filtered));
         return Ok(None);
     }
     let body = base_body(commit, lens.survey.max_claims);
@@ -258,6 +261,28 @@ fn base_call(
         seat,
         tainting,
     )
+}
+
+/// The listed providers that may take the base call: the CLI ones (read-only
+/// tools), and of those only non-cloud ones unless the tree is the filtered
+/// view (D138, D~lel:1456:survey-base-call-held).
+pub fn base_providers(lens: &Surveying<'_>, filtered: bool) -> Vec<AgentId> {
+    let providers = &lens.config.providers;
+    lens.survey
+        .tool_providers(providers)
+        .into_iter()
+        .filter(|p| filtered || providers.get(p).is_some_and(|q| !q.kind.is_cloud()))
+        .collect()
+}
+
+/// Why [`base_providers`] is empty.
+pub fn held_reason(filtered: bool) -> &'static str {
+    if filtered {
+        "no CLI provider is listed for read-only tools"
+    } else {
+        "held: the base tree is not the filtered view a cloud provider may read, \
+         and no listed CLI provider is local (D~lel:1456:survey-base-call-held)"
+    }
 }
 
 /// Owed lines only reach the plan, so nothing is covered there.
@@ -776,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn the_base_call_goes_to_cli_providers_with_tools_and_cites_blobs() {
+    fn the_base_call_on_a_filtered_view_goes_to_cli_providers_with_tools_and_cites_blobs() {
         let mut seat = FakeSeat {
             intent: INTENT,
             ..FakeSeat::default()
@@ -786,6 +811,7 @@ mod tests {
         let exists = |p: &str| p == "src/a.rs";
         let base = Base::Ready {
             commit: COMMIT,
+            filtered: true,
             exists: &exists,
             models: &mut base_models,
         };
@@ -801,6 +827,41 @@ mod tests {
             "{}",
             out.log
         );
+    }
+
+    #[test]
+    fn no_cloud_provider_gets_the_base_call_on_an_unfiltered_tree() {
+        let mut seat = FakeSeat {
+            intent: INTENT,
+            ..FakeSeat::default()
+        };
+        let mut models = script(&[&lines_reply(&[item(1, "a"), item(2, "b")])]);
+        let mut base_models = script(&[&base_reply(&["src/a.rs"])]);
+        let base = Base::Ready {
+            commit: COMMIT,
+            filtered: false,
+            exists: &|_| true,
+            models: &mut base_models,
+        };
+        let out = go(&mut seat, base, &mut models, 10);
+        assert_eq!(out.result, Ok(None), "{}", out.log);
+        assert!(base_models.asked.is_empty(), "{:?}", base_models.asked);
+        assert_eq!(seat.posted.len(), 2, "intent-line claims still land");
+        assert!(out.log.contains("base call skipped: held"), "{}", out.log);
+    }
+
+    #[test]
+    fn only_local_cli_providers_may_read_an_unfiltered_tree() {
+        let config = config();
+        let survey = config.survey.as_ref().expect("survey");
+        let lens = Surveying {
+            config: &config,
+            survey,
+            prompt: "",
+            rules: "",
+        };
+        assert!(base_providers(&lens, false).is_empty());
+        assert_eq!(base_providers(&lens, true), vec![id("codex")]);
     }
 
     #[test]
@@ -826,6 +887,7 @@ mod tests {
         let mut base_models = script(&[]);
         let base = Base::Ready {
             commit: COMMIT,
+            filtered: true,
             exists: &|_| true,
             models: &mut base_models,
         };
