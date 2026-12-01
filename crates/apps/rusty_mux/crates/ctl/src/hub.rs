@@ -41,46 +41,19 @@ pub(crate) fn run(
     if names.is_empty() {
         return crate::report(err, Exit::Usage, "no hosts: add one with `hosts add`");
     }
-    let deadline = Instant::now().checked_add(HOST_PATIENCE);
-    let stop = deadline.map_or_else(|| stop.clone(), |d| stop.sooner(d));
-    let (sent, received) = std::sync::mpsc::channel();
-    for (index, name) in names.iter().enumerate() {
-        let (name, env, stop, sent) = ((*name).to_owned(), env.clone(), stop.clone(), sent.clone());
-        // Detached: a connect that ignores the deadline (DNS, a TLS probe)
-        // must not hold the listing; the process ends it.
-        let spawned = std::thread::Builder::new()
-            .name("hub-host".into())
-            .spawn(move || {
-                let _gone = sent.send((index, ask(&name, &env, json, &stop)));
-            });
-        if let Err(e) = spawned {
-            return crate::report(err, Exit::Failed, &format!("cannot ask hosts: {e}"));
-        }
-    }
-    drop(sent);
-    // A host that has not answered a second past its deadline is down.
-    let give_up = deadline.map(|d| d + GRACE);
-    let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
-    while slots.iter().any(Option::is_none) {
-        let wait = give_up.map_or(Duration::from_secs(3600), |d| {
-            d.saturating_duration_since(Instant::now())
-        });
-        match received.recv_timeout(wait) {
-            Ok((index, answer)) => slots[index] = Some(answer),
-            Err(_) => break,
-        }
-    }
-    let answers: Vec<Answer> = slots
-        .into_iter()
-        .zip(&names)
-        .map(|(slot, name)| {
-            slot.unwrap_or_else(|| Answer {
-                host: (*name).to_owned(),
-                exit: Exit::Unreachable,
-                lines: vec![format!("no answer within {} s", HOST_PATIENCE.as_secs())],
-            })
-        })
-        .collect();
+    let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
+    // Each host gets its own deadline, inside the caller's.
+    let hosts_stop = match Instant::now().checked_add(HOST_PATIENCE) {
+        Some(deadline) => stop.sooner(deadline),
+        None => stop.clone(),
+    };
+    let env = env.clone();
+    let answers = match collect(&names, stop, HOST_PATIENCE + GRACE, move |name| {
+        ask(name, &env, json, &hosts_stop)
+    }) {
+        Ok(answers) => answers,
+        Err(reason) => return crate::report(err, Exit::Failed, &reason),
+    };
     let written = answers
         .iter()
         .flat_map(|a| render(a, json))
@@ -93,6 +66,63 @@ pub(crate) fn run(
         .map(|a| a.exit)
         .find(|exit| *exit != Exit::Ok)
         .unwrap_or(Exit::Ok)
+}
+
+/// How often the collector looks at the caller's stop.
+const POLL: Duration = Duration::from_millis(50);
+
+/// `ask` for each of `names` on a thread of its own, in `names` order. The
+/// collector gives up on a host that has not answered within `patience`,
+/// or once the caller's `stop` says so (its deadline passed, or cancelled),
+/// whichever is first: a worker stuck in a connect that ignores its
+/// deadline is left to the process's end and shows as unreachable.
+fn collect(
+    names: &[String],
+    stop: &Stop,
+    patience: Duration,
+    ask: impl Fn(&str) -> Answer + Send + Sync + 'static,
+) -> Result<Vec<Answer>, String> {
+    let ask = std::sync::Arc::new(ask);
+    let (sent, received) = std::sync::mpsc::channel();
+    for (index, name) in names.iter().enumerate() {
+        let (name, ask, sent) = (name.clone(), ask.clone(), sent.clone());
+        std::thread::Builder::new()
+            .name("hub-host".into())
+            .spawn(move || {
+                let _gone = sent.send((index, ask(&name)));
+            })
+            .map_err(|e| format!("cannot ask hosts: {e}"))?;
+    }
+    drop(sent);
+    let give_up = Instant::now().checked_add(patience);
+    let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
+    let mut why = format!("no answer within {} s", patience.as_secs());
+    while slots.iter().any(Option::is_none) {
+        if let Err(e) = stop.check() {
+            why = e.to_string();
+            break;
+        }
+        let left = give_up.map_or(POLL, |d| d.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            break;
+        }
+        match received.recv_timeout(left.min(POLL)) {
+            Ok((index, answer)) => slots[index] = Some(answer),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(slots
+        .into_iter()
+        .zip(names)
+        .map(|(slot, name)| {
+            slot.unwrap_or_else(|| Answer {
+                host: name.clone(),
+                exit: Exit::Unreachable,
+                lines: vec![why.clone()],
+            })
+        })
+        .collect())
 }
 
 /// `list` on host `name`, the way `--host NAME list` runs it.
@@ -173,6 +203,65 @@ mod tests {
             exit,
             lines: lines.iter().map(|l| (*l).to_owned()).collect(),
         }
+    }
+
+    fn names() -> Vec<String> {
+        vec!["fast".into(), "stuck".into()]
+    }
+
+    /// A synthetic worker: `stuck` sleeps far past any deadline.
+    fn worker(name: &str) -> Answer {
+        if name == "stuck" {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        answer(Exit::Ok, &["session a"])
+    }
+
+    #[test]
+    fn a_shorter_caller_deadline_ends_the_wait_for_a_stuck_host() {
+        let started = Instant::now();
+        let stop = Stop::after(Duration::from_millis(200));
+        let got = collect(&names(), &stop, Duration::from_secs(10), worker).expect("collect");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(got[0].exit, Exit::Ok);
+        assert_eq!(got[1].exit, Exit::Unreachable);
+        assert!(got[1].lines[0].contains("deadline"), "{:?}", got[1].lines);
+    }
+
+    #[test]
+    fn cancelling_ends_the_wait_for_a_stuck_host() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let stop = Stop::default().or_when(move || flag.load(std::sync::atomic::Ordering::SeqCst));
+        let flip = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let got = collect(&names(), &stop, Duration::from_secs(10), worker).expect("collect");
+        flip.join().expect("flip");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(got[1].exit, Exit::Unreachable);
+        assert!(got[1].lines[0].contains("cancelled"), "{:?}", got[1].lines);
+    }
+
+    #[test]
+    fn a_host_past_its_own_patience_is_down_and_the_rest_answer() {
+        let started = Instant::now();
+        let got = collect(
+            &names(),
+            &Stop::default(),
+            Duration::from_millis(200),
+            worker,
+        )
+        .expect("collect");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(got[0].exit, Exit::Ok);
+        assert_eq!(got[1].lines, ["no answer within 0 s"]);
     }
 
     #[test]
