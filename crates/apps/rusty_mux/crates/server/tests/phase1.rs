@@ -142,9 +142,10 @@ fn input_without_the_lease_is_refused() {
     }
 }
 
-/// Linux only: it relies on the exact output volume, which ConPTY's
-/// re-rendering changes, and the budget it covers is the same on every OS.
-#[cfg(target_os = "linux")]
+/// More than the 4 MiB attach budget of real output, from a local command.
+/// On Windows the pseudo console is our own host (rusty_conhost, the
+/// default), so the volume is the same as on Unix; the `^` keeps the marker
+/// out of the echoed command line.
 #[test]
 fn reattach_after_more_than_four_mib_of_real_pty_output() {
     let path = start_server();
@@ -152,12 +153,24 @@ fn reattach_after_more_than_four_mib_of_real_pty_output() {
     a.parse = false;
     let block = block_for(&mut a);
     // A verbose command must not consume an attach lifetime budget. The test
-    // uses local /dev/zero only and waits for actual PTY output completion.
-    a.input(
-        block,
-        b"head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nBIG_%s\\n' DONE\r",
-    );
-    a.wait_for(block, "BIG_DONE");
+    // uses local commands only and waits for actual PTY output completion.
+    if cfg!(windows) {
+        // Long lines: cmd's per-iteration cost dominates, so 2,800 x 2 KB
+        // (5.6 MB) is far faster than 70,000 short lines were (16 s, against
+        // a 20 s patience, and it timed out in the merge queue).
+        let line = "x".repeat(2000);
+        let cmd = format!("(for /l %i in (1,1,2800) do @echo {line}) & echo BIG_^DONE\r");
+        a.input(block, cmd.as_bytes());
+    } else {
+        a.input(
+            block,
+            b"head -c 5242880 /dev/zero | tr '\\000' x; printf '\\nBIG_%s\\n' DONE\r",
+        );
+    }
+    // As text: `cmd.exe` also puts the command (carets dropped) in the window
+    // title, which must not count as the flood being done.
+    a.wait_for_text(block, "BIG_DONE");
+    assert!(a.output(block).len() > 4 << 20, "the flood must pass 4 MiB");
     let mut b = Client::connect(&path);
     let mut c = Client::connect(&path);
     c.request(|req| Message::Attach { req, block });

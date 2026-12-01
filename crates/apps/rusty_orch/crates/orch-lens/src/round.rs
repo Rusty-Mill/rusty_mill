@@ -14,6 +14,8 @@
 //!   saved, a board that refused a post, a lens with no prefix. An
 //!   experiment stop only drops that job: free providers go on.
 //! - A proposal slot that no cleared provider can serve is settled.
+//! - The run [`Policy`] picks which scheduled jobs run, and in what order;
+//!   a shadow policy's pick for the same jobs is reported, not run (#596).
 
 use std::collections::BTreeMap;
 
@@ -28,6 +30,7 @@ use crate::compose::{domain_set, Plan};
 use crate::config::{LensConfig, Provider};
 use crate::context::{Frame, Line, Parts, Phase, Prefix};
 use crate::meter::Stop;
+use crate::policy::Policy;
 use crate::post::Post;
 use crate::record::Review;
 use crate::schedule::{schedule, Job, JobKey, Skipped, Slot, State};
@@ -91,6 +94,12 @@ pub struct View<'a> {
     pub records: &'a BTreeMap<String, String>,
 }
 
+/// The policy a round runs, and one it only reports (#596 Phase A).
+pub struct Policies<'a> {
+    pub run: &'a mut dyn Policy,
+    pub shadow: Option<&'a mut dyn Policy>,
+}
+
 /// Why a round ended early. Nothing is recorded for the job it ended on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Halt {
@@ -119,6 +128,8 @@ pub struct Report {
     pub taints: Vec<(MsgId, DataClass)>,
     /// Composed sections left out to fit a provider's window (#723).
     pub trimmed: Vec<(JobKey, AgentId, Vec<String>)>,
+    /// The jobs the shadow policy would have run, in its order (#596).
+    pub shadow: Option<Vec<JobKey>>,
     pub halt: Option<Halt>,
 }
 
@@ -126,9 +137,15 @@ pub struct Report {
 pub type Ahead<'a> = &'a mut dyn FnMut(&Review) -> Result<(), String>;
 
 /// Run one round over `view`, updating `state` and the meter in `ctx`.
+/// `policies.run` picks which scheduled jobs run; `policies.shadow`'s pick
+/// is only reported.
+// Each argument is a distinct port or input; bundling them would only
+// rename the list.
+#[allow(clippy::too_many_arguments)]
 pub fn round(
     config: &LensConfig,
     view: &View<'_>,
+    policies: Policies<'_>,
     state: &mut State,
     ctx: Ctx<'_>,
     models: &mut dyn Models,
@@ -145,6 +162,13 @@ pub fn round(
     for s in &skipped {
         state.unservable(s);
     }
+    let shadow = policies.shadow.map(|p| {
+        keys(only_scheduled(
+            &jobs,
+            p.pick(view.cards, state, jobs.clone()),
+        ))
+    });
+    let jobs = only_scheduled(&jobs, policies.run.pick(view.cards, state, jobs.clone()));
     let by_id: BTreeMap<MsgId, &Card> = view.cards.iter().map(|c| (c.id, c)).collect();
     let mut out = Report {
         ran: Vec::new(),
@@ -152,6 +176,7 @@ pub fn round(
         reviews: Vec::new(),
         taints: Vec::new(),
         trimmed: Vec::new(),
+        shadow,
         halt: None,
     };
     for job in &jobs {
@@ -198,6 +223,23 @@ pub fn round(
         }
     }
     out
+}
+
+/// The scheduler's own job for each picked key, in the policy's order and
+/// each once. Only the key of a pick is read, so a policy cannot make a
+/// job the rules did not, nor change one they did (its phase, providers,
+/// tools, allowed posts or suffix).
+fn only_scheduled(scheduled: &[Job], picked: Vec<Job>) -> Vec<Job> {
+    let mut by_key: BTreeMap<&JobKey, &Job> = scheduled.iter().map(|j| (&j.key, j)).collect();
+    picked
+        .iter()
+        .filter_map(|p| by_key.remove(&p.key))
+        .cloned()
+        .collect()
+}
+
+fn keys(jobs: Vec<Job>) -> Vec<JobKey> {
+    jobs.into_iter().map(|j| j.key).collect()
 }
 
 /// The prefix a job on `card` uses: composed for its domains, else flat.
@@ -380,6 +422,7 @@ mod tests {
     use crate::config::tests::STARTER;
     use crate::config::Tools;
     use crate::meter::{Ceilings, Meter};
+    use crate::policy::{EventDriven, ValueDriven};
     use crate::port::{Answer, Model, Question, Reply, Usage};
 
     const USD: u64 = 1_000_000;
@@ -509,12 +552,27 @@ mod tests {
 
     fn go_with(
         cards: &[Card],
-        mut state: State,
+        state: State,
         task_calls: u32,
-        mut echo: Echo,
-        mut board: Posted,
+        echo: Echo,
+        board: Posted,
         prefixes: &BTreeMap<String, String>,
         composed: &BTreeMap<String, Composing>,
+    ) -> Out {
+        let setup = (state, task_calls, echo, board);
+        let policies = Policies {
+            run: &mut EventDriven,
+            shadow: None,
+        };
+        go_policies(cards, setup, prefixes, composed, policies)
+    }
+
+    fn go_policies(
+        cards: &[Card],
+        (mut state, task_calls, mut echo, mut board): (State, u32, Echo, Posted),
+        prefixes: &BTreeMap<String, String>,
+        composed: &BTreeMap<String, Composing>,
+        policies: Policies<'_>,
     ) -> Out {
         let cfg = config();
         let ceilings = Ceilings {
@@ -549,6 +607,7 @@ mod tests {
         let report = round(
             &cfg,
             &view,
+            policies,
             &mut state,
             ctx,
             &mut echo,
@@ -596,6 +655,10 @@ mod tests {
         let report = round(
             &cfg,
             &view,
+            Policies {
+                run: &mut EventDriven,
+                shadow: None,
+            },
             &mut State::default(),
             ctx,
             &mut Echo::new(Ok(vec![counter(7)])),
@@ -993,5 +1056,129 @@ mod tests {
         let attacks = &out.state.questions[&MsgId(3)].attacks;
         assert!(attacks[&MsgId(10)].passes > 0);
         assert_eq!(attacks[&MsgId(10)], attacks[&MsgId(11)]);
+    }
+
+    #[test]
+    fn the_run_policy_picks_and_the_shadow_is_only_reported() {
+        let mut low = plain(7);
+        low.stakes = rusty_bbp::Stakes::Low;
+        let cards = [low, plain(8)];
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let policies = Policies {
+            run: &mut value,
+            shadow: Some(&mut EventDriven),
+        };
+        let out = go_policies(
+            &cards,
+            (
+                State::default(),
+                400,
+                Echo::new(Ok(vec![])),
+                Posted::default(),
+            ),
+            &prefixes(),
+            &BTreeMap::new(),
+            policies,
+        );
+        assert!(!out.report.ran.is_empty());
+        assert!(out.report.ran.iter().all(|(k, _)| k.claim == MsgId(8)));
+        let shadow = out.report.shadow.expect("a shadow pick");
+        assert!(shadow.iter().any(|k| k.claim == MsgId(7)));
+        assert!(shadow.len() > out.report.ran.len());
+    }
+
+    #[test]
+    fn no_shadow_reports_none() {
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![])),
+            Posted::default(),
+        );
+        assert_eq!(out.report.shadow, None);
+    }
+
+    /// Returns every job tampered with, reversed, with a duplicate and an
+    /// unknown key added.
+    struct Tamper;
+
+    impl Policy for Tamper {
+        fn pick(&mut self, _: &[Card], _: &State, jobs: Vec<Job>) -> Vec<Job> {
+            let mut out: Vec<Job> = jobs
+                .into_iter()
+                .rev()
+                .map(|mut j| {
+                    j.phase = crate::context::Phase::Informed;
+                    j.tools = Tools::ReadOnly;
+                    j.allowed = crate::post::Allowed {
+                        evidence: None,
+                        claims: None,
+                    };
+                    j.providers.clear();
+                    j.suffix = Some("tampered");
+                    j
+                })
+                .collect();
+            if let Some(first) = out.first().cloned() {
+                out.push(first.clone());
+                let mut unknown = first;
+                unknown.key.claim = MsgId(99);
+                out.push(unknown);
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_pick_keeps_only_the_schedulers_jobs() {
+        let cfg = config();
+        let cards = [plain(7)];
+        let scheduled = schedule(&cfg, &cards, &State::default()).0;
+        assert!(scheduled.len() > 1);
+        let picked = Tamper.pick(&cards, &State::default(), scheduled.clone());
+        let kept = only_scheduled(&scheduled, picked);
+        let mut want = scheduled.clone();
+        want.reverse();
+        assert_eq!(kept, want, "scheduler's jobs, policy's order, once each");
+    }
+
+    #[test]
+    fn a_tampering_policy_runs_and_shadows_only_scheduled_jobs() {
+        let cards = [plain(7)];
+        let scheduled = schedule(&config(), &cards, &State::default()).0;
+        let mut shadow = Tamper;
+        let policies = Policies {
+            run: &mut Tamper,
+            shadow: Some(&mut shadow),
+        };
+        let out = go_policies(
+            &cards,
+            (
+                State::default(),
+                400,
+                Echo::new(Ok(vec![])),
+                Posted::default(),
+            ),
+            &prefixes(),
+            &BTreeMap::new(),
+            policies,
+        );
+        let mut want: Vec<JobKey> = scheduled.iter().map(|j| j.key.clone()).collect();
+        want.reverse();
+        let ran: Vec<JobKey> = out.report.ran.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(ran, want);
+        assert_eq!(out.report.shadow, Some(want));
+        assert_eq!(out.echo.asked.len(), scheduled.len());
+        for (agent, tools, q) in &out.echo.asked {
+            assert!(!q.body.contains("tampered"));
+            let job = scheduled
+                .iter()
+                .find(|j| q.prefix.contains(&format!("\n{}\n", j.key.lens)))
+                .expect("a scheduled lens");
+            assert!(job.providers.contains(agent));
+            assert_eq!(*tools, job.tools);
+            assert_eq!(q.shape, crate::port::Shape::Posts(job.allowed.clone()));
+        }
     }
 }

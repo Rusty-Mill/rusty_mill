@@ -589,6 +589,12 @@ fn every_message_round_trips() {
             req: 35,
             id: "000000000001-abcdef12".into(),
         },
+        Message::ArchiveReplay {
+            req: 36,
+            window: WindowId::from_uuid(Uuid::new_v4()),
+            size: Size::new(80, 24).expect("size"),
+            id: "000000000001-abcdef12".into(),
+        },
     ];
     for message in messages {
         round_trip(message);

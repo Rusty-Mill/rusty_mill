@@ -5637,6 +5637,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lel_e2e"
+version = "0.1.0"
+dependencies = [
+ "agentgateway",
+ "agentgateway-config",
+ "anyhow",
+ "fs4 0.13.1",
+ "orch-token",
+ "rusty_axum",
+ "rusty_hyper",
+ "rusty_mcp_client_native",
+ "rusty_mcp_middleware",
+ "rusty_mcp_server",
+ "rusty_orch",
+ "rusty_request",
+ "rusty_tokio",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "lel_treegen"
 version = "0.1.0"
 dependencies = [
