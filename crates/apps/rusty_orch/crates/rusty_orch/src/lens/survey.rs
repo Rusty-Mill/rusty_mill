@@ -986,6 +986,8 @@ mod tests {
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("src")).expect("mkdir");
         git(&repo, &["init", "-q"]);
+        // Windows runners check text out with CRLF; the bytes are the point.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").expect("write");
         git(&repo, &["add", "."]);
         git(
@@ -1016,18 +1018,21 @@ mod tests {
             tree.dir().to_path_buf()
         };
         assert!(!dir.exists(), "removed on drop");
-        // A relative state dir is the runner's, not the repo's.
-        let cwd = std::env::current_dir().expect("cwd");
-        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
-        let relative = up.join(state.strip_prefix("/").expect("absolute temp dir"));
-        // A repo deeper than the runner's dir, so `..`s from it don't
-        // collapse to the same place.
-        let deep = root.join("1/2/3/4/5/6/7/8/9/10/11/12/repo");
-        std::fs::create_dir_all(&deep).expect("mkdir");
-        git(&deep, &["clone", "-q", repo.to_str().expect("utf-8"), "."]);
-        {
-            let tree = BaseTree::open(&deep, &relative, &commit).expect("relative state");
-            assert!(tree.dir().starts_with(state.canonicalize().expect("canon")));
+        // A relative state dir is the runner's, not the repo's. Unix only: a
+        // Windows temp dir and the runner's dir can sit on different drives.
+        if cfg!(unix) {
+            let cwd = std::env::current_dir().expect("cwd");
+            let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+            let relative = up.join(state.strip_prefix("/").expect("absolute temp dir"));
+            // A repo deeper than the runner's dir, so `..`s from it don't
+            // collapse to the same place.
+            let deep = root.join("1/2/3/4/5/6/7/8/9/10/11/12/repo");
+            std::fs::create_dir_all(&deep).expect("mkdir");
+            git(&deep, &["clone", "-q", repo.to_str().expect("utf-8"), "."]);
+            {
+                let tree = BaseTree::open(&deep, &relative, &commit).expect("relative state");
+                assert!(tree.dir().starts_with(state.canonicalize().expect("canon")));
+            }
         }
         for (bad, why) in [
             ("abc", "not a full lowercase commit id"),
