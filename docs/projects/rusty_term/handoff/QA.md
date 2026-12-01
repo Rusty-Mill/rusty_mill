@@ -114,7 +114,7 @@ Source: D382; D381; Q109.
 
 ## Does the C58 hub in the GUI need a wire bit?
 Asked 2026-11-30 (card #687). Expected no: one control connection per server, each lists its own sessions through the existing List and events (D109), and grouping, host names and the unreachable state are client-side. Not a decision row yet: the GUI half waits on Q122.
-Source: D109; D110; D180; D410.
+Source: D109; D110; D180; D416.
 
 ## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
 Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
