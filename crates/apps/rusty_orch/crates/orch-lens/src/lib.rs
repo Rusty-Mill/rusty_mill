@@ -20,12 +20,15 @@
 //! - [`meter`]: integer micro-dollars, reserved before every call.
 //! - [`breaker`]: pause a task whose spend rises while its claims stay flat.
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
+//! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
 //! - [`record`]: a lens's track record, one informational line.
 //! - [`taint`]: what a lens saw marks what it posts; never lowered.
 //! - [`saved`]: the scheduler's memory as plain data, for the store.
 //! - [`untested`]: #600's open-time check for Windows-only intent lines.
+//! - [`value`] and [`policy`]: the #596 value score, and the policies that
+//!   pick a round's jobs (event-driven baseline, value-driven).
 
 #![cfg_attr(
     not(test),
@@ -44,17 +47,21 @@ pub mod context;
 pub mod hunt;
 pub mod lesson;
 pub mod meter;
+pub mod policy;
 pub mod port;
 pub mod post;
 pub mod record;
 pub mod round;
 pub mod saved;
 pub mod schedule;
+pub mod survey;
 pub mod taint;
 pub mod tier;
 pub mod untested;
+pub mod value;
 
 pub use class::DataClass;
 pub use config::LensConfig;
+pub use policy::{EventDriven, Policy, ValueDriven};
 pub use port::{Answer, Model, Question, Reply, Shape, Usage};
 pub use post::{check, parse, Allowed, Post};
