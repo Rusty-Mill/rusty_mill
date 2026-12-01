@@ -6,7 +6,6 @@
 //! does (spike 5: 16 MB live to 0.9 MB for a full scrollback, ~110 KB to
 //! ~5 KB for an idle shell). On disk the store seals screens (C28).
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusty_term_core::{AnsiParser, Grid, ShellPhase, checkpoint};
@@ -16,16 +15,6 @@ use super::{BlockRt, State};
 /// Blocks parked in one pass: each costs an encode and a check decode
 /// (about 15 ms for a full scrollback) on the state's thread.
 const PER_PASS: usize = 4;
-
-/// Blocks parked since the process started; read through
-/// [`parks_so_far`] by tests that wait for a park to happen.
-static PARKS: AtomicU64 = AtomicU64::new(0);
-
-/// How many blocks this process has parked so far: an observation for
-/// tests, not a wire or control surface.
-pub(crate) fn parks_so_far() -> u64 {
-    PARKS.load(Ordering::Relaxed)
-}
 
 /// What a parked block keeps of its screen.
 pub(super) struct Parked {
@@ -101,7 +90,6 @@ impl BlockRt {
             scrollback_max,
             shell_phase,
         });
-        PARKS.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

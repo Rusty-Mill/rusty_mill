@@ -62,14 +62,6 @@ mod spool;
 mod state;
 #[cfg(any(target_os = "linux", windows))]
 mod store;
-
-/// How many blocks this process has parked (C22): a test observation, so
-/// a test can wait for a park instead of sleeping and hoping.
-#[doc(hidden)]
-#[cfg(any(target_os = "linux", windows))]
-pub fn parks_so_far() -> u64 {
-    state::parks_so_far()
-}
 pub use rusty_mux_proto::style;
 #[cfg(target_os = "linux")]
 mod pem;

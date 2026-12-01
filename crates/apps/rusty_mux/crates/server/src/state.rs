@@ -51,7 +51,7 @@ use crate::upload;
 
 mod idle;
 mod persist;
-pub(crate) use idle::{park_periodically, parks_so_far};
+pub(crate) use idle::park_periodically;
 pub(crate) use persist::save_periodically;
 
 pub(crate) type Shared = Rc<RefCell<State>>;
@@ -4478,6 +4478,84 @@ mod regression {
             drop(state);
             drop(inbox.next());
             drop(shared);
+        });
+    }
+
+    /// The text of `block`'s screen, read from its saved bytes so a parked
+    /// block is read as it will wake, without waking it.
+    fn screen(state: &State, block: BlockId) -> String {
+        let bytes = state.blocks[&block].screen_bytes().unwrap();
+        let (grid, _) = rusty_term_core::checkpoint::decode(&bytes).unwrap();
+        terminal::format(&grid, Default::default(), REPLY_MAX).unwrap()
+    }
+
+    /// Types `data` into `block` as a connection does: ask for the write,
+    /// then do it with the state unborrowed.
+    async fn type_into(shared: &Shared, client: ClientId, block: BlockId, req: u64, data: Vec<u8>) {
+        let message = Message::Input { req, block, data };
+        let Some(Pending::Write(write)) = State::request(shared, client, message) else {
+            panic!("input was refused");
+        };
+        let taken = std::cell::Cell::new(0);
+        write.pty.write_counted(&write.data, &taken).await.unwrap();
+    }
+
+    /// Waits for `done` within `limit`, polling with the state unborrowed.
+    async fn until(what: &str, shared: &Shared, limit: Duration, done: impl Fn(&State) -> bool) {
+        let end = Instant::now() + limit;
+        while !done(&shared.borrow()) {
+            assert!(Instant::now() < end, "{what}: not reached within {limit:?}");
+            rusty_tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The running timer parks this block after real shell output, and
+    /// later use wakes it with its text. The shell computes `20+1`, so
+    /// `FIRST21` is output, not the echo of what was typed.
+    #[test]
+    fn a_running_timer_parks_the_target_block() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let after = Duration::from_millis(200);
+            let limit = Duration::from_secs(20);
+            {
+                let mut state = shared.borrow_mut();
+                state.config.park_after = Some(after);
+                state.mux.attach(client, block).unwrap();
+                state.mux.acquire_lease(client, block).unwrap();
+            }
+            // Armed before any input, so no park can be missed.
+            rusty_tokio::task::spawn_local(park_periodically(Rc::downgrade(&shared), after));
+            let typed = b"echo FIRST$((20+1))\r".to_vec();
+            type_into(&shared, client, block, 1, typed).await;
+            until("first output", &shared, limit, |s| {
+                screen(s, block).contains("FIRST21")
+            })
+            .await;
+            until("first park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // A call wakes it with the old text, and it parks again.
+            {
+                let mut state = shared.borrow_mut();
+                state.send_snapshot(client, block);
+                assert!(!state.blocks[&block].is_parked());
+                assert!(screen(&state, block).contains("FIRST21"));
+            }
+            until("second park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // Typing wakes it too and the shell answers into the old screen.
+            let typed = b"echo SECOND$((20+2))\r".to_vec();
+            type_into(&shared, client, block, 2, typed).await;
+            until("second output", &shared, limit, |s| {
+                screen(s, block).contains("SECOND22")
+            })
+            .await;
+            let state = shared.borrow();
+            assert!(screen(&state, block).contains("FIRST21"));
         });
     }
 
