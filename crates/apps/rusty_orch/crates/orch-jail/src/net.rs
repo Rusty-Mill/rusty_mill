@@ -6,7 +6,8 @@
 //! enters a new network namespace, which has only a loopback, brings it up,
 //! and listens on `127.0.0.1:<listen>` there ([`enter`]). It sends that
 //! listener to the forwarder and closes its own copy, so the agent inherits
-//! no listener. The forwarder accepts on it and connects each connection to
+//! no listener. The init forks the agent only once the forwarder says it
+//! holds the listener ([`ACK`]); without that word in time the launch fails. The forwarder accepts on it and connects each connection to
 //! the one gateway address, copying bytes both ways: no TLS, no parsing, no
 //! name to resolve. Nothing else inside the jail leads out. The kernel ties
 //! a socket to the namespace it was made in, which is how one process can
@@ -21,7 +22,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -33,6 +34,16 @@ use crate::spec::Net;
 
 /// How long the forwarder waits for the gateway to accept a connection.
 const CONNECT: Duration = Duration::from_secs(10);
+
+/// How long the init waits for the forwarder to say it holds the listener.
+/// The forwarder has nothing to do first but read one message.
+const HANDOFF: Duration = Duration::from_secs(10);
+
+/// The forwarder's one-byte answer once the listener is its own.
+const ACK: u8 = b'A';
+
+/// The init's one byte that carries the listener.
+const LISTENER: u8 = b'L';
 
 /// Most connections the forwarder carries at once. Each costs two threads
 /// and four descriptors outside the jail's `RLIMIT_NPROC`/`RLIMIT_NOFILE`
@@ -82,7 +93,10 @@ fn forwarder(launcher: i32, from_init: &UnixStream, net: Net) -> i32 {
         warn(&format!("forwarder: {e}"));
         return 125;
     }
-    serve(from_init, net);
+    match take_listener(from_init) {
+        Ok(listener) => accept_loop(&listener, net.gateway),
+        Err(e) => warn(&format!("forwarder: {e}")),
+    }
     0
 }
 
@@ -123,37 +137,68 @@ pub fn enter(listen: u16, to_forwarder: &UnixStream) -> Result<(), String> {
     })?;
     let listener = TcpListener::bind(("127.0.0.1", listen))
         .map_err(|e| format!("listening on the jail's 127.0.0.1:{listen}: {e}"))?;
-    rusty_libc::socket::send_with_fds(to_forwarder.as_raw_fd(), b"L", &[listener.as_raw_fd()], 0)
-        .map(drop)
-        .map_err(|e| {
-            format!(
-                "handing the listener to the forwarder: {}",
-                std::io::Error::from(e)
-            )
-        })
+    hand_over(&listener, to_forwarder, HANDOFF)
 }
 
-/// Takes the listener the init sends and forwards from it until the
-/// forwarder is killed. Returns at once when the init sent nothing: it
-/// failed, and its status file says why.
-fn serve(from_init: &UnixStream, net: Net) {
-    let mut byte = [0u8; 1];
-    let got = match rusty_libc::socket::recv_with_fds(from_init.as_raw_fd(), &mut byte, 0) {
-        Ok(got) => got,
-        Err(e) => {
-            return warn(&format!(
-                "receiving the jail's listener: {}",
-                std::io::Error::from(e)
-            ))
+/// Sends `listener` to the forwarder and waits up to `within` for its
+/// [`ACK`], so the agent never starts without a way out. Our copy closes
+/// when the caller drops `listener`.
+///
+/// # Errors
+/// The send failed, or the forwarder closed, answered anything else, or
+/// stayed silent past `within`.
+fn hand_over(listener: &TcpListener, to: &UnixStream, within: Duration) -> Result<(), String> {
+    let context = |what: &str| format!("handing the listener to the forwarder: {what}");
+    rusty_libc::socket::send_with_fds(to.as_raw_fd(), &[LISTENER], &[listener.as_raw_fd()], 0)
+        .map_err(|e| context(&std::io::Error::from(e).to_string()))?;
+    to.set_read_timeout(Some(within))
+        .map_err(|e| context(&e.to_string()))?;
+    let mut answer = [0u8; 1];
+    let read = (&*to).read(&mut answer);
+    to.set_read_timeout(None)
+        .map_err(|e| context(&e.to_string()))?;
+    match read {
+        Ok(1) if answer[0] == ACK => Ok(()),
+        Ok(0) => Err(context("it ended before taking it")),
+        Ok(_) => Err(context(&format!("unexpected answer {:?}", answer[0]))),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            Err(context(&format!("no answer within {within:?}")))
         }
-    };
-    let Some(&fd) = got.fds().first() else {
-        return;
-    };
-    // SAFETY: the kernel just installed `fd` for this process, and nothing
-    // else owns it.
-    let listener = unsafe { TcpListener::from_raw_fd(fd) };
-    accept_loop(&listener, net.gateway);
+        Err(e) => Err(context(&e.to_string())),
+    }
+}
+
+/// Takes the one listener the init sends, then tells the init with [`ACK`]
+/// that it is ours. No answer on any failure: the init's wait then fails
+/// the launch.
+///
+/// # Errors
+/// Nothing or more than one descriptor came, the byte was wrong, or the
+/// answer could not be sent.
+fn take_listener(from_init: &UnixStream) -> Result<TcpListener, String> {
+    let mut byte = [0u8; 1];
+    let got = rusty_libc::socket::recv_with_fds(from_init.as_raw_fd(), &mut byte, 0)
+        .map_err(|e| format!("receiving the jail's listener: {}", std::io::Error::from(e)))?;
+    // SAFETY: the kernel just installed these descriptors for this process,
+    // and nothing else owns them.
+    let mut fds: Vec<OwnedFd> = got
+        .fds()
+        .iter()
+        .map(|&fd| unsafe { OwnedFd::from_raw_fd(fd) })
+        .collect();
+    if got.bytes != 1 || byte[0] != LISTENER || fds.len() != 1 || got.truncated {
+        return Err("the init sent no listener".to_owned());
+    }
+    let listener = TcpListener::from(fds.remove(0));
+    (&*from_init)
+        .write_all(&[ACK])
+        .map_err(|e| format!("telling the init the listener is taken: {e}"))?;
+    Ok(listener)
 }
 
 fn accept_loop(listener: &TcpListener, gateway: SocketAddr) {
@@ -262,7 +307,78 @@ fn warn(what: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::Budget;
+    use super::{hand_over, take_listener, Budget, ACK};
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    const WITHIN: Duration = Duration::from_secs(5);
+
+    fn listener() -> TcpListener {
+        TcpListener::bind("127.0.0.1:0").expect("a loopback listener")
+    }
+
+    #[test]
+    fn the_handoff_succeeds_once_the_forwarder_holds_the_listener() {
+        let (init, forwarder) = UnixStream::pair().expect("pair");
+        let ours = listener();
+        let addr = ours.local_addr().expect("addr");
+        let taker = std::thread::spawn(move || take_listener(&forwarder));
+        hand_over(&ours, &init, WITHIN).expect("acknowledged");
+        drop(ours);
+        let theirs = taker.join().expect("join").expect("taken");
+        assert_eq!(theirs.local_addr().expect("addr"), addr, "the same socket");
+    }
+
+    #[test]
+    fn the_handoff_fails_when_the_forwarder_is_gone() {
+        let (init, forwarder) = UnixStream::pair().expect("pair");
+        drop(forwarder);
+        assert!(hand_over(&listener(), &init, WITHIN).is_err());
+    }
+
+    #[test]
+    fn the_handoff_fails_when_the_forwarder_closes_without_answering() {
+        let (init, forwarder) = UnixStream::pair().expect("pair");
+        let closer = std::thread::spawn(move || {
+            let mut byte = [0u8; 1];
+            let _ = rusty_libc::socket::recv_with_fds(
+                std::os::fd::AsRawFd::as_raw_fd(&forwarder),
+                &mut byte,
+                0,
+            );
+        });
+        let err = hand_over(&listener(), &init, WITHIN).expect_err("no answer");
+        closer.join().expect("join");
+        assert!(err.contains("ended before taking it"), "{err}");
+    }
+
+    #[test]
+    fn the_handoff_fails_on_a_wrong_answer() {
+        let (init, mut forwarder) = UnixStream::pair().expect("pair");
+        forwarder.write_all(b"X").expect("write");
+        let err = hand_over(&listener(), &init, WITHIN).expect_err("bad answer");
+        assert!(err.contains("unexpected answer"), "{err}");
+    }
+
+    #[test]
+    fn the_handoff_fails_when_the_forwarder_stays_silent() {
+        let (init, _forwarder) = UnixStream::pair().expect("pair");
+        let err = hand_over(&listener(), &init, Duration::from_millis(50)).expect_err("timed out");
+        assert!(err.contains("no answer within"), "{err}");
+    }
+
+    #[test]
+    fn the_forwarder_does_not_answer_a_message_without_a_listener() {
+        let (mut init, forwarder) = UnixStream::pair().expect("pair");
+        init.write_all(b"L").expect("write");
+        assert!(take_listener(&forwarder).is_err());
+        drop(forwarder);
+        let mut answer = Vec::new();
+        std::io::Read::read_to_end(&mut init, &mut answer).expect("read");
+        assert!(!answer.contains(&ACK), "no acknowledgment");
+    }
 
     #[test]
     fn the_budget_refuses_past_its_ceiling_and_frees_a_place_on_drop() {
