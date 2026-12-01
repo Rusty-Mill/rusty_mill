@@ -250,6 +250,8 @@ pub struct Session<R> {
     given: Taints,
     /// Every message read, by who posted it.
     authors: BTreeMap<MsgId, String>,
+    /// Each claim's refs, as posted (#1456: Survey's line and base refs).
+    refs: BTreeMap<MsgId, Vec<Ref>>,
     /// The lens principals: the configured ones (lens ids and the
     /// alien's) as of the last read, and those the run's state has jobs for.
     lenses: BTreeSet<String>,
@@ -281,6 +283,7 @@ impl<R: Rpc> Session<R> {
             taints: Taints::default(),
             given: Taints::default(),
             authors: BTreeMap::new(),
+            refs: BTreeMap::new(),
             lenses: BTreeSet::new(),
             history: BTreeSet::new(),
             every: false,
@@ -389,6 +392,7 @@ impl<R: Rpc> Session<R> {
             .iter()
             .map(|l| l.id.clone())
             .chain(config.alien.iter().map(|a| a.id.clone()))
+            .chain(config.survey.iter().map(|s| s.id.clone()))
             .collect();
         loop {
             let mut args = vec![("limit", PAGE.into())];
@@ -407,6 +411,7 @@ impl<R: Rpc> Session<R> {
                 self.authors.insert(m.id, m.from.0.clone());
                 if let Body::Claim(b) = m.draft.body {
                     self.claims.insert(m.id, b);
+                    self.refs.insert(m.id, m.draft.refs);
                 }
             }
             self.cursor = next.or(self.cursor);
@@ -445,6 +450,15 @@ impl<R: Rpc> Session<R> {
                 self.taints.apply(&mut card);
                 Some(card)
             })
+            .collect()
+    }
+
+    /// The refs of every claim `author` posted, as of the last refresh.
+    pub fn claim_refs_by(&self, author: &str) -> Vec<&Ref> {
+        self.refs
+            .iter()
+            .filter(|(id, _)| self.authors.get(*id).is_some_and(|a| a == author))
+            .flat_map(|(_, refs)| refs)
             .collect()
     }
 
