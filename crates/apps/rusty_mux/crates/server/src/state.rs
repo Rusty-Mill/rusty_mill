@@ -3284,9 +3284,13 @@ impl State {
         }
         validate_size(size)?;
         let dir = self.archive_dir(client, WHAT)?;
-        self.mux
+        let session = self
+            .mux
             .window(window)
-            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?;
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
+            .session();
+        // A replay holds a block like any other (C23).
+        self.check_block_limit(client, session)?;
         let record = archive::show(&dir, id).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
             _ => format!("{WHAT}: reading the record: {e}"),
@@ -4877,6 +4881,43 @@ mod regression {
             );
             let replayed = state.archive_replay(account, window, size, "000000000002-bbbbbbbb");
             assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A replay holds a block, so it meets the same block limit (C23).
+    #[test]
+    fn a_replay_meets_the_block_limit() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let dir =
+                std::env::temp_dir().join(format!("rusty-mux-replay-limit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            state.store = Some(Store::open(dir.clone()).expect("store"));
+            let record = archive::Record {
+                id: "000000000001-aaaaaaaa",
+                when: 1,
+                exit: "code:0",
+                card: "",
+                label: "",
+                why: "",
+                by: "",
+                block: "",
+                program: "sh",
+                sensitive: false,
+            };
+            archive::write(&dir, &record, "REPLAYED").expect("record");
+            state.config.controls.blocks = 1;
+            let window = state.mux.block(block).expect("block").window();
+            let size = Size::new(80, 24).expect("size");
+            let refused = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(refused.is_err(), "one block already fills the limit");
+            assert_eq!(state.blocks.len(), 1, "nothing was added");
+            state.config.controls.blocks = 2;
+            let allowed = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(matches!(allowed, Ok(Outcome::Done(Some(_)))));
             drop(state);
             let _ = std::fs::remove_dir_all(&dir);
         });
