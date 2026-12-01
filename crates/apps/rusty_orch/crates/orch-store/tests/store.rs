@@ -1206,4 +1206,29 @@ mod shadows {
         drop(Store::open(&d).expect("open"));
         assert_eq!(Store::read_shadows(&d, "t").expect("read"), vec![]);
     }
+
+    #[test]
+    fn a_plain_open_leaves_no_shadow_file_until_the_first_save() {
+        let d = dir("shadow_lazy");
+        let file = d.join("shadows.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(!file.exists(), "an unshadowed run writes no shadow table");
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        assert_eq!(
+            Store::read_shadows(&d, "t").expect("read"),
+            vec![row("t", "r1", 1, "operator")]
+        );
+    }
+
+    #[test]
+    fn a_bad_shadow_file_fails_only_its_reader() {
+        let d = dir("shadow_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("shadows.mmap"), b"not a table").expect("write");
+        drop(Store::open(&d).expect("an unshadowed open never reads it"));
+        assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
+    }
 }
