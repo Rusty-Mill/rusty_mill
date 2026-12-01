@@ -662,7 +662,7 @@ fn run_watch(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
-    let config = match config::load(env.config.as_deref()) {
+    let config = match config::load_layered(env.config.as_deref()) {
         Ok(config) => config,
         Err(problems) => return report(err, Exit::Failed, &problems),
     };
@@ -742,7 +742,7 @@ fn action_calls(
     args: &[(String, String)],
     env: &Env,
 ) -> Result<Vec<Call>, (Exit, String)> {
-    let config = config::load(env.config.as_deref()).map_err(|e| (Exit::Failed, e))?;
+    let config = config::load_layered(env.config.as_deref()).map_err(|e| (Exit::Failed, e))?;
     let action = config
         .action(action)
         .ok_or_else(|| (Exit::Usage, format!("no action `{action}` in the config")))?;
@@ -768,11 +768,42 @@ fn run_config(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Exit {
+    use rusty_mux_script::overlay;
     let path = match command {
         ConfigCommand::Check(Some(path)) => Some(path.as_path()),
-        ConfigCommand::Check(None) | ConfigCommand::List => env.config.as_deref(),
+        _ => env.config.as_deref(),
     };
-    let config = match config::load(path) {
+    let edit = |change: &dyn Fn(&str) -> Result<String, String>| {
+        config::read_overlay(path)
+            .and_then(|text| change(&text))
+            .and_then(|text| config::write_overlay(path, &text))
+    };
+    let edited = |result: Result<(), String>, err: &mut dyn Write| match result {
+        Ok(()) => Exit::Ok,
+        Err(reason) => report(err, Exit::Failed, &reason),
+    };
+    match command {
+        ConfigCommand::Overlay => {
+            return match config::read_overlay(path) {
+                Ok(text) => write_line(out, text.trim_end()),
+                Err(reason) => report(err, Exit::Failed, &reason),
+            };
+        }
+        ConfigCommand::Set { key, value } => {
+            return edited(edit(&|text| overlay::set(text, key, value)), err);
+        }
+        ConfigCommand::Reset(key) => {
+            return edited(edit(&|text| overlay::reset(text, key.as_deref())), err);
+        }
+        ConfigCommand::Check(_) | ConfigCommand::List => {}
+    }
+    let layered = !matches!(command, ConfigCommand::Check(Some(_)));
+    let loaded = if layered {
+        config::load_layered(path)
+    } else {
+        config::load(path)
+    };
+    let config = match loaded {
         Ok(config) => config,
         Err(problems) => return report(err, Exit::Failed, &problems),
     };
@@ -783,7 +814,18 @@ fn run_config(
                 Err(reason) => report(err, Exit::Failed, &reason),
             }
         }
-        ConfigCommand::List => write_line(out, &config::list(&config, json)),
+        ConfigCommand::List => {
+            let keys = config::read_overlay(path)
+                .and_then(|text| overlay::keys(&text))
+                .unwrap_or_default();
+            let mut text = config::list(&config, json);
+            if !keys.is_empty() {
+                text.push('\n');
+                text.push_str(&config::overlay_lines(&keys, json));
+            }
+            write_line(out, text.trim_start_matches('\n'))
+        }
+        _ => Exit::Ok,
     }
 }
 
