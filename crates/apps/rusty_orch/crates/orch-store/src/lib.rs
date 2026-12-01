@@ -28,6 +28,7 @@ mod lessons;
 mod meters;
 mod probes;
 mod record;
+mod shadows;
 mod taints;
 mod watch;
 
@@ -62,8 +63,10 @@ use orch_lens::alien::{HuntRow, ProbeRow};
 use orch_lens::builder::Session;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
+use orch_lens::shadow::ShadowRow;
 use probes::ProbeRecord;
 use record::{ById, GoalRecord, Revision};
+use shadows::ShadowRecord;
 use taints::TaintRecord;
 use watch::WatchRecord;
 pub use watch::{PendingPost, WatchFinding, WatchSlot};
@@ -90,6 +93,8 @@ const WATCH_FILE: &str = "watch.mmap";
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
 /// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
 const LESSONS_FILE: &str = "lessons.mmap";
+/// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
+const SHADOWS_FILE: &str = "shadows.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
@@ -185,6 +190,10 @@ pub struct Store {
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
+    /// Opened on the first shadow save, so a run without `--shadow` leaves
+    /// no shadow file and never reads one (lel:596:shadow-record).
+    shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
+    dir: PathBuf,
     _lock: DirLock,
 }
 
@@ -284,6 +293,8 @@ impl Store {
             watch,
             lens_records,
             lessons,
+            shadows: None,
+            dir: dir.to_path_buf(),
             _lock: lock,
         })
     }
@@ -527,6 +538,72 @@ impl Store {
             self.hunts.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
+    }
+
+    /// Save one shadowed round (#596, lel:596:shadow-record), replacing an earlier save of
+    /// the same (task, run, pass, lens).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another round;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_shadow(&mut self, row: &ShadowRow) -> Result<(), StoreError> {
+        let table = self.shadow_table()?;
+        let existing = table.get(shadows::key(row));
+        if let Some(r) = &existing {
+            if !r.is(row) {
+                return Err(StoreError::Corrupt(
+                    "shadow key holds another round".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = ShadowRecord::new(row, revision);
+        let written = if existing.is_none() {
+            table.insert(record).map_err(engine_error)
+        } else {
+            table.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The shadow table, opened or created on first use under the store's lock.
+    fn shadow_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<ShadowRecord, ById, Revision>, StoreError> {
+        let table = match self.shadows.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(SHADOWS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.shadows.insert(table))
+    }
+
+    /// Every shadow row of `task` in the store in `dir`, read without
+    /// changing anything, sorted by run, pass and lens; empty when none was
+    /// saved.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Missing`] when `dir` holds no store;
+    /// [`StoreError::Corrupt`] when a record does not check out.
+    pub fn read_shadows(dir: &Path, task: &str) -> Result<Vec<ShadowRow>, StoreError> {
+        let records = read_table::<ShadowRecord>(dir, SHADOWS_FILE)?.unwrap_or_default();
+        let mut rows = Vec::new();
+        for r in records {
+            let row = r.into_row()?;
+            if row.task == task {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| (&a.run, a.pass, &a.lens).cmp(&(&b.run, b.pass, &b.lens)));
+        Ok(rows)
     }
 
     /// Every saved hunt, of `task` when given, sorted by task, claim and
