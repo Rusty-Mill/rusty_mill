@@ -290,6 +290,7 @@ Precise contracts used by this guide:
 | D313 | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299) | [stated] 2026-11-30 (#1456) |
 | D~lel:1456:survey-base-tree-read | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D~lel:1456:intent-call-toolless | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
+| D~lel:1456:survey-base-call-held | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2953,3 +2954,12 @@ This narrows D299's rule that Survey's providers must be CLI ones (approved with
 **Tag.** [default] · remind-me: mem_7f3680fe1c314c7fad4b0fe5f0b3e3fa
 **Key.** lel:1456:intent-call-toolless
 **Source.** let-em-loose-expert, 2026-11-30, PR #2024 Codex P2 on `lens/survey.rs:157`. D313, D138, `orch-codex/src/lens.rs`.
+
+## D~lel:1456:survey-base-call-held. #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists
+
+**Decision.** Until a filtered-view slice lands, Survey's base-behaviour call is not sent to any cloud provider. D313 limits that call to CLI providers, and every CLI adapter is cloud, so the call is skipped and logged on every task for now. Intent-line claims are unaffected, and base claims stay optional at the seal. A test proves that no cloud adapter receives a base call. The filtered view is open as Q~lel:1456:survey-filtered-view.
+**Why.** The approved design allows a cloud provider to read only the filtered view (D138), and `sensitive` stays local (D59). The current base call reads a detached worktree (D~lel:1456:survey-base-tree-read) that hides no `sensitive_paths`, whose `.git` file points at the full repository, and whose context class is a fixed `Internal`. Holding the optional base call is the smallest fail-closed step, and it is easy to reverse. This does not reverse D302: base claims are held until their approved precondition exists.
+**Rejected.** b) Building the filtered view in #2024: where `sensitive_paths` come from is not settled, and a new `lens run` flag is ask-first. c) Sending the base call to local providers, which contradicts D313 (tool use needs CLI providers).
+**Tag.** [default] · remind-me: mem_166ce91990d7483d8be62a2c47f7297a
+**Key.** lel:1456:survey-base-call-held
+**Source.** let-em-loose-expert, 2026-12-01, PR #2024 review blocker (shared `baileyrd` login, treated as a reviewer). Design § Survey Input; D59, D138, D302, D313, D~lel:1456:survey-base-tree-read.
