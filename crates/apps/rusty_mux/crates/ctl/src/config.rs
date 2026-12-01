@@ -250,6 +250,14 @@ pub(crate) fn write_overlay(config: Option<&Path>, text: &str) -> Result<(), Str
     let file = config.ok_or("no config file: set RUSTY_MUX_CONFIG")?;
     let path = overlay_path(config).ok_or("no overlay file")?;
     let base = read_or_empty(file)?;
+    let limit = rusty_mux_script::overlay::MAX_BYTES;
+    if text.len() as u64 > limit {
+        return Err(format!(
+            "{}: the overlay would be {} bytes, over the {limit} the server reads; nothing was written",
+            path.display(),
+            text.len()
+        ));
+    }
     let merged = rusty_mux_script::overlay::merge(&base, text)?;
     check(file, &merged)?;
     if let Some(dir) = path.parent() {
@@ -410,6 +418,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), CONFIG);
         // No stray temporary file either.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_overlay_over_the_server_limit_is_refused_and_the_old_one_kept() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        std::fs::write(&file, CONFIG).unwrap();
+        let path = Some(file.as_path());
+        let small = rusty_mux_script::overlay::set("", "home", "\"lap\"").unwrap();
+        write_overlay(path, &small).unwrap();
+        let before = std::fs::read(dir.join("overlay.json")).unwrap();
+
+        // A valid config, but its overlay is a byte too many for the reader.
+        let limit = rusty_mux_script::overlay::MAX_BYTES as usize;
+        let pad = "x".repeat(limit);
+        let huge = rusty_mux_script::overlay::set("", "home", &format!("\"{pad}\"")).unwrap();
+        assert!(huge.len() > limit);
+        let err = write_overlay(path, &huge).unwrap_err();
+        assert!(err.contains("over the"), "{err}");
+        assert_eq!(std::fs::read(dir.join("overlay.json")).unwrap(), before);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            2,
+            "no temp file left"
+        );
+
+        // The limit counts UTF-8 bytes, not characters.
+        let wide = "é".repeat(limit / 2);
+        let multibyte = format!("{{\"home\":\"{wide}\"}}");
+        assert!(multibyte.chars().count() < limit && multibyte.len() > limit);
+        assert!(write_overlay(path, &multibyte).is_err());
+        assert_eq!(std::fs::read(dir.join("overlay.json")).unwrap(), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

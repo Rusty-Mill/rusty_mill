@@ -11,6 +11,11 @@ use std::path::{Path, PathBuf};
 
 use rusty_json::{Map, Value};
 
+/// The most bytes (UTF-8) of text a reader accepts for the config file or
+/// its overlay. The writer refuses past it too, so an edit that succeeds is
+/// one the server can load.
+pub const MAX_BYTES: u64 = 1 << 20;
+
 /// The overlay file: `$RUSTY_MUX_OVERLAY`, else `overlay.json` beside the
 /// config file `config`.
 pub fn path(var: impl Fn(&str) -> Option<OsString>, config: Option<&Path>) -> Option<PathBuf> {

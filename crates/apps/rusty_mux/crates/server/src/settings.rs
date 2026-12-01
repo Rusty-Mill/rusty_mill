@@ -12,7 +12,7 @@ use rusty_mux_script::Defaults;
 use crate::Config;
 
 /// The largest config file the server reads.
-const LIMIT: u64 = 1 << 20;
+const LIMIT: u64 = rusty_mux_script::overlay::MAX_BYTES;
 
 /// What a reload reads the config with: [`reloader`], or in tests one that
 /// stalls on cue.
