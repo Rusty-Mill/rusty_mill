@@ -192,6 +192,7 @@ fn a_peer_tailscaled_cannot_name_is_closed_before_it_says_anything() {
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
         grapheme_clustering: false,
         config_file: None,
     };

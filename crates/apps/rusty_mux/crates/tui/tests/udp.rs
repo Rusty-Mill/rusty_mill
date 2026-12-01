@@ -56,6 +56,7 @@ fn udp_server() -> (PathBuf, SocketAddr) {
                 state_dir: None,
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 grapheme_clustering: false,
                 config_file: None,
             };

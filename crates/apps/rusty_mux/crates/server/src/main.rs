@@ -21,6 +21,10 @@
 //! a bad one stops the server before it starts. `reload-config` reads it
 //! again, keeping what it had if the file has gone bad.
 //!
+//! `--park-after SECS` (default 600, `0` off) parks a block left idle that long
+//! (C22): its screen is encoded and dropped from memory, and rebuilt on its
+//! next use.
+//!
 //! Each `--git-base DIR` names a directory whose repositories a workspace's own
 //! repository may borrow objects from through `objects/info/alternates`, which
 //! `terminal.workspace-touched-by` then reads (absolute alternates only, read
@@ -93,7 +97,7 @@ use rusty_tokio::{Builder, LocalOptions};
 
 const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
-                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--git-base DIR]... [<socket>]
+                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]... [<socket>]
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
        rusty-mux-server --hub --listen ADDR:PORT [more hub flags; `--hub --help` lists them]
@@ -124,6 +128,8 @@ struct Args {
     idle_exit: Option<Duration>,
     /// Each `--git-base`, as given.
     git_bases: Vec<PathBuf>,
+    /// `--park-after`: how long a block idles before it is parked; `None` is off.
+    park_after: Option<Duration>,
 }
 
 /// Where sessions are saved across restarts.
@@ -243,6 +249,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut state = StateDir::Default;
     let mut idle_exit = None;
     let mut git_bases = Vec::new();
+    let mut park_after = Some(PARK_AFTER);
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
             args.next()
@@ -289,6 +296,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 forwarded_by = Some(parsed);
             }
             Some("--udp-idle") => idle = seconds("--udp-idle", &value("--udp-idle")?)?,
+            Some("--park-after") => park_after = park_flag(&value("--park-after")?)?,
             Some("--git-base") => git_bases.push(PathBuf::from(value("--git-base")?)),
             Some("--idle-exit") => {
                 idle_exit = Some(seconds("--idle-exit", &value("--idle-exit")?)?)
@@ -327,6 +335,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             mode: Mode::Shared(allow, tailnet, tls),
             idle_exit,
             git_bases,
+            park_after,
         });
     }
     if tailnet.is_some() && login.is_none() {
@@ -384,6 +393,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         mode,
         idle_exit,
         git_bases,
+        park_after,
     })
 }
 
@@ -398,6 +408,17 @@ fn pam_service(name: &str) -> Result<String, String> {
         ));
     }
     Ok(name.to_owned())
+}
+
+/// How long a block idles before it is parked, unless `--park-after` says.
+const PARK_AFTER: Duration = Duration::from_secs(600);
+
+/// `--park-after SECS`: `0` turns parking off.
+fn park_flag(secs: &str) -> Result<Option<Duration>, String> {
+    let secs: u64 = secs
+        .parse()
+        .map_err(|_| format!("--park-after {secs}: not a whole number of seconds"))?;
+    Ok((secs > 0).then(|| Duration::from_secs(secs)))
 }
 
 /// A whole, positive number of seconds for `flag`.
@@ -505,6 +526,7 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         .or_else(|| rusty_mux_script::default_path(|name| std::env::var_os(name)));
     let mut config = default_config(console_host, config_file);
     config.git_bases = rusty_mux_server::GitBases::open(&args.git_bases)?;
+    config.park_after = args.park_after;
     config.state_dir = match args.state {
         StateDir::Off => None,
         StateDir::At(dir) => Some(dir),
@@ -782,6 +804,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
     }
 }
 
@@ -797,6 +820,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
     }
 }
 

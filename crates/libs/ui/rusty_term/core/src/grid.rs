@@ -3729,6 +3729,11 @@ impl Grid {
         }
     }
 
+    /// The scrollback line cap now in force ([`Grid::set_scrollback_max`]).
+    pub fn scrollback_max(&self) -> usize {
+        self.scrollback_max
+    }
+
     /// Override the scrollback line cap (the `scrollback` config key). `0`
     /// disables history. An already-overfull buffer is trimmed immediately.
     pub fn set_scrollback_max(&mut self, max: usize) {

@@ -49,7 +49,9 @@ use crate::store::{Started, Store};
 use crate::terminal;
 use crate::upload;
 
+mod idle;
 mod persist;
+pub(crate) use idle::park_periodically;
 pub(crate) use persist::save_periodically;
 
 pub(crate) type Shared = Rc<RefCell<State>>;
@@ -303,6 +305,12 @@ struct BlockRt {
     /// The archive record it replays (C84 slice 2): it never had a program,
     /// is not archived again and is not kept across a restart.
     replay: Option<String>,
+    /// When the block was last used: output, input, a call, a resize or an
+    /// attach. Idle time is counted from here (C22).
+    active: Instant,
+    /// Its screen, encoded, while `grid` and `parser` are stand-ins (C22).
+    /// Everything that reads or writes them calls [`BlockRt::rouse`] first.
+    parked: Option<idle::Parked>,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -406,6 +414,8 @@ impl BlockRt {
             exit: None,
             reaping: false,
             replay: None,
+            active: Instant::now(),
+            parked: None,
         }
     }
 
@@ -2184,13 +2194,15 @@ impl State {
         method: &str,
         args: Vec<(String, Value)>,
     ) -> Result<Outcome, Refusal> {
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
         self.mux
             .authorize_attach(client, block)
             .map_err(Refusal::from)?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
             code: Some(Code::MethodNotFound),
@@ -2975,10 +2987,12 @@ impl State {
         self.mux
             .authorize_close(client, block)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         if rt.live.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
@@ -3156,11 +3170,12 @@ impl State {
         self.mux
             .authorize_input(client, block)
             .map_err(Refusal::from)?;
-        let live = self
+        let rt = self
             .blocks
-            .get(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?
-            .live()?;
+            .get_mut(&block)
+            .ok_or_else(|| format!("block {block} has no PTY"))?;
+        rt.touch();
+        let live = rt.live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
         self.check_echo(block);
@@ -3438,6 +3453,7 @@ impl State {
             .blocks
             .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
+        rt.rouse()?;
         rt.grid.resize(size.cols().into(), size.rows().into());
         rt.unsaved = true;
         Ok(Outcome::Done(None))
@@ -3489,6 +3505,10 @@ impl State {
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
+            return Vec::new();
+        }
         rt.parser.advance(&mut rt.grid, data);
         rt.spill(block);
         rt.unsaved = true;
@@ -3661,12 +3681,18 @@ impl State {
     }
 
     fn send_snapshot(&mut self, client: ClientId, block: BlockId) {
-        let Some(rt) = self.blocks.get(&block) else {
+        let split = self.has(client, Features::BACKGROUND_HISTORY);
+        let Some(rt) = self.blocks.get_mut(&block) else {
             return;
         };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}");
+            self.drop_client(client);
+            return;
+        }
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
-        let encoded = if self.has(client, Features::BACKGROUND_HISTORY) {
+        let encoded = if split {
             rusty_term_core::checkpoint::encode_split(
                 &rt.grid,
                 &rt.parser,
@@ -4351,6 +4377,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4383,6 +4410,7 @@ mod regression {
                 state_dir: None,
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -4416,6 +4444,44 @@ mod regression {
         };
         drop(state);
         (shared, client, BlockId::from_uuid(id), inbox)
+    }
+
+    /// An idle block parks, and its next output or attach finds the
+    /// screen as it was (C22).
+    #[test]
+    fn an_idle_block_is_parked_and_wakes_on_use() {
+        runtime().block_on(async {
+            let (shared, client, block, mut inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.output(block, b"before parking\r\n");
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            assert!(state.blocks[&block].is_parked());
+            // Listings read no screen.
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 0);
+            // An attach wakes it and sends the text.
+            state.send_snapshot(client, block);
+            assert!(!state.blocks[&block].is_parked());
+            assert!(
+                terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                    .unwrap()
+                    .contains("before parking")
+            );
+            // Output wakes it too, and goes on from the old screen.
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            state.park_idle(Duration::from_secs(60));
+            assert!(state.blocks[&block].is_parked());
+            state.output(block, b"after waking\r\n");
+            let text = terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                .unwrap();
+            assert!(text.contains("before parking") && text.contains("after waking"));
+            drop(state);
+            drop(inbox.next());
+            drop(shared);
+        });
     }
 
     /// A PTY write that finishes after a takeover belongs to the old
@@ -4593,6 +4659,7 @@ mod regression {
                 state_dir: Some(dir.clone()),
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 grapheme_clustering: false,
                 config_file: None,
             };
@@ -5240,6 +5307,7 @@ mod regression {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -5585,6 +5653,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
                     grapheme_clustering: false,
                     config_file: None,
                 },

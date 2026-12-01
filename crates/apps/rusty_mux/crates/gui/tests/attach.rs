@@ -46,6 +46,7 @@ fn start_server_in(state_dir: Option<PathBuf>) -> PathBuf {
         state_dir,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
         grapheme_clustering: false,
         config_file: None,
     };

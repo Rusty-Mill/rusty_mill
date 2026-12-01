@@ -33,6 +33,7 @@ fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
             grapheme_clustering: false,
             config_file: None,
         }
@@ -45,6 +46,7 @@ fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
             grapheme_clustering: false,
             config_file: None,
         }
