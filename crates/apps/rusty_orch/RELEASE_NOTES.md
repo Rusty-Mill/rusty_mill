@@ -4,6 +4,16 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## The jail can be limited to the gateway
+**2026-11-30**
+
+- `jail.json` can now name a gateway (`net`). The agent then gets a network
+  of its own whose only way out is one port that leads to the gateway.
+- orch doesn't use it yet: builders keep their internet access until the
+  model route through the gateway lands.
+
+---
+
 ## Survey lens config and core
 **2026-11-30**
 
