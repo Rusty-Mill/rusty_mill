@@ -51,7 +51,7 @@ use crate::upload;
 
 mod idle;
 mod persist;
-pub(crate) use idle::park_periodically;
+pub(crate) use idle::{park_periodically, parks_so_far};
 pub(crate) use persist::save_periodically;
 
 pub(crate) type Shared = Rc<RefCell<State>>;
