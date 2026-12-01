@@ -5125,6 +5125,13 @@ impl Grid {
         self.shell_phase
     }
 
+    /// Sets the phase [`Grid::shell_phase`] reports, for an embedder that
+    /// rebuilds a grid from a checkpoint (which does not carry it) and
+    /// kept the old grid's.
+    pub fn set_shell_phase(&mut self, phase: Option<ShellPhase>) {
+        self.shell_phase = phase;
+    }
+
     /// The shell sent lifecycle mark `phase`; `D` (`Finished`) carries
     /// `exit`, its code, or `None` when the shell gave none. A `D` without
     /// a `C` still counts: the exit code needs no start.

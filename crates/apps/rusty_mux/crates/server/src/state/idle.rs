@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use rusty_term_core::{AnsiParser, Grid, checkpoint};
+use rusty_term_core::{AnsiParser, Grid, ShellPhase, checkpoint};
 
 use super::{BlockRt, State};
 
@@ -19,7 +19,11 @@ const PER_PASS: usize = 4;
 /// What a parked block keeps of its screen.
 pub(super) struct Parked {
     snapshot: Vec<u8>,
+    /// What the checkpoint leaves out and the server still reads (the
+    /// `Grid` fields it excludes are host state: pending signals the server
+    /// drains after every output, and client views, none of which it keeps).
     scrollback_max: usize,
+    shell_phase: Option<ShellPhase>,
 }
 
 impl BlockRt {
@@ -39,6 +43,7 @@ impl BlockRt {
                 // What the checkpoint does not carry.
                 grid.collect_program_status = true;
                 grid.set_scrollback_max(parked.scrollback_max);
+                grid.set_shell_phase(parked.shell_phase);
                 grid.spill_evicted(self.spool.is_some());
                 self.grid = grid;
                 self.parser = parser;
@@ -77,11 +82,13 @@ impl BlockRt {
         stand_in.title = std::mem::take(&mut self.grid.title);
         stand_in.cwd = std::mem::take(&mut self.grid.cwd);
         let scrollback_max = self.grid.scrollback_max();
+        let shell_phase = self.grid.shell_phase();
         self.grid = stand_in;
         self.parser = AnsiParser::new();
         self.parked = Some(Parked {
             snapshot,
             scrollback_max,
+            shell_phase,
         });
         Ok(())
     }

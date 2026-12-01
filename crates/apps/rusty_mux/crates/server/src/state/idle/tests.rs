@@ -128,3 +128,24 @@ fn spilling_resumes_after_a_wake() {
     // while the block has a spool.
     assert!(rt.grid.take_spilled().is_empty());
 }
+
+#[test]
+fn the_shell_phase_survives_parking() {
+    for (mark, phase) in [
+        (&b"\x1b]133;A\x07"[..], ShellPhase::Prompt),
+        (b"\x1b]133;C\x07", ShellPhase::Running),
+        (b"\x1b]133;D;0\x07", ShellPhase::Finished),
+    ] {
+        let mut rt = block();
+        print(&mut rt, mark);
+        assert_eq!(rt.grid.shell_phase(), Some(phase));
+        rt.park().unwrap();
+        assert_eq!(rt.grid.shell_phase(), None, "the stand-in knows nothing");
+        rt.rouse().unwrap();
+        assert_eq!(rt.grid.shell_phase(), Some(phase));
+    }
+    let mut rt = block();
+    rt.park().unwrap();
+    rt.rouse().unwrap();
+    assert_eq!(rt.grid.shell_phase(), None, "a shell with no integration");
+}
