@@ -14,6 +14,17 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Survey lens config and core
+**2026-11-30**
+
+- The lens config takes an optional `survey` entry, and `orch-lens` can
+  list a frozen intent's lines and turn a Survey reply into seed claims,
+  one per intent line plus a capped number about the base code.
+- Known limitations: `lens run` does not run the Survey pass yet; that is
+  the next slice.
+
+---
+
 ## The jailed agent gets its own process tree
 **2026-11-30**
 
