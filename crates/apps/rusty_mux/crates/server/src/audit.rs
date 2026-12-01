@@ -32,19 +32,32 @@ pub(crate) struct Audit {
 }
 
 impl Audit {
-    /// Opens the log in `dir`, made owner-only if missing.
-    pub(crate) fn open(dir: &Path, max: u64) -> io::Result<Self> {
-        let dir = crate::store::make_private_dir(dir)?;
-        let (out, size) = append(&dir.join(NAME))?;
-        Ok(Self {
-            dir,
-            out: Some(out),
-            size,
+    /// A log in `dir` (made owner-only when first opened), not yet opened.
+    pub(crate) fn new(dir: &Path, max: u64) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            out: None,
+            size: 0,
             max,
             failed: false,
             #[cfg(test)]
             fail_open: false,
-        })
+        }
+    }
+
+    /// Opens the log now. A failure is returned once and remembered as
+    /// reported; the next record tries again.
+    pub(crate) fn start(&mut self) -> io::Result<()> {
+        let opened = self.reopen();
+        self.failed = opened.is_err();
+        opened
+    }
+
+    #[cfg(test)]
+    fn open(dir: &Path, max: u64) -> io::Result<Self> {
+        let mut audit = Self::new(dir, max);
+        audit.reopen()?;
+        Ok(audit)
     }
 
     /// Writes one entry: `event` and `fields` at `at_ms` (unix ms). A failed
@@ -93,12 +106,14 @@ impl Audit {
         self.reopen()
     }
 
-    /// Opens (or creates) the active log for appending.
+    /// Makes the owner-only directory and opens (or creates) the active log
+    /// for appending.
     fn reopen(&mut self) -> io::Result<()> {
         #[cfg(test)]
         if std::mem::take(&mut self.fail_open) {
             return Err(io::Error::other("injected open failure"));
         }
+        self.dir = crate::store::make_private_dir(&self.dir)?;
         let (out, size) = append(&self.dir.join(NAME))?;
         self.out = Some(out);
         self.size = size;
@@ -221,6 +236,34 @@ mod tests {
         assert!(active.contains("after"));
         assert_eq!(fs::read_to_string(dir.join("audit.log.1")).unwrap(), before);
         assert!(!dir.join("audit.log.2").exists(), "rolled only once");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A startup open that fails is retried by later records, reported
+    /// once, and still makes the owner-only log.
+    #[test]
+    fn a_failed_first_open_recovers_on_a_later_record() {
+        let dir = scratch("first");
+        let mut audit = Audit::new(&dir, MAX);
+        audit.fail_open = true;
+        assert!(audit.start().is_err());
+        assert!(audit.failed, "reported at startup");
+        assert!(!dir.exists(), "nothing was made yet");
+        audit.fail_open = true;
+        audit.record(1, "lost", &[]);
+        assert!(audit.failed && !dir.exists(), "still down, not re-reported");
+        audit.record(2, "kept", &[("k", &"v")]);
+        assert!(!audit.failed, "recovered");
+        let text = fs::read_to_string(dir.join(NAME)).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("kept") && !text.contains("lost"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&dir.join(NAME)), 0o600);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -111,7 +111,7 @@ impl Bucket {
     }
 
     fn cap(controls: &Controls) -> f64 {
-        (controls.input_rate * BURST) as f64
+        controls.input_rate as f64 * BURST as f64
     }
 
     /// Spends `bytes` as of `now`, or refuses with the wait until it fits.
@@ -141,6 +141,31 @@ impl Bucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bucket size is computed in `f64`, so no accepted rate overflows.
+    #[test]
+    fn the_input_bucket_is_safe_over_every_accepted_rate() {
+        let rate = |input_rate| Controls {
+            input_rate,
+            ..Controls::default()
+        };
+        let default = Controls::default();
+        assert_eq!(
+            Bucket::cap(&default),
+            default.input_rate as f64 * BURST as f64
+        );
+        for input_rate in [1, u64::MAX / BURST + 1, u64::MAX] {
+            let cap = Bucket::cap(&rate(input_rate));
+            assert!(cap.is_finite() && cap >= input_rate as f64, "{input_rate}");
+        }
+        let huge = rate(u64::MAX);
+        let now = Instant::now();
+        let mut bucket = Bucket::new(&huge, now);
+        assert_eq!(bucket.take(&huge, now, 1 << 20), Ok(()));
+        // Zero stays unlimited.
+        let off = rate(0);
+        assert_eq!(Bucket::new(&off, now).take(&off, now, usize::MAX), Ok(()));
+    }
 
     #[test]
     fn a_full_server_refuses_one_more_block_and_names_the_limit() {

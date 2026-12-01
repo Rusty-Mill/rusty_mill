@@ -189,20 +189,22 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The audit log under `config`'s state directory, unless it is off or
-/// cannot be opened (reported, and the server runs without it).
+/// The audit log under `config`'s state directory; `None` only when it is
+/// off or there is no state directory. A log that cannot be opened now is
+/// reported once and retried by later records.
 fn open_audit(config: &Config) -> Option<crate::audit::Audit> {
     let dir = config
         .state_dir
         .as_ref()
         .filter(|_| config.controls.audit)?;
-    match crate::audit::Audit::open(&dir.join("audit"), crate::audit::MAX) {
-        Ok(audit) => Some(audit),
-        Err(e) => {
-            eprintln!("rusty-mux-server: no audit log in {}: {e}", dir.display());
-            None
-        }
+    let mut audit = crate::audit::Audit::new(&dir.join("audit"), crate::audit::MAX);
+    if let Err(e) = audit.start() {
+        eprintln!(
+            "rusty-mux-server: no audit log in {} yet, retrying on later events: {e}",
+            dir.display()
+        );
     }
+    Some(audit)
 }
 
 /// Fresh randomness to pick a generated session name with.
@@ -596,7 +598,8 @@ pub(crate) struct State {
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
     /// The audit log (C23), in the state directory's `audit/`; `None` with
-    /// no state directory, or when [`Controls::audit`] is off.
+    /// no state directory, or when [`Controls::audit`] is off (a log that
+    /// failed to open is still `Some` and retries).
     audit: Option<crate::audit::Audit>,
     /// Each client's input budget (C23), made at its first write.
     buckets: HashMap<ClientId, crate::controls::Bucket>,
