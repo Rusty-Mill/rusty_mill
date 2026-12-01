@@ -1,0 +1,75 @@
+//! Spike 5 harness: idle-block memory with and without parking.
+//! `cargo run --release -p rusty_term_core --example spike5 -- N [full|prompt] [spill]`
+use rusty_term_core::checkpoint;
+use rusty_term_core::{AnsiParser, Grid};
+use std::time::Instant;
+
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+fn rss() -> usize {
+    let s = std::fs::read_to_string("/proc/self/statm").unwrap();
+    s.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() * 4096
+}
+
+fn fill(g: &mut Grid, p: &mut AnsiParser, full: bool, seed: usize) {
+    p.advance(g, b"\x1b[2J\x1b[H");
+    let lines = if full { 10_000 + 50 } else { 20 };
+    for i in 0..lines {
+        let l = format!(
+            "\x1b[3{}m{:05} build step {} ok \x1b[0m src/module_{}/file_{}.rs: warning unused variable `x{}`\r\n",
+            i % 7, i, seed, i % 97, i % 13, i
+        );
+        p.advance(g, l.as_bytes());
+    }
+    p.advance(g, b"user@host:~/proj$ ");
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let n: usize = a[1].parse().unwrap();
+    let full = a.get(2).map(|s| s != "prompt").unwrap_or(true);
+    let spill = a.get(3).map(|s| s == "spill").unwrap_or(false);
+    let base = rss();
+    let mut blocks: Vec<(Grid, AnsiParser)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut g = Grid::new(200, 50);
+        if spill {
+            g.spill_evicted(true);
+            g.set_scrollback_max(0);
+        }
+        let mut p = AnsiParser::new();
+        fill(&mut g, &mut p, full, i);
+        if spill {
+            let _ = g.take_spilled();
+        }
+        blocks.push((g, p));
+    }
+    let live = rss() - base;
+    let t = Instant::now();
+    let mut parked: Vec<Vec<u8>> = Vec::with_capacity(n);
+    for (g, p) in &blocks {
+        parked.push(checkpoint::encode(g, p).unwrap());
+    }
+    let enc = t.elapsed();
+    let snap: usize = parked.iter().map(|v| v.len()).sum();
+    let r0 = rss();
+    drop(blocks);
+    unsafe { malloc_trim(0) };
+    let r1 = rss();
+    let held = r1.saturating_sub(base);
+    let t = Instant::now();
+    let mut worst = std::time::Duration::ZERO;
+    for b in &parked {
+        let t1 = Instant::now();
+        let (g, _p) = checkpoint::decode(b).unwrap();
+        worst = worst.max(t1.elapsed());
+        std::hint::black_box(&g);
+    }
+    let dec = t.elapsed();
+    println!(
+        "n={n} full={full} spill={spill} live_rss/block={}K snapshot/block={}K parked_rss/block={}K enc/block={:?} wake_avg={:?} wake_worst={:?} (rss_after_encode_before_drop={}K)",
+        live / n / 1024, snap / n / 1024, held / n / 1024, enc / n as u32, dec / n as u32, worst, (r0 - base) / n / 1024
+    );
+}
