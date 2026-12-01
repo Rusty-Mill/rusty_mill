@@ -48,12 +48,9 @@ pub(crate) fn run(
         None => stop.clone(),
     };
     let env = env.clone();
-    let answers = match collect(&names, stop, HOST_PATIENCE + GRACE, move |name| {
+    let answers = collect(&names, stop, HOST_PATIENCE + GRACE, move |name| {
         ask(name, &env, json, &hosts_stop)
-    }) {
-        Ok(answers) => answers,
-        Err(reason) => return crate::report(err, Exit::Failed, &reason),
-    };
+    });
     let written = answers
         .iter()
         .flat_map(|a| render(a, json))
@@ -72,47 +69,65 @@ pub(crate) fn run(
 const POLL: Duration = Duration::from_millis(50);
 
 /// `ask` for each of `names` on a thread of its own, in `names` order. The
-/// collector gives up on a host that has not answered within `patience`,
-/// or once the caller's `stop` says so (its deadline passed, or cancelled),
-/// whichever is first: a worker stuck in a connect that ignores its
-/// deadline is left to the process's end and shows as unreachable.
+/// collector gives up on a host that has not answered within `patience`
+/// (counted from before the first thread starts), or once the caller's
+/// `stop` says so (its deadline passed, or cancelled), whichever is first,
+/// starting no more threads then: a worker stuck in a connect that ignores
+/// its deadline is left to the process's end, and the host shows as
+/// unreachable with the reason. Answers already in are kept.
 fn collect(
     names: &[String],
     stop: &Stop,
     patience: Duration,
     ask: impl Fn(&str) -> Answer + Send + Sync + 'static,
-) -> Result<Vec<Answer>, String> {
+) -> Vec<Answer> {
+    let give_up = Instant::now().checked_add(patience);
+    let late = || give_up.is_some_and(|d| Instant::now() >= d);
     let ask = std::sync::Arc::new(ask);
     let (sent, received) = std::sync::mpsc::channel();
-    for (index, name) in names.iter().enumerate() {
-        let (name, ask, sent) = (name.clone(), ask.clone(), sent.clone());
-        std::thread::Builder::new()
-            .name("hub-host".into())
-            .spawn(move || {
-                let _gone = sent.send((index, ask(&name)));
-            })
-            .map_err(|e| format!("cannot ask hosts: {e}"))?;
-    }
-    drop(sent);
-    let give_up = Instant::now().checked_add(patience);
     let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
     let mut why = format!("no answer within {} s", patience.as_secs());
-    while slots.iter().any(Option::is_none) {
+    for (index, name) in names.iter().enumerate() {
         if let Err(e) = stop.check() {
             why = e.to_string();
             break;
         }
-        let left = give_up.map_or(POLL, |d| d.saturating_duration_since(Instant::now()));
-        if left.is_zero() {
+        if late() {
             break;
         }
-        match received.recv_timeout(left.min(POLL)) {
-            Ok((index, answer)) => slots[index] = Some(answer),
+        let (name, ask, sent) = (name.clone(), ask.clone(), sent.clone());
+        let spawned = std::thread::Builder::new()
+            .name("hub-host".into())
+            .spawn(move || {
+                let _gone = sent.send((index, ask(&name)));
+            });
+        if let Err(e) = spawned {
+            why = format!("cannot ask hosts: {e}");
+            break;
+        }
+    }
+    drop(sent);
+    let mut keep = |message: Option<(usize, Answer)>| {
+        if let Some((index, answer)) = message {
+            slots[index] = Some(answer);
+        }
+    };
+    while !stop.check().is_err() && !late() {
+        match received.recv_timeout(POLL) {
+            Ok(message) => keep(Some(message)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // Every worker has sent, or none started.
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    Ok(slots
+    if let Err(e) = stop.check() {
+        why = e.to_string();
+    }
+    // What is already in the channel still counts.
+    while let Ok(message) = received.try_recv() {
+        keep(Some(message));
+    }
+    slots
         .into_iter()
         .zip(names)
         .map(|(slot, name)| {
@@ -122,7 +137,7 @@ fn collect(
                 lines: vec![why.clone()],
             })
         })
-        .collect())
+        .collect()
 }
 
 /// `list` on host `name`, the way `--host NAME list` runs it.
@@ -221,7 +236,7 @@ mod tests {
     fn a_shorter_caller_deadline_ends_the_wait_for_a_stuck_host() {
         let started = Instant::now();
         let stop = Stop::after(Duration::from_millis(200));
-        let got = collect(&names(), &stop, Duration::from_secs(10), worker).expect("collect");
+        let got = collect(&names(), &stop, Duration::from_secs(10), worker);
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "{:?}",
@@ -242,11 +257,44 @@ mod tests {
             cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         let started = Instant::now();
-        let got = collect(&names(), &stop, Duration::from_secs(10), worker).expect("collect");
+        let got = collect(&names(), &stop, Duration::from_secs(10), worker);
         flip.join().expect("flip");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(got[1].exit, Exit::Unreachable);
         assert!(got[1].lines[0].contains("cancelled"), "{:?}", got[1].lines);
+    }
+
+    #[test]
+    fn an_answer_already_in_is_kept_when_the_caller_stops() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // The stop trips on its third look, after the collector was kept
+        // waiting long enough for the fast worker to answer.
+        let looks = std::sync::Arc::new(AtomicUsize::new(0));
+        let stop = Stop::default().or_when(move || {
+            let tripped = looks.fetch_add(1, Ordering::SeqCst) >= 2;
+            if tripped {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            tripped
+        });
+        let got = collect(&names(), &stop, Duration::from_secs(10), worker);
+        assert_eq!(got[0].exit, Exit::Ok, "{:?}", got[0].lines);
+        assert_eq!(got[1].exit, Exit::Unreachable);
+    }
+
+    #[test]
+    fn no_worker_starts_once_the_caller_has_stopped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = started.clone();
+        let stop = Stop::default().or_when(|| true);
+        let got = collect(&names(), &stop, Duration::from_secs(10), move |name| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            worker(name)
+        });
+        assert_eq!(started.load(Ordering::SeqCst), 0);
+        assert!(got.iter().all(|a| a.exit == Exit::Unreachable));
+        assert!(got[0].lines[0].contains("cancelled"), "{:?}", got[0].lines);
     }
 
     #[test]
@@ -257,8 +305,7 @@ mod tests {
             &Stop::default(),
             Duration::from_millis(200),
             worker,
-        )
-        .expect("collect");
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(got[0].exit, Exit::Ok);
         assert_eq!(got[1].lines, ["no answer within 0 s"]);
