@@ -102,13 +102,13 @@ fn catalog_covers_each_request_type_once() {
     // 0x1e and 0x1f focus, 0x20 NameSession. 0x21 to 0x23, the leases, and
     // 0x24 Shutdown (`rusty-mux-ctl server stop`) are not agent methods;
     // 0x25 and 0x26, the session share (C14), are; so are 0x2e and 0x2f,
-    // the floats (C42), and 0x31 to 0x33, the archive (C84).
+    // the floats (C42), and 0x31 to 0x34, the archive (C84).
     let expected = (0x02..=0x14)
         .filter(|t| ![0x0d, 0x0f, 0x10].contains(t))
         .chain(0x16..=0x20)
         .chain(0x25..=0x26)
         .chain(0x2e..=0x2f)
-        .chain(0x31..=0x33);
+        .chain(0x31..=0x34);
     assert_eq!(unique, expected.collect());
     assert!(block.iter().all(|m| ty(m) == 0x0f));
     assert_eq!(renames.len(), 4);
@@ -235,7 +235,8 @@ fn only_create_methods_return_an_id() {
         let creates = matches!(method.returns, Returns::Created(_));
         assert_eq!(
             creates,
-            method.name.starts_with("create-") || method.name == "split-block",
+            method.name.starts_with("create-")
+                || matches!(method.name, "split-block" | "archive-replay"),
             "{}",
             method.name
         );
