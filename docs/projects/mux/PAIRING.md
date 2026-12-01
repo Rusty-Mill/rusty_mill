@@ -29,12 +29,15 @@ principal on the server, with no password and no manual allowlist edit.
    `&f=<cert SHA-256>` so the phone pins on first use (D235). About 100 bytes: QR version 6,
    level L, byte mode. The terminal prints it in half-block characters; `--png` is out of
    scope. The same text is shown as a link for a device with no camera.
-3. **Two paths, no wire change (P3).**
+3. **Two paths; an enrollment preface for unlisted peers, nothing new for admitted ones (P3).**
    - **Tailnet (recommended).** The phone connects to the `--tailnet` listener. It is
      unlisted, which today means closed; instead, an unlisted peer may send the 32-byte
-     pairing token as its first frame. A listed peer sends none, so existing clients see
-     nothing new. On a valid, unexpired, unused token the server adds the peer's own
-     principal (`ts:LOGIN` or `ts-node:NAME`) to the allowlist as `NAME`, consumes the
+     pairing token as its first frame. A listed peer sends none, so admitted peers see no new message
+     type, no `Features` bit and no change to the stream. The 32-byte enrollment preface is
+     a new first frame accepted only from an unlisted tailnet peer (who was closed before);
+     whether it counts as a wire value needing the owner's gate is for the reviewer to
+     confirm before code. On a valid, unexpired, unused token the server adds the peer's own
+     principal (`ts:LOGIN` or `ts-node:NAME`) to the `pairing` state file (P5) as `NAME`, consumes the
      token, and serves the connection. The durable credential is the tailnet identity, so
      nothing secret is returned to the device.
    - **Scope is the identity, not the device.** An untagged phone is named `ts:LOGIN`, the
@@ -53,8 +56,9 @@ principal on the server, with no password and no manual allowlist edit.
 4. **Single use, expiry, revocation (P4).** The server compares in constant time, deletes
    the entry on first success or at expiry, and allows 3 bad tokens per source before a
    5-minute hold. `rusty-mux-ctl pair list|revoke NAME` shows pending tokens; `paired
-   list|revoke NAME` removes a paired principal's allowlist line (every device of that login), and a SIGHUP reload closes
-   its connections (as for any allowlist change).
+   list|revoke NAME` removes that principal's line from the `pairing` state file (every
+   device of that login), by the same durable replace as P7, and closes its connections.
+   The hand-edited `ALLOW` file is never rewritten.
 5. **One state file (P5).** Pending tokens and paired principals live in a single `pairing`
    file the server writes (the operator's `ALLOW` file stays hand-edited and is never
    rewritten); it is read with `ALLOW` on reload. A pending line holds the hash, name,
@@ -96,9 +100,9 @@ principal on the server, with no password and no manual allowlist edit.
 
 ## Slices
 
-1. Encoder and `ctl pair` / `pair list|revoke`, the pairing file, tests (expiry, single use,
+1. Encoder and `ctl pair` / `pair list|revoke`, the `pairing` state file (pending lines only until slice 2), tests (expiry, single use,
    revoke, bad-token hold, principal mismatch).
-2. Server: unlisted tailnet peer may pair; `pairing` state file; reload closes revoked devices;
+2. Server: an unlisted tailnet peer may send the enrollment preface and is added to the `pairing` state file; admitted peers are unchanged; revocation closes the revoked principal's connections;
    tests for concurrent redemption of one token (exactly one admitted) and for a kill at
    each step of the replace (before and after the rename and the directory sync; restart
    never restores a spent token, never leaves a principal admitted without its
@@ -114,7 +118,7 @@ principal on the server, with no password and no manual allowlist edit.
 
 Answered "recommend" to all three (2026-11-30, project thread cmsg_014f6o52E2iAAAgMm9v8hh1wFKzm2mz61NBR4hbMnXq8d3, replying to the recommendations in the same thread). The pack's expert maps PQ1-PQ3 to real IDs.
 
-- **PQ1.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed. No returned device-specific credential, so no wire change.
+- **PQ1.** Tailnet-identity pairing only, user-wide for untagged devices and disclosed. No returned device-specific credential, so no new message type for admitted peers; the enrollment preface for unlisted peers is the only addition (see P3).
 - **PQ2.** First-party QR encoder, no dependency.
 - **PQ3.** Default token lifetime 5 minutes, maximum 1 hour.
 
