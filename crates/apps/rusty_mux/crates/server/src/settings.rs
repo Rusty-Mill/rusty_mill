@@ -202,27 +202,28 @@ mod tests {
     #[test]
     fn the_overlay_beside_the_file_wins_and_the_file_is_untouched() {
         let dir = std::env::temp_dir().join(format!("rusty-mux-overlay-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // Two real folders, as JSON strings (a Windows path holds backslashes).
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let json = |p: &Path| format!("\"{}\"", p.to_str().unwrap().replace('\\', "\\\\"));
         let file = dir.join("config.json");
-        let text = r#"{"server":{"command":"/bin/zsh","cwd":"/tmp"}}"#;
-        std::fs::write(&file, text).unwrap();
+        let text = format!(r#"{{"server":{{"command":"zsh","cwd":{}}}}}"#, json(&a));
+        let over = format!(r#"{{"server":{{"cwd":{}}}}}"#, json(&b));
+        std::fs::write(&file, &text).unwrap();
         // No overlay: the file alone.
         let alone = read(&base(Some(file.clone())), When::Reload).unwrap();
-        assert_eq!(alone.cwd, PathBuf::from("/tmp"));
-        std::fs::write(dir.join("overlay.json"), r#"{"server":{"cwd":"/"}}"#).unwrap();
+        assert_eq!(alone.cwd, a);
+        std::fs::write(dir.join("overlay.json"), &over).unwrap();
         let both = read(&base(Some(file.clone())), When::Reload).unwrap();
-        assert_eq!(both.cwd, PathBuf::from("/"));
-        assert_eq!(both.program, "/bin/zsh");
+        assert_eq!(both.cwd, b);
+        assert_eq!(both.program, "zsh");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         // A missing file at start with an overlay beside it: the overlay applies.
-        std::fs::write(dir.join("overlay.json"), r#"{"server":{"cwd":"/"}}"#).unwrap();
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(
-            read(&base(Some(file.clone())), When::Start).unwrap().cwd,
-            PathBuf::from("/")
-        );
+        assert_eq!(read(&base(Some(file.clone())), When::Start).unwrap().cwd, b);
         assert!(read(&base(Some(file.clone())), When::Reload).is_err());
-        std::fs::write(&file, text).unwrap();
+        std::fs::write(&file, &text).unwrap();
         // A bad overlay is refused and names its file.
         std::fs::write(dir.join("overlay.json"), "{").unwrap();
         let err = read(&base(Some(file)), When::Reload).unwrap_err();
