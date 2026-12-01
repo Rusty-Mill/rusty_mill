@@ -291,7 +291,14 @@ Precise contracts used by this guide:
 | D311 | #1456: Survey intent-line ids, line refs and reply shape | [default] 2026-11-30 (#1456) |
 | D312 | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
 | D313 | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299) | [stated] 2026-11-30 (#1456) |
-| D~lel:1635:rerun-ask-resume-or-clean | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
+| D321 | #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login (new `jail.json` `net` field, one live-token spike); ends D166's exception | [stated] 2026-11-30 (1412) |
+| D322 | #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4 | [default] 2026-11-30 (1412) |
+| D323 | #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on (supersedes D290 item 2) | [default] 2026-11-30 (1412) |
+| D324 | #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run | [default] 2026-11-30 (#596) |
+| D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
+| D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
+| D327 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
+| D328 | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
 
 ## D1. Lenses, not stages
 
@@ -2737,6 +2744,7 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Rejected.** Hiding only the mux dir (leaves the token and key paths visible); a network namespace gated on a `net` field in S1 (the field is ask-first and useless without the model route); a PID namespace without an init (signals kill the launcher); falling back to no namespaces when unshare fails (silent weakening).
 **Tag.** [default] · remind-me: mem_a0567aac5f9d417f9cac21b551cb41f1
 **Key.** lel:1412:s1-namespaces-without-netns
+**Superseded in part.** Item 2 (no PID namespace) by D323; item 8 (network pieces as one unit) amended by D322 (two PRs, `net` unused until S4).
 **Source.** Caller questions from the #1412 thread, 2026-11-30, and the S1 change as built; 726-sandbox-design.md §2, §9, §10, §11; D107, D180, D183, D257. Authority to start ahead of #1380: Nano, "Start on 1412", thread message `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`, 2026-11-30T14:54:15Z, posted after the thread said #1382 slice 4 waits on #1412; it lifts the card's #1318/#1380 sequencing gate for work that doesn't need #1380 and approves no §11 item. Numbered D290: main ends at D274, PR #2006 holds D275–D277 and D281, PR #2007 holds D278–D280 (checked 2026-11-30).
 
 ## D286. #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written`
@@ -2972,7 +2980,84 @@ This narrows D299's rule that Survey's providers must be CLI ones (approved with
 **Key.** lel:1456:survey-provider-split
 **Source.** Nano tapped option B "Split: brief-only call may be local" ("The intent-line call (brief only) may use local models; the base-behaviour call with read-only tools stays CLI only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PX7tEY166Qv2t1k7129U3u` ("Which providers may the Survey lens use for intent-line seeding?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GM8xyox4zXHERSmPVNvhV5` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:15:16Z. Read by the expert. Narrows D299; relates to D134, D304, D311.
 
-## D~lel:1635:rerun-ask-resume-or-clean. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
+## D321. #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login; ends D166's exception
+
+**Decision.** Nano chose "Yes, as designed" on the #1412 card "Allow gateway-only egress for jails, with the gateway holding your Claude login?". Its consequence: "New jail.json net field, the gateway holds the login, plus one live-token spike to prove subscription OAuth works through the proxy." So 726-sandbox-design.md §9.4 and §9.5 go ahead: the jail's network namespace has loopback only and a host-side forwarder reaches only the gateway; model traffic goes through the gateway's LLM pillar (`agentgateway-llm`) with the CLI's base URL pointed at it; the gateway holds the provider login, and D166's read-only `~/.claude` root goes away when the model route lands, as D166 says it must (D101 back in force). This settles the §11 public-API item for the `net` field and the §11 credentials item in principle (the gateway holds and forwards the login). It approves one live-token spike, run by Nano, before the model route is relied on. It does not approve gateway deployment, other host writes on BaileyAi, or the `mounts` field; those stay ask-first (§11). CI, review by `dottiusmaximus` and the merge rules still apply.
+**Why.** It is the approved design (§9.4, §9.5); the spike is its only live-token step and settles the §9.5 risk.
+**Rejected.** Keeping D166's read-only `~/.claude` and letting the forwarder also reach api.anthropic.com (departs from the design); deferring network isolation (jails keep internet egress).
+**Tag.** [stated] · remind-me: mem_763dd8f99cd74187b6a3acd4c471aeee
+**Key.** lel:1412:gateway-only-egress-provider-login
+**Source.** Nano, tap on option 0 "Yes, as designed", decision card `cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN` in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; tap record `cmsg_014AqbZs58L565hMV2pFkCX5SGZMkQre6diNgJJsCsVEv2`, 2026-11-30T15:45:20Z, `chosen_by` Nano's user id (the same id as his "Start on 1412", `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`). Ends D166; follows D101, D107, D290; 726-sandbox-design.md §9.4, §9.5, §11. Pending id, numbered at merge (#2011).
+
+## D322. #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4
+
+**Decision.** Implementation of D321's network half, shipped before the model route (S4):
+1. **Field.** `jail.json` gains `"net": {"gateway": "<ip>:<port>", "listen": <port>}`, `deny_unknown_fields`. `gateway` is a literal socket address (IPv4 or IPv6), never a hostname, so the forwarder has exactly one destination and does no DNS. `listen` is 1–65535. No value of `net` selects internet egress.
+2. **Namespace.** With `net`, `lel-jail` also unshares a network namespace inside the S1 user namespace and brings up `lo`; nothing else is configured. Any failure fails closed (exit 125, as D107 and D290).
+3. **Forwarder (as built, amended 2026-11-30).** Before entering any namespace, `lel-jail` forks a dedicated forwarder process. It keeps the host's network, mount and user namespaces, closes every fd from 3 up except its socketpair end, ignores the group signals (D323), sets `PR_SET_PDEATHSIG` to SIGKILL and checks `getppid` against the launcher. The init (D323) unshares NET, brings up `lo` (new `rusty_libc::socket::set_interface_up`), binds and listens on `127.0.0.1:<listen>`, sends the listening fd to the forwarder over the socketpair (`SCM_RIGHTS`, byte `L`) and closes its own copy, so the agent never holds it. The init then waits up to 10 s (`HANDOFF`) for a one-byte `A` acknowledgment, which the forwarder (`take_listener`) sends only after it has received exactly one descriptor with byte `L` and wrapped it as its own `TcpListener`. EOF, a wrong byte or a timeout fails `net::enter`, which takes the launch-failure path (exit 125, D107), so the listener handoff is confirmed before the agent is forked. The acknowledgment does not show that the gateway is reachable or that the forwarder stays up. The forwarder accepts on that fd (a socket keeps the namespace it was made in) and runs one thread per connection, connecting only to `gateway` and copying bytes both ways. No TLS termination, no parsing, no new dependency, no `setns` (joining a network namespace needs `CAP_SYS_ADMIN` in the caller's own user namespace, which an unprivileged launcher lacks). Verified as root in the test (a request through the forwarder gets `pong`; from inside, the gateway's own address is refused and 192.0.2.1 is unreachable) and by hand as an unprivileged user. The handoff has unit tests over a `UnixStream` pair: success, peer gone, closes without answering, wrong answer, silent (timeout), and a forwarder that gets no descriptor and doesn't answer.
+4. **Why a separate process.** The first answer had the launcher (host-side parent) serve the listener. A process that has unshared a PID namespace can't create threads (`clone(CLONE_THREAD)` returns EINVAL), so the launcher can't run a threaded forwarder; a process forked before any unshare can.
+5. **Until S4.** Absent `net` keeps v0 egress (`Sockets::InternetOnly`, D107) and orch's `jail_file` does not write `net`, because the jailed CLI has no model route yet. S2 is tested with a local echo "gateway" only.
+6. **At S4.** The model route lands, orch writes `net`, D166's `~/.claude` root is removed, and absent `net` then means a loopback-only namespace with no forwarder, never internet (§9.4: no file value brings back `InternetOnly`).
+7. **Spike.** A paste-ready prompt for Nano to run on BaileyAi (the Claude CLI with `ANTHROPIC_BASE_URL` pointed at a loopback-only `agentgateway-llm` instance holding his login), in `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed in the S2 PR (D94). It says where the login is stored and how it is removed afterwards, and has Nano paste back a pass/fail. The result is recorded here before S4 relies on it.
+This amends D290 item 8: the network namespace, forwarder and `net` ship before the model route, as two PRs, because `net` is unused until S4.
+**Why.** All of it sits inside the design Nano approved (D321, §9.4). Passing the listener fd is the only way an unprivileged process outside the namespace can serve the jail's loopback, and only a process forked before the PID unshare can use threads. Keeping `net` optional and unwritten until S4 keeps the builder CLI working, and after S4 an absent field is stricter, not looser (D107).
+**Rejected.** The launcher serving the listener itself (no threads after a PID unshare); the parent joining the jail's namespace with `setns` (needs host `CAP_SYS_ADMIN`); slirp or pasta (§9.4: no new dependency); a hostname in `gateway` (DNS indirection); making `net` required in S2 (breaks the builder CLI before S4); an `"internet"` value for `net` (would let the file weaken the jail).
+**Tag.** [default] · remind-me: mem_351ec6e61aad41daa69fed2d200d1025
+**Key.** lel:1412:s2-net-field-and-forwarder
+**Source.** let-em-loose-expert, answering the #1412 S2 builder's questions, 2026-11-30; items 3–4 amended from the as-built S2 commit on branch `lel-1412-pidns` (forwarder process, EINVAL from `clone(CLONE_THREAD)` after the PID unshare); item 3's handoff acknowledgment from the as-built fix in `orch-jail` `net.rs` on branch `claude/lel-1412-egress`, prompted by review comment 7316073644 on PR #2013 and worded per 7316382547 (shared `baileyrd` login: a pointer only, not attributed to Nano); spike prompt `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed with S2; D321; 726-sandbox-design.md §9.4, §9.5, §11; D94, D107, D166, D290; `orch-jail` `spec.rs` (`Sockets::InternetOnly`, `deny_unknown_fields`).
+
+## D323. #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on
+
+**Decision.** As merged (PR #2012, merge 23f3d4429; first built as 23be7bb84), superseding D290 item 2 ("no PID namespace yet"):
+1. The launcher unshares PID together with the other namespaces, then forks the init (PID 1). The init forks the agent (PID 2), reaps orphans, and exits with the agent's status. The launcher mirrors it: the exit code, or 128 plus the signal number.
+2. The mux signals the block's whole process group (C76, `rusty_mux` `pty/linux.rs` `kill_tree`), so those signals must act only on the agent and orch's `term` keeps its grace period. The init ignores SIGHUP, SIGINT, SIGQUIT, SIGTERM and SIGTSTP. The launcher ignores SIGINT, SIGQUIT, SIGTERM and SIGTSTP, but blocks SIGHUP and SIGCHLD and reads them from a signalfd made before the init is forked: an ignored SIGHUP would be discarded and the pty hang-up lost. The agent resets them to default before exec.
+3. A pty master close sends SIGHUP to the session leader only, now the launcher. The launcher passes a kernel-sent SIGHUP (`si_code` SI_KERNEL) on to its group with `kill(0, SIGHUP)`, but only after the agent has exec'd: the agent holds a CLOEXEC socketpair end whose close signals readiness, so a hang-up during startup is held, not lost.
+4. The init has `PR_SET_PDEATHSIG` set to SIGKILL, backed by a socketpair EOF check for a launcher that died before it was set (`getppid` reads 0 across the PID namespace), so it and the namespace die with the launcher.
+5. Fail closed (D107): no signalfd, and the launch fails before anything starts; if watching breaks later, the launcher SIGKILLs the init (ending the namespace), reaps it and exits 125.
+6. Tests on main: e2e `a_group_signal_reaches_the_agent_and_its_status_comes_back` (group SIGTERM, exit 143), `the_agents_status_comes_back_and_its_orphans_end_with_it`, `a_killed_launcher_takes_the_jail_with_it`, `a_terminal_hang_up_reaches_the_agent`, `a_hang_up_during_startup_still_reaches_the_agent`; unit `a_launcher_that_loses_its_signal_watch_ends_the_jail`.
+**Why.** D290 held the PID namespace back until there was an init that reaps and keeps a pty signal from killing the launcher; this is that init. Ignoring the group signals, rather than forwarding them, keeps one delivery to the agent, since the mux already signals the whole group. The hang-up is the exception: the kernel sends it to the session leader alone, so the launcher must catch it and pass it on.
+**Rejected.** A PID namespace without an init (no reaping; signals kill the launcher); forwarding group signals from the launcher (they would arrive twice); ignoring SIGHUP in the launcher, as first built (loses the pty hang-up); passing a hang-up on before the agent execs (it can arrive before the agent can act on it).
+**Tag.** [default] · remind-me: mem_7c0ff83793b145bca1d125c059a7d1d6
+**Key.** lel:1412:pid-namespace-reaping-init
+**Source.** The #1412 builder's as-built report via the coordinator, 2026-11-30 (commit 23be7bb84); amended to PR #2012 as merged 2026-11-30 (merge 23f3d4429; `orch-jail` `src/init.rs`, `tests/jail.rs` on main), including the fail-closed fix 3ae07b059 for review comment 7291981901 on #2012 (`baileyrd` login; pointer only, not attributed); supersedes D290 item 2; D107 (exit and fail-closed contract), contract C76; `rusty_mux` `pty/linux.rs` `kill_tree`. Pending id, numbered at merge (#2011).
+
+## D324. #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run
+
+**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q82 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D307 weights: it may change in Phase A and is frozen with them, and with the Q82 aging rule, before the Phase B paired runs (D36).
+**Why.** D309 approved the flags; their shape is implementation detail, and defaulting to today's behaviour keeps the change inert until someone opts in.
+**Rejected.** Persisting aging in the lens state record (a schema change for a rule Q82 may remove). Making `value` the default (D36: value becomes the default only by the pre-registered rule).
+**Tag.** [default] · remind-me: mem_b5e26065f76342deab95383635db2256
+**Key.** lel:596:policy-flags
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309; OPEN_QUESTIONS Q82; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
+
+## D325. #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set
+
+**Decision.** orch-store gets `rusty_orch::ShadowRecord::v1` in `shadows.mmap`, positional bincode like `HuntRecord::v1`. There is one row per `round` call (one per pass per lens), written only when a shadow policy is set. Fields: task, run_started_ms, pass, lens; the run and shadow policy names; `ran: Vec<(claim u64, slot)>` and `shadow: Vec<(claim, slot)>`, in order; `values: Vec<(claim, u64)>` for every card that lens saw that round. The key is a hash of (task, run_started_ms, pass, lens). The row is saved right after the round, beside `keep(state)`, and a save failure halts the run like the other record saves. It is a new additive store file, not a migration. The store opens or creates it on the first shadow save, under the store lock, so a run without `--shadow` leaves no shadow file and never reads one; only `lens shadow` reads it (dottiusmaximus review, PR #2025 comment 7297653920).
+**Why.** D309 approved shadow records. This shape records what Phase A measures, the divergence between the two policies (D36), and the value distribution that tunes the D307 weights and gives #708 its `min_value` (D75 Q1).
+**Rejected.** Recording only rounds that diverge (loses the denominator and the value distribution).
+**Tag.** [default] · remind-me: mem_3d85bff193154c1da2d571cc6eb86d7f
+**Key.** lel:596:shadow-record
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309, D75 Q1; `crates/apps/rusty_orch/crates/orch-store/src/hunts.rs` (`HuntRecord::v1` pattern).
+
+## D326. #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report
+
+**Decision.** `rusty_orch lens shadow --state <dir> --task <t>` is read-only. It reports the rounds recorded, the rounds whose picks differ (as a set, or by order only), the jobs only in the run and only in the shadow, and value p50/p80/max over all rows. The p80 is #708's `min_value` (D75 Q1).
+**Why.** D309 approved the command. Phase A measures divergence only (D36), and the report changes nothing.
+**Rejected.** None offered.
+**Tag.** [default] · remind-me: mem_2a7bcd91dca24b8b814f5efa50ff40ff
+**Key.** lel:596:lens-shadow-report
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D309, D75 Q1.
+
+## D327. #596: the orch-store question records are built in slice 2 ("the board asks")
+
+**Decision.** The orch-store question records approved in D309 are built in slice 2 ("the board asks"), not slice 1b, because nothing produces a question before then. Their shape is settled in slice 2 against the rebuilt `596-value-scheduling-design.md`.
+**Why.** Slice order inside an approved design; a record with no writer would be dead schema.
+**Rejected.** Adding the question record in slice 1b.
+**Tag.** [default] · remind-me: mem_4832bd95a99047a8a96afe5e7ed602e3
+**Key.** lel:596:question-records-slice-2
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D309; card #596 design v0 comment (2026-11-02).
+
+## D328. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
 
 **Decision.** Asked whether re-running an ended agent block should resume its saved conversation or start clean, Nano chose option C, "Ask on each re-run". The re-run key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone and says why. The choice is one `resume: bool` field on the re-run request to orch, not a stored setting. The re-run itself is rusty_term handoff D338 (`docs/projects/rusty_term/handoff/DECISIONS.md`; agent blocks re-run through orch and the profile, never by argv replay). This is not approval of the design or of any paid run.
 

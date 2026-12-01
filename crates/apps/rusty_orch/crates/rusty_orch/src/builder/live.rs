@@ -646,6 +646,9 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         },
         env,
         token: i.token.clone(),
+        // Gateway-only egress waits for the model route (#1412 S4):
+        // without it the CLI couldn't reach its model.
+        net: None,
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
