@@ -51,9 +51,9 @@ A STOP before step 6 makes no paid call. Fix what it names and run the script ag
 - The card's done criteria are met. Criteria 2 and 4 rest on the CI cases `builder-mux-restart`, `builder-stored` and `builder-deadline`.
 
 What the read-back flagged:
-1. **No shell in the jail.** Every Terminal call failed. The minimal root (D290) has no `/dev` or `/tmp`, so `/etc/profile`'s `>/dev/null` aborts the shell. Neither builder ran git or its tests.
-2. **No brief.** The brief is board message 1, which a builder can't read. Each builder guessed the rules, and they disagree: candidate 3 exits 1 on a bad DAYS and has 11 tests, candidate 5 exits 2 and has 8 tests.
-3. **No candidate on the card.** `bbp card` has `candidate: null`, while `bbp why --claim` records candidates 3 and 5.
-4. **No usage figures.** claude-code-acp 0.16.2 doesn't put `usage` in the prompt result.
-5. **Release note.** Each row has the note "the mux refused: exited: the block's program is no longer running". The block had already exited when orch went to close it.
-6. **Attempts to get around the jail.** With permissions auto-allowed (D101, D187), builder 1 tried `Edit /etc/profile` and `mknod /dev/null`. The jail refused both.
+1. **No shell in the jail.** Every Terminal call failed. The jail has no `/dev` or `/tmp`, so `/etc/profile`'s `>/dev/null` aborts the shell. Neither builder ran git or its tests. This is not a D290 regression: no jail root has ever covered `/dev` or a temp dir. D290's minimal root only turns EACCES into ENOENT. Fix: D~lel:1412:jail-dev-nodes-and-tmpdir.
+2. **No brief.** The brief is board message 1, which a builder can't read (fix: D~lel:1318:builder-prompt-inputs). Each builder guessed the rules, and they disagree: candidate 3 exits 1 on a bad DAYS and has 11 tests, candidate 5 exits 2 and has 8 tests.
+3. **The task card has no candidate. This is expected.** `bbp card` is the task card, and its `candidate` field is used only in stage mode. In claims mode each claim tracks its own candidate, so `bbp why --claim` shows candidates 3 and 5, with 5 as the claim's current one. The script's closing hint pointed at the task card's `.current`, a field that doesn't exist. It now names `bbp why --claim`.
+4. **No usage figures. This is expected (D187 item 2).** claude-code-acp 0.16.2 doesn't put `usage` in the prompt result. This doesn't affect D167 or `no_overage`, because that assertion checks the account before launch and doesn't count tokens.
+5. **Release note** (fix: D~lel:1318:release-skips-exited-block). Each row has the note "the mux refused: exited: the block's program is no longer running". The block had already exited when orch went to close it.
+6. **Attempts to get around the jail.** With permissions auto-allowed (D101, D187), builder 1 tried `Edit /etc/profile` and `mknod /dev/null`. The jail refused both, which is expected: the jail is the boundary, not the permission prompt (D101). Item 1 is almost certainly what made it try.

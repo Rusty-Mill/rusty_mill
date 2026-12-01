@@ -294,6 +294,9 @@ Precise contracts used by this guide:
 | D321 | #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login (new `jail.json` `net` field, one live-token spike); ends D166's exception | [stated] 2026-11-30 (1412) |
 | D322 | #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4 | [default] 2026-11-30 (1412) |
 | D323 | #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on (supersedes D290 item 2) | [default] 2026-11-30 (1412) |
+| D~lel:1412:jail-dev-nodes-and-tmpdir | lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell | [default] 2026-12-01 (1412) |
+| D~lel:1318:builder-prompt-inputs | The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md | [default] 2026-12-01 (1318) |
+| D~lel:1318:release-skips-exited-block | orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note | [default] 2026-12-01 (1318) |
 
 ## D1. Lenses, not stages
 
@@ -3015,3 +3018,36 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Tag.** [default] · remind-me: mem_7c0ff83793b145bca1d125c059a7d1d6
 **Key.** lel:1412:pid-namespace-reaping-init
 **Source.** The #1412 builder's as-built report via the coordinator, 2026-11-30 (commit 23be7bb84); amended to PR #2012 as merged 2026-11-30 (merge 23f3d4429; `orch-jail` `src/init.rs`, `tests/jail.rs` on main), including the fail-closed fix 3ae07b059 for review comment 7291981901 on #2012 (`baileyrd` login; pointer only, not attributed); supersedes D290 item 2; D107 (exit and fail-closed contract), contract C76; `rusty_mux` `pty/linux.rs` `kill_tree`. Pending id, numbered at merge (#2011).
+
+## D~lel:1412:jail-dev-nodes-and-tmpdir. lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell
+
+**Decision.** Implementation default inside the approved #600 and #726 designs, from finding 1 of the D320 rerun (`1318-toy-run.md` § Result):
+1. **lel-jail.** The minimal root (D290 item 4) always binds the host's `/dev/null`, `/dev/zero` and `/dev/full` (read and write) and `/dev/random` and `/dev/urandom` (read only), each with a matching Landlock file rule, the way `/proc` is always bound. No `jail.json` field. No other device: not `/dev/tty`, `/dev/pts`, `/dev/shm`, block devices or the rest of `/dev`. A missing host node fails the launch closed (exit 125, D107).
+2. **orch.** `builder/live.rs` `jail_file` adds a per-session `tmp` directory under the session's run dir as a third write root and sets `TMPDIR` to it. It is disposed of with the session, as the config dir is (D251). `/tmp` itself stays absent.
+3. **Free check.** `1318-acp-handshake.py` runs a login shell inside the same jail (`sh -lc` with output redirected to `/dev/null`); the free pass fails if it fails, as the DNS check does (D318 item 2).
+**Why.** Every builder Terminal call failed on the 2026-12-01 run: the jail has no `/dev`, so `/etc/profile`'s `>/dev/null` aborts the shell, and neither builder ran git or its tests, which the approved design expects (600-builder-session-design.md §4 step 4). These five devices are the set every POSIX shell and test runner assumes and expose no host data. By code reading this is not a regression of D290: no read or write root covered `/dev` or a temp dir before it either (`SYSTEM` in `live.rs`; `rusty_sandbox` adds no device rule), so the Landlock-only jail would also have refused the open. D290 turned EACCES into ENOENT. No CI case runs a shell inside the jail, so only the paid run showed it; item 3 makes the free pass catch it.
+**Rejected.** Binding all of `/dev` (exposes the pty and other devices). A `devtmpfs` or `mknod` inside the namespace (not allowed in an unprivileged user namespace). Pointing the CLI at a non-login shell (works around one profile, not the missing devices). Binding the session `tmp` at `/tmp` (D290 binds roots at their real paths; `TMPDIR` is enough).
+**Tag.** [default] · remind-me: mem_23c14fdf56a04adc831ac05a5b692119
+**Key.** lel:1412:jail-dev-nodes-and-tmpdir
+**Source.** Caller question from the #1318 toy-run thread, 2026-12-01, on PR #2057 (`1318-toy-run.md` § Result, finding 1); D290 item 4; `orch-jail` `src/ns.rs`; `rusty_orch` `builder/live.rs` `jail_file` and `SYSTEM`; 600-builder-session-design.md §4; D101, D107, D251, D318. It widens what the jail can open, so it is security-sensitive: it needs dottiusmaximus's independent review, as D318 did. Review, merge and ask-first gates still apply.
+
+## D~lel:1318:builder-prompt-inputs. The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md
+
+**Decision.** Implementation default inside the approved #600 design (§4 step 3, D66) and D188, from finding 2 of the D320 rerun:
+1. `rusty_orch` `builder::prompt` names `INTENT.md` when the session's base commit has it, includes the texts of the claim's dependencies, and on a retry includes the failing profile names and counts. orch reads them host-side from the claim card, as it does when it assembles lens contexts.
+2. Any later toy run commits its brief as `INTENT.md` in the toy repo's base commit, as the experiment repo does (D179), not only as the BBP brief.
+No BBP tool for builders (D188 rejected c), no schema change.
+**Why.** The v0 prompt carries the claim text only. The toy brief was board message 1, which a builder can't read, so each builder guessed the rules and they disagreed (exit 1 against exit 2 on a bad DAYS). That was expected for the run as built (D197 item 3 wrote the brief only into BBP), but §4 step 3 says a builder reads INTENT.md, its claim and dependencies, and the profile names with counts. For #1320 INTENT.md is already the base commit (D179); the dependencies and profile counts would be missing.
+**Rejected.** Pasting the whole BBP brief into every prompt (the experiment's intent lives in INTENT.md, D18, D179). A BBP read tool for builders before the #726 gateway (D188).
+**Tag.** [default] · remind-me: mem_01225970693c4bf9af47bd70203b9f10
+**Key.** lel:1318:builder-prompt-inputs
+**Source.** Caller question from the #1318 toy-run thread, 2026-12-01, on PR #2057 (`1318-toy-run.md` § Result, finding 2); `rusty_orch` `src/builder.rs` `prompt`; 600-builder-session-design.md §4; D18, D66, D179, D188, D197.
+
+## D~lel:1318:release-skips-exited-block. orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note
+
+**Decision.** Implementation default inside D104 and the mux's C76 contract, from finding 5 of the D320 rerun: orch's builder `release` skips a block whose program it has already seen exit, since there is no PTY left to free, and writes no note for it. Any other release refusal is still noted on the row. No mux change.
+**Why.** Both rows carried "the mux refused: exited: the block's program is no longer running": orch asked to release blocks that had already exited, and the mux refuses release once there is no live program (`rusty_mux` server `state.rs`, C76). The note is noise that would hide a real release failure. It never affected the verdict: only `save:` notes fail the launch-pass rule.
+**Rejected.** Making release of an exited block succeed in the mux (a mux contract change, owned by rusty_mux). Matching the refusal text in orch (brittle). Leaving the note.
+**Tag.** [default] · remind-me: mem_516599e9176c4a6bb023d188956b4236
+**Key.** lel:1318:release-skips-exited-block
+**Source.** Caller question from the #1318 toy-run thread, 2026-12-01, on PR #2057 (`1318-toy-run.md` § Result, finding 5); `rusty_orch` `builder/live.rs` `release`; `orch-bbp` `src/mux.rs`; `rusty_mux` server `state.rs` `EXITED`; D104.
