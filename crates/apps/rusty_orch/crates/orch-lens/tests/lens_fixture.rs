@@ -58,7 +58,7 @@ fn the_survey_and_intent_lenses_are_configured_with_their_prompts() {
     assert_eq!(
         tools.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
         ["claude"],
-        "local models seed lines; only claude reads the base with tools"
+        "local models seed lines; claude is the only tool-capable provider (admission to an unfiltered base is still held, D330)"
     );
     assert_eq!(survey.providers[0].as_str(), "local", "local by default");
     for (prompt, must) in [
