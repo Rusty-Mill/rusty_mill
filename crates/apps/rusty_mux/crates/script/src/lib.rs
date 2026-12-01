@@ -39,6 +39,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod hosts;
+pub mod overlay;
 mod parse;
 pub mod token;
 
