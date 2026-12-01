@@ -12,5 +12,7 @@
     {"id": "research", "prompt": "lenses/research.md", "domains": ["*"], "may_post": {"evidence": ["support", "counter"], "claim": true}, "tools": "read-only", "models": {"routine": ["claude", "codex"], "contested": ["claude"]}},
     {"id": "adversary", "prompt": "lenses/adversary.md", "domains": ["*"], "may_post": {"evidence": ["counter", "support"]}, "diversity_group": "attack", "models": {"routine": ["codex", "local"], "contested": ["claude", "local-high"]}},
     {"id": "operator", "prompt": "lenses/operator.md", "domains": ["*"], "may_post": {"evidence": ["counter", "support"]}, "diversity_group": "attack", "models": {"routine": ["local", "codex"], "contested": ["local-high", "claude"]}}
-  ]
+  ],
+  "survey": {"id": "survey", "prompt": "lenses/survey.md", "providers": ["local", "local-high", "claude"], "max_claims": 10, "collect": ["tools/list-tests", "{path}"]},
+  "intent": {"id": "intent", "prompt": "lenses/intent.md", "providers": ["local-high", "claude"]}
 }
