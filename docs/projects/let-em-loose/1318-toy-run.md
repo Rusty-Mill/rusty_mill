@@ -48,7 +48,11 @@ A STOP before step 6 makes no paid call. Fix what it names and run the script ag
 - Row 1: candidate 3, `stored`, about 3m42s. Row 2: candidate 5, `stored`, about 4m09s. Both ended `[stop] end_turn`.
 - Tokens: 0 in and 0 out on both rows, because the adapter reported no usage (`[usage] not reported`). The real spend isn't known to orch.
 - Both `acp.log`s render as readable lines.
-- The card's done criteria are met. Criteria 2 and 4 rest on the CI cases `builder-mux-restart`, `builder-stored` and `builder-deadline`.
+- Criteria 1 and 3 (launch and `acp.log`) are measured by this run. Criteria 2 and 4 rest on CI, not on this run:
+  - The merge-queue run that produced `c3ee4612d490` (CI run 46665121229) passed `required-gate` but skipped "Orch BBP confined acceptance (Linux)". No acceptance result exists for that exact commit.
+  - On #2007's last PR head, `4568fd20`, the job passed (run 46515028006, job 142203468847).
+  - On this PR's head `b9aafe533`, a descendant of `c3ee4612d490` with later main changes, all three cases passed: `builder-stored`, `builder-mux-restart` and `builder-deadline` (run 46730443486, job 142940832529).
+  - So the acceptance evidence brackets the run commit rather than matching it exactly.
 
 What the read-back flagged:
 1. **No shell in the jail.** Every Terminal call failed. The jail has no `/dev` or `/tmp`, so `/etc/profile`'s `>/dev/null` aborts the shell. Neither builder ran git or its tests. This is not a D290 regression: no jail root has ever covered `/dev` or a temp dir. D290's minimal root only turns EACCES into ENOENT. Fix: D~lel:1412:jail-dev-nodes-and-tmpdir.
