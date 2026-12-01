@@ -19,11 +19,16 @@ const NAME: &str = "audit.log";
 #[derive(Debug)]
 pub(crate) struct Audit {
     dir: PathBuf,
-    out: File,
+    /// The active log; `None` between a rotation that moved it away and the
+    /// open of its replacement, which the next record retries.
+    out: Option<File>,
     size: u64,
     max: u64,
     /// A write failed and was reported; reported again only after one works.
     failed: bool,
+    /// Test only: makes the next open of the active log fail once.
+    #[cfg(test)]
+    fail_open: bool,
 }
 
 impl Audit {
@@ -33,10 +38,12 @@ impl Audit {
         let (out, size) = append(&dir.join(NAME))?;
         Ok(Self {
             dir,
-            out,
+            out: Some(out),
             size,
             max,
             failed: false,
+            #[cfg(test)]
+            fail_open: false,
         })
     }
 
@@ -55,14 +62,23 @@ impl Audit {
     }
 
     fn write(&mut self, line: &[u8]) -> io::Result<()> {
+        // A rotation that moved the log but could not open its replacement
+        // left no active file: open it now, without rolling again.
+        if self.out.is_none() {
+            self.reopen()?;
+        }
         if self.size > 0 && self.size + line.len() as u64 > self.max {
             self.rotate()?;
         }
-        self.out.write_all(line)?;
+        let out = self.out.as_mut().ok_or_else(closed)?;
+        out.write_all(line)?;
         self.size += line.len() as u64;
         Ok(())
     }
 
+    /// Moves the generations along, then opens a fresh active log. Once the
+    /// active log has moved, a failed open leaves `out` empty, so the next
+    /// record only opens the replacement.
     fn rotate(&mut self) -> io::Result<()> {
         let at = |n: u32| self.dir.join(format!("{NAME}.{n}"));
         let _ = fs::remove_file(at(KEEP));
@@ -72,9 +88,26 @@ impl Audit {
             }
         }
         fs::rename(self.dir.join(NAME), at(1))?;
-        (self.out, self.size) = append(&self.dir.join(NAME))?;
+        self.out = None;
+        self.size = 0;
+        self.reopen()
+    }
+
+    /// Opens (or creates) the active log for appending.
+    fn reopen(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.fail_open) {
+            return Err(io::Error::other("injected open failure"));
+        }
+        let (out, size) = append(&self.dir.join(NAME))?;
+        self.out = Some(out);
+        self.size = size;
         Ok(())
     }
+}
+
+fn closed() -> io::Error {
+    io::Error::other("the audit log is not open")
 }
 
 #[cfg(unix)]
@@ -164,6 +197,30 @@ mod tests {
         assert!(dir.join("audit.log.1").exists());
         assert!(dir.join(format!("audit.log.{KEEP}")).exists());
         assert!(!dir.join(format!("audit.log.{}", KEEP + 1)).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A replacement that fails to open once is opened by the next record,
+    /// with no second roll of the generations and no loss of the old log.
+    #[test]
+    fn a_failed_replacement_open_recovers_on_the_next_record() {
+        let dir = scratch("reopen");
+        let mut audit = Audit::open(&dir, 100).unwrap();
+        for i in 0..2 {
+            audit.record(i, "entry", &[("n", &i)]);
+        }
+        let before = fs::read_to_string(dir.join(NAME)).unwrap();
+        audit.fail_open = true;
+        // Fills the log, so this record rotates; the replacement open fails.
+        audit.record(9, "big", &[("pad", &"x".repeat(80))]);
+        assert_eq!(fs::read_to_string(dir.join("audit.log.1")).unwrap(), before);
+        assert!(!dir.join(NAME).exists());
+        audit.record(10, "after", &[]);
+        let active = fs::read_to_string(dir.join(NAME)).unwrap();
+        assert_eq!(active.lines().count(), 1, "{active}");
+        assert!(active.contains("after"));
+        assert_eq!(fs::read_to_string(dir.join("audit.log.1")).unwrap(), before);
+        assert!(!dir.join("audit.log.2").exists(), "rolled only once");
         fs::remove_dir_all(dir).unwrap();
     }
 
