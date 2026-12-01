@@ -7,11 +7,14 @@
 //! and listens on `127.0.0.1:<listen>` there ([`enter`]). It sends that
 //! listener to the forwarder and closes its own copy, so the agent inherits
 //! no listener. The init forks the agent only once the forwarder says it
-//! holds the listener ([`ACK`]); without that word in time the launch fails. The forwarder accepts on it and connects each connection to
-//! the one gateway address, copying bytes both ways: no TLS, no parsing, no
-//! name to resolve. Nothing else inside the jail leads out. The kernel ties
-//! a socket to the namespace it was made in, which is how one process can
-//! accept in the jail's namespace and connect in the host's.
+//! has taken the listener ([`ACK`]); without that word in time the launch
+//! fails. That confirms the handoff, not that the gateway answers or that
+//! the forwarder stays up. The forwarder accepts on the listener and
+//! connects each connection to the one gateway address, copying bytes both
+//! ways: no TLS, no parsing, no name to resolve. Nothing else inside the
+//! jail leads out. The kernel ties a socket to the namespace it was made
+//! in, which is how one process can accept in the jail's namespace and
+//! connect in the host's.
 //!
 //! The forwarder is a process of its own for two reasons. A process that
 //! has unshared a PID namespace can no longer start threads, which rules
@@ -141,7 +144,8 @@ pub fn enter(listen: u16, to_forwarder: &UnixStream) -> Result<(), String> {
 }
 
 /// Sends `listener` to the forwarder and waits up to `within` for its
-/// [`ACK`], so the agent never starts without a way out. Our copy closes
+/// [`ACK`]. That confirms the forwarder took the listener; it says nothing
+/// of whether the gateway answers or the forwarder stays up. Our copy closes
 /// when the caller drops `listener`.
 ///
 /// # Errors
@@ -310,6 +314,7 @@ mod tests {
     use super::{hand_over, take_listener, Budget, ACK};
     use std::io::Write;
     use std::net::TcpListener;
+    use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
@@ -343,11 +348,21 @@ mod tests {
         let (init, forwarder) = UnixStream::pair().expect("pair");
         let closer = std::thread::spawn(move || {
             let mut byte = [0u8; 1];
-            let _ = rusty_libc::socket::recv_with_fds(
+            let got = rusty_libc::socket::recv_with_fds(
                 std::os::fd::AsRawFd::as_raw_fd(&forwarder),
                 &mut byte,
                 0,
-            );
+            )
+            .expect("the listener arrives");
+            // SAFETY: the kernel just installed these for this process.
+            let owned: Vec<OwnedFd> = got
+                .fds()
+                .iter()
+                .map(|&fd| unsafe { OwnedFd::from_raw_fd(fd) })
+                .collect();
+            assert_eq!(owned.len(), 1, "one listener");
+            drop(owned);
+            drop(forwarder);
         });
         let err = hand_over(&listener(), &init, WITHIN).expect_err("no answer");
         closer.join().expect("join");
