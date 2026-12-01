@@ -60,7 +60,7 @@ use crate::args::ArgsError;
 /// Passes when none is named.
 pub const DEFAULT_MAX_PASSES: u32 = 20;
 
-pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien] [--baseline <commit>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, with --baseline and no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state.\n\n--baseline  the task's pinned baseline commit (full id), as stated by the operator.";
+pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien] [--baseline <commit>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, with --baseline and no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state. That call is held for now: a cloud provider\nreads only a filtered view, which the worktree is not, so with no local CLI provider it is\nskipped and logged.\n\n--baseline  the task's pinned baseline commit (full id), as stated by the operator.";
 
 /// What to run.
 #[derive(Debug, PartialEq, Eq)]
@@ -829,7 +829,10 @@ pub fn run(o: &Options) -> Result<String, String> {
 
 /// Open the Survey lens and run its pass (#1456). The base call gets a
 /// detached worktree of `--baseline` and adapters working in it; a base
-/// that can't be read skips that call only.
+/// that can't be read skips that call only. That worktree is not the
+/// filtered view a cloud provider may read, so with no local CLI provider
+/// the base call is held and no worktree is made
+/// (D~lel:1456:survey-base-call-held).
 #[allow(clippy::too_many_arguments)]
 fn survey_pass(
     config: &LensConfig,
@@ -849,9 +852,11 @@ fn survey_pass(
         prompt: &kit.prompt,
         rules,
     };
+    let held = super::survey::base_providers(&lens, false).is_empty();
     let tree = o
         .baseline
         .as_deref()
+        .filter(|_| !held)
         .map(|c| BaseTree::open(&o.repo, &o.state, c));
     let mut base_models = match &tree {
         Some(Ok(t)) => Some(Registry::build(config, t.dir(), grants)?),
@@ -862,10 +867,14 @@ fn survey_pass(
         _ => false,
     };
     let base_tree = match (&tree, base_models.as_mut()) {
+        (None, _) if held && o.baseline.is_some() => {
+            SurveyBase::Unready(super::survey::held_reason(false).to_owned())
+        }
         (None, _) => SurveyBase::None,
         (Some(Err(e)), _) => SurveyBase::Unready(e.clone()),
         (Some(Ok(t)), Some(models)) => SurveyBase::Ready {
             commit: &t.commit,
+            filtered: false,
             exists: &exists,
             models,
         },
