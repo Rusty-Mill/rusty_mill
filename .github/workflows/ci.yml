@@ -2023,6 +2023,7 @@ jobs:
           cargo build --locked -p rusty_mux_server -p rusty_mux_ctl -p orch-jail
           cargo test --locked -p orch-bbp --lib --no-run
           cargo test --locked -p rusty_orch --lib --no-run
+          cargo test --locked -p orch-jail --test jail --no-run
           cargo test --locked -p rusty_bbp_host --test moderator_e2e --test rust_lld_profile --test claims_host --no-run
           cargo test --locked -p rusty_mill_board --test inbox_real_bbp --no-run
       - name: Confined execution, lifecycle and durable pause/adoption recovery
@@ -2046,6 +2047,14 @@ jobs:
           # lel-ci hands the memory controller down to the board's scopes.
           echo +memory | sudo tee /sys/fs/cgroup/lel-ci/cgroup.subtree_control > /dev/null
           export LEL_TEST_CGROUP=/sys/fs/cgroup/lel-ci
+          # #1412: lel-jail enters its own user and mount namespaces, which
+          # Ubuntu's AppArmor default refuses to unprivileged processes.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          # #1412: lel-jail's own suite under lel-ci. With LEL_TEST_CGROUP set
+          # a missing prerequisite fails a test instead of skipping it.
+          cargo test --locked -p orch-jail --test jail
           python3 .github/scripts/orch_bbp_acceptance.py --output acceptance-results
       - name: Publish each mode's result
         if: always()
