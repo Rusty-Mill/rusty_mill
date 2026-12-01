@@ -3209,10 +3209,12 @@ mod client {
             match message {
                 Message::Event { event, .. } => self.on_event(event),
                 // A same-account client asked for an action (C44). A name
-                // this client never told means nothing: it is dropped.
+                // this client never told means nothing: it is dropped. It
+                // goes through `typed`, so it waits behind a takeover and a
+                // detach as a key does.
                 Message::ActionRun { action, .. } if self.acting => {
                     if let Some(action) = actions::named(&action) {
-                        self.act(action);
+                        self.typed(action);
                     }
                 }
                 Message::Done {
