@@ -4811,6 +4811,7 @@ mod regression {
                 git_bases: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
+                controls: Default::default(),
             };
             let first = State::shared(config(), None);
             first.borrow_mut().restore(&first);
