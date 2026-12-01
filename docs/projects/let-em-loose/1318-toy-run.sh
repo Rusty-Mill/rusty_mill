@@ -127,7 +127,7 @@ echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below
 
 # ---- 4. No-cost handshake: claude-code-acp starts in the jail and answers initialize and session/new.
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
-echo "=== 4. jailed handshake (no prompt)"
+echo "=== 4. jailed DNS check and handshake (no request, no prompt)"
 if ! systemd-run --user --quiet --scope -p Delegate=yes \
   python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$T/acp-check" "${ROOTS[@]}" \
   | tee "$OUT/handshake.txt"; then

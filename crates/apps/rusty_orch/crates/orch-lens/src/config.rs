@@ -48,7 +48,7 @@ impl ProviderKind {
 
     /// Whether the kind's adapter can enforce a tool-less call. Codex has
     /// no tool-less mode: its read-only sandbox reads the whole filesystem
-    /// (D~lel:1456:intent-call-toolless).
+    /// (D329).
     pub fn tool_less(self) -> bool {
         !matches!(self, Self::CodexCli)
     }
@@ -140,7 +140,7 @@ impl Survey {
 
     /// The providers that may take the brief-only intent-line call, which
     /// must be tool-less: those whose adapter enforces it, in fallback
-    /// order (D~lel:1456:intent-call-toolless).
+    /// order (D329).
     pub fn brief_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
         self.providers
             .iter()

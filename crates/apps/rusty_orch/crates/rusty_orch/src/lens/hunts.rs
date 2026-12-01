@@ -937,6 +937,8 @@ mod tests {
             repo: "/nonexistent/repo".into(),
             max_passes: 1,
             alien: true,
+            policy: orch_lens::PolicySpec::Event,
+            shadow: None,
             baseline: None,
         };
         let mut without = config();

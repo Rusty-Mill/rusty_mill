@@ -19,6 +19,7 @@
 //! - [`why`]: `rusty_orch lens why`, one claim's `bbp why` history with the
 //!   lens job behind each evidence post (#599 §5, D216).
 //! - [`probes`]: the #708 alien lens's sandboxed probe runner (D96).
+//! - [`shadow`]: `rusty_orch lens shadow`, #596 Phase A's divergence report.
 //! - [`survey`]: the #1456 Survey lens's pass in `lens run`.
 //! - [`hunts`]: the #708 alien lens's pass in `lens run --alien` (D99).
 
@@ -36,6 +37,7 @@ pub mod record;
 pub mod registry;
 pub mod remind_me;
 pub mod run;
+pub mod shadow;
 pub mod survey;
 pub mod untested;
 pub mod why;
