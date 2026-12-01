@@ -195,8 +195,13 @@ pub struct Store {
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
-    shadows: GenericMmapStore<ShadowRecord, ById, Revision>,
-    questions: GenericMmapStore<QuestionRecord, ById, Revision>,
+    /// Opened on the first shadow save, so a run without `--shadow` leaves
+    /// no shadow file and never reads one (lel:596:shadow-record).
+    shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
+    /// Opened when first read or saved; a store that never asked has no
+    /// question file (lel:596:question-record).
+    questions: Option<GenericMmapStore<QuestionRecord, ById, Revision>>,
+    dir: PathBuf,
     _lock: DirLock,
 }
 
@@ -277,18 +282,6 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
-        let path = dir.join(SHADOWS_FILE);
-        let shadows = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
-        let path = dir.join(QUESTIONS_FILE);
-        let questions = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
         let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
         let legacy = if path.exists() {
             Some(GenericMmapStore::open_portable(&path)?)
@@ -308,8 +301,9 @@ impl Store {
             watch,
             lens_records,
             lessons,
-            shadows,
-            questions,
+            shadows: None,
+            questions: None,
+            dir: dir.to_path_buf(),
             _lock: lock,
         })
     }
@@ -563,7 +557,8 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another round;
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_shadow(&mut self, row: &ShadowRow) -> Result<(), StoreError> {
-        let existing = self.shadows.get(shadows::key(row));
+        let table = self.shadow_table()?;
+        let existing = table.get(shadows::key(row));
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -574,11 +569,29 @@ impl Store {
         let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
         let record = ShadowRecord::new(row, revision);
         let written = if existing.is_none() {
-            self.shadows.insert(record).map_err(engine_error)
+            table.insert(record).map_err(engine_error)
         } else {
-            self.shadows.replace(record).map_err(engine_error)
+            table.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
+    }
+
+    /// The shadow table, opened or created on first use under the store's lock.
+    fn shadow_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<ShadowRecord, ById, Revision>, StoreError> {
+        let table = match self.shadows.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(SHADOWS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.shadows.insert(table))
     }
 
     /// Every shadow row of `task` in the store in `dir`, read without
@@ -610,7 +623,8 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another ask;
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_question(&mut self, row: &QuestionRow) -> Result<(), StoreError> {
-        let existing = self.questions.get(questions::key(row));
+        let table = self.question_table()?;
+        let existing = table.get(questions::key(row));
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -621,23 +635,45 @@ impl Store {
         let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
         let record = QuestionRecord::new(row, revision);
         let written = if existing.is_none() {
-            self.questions.insert(record).map_err(engine_error)
+            table.insert(record).map_err(engine_error)
         } else {
-            self.questions.replace(record).map_err(engine_error)
+            table.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }
 
+    /// The question table, opened or created on first use under the store's lock.
+    fn question_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<QuestionRecord, ById, Revision>, StoreError> {
+        let table = match self.questions.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(QUESTIONS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.questions.insert(table))
+    }
+
     /// Every question record of `task`, sorted by claim, epoch, gap and
-    /// lens.
+    /// lens; empty, with no file made, when nothing was ever asked.
     ///
     /// # Errors
     ///
     /// [`StoreError::Corrupt`] when a record does not check out.
-    pub fn questions(&self, task: &str) -> Result<Vec<QuestionRow>, StoreError> {
+    pub fn questions(&mut self, task: &str) -> Result<Vec<QuestionRow>, StoreError> {
+        if self.questions.is_none() && !self.dir.join(QUESTIONS_FILE).exists() {
+            return Ok(Vec::new());
+        }
+        let table = self.question_table()?;
         let mut rows = Vec::new();
-        for id in self.questions.all_ids() {
-            let Some(record) = self.questions.get(id) else {
+        for id in table.all_ids() {
+            let Some(record) = table.get(id) else {
                 continue;
             };
             let row = record.into_row()?;

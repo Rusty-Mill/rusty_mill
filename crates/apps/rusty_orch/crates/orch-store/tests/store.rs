@@ -1206,6 +1206,31 @@ mod shadows {
         drop(Store::open(&d).expect("open"));
         assert_eq!(Store::read_shadows(&d, "t").expect("read"), vec![]);
     }
+
+    #[test]
+    fn a_plain_open_leaves_no_shadow_file_until_the_first_save() {
+        let d = dir("shadow_lazy");
+        let file = d.join("shadows.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(!file.exists(), "an unshadowed run writes no shadow table");
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        assert_eq!(
+            Store::read_shadows(&d, "t").expect("read"),
+            vec![row("t", "r1", 1, "operator")]
+        );
+    }
+
+    #[test]
+    fn a_bad_shadow_file_fails_only_its_reader() {
+        let d = dir("shadow_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("shadows.mmap"), b"not a table").expect("write");
+        drop(Store::open(&d).expect("an unshadowed open never reads it"));
+        assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
+    }
 }
 
 mod questions {
@@ -1248,11 +1273,35 @@ mod questions {
             again.posts = vec![];
             s.save_question(&again).expect("save again");
         }
-        let s = Store::open(&d).expect("reopen");
+        let mut s = Store::open(&d).expect("reopen");
         let rows = s.questions("t").expect("questions");
         let keys: Vec<(u64, Gap)> = rows.iter().map(|r| (r.claim, r.gap)).collect();
         assert_eq!(keys, [(7, Gap::NoSource), (8, Gap::Contested)]);
         assert!(!rows[0].answered, "the later save replaced the row");
         assert!(s.questions("v").expect("none").is_empty());
+    }
+
+    #[test]
+    fn reading_or_opening_never_asked_makes_no_question_file() {
+        let d = dir("question_lazy");
+        let file = d.join("questions.mmap");
+        let mut s = Store::open(&d).expect("open");
+        assert!(s.questions("t").expect("none").is_empty());
+        assert!(!file.exists(), "nothing asked, nothing made");
+        s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+            .expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(s.questions("t").expect("read").len(), 1);
+    }
+
+    #[test]
+    fn a_bad_question_file_fails_only_its_reader() {
+        let d = dir("question_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("questions.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("a plain open never reads it");
+        assert!(s.questions("t").is_err(), "an asking run sees it");
     }
 }

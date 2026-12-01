@@ -39,6 +39,14 @@ before the agent's code runs (mux-hosted-agents-design.md §2 step 5, §4).
   As a further check, every part of a resolved path must be owned by root
   or the launcher's user, every directory above it must be writable by no
   one else unless sticky, and the token file must have exactly one link.
+- One exception to the owner rule (LEL
+  `lel:1318:jail-reads-resolver-config`): a read root whose real path is exactly
+  the directory of `/etc/resolv.conf`'s real path, which the
+  launcher works out itself, may belong to a system account (uid 1 to
+  999) if no group or other can write it. That directory alone is exempt:
+  its ancestors keep the full rule, and write roots, the cwd and the token
+  never get the exception. systemd-resolved owns `/run/systemd/resolve`,
+  and without it the agent can't resolve its model's host.
 
 ## Consequences
 
@@ -47,7 +55,14 @@ before the agent's code runs (mux-hosted-agents-design.md §2 step 5, §4).
   Those #726 layers come later behind the same file (D104 item 7).
 - The mux socket is kept out by the environment, the fd rule, seccomp and
   Landlock, not yet by a mount namespace, so the "socket path doesn't
-  exist" test waits for that layer.
+  exist" test waits for that layer. **Update (#1412 S1, D290):** it has
+  that layer now. After the checks, the launcher enters user, mount, IPC
+  and UTS namespaces and pivots into a read-only tmpfs root. Each pinned
+  root and the cwd are bound into it at their checked paths, and only
+  where those paths still hold the same object, since the kernel binds
+  only from the caller's own mount namespace. A swap after the check
+  therefore refuses the launch, and nothing outside the roots exists
+  inside.
 - Pinning fixes which objects are granted, not where they sit later. A
   token directory moved into a granted root after the launch would be
   reachable, so the token directory's parent must not be writable by any

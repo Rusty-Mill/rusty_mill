@@ -843,13 +843,20 @@ pub fn run(o: &Options) -> Result<String, String> {
     };
     let mut save_shadow =
         |r: &ShadowRow| store.borrow_mut().save_shadow(r).map_err(|e| e.to_string());
-    let asked: Vec<Asked> = store
-        .borrow()
-        .questions(&board)
-        .map_err(|e| format!("question records: {e}"))?
-        .iter()
-        .map(QuestionRow::asked)
-        .collect();
+    // Only a policy that asks reads the question records, so a plain run
+    // never opens them (lel:596:question-record).
+    let asking = o.policy.build().asks() || o.shadow.is_some_and(|s| s.build().asks());
+    let asked: Vec<Asked> = if asking {
+        store
+            .borrow_mut()
+            .questions(&board)
+            .map_err(|e| format!("question records: {e}"))?
+            .iter()
+            .map(QuestionRow::asked)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut save_question = |r: &QuestionRow| {
         store
             .borrow_mut()

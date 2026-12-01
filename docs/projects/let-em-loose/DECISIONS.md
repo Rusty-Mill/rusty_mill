@@ -267,18 +267,37 @@ Precise contracts used by this guide:
 | D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
 | D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
 | D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D318 | #1318: a builder jail also reads the directory of `/etc/resolv.conf`'s target when it lies outside the read roots; lel-jail lets that one self-derived, read-only directory be owned by a system account; the free handshake checks DNS in the jail | [default] 2026-11-30 (1318) |
+| D319 | #1318: a builder turn that ends in an error writes that error as an orch line to `acp.log`, so the log is never empty | [default] 2026-11-30 (1318) |
+| D320 | #1318: one rerun of the D167 paid run is allowed after the DNS fix merges and a free pass with the in-jail DNS check is clean; the first run is a launch failure with 0 spent | [stated] 2026-11-30 (1318) |
+| D290 | #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices | [default] 2026-11-30 (1412) |
 | D286 | #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written` | [default] 2026-11-30 (1414) |
 | D287 | #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed | [stated] 2026-11-30 (1414) |
 | D288 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
 | D289 | #1414: the lessons remind-me client is http to loopback only for now; https (adding `rusty_tls` to rusty_orch) is ask-first and waits for the live-run step | [default] 2026-11-30 (1414) |
-| D~lel:596:value-weights | #596 value score weights for stakes and reversibility | [default] 2026-11-04 (#596) |
-| D~lel:596:pending-runs-cost | #596 cost counts pending runs from orch's in-flight jobs | [default] 2026-11-04 (#596) |
-| D~lel:596:schema-api-approved | #596 schema and API items are approved | [stated] 2026-11-02 (#596) |
-| D~lel:596:unparked | #596 value-driven scheduling unparked; work resumes on the approved design | [stated] 2026-11-30 (#596) |
-| D~lel:596:policy-flags | #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run | [default] 2026-11-30 (#596) |
-| D~lel:596:shadow-record | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
-| D~lel:596:lens-shadow-report | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
-| D~lel:596:question-records-slice-2 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
+| D298 | #1382 slice 4 splits: 4a gateway/token end-to-end in a test-only `crates/tools/lel_e2e` now; 4b jailed toy agent and egress after #1412 | [default] 2026-11-30 (1382) |
+| D299 | #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302) | [default] 2026-11-30 (1456) |
+| D300 | #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302) | [default] 2026-11-30 (1456) |
+| D301 | #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing | [default] 2026-11-30 (1456) |
+| D302 | #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists (amends D299, D300) | [stated] 2026-11-30 (1456, 600) |
+| D303 | #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one, so they are frozen at open; `--base` skips those profiles | [stated] 2026-11-30 (1456, 600) |
+| D304 | #1456: the Survey and Intent lens design is approved as written (D25), including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal` | [stated] 2026-11-30 (1456, 600) |
+| D305 | #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself; no report-count schema change | [stated] 2026-11-30 (1456) |
+| D306 | #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed` | [default] 2026-11-30 (1456) |
+| D307 | #596 value score weights for stakes and reversibility | [default] 2026-11-04 (#596) |
+| D308 | #596 cost counts pending runs from orch's in-flight jobs | [default] 2026-11-04 (#596) |
+| D309 | #596 schema and API items are approved | [stated] 2026-11-02 (#596) |
+| D310 | #596 value-driven scheduling unparked; work resumes on the approved design | [stated] 2026-11-30 (#596) |
+| D311 | #1456: Survey intent-line ids, line refs and reply shape | [default] 2026-11-30 (#1456) |
+| D312 | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
+| D313 | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299) | [stated] 2026-11-30 (#1456) |
+| D321 | #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login (new `jail.json` `net` field, one live-token spike); ends D166's exception | [stated] 2026-11-30 (1412) |
+| D322 | #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4 | [default] 2026-11-30 (1412) |
+| D323 | #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on (supersedes D290 item 2) | [default] 2026-11-30 (1412) |
+| D324 | #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run | [default] 2026-11-30 (#596) |
+| D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
+| D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
+| D327 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
 | D~lel:596:gap-detection | #596 slice 2: the five gaps are read from the card's current-epoch scoring evidence, most specific first | [default] 2026-11-30 (#596) |
 | D~lel:596:gap-routing | #596 slice 2: a lens's optional `gaps` list routes asks; rotation per gap kind, never the claim's author | [default] 2026-11-30 (#596) |
 | D~lel:596:ask-slot | #596 slice 2: an ask is a scheduler-made `Slot::Ask(Gap)` job, offered only to a policy that asks | [default] 2026-11-30 (#596) |
@@ -2678,6 +2697,60 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:1318:builder-memory-cap-cgroup
 **Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
 
+## D318. #1318: a builder jail reads the resolver config's directory when it lies outside the read roots
+
+**Decision.** Implementation default inside the approved #1318 design (D188) and D107's launch contract:
+1. **orch.** `builder/live.rs` `jail_file` resolves `/etc/resolv.conf` to its canonical target. When that target is under no existing read root, the target's parent directory is added as a read root (on BaileyAi `/run/systemd/resolve`, whose `stub-resolv.conf` names `nameserver 127.0.0.53`). When `/etc/resolv.conf` is missing or doesn't resolve, nothing is added. The `jail.json` format, `Sockets::InternetOnly` and every other root are unchanged.
+2. **Free check.** `1318-acp-handshake.py` builds the same root and, inside the same jail, runs a DNS check: node `dns.lookup` of the Claude API host, with no HTTP request. The free pass fails when it fails, so a clean free pass proves name resolution before any paid call. The 2026-11-30 free pass could not catch this: the handshake never resolves a name.
+3. **lel-jail owner rule, one narrow exception** (amended 2026-11-30 after PR #2007's CI). ADR-0022's rule that every part of a resolved root is owned by root or the launcher's user refuses this root on every systemd-resolved host, because `/run/systemd/resolve` belongs to `systemd-resolve`. `lel-jail` relaxes that rule for one object only, under all of these conditions:
+   - lel-jail itself derives the directory: the parent of `canonicalize("/etc/resolv.conf")`, worked out at launch. Nothing in `jail.json` names it, and no field is added. orch's root from item 1 gets the exception only when its pinned real path is exactly that directory. Any other path keeps the full rule.
+   - The root is a read root only. A write root, the cwd and the token never get the exception, and the token-outside-every-root check is unchanged.
+   - Only that final directory may have another owner, and that owner must be a system account, uid 1 to 999 (a fixed constant; `login.defs` is not parsed). Its ancestors keep the full rule: owned by root or the launcher's user, no symlink, not writable by others unless sticky. The directory itself must not be group- or world-writable.
+   - Everything else in `pin` is unchanged: the `O_PATH` pin, the `/proc/self/fd` handle, and the D290 reopen check on (dev, ino) after unshare.
+   ADR-0022 is amended in the same PR with one bullet stating this exception. The change weakens a launch check, so it is security-sensitive: it needs dottiusmaximus's independent review, not self-review. Tests: a unit test of the rule (exception granted; refused for a write root, for another path, for uid ≥ 1000, for a group- or world-writable directory, for a bad ancestor), and the confined e2e job on the Ubuntu runner, which exercises the real case.
+   If systemd-resolved restarts and makes its runtime directory again, the jail keeps the old inode and DNS fails until the next launch. D319's `acp.log` line makes that visible. This is accepted for v0.
+**Why.** The 2026-11-30 D167 run failed both builders at `session/prompt` with `EAI_AGAIN`. On BaileyAi `/etc/resolv.conf` resolves to `/run/systemd/resolve/stub-resolv.conf` and nsswitch reads `hosts: files myhostname resolve [!UNAVAIL=return] dns` (Nano's host output, relayed in `cmsg_014AqbZs58L565hMV2pFkCX5CtFK9MxDrqgP8NDMCnocRP`). In the jail nss-resolve can't reach its varlink socket (AF_UNIX is refused by `InternetOnly`), returns UNAVAIL and falls through to `dns`, which can't read the resolver config because `/run` is no read root. Reading it adds no egress (v0 egress is already open, D107 known gap) and no Unix socket. D107 is a `[default]` with no fixed root list; D166 concerns only `~/.claude`; D101's long-term egress rule is untouched. A directory rather than the file because systemd-resolved replaces the stub by rename, and a Landlock file rule binds the old inode.
+**Rejected.** b) A fixed list of resolver paths: host-specific and misses other layouts. c) A mount-namespace bind of a `resolv.conf`: larger, and unneeded, because D290's mount namespace binds each pinned root at its real path, so with this root `/etc/resolv.conf`'s link resolves inside. All of `/run`: exposes user runtime dirs, the mux socket path among them (D13). The single file: see Why. #1412's network namespace must keep resolution working on its own terms when it lands. For item 3: A) excepting every read root owned by a system account, which is broader than the one directory needed; D) a new `jail.json` `resolver` field, which changes the merged spec contract and is no more trustworthy than lel-jail deriving the path itself; C) a `NODE_OPTIONS` preload that sends node's lookups through c-ares, which works for node only, is fragile, and hides the jail rule rather than stating it; B) binding a `resolv.conf` copy into the mount namespace: D290's namespace binds the pinned roots at their real paths, so the link already resolves through this root and a copy adds nothing. The owner rule came from review hardening in #1754 under D107 `[default]`; it is not in Nano's approved design (mux-hosted-agents-design.md) and no `[stated]` entry contains it. D101 and D104 are untouched: the agent can read nothing beyond what item 1 already granted.
+**Tag.** [default] · remind-me: mem_a5def2bda7c749c6bdbb44342c7413b8
+**Key.** lel:1318:jail-reads-resolver-config
+**Source.** Item 3: caller follow-up from PR #2007 (head c9a484ca), whose "Orch BBP confined acceptance (Linux)" job failed all three builder e2e cases at `orch-jail` `launch.rs` `pin`/`owned_path`; ADR-0022; #1754; D290. Items 1–2: caller question from the #1318 toy-run thread, 2026-11-30, after the D167 run Nano started (message `cmsg_014AqbZs58L565hMV2pFkCX5AypnTdndMut51kNKRPC8aB`) failed at launch; D101, D107, D166, D188, D197; `rusty_orch/src/builder/live.rs` `jail_file` and `SYSTEM`; `rusty_sandbox/src/helper.rs` `confine`; `1318-acp-handshake.py`.
+
+## D319. #1318: a builder turn that ends in an error writes the error to `acp.log`
+
+**Decision.** When `Client::turn` (`orch-bbp/src/acp.rs`) ends in a `TurnError` (an error answer, a closed socket, a malformed line), it writes one orch line for it to `acp.log` before returning, at column zero and starting with `[`, for example `[error] session/prompt: -32603 Internal error: ...`. An I/O error on the log itself is not retried. So a failed turn never leaves `acp.log` empty, and `1318-toy-run.sh`'s non-empty check stays as written. The module comment's "every request and answer is written to the log" is corrected to what the client logs.
+**Why.** The client logs only `session/update`, permission requests, refused requests and the final stop line, so the 2026-11-30 run's error answer to `session/prompt` left both logs empty and the script reported "no acp.log". D197 item 6 wants the log to render for both rows. The log stays a display aid, never evidence (design §6), so an error line changes no outcome.
+**Rejected.** Relaxing the script check to "exists": it would pass a log that shows nothing. A header line at session start: it would hide the same gap.
+**Tag.** [default] · remind-me: mem_b8d348d100ef4f00aad5da4b75e8c9e4
+**Key.** lel:1318:acp-log-records-turn-error
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30; `orch-bbp/src/acp.rs` (`turn`, `call`, `notified`, `Render`); `rusty_orch/src/builder/live.rs` `start_turn`; `1318-toy-run.sh` result checks; D197 item 6.
+
+## D320. #1318: one rerun of the D167 paid run after the DNS fix
+
+**Decision.** The 2026-11-30 14:52Z D167 run is logged as a launch failure with 0 spent (both builders failed at `session/prompt` with `EAI_AGAIN`, `tokens_in`/`tokens_out` 0). D167 allows one rerun of the same run (2 builders, 45 minutes each, one claim, the `no_overage` assertion still in place), once the DNS fix (D318) has merged and a free pass from merged `main` with the in-jail DNS check is clean. This amends D167's "ONE paid run" for this case only; #1320 and any other paid call stay ask-first, and if the rerun also fails, a further run needs Nano again.
+**Why.** Nothing was spent and the cause was a jail launch bug (the resolver config was unreadable), not the run. The new DNS check fails the free pass before any paid call if the fix doesn't work.
+**Rejected.** b) "No, D167 is used up": D167 closes as spent and a new paid run is asked for after the fix merges.
+**Tag.** [stated] · remind-me: mem_9cde79b5113748228e0a6c3ffceecd37
+**Key.** lel:1318:one-rerun-after-dns-fix
+**Source.** Nano, decision card `cmsg_014AqbZs58L565hMV2pFkCX5AzL6gm2SUdpXpUBJZZpmoQ` in the #1318 toy-run thread `cmsg_014AqbZs58L565hMV2pFkCX5U3MxEPisbtPvB4aZZbXVtN`, tapped 2026-11-30T15:04:10Z (decide record `cmsg_014AqbZs58L565hMV2pFkCX5KXJPPJTbi4j1zyZtpRcdMr`, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, the account behind Nano's messages in that thread): option a "Yes, one rerun under D167", whose consequence read "Log this as a launch failure with 0 spent; one rerun (2 builders, 45 min) after the fix merges and a free pass with the in-jail DNS check is clean." The question was "Allow one rerun of the #1318 paid run after the DNS fix merges?" Amends D167; relates to D197, D318, D319. Review, merge and ask-first gates still apply to the fix PR.
+
+## D290. #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices
+
+**Decision.** First slice of 726-sandbox-design.md §9, with no new `jail.json` field:
+1. **Namespaces.** `lel-jail` always unshares user (only the launching uid/gid, mapped to itself; `setgroups` deny), mount, IPC and UTS. If unshare or any mount step fails, the launch fails closed before handoff (status file, stderr, exit 125, as D107). Tests skip with a printed reason where unprivileged user namespaces are unavailable.
+2. **No PID namespace yet.** It needs a fork plus an init that reaps and forwards signals (otherwise a SIGINT at the pty kills the outer launcher), so it is its own #1412 slice.
+3. **No network namespace yet.** v0 egress (`Sockets::InternetOnly`, D107) stays until the network namespace, the host-side gateway forwarder, the `net` field and the §9.5 model route land together, after Nano's yes on `net` and the provider login (§11). A loopback-only namespace alone would cut the jailed CLI's model traffic.
+4. **Minimal root.** The mount namespace pivots into a read-only tmpfs. Each pinned root and the cwd are bound at their resolved real paths, `/proc` is always bound (the helper uses `/proc/self/fd` handles), and asked names that resolve elsewhere (`/bin` -> `/usr/bin`) get symlinks. So the mux runtime dir, the token file and orch's signing key don't exist inside; this completes mux-hosted-agents-design §4's test and the §2 note that the mount namespace hides the key. Landlock, seccomp and rlimits are unchanged, so nothing outside the existing roots was reachable before either.
+5. **Pins hold across the namespace.** The kernel won't bind from another mount namespace's mount, so after unshare each root is reopened by its real path and must match the pinned object's (dev, ino), or the launch is refused. A swap between check and namespace now refuses the launch instead of granting the checked directory.
+6. **cwd and status.** The agent's cwd is the bound real path (so `getcwd` works); status errors go through a handle opened before the pivot.
+7. **Code and CI.** New additive `rusty_libc::mount` module (unshare, mount, umount2, pivot_root). The confined acceptance CI job sets `kernel.apparmor_restrict_unprivileged_userns=0` on its own ephemeral runner (Ubuntu 24.04 refuses mounts in unprivileged user namespaces); no host is touched.
+8. **Order after S1.** PID namespace slice; network namespace + forwarder + `net` + model route as one unit (ask-first); overlay `mounts` after #1380 (ask-first, D257 layout); witness pieces as their inputs exist, posted as non-scoring messages (D183).
+**Why.** These namespaces need no field and break nothing that works today, while a network namespace without the gateway route would. A minimal root is the plainest way to make the socket, token and key paths absent, and it matches what Landlock already allowed. Failing closed keeps D107's rule that nothing weakens the jail silently.
+**Rejected.** Hiding only the mux dir (leaves the token and key paths visible); a network namespace gated on a `net` field in S1 (the field is ask-first and useless without the model route); a PID namespace without an init (signals kill the launcher); falling back to no namespaces when unshare fails (silent weakening).
+**Tag.** [default] · remind-me: mem_a0567aac5f9d417f9cac21b551cb41f1
+**Key.** lel:1412:s1-namespaces-without-netns
+**Superseded in part.** Item 2 (no PID namespace) by D323; item 8 (network pieces as one unit) amended by D322 (two PRs, `net` unused until S4).
+**Source.** Caller questions from the #1412 thread, 2026-11-30, and the S1 change as built; 726-sandbox-design.md §2, §9, §10, §11; D107, D180, D183, D257. Authority to start ahead of #1380: Nano, "Start on 1412", thread message `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`, 2026-11-30T14:54:15Z, posted after the thread said #1382 slice 4 waits on #1412; it lifts the card's #1318/#1380 sequencing gate for work that doesn't need #1380 and approves no §11 item. Numbered D290: main ends at D274, PR #2006 holds D275–D277 and D281, PR #2007 holds D278–D280 (checked 2026-11-30).
+
 ## D286. #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written`
 
 **Decision.** Build detail for `rusty_orch lessons --task T` (599-build-plan.md §3), inside D58, D81 and D219:
@@ -2740,7 +2813,107 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 3. The lookup confirms only a memory tagged with the exact `lesson:<T>:<I>:<N>:<trigger>` key; several matches are `failed`, fail closed. An `unsure`, `unsent` or `failed` lesson makes `rusty_orch lessons` exit 1.
 *Why.* Only the client knows whether a request byte left; making that the unsent line keeps write-ahead protection and never retries after a possible send.
 
-## D~lel:596:value-weights. #596 value score weights for stakes and reversibility
+## D298. #1382 slice 4 splits: 4a gateway/token end-to-end in a test-only `crates/tools/lel_e2e` now; 4b jailed toy agent and egress after #1412
+
+**Decision.** Slice 4 of `1382-token-slices.md` is built in two PRs. **4a (now):** a new test-only crate `crates/tools/lel_e2e` (`[package.metadata.rusty_mill] layer = "tools"`, like `crates/tools/lel_treegen`; `publish = false`; no library code) with `orch-token`, `agentgateway` and `rusty_orch` (orch's builder token path) as dev-dependencies, so neither side imports the other (D102). Its tests start the real gateway in-process with `jwtAuth` (a file JWKS built from `orch_token::jwk`, issuer `lel-orch@<host>` as `orch-token` sets it and 726-sandbox-design.md §2 fixes it, audiences `["lel-gateway"]`) and `lelPolicy` (a builder lens policy and `revoked`, D249) in front of a stdio mock MCP target, mint through orch's own `builder::token::mint_for` and token guard, and assert that an orch-minted token reaches its lens tools and no others, and that no token, a foreign key, an expired token, a stale policy digest, a gateway for another audience and a token revoked when its session ends are refused. It reuses agentgateway's `tests/common` helpers and `examples/mock_mcp_server.rs` by path (`#[path]`, `[[example]] path =`), not by copying. **4b (after #1412's egress, PR #2013, merges):** the same crate adds the toy agent in `lel-jail` with `net` and proves a direct connection to any other address fails (§9.4). 4b is the card's "Done when"; 4a does not close #1382.
+**Why.** Sequencing inside the approved slice plan (D180, D209, D212): #1375 to #1379 are Done (card #1382 comment, 2026-11-28), so only #1412's egress is missing, and only the jail half needs it. 4a proves the D-b shared contract (orch mints, gateway checks) end to end, which no test does today: gateway tests hand-roll RS256 tokens and `orch-token` tests decode with `jsonwebtoken` only. The tools layer is forced by `.github/scripts/check_workspace_layers.py`, which refuses cross-family apps dependencies, dev-dependencies included. Both dependencies are workspace members, so no new package enters the lock file.
+**Rejected.** Waiting for #2013 before any slice 4 work (leaves the contract untested for no reason). Stacking 4a on the unmerged #2013/#2012/#2008 drafts owned by another thread. Placing the crate under `crates/apps/rusty_orch/crates/` (fails the layer check). Copying the gateway's test helpers and mock server (drift).
+**Tag.** [default] · remind-me: mem_392a4e05e4554d599dfb38557b40f6df
+**Key.** lel:1382:e2e-slice4-split
+**Source.** Let Em Loose expert, 2026-11-30, answering the #1382 build thread's slice 4 question; `1382-token-slices.md` §2 item 4; `726-sandbox-design.md` §2 (`iss` = `lel-orch@<host>`); `orch-token/src/lib.rs` (`issuer: format!("lel-orch@{host}")`). Slice 4 is security-sensitive and still gets independent review (slice plan §2). Numbered D298 because D290 to D297 are taken on open PRs (#2006, #2013, #2015).
+
+## D299. #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302)
+
+**Decision.** The lens config takes an optional top-level `"survey": {"id", "prompt", "providers", "max_claims", "collect"}`, like D99's `alien` entry, instead of a lens `kind` key (GOLDFISH-REVIEW M6). Its id is its own BBP role and may not be an ordinary lens's id. Its calls use read-only tools, so its providers must be CLI ones. A cloud provider reads only the filtered view. When the entry is configured, `lens run` runs one Survey pass on every task before the ordinary passes; there is no `--survey` flag. The pass always seeds the intent-line claims, and adds base-behaviour claims when the task's frozen profile set names a `baseline` (`bbp open --base`, D62) (D300, D302). It runs once per task, judged from BBP with no orch-store record: a rerun posts only for intent lines that have no survey claim yet, and base-behaviour claims only when the task has none. `collect` is the argv of the read-only test-listing command that the seed-task seal runs (D305), with a `{path}` placeholder for one test file or `tests/frozen`, for Rust a wrapper running `cargo test --test <target> -- --list` for the file's target. It prints one test id per line, and it is required when `survey` is present. It is distinct from the seed task's compile-only `build-tests` runner profile (clarified 2026-11-30 after PR #2006 review). Under D303 the pass runs in the seed task. A real task whose `baseline` is a sealed seed commit runs none, because its lines are covered there. Its calls go through the meter, the task ceilings and the breaker like any lens call.
+**Why.** This is a layout choice inside the approved Survey kind (D62) and PLAN PR 2. A runner pass outside the scheduler follows D78/D99 and avoids a `lens_states` schema tag. Deriving "already surveyed" from BBP adds no store schema and is the most reversible option. Enabling by config, not a flag, matches D302's "runs on every task"; per-line resumption keeps a crashed pass from leaving intent lines unseeded for good.
+**Rejected.** A lens `kind` key, which mixes Survey into the scheduler. An orch-store survey marker. A `--survey` flag that is off by default. Brownfield-only runs, as first drafted (D302 chose every task). Skipping the whole pass once any survey claim exists.
+**Tag.** [default] · remind-me: mem_5f2c41d3b2f24b3fba3db6db3ef3a827
+**Key.** lel:1456:survey-runner-pass
+**Amended.** Providers: narrowed by D313 (intent-line call may be local; base call CLI only).
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D62, D78, D99, D138, 598-build/PLAN.md PR 2, GOLDFISH-REVIEW M6, `orch-lens/src/config.rs` LENS_KEYS. Amended the same day after Nano's D302.
+
+## D300. #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302)
+
+**Decision.** Each Survey post is one claim with no `answers`. Survey posts no evidence. Origin is shown by the author role, with no new field. There are two sorts (D302):
+1. **Intent-line claims, every task.** Exactly one per `always`/`never`/`example`/target line of the frozen intent, the line identity D178 uses (`600-builder-session-design.md` §3). `domains` are `tests` plus the line's domain, `reversible` is set per line, and `refs` name the brief and the line. They are not capped: the frozen, human-written intent already bounds them, and a cap would drop intent lines silently. A line the reply leaves out or doubles is logged, and the next run fills it (D299).
+2. **Base-behaviour claims, only with a `baseline`.** Each states one observable behaviour of the base at the `baseline` commit. `domains` are `tests` plus the code-area domain, and `refs` hold the file refs (D149). They are capped by `max_claims` (default 10): a reply past it keeps the first ten and logs the rest.
+
+So a task's Survey total is at most its intent lines plus `max_claims`. The claims are scored by the review lenses like any claim, and the author never reviews them (D34). Their characterisation tests arrive as builder candidates on those `tests` claims, under the protected-path exemption and the non-author support rule (addendum § Protected test paths; D37). Nano sees them only through the existing escalation rules.
+**Why.** BBP's `answers` is optional (addendum Records), so no BBP change is needed. The `tests` claim path is the one PLAN PR 2 names. The intent bounds its own seed count; the base survey is open-ended, so a config cap bounds its spend.
+**Rejected.** A new claim field or BBP schema bump. Survey writing test files itself (lenses post only claims and evidence). Special Nano acceptance for Survey claims. One shared cap of "intent lines + 10": same total, but a long reply of base claims could crowd out intent lines.
+**Tag.** [default] · remind-me: mem_1873175c117746b3807f224e06f45819
+**Key.** lel:1456:survey-claim-shape
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D34, D37, D149, D178, `600-builder-session-design.md` §3, `bbp-claims-addendum.md` Records and § Protected test paths, 598-build/PLAN.md PR 2. Amended the same day after Nano's D302.
+
+## D301. #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing
+
+**Decision.** `rusty_orch lens intent --dir D --task T --draft FILE` reads the current brief, the draft brief at FILE and the task's claim lines, asks the configured Intent lens once, and prints a suggested `bbp human intent --brief FILE --claims … --domains …` line (comma-separated lists, PLAN B4). It posts nothing to BBP, the inbox or the board. Its prefix is raw, like D99. Its providers must clear the context class (the highest class of the claims shown), and its call goes through the task's meter and ceilings. Nano confirms `affects` by running or editing the printed command, which keeps `intent_revised` a human operation (D59).
+**Why.** S11 in the adopted PLAN v1: a suggestion is neither a claim nor evidence, so it has no BBP channel. Printing only is the most reversible option.
+**Rejected.** Posting the suggestion to BBP. Showing it in the Mill Board inbox (new board API, ask-first; Q71). Applying `affects` automatically.
+**Tag.** [default] · remind-me: mem_4696886f11b647cfb4592780c065ee6f
+**Key.** lel:1456:intent-cli-suggestion
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D59, D62, D86, D99, 598-build/PLAN.md PR 3 and v1 S11, GOLDFISH-REVIEW S11.
+
+## D302. #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists
+
+**Decision.** Nano chose option a) for the greenfield-seed question: the Survey lens runs on every task. It posts one claim per intent line, plus base-behaviour claims when a `baseline` exists. Survey therefore carries the seed step of the approved #600 design (D66, `600-builder-session-design.md` §3), so no third lens is added. The Intent lens stays a CLI suggestion that posts nothing (D301). This amends D299 (the trigger becomes every task) and D300 (the intent-line claim sort). His words do not settle how the `suite:*` tests, which #600 §2 freezes at open, come from claims posted after open; that is Q72. The #1456 design as a whole still needs his approval (D25).
+**Why.** It keeps D66's approved seed step without a third lens, using the existing `tests` claim path (the card's recommendation reason).
+**Rejected.** b) Survey brownfield only, as the card first said, with #600's intent-line seed and `suite:*` moved to a new card. c) The Intent lens gains a posting role and seeds greenfield, while Survey stays brownfield.
+**Tag.** [stated] · remind-me: mem_39d4a1c420394445a2df129e839bb0f3
+**Key.** lel:1456:survey-seeds-both
+**Source.** Nano tapped option A "Survey seeds both" ("Survey runs on every task: one claim per intent line, plus base-behaviour claims when a baseline exists.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX57Vz2HgaiYQFrsu8mNVEAh5` ("Which lens seeds greenfield intent-line claims for #600?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX5WXtJCFqP8XJgPUuwmwDPWX` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251), at 2026-11-30T15:03:46Z. Read by the expert. Amends D299 and D300; relates to D66, D301. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D303. #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one; `--base` skips those profiles
+
+**Decision.** Nano chose option a) on how red greenfield seed tests reach the frozen suite. The tests are written and accepted in a seed task opened before the real task. They then sit in the real task's `baseline`, so they are frozen at open, as #600 §2 (D66) says, and §2 needs no amendment. D30 (Failing runs block) is unchanged. The real task's `bbp open --base` must skip the profiles that run those tests, because they are red until the feature exists. That exclusion is accepted in principle. Its exact CLI and baseline-report shape is a host public API change, and it still needs his approval with the #1456 design (D25). How the seal proves tests were collected (orch-run collection or a report count) stays open in Q72.
+**Why.** It keeps D30 and #600's frozen-at-open rule intact; only the `--base` check needs a narrow exclusion (the card's recommendation reason).
+**Rejected.** b) An addendum change so that a tests-only candidate is not blocked by failures in files it adds. That would partly reverse D30 and change a BBP rule.
+**Tag.** [stated] · remind-me: mem_34fc485ec5f442da89b80beb4c02d0c1
+**Key.** lel:1456:seed-task-for-red-tests
+**Source.** Nano tapped option A "Separate seed task" ("Seed tests are written and accepted in a task before the real one, so they are frozen at open as #600 says; --base must skip those profiles.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX5LCJH8EVSipkxAzX8aHvraR` ("How should red greenfield seed tests get into the frozen suite (Q72)?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX58aZFP9EVaoGeHtLtiFmxFh` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251 and D302), at 2026-11-30T15:44:46Z. Read by the expert. Answers part of Q72; relates to D30, D66, D86, D302. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D304. #1456: the Survey and Intent lens design is approved as written, including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal`
+
+**Decision.** Nano approved `1456-survey-intent-lenses-design.md` (PR #2006) as written. This satisfies D25, and the build may start in its slices. The approval covers:
+1. Reading D302: every real task gets a seed task first (D303). Survey runs in the seed task, and the real task runs no Survey pass.
+2. A host public API change: `bbp open --base REF --baseline-skip <profiles>`. It may skip only seed-test profiles whose paths are protected test paths. The baseline report lists the skipped profiles, so they fall under `baseline_digest`. Build profiles and `suite:base` must still pass.
+3. A new command, `rusty_orch lens seal`. It re-runs the seal check, writes one commit (`baseline` plus the manifest's diffs) on `seed/<task>` in the experiment repo, checks the commit against the sealed manifest, and prints its id.
+4. The defaults D299 to D301 as amended, and the `lens intent` surface.
+
+Review and merge rules, paid-run gates (D134) and deployment authorisation are unchanged.
+**Why.** No BBP schema change. Intent only prints a suggestion. Survey's claims are reviewed like any claim. The two commands are the smallest way to build the seed task Nano chose.
+**Rejected.** None put to him beyond D302's and D303's alternatives.
+**Tag.** [stated] · remind-me: mem_413b208364134376b7eaf8e900eb3484
+**Key.** lel:1456:design-approved
+**Source.** Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D305. #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself
+
+**Decision.** The seed-task seal proves that each accepted Survey claim has at least one collected test. orch runs the `survey.collect` command itself (D299), read-only and sandboxed on the seal tree, as it runs alien probes (D96). The listing must show at least one test from each accepted claim's files. Ids are bound to claims by file, through each candidate's own diffs; the mechanism and its fail-closed cases are in `1456-survey-intent-lenses-design.md` § Seed task, step 3.4 (clarified after PR #2006 review; the decision is unchanged). No BBP schema change. Accepted trade-off: the runner does not vouch for the listing. A `collected` count in the runner's `ProfileResult` may be added later if that matters. Closes Q72.
+**Why.** `ProfileResult` holds only `name`, `exit_code` and `failed`, so a runner report cannot tell a zero-test run from a pass. orch is the gatekeeper, and this needs no schema change.
+**Rejected.** b) A `collected` count in the runner's report (BBP schema change), for now.
+**Tag.** [stated] · remind-me: mem_6628b386ecfc441896272edcd8e4db2e
+**Key.** lel:1456:q72-orch-run-collection
+**Source.** Same exchange as D304, item 3 of the recommendation. Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D306. #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed`
+
+**Decision.** This is the re-seed after an intent revision, inside D304's approved seed-task design.
+1. **Parent.** The new seed task opens on the old seed commit. `lens seal` writes the seed task id as a commit trailer. orch authenticates the parent by recomputing its seal from that task's BBP log and requiring its manifest to equal the new `baseline`'s protected tree. With no match there is no parent, and every line needs fresh evidence.
+2. **Lines,** compared by their canonical record `(section, D178 id, text)`, the section being the brief heading (`always`, `never`, `example`, `target`). The section sits beside the D178 id, so D178 references are unchanged. A line whose section or text changed is a changed line and inherits nothing:
+   - An unchanged line inherits the parent's evidence triples if every `(file, id)` is still in the new full listing. Survey posts no claim for it, which refines D300's "one per line" for a re-seed.
+   - Added and changed lines get fresh claims with at least one new id. A changed line's candidate must delete or rewrite the old text's tests.
+   - A removed line gets one retirement claim, whose candidate deletes its tests.
+   - The parent's accepted base-behaviour claims are inherited the same way, by claim id and text, if every `(file, id)` is still listed; their tests are not orphans, and Survey posts no new base-behaviour claims on that re-seed. Dropping one takes a `reversible: false` retirement claim; an inherited id gone without one fails the seal.
+3. **Nano's gate.** Changing or deleting tests at the seed task's base is refused `base_test_changed` unless the claim is `reversible: false` (D86). So changed-line and retirement claims are posted `reversible: false`, and C-R6 sends them to Nano.
+4. **Orphans.** A full-listing id that a seal in the chain added and that is now evidence for no current line or accepted or inherited base-behaviour claim is an orphan and blocks the seal. Ids under `tests/frozen/**` at the first seed task's `baseline` are recorded as `pre_existing`, inherited by re-seeds, need no claim, and must stay listed.
+**Why.** Without inheritance, a re-seed could not meet step 3.4's new-id rule for unchanged lines, and the tests of changed or removed lines would stay in the suite. The recompute needs no stored state or schema, and `base_test_changed` already routes test removal to Nano.
+**Rejected.** Re-claiming every line on a re-seed, which fails the new-id rule. Trusting the commit trailer alone, which anyone with repo write could forge. Deleting old tests without Nano.
+**Tag.** [default] · remind-me: mem_261140d69ff04f8eb756be9e0d882dea
+**Key.** lel:1456:reseed-inheritance
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 thread, answering Codex's P2 finding on PR #2006 head 1f763e2be. D86, D178, D300, D303, D304, D305, addendum C-R6. Numbered at merge (`lel_decisions.py stamp`, #2011). Amended 2026-11-30 after the PR #2006 source review (comment 7289381871): lines and the admission fallback compare section as well as id and text. Amended again after Codex finding 4744437084: accepted base-behaviour evidence is inherited too.
+
+## D307. #596 value score weights for stakes and reversibility
 
 **Decision.** In the #596 value score, stakes weigh Low 1, Medium 2, High 4, and reversibility weighs reversible 1, irreversible 2, as named constants in orch-lens. They may change during Phase A (shadow) and are frozen before the Phase B paired runs.
 **Why.** Card #596 names the terms but not their weights. Reusing D29's stakes scaling (budgets 8/16/32, doubled if irreversible) keeps one stakes ratio across budget and score. Freezing before Phase B keeps D36's rule pre-registered.
@@ -2749,7 +2922,7 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:596:value-weights
 **Source.** Card #596 design v0 comment (2026-11-02), now `596-value-scheduling-design.md`; D29; D36. First recorded 2026-11-04 on the #596 slice-1 branch (`claude/project-thread-cqdt2f`, closed PR #1484), which never reached main; restored 2026-11-30 when #596 was unparked, under the same number, which main had left unused.
 
-## D~lel:596:pending-runs-cost. #596 cost counts pending runs from orch's in-flight jobs
+## D308. #596 cost counts pending runs from orch's in-flight jobs
 
 **Decision.** The score's cost is 1 + the claim's in-flight jobs in orch's scheduler state (`State.in_flight` entries for that claim) + 3 if nothing is built yet (the claim has no current candidate: `orch_lens::card::Card::current` is `None`, which orch-lens already copies from `ClaimView::current`; no new field). The "pending runs" term is kept and read from orch, not from BBP. A question (`orch_lens::schedule::is_question`: domain `question`, no `answers`) never pays the +3: no candidate ever names a question, so it would always count as unbuilt and its proposal jobs, which create the candidates, would rank below built claims. The in-flight term is 0 while `round` runs jobs one at a time; it starts counting once jobs run concurrently. (Amended 2026-11-04 after a fresh-context review; reworded 2026-11-30 for the `Card::current` field on main.)
 **Why.** `ClaimView` has no pending-run count and D36 forbids a BBP change, but orch already knows what it has in flight on each claim, which is what the term guards against: piling effort onto a claim already being checked.
@@ -2758,7 +2931,7 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:596:pending-runs-cost
 **Source.** Card #596 design v0 comment (2026-11-02), now `596-value-scheduling-design.md`; D36; `crates/apps/rusty_orch/crates/orch-lens/src/schedule.rs` (`State.in_flight`, `is_question`); `crates/apps/rusty_orch/crates/orch-lens/src/card.rs` (`Card::current`). First recorded 2026-11-04 on the closed PR #1484 branch; restored 2026-11-30.
 
-## D~lel:596:schema-api-approved. #596 schema and API items are approved
+## D309. #596 schema and API items are approved
 
 **Decision.** Nano approved the #596 design's "Needs approval" list: the orch-lens `Policy` trait and its config; orch-store question and shadow records; the `--policy` and `--shadow` flags and `rusty_orch lens shadow`; the experiment intents and holdouts in Factory. The exact orch-store record shapes are those in the design. The design file was lost from project files and is rebuilt in the repo from card #596's comments; the slice that adds the records checks its shapes against this list and the rebuilt design.
 **Why.** Design first on every card (D25); clears the ask-first schema/API gate for the #596 build. It authorises no paid run (D38, D134).
@@ -2767,50 +2940,126 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Key.** lel:596:schema-api-approved
 **Source.** Card #596 comments recording Nano's review: the status comment of 2026-11-02 20:40Z ("Design and Phase B intents are approved") and the Phase B approved-edits comment (2026-11-02); the approved list is in the card's design v0 comment (2026-11-02). Pointer: mem_f4df31cb57b840bc8f88e140b13ba3cc ("Approved APIs: Policy trait, orch-store question+shadow records, --policy/--shadow, rusty_orch lens shadow, intents+holdouts in Factory"). Rebuilt in the repo (D94) as `596-value-scheduling-design.md` and `596-phase-b-intents.md` from those three comments plus D36, D38 and D57. First recorded 2026-11-04 on the closed PR #1484 branch; restored 2026-11-30.
 
-## D~lel:596:unparked. #596 value-driven scheduling unparked; work resumes on the approved design
+## D310. #596 value-driven scheduling unparked; work resumes on the approved design
 
-**Decision.** #596 is unparked, ending Nano's parking of 2026-11-04 ("park this"; remind-me mem_ca68359314634c01b1b6d1f2f07b2263). Work resumes on the approved design (D36, D38, D57, D~lel:596:schema-api-approved): slice 1 (value score and `Policy` seam) is ported from the closed PR #1484 onto main as PR #2022, then the shell flags and records, then "the board asks"; fork-and-collapse waits for #1318. Unparking approves no new design and no spend: a deviation from the approved design goes back to Nano (D25), and Phase B paid runs need his fresh OK (D38 as corrected, D134). The card's `parked` tag is stale until the board is updated.
+**Decision.** #596 is unparked, ending Nano's parking of 2026-11-04 ("park this"; remind-me mem_ca68359314634c01b1b6d1f2f07b2263). Work resumes on the approved design (D36, D38, D57, D309): slice 1 (value score and `Policy` seam) is ported from the closed PR #1484 onto main as PR #2022, then the shell flags and records, then "the board asks"; fork-and-collapse waits for #1318. Unparking approves no new design and no spend: a deviation from the approved design goes back to Nano (D25), and Phase B paid runs need his fresh OK (D38 as corrected, D134). The card's `parked` tag is stale until the board is updated.
 **Why.** The coordinator listed #596 as held because it was parked and asked whether to start it anyway; Nano answered "start all three".
 **Rejected.** Keeping #596 parked.
 **Tag.** [stated] · remind-me: mem_ea35988808894d08b1059f4512a93307
 **Key.** lel:596:unparked
 **Source.** Coordinator project-chat post `cmsg_014AqbZs58L565hMV2pFkCX5KgFF2mcK5dSVbjbcj4HUtp` (2026-11-30T19:06:47Z, agent): "#596 is tagged parked, from your earlier parking. #1397 is tagged needs-nano. #1354 is a migration, and my notes say to ask you first. Tell me if you want any of the last three started anyway." Nano's next project-chat message `cmsg_014AqbZs58L565hMV2pFkCX5LbvH2fUgJGR6F9zdXzqDGg` (2026-11-30T19:09:37Z, author Nano): "start all three". It is a separate message, not a threaded reply, so the link is adjacency; the expert read both bodies. #1397 and #1354 are not Let Em Loose decisions and are not recorded here.
 
-## D~lel:596:policy-flags. #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run
+## D311. #1456: Survey intent-line ids, line refs and reply shape
 
-**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q82 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D~lel:596:value-weights weights: it may change in Phase A and is frozen with them, and with the Q82 aging rule, before the Phase B paired runs (D36).
-**Why.** D~lel:596:schema-api-approved approved the flags; their shape is implementation detail, and defaulting to today's behaviour keeps the change inert until someone opts in.
+**Decision.** Build detail inside D299, D300 and D304, for slices 1-2.
+1. **Lines.** The intent lines are each list item under `always`, `never` and `examples` (`example` is the same section; an intent with both keys is refused), and each `key: value` entry under `targets`. These fail closed, quoting the line: a recognised key with an inline value after the colon; any other line shape inside those blocks; and the same normalized text in two different sections. The same text twice in one section is one line, and it is logged. A line's D178 id is its text as `untested::normal` gives it, and D178's own uses (the untested map) keep it. Survey's coverage key is (section, text), and the seal records each line's section. A section move is a new coverage key, so a re-seed (D306) treats it as one line removed and one added, and evidence never crosses sections.
+2. **Line refs.** The prompt numbers the lines, and the reply names each line by number. The shell posts the claim with refs = [`art:<current brief>#line/<sha256 hex of "<section>/<text>">`]; BBP fragments are opaque, at most 128 characters. The claim's text is only the behaviour. A line is covered for the once-per-task check if any claim by the survey role refs a brief artifact with that fragment, in any state.
+3. **Domains.** The model gives one domain per claim, checked by the BBP domain rule. The shell adds `tests` and removes duplicates. Base-behaviour claims work the same way.
+4. **Reply.** The reply is `{"lines": [{"line": N, "text", "domain", "stakes", "reversible"}], "base": [{"text", "domain", "files": [paths], "stakes", "reversible"}]}`, parsed by `orch-lens::survey`, not `post.rs`. A base claim's refs are the brief artifact plus `art:<brief>#base/<path>` for each of its 1 to 4 files. Each file must exist at `baseline`, and a fragment over 128 characters is dropped. A claim left with no valid file is dropped and logged.
+5. **Stakes and reversible** are the model's choice per claim, validated as in `post.rs`. D306's changed-line and retirement claims are always `reversible: false`.
+**Why.** BBP refs name only artifacts and messages, but an artifact ref takes an opaque fragment. A hashed line id in a ref built by the shell lets the once-per-task check run from BBP alone, with no schema change. A line number is less brittle than asking the model to echo the text. D178's text identity is what the existing code uses.
+**Rejected.** A text marker such as `intent: <line> ::`, which uses up the 500-character limit and depends on the model copying the text exactly. Text-only coverage keys, which let evidence cross a section move (PR #2023 review). Reusing `post.rs` with MAX_POSTS 6. Naming base files only in the text.
+**Tag.** [default] · remind-me: mem_690c1e838792425a8b2778413659b007
+**Key.** lel:1456:survey-line-ids-and-reply
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build questions 1-5. D178, D299, D300, D306; `untested.rs`, `post.rs`, `rusty_bbp/src/record.rs` (`Ref::Art` fragment); `bbp-v0.5-implementation-spec.md` R4. The design's "(D149)" for file refs is a mis-citation. Amended 2026-11-30 after PR #2023 review comment 7289381369.
+
+## D312. #1456: the Intent lens config entry
+
+**Decision.** The lens config takes an optional top-level `"intent": {"id", "prompt", "providers"}`, shaped like D99's `alien` entry. Its id must differ from every ordinary lens id and from the survey and alien ids. It uses no tools, so any provider kind is allowed; each call still checks provider classes against the highest class of the claims shown (D301). `lens intent` refuses with a clear error when the entry is absent.
+**Why.** D301 names "the configured Intent lens" but gives no shape. Reusing alien's shape is the smallest change and the easiest to reverse.
+**Rejected.** A lens `kind` key. Reusing the survey entry.
+**Tag.** [default] · remind-me: mem_cb2fede3499e469aa947f35b5c7d6a13
+**Key.** lel:1456:intent-lens-config
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build question 7. D99, D301, orch-lens `config.rs`.
+
+## D313. #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299)
+
+**Decision.** Nano chose option b) on which providers Survey may use. The Survey pass makes two calls:
+1. **Intent-line call.** It reads only the frozen brief and uses no tools. It may use every provider in `survey.providers` that is cleared for the context class, local `openai-http` ones included, in list order.
+2. **Base-behaviour call** (only with a `baseline`). It reads the base tree with read-only tools, so it uses only the CLI providers in the list. If there is a `baseline` and the list has no CLI provider, the base call is skipped and logged. The task then has no base claims, so a later run with a CLI provider posts them (D299's once-per-task rule). Config load accepts any provider kind in `survey.providers`, because a config with only local providers is valid when there is no baseline.
+This narrows D299's rule that Survey's providers must be CLI ones (approved with the design in D304). Nothing else in D299 changes. Each CLI (cloud) call still needs Nano's yes under D134.
+**Why.** It matches the design's "Default providers are local" and D134's limit on paid calls. CLI providers are needed only where tools are used (the option's reason on the card).
+**Rejected.** a) CLI only, as D299 said, which would make every Survey pass a cloud call waiting on a paid-call yes.
+**Tag.** [stated] · remind-me: mem_be8406f450d64ef598b6f515088182ca
+**Key.** lel:1456:survey-provider-split
+**Source.** Nano tapped option B "Split: brief-only call may be local" ("The intent-line call (brief only) may use local models; the base-behaviour call with read-only tools stays CLI only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PX7tEY166Qv2t1k7129U3u` ("Which providers may the Survey lens use for intent-line seeding?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GM8xyox4zXHERSmPVNvhV5` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:15:16Z. Read by the expert. Narrows D299; relates to D134, D304, D311.
+
+## D321. #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login; ends D166's exception
+
+**Decision.** Nano chose "Yes, as designed" on the #1412 card "Allow gateway-only egress for jails, with the gateway holding your Claude login?". Its consequence: "New jail.json net field, the gateway holds the login, plus one live-token spike to prove subscription OAuth works through the proxy." So 726-sandbox-design.md §9.4 and §9.5 go ahead: the jail's network namespace has loopback only and a host-side forwarder reaches only the gateway; model traffic goes through the gateway's LLM pillar (`agentgateway-llm`) with the CLI's base URL pointed at it; the gateway holds the provider login, and D166's read-only `~/.claude` root goes away when the model route lands, as D166 says it must (D101 back in force). This settles the §11 public-API item for the `net` field and the §11 credentials item in principle (the gateway holds and forwards the login). It approves one live-token spike, run by Nano, before the model route is relied on. It does not approve gateway deployment, other host writes on BaileyAi, or the `mounts` field; those stay ask-first (§11). CI, review by `dottiusmaximus` and the merge rules still apply.
+**Why.** It is the approved design (§9.4, §9.5); the spike is its only live-token step and settles the §9.5 risk.
+**Rejected.** Keeping D166's read-only `~/.claude` and letting the forwarder also reach api.anthropic.com (departs from the design); deferring network isolation (jails keep internet egress).
+**Tag.** [stated] · remind-me: mem_763dd8f99cd74187b6a3acd4c471aeee
+**Key.** lel:1412:gateway-only-egress-provider-login
+**Source.** Nano, tap on option 0 "Yes, as designed", decision card `cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN` in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; tap record `cmsg_014AqbZs58L565hMV2pFkCX5SGZMkQre6diNgJJsCsVEv2`, 2026-11-30T15:45:20Z, `chosen_by` Nano's user id (the same id as his "Start on 1412", `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`). Ends D166; follows D101, D107, D290; 726-sandbox-design.md §9.4, §9.5, §11. Pending id, numbered at merge (#2011).
+
+## D322. #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4
+
+**Decision.** Implementation of D321's network half, shipped before the model route (S4):
+1. **Field.** `jail.json` gains `"net": {"gateway": "<ip>:<port>", "listen": <port>}`, `deny_unknown_fields`. `gateway` is a literal socket address (IPv4 or IPv6), never a hostname, so the forwarder has exactly one destination and does no DNS. `listen` is 1–65535. No value of `net` selects internet egress.
+2. **Namespace.** With `net`, `lel-jail` also unshares a network namespace inside the S1 user namespace and brings up `lo`; nothing else is configured. Any failure fails closed (exit 125, as D107 and D290).
+3. **Forwarder (as built, amended 2026-11-30).** Before entering any namespace, `lel-jail` forks a dedicated forwarder process. It keeps the host's network, mount and user namespaces, closes every fd from 3 up except its socketpair end, ignores the group signals (D323), sets `PR_SET_PDEATHSIG` to SIGKILL and checks `getppid` against the launcher. The init (D323) unshares NET, brings up `lo` (new `rusty_libc::socket::set_interface_up`), binds and listens on `127.0.0.1:<listen>`, sends the listening fd to the forwarder over the socketpair (`SCM_RIGHTS`, byte `L`) and closes its own copy, so the agent never holds it. The init then waits up to 10 s (`HANDOFF`) for a one-byte `A` acknowledgment, which the forwarder (`take_listener`) sends only after it has received exactly one descriptor with byte `L` and wrapped it as its own `TcpListener`. EOF, a wrong byte or a timeout fails `net::enter`, which takes the launch-failure path (exit 125, D107), so the listener handoff is confirmed before the agent is forked. The acknowledgment does not show that the gateway is reachable or that the forwarder stays up. The forwarder accepts on that fd (a socket keeps the namespace it was made in) and runs one thread per connection, connecting only to `gateway` and copying bytes both ways. No TLS termination, no parsing, no new dependency, no `setns` (joining a network namespace needs `CAP_SYS_ADMIN` in the caller's own user namespace, which an unprivileged launcher lacks). Verified as root in the test (a request through the forwarder gets `pong`; from inside, the gateway's own address is refused and 192.0.2.1 is unreachable) and by hand as an unprivileged user. The handoff has unit tests over a `UnixStream` pair: success, peer gone, closes without answering, wrong answer, silent (timeout), and a forwarder that gets no descriptor and doesn't answer.
+4. **Why a separate process.** The first answer had the launcher (host-side parent) serve the listener. A process that has unshared a PID namespace can't create threads (`clone(CLONE_THREAD)` returns EINVAL), so the launcher can't run a threaded forwarder; a process forked before any unshare can.
+5. **Until S4.** Absent `net` keeps v0 egress (`Sockets::InternetOnly`, D107) and orch's `jail_file` does not write `net`, because the jailed CLI has no model route yet. S2 is tested with a local echo "gateway" only.
+6. **At S4.** The model route lands, orch writes `net`, D166's `~/.claude` root is removed, and absent `net` then means a loopback-only namespace with no forwarder, never internet (§9.4: no file value brings back `InternetOnly`).
+7. **Spike.** A paste-ready prompt for Nano to run on BaileyAi (the Claude CLI with `ANTHROPIC_BASE_URL` pointed at a loopback-only `agentgateway-llm` instance holding his login), in `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed in the S2 PR (D94). It says where the login is stored and how it is removed afterwards, and has Nano paste back a pass/fail. The result is recorded here before S4 relies on it.
+This amends D290 item 8: the network namespace, forwarder and `net` ship before the model route, as two PRs, because `net` is unused until S4.
+**Why.** All of it sits inside the design Nano approved (D321, §9.4). Passing the listener fd is the only way an unprivileged process outside the namespace can serve the jail's loopback, and only a process forked before the PID unshare can use threads. Keeping `net` optional and unwritten until S4 keeps the builder CLI working, and after S4 an absent field is stricter, not looser (D107).
+**Rejected.** The launcher serving the listener itself (no threads after a PID unshare); the parent joining the jail's namespace with `setns` (needs host `CAP_SYS_ADMIN`); slirp or pasta (§9.4: no new dependency); a hostname in `gateway` (DNS indirection); making `net` required in S2 (breaks the builder CLI before S4); an `"internet"` value for `net` (would let the file weaken the jail).
+**Tag.** [default] · remind-me: mem_351ec6e61aad41daa69fed2d200d1025
+**Key.** lel:1412:s2-net-field-and-forwarder
+**Source.** let-em-loose-expert, answering the #1412 S2 builder's questions, 2026-11-30; items 3–4 amended from the as-built S2 commit on branch `lel-1412-pidns` (forwarder process, EINVAL from `clone(CLONE_THREAD)` after the PID unshare); item 3's handoff acknowledgment from the as-built fix in `orch-jail` `net.rs` on branch `claude/lel-1412-egress`, prompted by review comment 7316073644 on PR #2013 and worded per 7316382547 (shared `baileyrd` login: a pointer only, not attributed to Nano); spike prompt `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed with S2; D321; 726-sandbox-design.md §9.4, §9.5, §11; D94, D107, D166, D290; `orch-jail` `spec.rs` (`Sockets::InternetOnly`, `deny_unknown_fields`).
+
+## D323. #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on
+
+**Decision.** As merged (PR #2012, merge 23f3d4429; first built as 23be7bb84), superseding D290 item 2 ("no PID namespace yet"):
+1. The launcher unshares PID together with the other namespaces, then forks the init (PID 1). The init forks the agent (PID 2), reaps orphans, and exits with the agent's status. The launcher mirrors it: the exit code, or 128 plus the signal number.
+2. The mux signals the block's whole process group (C76, `rusty_mux` `pty/linux.rs` `kill_tree`), so those signals must act only on the agent and orch's `term` keeps its grace period. The init ignores SIGHUP, SIGINT, SIGQUIT, SIGTERM and SIGTSTP. The launcher ignores SIGINT, SIGQUIT, SIGTERM and SIGTSTP, but blocks SIGHUP and SIGCHLD and reads them from a signalfd made before the init is forked: an ignored SIGHUP would be discarded and the pty hang-up lost. The agent resets them to default before exec.
+3. A pty master close sends SIGHUP to the session leader only, now the launcher. The launcher passes a kernel-sent SIGHUP (`si_code` SI_KERNEL) on to its group with `kill(0, SIGHUP)`, but only after the agent has exec'd: the agent holds a CLOEXEC socketpair end whose close signals readiness, so a hang-up during startup is held, not lost.
+4. The init has `PR_SET_PDEATHSIG` set to SIGKILL, backed by a socketpair EOF check for a launcher that died before it was set (`getppid` reads 0 across the PID namespace), so it and the namespace die with the launcher.
+5. Fail closed (D107): no signalfd, and the launch fails before anything starts; if watching breaks later, the launcher SIGKILLs the init (ending the namespace), reaps it and exits 125.
+6. Tests on main: e2e `a_group_signal_reaches_the_agent_and_its_status_comes_back` (group SIGTERM, exit 143), `the_agents_status_comes_back_and_its_orphans_end_with_it`, `a_killed_launcher_takes_the_jail_with_it`, `a_terminal_hang_up_reaches_the_agent`, `a_hang_up_during_startup_still_reaches_the_agent`; unit `a_launcher_that_loses_its_signal_watch_ends_the_jail`.
+**Why.** D290 held the PID namespace back until there was an init that reaps and keeps a pty signal from killing the launcher; this is that init. Ignoring the group signals, rather than forwarding them, keeps one delivery to the agent, since the mux already signals the whole group. The hang-up is the exception: the kernel sends it to the session leader alone, so the launcher must catch it and pass it on.
+**Rejected.** A PID namespace without an init (no reaping; signals kill the launcher); forwarding group signals from the launcher (they would arrive twice); ignoring SIGHUP in the launcher, as first built (loses the pty hang-up); passing a hang-up on before the agent execs (it can arrive before the agent can act on it).
+**Tag.** [default] · remind-me: mem_7c0ff83793b145bca1d125c059a7d1d6
+**Key.** lel:1412:pid-namespace-reaping-init
+**Source.** The #1412 builder's as-built report via the coordinator, 2026-11-30 (commit 23be7bb84); amended to PR #2012 as merged 2026-11-30 (merge 23f3d4429; `orch-jail` `src/init.rs`, `tests/jail.rs` on main), including the fail-closed fix 3ae07b059 for review comment 7291981901 on #2012 (`baileyrd` login; pointer only, not attributed); supersedes D290 item 2; D107 (exit and fail-closed contract), contract C76; `rusty_mux` `pty/linux.rs` `kill_tree`. Pending id, numbered at merge (#2011).
+
+## D324. #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run
+
+**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q82 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D307 weights: it may change in Phase A and is frozen with them, and with the Q82 aging rule, before the Phase B paired runs (D36).
+**Why.** D309 approved the flags; their shape is implementation detail, and defaulting to today's behaviour keeps the change inert until someone opts in.
 **Rejected.** Persisting aging in the lens state record (a schema change for a rule Q82 may remove). Making `value` the default (D36: value becomes the default only by the pre-registered rule).
 **Tag.** [default] · remind-me: mem_b5e26065f76342deab95383635db2256
 **Key.** lel:596:policy-flags
-**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D36, D~lel:596:value-weights, D~lel:596:schema-api-approved; OPEN_QUESTIONS Q82; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309; OPEN_QUESTIONS Q82; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
 
-## D~lel:596:shadow-record. #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set
+## D325. #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set
 
-**Decision.** orch-store gets `rusty_orch::ShadowRecord::v1` in `shadows.mmap`, positional bincode like `HuntRecord::v1`. There is one row per `round` call (one per pass per lens), written only when a shadow policy is set. Fields: task, run_started_ms, pass, lens; the run and shadow policy names; `ran: Vec<(claim u64, slot)>` and `shadow: Vec<(claim, slot)>`, in order; `values: Vec<(claim, u64)>` for every card that lens saw that round. The key is a hash of (task, run_started_ms, pass, lens). The row is saved right after the round, beside `keep(state)`, and a save failure halts the run like the other record saves. It is a new additive store file, not a migration.
-**Why.** D~lel:596:schema-api-approved approved shadow records. This shape records what Phase A measures, the divergence between the two policies (D36), and the value distribution that tunes the D~lel:596:value-weights weights and gives #708 its `min_value` (D75 Q1).
+**Decision.** orch-store gets `rusty_orch::ShadowRecord::v1` in `shadows.mmap`, positional bincode like `HuntRecord::v1`. There is one row per `round` call (one per pass per lens), written only when a shadow policy is set. Fields: task, run_started_ms, pass, lens; the run and shadow policy names; `ran: Vec<(claim u64, slot)>` and `shadow: Vec<(claim, slot)>`, in order; `values: Vec<(claim, u64)>` for every card that lens saw that round. The key is a hash of (task, run_started_ms, pass, lens). The row is saved right after the round, beside `keep(state)`, and a save failure halts the run like the other record saves. It is a new additive store file, not a migration. The store opens or creates it on the first shadow save, under the store lock, so a run without `--shadow` leaves no shadow file and never reads one; only `lens shadow` reads it (dottiusmaximus review, PR #2025 comment 7297653920).
+**Why.** D309 approved shadow records. This shape records what Phase A measures, the divergence between the two policies (D36), and the value distribution that tunes the D307 weights and gives #708 its `min_value` (D75 Q1).
 **Rejected.** Recording only rounds that diverge (loses the denominator and the value distribution).
 **Tag.** [default] · remind-me: mem_3d85bff193154c1da2d571cc6eb86d7f
 **Key.** lel:596:shadow-record
-**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D36, D~lel:596:value-weights, D~lel:596:schema-api-approved, D75 Q1; `crates/apps/rusty_orch/crates/orch-store/src/hunts.rs` (`HuntRecord::v1` pattern).
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309, D75 Q1; `crates/apps/rusty_orch/crates/orch-store/src/hunts.rs` (`HuntRecord::v1` pattern).
 
-## D~lel:596:lens-shadow-report. #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report
+## D326. #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report
 
 **Decision.** `rusty_orch lens shadow --state <dir> --task <t>` is read-only. It reports the rounds recorded, the rounds whose picks differ (as a set, or by order only), the jobs only in the run and only in the shadow, and value p50/p80/max over all rows. The p80 is #708's `min_value` (D75 Q1).
-**Why.** D~lel:596:schema-api-approved approved the command. Phase A measures divergence only (D36), and the report changes nothing.
+**Why.** D309 approved the command. Phase A measures divergence only (D36), and the report changes nothing.
 **Rejected.** None offered.
 **Tag.** [default] · remind-me: mem_2a7bcd91dca24b8b814f5efa50ff40ff
 **Key.** lel:596:lens-shadow-report
-**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D36, D~lel:596:schema-api-approved, D75 Q1.
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D309, D75 Q1.
 
-## D~lel:596:question-records-slice-2. #596: the orch-store question records are built in slice 2 ("the board asks")
+## D327. #596: the orch-store question records are built in slice 2 ("the board asks")
 
-**Decision.** The orch-store question records approved in D~lel:596:schema-api-approved are built in slice 2 ("the board asks"), not slice 1b, because nothing produces a question before then. Their shape is settled in slice 2 against the rebuilt `596-value-scheduling-design.md`.
+**Decision.** The orch-store question records approved in D309 are built in slice 2 ("the board asks"), not slice 1b, because nothing produces a question before then. Their shape is settled in slice 2 against the rebuilt `596-value-scheduling-design.md`.
 **Why.** Slice order inside an approved design; a record with no writer would be dead schema.
 **Rejected.** Adding the question record in slice 1b.
 **Tag.** [default] · remind-me: mem_4832bd95a99047a8a96afe5e7ed602e3
 **Key.** lel:596:question-records-slice-2
-**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D~lel:596:schema-api-approved approved the item but its exact shape was in the lost design file. D~lel:596:schema-api-approved; card #596 design v0 comment (2026-11-02).
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D309; card #596 design v0 comment (2026-11-02).
 
 ## D~lel:596:gap-detection. #596 slice 2: the five gaps are read from the card's current-epoch scoring evidence, most specific first
 
@@ -2822,11 +3071,11 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 5. **single author:** fewer than two distinct authors of support items (the addendum's default `min_authors`; the task's own value is not on the card).
 
 A claim with no match is not asked. The labels are the design's five; only the check order differs.
-**Why.** Every gap comes from fields the claim card already carries. If the checks ran in the design's list order, untested risk could never fire, because any claim that reached it would already have matched an earlier gap. The definitions and their order are policy parameters like the D~lel:596:value-weights weights: they may change in Phase A and are frozen before Phase B (OPEN_QUESTIONS Q83).
+**Why.** Every gap comes from fields the claim card already carries. If the checks ran in the design's list order, untested risk could never fire, because any claim that reached it would already have matched an earlier gap. The definitions and their order are policy parameters like the D307 weights: they may change in Phase A and are frozen before Phase B (OPEN_QUESTIONS Q83).
 **Rejected.** The design's list order as the check order (gap 5 unreachable). Reading the task's `min_authors` (more plumbing, for a value that defaults to 2). Changing `disputed()`, which counts every epoch for its existing callers.
 **Tag.** [default] · remind-me: mem_d045d4ee871e424faa73c8842d580349
 **Key.** lel:596:gap-detection
-**Source.** #596 slice 2 shape questions from the builder of PR #2025's stack, 2026-11-30, answered by the expert. `596-value-scheduling-design.md` §2; D36, D~lel:596:value-weights; addendum § accept line; `rusty_bbp::claims::{ClaimView, EvidenceView}`; orch-lens `card.rs`, `lens/bbp.rs` `Session.authors`.
+**Source.** #596 slice 2 shape questions from the builder of PR #2025's stack, 2026-11-30, answered by the expert. `596-value-scheduling-design.md` §2; D36, D307; addendum § accept line; `rusty_bbp::claims::{ClaimView, EvidenceView}`; orch-lens `card.rs`, `lens/bbp.rs` `Session.authors`.
 
 ## D~lel:596:gap-routing. #596 slice 2: a lens's optional `gaps` list routes asks; rotation per gap kind, never the claim's author
 
@@ -2839,11 +3088,11 @@ A claim with no match is not asked. The labels are the design's five; only the c
 - it has not been asked that gap on that claim in that epoch.
 
 Among the lenses that qualify, the one with the fewest question records for that gap in the task is asked, with ties going to config order. Its providers are its usual routed, cleared list, with any provider that already answered that gap on that claim moved to the end.
-**Why.** `answers` is already a `Card` field, and a list on each lens keeps a lens's config in one place (D~lel:596:schema-api-approved approved the Policy config). The rotation and the author rule follow Nano's approval with changes on 2026-11-02: "#596 approved with lens rotation" (his saved record, remind-me capture cap_58e514f9f3d94b3da5d26c0b8a118dd3). The detail is in remind-me mem_f4df31cb57b840bc8f88e140b13ba3cc: "lens choice rotates across eligible lenses/models per gap kind and never asks a claim's author". The rebuilt design §2 says instead "the first lens whose config `answers` that gap kind". That wording comes from the v0 card comment (2026-11-02 17:04Z), written before the approval, and the rotation supersedes it. The slice 2 PR corrects §2.
+**Why.** `answers` is already a `Card` field, and a list on each lens keeps a lens's config in one place (D309 approved the Policy config). The rotation and the author rule follow Nano's approval with changes on 2026-11-02: "#596 approved with lens rotation" (his saved record, remind-me capture cap_58e514f9f3d94b3da5d26c0b8a118dd3). The detail is in remind-me mem_f4df31cb57b840bc8f88e140b13ba3cc: "lens choice rotates across eligible lenses/models per gap kind and never asks a claim's author". The rebuilt design §2 says instead "the first lens whose config `answers` that gap kind". That wording comes from the v0 card comment (2026-11-02 17:04Z), written before the approval, and the rotation supersedes it. The slice 2 PR corrects §2.
 **Rejected.** First-matching-lens routing (the v0 wording, replaced at approval). A top-level map from gap to lenses (it would split a lens's config into two places).
 **Tag.** [default] · remind-me: mem_66fabeb2e5f6477d8c782b2b0e385316
 **Key.** lel:596:gap-routing
-**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D~lel:596:schema-api-approved; capture cap_58e514f9f3d94b3da5d26c0b8a118dd3; mem_f4df31cb57b840bc8f88e140b13ba3cc; card #596 design v0 comment (2026-11-02 17:04Z); orch-lens `config.rs`.
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D309; capture cap_58e514f9f3d94b3da5d26c0b8a118dd3; mem_f4df31cb57b840bc8f88e140b13ba3cc; card #596 design v0 comment (2026-11-02 17:04Z); orch-lens `config.rs`.
 
 ## D~lel:596:ask-slot. #596 slice 2: an ask is a scheduler-made `Slot::Ask(Gap)` job, offered only to a policy that asks
 
@@ -2858,11 +3107,11 @@ Among the lenses that qualify, the one with the fewest question records for that
 - **One in flight:** the key `(lens, claim, Ask(gap))` is tracked like any job, and a lens gets at most one job per claim at a time.
 
 An ask settles like an informed review: the lens's `Progress` is updated with its foreign count and epoch. Its outcome goes to a new `Report::asks`. `ValueDriven` treats ask jobs like any other job: a claim whose only offered job is an ask still counts as wanting, and asks fall within its top-N claims. The `asked` index is rebuilt at run start from the question records and passed in `View`. It is not kept in `State`, so `LensStateRecord::v1` is unchanged. The ShadowRecord slot codes gain 512 + the gap code for asks. This adds code values and keeps the v1 layout; an older reader refuses them as corrupt.
-**Why.** A suffix exists only on a review the scheduler already owes. With a suffix, a gap on an idle claim could never be asked, and records could not tell a review from a question. A slot of its own reuses the one-in-flight key and keeps slice 1's `only_scheduled` guarantee unchanged. `EventDriven` never sees an ask, so `--policy event` keeps today's behaviour (D~lel:596:policy-flags).
+**Why.** A suffix exists only on a review the scheduler already owes. With a suffix, a gap on an idle claim could never be asked, and records could not tell a review from a question. A slot of its own reuses the one-in-flight key and keeps slice 1's `only_scheduled` guarantee unchanged. `EventDriven` never sees an ask, so `--policy event` keeps today's behaviour (D324).
 **Rejected.** The ask as a suffix on a review job. Letting a policy build jobs. Keeping the asked index in `State` (a `LensStateRecord` schema change).
 **Tag.** [default] · remind-me: mem_c8c7b9ccc8f742eabcf0621ada73a571
 **Key.** lel:596:ask-slot
-**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. orch-lens `schedule.rs` (#594 rules), `round.rs` `only_scheduled`, `policy.rs`; orch-store `shadows.rs` slot codes; D~lel:596:policy-flags, D~lel:596:shadow-record.
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. orch-lens `schedule.rs` (#594 rules), `round.rs` `only_scheduled`, `policy.rs`; orch-store `shadows.rs` slot codes; D324, D325.
 
 ## D~lel:596:question-record. #596 slice 2: orch-store `QuestionRecord::v1` in `questions.mmap`, one row per ask that made a call
 
@@ -2877,12 +3126,12 @@ An ask settles like an informed review: the lens's `Progress` is updated with it
 - `outcome: u8`: 0 answered, 1 failed;
 - `posts: Vec<u64>`, the message ids that landed.
 
-The key is a hash of (task, claim, epoch, gap, lens). A row is written only when a call was made (`Answered` or `Failed`). `Stopped` and `Exhausted` write nothing, so that lens is asked again later. The row is saved right after the round, beside `keep(state)` and the shadow row, and a failed save halts the run like the other record saves. It is a new store file that adds data, not a migration. Known limit: a crash after the post and before the save asks the same lens once more, as #1492 accepts for rounds.
-**Why.** D~lel:596:schema-api-approved approved question records, and D~lel:596:question-records-slice-2 left their shape to slice 2. These fields are what rotation needs (D~lel:596:gap-routing), what the fork trigger "contested on two consecutive asks" needs (design §3), and what Phase B measures.
+The key is a hash of (task, claim, epoch, gap, lens). A row is written only when a call was made (`Answered` or `Failed`). `Stopped` and `Exhausted` write nothing, so that lens is asked again later. The row is saved right after the round, beside `keep(state)` and the shadow row, and a failed save halts the run like the other record saves. It is a new store file that adds data, not a migration. Known limit: a crash after the post and before the save asks the same lens once more, as #1492 accepts for rounds. The store opens `questions.mmap` only when a policy that asks reads it or saves an ask, so a run without a value policy neither creates nor reads it (same review finding as D325's shadow table, PR #2025 comment 7297653920).
+**Why.** D309 approved question records, and D327 left their shape to slice 2. These fields are what rotation needs (D~lel:596:gap-routing), what the fork trigger "contested on two consecutive asks" needs (design §3), and what Phase B measures.
 **Rejected.** A D92-style write-ahead row (more machinery, to avoid a rare duplicate ask). Recording asks that made no call.
 **Tag.** [default] · remind-me: mem_1fd3ebba61864bd1af5293a6d7d8c79d
 **Key.** lel:596:question-record
-**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D~lel:596:schema-api-approved, D~lel:596:shadow-record, D~lel:596:question-records-slice-2; design §3; orch-store `shadows.rs`, `hunts.rs`.
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D309, D325, D327; design §3; orch-store `shadows.rs`, `hunts.rs`.
 
 ## D~lel:596:asks-scope. #596 slice 2: asks run only under `--policy value:<N>`; a value shadow reports its ask picks but asks nothing
 
@@ -2894,8 +3143,8 @@ The key is a hash of (task, claim, epoch, gap, lens). A row is written only when
 - the shadow slot codes.
 
 There is no new CLI flag. Fork and collapse stays slice 3.
-**Why.** Phase A measures what the value policy would have done, asks included, at no cost (D36). The default `--policy event` stays inert (D~lel:596:policy-flags). A new flag would be API outside D~lel:596:schema-api-approved's list.
+**Why.** Phase A measures what the value policy would have done, asks included, at no cost (D36). The default `--policy event` stays inert (D324). A new flag would be API outside D309's list.
 **Rejected.** An `--ask` flag. Asks under `EventDriven`.
 **Tag.** [default] · remind-me: mem_0227d22682394b8ab41039bbbac13df2
 **Key.** lel:596:asks-scope
-**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D36, D~lel:596:schema-api-approved, D~lel:596:policy-flags, D~lel:596:shadow-record.
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D36, D309, D324, D325.

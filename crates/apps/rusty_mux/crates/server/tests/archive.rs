@@ -11,12 +11,14 @@ use std::path::PathBuf;
 
 use common::{Client, PATIENCE, shell, start_server, start_server_with, window_for};
 use rusty_mux_core::{BlockId, Size};
+use rusty_mux_proto::schema::Value;
 use rusty_mux_proto::{Entry, Features, Launch, Message, Program};
 
 const ARCHIVING: Features = Features::CHECKPOINT_V6
     .union(Features::LAUNCH)
     .union(Features::INSPECT)
     .union(Features::HOLD)
+    .union(Features::BLOCK_CALL)
     .union(Features::ARCHIVE);
 
 fn state(name: &str) -> PathBuf {
@@ -232,5 +234,127 @@ fn a_transcript_too_long_for_one_reply_is_refused_and_the_block_stays() {
         "{reason}"
     );
     assert!(exited(&mut client, block), "the block must stay");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const REPLAYING: Features = ARCHIVING.union(Features::ARCHIVE_REPLAY);
+
+fn record_id(client: &mut Client) -> String {
+    let all = text(&client.answer(|req| Message::ArchiveList {
+        req,
+        card: None,
+        before: None,
+    }));
+    all.lines()
+        .next()
+        .and_then(|row| row.split('\t').next())
+        .expect("a record")
+        .to_owned()
+}
+
+fn replay(client: &mut Client, id: &str) -> Vec<Message> {
+    let window = window_for(client);
+    let id = id.to_owned();
+    client.answer(|req| Message::ArchiveReplay {
+        req,
+        window,
+        size: Size::new(80, 24).expect("size"),
+        id,
+    })
+}
+
+fn block_call(client: &mut Client, block: BlockId, method: &str) -> Vec<Message> {
+    let args: Vec<(String, Value)> = match method {
+        "terminal.format" => vec![("history".into(), Value::Lines(0))],
+        _ => Vec::new(),
+    };
+    let method = method.to_owned();
+    client.answer(move |req| Message::BlockCall {
+        req,
+        block,
+        method,
+        args,
+    })
+}
+
+#[test]
+fn an_archived_block_replays_read_only_and_is_not_archived_again() {
+    let dir = state("replay");
+    let socket = start_server_with(rusty_mux_server::Config {
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, REPLAYING, None);
+    let block = held(&mut client, "echo REPLAY-ONE; echo REPLAY-TWO");
+    wait_exited(&mut client, block);
+    archive(&mut client, block, "card-9");
+    let id = record_id(&mut client);
+
+    let answer = replay(&mut client, &id);
+    let replayed = match answer.as_slice() {
+        [
+            Message::Done {
+                created: Some(id), ..
+            },
+        ] => BlockId::from_uuid(*id),
+        other => panic!("not replayed: {other:?}"),
+    };
+    assert!(exited(&mut client, replayed), "a replay shows as exited");
+    let named = client
+        .answer(|req| Message::List { req })
+        .into_iter()
+        .any(|m| {
+            matches!(m, Message::Entry { entry: Entry::Block { block, name, .. }, .. }
+            if block == replayed && name == format!("replay {id}"))
+        });
+    assert!(named, "named after its record");
+    client.request(|req| Message::Attach {
+        req,
+        block: replayed,
+    });
+    client.wait_ready(replayed);
+    let screen = text(&block_call(&mut client, replayed, "terminal.format"));
+    let one = screen.find("REPLAY-ONE").expect("first line");
+    let two = screen.find("REPLAY-TWO").expect("second line");
+    assert!(one < two, "{screen}");
+
+    client.request(|req| Message::AcquireLease {
+        req,
+        block: replayed,
+    });
+    let reason = failed(&block_call(&mut client, replayed, "terminal.rerun"));
+    assert!(reason.contains("replays archive record"), "{reason}");
+    let reason = failed(&archive(&mut client, replayed, "card-9"));
+    assert!(reason.contains("already archived"), "{reason}");
+
+    // Closing the replay leaves its record.
+    let closed = client.answer(|req| Message::CloseBlock {
+        req,
+        block: replayed,
+    });
+    assert!(
+        matches!(closed.as_slice(), [Message::Done { .. }]),
+        "{closed:?}"
+    );
+    assert_eq!(record_id(&mut client), id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_record_is_not_replayed_and_the_feature_is_needed() {
+    let dir = state("replay-missing");
+    let socket = start_server_with(rusty_mux_server::Config {
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, REPLAYING, None);
+    let reason = failed(&replay(&mut client, "000000000001-abcdef12"));
+    assert!(reason.contains("no record"), "{reason}");
+    let reason = failed(&replay(&mut client, "../sessions"));
+    assert!(reason.contains("not a record id"), "{reason}");
+
+    let mut old = Client::connect_with(&socket, ARCHIVING, None);
+    let reason = failed(&replay(&mut old, "000000000001-abcdef12"));
+    assert!(reason.contains("requires feature bits"), "{reason}");
     let _ = std::fs::remove_dir_all(&dir);
 }

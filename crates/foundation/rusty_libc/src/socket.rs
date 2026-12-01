@@ -22,6 +22,8 @@
 //! And one more: passing descriptors over a Unix socket (`SCM_RIGHTS`,
 //! [`send_with_fds`]/[`recv_with_fds`]), which `std` cannot do either,
 //! for rusty_mux's agent launch (C75).
+//! And bringing an interface up ([`set_interface_up`]), for a launcher
+//! that has just made a network namespace, whose loopback starts down.
 
 use crate::arch::nr;
 use crate::arch::{from_ret, from_ret_i32, syscall2, syscall3, syscall4, syscall6, Errno};
@@ -801,8 +803,69 @@ pub fn recv_with_fds(fd: i32, buf: &mut [u8], flags: i32) -> Result<Received, Er
     Ok(got)
 }
 
+/// `SIOCGIFFLAGS`: read an interface's flags.
+const SIOCGIFFLAGS: usize = 0x8913;
+/// `SIOCSIFFLAGS`: set an interface's flags.
+const SIOCSIFFLAGS: usize = 0x8914;
+/// Interface flag: up.
+const IFF_UP: i16 = 1;
+/// Longest interface name, its NUL included (`IFNAMSIZ`).
+const IFNAMSIZ: usize = 16;
+
+/// Kernel `struct ifreq`: a name, then a 24-byte union whose first field
+/// is the flags.
+#[repr(C)]
+struct IfReq {
+    name: [u8; IFNAMSIZ],
+    flags: i16,
+    _rest: [u8; 22],
+}
+const _: () = assert!(core::mem::size_of::<IfReq>() == 40);
+
+/// Brings the interface `name` (e.g. `b"lo"`) up, through `fd`, any
+/// `AF_INET` socket. A launcher that has just made a network namespace
+/// needs it: the namespace's loopback starts down. Takes `CAP_NET_ADMIN`
+/// in the namespace's user namespace.
+///
+/// # Errors
+/// `EINVAL` for a name too long or holding a NUL, else what the kernel
+/// returns (`ENODEV` for no such interface, `EPERM`).
+pub fn set_interface_up(fd: i32, name: &[u8]) -> Result<(), Errno> {
+    if name.len() >= IFNAMSIZ || name.contains(&0) {
+        return Err(Errno::EINVAL);
+    }
+    let mut req = IfReq {
+        name: [0; IFNAMSIZ],
+        flags: 0,
+        _rest: [0; 22],
+    };
+    req.name[..name.len()].copy_from_slice(name);
+    // One pointer for every access, so the kernel's write of the flags is
+    // what the update below reads.
+    let ptr: *mut IfReq = &mut req;
+    // SAFETY: `ptr` is a live, correctly laid out `struct ifreq` for both
+    // requests, which read and write only within it.
+    unsafe {
+        crate::fd::ioctl(fd, SIOCGIFFLAGS, ptr as usize)?;
+        (*ptr).flags |= IFF_UP;
+        crate::fd::ioctl(fd, SIOCSIFFLAGS, ptr as usize).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bad_interface_name_or_unknown_interface_is_refused() {
+        let fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0).unwrap();
+        assert_eq!(
+            set_interface_up(fd, b"0123456789abcdef"),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(set_interface_up(fd, b"l\0o"), Err(Errno::EINVAL));
+        assert_eq!(set_interface_up(fd, b"rusty-nope0"), Err(Errno::ENODEV));
+        crate::fd::close(fd).unwrap();
+    }
+
     use super::*;
     use crate::fd;
 
