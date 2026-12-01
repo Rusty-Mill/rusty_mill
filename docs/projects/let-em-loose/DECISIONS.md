@@ -285,6 +285,9 @@ Precise contracts used by this guide:
 | D308 | #596 cost counts pending runs from orch's in-flight jobs | [default] 2026-11-04 (#596) |
 | D309 | #596 schema and API items are approved | [stated] 2026-11-02 (#596) |
 | D310 | #596 value-driven scheduling unparked; work resumes on the approved design | [stated] 2026-11-30 (#596) |
+| D311 | #1456: Survey intent-line ids, line refs and reply shape | [default] 2026-11-30 (#1456) |
+| D312 | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
+| D313 | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299) | [stated] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -2774,6 +2777,7 @@ This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt r
 **Rejected.** A lens `kind` key, which mixes Survey into the scheduler. An orch-store survey marker. A `--survey` flag that is off by default. Brownfield-only runs, as first drafted (D302 chose every task). Skipping the whole pass once any survey claim exists.
 **Tag.** [default] · remind-me: mem_5f2c41d3b2f24b3fba3db6db3ef3a827
 **Key.** lel:1456:survey-runner-pass
+**Amended.** Providers: narrowed by D313 (intent-line call may be local; base call CLI only).
 **Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D62, D78, D99, D138, 598-build/PLAN.md PR 2, GOLDFISH-REVIEW M6, `orch-lens/src/config.rs` LENS_KEYS. Amended the same day after Nano's D302.
 
 ## D300. #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302)
@@ -2892,3 +2896,38 @@ Review and merge rules, paid-run gates (D134) and deployment authorisation are u
 **Tag.** [stated] · remind-me: mem_ea35988808894d08b1059f4512a93307
 **Key.** lel:596:unparked
 **Source.** Coordinator project-chat post `cmsg_014AqbZs58L565hMV2pFkCX5KgFF2mcK5dSVbjbcj4HUtp` (2026-11-30T19:06:47Z, agent): "#596 is tagged parked, from your earlier parking. #1397 is tagged needs-nano. #1354 is a migration, and my notes say to ask you first. Tell me if you want any of the last three started anyway." Nano's next project-chat message `cmsg_014AqbZs58L565hMV2pFkCX5LbvH2fUgJGR6F9zdXzqDGg` (2026-11-30T19:09:37Z, author Nano): "start all three". It is a separate message, not a threaded reply, so the link is adjacency; the expert read both bodies. #1397 and #1354 are not Let Em Loose decisions and are not recorded here.
+
+## D311. #1456: Survey intent-line ids, line refs and reply shape
+
+**Decision.** Build detail inside D299, D300 and D304, for slices 1-2.
+1. **Lines.** The intent lines are each list item under `always`, `never` and `examples` (`example` is the same section; an intent with both keys is refused), and each `key: value` entry under `targets`. These fail closed, quoting the line: a recognised key with an inline value after the colon; any other line shape inside those blocks; and the same normalized text in two different sections. The same text twice in one section is one line, and it is logged. A line's D178 id is its text as `untested::normal` gives it, and D178's own uses (the untested map) keep it. Survey's coverage key is (section, text), and the seal records each line's section. A section move is a new coverage key, so a re-seed (D306) treats it as one line removed and one added, and evidence never crosses sections.
+2. **Line refs.** The prompt numbers the lines, and the reply names each line by number. The shell posts the claim with refs = [`art:<current brief>#line/<sha256 hex of "<section>/<text>">`]; BBP fragments are opaque, at most 128 characters. The claim's text is only the behaviour. A line is covered for the once-per-task check if any claim by the survey role refs a brief artifact with that fragment, in any state.
+3. **Domains.** The model gives one domain per claim, checked by the BBP domain rule. The shell adds `tests` and removes duplicates. Base-behaviour claims work the same way.
+4. **Reply.** The reply is `{"lines": [{"line": N, "text", "domain", "stakes", "reversible"}], "base": [{"text", "domain", "files": [paths], "stakes", "reversible"}]}`, parsed by `orch-lens::survey`, not `post.rs`. A base claim's refs are the brief artifact plus `art:<brief>#base/<path>` for each of its 1 to 4 files. Each file must exist at `baseline`, and a fragment over 128 characters is dropped. A claim left with no valid file is dropped and logged.
+5. **Stakes and reversible** are the model's choice per claim, validated as in `post.rs`. D306's changed-line and retirement claims are always `reversible: false`.
+**Why.** BBP refs name only artifacts and messages, but an artifact ref takes an opaque fragment. A hashed line id in a ref built by the shell lets the once-per-task check run from BBP alone, with no schema change. A line number is less brittle than asking the model to echo the text. D178's text identity is what the existing code uses.
+**Rejected.** A text marker such as `intent: <line> ::`, which uses up the 500-character limit and depends on the model copying the text exactly. Text-only coverage keys, which let evidence cross a section move (PR #2023 review). Reusing `post.rs` with MAX_POSTS 6. Naming base files only in the text.
+**Tag.** [default] · remind-me: mem_690c1e838792425a8b2778413659b007
+**Key.** lel:1456:survey-line-ids-and-reply
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build questions 1-5. D178, D299, D300, D306; `untested.rs`, `post.rs`, `rusty_bbp/src/record.rs` (`Ref::Art` fragment); `bbp-v0.5-implementation-spec.md` R4. The design's "(D149)" for file refs is a mis-citation. Amended 2026-11-30 after PR #2023 review comment 7289381369.
+
+## D312. #1456: the Intent lens config entry
+
+**Decision.** The lens config takes an optional top-level `"intent": {"id", "prompt", "providers"}`, shaped like D99's `alien` entry. Its id must differ from every ordinary lens id and from the survey and alien ids. It uses no tools, so any provider kind is allowed; each call still checks provider classes against the highest class of the claims shown (D301). `lens intent` refuses with a clear error when the entry is absent.
+**Why.** D301 names "the configured Intent lens" but gives no shape. Reusing alien's shape is the smallest change and the easiest to reverse.
+**Rejected.** A lens `kind` key. Reusing the survey entry.
+**Tag.** [default] · remind-me: mem_cb2fede3499e469aa947f35b5c7d6a13
+**Key.** lel:1456:intent-lens-config
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build question 7. D99, D301, orch-lens `config.rs`.
+
+## D313. #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299)
+
+**Decision.** Nano chose option b) on which providers Survey may use. The Survey pass makes two calls:
+1. **Intent-line call.** It reads only the frozen brief and uses no tools. It may use every provider in `survey.providers` that is cleared for the context class, local `openai-http` ones included, in list order.
+2. **Base-behaviour call** (only with a `baseline`). It reads the base tree with read-only tools, so it uses only the CLI providers in the list. If there is a `baseline` and the list has no CLI provider, the base call is skipped and logged. The task then has no base claims, so a later run with a CLI provider posts them (D299's once-per-task rule). Config load accepts any provider kind in `survey.providers`, because a config with only local providers is valid when there is no baseline.
+This narrows D299's rule that Survey's providers must be CLI ones (approved with the design in D304). Nothing else in D299 changes. Each CLI (cloud) call still needs Nano's yes under D134.
+**Why.** It matches the design's "Default providers are local" and D134's limit on paid calls. CLI providers are needed only where tools are used (the option's reason on the card).
+**Rejected.** a) CLI only, as D299 said, which would make every Survey pass a cloud call waiting on a paid-call yes.
+**Tag.** [stated] · remind-me: mem_be8406f450d64ef598b6f515088182ca
+**Key.** lel:1456:survey-provider-split
+**Source.** Nano tapped option B "Split: brief-only call may be local" ("The intent-line call (brief only) may use local models; the base-behaviour call with read-only tools stays CLI only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PX7tEY166Qv2t1k7129U3u` ("Which providers may the Survey lens use for intent-line seeding?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GM8xyox4zXHERSmPVNvhV5` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:15:16Z. Read by the expert. Narrows D299; relates to D134, D304, D311.
