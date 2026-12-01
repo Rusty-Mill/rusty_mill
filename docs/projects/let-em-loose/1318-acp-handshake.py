@@ -6,7 +6,9 @@ and `session/new`. It never sends `session/prompt`, so no model is asked.
 Run inside a delegated user scope (1318-toy-run.sh does it):
   systemd-run --user --scope -p Delegate=yes python3 -I 1318-acp-handshake.py \
       LEL_JAIL WORKDIR [READ_ROOT]...
-It makes a child cgroup below its own with orch's 16 GiB `memory.max` (D274), a
+First, in the same jail, it checks that the API's host resolves
+(`lel:1318:jail-reads-resolver-config`; a lookup, no request). It makes a child
+cgroup below its own with orch's 16 GiB `memory.max` (D274), a
 scratch worktree in WORKDIR and a jail.json shaped like orch's (`builder/live.rs`
 `jail_file`). It passes only if the agent is still up, with no abort on stderr,
 5 s after `session/new`. Then it kills the
@@ -33,13 +35,14 @@ def own_cgroup() -> str:
 
 MEMORY_MAX = 16 << 30  # the builder's real memory cap, its cgroup's memory.max (D274)
 ADDRESS_SPACE = 1 << 40  # RLIMIT_AS backstop only: V8 reserves far more than it uses (D274)
+API_HOST = "api.anthropic.com"  # the host the Claude CLI calls; only looked up, never contacted
 CLEAN_WAIT = 5  # seconds the agent must stay up, quiet, after session/new
 MEMFIX = ("as root, write /etc/systemd/system/user@.service.d/delegate.conf with [Service] and "
           "Delegate=cpu cpuset io memory pids, run systemctl daemon-reload, then log out and in")
 
 
-def capped_cgroup(own: str) -> str:
-    """A child of `own` for the jail, capped like orch caps a builder (`builder/live.rs`
+def delegate_memory(own: str) -> None:
+    """Let `own`'s children be capped like orch caps a builder (`builder/live.rs`
     `cap_memory`, D274). This process moves to a leaf first: a cgroup with processes
     can't hand controllers to its children."""
     if "memory" not in open(os.path.join(own, "cgroup.controllers")).read().split():
@@ -50,11 +53,73 @@ def capped_cgroup(own: str) -> str:
         f.write(str(os.getpid()))
     with open(os.path.join(own, "cgroup.subtree_control"), "w") as f:
         f.write("+memory")
-    cgroup = os.path.join(own, "acp-check")
+
+
+def capped_cgroup(own: str, name: str) -> str:
+    """A child of `own` for one jail, with the builder's `memory.max`."""
+    cgroup = os.path.join(own, name)
     os.mkdir(cgroup)
     with open(os.path.join(cgroup, "memory.max"), "w") as f:
         f.write(str(MEMORY_MAX))
     return cgroup
+
+
+def remove_cgroup(cgroup: str) -> None:
+    for _ in range(50):
+        try:
+            os.rmdir(cgroup)
+            return
+        except OSError:
+            time.sleep(0.1)
+
+
+def resolver_root(read: list) -> list:
+    """The resolver config's directory when no read root covers its real path, as
+    orch adds it (`builder/live.rs` `resolver_root`,
+    `lel:1318:jail-reads-resolver-config`). On Fedora it is
+    /run/systemd/resolve; without it the CLI can't resolve the API
+    (EAI_AGAIN)."""
+    if not os.path.exists("/etc/resolv.conf"):
+        return []
+    real = os.path.realpath("/etc/resolv.conf")
+    if any(real == r or real.startswith(r.rstrip("/") + "/") for r in read):
+        return []
+    return [os.path.dirname(real)]
+
+
+def dns_check(jail: str, work: str, own: str, wt: str, cfg: str, extra: list) -> None:
+    """`lel:1318:jail-reads-resolver-config`: inside the builder's jail, resolve the
+    API's host with node's `dns.lookup` (getaddrinfo, as the CLI does). No
+    request is sent, so it is free."""
+    status, spec_path, err_path = (os.path.join(work, n) for n in ("dns-status", "dns.json", "dns-stderr"))
+    open(status, "w").close()
+    cgroup = capped_cgroup(own, "dns-check")
+    lookup = (f"require('dns').lookup('{API_HOST}',(e,a)=>"
+              "{console.error(e?'lookup failed: '+e.code:'resolved: '+a);process.exit(e?1:0)})")
+    spec = jail_spec(cgroup, status, wt, cfg, extra)
+    spec["args"] = ["-c", f'exec node -e "{lookup}"']
+    with open(spec_path, "w") as f:
+        json.dump(spec, f)
+    null = os.open(os.devnull, os.O_RDONLY)
+
+    def fds() -> None:
+        os.dup2(null, 3)
+        os.dup2(null, 4)
+
+    try:
+        with open(err_path, "wb") as err_file:
+            code = subprocess.call([jail, spec_path], preexec_fn=fds, pass_fds=(3, 4),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=err_file, timeout=60)
+    finally:
+        os.close(null)
+        with open(os.path.join(cgroup, "cgroup.kill"), "w") as f:
+            f.write("1")
+        remove_cgroup(cgroup)
+    err = open(err_path, "rb").read().decode(errors="replace").strip()
+    print("dns:", err[-500:] or "(no output)")
+    if code != 0:
+        raise SystemExit(f"STOP: {API_HOST} does not resolve inside the jail (exit {code})")
 
 
 def claude_config(work: str) -> str:
@@ -72,6 +137,7 @@ def claude_config(work: str) -> str:
 def jail_spec(cgroup: str, status: str, wt: str, cfg: str, extra: list) -> dict:
     home = os.environ["HOME"]
     read = [p for p in SYSTEM if os.path.exists(p)] + [os.path.join(home, ".claude")] + extra
+    read += resolver_root(read)
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TERM") if k in os.environ}
     env["CLAUDE_CONFIG_DIR"] = cfg
     return {
@@ -114,8 +180,15 @@ def main() -> None:
     jail, work, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
     wt, status, spec_path, err_path = (os.path.join(work, n) for n in ("wt", "status", "jail.json", "stderr"))
     os.makedirs(wt, exist_ok=True)
-    cgroup = capped_cgroup(own_cgroup())
+    own = own_cgroup()
+    delegate_memory(own)
     cfg = claude_config(work)
+    try:
+        dns_check(jail, work, own, wt, cfg, extra)
+    except BaseException:
+        shutil.rmtree(cfg, ignore_errors=True)
+        raise
+    cgroup = capped_cgroup(own, "acp-check")
     open(status, "w").close()
     with open(spec_path, "w") as f:
         json.dump(jail_spec(cgroup, status, wt, cfg, extra), f)
@@ -167,12 +240,7 @@ def main() -> None:
         jail_status = open(status).read().strip()
         if jail_status:
             print("jail status:", jail_status)
-        for _ in range(50):
-            try:
-                os.rmdir(cgroup)
-                break
-            except OSError:
-                time.sleep(0.1)
+        remove_cgroup(cgroup)
         # D251: the CLI's state goes with the session; rmtree unlinks the
         # login symlink and never follows it.
         shutil.rmtree(cfg, ignore_errors=True)
