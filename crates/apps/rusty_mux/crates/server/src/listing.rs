@@ -144,7 +144,7 @@ struct Held {
 /// The refusal for any path that cannot be listed under the workspace. It
 /// names nothing outside the workspace, so it cannot tell a client what is
 /// out there (a link out, a missing directory and a file all read alike).
-const UNSUPPORTED: &str = "the workspace explorer is not available on this platform yet";
+pub(crate) const UNSUPPORTED: &str = "the workspace explorer is not available on this platform yet";
 
 const NOT_LISTED: &str = "that directory cannot be listed in the workspace";
 
@@ -270,7 +270,7 @@ impl Workspace {
     /// `names` walked down from the held directory, each opened from its
     /// parent's descriptor with `O_NOFOLLOW`. The first descriptor is a new
     /// one for the same directory (`.`), so the held one is never closed.
-    fn anchor(&self, names: &[&std::ffi::OsStr]) -> std::io::Result<(PathBuf, Anchor)> {
+    pub(crate) fn anchor(&self, names: &[&std::ffi::OsStr]) -> std::io::Result<(PathBuf, Anchor)> {
         use rusty_libc::fd::{O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_RDONLY, openat};
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -293,7 +293,7 @@ impl Workspace {
 
 /// The descriptors of one walk, closed when the listing is done.
 #[cfg(target_os = "linux")]
-struct Anchor(Vec<i32>);
+pub(crate) struct Anchor(Vec<i32>);
 
 #[cfg(target_os = "linux")]
 impl Drop for Anchor {
@@ -310,7 +310,7 @@ impl Drop for Anchor {
 struct Root;
 
 #[cfg(not(target_os = "linux"))]
-struct Anchor;
+pub(crate) struct Anchor;
 
 #[cfg(not(target_os = "linux"))]
 impl Workspace {
@@ -322,12 +322,12 @@ impl Workspace {
         None
     }
 
-    fn anchor(&self, _: &[&std::ffi::OsStr]) -> std::io::Result<(PathBuf, Anchor)> {
+    pub(crate) fn anchor(&self, _: &[&std::ffi::OsStr]) -> std::io::Result<(PathBuf, Anchor)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
-const NOT_A_WORK_TREE: &str = "the workspace is not in a git work tree it belongs to";
+pub(crate) const NOT_A_WORK_TREE: &str = "the workspace is not in a git work tree it belongs to";
 
 const NOT_STATTED: &str = "that entry cannot be read in the workspace";
 

@@ -1117,6 +1117,15 @@ mod client {
         Ok(())
     }
 
+    /// Whether the workspace tree may ask which block changed what (D381).
+    /// On unless `RUSTY_MUX_ATTRIBUTION=off`: Nano's go lifted the Q111 gate
+    /// once the builder-layout check passed (#2017).
+    fn attribution_on() -> bool {
+        rusty_mux_client::workspace::attribution_from(
+            std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref(),
+        )
+    }
+
     /// Whether to try UDP: unless `RUSTY_MUX_UDP=off`.
     /// Windows never: its path to a remote server is a bridge, with no UDP.
     fn udp_wanted() -> bool {
@@ -1347,6 +1356,10 @@ mod client {
         workspace: bool,
         /// Whether it also tells what is in it: [`Features::WORKSPACE_STATUS`].
         status: bool,
+        /// Whether `terminal.workspace-touched-by` may be asked: the server
+        /// grants [`Features::WORKSPACE_ATTRIBUTION`] and `RUSTY_MUX_ATTRIBUTION`
+        /// is not `off` (on by default since the builder-layout check, Q111).
+        attributed: bool,
         /// Whether the server re-runs this block's command: `terminal.rerun`
         /// needs [`Features::BLOCK_CALL`] over [`Features::HOLD`].
         rerun: bool,
@@ -1377,6 +1390,8 @@ mod client {
         req: Option<u64>,
         /// The change marks and the stat of the cursor's row, asked for.
         touched_req: Option<u64>,
+        /// That request is `-touched-by`, not `-touched`.
+        by_ask: bool,
         stat_req: Option<u64>,
         /// The block the tree was opened over, which has the focus again when
         /// it closes after a switch to another block of its card.
@@ -2692,11 +2707,11 @@ mod client {
         /// block's workspace, so it needs the server's call and the lease.
         fn explore(&mut self) {
             let block = self.focus;
-            let Some(status) = self
+            let Some((status, attributed)) = self
                 .panes
                 .get(&block)
                 .filter(|p| p.workspace && p.leased)
-                .map(|p| p.status)
+                .map(|p| (p.status, p.status && p.attributed))
             else {
                 return bell();
             };
@@ -2705,9 +2720,10 @@ mod client {
             }
             self.exploring = Some(Exploring {
                 block,
-                explorer: Explorer::opened(status),
+                explorer: Explorer::opened(status).attributing(attributed),
                 req: None,
                 touched_req: None,
+                by_ask: false,
                 stat_req: None,
                 origin: block,
                 lease_wait: false,
@@ -2769,6 +2785,7 @@ mod client {
             while let Some(ask) = self.exploring.as_mut().and_then(|o| o.explorer.wants()) {
                 let (method, args) = match &ask {
                     Call::Touched => ("terminal.workspace-touched", Vec::new()),
+                    Call::TouchedBy => ("terminal.workspace-touched-by", Vec::new()),
                     Call::Stat(p) => (
                         "terminal.workspace-stat",
                         vec![("path".to_owned(), Value::Text(p.clone()))],
@@ -2779,7 +2796,10 @@ mod client {
                     return;
                 };
                 match ask {
-                    Call::Touched => open.touched_req = req,
+                    Call::Touched | Call::TouchedBy => {
+                        open.touched_req = req;
+                        open.by_ask = matches!(ask, Call::TouchedBy);
+                    }
                     Call::Stat(_) => {
                         open.stat_req = req;
                         // Unsent at the bound: a plain miss, not asked again.
@@ -2831,11 +2851,13 @@ mod client {
             // and actions; any other block is read for listing only.
             let view_only = peer != origin;
             let status = !view_only && self.panes.get(&peer).is_some_and(|p| p.status);
+            let attribute = status && self.panes.get(&peer).is_some_and(|p| p.attributed);
             self.exploring = Some(Exploring {
                 block: peer,
-                explorer: Explorer::opened(status),
+                explorer: Explorer::opened(status).attributing(attribute),
                 req: None,
                 touched_req: None,
+                by_ask: false,
                 stat_req: None,
                 origin,
                 lease_wait: true,
@@ -3000,9 +3022,13 @@ mod client {
             } else if open.touched_req == Some(req) {
                 open.touched_req = None;
                 // Refused where there is no git, or on an agent's block:
-                // the tree is simply unmarked.
-                if let Ok(text) = answer {
-                    open.explorer.load_touched(text);
+                // the tree is unmarked, unless attribution is on, which asks
+                // `-touched-by` once; its own refusal is a plain miss.
+                match (answer, open.by_ask) {
+                    (Ok(text), false) => open.explorer.load_touched(text),
+                    (Ok(text), true) => open.explorer.load_touched_by(text),
+                    (Err(_), false) => open.explorer.touched_refused(),
+                    (Err(_), true) => {}
                 }
             } else if open.stat_req == Some(req) {
                 open.stat_req = None;
@@ -3566,6 +3592,8 @@ mod client {
                     .features
                     .contains(Features::BLOCK_CALL.union(Features::WORKSPACE)),
                 status: opened.features.contains(Features::WORKSPACE_STATUS),
+                attributed: attribution_on()
+                    && opened.features.contains(Features::WORKSPACE_ATTRIBUTION),
                 rerun: opened
                     .features
                     .contains(Features::BLOCK_CALL.union(Features::HOLD)),
@@ -5529,6 +5557,62 @@ mod client {
             assert!(
                 !screen.iter().any(|l| l.contains("refused")),
                 "no note: {screen:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_refused_touched_asks_touched_by_when_attribution_is_on() {
+            let (mut app, _inbox, far) = app(None);
+            let a = block(1);
+            {
+                let pane = app.panes.get_mut(&a).expect("A");
+                pane.status = true;
+                pane.attributed = true;
+            }
+            app.act(Action::Explorer);
+            let list = workspace_calls(&sent(&far[1]))[0].0;
+            pane_says(
+                &mut app,
+                a,
+                Message::Text {
+                    req: list,
+                    text: ".\nf\ta".into(),
+                },
+            );
+            let ask = |method: &str| {
+                sent(&far[1]).iter().find_map(|m| match m {
+                    Message::BlockCall { req, method: m, .. } if m == method => Some(*req),
+                    _ => None,
+                })
+            };
+            let touched = ask("terminal.workspace-touched").expect("touched is asked for");
+            pane_says(
+                &mut app,
+                a,
+                Message::Failed {
+                    req: touched,
+                    reason: "refused on agent blocks".into(),
+                    code: None,
+                },
+            );
+            let by = ask("terminal.workspace-touched-by").expect("touched-by follows the refusal");
+            pane_says(
+                &mut app,
+                a,
+                Message::Text {
+                    req: by,
+                    text: ".\n.M\ta".into(),
+                },
+            );
+            let screen = explorer::render(&app.exploring.as_ref().expect("open").explorer, 90, 8);
+            assert!(
+                screen.iter().any(|l| l.contains("unverified")),
+                "{screen:?}"
+            );
+            assert!(
+                screen.iter().any(|l| l.contains('M') && l.contains('a')),
+                "{screen:?}"
             );
         }
 

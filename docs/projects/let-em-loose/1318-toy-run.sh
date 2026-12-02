@@ -117,10 +117,17 @@ for _ in $(seq 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 [ -S "$SOCK" ] || die "the mux server never bound $SOCK: journalctl --user -u $UNIT"
 CG=/sys/fs/cgroup$(systemctl --user show -P ControlGroup "$UNIT")
 [ -w "$CG/cgroup.procs" ] || die "$CG is not delegated to $(id -un)"
+# D274: builders' memory cap is their cgroup's memory.max, so the mux moves to a leaf and $CG
+# hands the memory controller down (a cgroup with processes can't). Free, so it is checked now.
+MEMFIX="as root, write /etc/systemd/system/user@.service.d/delegate.conf with [Service] and Delegate=cpu cpuset io memory pids, run systemctl daemon-reload, then log out and in"
+grep -qw memory "$CG/cgroup.controllers" || die "the user manager does not delegate the memory controller: $MEMFIX"
+mkdir "$CG/mux"
+for pid in $(cat "$CG/cgroup.procs"); do echo "$pid" >"$CG/mux/cgroup.procs"; done
+echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below $CG: $MEMFIX"
 
 # ---- 4. No-cost handshake: claude-code-acp starts in the jail and answers initialize and session/new.
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
-echo "=== 4. jailed handshake (no prompt)"
+echo "=== 4. jailed DNS check and handshake (no request, no prompt)"
 if ! systemd-run --user --quiet --scope -p Delegate=yes \
   python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$T/acp-check" "${ROOTS[@]}" \
   | tee "$OUT/handshake.txt"; then
@@ -222,6 +229,8 @@ echo "=== 7. read back $(date -u +%FT%TZ)"
 "$BIN/bbp" why    --dir "$D" --task "$TASK" --claim "$CLAIM" | tee "$OUT/why-claim.json"
 "$BIN/bbp" verify --dir "$D" --task "$TASK"                  | tee "$OUT/verify-after.txt"
 cp -r "$STATE/builders" "$OUT/" 2>/dev/null || true
+# D251: orch removes each session's Claude config dir; drop any an aborted orch left, so no login state is kept.
+find "$OUT/builders" -mindepth 3 -maxdepth 3 -type d -name claude -exec rm -rf {} + 2>/dev/null || true
 fail=0
 # The stdout rows alone prove nothing: a row is printed even when its final save failed.
 sessions >"$OUT/sessions.jsonl" 2>"$OUT/sessions.err" || { echo "FAIL: rusty_orch builder sessions failed: see $OUT/sessions.err"; fail=1; }

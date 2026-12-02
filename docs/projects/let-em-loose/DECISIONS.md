@@ -1,6 +1,6 @@
 # Let Em Loose: decisions
 
-Each entry gives the decision, why it was made, and what was rejected. **Agreed** records the original author's report of Nano's approval; it is not independent verification or an operational authorization. **Proposed** means it is the working direction but still awaits a design or confirmation. From D46 on, entries carry a project-handoff tag instead ([handoff/DECISIONS.md](handoff/DECISIONS.md)): `[stated]` or `[agreed]` (Nano's, with an attributable reference; ask before changing) or `[default]` (an agent's choice; revise with a new entry saying why), plus the remind-me id and a key. Only the `let-em-loose-expert` subagent appends entries; recording is best effort and duplicates are reconciled by key. Dates are when the decision was made. Where an earlier entry and a later one conflict, the later one wins. The detailed BBP rules are in the claims addendum, `crates/libs/protocol/rusty_bbp/docs/spec/bbp-claims-addendum.md` (PR #1386).
+Each entry gives the decision, why it was made, and what was rejected. **Agreed** records the original author's report of Nano's approval; it is not independent verification or an operational authorization. **Proposed** means it is the working direction but still awaits a design or confirmation. From D46 on, entries carry a project-handoff tag instead ([handoff/DECISIONS.md](handoff/DECISIONS.md)): `[stated]` or `[agreed]` (Nano's, with an attributable reference; ask before changing) or `[default]` (an agent's choice; revise with a new entry saying why), plus the remind-me id and a key. Only the `let-em-loose-expert` subagent appends entries; recording is best effort and duplicates are reconciled by key. A PR names its new entries `D~<key>` (the key below) in the index row, the heading and every reference, never a number; `python3 .github/scripts/lel_decisions.py stamp` swaps in the next free D-numbers just before the PR is queued, and CI rejects duplicate ids, orphan `D~lel:…` references and, in the merge queue, any still-pending id. Reference scope: every `.md` under this folder; `D~<key>` placeholders in syntax examples are not references. Allocation is serialized by review: stamp only after merging fresh `main`, queue one number-allocating PR at a time, and verify the pushed stamped head with `check --final --base origin/main` (two stamps against the same base pick the same number). If `stamp` is interrupted, rerun it against the same base or run `unstamp`; it refuses to start over from a changed base. If a stamped PR loses its number to `main`, run `unstamp` before merging `main`, then merge, then `stamp`; CI also rejects a number whose `**Key.**` differs from the one on `main`. Dates are when the decision was made. Where an earlier entry and a later one conflict, the later one wins. The detailed BBP rules are in the claims addendum, `crates/libs/protocol/rusty_bbp/docs/spec/bbp-claims-addendum.md` (PR #1386).
 
 ## Authority, provenance and current contracts
 
@@ -243,6 +243,73 @@ Precise contracts used by this guide:
 | D246 | #1319: BaileyAi and its data disk are the reference for the dedup speed targets; `perf` runs a 1/10 slice, calibrated by one full 500 GB run | [stated] 2026-11-28 (1319) |
 | D249 | #1382 slice 3: early revocation approved, fail closed: gateway `lelPolicy.revoked` and a `rusty_mcp_server` call to end a revoked token's sessions | [stated] 2026-11-28 (1382) |
 | D250 | #1382 slice 3: revocation implementation defaults (`revoked.jsonl` format, 401/503 split, 1 s poll thread, `HttpHandler::revoke` ends the revoked credential's sessions only, orch appends at every session end) | [default] 2026-11-28 (1382) |
+| D251 | #1318: jailed Claude builders get writable CLI state from a per-session `CLAUDE_CONFIG_DIR` in the run dir, with only `.credentials.json` linked read-only; amends how D166 delivers the login | [stated] 2026-11-28 (1318, 600) |
+| D270 | #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`; absent, no skills are served | [stated] 2026-11-28 (1381) |
+| D271 | #1381: a gateway skill pack is a Factory `domains.json` token; its files are the knowledge and standards files the map lists; URI `skill://<token>/<path>` | [stated] 2026-11-29 (1381) |
+| D252 | #1642: claude.ai, voice and rusty_term reach the inbox through the existing BaileyAi inbox board, exposed over HTTPS with OAuth as a second connector; the exposure still needs host authorisation | [stated] 2026-11-28 (1642) |
+| D253 | #1642: the end-to-end run is a separate $0 run that seeds an escalation in `/srv/lel/bbp` with `1166-seed-inbox.sh`, approved by Nano from claude.ai; #1318 and the D132 guard unchanged | [stated] 2026-11-28 (1642, 1646) |
+| D254 | #1642: the end-to-end wiring design note (PR #1964, head 11790e85e) is approved; satisfies D25; the BaileyAi exposure still waits (D252) | [stated] 2026-11-29 (1642) |
+| D268 | #1642: the D252 exposure is authorised as Tailscale Funnel on BaileyAi (loopback board; only `/mcp`, `/health` and OAuth routes published) plus the `claims` guard; `verify` (D213) and the anchor timer (D214) not covered | [stated] 2026-11-29 (1642) |
+| D269 | #1646: `1646-e2e-run.sh` calls `1166-seed-inbox.sh` unchanged and sources `1092-board-lib.sh` with its own task `lel-1646-e2e` and marker; `--check` is a read-only read-back that does not check the approver or client | [default] 2026-11-29 (1646) |
+| D272 | #1642: the inbox connector signs in as a named agent `lel-inbox` (role human, holds admin) minted over loopback; first-admin.token stays bootstrap-only; #1646 requires `MB_TOKEN` | [default] 2026-11-29 (1642, 1645, 1646) |
+| D255 | #1380 layered workspace step design approved as written (D25); code after #1318's toy run; §8 ask-first items still need their own yes | [stated] 2026-11-29 (1380) |
+| D256 | #1380 B2: jailed builders get a reflink-seeded `target/` per session from orch's build of `main`, not sccache; amends D182's mechanism and D101's sccache clause | [stated] 2026-11-28 (1380, 726) |
+| D257 | #1380: the typed workspace layout is a module `orch_bbp::workspace`, not a new crate | [default] 2026-11-28 (1380) |
+| D258 | #1380: session admission refuses under a free-space floor; provisional default 40 GiB until BaileyAi's /srv is measured (field is ask-first) | [default] 2026-11-28 (1380) |
+| D259 | #1380: `workspace gc` removes a view when no live session names it and it is older than 24 h | [default] 2026-11-28 (1380) |
+| D260 | #1380: a critic's cwd is a per-session scratch write root; the view stays a read root; no JailSpec change | [default] 2026-11-28 (1380) |
+| D261 | #1236: the holdout leak review is by a local non-builder model other than the author; no Claude session reads holdout test bodies | [default] 2026-11-28 (1236) |
+| D262 | #1236: the stage-1 holdout suite is frozen at `bbp open`, staged at `/srv/lel/dedup-manager-holdout/`, digest proven by a scratch-dir dry open | [default] 2026-11-28 (1236) |
+| D263 | #1236: the stage-1 dedup app is Rust stable, pinned; one toolchain in the mirror and holdout profile | [stated] 2026-11-28 (1236) |
+| D264 | #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen3.6 fallback; the other model does the D261 leak review | [stated] 2026-11-28 (1236) |
+| D265 | #1236: tests reach the dedup app through a CLI line added in a new stage-1 intent version, which replaces v0.1-stage1 (supersedes D179's INTENT.md contents) | [stated] 2026-11-29 (1236) |
+| D266 | #1236: the new INTENT.md lands by re-creating dedup-manager with one commit holding only it; the v0.1-stage1 commit is deleted | [stated] 2026-11-29 (1236) |
+| D267 | #1236: the seam revision of the dedup intent is labelled 0.1.1-stage1; v0.2 stays reserved for the deferred scope | [stated] 2026-11-29 (1236) |
+| D273 | #1236: Nano approved the intent 0.1.1-stage1 text (sha256 `20928a70…`) and the #1236 holdout suite design | [stated] 2026-11-29 (1236) |
+| D274 | #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS; RLIMIT_AS becomes a 1 TiB backstop | [default] 2026-11-30 (1318) |
+| D318 | #1318: a builder jail also reads the directory of `/etc/resolv.conf`'s target when it lies outside the read roots; lel-jail lets that one self-derived, read-only directory be owned by a system account; the free handshake checks DNS in the jail | [default] 2026-11-30 (1318) |
+| D319 | #1318: a builder turn that ends in an error writes that error as an orch line to `acp.log`, so the log is never empty | [default] 2026-11-30 (1318) |
+| D320 | #1318: one rerun of the D167 paid run is allowed after the DNS fix merges and a free pass with the in-jail DNS check is clean; the first run is a launch failure with 0 spent | [stated] 2026-11-30 (1318) |
+| D290 | #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices | [default] 2026-11-30 (1412) |
+| D286 | #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written` | [default] 2026-11-30 (1414) |
+| D287 | #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed | [stated] 2026-11-30 (1414) |
+| D288 | #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim` | [stated] 2026-11-30 (1414) |
+| D289 | #1414: the lessons remind-me client is http to loopback only for now; https (adding `rusty_tls` to rusty_orch) is ask-first and waits for the live-run step | [default] 2026-11-30 (1414) |
+| D298 | #1382 slice 4 splits: 4a gateway/token end-to-end in a test-only `crates/tools/lel_e2e` now; 4b jailed toy agent and egress after #1412 | [default] 2026-11-30 (1382) |
+| D299 | #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302) | [default] 2026-11-30 (1456) |
+| D300 | #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302) | [default] 2026-11-30 (1456) |
+| D301 | #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing | [default] 2026-11-30 (1456) |
+| D302 | #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists (amends D299, D300) | [stated] 2026-11-30 (1456, 600) |
+| D303 | #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one, so they are frozen at open; `--base` skips those profiles | [stated] 2026-11-30 (1456, 600) |
+| D304 | #1456: the Survey and Intent lens design is approved as written (D25), including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal` | [stated] 2026-11-30 (1456, 600) |
+| D305 | #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself; no report-count schema change | [stated] 2026-11-30 (1456) |
+| D306 | #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed` | [default] 2026-11-30 (1456) |
+| D307 | #596 value score weights for stakes and reversibility | [default] 2026-11-04 (#596) |
+| D308 | #596 cost counts pending runs from orch's in-flight jobs | [default] 2026-11-04 (#596) |
+| D309 | #596 schema and API items are approved | [stated] 2026-11-02 (#596) |
+| D310 | #596 value-driven scheduling unparked; work resumes on the approved design | [stated] 2026-11-30 (#596) |
+| D311 | #1456: Survey intent-line ids, line refs and reply shape | [default] 2026-11-30 (#1456) |
+| D312 | #1456: the Intent lens config entry | [default] 2026-11-30 (#1456) |
+| D313 | #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299) | [stated] 2026-11-30 (#1456) |
+| D321 | #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login (new `jail.json` `net` field, one live-token spike); ends D166's exception | [stated] 2026-11-30 (1412) |
+| D322 | #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4 | [default] 2026-11-30 (1412) |
+| D323 | #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on (supersedes D290 item 2) | [default] 2026-11-30 (1412) |
+| D324 | #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run | [default] 2026-11-30 (#596) |
+| D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
+| D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
+| D327 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
+| D332 | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
+| D328 | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
+| D329 | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
+| D330 | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
+| D331 | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
+| D333 | #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M | [default] 2026-11-30 (1354) |
+| D334 | #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2) | [stated] 2026-11-30 (1354) |
+| D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
+| D336 | #1397 calibration design defaults: horizon stamp, outcome rules, proposal rule, rule-file location | [default] 2026-11-30 (1397) |
+| D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
+| D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
+| D339 | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -1049,6 +1116,7 @@ The build is the four PRs in §9, with `--alien` off by default. v2 gets designe
 **Key.** lel:726:gateway-and-jailed-agent
 **Source.** Mill Board card #726, comment by claude-cloud at 1793816610843 ms, "Decisions, Nano, 2026-11-04 (after spike #727)", D-a. Nano asked for it to be in this file in thread message cmsg_01WgyiM31RsSnZTgNuPX2VE42EMPL7EXicY3bTWURHCCkG (2026-11-04T23:51:22Z). Numbered D79 on PR #1496's branch; moved to D101 on 2026-11-05 because main assigned D78–D88 first.
 **Amended 2026-11-25 by D182.** The sccache clause now reads: shared sccache is read-only to every agent; builders write per session only, and orch's trusted build of `main` refills the shared cache.
+**Amended 2026-11-28 by D256.** The shared cache is now orch's `target/` built from `main`, reflinked per builder session, not sccache; the read-only rule from D182 stands.
 
 ## D102. orch and the gateway stay separate
 
@@ -1852,6 +1920,7 @@ The first three were approved first. The last three were added to Q35 after that
 **Tag.** [stated] · remind-me: mem_257f45d703f342129f835a177ac364c2
 **Key.** lel:726:sccache-writes
 **Source.** Nano tapped option A "Approve as recommended" on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4UmRMyg6TsaZCy6uWjcZ6eV` ("Approve the #726 sandbox design with O1 a and O2 a?"), 2026-11-25T15:55:52Z, in thread `cmsg_01WgyiM31RsSnZTgNuPX2VE47DLYRSRrL6WScMCmXFcSyV`. The option read: "Design approved for #1375-#1382 and #1412; Factory policy PRs grant tools, inbox for widening; builders write sccache per session only." The card's reason: "This keeps a model out of the grant path, and a jailed builder can't poison the shared compile cache." Relayed by the caller; the card was not read here. Design §7 and §12 O2. Amends D101 (sccache clause only).
+**Amended 2026-11-28 by D256.** The mechanism changes: no sccache. Each builder session gets its own copy-on-write `target/` reflinked from orch's trusted build of `main`; the rule stands (agents never write the shared cache; only orch's build of `main` refreshes it).
 
 ## D183. #726: witness output posts as non-scoring messages; only a mismatch is evidence (O3)
 
@@ -1877,6 +1946,7 @@ The first three were approved first. The last three were added to Q35 after that
 **Rejected.** `~/repos/dedup-manager` (`orch-runner` may not be able to read it). Reusing `/srv/lel/experiment`. Adding a licence, .gitignore or README. Committing the fenced block.
 **Tag.** [stated] · remind-me: mem_422d9f277cd5480abbf0af36166202aa
 **Key.** lel:1234:experiment-repo-setup
+**Superseded in part.** D265 (2026-11-29): `INTENT.md` becomes intent 0.1.1-stage1 (D267, text approved in D273). D266 (2026-11-29): the repo is re-created with one commit holding only that file, so the HEAD and sha256 above no longer apply once it lands. The rest of D179 stands.
 **Source.** Nano tapped "Approve as proposed" on decision card cmsg_01WgyiM31RsSnZTgNuPX2VE43HJnfjiZdhexUAAkyR3gfC, 2026-11-25T15:51:36Z; proposal in the #1234 card comment of 2026-11-25.
 ## D177. #1404 build defaults from the recovered #600 design
 
@@ -2407,3 +2477,752 @@ How the key, `kid` and policy path reach `builder run` was not settled here (new
 **Tag.** [default] · remind-me: mem_45c5e26a8dd0416f8dbd2301d6f4d468
 **Key.** lel:1382:revocation-defaults
 **Source.** Let Em Loose expert, 2026-11-28, recording the #1382 slice 3 build from the build thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; 1382-token-slices.md §2 item 3; 726-sandbox-design.md §2 (D180); D232, D249. Item 4, the index row and the remaining edge revised 2026-11-28 for PR #1974 review comment 7246596649 (dottiusmaximus); the code was fixed rather than seeking approval for principal-wide teardown.
+
+## D251. #1318: jailed Claude builders get writable CLI state from a per-session `CLAUDE_CONFIG_DIR` in the run dir, with only `.credentials.json` linked read-only; amends how D166 delivers the login
+
+**Decision.** For each builder run, orch makes `<run>/claude` (mode 0700) holding only a symlink `.credentials.json` -> `~/.claude/.credentials.json`, and fails closed if that login file is missing. `jail.json` adds `<run>/claude` as a second write root and sets `CLAUDE_CONFIG_DIR` to it in the jail env. `~/.claude` stays a read-only root and nothing is copied, so D166's read-only root, "nothing copied" and expiry with the gateway (#726) all hold. Only the delivery changes: the CLI reaches the login through the session dir instead of using `~/.claude` as its config dir. `1318-acp-handshake.py` does the same. Builders do not load Nano's personal settings, `CLAUDE.md` or MCP servers. Known risk, accepted with the choice: an OAuth token refresh during a run lands only in the session dir, or fails when written through the read-only link. Whether that would invalidate the host login on BaileyAi is unknown; a 45-minute run makes a refresh unlikely. Disposal ([default]): orch removes `<run>/claude` when `rusty_orch builder run` returns, after the end path (term, grace, kill, release), for stored, failed (including prepare or hold failure) and aborted outcomes, and also if the link step fails after `mkdir`. The removal unlinks the `.credentials.json` link without following it, so the host login is untouched, and `acp.log`, status and `jail.json` stay. An orch killed without unwinding (SIGKILL) leaves the dir, which is never reused (exclusive create, new `n`). `1318-acp-handshake.py` removes its config dir on exit, and `1318-toy-run.sh` leaves any `builders/*/*/claude` out of its copied read-back. Reusable login state, including a token refreshed mid-run, therefore never lands in a retained run artifact (D197 item 6's kept list does not include it).
+**Why.** The free pass of 2026-11-28 22:11Z at main `c177fa177938` failed at the jailed handshake. `@anthropic-ai/claude-agent-sdk` 0.2.44, bundled by `@zed-industries/claude-code-acp` 0.16.2, always appends a debug log to `$CLAUDE_CONFIG_DIR/debug/<sid>.txt` (default `~/.claude`). It has no off switch, only the `CLAUDE_CODE_DEBUG_LOGS_DIR` redirect, and the uncaught ENOENT under the read-only root killed the adapter before `session/new`. The CLI needs a writable config dir. This one keeps Nano's real `~/.claude` read-only and keeps builder state inside the run.
+**Rejected.** a) A writable `~/.claude`: it reverses D166's read-only root, and builders could change Nano's login, settings and history (token refresh would work normally). c) Writable `debug/`, `projects/`, `todos/`, `statsig/` and `shell-snapshots/` under a read-only `~/.claude`: builders would write into Nano's real CLI history. d) Stop for now: the toy run would wait while the assertion still lapses on 2026-12-25.
+**Tag.** [stated] (per-session config dir) · [default] (disposal) · remind-me: mem_425c61589a554cd79dcd93949bee0acf, mem_f2d5653bf71e4ac38094938f4932d088 (disposal)
+**Key.** lel:1318:jail-claude-config-dir; disposal lel:1318:jail-claude-config-dir-disposal
+**Source.** Nano tapped option A "Per-session config dir (b)" ("CLAUDE_CONFIG_DIR in the run dir, your .credentials.json linked read-only, ~/.claude untouched. Builders skip your settings, CLAUDE.md and MCP servers.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX5P5QtLGLfUdK28WRmwuPrKE` ("How should jailed builders get writable Claude CLI state?") in the #1318 toy-run thread `cmsg_014AqbZs58L565hMV2pFkCX5U3MxEPisbtPvB4aZZbXVtN`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX52G2vhbghVu19nunQFceTwZ` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, the account behind Nano's own messages in that thread, at 2026-11-28T22:33:49Z. The card was the expert's escalation from that thread. It amends D166 (delivery only), keeps D101's exception scope (D161) and does not change D167's approval: the paid run still waits for a passing free handshake. Numbered D251 because open PRs #1964, #1966, #1967 and #1974 add D244 to D250. The disposal sentence is the expert's `[default]` (2026-11-28), prompted by a PR #1977 review comment under the shared `baileyrd` login, taken as review input and not as an owner decision.
+
+## D270. #1381: the gateway finds the skill catalog through an optional `factory` key inside `lelPolicy`
+
+**Decision.** The gateway learns where the skill catalog lives from an optional key `factory` inside the `lelPolicy` config block: the root of a Factory checkout. The gateway reads `<factory>/domains.json` and the files it lists. With no `factory` key, no skills are served and nothing else changes. This extends the `lelPolicy: {dir}` config item that D223 approved.
+**Why.** It keeps all Let Em Loose gateway config in one block, and leaving the key out changes nothing. A new config field is ask-first under `726-sandbox-design.md` §11, so it needed Nano's yes.
+**Rejected.** A separate route field `skills: {dir}`, outside the Let Em Loose config block.
+**Tag.** [stated] · remind-me: mem_7bd2872e86bb42b786341baa8979f7e6
+**Key.** lel:1381:catalog-config-key
+**Source.** Nano tapped option "Optional key inside lelPolicy" ("lelPolicy gets an optional factory path (Factory checkout root). Left out, no skills are served and nothing changes.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4SZc3C3uCe1pk9i43UhNDSA` ("How should the gateway be told where the skill catalog lives?") in the Let Em Loose thread "Work card 1381 skill libraries" (`cmsg_01WgyiM31RsSnZTgNuPX2VE4W6qBJ21twaXczUmKSJuGqF`), at 2026-11-28T13:20:03Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE B in `1381-skill-libraries.md`. It extends D223 and reverses nothing. Review, CI and merge rules still apply. Numbered D270 because open branches hold D230, D232, D233 and D240-D269.
+
+## D271. #1381: a gateway skill pack is a Factory `domains.json` token
+
+**Decision.** For the gateway, a skill pack is a token of Factory's `domains.json` (#723). A pack's files are the knowledge and standards files the map lists for that token, served as `skill://<token>/<path>`. This amends the layout line of `726-sandbox-design.md` §8 ("Knowledge packs (Factory `knowledge/<pack>/`)"): Factory `knowledge/` is flat, and packs are not folders. No real pack is served until Factory's `domains.json` lands.
+**Why.** One catalog for orch and the gateway, as D207 set, and it matches the pack names in the §5.1 policy example. It is reversible.
+**Rejected.** One flat knowledge file per pack (`knowledge/rust-expert.md`): works today, but standards are not served and it diverges from #723. Restructuring Factory `knowledge/` into `knowledge/<pack>/` folders, as §8 assumed: a Factory base change.
+**Tag.** [stated] · remind-me: mem_ac98c8807fb442869bab217204cce943
+**Key.** lel:1381:pack-is-domain-token
+**Source.** Nano tapped option "A domains.json token" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M6zM6WxLgxzostvxHPcVBM` ("What is a skill pack for the gateway (Factory knowledge is flat files)?") in the same thread, at 2026-11-29T02:43:32Z; the build thread reports the tap as platform-verified from Nano's own client. It was the expert's ESCALATE A in `1381-skill-libraries.md`. It confirms D207, amends `726-sandbox-design.md` §8 as above, and reverses no [stated] or [agreed] entry.
+
+## D252. #1642: the inbox is reached through the existing BaileyAi inbox board, exposed as a second claude.ai connector
+
+**Decision.** claude.ai, voice and rusty_term reach the Let Em Loose inbox through the existing inbox Mill Board on BaileyAi (`127.0.0.1:8787`, D175). It gets HTTPS (Tailscale Funnel or a reverse proxy), OAuth and `MILL_BOARD_ALLOWED_HOSTS`, and is added as a second claude.ai connector. rusty_term may reach it over the tailnet. This needs no code change. Cards stay on the live board, and D175's two boards, D35 and D132's guard stand. The tap chooses the route. It does not authorise the exposure: putting BaileyAi's board on the internet is a host change, ask-first under D128, and it waits for Nano to authorise it by name (as in D224). The live board's "no BBP host" refusal may point to the inbox connector; that wording is a later default.
+**Why.** It adds no code and no new trust path into `orch-runner`; only the exposure is a host change. claude.ai connectors are called from Anthropic's cloud, so tailnet-only access is not enough for them.
+**Rejected.** b) The live board on remindme proxying to BaileyAi (a remote BBP path, a new design and a public API change, close to D175's rejected option a). c) Moving the live board to BaileyAi (reverses D175).
+**Tag.** [stated] · remind-me: mem_dd3449d7e08545d99f156b57408776b2
+**Key.** lel:1642:inbox-reach-baileyai-connector
+**Source.** Nano tapped "Expose BaileyAi inbox as connector" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4WtYrC4dBqRQ8fMJb5vJ9Zy` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-28T04:59:30Z. The card (read by the expert) asked "How should claude.ai, voice and rusty_term reach the Let Em Loose inbox?". The option's consequence read "No code change; inbox board on BaileyAi gets HTTPS (Funnel or proxy) plus OAuth as a second claude.ai connector. Host change you authorise." The coordinator relayed the tap as a verified platform tap; the expert did not see the tap itself. Answers the expert's #1642 escalation. Design note `1642-end-to-end-wiring.md`, PR #1964. Within D175; no D-entry reversed. Renumbered D228, then D244, then D252: each earlier number was also used by another open branch (#1236, #1380 and others); open branches held up to D251 on 2026-11-29.
+
+## D253. #1642: the end-to-end run is a separate $0 run, with an escalation seeded in `/srv/lel/bbp`
+
+**Decision.** #1642's end-to-end run gets its real escalation from a separate $0 run. An escalation is seeded in `/srv/lel/bbp` with `1166-seed-inbox.sh`, and Nano approves it from claude.ai through the inbox connector (`inbox_act`, with the D35 fence and `dry_run` first). The #1318 toy run stays as written in its own BBP dir (D167). The D132 guard keeps its single `--dir`. The run waits for the D252 exposure, which still needs host authorisation. The seeding and every other step on BaileyAi go to Nano as a paste-ready prompt (D94). It makes no paid call.
+**Why.** It costs nothing, leaves the approved #1318 runbook and the guard alone, and still proves a real approval through `inbox_act` from claude.ai.
+**Rejected.** b) Amending the #1318 runbook so the paid toy task opens in `/srv/lel/bbp`. c) Widening the D132 guard to accept the toy run's dir.
+**Tag.** [stated] · remind-me: mem_d0bc58be65bf4acbb08ae5ecd4d11e83
+**Key.** lel:1642:e2e-run-seeded-zero-cost
+**Source.** Nano tapped "Separate $0 run in /srv/lel/bbp" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4HYs5CFAzPB8Gw89Y1qCyNU` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-28T13:19:56Z. The card (read by the expert) asked "How should the end-to-end run get a real escalation into the inbox?". The option's consequence read "Leave #1318 as written; seed an escalation in /srv/lel/bbp with 1166-seed-inbox.sh and you approve it from claude.ai. No cost." The coordinator relayed the tap as a verified platform tap. Answers the expert's #1642 run escalation. Cards #1642 and #1646; PR #1964. Within D35, D132, D167 and D252; reverses nothing.
+
+## D254. #1642: the end-to-end wiring design note is approved
+
+**Decision.** Nano approved `1642-end-to-end-wiring.md` (PR #1964, head 11790e85e) as written, which satisfies D25 for #1642 and its slices. That approval does not authorise exposing the BaileyAi inbox board over HTTPS. D252 keeps that host change separate, so it still waits for Nano's go-ahead naming it (D128, D224). Other ask-first items (paid calls, schema or API changes) and the review and merge rules are unchanged. The D253 run stays $0 and goes to Nano as a paste-ready prompt (D94).
+**Why.** He answered a request for "your design approval of the note"; the note itself says the pick of route does not authorise the exposure.
+**Rejected.** Reading "approved" as also authorising the BaileyAi exposure.
+**Tag.** [stated] · remind-me: mem_b4beaea8195e4bd3bf046a45875cd9af
+**Key.** lel:1642:design-approved
+**Source.** Nano, "approved", message `cmsg_01WgyiM31RsSnZTgNuPX2VE4XJLmeEgLpB8SQ4NK9Md7rp` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:21:09Z. The expert read the message: its author is Nano. It answered the coordinator's request for "your design approval of the note". Numbered D254 because open branches hold up to D251 and D252-D253 are this thread's #1642 entries.
+
+## D268. #1642: the BaileyAi inbox exposure is authorised as Tailscale Funnel, with the `claims` guard; `verify` and the anchor timer are not
+
+**Decision.** Nano authorises the host change D252 kept separate. The BaileyAi inbox board keeps its `127.0.0.1:8787` bind. Tailscale Funnel publishes only `/mcp`, `/health` and the OAuth routes claude.ai sign-in needs, at BaileyAi's `ts.net` name. The same deploy installs the guard line admitting `claims` (D220). Nano runs the script, which is a paste-ready prompt (D94). Not covered: the D213 `verify` line and the D214 anchor timer (`MILL_BOARD_BBP_ANCHOR_SECS`). Each still needs his own authorisation, which D224 kept separate. So the guard this deploy installs admits `inbox|human|claims` only. If the script reinstalls the repo's guard, it must strip `verify`, until Nano authorises that line by name.
+**Why.** It has the fewest moving parts: no Cloudflare configuration, the board keeps its loopback bind, and the path mounts expose only what claude.ai sign-in needs. The card named Funnel and the `claims` guard and nothing else. D213 and D214 each require an explicit authorisation.
+**Rejected.** b) A Cloudflare Tunnel hostname (`inbox` under the existing domain via cloudflared, with board.baileyfam.us's path allowlist; needs dashboard steps). c) Not yet (script and PR only).
+**Tag.** [stated] · remind-me: mem_fea5841be4894537b5cf347c56a9d80d
+**Key.** lel:1642:host-exposure-funnel-authorised
+**Source.** Nano tapped "Go: Tailscale Funnel on BaileyAi" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VZjsnuvshs5iuACLRECSk8` in Let Em Loose thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4ByyQSVbbtv5pNbhRcTtAN5`, 2026-11-29T02:22:32Z. The card (read by the expert) asked "Go ahead with exposing the BaileyAi inbox board to claude.ai, and how?". The option's consequence read "Board stays on loopback; Funnel publishes only /mcp, /health and the OAuth routes at baileyai's ts.net name. Also installs the claims guard. You run the script." The coordinator relayed the tap as a verified platform tap. Satisfies D252's host authorisation; D128; D213, D214 and D224 stay open for `verify` and the timer. Renumbered from D266 to D268: #1966 holds D261-D266 under the cross-thread split, and #1967 holds D255-D260.
+
+## D269. #1646: the seeded end-to-end script reuses the 1166 seed and 1092 fixture library without editing them
+
+**Decision.** `1646-e2e-run.sh` runs on BaileyAi under its own task `lel-1646-e2e` in `/srv/lel/bbp` (D253). It calls `1166-seed-inbox.sh DIR TASK BRIEF` unchanged. It sources `1092-board-lib.sh` and sets `FIXTURE_TASK=lel-1646-e2e` after the source, with its own marker file, so the 1092 fixture and its marker are untouched. It prints its own instruction (Approve A2 from claude.ai) in place of the seed script's "Tap Reject" line. `--check` (`check_run` in `1646-e2e-lib.sh`) writes nothing, not even its marker. It reads back that A2's last step in `bbp why --claim` is a BBP Human accept (Escalated -> Accepted), that A2 is Accepted with its budget unchanged (D35, irreversible approval), and that the task has no open row in `bbp inbox` or on the inbox board, then prints `READ-BACK OK`. It does not show who approved or through which client: BBP records only that the task's human principal acted, and the board's answerer label in the op id (`by:<label>/…`) appears in neither `bbp why` nor `bbp claims`. The output names those as not checked. The actor and the claude.ai path come from the operator's claude.ai conversation link on the card, which together with `READ-BACK OK` meets #1642's acceptance.
+**Why.** It reuses tested code without editing approved runbooks, and a per-run task and marker keep the 1092 library's one-task guarantee. It is the most reversible choice.
+**Rejected.** Editing `1166-seed-inbox.sh` or `1092-board-lib.sh` (both belong to approved runbooks); reusing the `lel-1092-fixture` task.
+**Tag.** [default] · remind-me: mem_4f62036fd52a40c39b1c06bb117c35ed
+**Key.** lel:1646:e2e-script-reuse
+**Source.** let-em-loose-expert, 2026-11-29, for the coordinator's #1646 script plan; `1092-board-lib.sh` (`FIXTURE_TASK`, `fixture_plan`), `1166-seed-inbox.sh` (args, A2), D35, D253. Renumbered from D267 to D269 (D266 collision with #1966). Decision text narrowed 2026-11-29 so `--check` no longer claims to prove Nano's approval from claude.ai: PR #1980 review comment 7255417249 (shared `baileyrd` login, author not established) and commit 42280b99a (`check_run`, `1646-e2e-run-prompt.md`).
+
+## D272. #1642: the inbox connector uses a named `lel-inbox` agent credential, not the bootstrap admin token
+
+**Decision.** The claude.ai inbox connector on the BaileyAi board (D252, D268) signs in as a named agent, `lel-inbox`. Its role is `human`, which holds `admin`, because `inbox_list` and `inbox_act` need the admin capability. `1645-expose-inbox.sh` mints it over loopback `/api/settings_agent_add` and writes the token to `/var/lib/mill-board/settings/lel-inbox.token` (mill-board 0600). `first-admin.token` stays bootstrap-only: the script never deletes it, because deletion is ask-first and the choice is Nano's, and nothing in ordinary use reads it. `1646-e2e-run.sh` requires `MB_TOKEN` and has no bootstrap default. The credential can still change non-secret settings over MCP. The secret-bearing ops (`agent_add`, rotate, `github_set`) stay HTTP-only, and `/api` is not published on Funnel. Narrowing it further is Q69.
+**Why.** It answers the PR #1964 review ("Clarify the approved credential scope and avoid requiring a persistent bootstrap admin credential for ordinary connector use") with no code or API change, inside the D268 authorised deploy. A named agent can be removed and rotated.
+**Rejected.** Signing in with `first-admin.token`. A narrow `inbox` capability now: that is a public API and roles change (ask-first, new card; Q69). Deleting `first-admin.token` from the script.
+**Tag.** [default] · remind-me: mem_3876330b858c43f19173f45edf342842
+**Key.** lel:1642:connector-credential
+**Source.** let-em-loose-expert, 2026-11-29. Review comment 7250045510 on PR #1964 (2026-11-29T03:26Z, under the `baileyrd` login; author not established, D227 note). Built in 7b1a691f4 (#1645) and 0ac51fa98 (#1980). `rusty_mill_board` `api.rs` (the admin check on inbox ops), `settings.rs` `tools()` (HTTP-only secret ops).
+
+## D255. #1380: the layered workspace step design is approved
+
+**Decision.** `1380-layered-workspace-design.md` (PR #1967) is approved as written. It satisfies D25 for #1380 as a delta under D180 (`726-sandbox-design.md` §7), including its two deltas (D256 build cache, D260 critic scratch dir). Its five slices may be coded once #1318's toy run is done. It approves no §8 ask-first item: the BaileyAi `/srv` host writes, toolchain install and reflink check, the `workspace gc` verb, the `--workspace` flag and the `free_floor_bytes` field each still need their own yes. Q70 stays open. Review, CI and merge rules still apply.
+**Why.** The card's reason: "It stays inside the sandbox design you approved, and the one departure (the build cache) is the one you just picked."
+**Rejected.** b) "Not yet, I'll comment": the design stays a draft and is revised from comments.
+**Tag.** [stated] · remind-me: mem_c95d7d34f83940d38fbb193ce023f259
+**Key.** lel:1380:design-approval
+**Source.** Nano tapped option A "Approve as written" ("Design approved for #1380 (5 slices). Code starts after the #1318 toy run; the /srv host setup and new orch flags still get their own yes.") on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4AwzKktwTe1u1uT1je3MBG1` ("Approve the #1380 layered workspace design in PR 1967?") in the #1380 thread `cmsg_01WgyiM31RsSnZTgNuPX2VE49NZyky6ZPgNJC4zeF9p1MD`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE42Htx8qijs2VqXzsiMWcBAP` shows a user, not an agent, chose option 0 at 2026-11-29T02:20:38Z (read here; same user id as D256's tap). Confirms D180 for this step; reverses nothing. Numbered D255 because main ends at D258 here, this branch at D260, other open PRs use D249–D251, and D234–D239 are held.
+
+## D256. #1380 B2: builders get a reflink-seeded `target/`, not sccache
+
+**Decision.** Each jailed builder session gets its own copy-on-write `target/` (set as `CARGO_TARGET_DIR`), reflinked from orch's trusted `target/` built from `main` outside any jail. No sccache, nothing installed on the host. If `/srv` can't reflink (not btrfs or XFS with reflink), the session starts with a cold `target/` and orch logs it. D182's rule stands: no agent writes the shared cache, and only orch's build of `main` refreshes it. This replaces D182's mechanism (shared sccache plus a per-session sccache) and D101's sccache clause as D182 amended it; the rest of both stands.
+**Why.** The card's reason: "Agents still never write the shared cache, incremental builds keep working, nothing new is installed, and it is easy to undo." sccache doesn't cache incremental builds, and read-shared/write-per-session sccache needs a second cache level and an install.
+**Rejected.** b) sccache as D182 says (`CARGO_INCREMENTAL=0`, sccache plus a redis or webdav shared level on BaileyAi). c) No shared cache in v1.
+**Tag.** [stated] · remind-me: mem_4791bc59aae043dfab082bceebc68fbb
+**Key.** lel:1380:reflink-build-cache
+**Source.** Nano tapped option A "Reflink-seeded target/" ("Each session gets a copy-on-write target/ from orch's build of main. No sccache, nothing installed. Needs btrfs or XFS on /srv, else cold builds.") on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4UbmkqzdiF1ZwHppyag59pr` ("Which build cache should jailed builder sessions use?") in the #1380 thread `cmsg_01WgyiM31RsSnZTgNuPX2VE49NZyky6ZPgNJC4zeF9p1MD`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GkuZHMeb1XF6MyRQrLdW2U` shows a user, not an agent, chose option 0 at 2026-11-28T13:19:21Z (read here). Amends D182 and D101; reverses no other row. The reflink path still depends on Q70 (BaileyAi's `/srv` filesystem). No ask-first gate is cleared. Numbered D256 because main ends at D243 and D232–D239 are held for open PRs.
+
+## D257. #1380: the workspace layout is a module in orch-bbp
+
+**Decision.** The pure typed layout (`Workspace::session(claim, n)`, `view(commit)`, the builder and critic jail-root sets; no I/O) is the module `orch_bbp::workspace`, beside `orch_bbp::builder`. Git and filesystem calls stay in `rusty_orch`'s `builder/live.rs` adapter. It becomes its own crate only when a consumer outside orch-bbp (the critic launch, orch-lens) needs it.
+**Why.** Most reversible: no new workspace member, and the builder sequence in orch-bbp is its only consumer today.
+**Rejected.** A new `orch-workspace` crate now.
+**Tag.** [default] · remind-me: mem_947e6fec34f04953ab7fb54e67e1c6c1
+**Key.** lel:1380:workspace-module
+**Source.** let-em-loose-expert, 2026-11-28, for the #1380 thread on `1380-layered-workspace-design.md` (draft, uncommitted on branch `claude/project-thread-apbzsw`); inside D180 (`726-sandbox-design.md` §7). Design §1.
+
+**Numbering.** D255–D260 (#1380) went through D228–D231, D244–D248 and D252–D257 on collisions with main and open PRs; agreed split 2026-11-29: #1964 D252–D254, #1967 D255–D260, #1966 D261–D265. Re-check main before merge.
+
+## D258. #1380: a free-space floor on session admission
+
+**Decision.** Admission refuses a new session, as a session error, when `statvfs` free space on the workspace filesystem is under the project's floor. Provisional default 40 GiB, replaced by a value checked against BaileyAi's measured `/srv` free space before the first run (Q70). The new config field (`free_floor_bytes`) is public config and stays ask-first (726 §11); this entry sets only its default.
+**Why.** A config value, reversible without code; the host's real free space is unrecorded, so a conservative placeholder plus a host check is the interim. A per-session total cap needs a quota and belongs with #1412 (`limits.file_bytes` is `RLIMIT_FSIZE`, per file).
+**Rejected.** No floor until #1412's quota.
+**Tag.** [default] · remind-me: mem_9c07a426ca0f4d3ca309f3ad6808a02f
+**Key.** lel:1380:free-floor-default
+**Source.** let-em-loose-expert, 2026-11-28, for the #1380 thread on `1380-layered-workspace-design.md` (draft, uncommitted on branch `claude/project-thread-apbzsw`); inside D180 (`726-sandbox-design.md` §7). Design §6.
+
+## D259. #1380: views are collected after 24 h unused
+
+**Decision.** `views/<commit>` is created on first use and removed by `workspace gc` only when no live session names it and it is older than 24 h.
+**Why.** A retention constant; a view can be rebuilt from the base at any time, so the value only trades disk for checkout time.
+**Rejected.** Deleting a view when its last critic ends (rebuild churn across a claim's passes).
+**Tag.** [default] · remind-me: mem_95fe9a45832743718079509cef942d5d
+**Key.** lel:1380:view-gc-24h
+**Source.** let-em-loose-expert, 2026-11-28, for the #1380 thread on `1380-layered-workspace-design.md` (draft, uncommitted on branch `claude/project-thread-apbzsw`); inside D180 (`726-sandbox-design.md` §7). Design §6.
+
+## D260. #1380: a critic's cwd is a scratch write root
+
+**Decision.** A critic's `jail.json` names `views/<commit>` as a read root and one write root, `sessions/<claim>/<n>/scratch`, as its cwd; the view path goes in its prompt. No `JailSpec` change. The design lists the scratch dir in its delta, since 726 §7 says critics get "no upper layer".
+**Why.** `jail.json` requires `cwd` inside a write root (orch-jail `spec.rs`, `a_cwd_outside_the_write_roots_is_refused`); the view stays unwritable, which is §7's point. Nothing launches a critic yet (D104 item 8).
+**Rejected.** A spec change allowing a read-only cwd; making the view writable.
+**Tag.** [default] · remind-me: mem_168af027736742d595f8b54d81e6b1c0
+**Key.** lel:1380:critic-scratch-cwd
+**Source.** let-em-loose-expert, 2026-11-28, for the #1380 thread on `1380-layered-workspace-design.md` (draft, uncommitted on branch `claude/project-thread-apbzsw`); inside D180 (`726-sandbox-design.md` §7). Design §4.
+## D261. #1236: the holdout leak review uses a local non-builder model; no Claude reads test bodies
+
+**Decision.** The stage-1 holdout suite's leak review is done by a local model that no builder uses and that did not author the suite (Qwen3.6-35B-A3B when gpt-oss-120b authors). It flags leaked implementation hints by category only. The author model regenerates, and nobody edits test bodies. No Claude session (the builders' family, D64) reads holdout test bodies: the #1236 design thread handles the files by path and hash, and sees only category counts. Every round is logged host-only, not on the card, in the repo or in remind-me. Nano's one spot-check (#596 V2) is the human check.
+**Why.** D37 and the 597 design keep holdout sources out of every lens process and have the suite written on a model no builder uses. This keeps both rules literal without asking Nano whether a Claude reader breaks the separation. Swapping the reviewer changes no frozen file.
+**Rejected.** A Claude reviewer flagging by category (the caller's proposal): it puts the test bodies in front of the builders' model family. A Claude reviewer that edits tests.
+**Tag.** [default] · remind-me: mem_a3b861b39f4749f99b647cad0c559558
+**Key.** lel:1236:leak-review-non-claude
+**Source.** let-em-loose-expert, 2026-11-28, answering the #1236 design thread (Q5); D37, D64, `597-ground-truth-design.md` (holdout isolation, V2 spot-check). The author model itself is still open (600-build-plan §10).
+
+## D262. #1236: the stage-1 holdout suite is frozen at `bbp open`
+
+**Decision.** Stage 1 has no task yet, so the suite is frozen by `bbp open --holdout-profiles --holdout-root` (PR #1419). `bbp holdout` only adopts a new version on a task that is already open, so the card's "freeze with `bbp holdout`" is drift. The suite is staged at `/srv/lel/dedup-manager-holdout/` (owned by orch-runner), and #1238's golden dir sits inside it, because `holdout.rs` refuses a golden set outside the holdout root. The digest is shown by a dry open in a scratch BBP dir that uses the same absolute root path, since the root string is part of the HoldoutSet digest. That open uses protected globs `tests/frozen/**` and `golden/**` (600 design §1), and a dry candidate that touches `tests/frozen/` must be refused `protected_path`. The real #1320 open re-freezes the same files, and the digest is recorded on #600. The host steps go to Nano as a paste-ready prompt.
+**Why.** The merged contract freezes a holdout suite at open. A scratch-dir dry open shows the digest and the refusal without opening the real task. The paths can be changed later.
+**Rejected.** Opening the real task early just to run `bbp holdout`.
+**Tag.** [default] · remind-me: mem_2a2fe84706e04f19a0d4859bba1ad30f
+**Key.** lel:1236:holdout-freeze-at-open
+**Source.** let-em-loose-expert, 2026-11-28, answering the #1236 design thread (Q6); `crates/apps/rusty_bbp_host/src/holdout.rs` (`scan`, golden-inside-root check), PR #1419, `600-builder-session-design.md` §1.
+
+## D263. #1236: the stage-1 dedup app is Rust stable, pinned
+
+**Decision.** The #600 stage-1 dedup app is written in Rust, stable channel, pinned to one toolchain version. The mirror and the holdout profile mount that one toolchain. Where the requirement is written depends on #1236 Q1 (test seam), still open: if Q1 revises INTENT.md, Rust is stated in that same intent revision; if it does not, the Rust requirement goes wherever the seam contract lives.
+**Why.** Erosion is measured for Rust only (D45), and the D57 4-of-5 erosion comparison needs measured code. Rust keeps the results comparable with rusty_fclone.
+**Rejected.** Builders choose the language: several toolchains in the mirror and holdout profile, and non-Rust code is erosion-unmeasured, so the D57 comparison could be unreadable.
+**Tag.** `[stated]` · `remind-me: mem_ee78605aed244f8fb23a04d660f3724b`
+**Key.** lel:1236:stage1-rust-toolchain
+**Source.** Nano tapped option 0 "Rust stable, pinned" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4VxNLBqgoz9xCpP8T86GMGQ` ("Fix the dedup app's language to Rust for stage 1?"), 2026-11-28T13:19:35Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE44hJafgRVuKcZz1i2WKvYnF`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Confirms D45 for this experiment. Numbered D263 because origin/main already holds D230 to D243.
+
+## D264. #1236: the stage-1 holdout suite is written by local gpt-oss-120b, Qwen fallback
+
+**Decision.** The #600 stage-1 holdout suite is written by gpt-oss-120b, running locally on BaileyAi ($0, no builder uses it). If the held llama.cpp build returns HTTP 500s (D145, D147), Qwen3.6-35B-A3B writes it instead. Per D261 the leak reviewer is the other model: Qwen reviews when gpt-oss writes, and gpt-oss reviews if Qwen writes. This closes the open author-model point noted in D261.
+**Why.** No builder uses either model (D37, D64), so the suite stays independent of the builders. Local runs cost nothing, which keeps D134 (no paid runs) intact.
+**Rejected.** Codex: paid under D134, so it would need a spend ceiling from Nano first. Qwen3.6 only: avoids the gpt-oss 500s, but it is the weaker model.
+**Tag.** `[stated]` · `remind-me: mem_abc841edcede424eab0cef200bead952`
+**Key.** lel:1236:holdout-author-model
+**Source.** Nano tapped option 0 "gpt-oss-120b, Qwen fallback" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE49ugV4ZaLEvsLSgFHJ2XaNm` ("Which model writes the dedup holdout suite?"), 2026-11-28T13:19:43Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4TruXXsKrZVzJurfb9r8eDK`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Confirms D261's reviewer rule and D134.
+
+## D265. #1236: the test seam is a CLI line in a new stage-1 intent version
+
+**Decision.** Holdout and golden tests reach the #600 stage-1 dedup app through one scriptable CLI line (scan, quarantine, purge, JSON output) plus its contract. Both go into a new stage-1 intent version, which replaces the 1872-byte v0.1-stage1 `INTENT.md`. D263's Rust line goes into the same revision. Builders still get the intent only (D18). This supersedes D179's repo contents only; the rest of D179 stands (repo name, path, owner, local-only, nothing else in the repo). Its label is 0.1.1-stage1 (D267), and Nano approved its text in D273.
+**Why.** It keeps D18 literal, keeps the words Nano's, and costs nothing while no task is open. v0.1 named no interface, so the tests had nothing to call.
+**Rejected.** A separate frozen `tests/frozen/SEAM.md` commit: it gives builders a second input and stretches D18. Testing through the web UI's HTTP API: that API is unspecified too, so the tests would have to guess at it.
+**Tag.** `[stated]` · `remind-me: mem_fc80655a40944fbeb597c0c9613165cb`
+**Key.** lel:1236:test-seam-intent-v0.2
+**Source.** Nano tapped option 0 "Intent v0.2 adds a CLI line" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4Ucj47bAUntXhEa9YQELeAd` ("How should holdout and golden tests reach the dedup app?"), 2026-11-29T02:20:22Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4LmHhsunHeBbwBezZZn6nh4`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 (`INTENT.md` contents); settles D263's placement. Before a task exists, the version label is a human label for the frozen input, not BBP's `intent_version` (D86 fold: 1 at `task_opened`, plus one per `intent_revised`). The first `bbp open` records `intent_version` 1 and emits no `intent_revised`. D178's line-keyed mapping file must be keyed to the new version's lines. The approved `600-builder-session-design.md` §1 ("first commit: v0.1-stage1 ... the `base`") is now read as "the new version's commit is the `base`". The label was settled in D267, because #600's stage-1 comment of 2026-11-02 already reserved "intent v0.2" for the deferred scope (near-duplicates, merged files, cloud) as the intent-change test. How the file lands is D266.
+
+## D266. #1236: the new INTENT.md replaces the root commit of dedup-manager
+
+**Decision.** `/srv/lel/dedup-manager` on BaileyAi is re-created with one commit on `main` holding only the new stage-1 `INTENT.md` (D265). The v0.1-stage1 commit `c0c83a95` is deleted; its text survives in #600's freeze comment of 2026-11-02. Builders see only the new intent, and that commit is the `base`. Everything else in D179 stands: path, `orch-runner` owner, local-only, nothing else in the repo. Nano has approved the deletion, but the work waits for the label card and his approval of the text. Then a paste-ready BaileyAi prompt runs it, and the new HEAD and sha256 are recorded on #600 and #1234.
+**Why.** It keeps D18 (intent only) and D179 (one commit) literal. The repo is local-only and unused, so nothing depends on the old commit.
+**Rejected.** A second commit on top, with `--base` pinned to it: nothing is deleted, but v0.1 stays in git history, where builders can read it.
+**Tag.** `[stated]` · `remind-me: mem_281ed2f8834947e3a33f14e08d573d2d`
+**Key.** lel:1236:intent-replaces-root-commit
+**Source.** Nano tapped option 0 "Replace the root commit" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4AKGY2La5KuuqZw1tg9vCVR` ("How should the new INTENT.md land in the dedup-manager repo?"), 2026-11-29T02:23:47Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4Cg6LMmQ7VmT4G73Pp4gLpM`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Supersedes D179 in part (the commit and its digest). This is the approval the deletion needed under the ask-first rule.
+
+## D267. #1236: the seam revision of the intent is labelled 0.1.1-stage1
+
+**Decision.** The D265 revision of the dedup intent (CLI line, its contract, and D263's Rust line) is labelled `version: 0.1.1-stage1`. v0.2 stays reserved for the deferred scope (near-duplicates, merged files, cloud) that #600 planned on 2026-11-02 as the intent-change test. The label belongs to the frozen input. It is not BBP's `intent_version` (D86).
+**Why.** It keeps #600's 2026-11-02 numbering: this is a fix to stage 1 before any task exists, not the planned scope change.
+**Rejected.** 0.2-stage1, which would have pushed the deferred-scope intent to v0.3.
+**Tag.** `[stated]` · `remind-me: mem_d72178beb2a648458373dacd0c915f16`
+**Key.** lel:1236:intent-label-0.1.1-stage1
+**Source.** Nano tapped option 0 "0.1.1-stage1" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PcTeA1xn4LCAHVLWj8B9aU` ("Which version label does the seam revision of the intent get?"), 2026-11-29T02:44:01Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4NHzB12Nfe5irjbEA9rtLjW`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. Settles the label left open in D265.
+
+## D273. #1236: the intent 0.1.1-stage1 text and the holdout suite design are approved
+
+**Decision.** Nano approved two documents, both at commit `b378a24d97a2954611b9c37b66cdebf26657a031`, which was pushed at 02:25:42Z, before the card was posted:
+- the intent 0.1.1-stage1 text, `docs/projects/let-em-loose/1236/INTENT-0.1.1-stage1.draft.yaml` (2555 bytes, sha256 `20928a7036f24e74e08a73fa8108ed582aed06e7382dfbc2dcda0a5101014bab`);
+- the #1236 holdout suite design, `docs/projects/let-em-loose/1236-holdout-suite-design.md` (sha256 `7b185d149dd42cc44ee7847e626f014415b30b368aa938a72f99bdea128dbd56`).
+
+This is #1236's design approval under D25. Next, a paste-ready BaileyAi prompt re-creates `dedup-manager` with that `INTENT.md` (D266); record the resulting bytes, HEAD and sha256 on #600 and #1234. Then comes the gpt-oss generator prompt (D264), and PR #1966 leaves draft. Review and merge rules still apply. Any change to the intent text after this is a new intent version.
+**Why.** D261 to D267 settled every #1236 design question. The approval fixes the exact intent bytes before the repo is re-created.
+**Rejected.** "Changes needed".
+**Tag.** `[stated]` · `remind-me: mem_6885fdfaa7b4414dab5c634735efd5ca`
+**Key.** lel:1236:intent-and-design-approved
+**Numbering.** First recorded as D268. It was renumbered to D273 on 2026-11-29, after review comment 7254523349 on #1966, because #1964 uses D268 and D269 and holds D270 to D272. The wording and source are unchanged.
+**Source.** Nano tapped option 0 "Approve both" on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4M7AftD5DZRrv2sBHFWAzT9` ("Approve the intent 0.1.1-stage1 text and the #1236 design?"), 2026-11-29T02:44:21Z (tap event `cmsg_01WgyiM31RsSnZTgNuPX2VE4S1XvgMJZyZY9ir9v8yArgB`), Let Em Loose thread "Design holdout suite" `cmsg_01WgyiM31RsSnZTgNuPX2VE4AUR92myqWw4vWEMAWu4uvh`. The byte count and sha256 were checked against `b378a24d`.
+
+## D274. #1318: a jailed builder's memory cap is the cgroup's `memory.max`, not RLIMIT_AS
+
+**Decision.** Inside the approved jail (D101: "namespaces and a cgroup"; D107; D189):
+1. **Cap.** `rusty_orch builder run` enables `+memory` in `<--cgroup-parent>/cgroup.subtree_control` (idempotent) and writes `memory.max` = 16 GiB on the builder's cgroup after `bbp cgroup-open`, before `slot-hold` and the launch. If either write fails or `memory.max` is missing, the session ends `failed` before the agent starts, so nothing paid runs. 16 GiB is the value `jail_file` already used.
+2. **Backstop.** `jail_file`'s `limits.memory_bytes` (RLIMIT_AS, set by `rusty_sandbox` `set_limits`) becomes `1 << 40` (1 TiB): an address-space backstop, no longer the memory cap. `jail.json`, `orch-jail`, `rusty_sandbox`, BBP and the orch config schema don't change, and other `rusty_sandbox` users keep their RLIMIT_AS.
+3. **Scripts.** `1318-acp-handshake.py` and `1318-toy-run.sh` do the same. A cgroup with processes can't enable controllers for its children, so processes move to leaf cgroups first: the handshake's python into its own leaf, the run's mux server into `$CG/mux`. If the user manager doesn't delegate the memory controller, the script stops and prints the fix for Nano and never runs it (D197 item 5).
+4. **Run gate unchanged.** The paid run still waits for a clean free pass from merged `main` (D167, D197). A pass whose `lel-jail` stderr shows the wasm abort is not clean.
+**Why.** The free pass of 2026-11-30 04:39Z printed `handshake ok`, but `lel-jail` stderr showed V8's "WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance". RLIMIT_AS caps virtual address space, and V8 reserves about 10 GiB of it per wasm memory (guard regions) on top of its own reservations. The CLI is a child process and inherits the limit. So 16 GiB of RLIMIT_AS breaks Node while bounding resident memory only loosely. `memory.max` bounds real memory, with OOM kills inside the builder's own cgroup. It sits in the cgroup the design already has, and needs no spec, BBP or config change.
+**Rejected.** b) Only raising RLIMIT_AS: it leaves builders with no real memory bound on BaileyAi, where system RAM is the tight spot. c) Node or V8 flags to shrink reservations: V8-internal and fragile. A new `jail.json` limit kind, or `lel-jail` writing `memory.max`: either changes the merged `orch-jail` contract for something orch can do alone. `memory.swap.max`: left to the host default.
+**Tag.** [default] · remind-me: mem_87a675a969284a908661c1f2dcf67835
+**Key.** lel:1318:builder-memory-cap-cgroup
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30, after the free pass Nano pasted in message `cmsg_014AqbZs58L565hMV2pFkCX5LEEV1289qsRKSE3n2HZ8ZF`; D101, D107, D189, D197; `rusty_sandbox/src/helper.rs` `set_limits`; `rusty_orch/src/builder/live.rs` `jail_file`; `1318-acp-handshake.py`; `1318-toy-run.sh` (the mux unit's cgroup holds the mux process, so `+memory` needs the leaf move). Numbered D274: main ends at D273, and no open PR adds a D entry (checked 2026-11-30).
+
+## D318. #1318: a builder jail reads the resolver config's directory when it lies outside the read roots
+
+**Decision.** Implementation default inside the approved #1318 design (D188) and D107's launch contract:
+1. **orch.** `builder/live.rs` `jail_file` resolves `/etc/resolv.conf` to its canonical target. When that target is under no existing read root, the target's parent directory is added as a read root (on BaileyAi `/run/systemd/resolve`, whose `stub-resolv.conf` names `nameserver 127.0.0.53`). When `/etc/resolv.conf` is missing or doesn't resolve, nothing is added. The `jail.json` format, `Sockets::InternetOnly` and every other root are unchanged.
+2. **Free check.** `1318-acp-handshake.py` builds the same root and, inside the same jail, runs a DNS check: node `dns.lookup` of the Claude API host, with no HTTP request. The free pass fails when it fails, so a clean free pass proves name resolution before any paid call. The 2026-11-30 free pass could not catch this: the handshake never resolves a name.
+3. **lel-jail owner rule, one narrow exception** (amended 2026-11-30 after PR #2007's CI). ADR-0022's rule that every part of a resolved root is owned by root or the launcher's user refuses this root on every systemd-resolved host, because `/run/systemd/resolve` belongs to `systemd-resolve`. `lel-jail` relaxes that rule for one object only, under all of these conditions:
+   - lel-jail itself derives the directory: the parent of `canonicalize("/etc/resolv.conf")`, worked out at launch. Nothing in `jail.json` names it, and no field is added. orch's root from item 1 gets the exception only when its pinned real path is exactly that directory. Any other path keeps the full rule.
+   - The root is a read root only. A write root, the cwd and the token never get the exception, and the token-outside-every-root check is unchanged.
+   - Only that final directory may have another owner, and that owner must be a system account, uid 1 to 999 (a fixed constant; `login.defs` is not parsed). Its ancestors keep the full rule: owned by root or the launcher's user, no symlink, not writable by others unless sticky. The directory itself must not be group- or world-writable.
+   - Everything else in `pin` is unchanged: the `O_PATH` pin, the `/proc/self/fd` handle, and the D290 reopen check on (dev, ino) after unshare.
+   ADR-0022 is amended in the same PR with one bullet stating this exception. The change weakens a launch check, so it is security-sensitive: it needs dottiusmaximus's independent review, not self-review. Tests: a unit test of the rule (exception granted; refused for a write root, for another path, for uid ≥ 1000, for a group- or world-writable directory, for a bad ancestor), and the confined e2e job on the Ubuntu runner, which exercises the real case.
+   If systemd-resolved restarts and makes its runtime directory again, the jail keeps the old inode and DNS fails until the next launch. D319's `acp.log` line makes that visible. This is accepted for v0.
+**Why.** The 2026-11-30 D167 run failed both builders at `session/prompt` with `EAI_AGAIN`. On BaileyAi `/etc/resolv.conf` resolves to `/run/systemd/resolve/stub-resolv.conf` and nsswitch reads `hosts: files myhostname resolve [!UNAVAIL=return] dns` (Nano's host output, relayed in `cmsg_014AqbZs58L565hMV2pFkCX5CtFK9MxDrqgP8NDMCnocRP`). In the jail nss-resolve can't reach its varlink socket (AF_UNIX is refused by `InternetOnly`), returns UNAVAIL and falls through to `dns`, which can't read the resolver config because `/run` is no read root. Reading it adds no egress (v0 egress is already open, D107 known gap) and no Unix socket. D107 is a `[default]` with no fixed root list; D166 concerns only `~/.claude`; D101's long-term egress rule is untouched. A directory rather than the file because systemd-resolved replaces the stub by rename, and a Landlock file rule binds the old inode.
+**Rejected.** b) A fixed list of resolver paths: host-specific and misses other layouts. c) A mount-namespace bind of a `resolv.conf`: larger, and unneeded, because D290's mount namespace binds each pinned root at its real path, so with this root `/etc/resolv.conf`'s link resolves inside. All of `/run`: exposes user runtime dirs, the mux socket path among them (D13). The single file: see Why. #1412's network namespace must keep resolution working on its own terms when it lands. For item 3: A) excepting every read root owned by a system account, which is broader than the one directory needed; D) a new `jail.json` `resolver` field, which changes the merged spec contract and is no more trustworthy than lel-jail deriving the path itself; C) a `NODE_OPTIONS` preload that sends node's lookups through c-ares, which works for node only, is fragile, and hides the jail rule rather than stating it; B) binding a `resolv.conf` copy into the mount namespace: D290's namespace binds the pinned roots at their real paths, so the link already resolves through this root and a copy adds nothing. The owner rule came from review hardening in #1754 under D107 `[default]`; it is not in Nano's approved design (mux-hosted-agents-design.md) and no `[stated]` entry contains it. D101 and D104 are untouched: the agent can read nothing beyond what item 1 already granted.
+**Tag.** [default] · remind-me: mem_a5def2bda7c749c6bdbb44342c7413b8
+**Key.** lel:1318:jail-reads-resolver-config
+**Source.** Item 3: caller follow-up from PR #2007 (head c9a484ca), whose "Orch BBP confined acceptance (Linux)" job failed all three builder e2e cases at `orch-jail` `launch.rs` `pin`/`owned_path`; ADR-0022; #1754; D290. Items 1–2: caller question from the #1318 toy-run thread, 2026-11-30, after the D167 run Nano started (message `cmsg_014AqbZs58L565hMV2pFkCX5AypnTdndMut51kNKRPC8aB`) failed at launch; D101, D107, D166, D188, D197; `rusty_orch/src/builder/live.rs` `jail_file` and `SYSTEM`; `rusty_sandbox/src/helper.rs` `confine`; `1318-acp-handshake.py`.
+
+## D319. #1318: a builder turn that ends in an error writes the error to `acp.log`
+
+**Decision.** When `Client::turn` (`orch-bbp/src/acp.rs`) ends in a `TurnError` (an error answer, a closed socket, a malformed line), it writes one orch line for it to `acp.log` before returning, at column zero and starting with `[`, for example `[error] session/prompt: -32603 Internal error: ...`. An I/O error on the log itself is not retried. So a failed turn never leaves `acp.log` empty, and `1318-toy-run.sh`'s non-empty check stays as written. The module comment's "every request and answer is written to the log" is corrected to what the client logs.
+**Why.** The client logs only `session/update`, permission requests, refused requests and the final stop line, so the 2026-11-30 run's error answer to `session/prompt` left both logs empty and the script reported "no acp.log". D197 item 6 wants the log to render for both rows. The log stays a display aid, never evidence (design §6), so an error line changes no outcome.
+**Rejected.** Relaxing the script check to "exists": it would pass a log that shows nothing. A header line at session start: it would hide the same gap.
+**Tag.** [default] · remind-me: mem_b8d348d100ef4f00aad5da4b75e8c9e4
+**Key.** lel:1318:acp-log-records-turn-error
+**Source.** Caller question from the #1318 toy-run thread, 2026-11-30; `orch-bbp/src/acp.rs` (`turn`, `call`, `notified`, `Render`); `rusty_orch/src/builder/live.rs` `start_turn`; `1318-toy-run.sh` result checks; D197 item 6.
+
+## D320. #1318: one rerun of the D167 paid run after the DNS fix
+
+**Decision.** The 2026-11-30 14:52Z D167 run is logged as a launch failure with 0 spent (both builders failed at `session/prompt` with `EAI_AGAIN`, `tokens_in`/`tokens_out` 0). D167 allows one rerun of the same run (2 builders, 45 minutes each, one claim, the `no_overage` assertion still in place), once the DNS fix (D318) has merged and a free pass from merged `main` with the in-jail DNS check is clean. This amends D167's "ONE paid run" for this case only; #1320 and any other paid call stay ask-first, and if the rerun also fails, a further run needs Nano again.
+**Why.** Nothing was spent and the cause was a jail launch bug (the resolver config was unreadable), not the run. The new DNS check fails the free pass before any paid call if the fix doesn't work.
+**Rejected.** b) "No, D167 is used up": D167 closes as spent and a new paid run is asked for after the fix merges.
+**Tag.** [stated] · remind-me: mem_9cde79b5113748228e0a6c3ffceecd37
+**Key.** lel:1318:one-rerun-after-dns-fix
+**Source.** Nano, decision card `cmsg_014AqbZs58L565hMV2pFkCX5AzL6gm2SUdpXpUBJZZpmoQ` in the #1318 toy-run thread `cmsg_014AqbZs58L565hMV2pFkCX5U3MxEPisbtPvB4aZZbXVtN`, tapped 2026-11-30T15:04:10Z (decide record `cmsg_014AqbZs58L565hMV2pFkCX5KXJPPJTbi4j1zyZtpRcdMr`, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, the account behind Nano's messages in that thread): option a "Yes, one rerun under D167", whose consequence read "Log this as a launch failure with 0 spent; one rerun (2 builders, 45 min) after the fix merges and a free pass with the in-jail DNS check is clean." The question was "Allow one rerun of the #1318 paid run after the DNS fix merges?" Amends D167; relates to D197, D318, D319. Review, merge and ask-first gates still apply to the fix PR.
+
+## D290. #1412 S1: lel-jail adds user, mount, IPC and UTS namespaces with a minimal read-only root; PID and network namespaces come in later slices
+
+**Decision.** First slice of 726-sandbox-design.md §9, with no new `jail.json` field:
+1. **Namespaces.** `lel-jail` always unshares user (only the launching uid/gid, mapped to itself; `setgroups` deny), mount, IPC and UTS. If unshare or any mount step fails, the launch fails closed before handoff (status file, stderr, exit 125, as D107). Tests skip with a printed reason where unprivileged user namespaces are unavailable.
+2. **No PID namespace yet.** It needs a fork plus an init that reaps and forwards signals (otherwise a SIGINT at the pty kills the outer launcher), so it is its own #1412 slice.
+3. **No network namespace yet.** v0 egress (`Sockets::InternetOnly`, D107) stays until the network namespace, the host-side gateway forwarder, the `net` field and the §9.5 model route land together, after Nano's yes on `net` and the provider login (§11). A loopback-only namespace alone would cut the jailed CLI's model traffic.
+4. **Minimal root.** The mount namespace pivots into a read-only tmpfs. Each pinned root and the cwd are bound at their resolved real paths, `/proc` is always bound (the helper uses `/proc/self/fd` handles), and asked names that resolve elsewhere (`/bin` -> `/usr/bin`) get symlinks. So the mux runtime dir, the token file and orch's signing key don't exist inside; this completes mux-hosted-agents-design §4's test and the §2 note that the mount namespace hides the key. Landlock, seccomp and rlimits are unchanged, so nothing outside the existing roots was reachable before either.
+5. **Pins hold across the namespace.** The kernel won't bind from another mount namespace's mount, so after unshare each root is reopened by its real path and must match the pinned object's (dev, ino), or the launch is refused. A swap between check and namespace now refuses the launch instead of granting the checked directory.
+6. **cwd and status.** The agent's cwd is the bound real path (so `getcwd` works); status errors go through a handle opened before the pivot.
+7. **Code and CI.** New additive `rusty_libc::mount` module (unshare, mount, umount2, pivot_root). The confined acceptance CI job sets `kernel.apparmor_restrict_unprivileged_userns=0` on its own ephemeral runner (Ubuntu 24.04 refuses mounts in unprivileged user namespaces); no host is touched.
+8. **Order after S1.** PID namespace slice; network namespace + forwarder + `net` + model route as one unit (ask-first); overlay `mounts` after #1380 (ask-first, D257 layout); witness pieces as their inputs exist, posted as non-scoring messages (D183).
+**Why.** These namespaces need no field and break nothing that works today, while a network namespace without the gateway route would. A minimal root is the plainest way to make the socket, token and key paths absent, and it matches what Landlock already allowed. Failing closed keeps D107's rule that nothing weakens the jail silently.
+**Rejected.** Hiding only the mux dir (leaves the token and key paths visible); a network namespace gated on a `net` field in S1 (the field is ask-first and useless without the model route); a PID namespace without an init (signals kill the launcher); falling back to no namespaces when unshare fails (silent weakening).
+**Tag.** [default] · remind-me: mem_a0567aac5f9d417f9cac21b551cb41f1
+**Key.** lel:1412:s1-namespaces-without-netns
+**Superseded in part.** Item 2 (no PID namespace) by D323; item 8 (network pieces as one unit) amended by D322 (two PRs, `net` unused until S4).
+**Source.** Caller questions from the #1412 thread, 2026-11-30, and the S1 change as built; 726-sandbox-design.md §2, §9, §10, §11; D107, D180, D183, D257. Authority to start ahead of #1380: Nano, "Start on 1412", thread message `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`, 2026-11-30T14:54:15Z, posted after the thread said #1382 slice 4 waits on #1412; it lifts the card's #1318/#1380 sequencing gate for work that doesn't need #1380 and approves no §11 item. Numbered D290: main ends at D274, PR #2006 holds D275–D277 and D281, PR #2007 holds D278–D280 (checked 2026-11-30).
+
+## D286. #1414: `rusty_orch lessons` build defaults: inputs, trigger tests, data class, template, remind-me client, `lesson_written`
+
+**Decision.** Build detail for `rusty_orch lessons --task T` (599-build-plan.md §3), inside D58, D81 and D219:
+- **Inputs.** `bbp claims --task T` (D220) lists the claim ids; `bbp why --claim N` for each gives the body (`answers`, `domains`, text) and the steps. No new `bbp` verb and no direct read of the store: the host stays the only BBP reader (D220).
+- **Trigger `drop-line`.** A `Status` step into `Dropped` with `Rule::DropLine`, on a claim whose `body.answers` is set, where at least one `Evidence` step with kind `Executed` and direction `Counter` counted in that drop's epoch: appended `scoring` in that epoch, or named in a reopen step's `woke` into it. Any author. Evidence from an earlier epoch that did not count toward the drop does not fire it.
+- **Trigger `choose`.** One lesson per dropped sibling: a `Status` step into `Dropped` with `Rule::Choose` (plan §3, keyed per claim).
+- **Trigger `revert`.** `--repo-path P`, as `bbp canary` (D217). The mark's `ref` is resolved with `git rev-parse --verify <ref>^{commit}`; the revert is found with `git log --fixed-strings --grep "This reverts commit <full sha>"`; timing as D81. *The grep now only narrows candidates; the marker line and ancestry are checked (amendment item 4 below).* A ref that does not resolve is skipped and reported. The mark's `ref` is read from the action steps D288 adds to `bbp why --claim`.
+- **One lesson per (task, claim, trigger)**, whichever step fires first; `rev` is the firing step's rev.
+- **Data class.** The highest `LensConfig::domain_class` over the claim's domains, raised by the claim's stored taint in orch-store, as `lens/bbp.rs` `tainted` does. The lesson is `sensitive` when that is `DataClass::Sensitive` (D59). So the command takes the lens `--config` and `--state`.
+- **Template.** Content: `Lesson (<trigger>): task <T> claim msg:<N> "<first line of the claim text, at most 200 chars>" <sentence>. Domains: <d1, d2>.` The sentence is, per trigger: `dropped by the drop line at rev <R> with executed counter evidence msg:<ids>`; `dropped at rev <R> when a human chose another answer to question msg:<Q>`; `accepted, merged as <sha> and reverted by <sha> after <n> days`. `memory_type: learning`, `project: let-em-loose` (D219), `source: rusty_orch`; tags `lesson`, the trigger, each domain and the `lesson_key`; metadata `task`, `claim`, `trigger`, `rev`, and `lesson_key` = `lesson:<T>:<N>:<trigger>`. The key is a tag as well because remind-me's GET /api/memories filters by `tags` and `source`, not by metadata. *Key now `lesson:<T>:<I>:<N>:<trigger>` with metadata `task_instance` (amendment below).*
+- **remind-me client.** `--remind-me URL`, falling back to env `REMIND_ME_URL`; the token only from env `REMIND_ME_TOKEN`, sent as a bearer token, never a flag. https only, except http on loopback; redirects not followed. The env names and transport rules are the cloud capture hook's. Uses `rusty_http`, already an orch dependency. *Transport narrowed by D289: `rusty_http` has no TLS, so this build is http to loopback only and https waits for Q76.*
+- **`lesson_written`.** orch-store `lessons.mmap`, `LessonRecord::v1`, keyed (task, claim, trigger), holding `rev`, `memory_id: Option<String>` and `pending: bool`. The row is saved `pending` before the POST and gets the memory id after it succeeds; if saving the pending row fails, nothing is sent. A row still `pending` at the next run is never resent blind: it is looked up with `GET /api/memories?tags=<lesson_key>&source=rusty_orch&include_sensitive=1`, and if it cannot be found it is reported `unsure` and left pending. *Rows gain an `unsent` state, exact-key recovery fails closed, and unsure, unsent or failed lessons exit 1 (amendment below).*
+**Why.** These are implementation details inside the approved design. Each reuses a merged verb or pattern: `bbp claims` and `bbp why`, D217's flag, the lens taint rule, D83 and D92's write-ahead rows. Card #599's design comment says the candidate is "dropped by executed evidence", so the evidence must have counted toward the drop. Leaving a lesson unsent costs little, because lessons only inform (D81); a blind resend makes a duplicate.
+**Rejected.** A new `bbp` read verb (public API, ask-first). Reading the BBP store as a library (a second BBP reader; D220). Counter evidence from any epoch. Writing the row only after the POST (a crash then duplicates the lesson). Taking the token as a flag (it shows in the process list).
+**Tag.** [default] · remind-me: mem_4d6c6874b2c3493d87a13edfe4d104e5
+**Key.** lel:1414:lessons-build-defaults
+**Source.** let-em-loose-expert, 2026-11-30, answering the #1414 lessons build thread; 599-build-plan.md §3; D58, D59, D81, D83, D92, D217, D219, D220; card #599 design comment (2026-11-02); `orch-lens` `card.rs` `Card::from_view`, `config.rs` `domain_class`, `taint.rs`; `rusty_orch/src/lens/bbp.rs` `tainted`; `rusty_bbp::history` (action marks make no step); `changes/2026-10-26-remind-me-cloud-capture-hook.md`. Amended 2026-11-30 from the same build thread: the `lesson_key` tag and the lookup query (coordinator, from the remind-me route), and the mark source (D288). Numbered D286 (first numbered D282 when no open PR added a D entry). Renumbered 2026-11-30 from D282-D285 and Q73-Q74 (D286-D289, Q75-Q76): open PRs #2006 (D275-D277, D281, Q71-Q72), #2007 (D278-D280) and #2008 (D282) hold the numbers below; main ends at D274 and Q70 (checked 2026-11-30, dottiusmaximus source review, PR #2009 comment 7282937386).
+**Amendment (2026-11-30, [default]).** From the dottiusmaximus source review of `a38b471d` (PR #2009 comment 7282937386, posted under the `baileyrd` login; a review constraint, not a Nano decision). It changes the template and `lesson_written` bullets above:
+1. **Task-instance discriminator.** orch's ledger scopes a lesson by board (canonical BBP dir and task), but `lesson:<T>:<N>:<trigger>` named only the task, so two BBP dirs with the same task name could confirm each other's memory. The key is now `lesson:<T>:<I>:<N>:<trigger>`, where `<I>` is the 16-hex-digit FNV-1a-64 of the board string (canonical dir, NUL, task): stable per task instance, and the path is never sent. `<I>` is also metadata `task_instance`. Recovery confirms only a memory whose tags contain the exact key; two or more matches fail closed: reported `failed`, the row left pending, nothing sent.
+2. **Definitely unsent vs possibly sent.** A row is `pending` (possibly sent), `unsent` (the request provably never left: URL, connect or socket-setup failure before any request byte was written) or `written(memory id)`. An `unsent` row is sent again on the next run: saved `pending` first, then sent. A `pending` row is only ever looked up, never resent. Any error after the first request byte is "possibly sent" and leaves the row `pending`.
+3. **Exit status.** `rusty_orch lessons` exits 1 when any lesson is `unsure`, `unsent` or `failed`; an `unsent` row is retried automatically on the next run, but automation still sees it. Each line's `outcome` (`written`, `already`, `found`, `unsure`, `unsent`, `failed`, `skipped`) says which, so automation can detect unresolved rows.
+4. **A mention is not a revert** (re-review, PR #2009 comment 7283812256, also under the `baileyrd` login; a review constraint, not a Nano decision). `git log --fixed-strings --grep "This reverts commit <full sha>"` only narrows the candidates. A candidate is the revert only when both hold: its message has git's marker as a whole line, `This reverts commit <full sha>.` or, for a reverted merge commit, `This reverts commit <full sha>, reversing`; and it descends from the merge (`git merge-base --is-ancestor <merge> <candidate>`). The earliest true revert wins. A commit that only mentions the phrase is never a revert, and it does not block the real revert from being learned. The fixed-string grep matched the phrase anywhere, so a documentation commit quoting it could write a durable false lesson. Rejected: trusting the grep alone; picking the last log line.
+*Why.* The remote identity must match the ledger's scope, or recovery can mark a lesson written from another task's memory. A provably unsent request can be retried without risk of a duplicate; a possibly sent one cannot (D58, D83, D92 write-ahead). A non-zero exit makes an unresolved row visible to automation. *Rejected.* Sending the canonical path or a reversible form of it (leaks a local path). Picking one of several matches (could confirm the wrong memory). Treating every transport error as unsent (a request that reached the server would be duplicated). Exit 0 with `unsure` or `unsent` rows (automation cannot tell them from success).
+
+## D287. #1414: Nano says start the lessons build with rusty-remind-me #1632 merged but not deployed
+
+**Decision.** The lessons build (`rusty_orch lessons`, 599-build-plan.md §3) starts now, under D286's defaults. For building, D219's "built once it ships" is met by the merge of rusty-remind-me PR #452 (card #1632). Deploying it, and running lessons against the live remind-me, are separate steps that this does not approve. Where trigger 2 reads action marks from is still with Nano.
+**Why.** This is Nano's answer to the direct question, asked after he was told #1632 had merged and was not deployed.
+**Rejected.** Waiting for the deploy before building.
+**Tag.** [stated] · remind-me: mem_a7279d5b338b4503b4ef2a71eb7e5401
+**Key.** lel:1414:lessons-build-start
+**Source.** Nano, "yes", message `cmsg_014AqbZs58L565hMV2pFkCX5Wpse4jE1ZKGoJXvHpQMgSn`, thread `cmsg_014AqbZs58L565hMV2pFkCX5PE69AJuM8XMccee5BsJiwR`, 2026-11-30T14:55:34Z, answering the coordinator's "Want me to start lessons?". The coordinator relayed it, and the expert read the message. Clarifies D219; relates to D58 and D286.
+
+## D288. #1414: `claim_history` shows action marks and their results, so the revert lesson reads merge records from `bbp why --claim`
+
+**Decision.** Nano approves an additive, read-only change to `rusty_bbp::history`, shown by `bbp why --claim`. It is a public API change, like D112, with no log or schema change. Each `claim_acting` on the claim becomes a step, and so does its `claim_action_result`. The revert lesson (D81, D286) reads the mark's `ref` and outcome from these steps. [default] shape: two `Change` variants, `Acting { mark, reference }` and `ActionResult { mark, outcome }`. The result step is attached to the claim through its mark, and no wall time is shown (D81 times the revert from git). The change may ship as its own commits in the lessons PR, because the build session can push only one branch.
+**Why.** Action marks made no history step and no verb printed them, so the revert trigger had no input. A view-only step is small, has the D112 precedent, keeps the host the only BBP reader (D220), and lets every trigger be tested.
+**Rejected.** Skipping the revert lesson until something records merges. orch reading the BBP log directly as a library.
+**Tag.** [stated] · remind-me: mem_532976144d3a412b8c29c80ba4cf05fc
+**Key.** lel:1414:history-action-steps
+**Source.** Nano tapped option A, "Add merge steps to bbp why" ("A small read-only PR makes bbp's claim history show each merge record. Then the revert lesson gets built and tested."), on decision card `cmsg_014AqbZs58L565hMV2pFkCX5V6gCmbCdvdN8Fz6Rfbugw7` ("How should lessons read a claim's merge record for the revert trigger?") in thread `cmsg_014AqbZs58L565hMV2pFkCX5PE69AJuM8XMccee5BsJiwR`, 2026-11-30T15:00:47Z (tap message `cmsg_014AqbZs58L565hMV2pFkCX5Sw2Yx4ME6Eufv4ze93JWr2`). The coordinator relayed it, and the expert read the card and the tap. Answers the expert's trigger-2 escalation; relates to D58, D81, D112, D220, D286.
+
+## D289. #1414: the lessons remind-me client is http to loopback only for now; https waits for an ask-first dependency change
+
+**Decision.** The `rusty_orch lessons` remind-me client (D286) speaks plain http to a loopback address only, over `rusty_http`'s sync TCP adapter, behind the client trait. An `https` URL, or http to a non-loopback host, is refused before any request with a clear error saying https is not built yet. Redirects are still not followed and the token rules in D286 stand. Supporting https means adding the first-party `crates/libs/net/rusty_tls` (rustls 0.23 and ring) to rusty_orch, running `rusty_http` over `rusty_tls::client::TlsStream`. That is a dependency change, on the ask-first list, and is Q76: it is asked with the step that runs lessons against the live remind-me, which D287 already keeps separate.
+
+**Why.** D286 assumed `rusty_http` gave https; it is sans-IO plus a plain-TCP adapter, and nothing in rusty_orch's dependency tree does TLS (`millboard.rs` and `orch-openai` also refuse anything but plain http). Loopback-only needs no new dependency, nothing in this build talks to the live remind-me, and behind the trait https is a small later change. This narrows a `[default]` the expert set (D286), not a `[stated]` or `[agreed]` entry.
+
+**Rejected.** Adding `rusty_tls` to rusty_orch in the lessons PR (a dependency change without Nano's yes; it also pulls rustls and ring into the orch binary). Allowing plain http to non-loopback hosts (sends the bearer token in clear, against the cloud capture hook's transport rule).
+
+**Tag.** [default] · remind-me: mem_1333eb3592964a1499c5e31291969a40
+
+**Key.** lel:1414:remind-me-client-transport
+
+**Source.** let-em-loose-expert, 2026-11-30, answering the #1414 lessons build thread (branch `claude/project-thread-rg5d8s`); D286, D287; `LEL/SPEC.md` § Constraints (ask first: dependency or toolchain bumps); `crates/apps/rusty_orch/crates/rusty_orch/Cargo.toml` and `orch-openai/Cargo.toml` (depend on `rusty_http`, none on `rusty_tls`). Narrows D286's remind-me client bullet. Numbered D289 (first numbered D285). Renumbered 2026-11-30 from D282-D285 and Q73-Q74 (D286-D289, Q75-Q76): open PRs #2006 (D275-D277, D281, Q71-Q72), #2007 (D278-D280) and #2008 (D282) hold the numbers below; main ends at D274 and Q70 (checked 2026-11-30, dottiusmaximus source review, PR #2009 comment 7282937386). Amended 2026-11-30 by the same review: item 3 of the client below.
+
+**Amendment (2026-11-30, [default]).** From the same dottiusmaximus source review (PR #2009 comment 7282937386; a review constraint, not a Nano decision). The transport rules above stand, and the client now classifies its errors for D286's amendment:
+1. A refused URL (https, or http to a non-loopback host), a connect failure, or a socket-setup failure before any request byte is written is **unsent**. The row is marked `unsent` and is sent again on the next run, saved `pending` first.
+2. Any error after the first request byte is written (write, read, timeout, a response that does not parse) is **possibly sent**: the row stays `pending` and is only looked up later, never resent.
+3. The lookup confirms only a memory tagged with the exact `lesson:<T>:<I>:<N>:<trigger>` key; several matches are `failed`, fail closed. An `unsure`, `unsent` or `failed` lesson makes `rusty_orch lessons` exit 1.
+*Why.* Only the client knows whether a request byte left; making that the unsent line keeps write-ahead protection and never retries after a possible send.
+
+## D298. #1382 slice 4 splits: 4a gateway/token end-to-end in a test-only `crates/tools/lel_e2e` now; 4b jailed toy agent and egress after #1412
+
+**Decision.** Slice 4 of `1382-token-slices.md` is built in two PRs. **4a (now):** a new test-only crate `crates/tools/lel_e2e` (`[package.metadata.rusty_mill] layer = "tools"`, like `crates/tools/lel_treegen`; `publish = false`; no library code) with `orch-token`, `agentgateway` and `rusty_orch` (orch's builder token path) as dev-dependencies, so neither side imports the other (D102). Its tests start the real gateway in-process with `jwtAuth` (a file JWKS built from `orch_token::jwk`, issuer `lel-orch@<host>` as `orch-token` sets it and 726-sandbox-design.md §2 fixes it, audiences `["lel-gateway"]`) and `lelPolicy` (a builder lens policy and `revoked`, D249) in front of a stdio mock MCP target, mint through orch's own `builder::token::mint_for` and token guard, and assert that an orch-minted token reaches its lens tools and no others, and that no token, a foreign key, an expired token, a stale policy digest, a gateway for another audience and a token revoked when its session ends are refused. It reuses agentgateway's `tests/common` helpers and `examples/mock_mcp_server.rs` by path (`#[path]`, `[[example]] path =`), not by copying. **4b (after #1412's egress, PR #2013, merges):** the same crate adds the toy agent in `lel-jail` with `net` and proves a direct connection to any other address fails (§9.4). 4b is the card's "Done when"; 4a does not close #1382.
+**Why.** Sequencing inside the approved slice plan (D180, D209, D212): #1375 to #1379 are Done (card #1382 comment, 2026-11-28), so only #1412's egress is missing, and only the jail half needs it. 4a proves the D-b shared contract (orch mints, gateway checks) end to end, which no test does today: gateway tests hand-roll RS256 tokens and `orch-token` tests decode with `jsonwebtoken` only. The tools layer is forced by `.github/scripts/check_workspace_layers.py`, which refuses cross-family apps dependencies, dev-dependencies included. Both dependencies are workspace members, so no new package enters the lock file.
+**Rejected.** Waiting for #2013 before any slice 4 work (leaves the contract untested for no reason). Stacking 4a on the unmerged #2013/#2012/#2008 drafts owned by another thread. Placing the crate under `crates/apps/rusty_orch/crates/` (fails the layer check). Copying the gateway's test helpers and mock server (drift).
+**Tag.** [default] · remind-me: mem_392a4e05e4554d599dfb38557b40f6df
+**Key.** lel:1382:e2e-slice4-split
+**Source.** Let Em Loose expert, 2026-11-30, answering the #1382 build thread's slice 4 question; `1382-token-slices.md` §2 item 4; `726-sandbox-design.md` §2 (`iss` = `lel-orch@<host>`); `orch-token/src/lib.rs` (`issuer: format!("lel-orch@{host}")`). Slice 4 is security-sensitive and still gets independent review (slice plan §2). Numbered D298 because D290 to D297 are taken on open PRs (#2006, #2013, #2015).
+
+## D299. #1456: the Survey lens is an optional `survey` config entry; when configured, `lens run` runs one Survey pass per task before the ordinary passes (amended by D302)
+
+**Decision.** The lens config takes an optional top-level `"survey": {"id", "prompt", "providers", "max_claims", "collect"}`, like D99's `alien` entry, instead of a lens `kind` key (GOLDFISH-REVIEW M6). Its id is its own BBP role and may not be an ordinary lens's id. Its calls use read-only tools, so its providers must be CLI ones. A cloud provider reads only the filtered view. When the entry is configured, `lens run` runs one Survey pass on every task before the ordinary passes; there is no `--survey` flag. The pass always seeds the intent-line claims, and adds base-behaviour claims when the task's frozen profile set names a `baseline` (`bbp open --base`, D62) (D300, D302). It runs once per task, judged from BBP with no orch-store record: a rerun posts only for intent lines that have no survey claim yet, and base-behaviour claims only when the task has none. `collect` is the argv of the read-only test-listing command that the seed-task seal runs (D305), with a `{path}` placeholder for one test file or `tests/frozen`, for Rust a wrapper running `cargo test --test <target> -- --list` for the file's target. It prints one test id per line, and it is required when `survey` is present. It is distinct from the seed task's compile-only `build-tests` runner profile (clarified 2026-11-30 after PR #2006 review). Under D303 the pass runs in the seed task. A real task whose `baseline` is a sealed seed commit runs none, because its lines are covered there. Its calls go through the meter, the task ceilings and the breaker like any lens call.
+**Why.** This is a layout choice inside the approved Survey kind (D62) and PLAN PR 2. A runner pass outside the scheduler follows D78/D99 and avoids a `lens_states` schema tag. Deriving "already surveyed" from BBP adds no store schema and is the most reversible option. Enabling by config, not a flag, matches D302's "runs on every task"; per-line resumption keeps a crashed pass from leaving intent lines unseeded for good.
+**Rejected.** A lens `kind` key, which mixes Survey into the scheduler. An orch-store survey marker. A `--survey` flag that is off by default. Brownfield-only runs, as first drafted (D302 chose every task). Skipping the whole pass once any survey claim exists.
+**Tag.** [default] · remind-me: mem_5f2c41d3b2f24b3fba3db6db3ef3a827
+**Key.** lel:1456:survey-runner-pass
+**Amended.** Providers: narrowed by D313 (intent-line call may be local; base call CLI only).
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D62, D78, D99, D138, 598-build/PLAN.md PR 2, GOLDFISH-REVIEW M6, `orch-lens/src/config.rs` LENS_KEYS. Amended the same day after Nano's D302.
+
+## D300. #1456: Survey claims are ordinary `tests`-domain claims with no `answers`: one per intent line (uncapped) plus base-behaviour claims capped by `max_claims` (default 10); accepted like any claim (amended by D302)
+
+**Decision.** Each Survey post is one claim with no `answers`. Survey posts no evidence. Origin is shown by the author role, with no new field. There are two sorts (D302):
+1. **Intent-line claims, every task.** Exactly one per `always`/`never`/`example`/target line of the frozen intent, the line identity D178 uses (`600-builder-session-design.md` §3). `domains` are `tests` plus the line's domain, `reversible` is set per line, and `refs` name the brief and the line. They are not capped: the frozen, human-written intent already bounds them, and a cap would drop intent lines silently. A line the reply leaves out or doubles is logged, and the next run fills it (D299).
+2. **Base-behaviour claims, only with a `baseline`.** Each states one observable behaviour of the base at the `baseline` commit. `domains` are `tests` plus the code-area domain, and `refs` hold the file refs (D149). They are capped by `max_claims` (default 10): a reply past it keeps the first ten and logs the rest.
+
+So a task's Survey total is at most its intent lines plus `max_claims`. The claims are scored by the review lenses like any claim, and the author never reviews them (D34). Their characterisation tests arrive as builder candidates on those `tests` claims, under the protected-path exemption and the non-author support rule (addendum § Protected test paths; D37). Nano sees them only through the existing escalation rules.
+**Why.** BBP's `answers` is optional (addendum Records), so no BBP change is needed. The `tests` claim path is the one PLAN PR 2 names. The intent bounds its own seed count; the base survey is open-ended, so a config cap bounds its spend.
+**Rejected.** A new claim field or BBP schema bump. Survey writing test files itself (lenses post only claims and evidence). Special Nano acceptance for Survey claims. One shared cap of "intent lines + 10": same total, but a long reply of base claims could crowd out intent lines.
+**Tag.** [default] · remind-me: mem_1873175c117746b3807f224e06f45819
+**Key.** lel:1456:survey-claim-shape
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D34, D37, D149, D178, `600-builder-session-design.md` §3, `bbp-claims-addendum.md` Records and § Protected test paths, 598-build/PLAN.md PR 2. Amended the same day after Nano's D302.
+
+## D301. #1456: the Intent lens is a CLI suggestion, `rusty_orch lens intent`, that prints a `bbp human intent` line and posts nothing
+
+**Decision.** `rusty_orch lens intent --dir D --task T --draft FILE` reads the current brief, the draft brief at FILE and the task's claim lines, asks the configured Intent lens once, and prints a suggested `bbp human intent --brief FILE --claims … --domains …` line (comma-separated lists, PLAN B4). It posts nothing to BBP, the inbox or the board. Its prefix is raw, like D99. Its providers must clear the context class (the highest class of the claims shown), and its call goes through the task's meter and ceilings. Nano confirms `affects` by running or editing the printed command, which keeps `intent_revised` a human operation (D59).
+**Why.** S11 in the adopted PLAN v1: a suggestion is neither a claim nor evidence, so it has no BBP channel. Printing only is the most reversible option.
+**Rejected.** Posting the suggestion to BBP. Showing it in the Mill Board inbox (new board API, ask-first; Q71). Applying `affects` automatically.
+**Tag.** [default] · remind-me: mem_4696886f11b647cfb4592780c065ee6f
+**Key.** lel:1456:intent-cli-suggestion
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 design thread. D59, D62, D86, D99, 598-build/PLAN.md PR 3 and v1 S11, GOLDFISH-REVIEW S11.
+
+## D302. #1456: Survey seeds both: one claim per intent line on every task, plus base-behaviour claims when a baseline exists
+
+**Decision.** Nano chose option a) for the greenfield-seed question: the Survey lens runs on every task. It posts one claim per intent line, plus base-behaviour claims when a `baseline` exists. Survey therefore carries the seed step of the approved #600 design (D66, `600-builder-session-design.md` §3), so no third lens is added. The Intent lens stays a CLI suggestion that posts nothing (D301). This amends D299 (the trigger becomes every task) and D300 (the intent-line claim sort). His words do not settle how the `suite:*` tests, which #600 §2 freezes at open, come from claims posted after open; that is Q72. The #1456 design as a whole still needs his approval (D25).
+**Why.** It keeps D66's approved seed step without a third lens, using the existing `tests` claim path (the card's recommendation reason).
+**Rejected.** b) Survey brownfield only, as the card first said, with #600's intent-line seed and `suite:*` moved to a new card. c) The Intent lens gains a posting role and seeds greenfield, while Survey stays brownfield.
+**Tag.** [stated] · remind-me: mem_39d4a1c420394445a2df129e839bb0f3
+**Key.** lel:1456:survey-seeds-both
+**Source.** Nano tapped option A "Survey seeds both" ("Survey runs on every task: one claim per intent line, plus base-behaviour claims when a baseline exists.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX57Vz2HgaiYQFrsu8mNVEAh5` ("Which lens seeds greenfield intent-line claims for #600?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX5WXtJCFqP8XJgPUuwmwDPWX` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251), at 2026-11-30T15:03:46Z. Read by the expert. Amends D299 and D300; relates to D66, D301. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D303. #1456 / Q72: red greenfield seed tests are written and accepted in a separate seed task before the real one; `--base` skips those profiles
+
+**Decision.** Nano chose option a) on how red greenfield seed tests reach the frozen suite. The tests are written and accepted in a seed task opened before the real task. They then sit in the real task's `baseline`, so they are frozen at open, as #600 §2 (D66) says, and §2 needs no amendment. D30 (Failing runs block) is unchanged. The real task's `bbp open --base` must skip the profiles that run those tests, because they are red until the feature exists. That exclusion is accepted in principle. Its exact CLI and baseline-report shape is a host public API change, and it still needs his approval with the #1456 design (D25). How the seal proves tests were collected (orch-run collection or a report count) stays open in Q72.
+**Why.** It keeps D30 and #600's frozen-at-open rule intact; only the `--base` check needs a narrow exclusion (the card's recommendation reason).
+**Rejected.** b) An addendum change so that a tests-only candidate is not blocked by failures in files it adds. That would partly reverse D30 and change a BBP rule.
+**Tag.** [stated] · remind-me: mem_34fc485ec5f442da89b80beb4c02d0c1
+**Key.** lel:1456:seed-task-for-red-tests
+**Source.** Nano tapped option A "Separate seed task" ("Seed tests are written and accepted in a task before the real one, so they are frozen at open as #600 says; --base must skip those profiles.") on decision card `cmsg_014AqbZs58L565hMV2pFkCX5LCJH8EVSipkxAzX8aHvraR` ("How should red greenfield seed tests get into the frozen suite (Q72)?"), in the thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`. The platform's tap record `cmsg_014AqbZs58L565hMV2pFkCX58aZFP9EVaoGeHtLtiFmxFh` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D251 and D302), at 2026-11-30T15:44:46Z. Read by the expert. Answers part of Q72; relates to D30, D66, D86, D302. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D304. #1456: the Survey and Intent lens design is approved as written, including a seed task for every real task, `bbp open --baseline-skip` and `rusty_orch lens seal`
+
+**Decision.** Nano approved `1456-survey-intent-lenses-design.md` (PR #2006) as written. This satisfies D25, and the build may start in its slices. The approval covers:
+1. Reading D302: every real task gets a seed task first (D303). Survey runs in the seed task, and the real task runs no Survey pass.
+2. A host public API change: `bbp open --base REF --baseline-skip <profiles>`. It may skip only seed-test profiles whose paths are protected test paths. The baseline report lists the skipped profiles, so they fall under `baseline_digest`. Build profiles and `suite:base` must still pass.
+3. A new command, `rusty_orch lens seal`. It re-runs the seal check, writes one commit (`baseline` plus the manifest's diffs) on `seed/<task>` in the experiment repo, checks the commit against the sealed manifest, and prints its id.
+4. The defaults D299 to D301 as amended, and the `lens intent` surface.
+
+Review and merge rules, paid-run gates (D134) and deployment authorisation are unchanged.
+**Why.** No BBP schema change. Intent only prints a suggestion. Survey's claims are reviewed like any claim. The two commands are the smallest way to build the seed task Nano chose.
+**Rejected.** None put to him beyond D302's and D303's alternatives.
+**Tag.** [stated] · remind-me: mem_413b208364134376b7eaf8e900eb3484
+**Key.** lel:1456:design-approved
+**Source.** Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D305. #1456 / Q72: the seal proves collected tests by orch running `survey.collect` itself
+
+**Decision.** The seed-task seal proves that each accepted Survey claim has at least one collected test. orch runs the `survey.collect` command itself (D299), read-only and sandboxed on the seal tree, as it runs alien probes (D96). The listing must show at least one test from each accepted claim's files. Ids are bound to claims by file, through each candidate's own diffs; the mechanism and its fail-closed cases are in `1456-survey-intent-lenses-design.md` § Seed task, step 3.4 (clarified after PR #2006 review; the decision is unchanged). No BBP schema change. Accepted trade-off: the runner does not vouch for the listing. A `collected` count in the runner's `ProfileResult` may be added later if that matters. Closes Q72.
+**Why.** `ProfileResult` holds only `name`, `exit_code` and `failed`, so a runner report cannot tell a zero-test run from a pass. orch is the gatekeeper, and this needs no schema change.
+**Rejected.** b) A `collected` count in the runner's report (BBP schema change), for now.
+**Tag.** [stated] · remind-me: mem_6628b386ecfc441896272edcd8e4db2e
+**Key.** lel:1456:q72-orch-run-collection
+**Source.** Same exchange as D304, item 3 of the recommendation. Nano, thread "Design Survey and Intent lenses" `cmsg_014AqbZs58L565hMV2pFkCX5Fd5UVGzwSvVGEZFFjNVDrs`: he asked "what do you recommend" (`cmsg_014AqbZs58L565hMV2pFkCX5G7GPSLH44PyqCNUz8uGK8h`, 2026-11-30T17:41:23Z). The coordinator recommended approving all three: the whole design, including every real task getting a seed task; both commands; and Q72 option a (`cmsg_014AqbZs58L565hMV2pFkCX5JdTp3p4Aijty2hbj31h1ef`). Nano replied "Concur" (`cmsg_014AqbZs58L565hMV2pFkCX56JGkVk9DeAGqyCkpTiWUQ4`, 2026-11-30T17:41:32Z, author `user_017VLiNhKozoDrKfnzzxWqhg`). Read by the expert. PR #2006 comment 7286713614 (login `baileyrd`, 2026-11-30T17:42:11Z) carries the matching text "Approved: the #1456 design as written, including bbp open --baseline-skip, rusty_orch lens seal, and every real task getting a seed task. Q72: orch-run collection (option a)."; under the shared login it is a pointer only, and the thread message is the proof. Numbered at merge (`lel_decisions.py stamp`, #2011).
+
+## D306. #1456: a re-seed inherits evidence for unchanged intent lines from an authenticated parent seal; changed and removed lines' tests go to Nano through `base_test_changed`
+
+**Decision.** This is the re-seed after an intent revision, inside D304's approved seed-task design.
+1. **Parent.** The new seed task opens on the old seed commit. `lens seal` writes the seed task id as a commit trailer. orch authenticates the parent by recomputing its seal from that task's BBP log and requiring its manifest to equal the new `baseline`'s protected tree. With no match there is no parent, and every line needs fresh evidence.
+2. **Lines,** compared by their canonical record `(section, D178 id, text)`, the section being the brief heading (`always`, `never`, `example`, `target`). The section sits beside the D178 id, so D178 references are unchanged. A line whose section or text changed is a changed line and inherits nothing:
+   - An unchanged line inherits the parent's evidence triples if every `(file, id)` is still in the new full listing. Survey posts no claim for it, which refines D300's "one per line" for a re-seed.
+   - Added and changed lines get fresh claims with at least one new id. A changed line's candidate must delete or rewrite the old text's tests.
+   - A removed line gets one retirement claim, whose candidate deletes its tests.
+   - The parent's accepted base-behaviour claims are inherited the same way, by claim id and text, if every `(file, id)` is still listed; their tests are not orphans, and Survey posts no new base-behaviour claims on that re-seed. Dropping one takes a `reversible: false` retirement claim; an inherited id gone without one fails the seal.
+3. **Nano's gate.** Changing or deleting tests at the seed task's base is refused `base_test_changed` unless the claim is `reversible: false` (D86). So changed-line and retirement claims are posted `reversible: false`, and C-R6 sends them to Nano.
+4. **Orphans.** A full-listing id that a seal in the chain added and that is now evidence for no current line or accepted or inherited base-behaviour claim is an orphan and blocks the seal. Ids under `tests/frozen/**` at the first seed task's `baseline` are recorded as `pre_existing`, inherited by re-seeds, need no claim, and must stay listed.
+**Why.** Without inheritance, a re-seed could not meet step 3.4's new-id rule for unchanged lines, and the tests of changed or removed lines would stay in the suite. The recompute needs no stored state or schema, and `base_test_changed` already routes test removal to Nano.
+**Rejected.** Re-claiming every line on a re-seed, which fails the new-id rule. Trusting the commit trailer alone, which anyone with repo write could forge. Deleting old tests without Nano.
+**Tag.** [default] · remind-me: mem_261140d69ff04f8eb756be9e0d882dea
+**Key.** lel:1456:reseed-inheritance
+**Source.** let-em-loose-expert, 2026-11-30, for the #1456 thread, answering Codex's P2 finding on PR #2006 head 1f763e2be. D86, D178, D300, D303, D304, D305, addendum C-R6. Numbered at merge (`lel_decisions.py stamp`, #2011). Amended 2026-11-30 after the PR #2006 source review (comment 7289381871): lines and the admission fallback compare section as well as id and text. Amended again after Codex finding 4744437084: accepted base-behaviour evidence is inherited too.
+
+## D307. #596 value score weights for stakes and reversibility
+
+**Decision.** In the #596 value score, stakes weigh Low 1, Medium 2, High 4, and reversibility weighs reversible 1, irreversible 2, as named constants in orch-lens. They may change during Phase A (shadow) and are frozen before the Phase B paired runs.
+**Why.** Card #596 names the terms but not their weights. Reusing D29's stakes scaling (budgets 8/16/32, doubled if irreversible) keeps one stakes ratio across budget and score. Freezing before Phase B keeps D36's rule pre-registered.
+**Rejected.** Low 1 / Medium 2 / High 3 (a second, unrelated stakes ratio).
+**Tag.** [default] · remind-me: mem_96addcd8e867479aa45ade161c9584bd
+**Key.** lel:596:value-weights
+**Source.** Card #596 design v0 comment (2026-11-02), now `596-value-scheduling-design.md`; D29; D36. First recorded 2026-11-04 on the #596 slice-1 branch (`claude/project-thread-cqdt2f`, closed PR #1484), which never reached main; restored 2026-11-30 when #596 was unparked, under the same number, which main had left unused.
+
+## D308. #596 cost counts pending runs from orch's in-flight jobs
+
+**Decision.** The score's cost is 1 + the claim's in-flight jobs in orch's scheduler state (`State.in_flight` entries for that claim) + 3 if nothing is built yet (the claim has no current candidate: `orch_lens::card::Card::current` is `None`, which orch-lens already copies from `ClaimView::current`; no new field). The "pending runs" term is kept and read from orch, not from BBP. A question (`orch_lens::schedule::is_question`: domain `question`, no `answers`) never pays the +3: no candidate ever names a question, so it would always count as unbuilt and its proposal jobs, which create the candidates, would rank below built claims. The in-flight term is 0 while `round` runs jobs one at a time; it starts counting once jobs run concurrently. (Amended 2026-11-04 after a fresh-context review; reworded 2026-11-30 for the `Card::current` field on main.)
+**Why.** `ClaimView` has no pending-run count and D36 forbids a BBP change, but orch already knows what it has in flight on each claim, which is what the term guards against: piling effort onto a claim already being checked.
+**Rejected.** Dropping the term until BBP exposes it (changes the approved formula). Adding a count to `ClaimView` (BBP change, against D36).
+**Tag.** [default] · remind-me: mem_56219e7c93dc40749a9a7d5b1176bcc4
+**Key.** lel:596:pending-runs-cost
+**Source.** Card #596 design v0 comment (2026-11-02), now `596-value-scheduling-design.md`; D36; `crates/apps/rusty_orch/crates/orch-lens/src/schedule.rs` (`State.in_flight`, `is_question`); `crates/apps/rusty_orch/crates/orch-lens/src/card.rs` (`Card::current`). First recorded 2026-11-04 on the closed PR #1484 branch; restored 2026-11-30.
+
+## D309. #596 schema and API items are approved
+
+**Decision.** Nano approved the #596 design's "Needs approval" list: the orch-lens `Policy` trait and its config; orch-store question and shadow records; the `--policy` and `--shadow` flags and `rusty_orch lens shadow`; the experiment intents and holdouts in Factory. The exact orch-store record shapes are those in the design. The design file was lost from project files and is rebuilt in the repo from card #596's comments; the slice that adds the records checks its shapes against this list and the rebuilt design.
+**Why.** Design first on every card (D25); clears the ask-first schema/API gate for the #596 build. It authorises no paid run (D38, D134).
+**Rejected.** None recorded.
+**Tag.** [stated] · remind-me: mem_f4df31cb57b840bc8f88e140b13ba3cc
+**Key.** lel:596:schema-api-approved
+**Source.** Card #596 comments recording Nano's review: the status comment of 2026-11-02 20:40Z ("Design and Phase B intents are approved") and the Phase B approved-edits comment (2026-11-02); the approved list is in the card's design v0 comment (2026-11-02). Pointer: mem_f4df31cb57b840bc8f88e140b13ba3cc ("Approved APIs: Policy trait, orch-store question+shadow records, --policy/--shadow, rusty_orch lens shadow, intents+holdouts in Factory"). Rebuilt in the repo (D94) as `596-value-scheduling-design.md` and `596-phase-b-intents.md` from those three comments plus D36, D38 and D57. First recorded 2026-11-04 on the closed PR #1484 branch; restored 2026-11-30.
+
+## D310. #596 value-driven scheduling unparked; work resumes on the approved design
+
+**Decision.** #596 is unparked, ending Nano's parking of 2026-11-04 ("park this"; remind-me mem_ca68359314634c01b1b6d1f2f07b2263). Work resumes on the approved design (D36, D38, D57, D309): slice 1 (value score and `Policy` seam) is ported from the closed PR #1484 onto main as PR #2022, then the shell flags and records, then "the board asks"; fork-and-collapse waits for #1318. Unparking approves no new design and no spend: a deviation from the approved design goes back to Nano (D25), and Phase B paid runs need his fresh OK (D38 as corrected, D134). The card's `parked` tag is stale until the board is updated.
+**Why.** The coordinator listed #596 as held because it was parked and asked whether to start it anyway; Nano answered "start all three".
+**Rejected.** Keeping #596 parked.
+**Tag.** [stated] · remind-me: mem_ea35988808894d08b1059f4512a93307
+**Key.** lel:596:unparked
+**Source.** Coordinator project-chat post `cmsg_014AqbZs58L565hMV2pFkCX5KgFF2mcK5dSVbjbcj4HUtp` (2026-11-30T19:06:47Z, agent): "#596 is tagged parked, from your earlier parking. #1397 is tagged needs-nano. #1354 is a migration, and my notes say to ask you first. Tell me if you want any of the last three started anyway." Nano's next project-chat message `cmsg_014AqbZs58L565hMV2pFkCX5LbvH2fUgJGR6F9zdXzqDGg` (2026-11-30T19:09:37Z, author Nano): "start all three". It is a separate message, not a threaded reply, so the link is adjacency; the expert read both bodies. #1397 and #1354 are not Let Em Loose decisions and are not recorded here.
+
+## D311. #1456: Survey intent-line ids, line refs and reply shape
+
+**Decision.** Build detail inside D299, D300 and D304, for slices 1-2.
+1. **Lines.** The intent lines are each list item under `always`, `never` and `examples` (`example` is the same section; an intent with both keys is refused), and each `key: value` entry under `targets`. These fail closed, quoting the line: a recognised key with an inline value after the colon; any other line shape inside those blocks; and the same normalized text in two different sections. The same text twice in one section is one line, and it is logged. A line's D178 id is its text as `untested::normal` gives it, and D178's own uses (the untested map) keep it. Survey's coverage key is (section, text), and the seal records each line's section. A section move is a new coverage key, so a re-seed (D306) treats it as one line removed and one added, and evidence never crosses sections.
+2. **Line refs.** The prompt numbers the lines, and the reply names each line by number. The shell posts the claim with refs = [`art:<current brief>#line/<sha256 hex of "<section>/<text>">`]; BBP fragments are opaque, at most 128 characters. The claim's text is only the behaviour. A line is covered for the once-per-task check if any claim by the survey role refs a brief artifact with that fragment, in any state.
+3. **Domains.** The model gives one domain per claim, checked by the BBP domain rule. The shell adds `tests` and removes duplicates. Base-behaviour claims work the same way.
+4. **Reply.** The reply is `{"lines": [{"line": N, "text", "domain", "stakes", "reversible"}], "base": [{"text", "domain", "files": [paths], "stakes", "reversible"}]}`, parsed by `orch-lens::survey`, not `post.rs`. A base claim's refs are the brief artifact plus `art:<brief>#base/<path>` for each of its 1 to 4 files. Each file must exist at `baseline`, and a fragment over 128 characters is dropped. A claim left with no valid file is dropped and logged.
+5. **Stakes and reversible** are the model's choice per claim, validated as in `post.rs`. D306's changed-line and retirement claims are always `reversible: false`.
+**Why.** BBP refs name only artifacts and messages, but an artifact ref takes an opaque fragment. A hashed line id in a ref built by the shell lets the once-per-task check run from BBP alone, with no schema change. A line number is less brittle than asking the model to echo the text. D178's text identity is what the existing code uses.
+**Rejected.** A text marker such as `intent: <line> ::`, which uses up the 500-character limit and depends on the model copying the text exactly. Text-only coverage keys, which let evidence cross a section move (PR #2023 review). Reusing `post.rs` with MAX_POSTS 6. Naming base files only in the text.
+**Tag.** [default] · remind-me: mem_690c1e838792425a8b2778413659b007
+**Key.** lel:1456:survey-line-ids-and-reply
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build questions 1-5. D178, D299, D300, D306; `untested.rs`, `post.rs`, `rusty_bbp/src/record.rs` (`Ref::Art` fragment); `bbp-v0.5-implementation-spec.md` R4. The design's "(D149)" for file refs is a mis-citation. Amended 2026-11-30 after PR #2023 review comment 7289381369.
+
+## D312. #1456: the Intent lens config entry
+
+**Decision.** The lens config takes an optional top-level `"intent": {"id", "prompt", "providers"}`, shaped like D99's `alien` entry. Its id must differ from every ordinary lens id and from the survey and alien ids. It uses no tools, so any provider kind is allowed; each call still checks provider classes against the highest class of the claims shown (D301). `lens intent` refuses with a clear error when the entry is absent.
+**Amended.** 2026-11-30 (PR #2026): "any provider kind is allowed" now reads: every provider in `intent.providers` must have an adapter that can enforce a tool-less call (the capability in D329), and config load refuses any other, naming it. It is refused rather than skipped, as Survey does, because the Intent lens has no tool-using call to keep such a provider for.
+**Clarified.** 2026-11-30 (PR #2026, Codex P2): `lens intent` reads through the intent role's own `bbp mcp` session, so the role filter and taints apply (D98, D138). Its `read` and `get_artifact` calls are charged to the task under R11 like any lens read, even when the provider call then fails. "Posts nothing" (D301) means no claim, evidence or other message, not no log events. A non-mutating replay read such as `bbp claims` was rejected because it has no role filter.
+**Why.** D301 names "the configured Intent lens" but gives no shape. Reusing alien's shape is the smallest change and the easiest to reverse.
+**Rejected.** A lens `kind` key. Reusing the survey entry.
+**Tag.** [default] · remind-me: mem_cb2fede3499e469aa947f35b5c7d6a13
+**Key.** lel:1456:intent-lens-config
+**Source.** let-em-loose-expert, 2026-11-30, #1456 build question 7. D99, D301, orch-lens `config.rs`.
+
+## D313. #1456: Survey's intent-line call may use local providers; the base-behaviour call stays CLI only (narrows D299)
+
+**Decision.** Nano chose option b) on which providers Survey may use. The Survey pass makes two calls:
+1. **Intent-line call.** It reads only the frozen brief and uses no tools. It may use every provider in `survey.providers` that is cleared for the context class, local `openai-http` ones included, in list order.
+2. **Base-behaviour call** (only with a `baseline`). It reads the base tree with read-only tools, so it uses only the CLI providers in the list. If there is a `baseline` and the list has no CLI provider, the base call is skipped and logged. The task then has no base claims, so a later run with a CLI provider posts them (D299's once-per-task rule). Config load accepts any provider kind in `survey.providers`, because a config with only local providers is valid when there is no baseline.
+This narrows D299's rule that Survey's providers must be CLI ones (approved with the design in D304). Nothing else in D299 changes. Each CLI (cloud) call still needs Nano's yes under D134.
+**Why.** It matches the design's "Default providers are local" and D134's limit on paid calls. CLI providers are needed only where tools are used (the option's reason on the card).
+**Rejected.** a) CLI only, as D299 said, which would make every Survey pass a cloud call waiting on a paid-call yes.
+**Tag.** [stated] · remind-me: mem_be8406f450d64ef598b6f515088182ca
+**Key.** lel:1456:survey-provider-split
+**Source.** Nano tapped option B "Split: brief-only call may be local" ("The intent-line call (brief only) may use local models; the base-behaviour call with read-only tools stays CLI only.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4PX7tEY166Qv2t1k7129U3u` ("Which providers may the Survey lens use for intent-line seeding?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE4GM8xyox4zXHERSmPVNvhV5` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:15:16Z. Read by the expert. Narrows D299; relates to D134, D304, D311.
+
+## D321. #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login; ends D166's exception
+
+**Decision.** Nano chose "Yes, as designed" on the #1412 card "Allow gateway-only egress for jails, with the gateway holding your Claude login?". Its consequence: "New jail.json net field, the gateway holds the login, plus one live-token spike to prove subscription OAuth works through the proxy." So 726-sandbox-design.md §9.4 and §9.5 go ahead: the jail's network namespace has loopback only and a host-side forwarder reaches only the gateway; model traffic goes through the gateway's LLM pillar (`agentgateway-llm`) with the CLI's base URL pointed at it; the gateway holds the provider login, and D166's read-only `~/.claude` root goes away when the model route lands, as D166 says it must (D101 back in force). This settles the §11 public-API item for the `net` field and the §11 credentials item in principle (the gateway holds and forwards the login). It approves one live-token spike, run by Nano, before the model route is relied on. It does not approve gateway deployment, other host writes on BaileyAi, or the `mounts` field; those stay ask-first (§11). CI, review by `dottiusmaximus` and the merge rules still apply.
+**Why.** It is the approved design (§9.4, §9.5); the spike is its only live-token step and settles the §9.5 risk.
+**Rejected.** Keeping D166's read-only `~/.claude` and letting the forwarder also reach api.anthropic.com (departs from the design); deferring network isolation (jails keep internet egress).
+**Tag.** [stated] · remind-me: mem_763dd8f99cd74187b6a3acd4c471aeee
+**Key.** lel:1412:gateway-only-egress-provider-login
+**Source.** Nano, tap on option 0 "Yes, as designed", decision card `cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN` in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; tap record `cmsg_014AqbZs58L565hMV2pFkCX5SGZMkQre6diNgJJsCsVEv2`, 2026-11-30T15:45:20Z, `chosen_by` Nano's user id (the same id as his "Start on 1412", `cmsg_014AqbZs58L565hMV2pFkCX5GxAGorPxsTUFcwKoPWJLTr`). Ends D166; follows D101, D107, D290; 726-sandbox-design.md §9.4, §9.5, §11. Pending id, numbered at merge (#2011).
+
+## D322. #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4
+
+**Decision.** Implementation of D321's network half, shipped before the model route (S4):
+1. **Field.** `jail.json` gains `"net": {"gateway": "<ip>:<port>", "listen": <port>}`, `deny_unknown_fields`. `gateway` is a literal socket address (IPv4 or IPv6), never a hostname, so the forwarder has exactly one destination and does no DNS. `listen` is 1–65535. No value of `net` selects internet egress.
+2. **Namespace.** With `net`, `lel-jail` also unshares a network namespace inside the S1 user namespace and brings up `lo`; nothing else is configured. Any failure fails closed (exit 125, as D107 and D290).
+3. **Forwarder (as built, amended 2026-11-30).** Before entering any namespace, `lel-jail` forks a dedicated forwarder process. It keeps the host's network, mount and user namespaces, closes every fd from 3 up except its socketpair end, ignores the group signals (D323), sets `PR_SET_PDEATHSIG` to SIGKILL and checks `getppid` against the launcher. The init (D323) unshares NET, brings up `lo` (new `rusty_libc::socket::set_interface_up`), binds and listens on `127.0.0.1:<listen>`, sends the listening fd to the forwarder over the socketpair (`SCM_RIGHTS`, byte `L`) and closes its own copy, so the agent never holds it. The init then waits up to 10 s (`HANDOFF`) for a one-byte `A` acknowledgment, which the forwarder (`take_listener`) sends only after it has received exactly one descriptor with byte `L` and wrapped it as its own `TcpListener`. EOF, a wrong byte or a timeout fails `net::enter`, which takes the launch-failure path (exit 125, D107), so the listener handoff is confirmed before the agent is forked. The acknowledgment does not show that the gateway is reachable or that the forwarder stays up. The forwarder accepts on that fd (a socket keeps the namespace it was made in) and runs one thread per connection, connecting only to `gateway` and copying bytes both ways. No TLS termination, no parsing, no new dependency, no `setns` (joining a network namespace needs `CAP_SYS_ADMIN` in the caller's own user namespace, which an unprivileged launcher lacks). Verified as root in the test (a request through the forwarder gets `pong`; from inside, the gateway's own address is refused and 192.0.2.1 is unreachable) and by hand as an unprivileged user. The handoff has unit tests over a `UnixStream` pair: success, peer gone, closes without answering, wrong answer, silent (timeout), and a forwarder that gets no descriptor and doesn't answer.
+4. **Why a separate process.** The first answer had the launcher (host-side parent) serve the listener. A process that has unshared a PID namespace can't create threads (`clone(CLONE_THREAD)` returns EINVAL), so the launcher can't run a threaded forwarder; a process forked before any unshare can.
+5. **Until S4.** Absent `net` keeps v0 egress (`Sockets::InternetOnly`, D107) and orch's `jail_file` does not write `net`, because the jailed CLI has no model route yet. S2 is tested with a local echo "gateway" only.
+6. **At S4.** The model route lands, orch writes `net`, D166's `~/.claude` root is removed, and absent `net` then means a loopback-only namespace with no forwarder, never internet (§9.4: no file value brings back `InternetOnly`).
+7. **Spike.** A paste-ready prompt for Nano to run on BaileyAi (the Claude CLI with `ANTHROPIC_BASE_URL` pointed at a loopback-only `agentgateway-llm` instance holding his login), in `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed in the S2 PR (D94). It says where the login is stored and how it is removed afterwards, and has Nano paste back a pass/fail. The result is recorded here before S4 relies on it.
+This amends D290 item 8: the network namespace, forwarder and `net` ship before the model route, as two PRs, because `net` is unused until S4.
+**Why.** All of it sits inside the design Nano approved (D321, §9.4). Passing the listener fd is the only way an unprivileged process outside the namespace can serve the jail's loopback, and only a process forked before the PID unshare can use threads. Keeping `net` optional and unwritten until S4 keeps the builder CLI working, and after S4 an absent field is stricter, not looser (D107).
+**Rejected.** The launcher serving the listener itself (no threads after a PID unshare); the parent joining the jail's namespace with `setns` (needs host `CAP_SYS_ADMIN`); slirp or pasta (§9.4: no new dependency); a hostname in `gateway` (DNS indirection); making `net` required in S2 (breaks the builder CLI before S4); an `"internet"` value for `net` (would let the file weaken the jail).
+**Tag.** [default] · remind-me: mem_351ec6e61aad41daa69fed2d200d1025
+**Key.** lel:1412:s2-net-field-and-forwarder
+**Source.** let-em-loose-expert, answering the #1412 S2 builder's questions, 2026-11-30; items 3–4 amended from the as-built S2 commit on branch `lel-1412-pidns` (forwarder process, EINVAL from `clone(CLONE_THREAD)` after the PID unshare); item 3's handoff acknowledgment from the as-built fix in `orch-jail` `net.rs` on branch `claude/lel-1412-egress`, prompted by review comment 7316073644 on PR #2013 and worded per 7316382547 (shared `baileyrd` login: a pointer only, not attributed to Nano); spike prompt `docs/projects/let-em-loose/1412-gateway-oauth-spike.md`, committed with S2; D321; 726-sandbox-design.md §9.4, §9.5, §11; D94, D107, D166, D290; `orch-jail` `spec.rs` (`Sockets::InternetOnly`, `deny_unknown_fields`).
+
+## D323. #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on
+
+**Decision.** As merged (PR #2012, merge 23f3d4429; first built as 23be7bb84), superseding D290 item 2 ("no PID namespace yet"):
+1. The launcher unshares PID together with the other namespaces, then forks the init (PID 1). The init forks the agent (PID 2), reaps orphans, and exits with the agent's status. The launcher mirrors it: the exit code, or 128 plus the signal number.
+2. The mux signals the block's whole process group (C76, `rusty_mux` `pty/linux.rs` `kill_tree`), so those signals must act only on the agent and orch's `term` keeps its grace period. The init ignores SIGHUP, SIGINT, SIGQUIT, SIGTERM and SIGTSTP. The launcher ignores SIGINT, SIGQUIT, SIGTERM and SIGTSTP, but blocks SIGHUP and SIGCHLD and reads them from a signalfd made before the init is forked: an ignored SIGHUP would be discarded and the pty hang-up lost. The agent resets them to default before exec.
+3. A pty master close sends SIGHUP to the session leader only, now the launcher. The launcher passes a kernel-sent SIGHUP (`si_code` SI_KERNEL) on to its group with `kill(0, SIGHUP)`, but only after the agent has exec'd: the agent holds a CLOEXEC socketpair end whose close signals readiness, so a hang-up during startup is held, not lost.
+4. The init has `PR_SET_PDEATHSIG` set to SIGKILL, backed by a socketpair EOF check for a launcher that died before it was set (`getppid` reads 0 across the PID namespace), so it and the namespace die with the launcher.
+5. Fail closed (D107): no signalfd, and the launch fails before anything starts; if watching breaks later, the launcher SIGKILLs the init (ending the namespace), reaps it and exits 125.
+6. Tests on main: e2e `a_group_signal_reaches_the_agent_and_its_status_comes_back` (group SIGTERM, exit 143), `the_agents_status_comes_back_and_its_orphans_end_with_it`, `a_killed_launcher_takes_the_jail_with_it`, `a_terminal_hang_up_reaches_the_agent`, `a_hang_up_during_startup_still_reaches_the_agent`; unit `a_launcher_that_loses_its_signal_watch_ends_the_jail`.
+**Why.** D290 held the PID namespace back until there was an init that reaps and keeps a pty signal from killing the launcher; this is that init. Ignoring the group signals, rather than forwarding them, keeps one delivery to the agent, since the mux already signals the whole group. The hang-up is the exception: the kernel sends it to the session leader alone, so the launcher must catch it and pass it on.
+**Rejected.** A PID namespace without an init (no reaping; signals kill the launcher); forwarding group signals from the launcher (they would arrive twice); ignoring SIGHUP in the launcher, as first built (loses the pty hang-up); passing a hang-up on before the agent execs (it can arrive before the agent can act on it).
+**Tag.** [default] · remind-me: mem_7c0ff83793b145bca1d125c059a7d1d6
+**Key.** lel:1412:pid-namespace-reaping-init
+**Source.** The #1412 builder's as-built report via the coordinator, 2026-11-30 (commit 23be7bb84); amended to PR #2012 as merged 2026-11-30 (merge 23f3d4429; `orch-jail` `src/init.rs`, `tests/jail.rs` on main), including the fail-closed fix 3ae07b059 for review comment 7291981901 on #2012 (`baileyrd` login; pointer only, not attributed); supersedes D290 item 2; D107 (exit and fail-closed contract), contract C76; `rusty_mux` `pty/linux.rs` `kill_tree`. Pending id, numbered at merge (#2011).
+
+## D324. #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run
+
+**Decision.** `rusty_orch lens run --policy <p> [--shadow <p>]`, where `<p>` is `event` or `value:<N>` (N ≥ 1, the top-N claims per round). The default is `--policy event` with no shadow, which is today's behaviour. Naming the same policy on both flags is refused as a usage error. ValueDriven's rounds-waited aging (Q82 interim) is held in memory for one run only, like the cost breaker's window (PLAN S8), and is not persisted. N is a policy parameter like the D307 weights: it may change in Phase A and is frozen with them, and with the Q82 aging rule, before the Phase B paired runs (D36).
+**Why.** D309 approved the flags; their shape is implementation detail, and defaulting to today's behaviour keeps the change inert until someone opts in.
+**Rejected.** Persisting aging in the lens state record (a schema change for a rule Q82 may remove). Making `value` the default (D36: value becomes the default only by the pre-registered rule).
+**Tag.** [default] · remind-me: mem_b5e26065f76342deab95383635db2256
+**Key.** lel:596:policy-flags
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309; OPEN_QUESTIONS Q82; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (breaker window per run).
+
+## D325. #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set
+
+**Decision.** orch-store gets `rusty_orch::ShadowRecord::v1` in `shadows.mmap`, positional bincode like `HuntRecord::v1`. There is one row per `round` call (one per pass per lens), written only when a shadow policy is set. Fields: task, run_started_ms, pass, lens; the run and shadow policy names; `ran: Vec<(claim u64, slot)>` and `shadow: Vec<(claim, slot)>`, in order; `values: Vec<(claim, u64)>` for every card that lens saw that round. The key is a hash of (task, run_started_ms, pass, lens). The row is saved right after the round, beside `keep(state)`, and a save failure halts the run like the other record saves. It is a new additive store file, not a migration. The store opens or creates it on the first shadow save, under the store lock, so a run without `--shadow` leaves no shadow file and never reads one; only `lens shadow` reads it (dottiusmaximus review, PR #2025 comment 7297653920).
+**Why.** D309 approved shadow records. This shape records what Phase A measures, the divergence between the two policies (D36), and the value distribution that tunes the D307 weights and gives #708 its `min_value` (D75 Q1).
+**Rejected.** Recording only rounds that diverge (loses the denominator and the value distribution).
+**Tag.** [default] · remind-me: mem_3d85bff193154c1da2d571cc6eb86d7f
+**Key.** lel:596:shadow-record
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D307, D309, D75 Q1; `crates/apps/rusty_orch/crates/orch-store/src/hunts.rs` (`HuntRecord::v1` pattern).
+
+## D326. #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report
+
+**Decision.** `rusty_orch lens shadow --state <dir> --task <t>` is read-only. It reports the rounds recorded, the rounds whose picks differ (as a set, or by order only), the jobs only in the run and only in the shadow, and value p50/p80/max over all rows. The p80 is #708's `min_value` (D75 Q1).
+**Why.** D309 approved the command. Phase A measures divergence only (D36), and the report changes nothing.
+**Rejected.** None offered.
+**Tag.** [default] · remind-me: mem_2a7bcd91dca24b8b814f5efa50ff40ff
+**Key.** lel:596:lens-shadow-report
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D36, D309, D75 Q1.
+
+## D327. #596: the orch-store question records are built in slice 2 ("the board asks")
+
+**Decision.** The orch-store question records approved in D309 are built in slice 2 ("the board asks"), not slice 1b, because nothing produces a question before then. Their shape is settled in slice 2 against the rebuilt `596-value-scheduling-design.md`.
+**Why.** Slice order inside an approved design; a record with no writer would be dead schema.
+**Rejected.** Adding the question record in slice 1b.
+**Tag.** [default] · remind-me: mem_4832bd95a99047a8a96afe5e7ed602e3
+**Key.** lel:596:question-records-slice-2
+**Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D309; card #596 design v0 comment (2026-11-02).
+
+## D332. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
+
+**Decision.** Asked whether re-running an ended agent block should resume its saved conversation or start clean, Nano chose option C, "Ask on each re-run". The re-run key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone and says why. The choice is one `resume: bool` field on the re-run request to orch, not a stored setting. The re-run itself is rusty_term handoff D338 (`docs/projects/rusty_term/handoff/DECISIONS.md`; agent blocks re-run through orch and the profile, never by argv replay). This is not approval of the design or of any paid run.
+
+**Why.** Whether the agent remembers its conversation is something Nano sees, and the right answer depends on the run; a per-request field keeps it reversible.
+
+**Rejected.** Always resume; always clean.
+
+**Tag.** [stated] · remind-me: mem_f230e1bab258417b90c1b03fa0e7fdd0
+
+**Key.** lel:1635:rerun-ask-resume-or-clean
+
+**Source.** Nano, tap on option C of the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" in the Mill_Board project thread, decision message `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, 2026-11-30T18:24Z, relayed by the coordinator; rusty_term handoff D338; `1635-agent-block-rerun-design.md` § 5 (PR #2015, draft). First numbered D290 on the branch; main took D290 for #1412 S1, so this entry now carries its pending id and is stamped before queueing.
+## D328. #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout
+
+**Decision.** Build detail inside D300 and D313. The Survey base-behaviour call reads the base tree from a temporary detached worktree of `baseline` in `--repo` (`git worktree add --detach`, under the orch state dir, removed afterwards), the way the alien pass builds its trees (D99). `baseline` must be a full lowercase commit id present in `--repo`; otherwise the base call is skipped and logged, and the intent-line call is unaffected. A file named in the reply must be a blob at `baseline` (`git cat-file -t <baseline>:<path>` is `blob`), or it is dropped (D311 item 4).
+**Why.** A HEAD check does not catch uncommitted changes in the checkout, so the tools could read files that are not the base. A worktree at the pinned commit reads exactly the base, follows the alien precedent and leaves the operator's checkout alone.
+**Rejected.** Requiring `--repo` HEAD == `baseline`. `git cat-file -e`, which also accepts directories.
+**Tag.** [default] · remind-me: mem_52fb59b002be4255908918c2a7875d16
+**Key.** lel:1456:survey-base-tree-read
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 2 build question. D97, D99, D300.
+
+## D329. #1456: Survey's intent-line call uses only adapters that enforce a tool-less call
+
+**Decision.** Survey's intent-line call uses only providers whose adapter can enforce a tool-less call. This is a capability on the adapter, not a check on a provider's name. Other providers are skipped for that call and logged; they may still serve the base call. Config load refuses a `survey` entry that has no provider able to make the tool-less intent-line call, since that call runs on every task.
+**Why.** Under D313 the intent-line call is brief-only. An adapter with no tool-less mode could read the operator's checkout, which breaks that premise and the filtered-view rule (D138). Skipping per call keeps such providers usable for the base call; refusing a config that can never seed fails early.
+**Rejected.** Refusing such providers in `survey.providers` at config load, which would also bar them from the base call. Trusting `Tools::None` on an adapter that ignores it.
+**Tag.** [default] · remind-me: mem_7f3680fe1c314c7fad4b0fe5f0b3e3fa
+**Key.** lel:1456:intent-call-toolless
+**Source.** let-em-loose-expert, 2026-11-30, PR #2024 Codex P2 on `lens/survey.rs:157`. D313, D138, `orch-codex/src/lens.rs`.
+
+## D330. #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists
+
+**Decision.** Until a filtered-view slice lands, Survey's base-behaviour call is not sent to any cloud provider. D313 limits that call to CLI providers, and every CLI adapter is cloud, so the call is skipped and logged on every task for now. Intent-line claims are unaffected, and base claims stay optional at the seal. A test proves that no cloud adapter receives a base call. The filtered view is open as Q84.
+**Why.** The approved design allows a cloud provider to read only the filtered view (D138), and `sensitive` stays local (D59). The current base call reads a detached worktree (D328) that hides no `sensitive_paths`, whose `.git` file points at the full repository, and whose context class is a fixed `Internal`. Holding the optional base call is the smallest fail-closed step, and it is easy to reverse. This does not reverse D302: base claims are held until their approved precondition exists.
+**Rejected.** b) Building the filtered view in #2024: where `sensitive_paths` come from is not settled, and a new `lens run` flag is ask-first. c) Sending the base call to local providers, which contradicts D313 (tool use needs CLI providers).
+**Tag.** [default] · remind-me: mem_166ce91990d7483d8be62a2c47f7297a
+**Key.** lel:1456:survey-base-call-held
+**Source.** let-em-loose-expert, 2026-12-01, PR #2024 review blocker (shared `baileyrd` login, treated as a reviewer). Design § Survey Input; D59, D138, D302, D313, D328.
+
+## D331. #1456: how `bbp open --baseline-skip` matches and checks profiles
+
+**Decision.** Build detail inside D304 item 2. `--baseline-skip` takes comma-separated profile-name patterns: exact, or a prefix match when the pattern ends in `*`. Each pattern must match at least one profile. A matched profile is refused `bad_claims_config`, with the reason, when it is `suite:base`, when it has no argument containing `/`, or when any argument containing `/` does not match a `protected` glob (`profiles::path_matches`). Also refused: `--baseline-skip` without `--base`, an empty `protected`, and a skip that leaves no profile to run. Skipped profiles are not run at base. The stored `Baseline` gains `skipped: Vec<String>`: the resolved profile names, sorted, serde default and not written when empty, so existing baseline files and digests are unchanged. It is covered by `baseline_digest`. Results for skipped profiles are left out of `profiles`, so `green()` and `red_detail()` are unchanged.
+**Amended.** 2026-11-30, after Codex P2 findings on PR #2028: a matched profile is also refused when its name does not start with `suite:` ("is not a `suite:` test profile; build and other profiles must pass at the base"), so a build profile whose args are all protected sources cannot be skipped (D304 item 2). Before the protected match, every path argument of a skipped profile must be a normal relative path (no empty, `.` or `..` segment, not absolute), since `**` would otherwise match through `..`. Seed-suite profiles are therefore named `suite:*` and list their test files as separate args.
+**Why.** A host `Profile` has only `name`, `program` and `args`, so its args are the only paths the host can check against `protected`; anything else fails closed. D304 requires `suite:base` and the build profiles to pass. Storing resolved names pins the exact skipped set.
+**Rejected.** A path list on `Profile` (profile-set format change). Storing the patterns. A new rejection code.
+**Tag.** [default] · remind-me: mem_cc00296baaf54724b748e3a731d31b52
+**Key.** lel:1456:baseline-skip-matching
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 2. D303, D304; `rusty_bbp_host/src/baseline.rs`, `profiles.rs`.
+
+## D333. #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M
+
+**Decision.** The #1354 plan (`1354-orch-store-segments-plan.md`) is built on these choices inside the accepted paged-records design (STORAGE-PAGED-RECORDS-DESIGN.md §10 phase 4, §11). Code waits for phase 3 (#1647, #1648, #1649), phase M (#1112) and Nano's approval of the plan (D25).
+1. **Scope.** All tables in an orch-store directory migrate in one command: goals, assignments-v2, meters, taints, probes, hunts, lens-states, builder-sessions, watch, lens-records and lessons. The card's "three stores" is out of date.
+2. **Legacy read-through retired first.** An earlier PR folds each v1 `assignments.mmap` record into `assignments-v2` (`AssignmentRecord::from`) for goals with no v2 record, checks that `load_factory` returns the same Factory for every goal, and moves the v1 file aside. Segments never sees a legacy table. The fold is a data change; Nano allowed it to merge and run if Q79 finds the file (D334, E2).
+3. **Cutover per directory, all or nothing.** The command holds `<state>/lock` and a fresh `<state>.segments/lock` throughout, clean-closes each source table with the opener for its layout (never through `Store::open`, whose layout depends on the build), runs `migrate_to_segments` on each table, verifies, records the cutover in the new directory, and stops. The operator swaps the directory names (ADR-0066). The new binary opens segments only. An old-layout or mixed directory is refused with `NeedsMigration`. There is no dual-layout path and no migrate-on-open. Rollback before the first write: the previous binary on the untouched source. After it: `migrate_to_map` per table into a fresh directory, with orch stopped. Merging the switch PR is a schema/data change and needs Nano's yes.
+4. **Static readers.** `read_builder_sessions`, `read_lens_reviews`, `read_meter` and `read_taints` keep taking orch's existing dir lock and open segments under it. They never write a record, so D111, D137 and D199 still hold. Engine housekeeping (lock files, temp and hint cleanup, the torn-tail recovery `Store::open` would also do) is allowed, and the "writing nothing" doc comments are reworded to say records.
+5. **G4.** The target is set by #1112 (phase M). The plan assumes orch-store is not body-heavy unless phase M says so.
+
+**Why.** Design §11 already fixes the per-consumer command, the fresh destination, the operator swap and both rollback windows. Card #1354 leaves retire-vs-migrate of the legacy read-through to the expert, and retiring it first keeps one record type per table in the segment code. A read-only engine segment reader is not in the accepted design and would be an ask-first public API change. D199's "read-only" is about records and the dir lock, and point 4 keeps both.
+
+**Rejected.** Migrating only "three stores". Migrating the legacy table to segments and keeping the read-through. Opening both layouts in one binary until phase 5. Auto-migrating on open. Per-table cutover. A new engine read-only segment reader.
+
+**Tag.** [default] · remind-me: mem_40c0e01d3fa148359a991902e6155b45
+
+**Key.** lel:1354:orch-store-segments-plan-defaults
+
+**Source.** let-em-loose-expert, 2026-11-30, answering the #1354 planning thread. STORAGE-PAGED-RECORDS-DESIGN.md §7.2, §10, §11, §12 G4, §13 PAGED-T7/T8; `crates/apps/rusty_orch/crates/orch-store/src/lib.rs`; card #1354 prompt; D111, D137, D199. The new `rusty_orch store` commands (E1) and the legacy fold (E2) were approved by Nano in D334.
+
+## D334. #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2)
+
+**Decision.** Nano approves `1354-orch-store-segments-plan.md` (PR #2019) as recommended. Option A: "Plan approved (D25), the two rusty_orch store commands allowed (E1), and the legacy fold allowed if Q77 finds the file (E2). Code still waits on phase 3 and phase M." (The card said Q77; that question is now Q79, renumbered because Q77 was taken by other PRs.)
+1. **D25.** The plan is approved, and #1354 code may start once its dependencies land: #1647, #1648 and #1649 (paged phase 3) and #1112 (phase M).
+2. **E1.** Two new public commands are allowed: `rusty_orch store migrate --state <dir> --to <dir>` and `rusty_orch store rollback --state <dir> --to <dir>`. The approval covers these two only. Any other new `rusty_orch` command or flag is still ask-first (D199).
+3. **E2.** If Q79 finds a v1 `assignments.mmap` in a real orch state directory, the legacy fold (D333, point 2) may merge and may run on that state. The fold renames the v1 file and never deletes it. If Q79 finds no such file, the retire PR only drops the read-through and refuses directories that still hold the file.
+
+Not covered, and each still needs Nano's own yes: merging the PR that switches orch to segments (E3, defaults point 3), and running `store migrate` or `store rollback` on real data. Nano runs the BaileyAi steps himself. Review by dottiusmaximus and the merge rules still apply.
+
+**Why.** New public commands and data changes are ask-first (`LEL/SPEC.md` § Constraints, D199), and code waits for design approval (D25). He chose the recommended option, which follows the accepted paged-records design.
+
+**Rejected.** Option B "Approve plan, no legacy fold" (refuse directories that still hold v1 `assignments.mmap` and handle them case by case). Option C "Change the plan first".
+
+**Tag.** [stated] · remind-me: mem_5656ed0607ef408cb836f8c2932f95c1
+
+**Key.** lel:1354:orch-store-segments-plan-approved
+
+**Source.** Nano tapped option A "Approve as recommended" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-11-30T19:26:58Z, record `cmsg_014AqbZs58L565hMV2pFkCX545aPgKe5jhqGQuWRnwuiBa`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5KQuxNZpohBntpbTPq1spD7` ("Approve the orch-store segments plan and its asks E1 and E2?"). The card was posted in thread `cmsg_014AqbZs58L565hMV2pFkCX5PkXaVSY4PXriiEbBK6B5rz`. E3 is excluded per that thread's message `cmsg_014AqbZs58L565hMV2pFkCX5KCWfxKRVntkmYbRQ6gNg5K` ("Merging PR 3 is a separate yes later"). This confirms D333.
+
+## D335. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
+
+**Decision.** The one live-token spike D321 approved (prompt and rules in `1412-gateway-oauth-spike.md`) ran on BaileyAi on 2026-12-02 and **passed**. Result as reported by the session that ran it:
+1. **Build and CLI.** `rusty_agent_gateway` from origin/main c3ee4612d; Claude CLI 2.1.332 with a scratch `CLAUDE_CONFIG_DIR` holding no credentials, `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder `ANTHROPIC_AUTH_TOKEN` (replaced by the gateway). `claude -p "say ok"` printed "ok", exit 0. The token appeared in no line of output or logs.
+2. **Route.** An `ai` backend, provider `openAI` (sends the body unchanged and streams the reply through), `hostOverride: https://api.anthropic.com`, on an exact route path `/v1/messages`, with policies `urlRewrite.path.full: /v1/messages`, `backendAuth.key` = the OAuth access token, and `requestHeaderModifier.set` of `anthropic-version: 2023-06-01` and `anthropic-beta: oauth-2025-04-20,claude-code-20250219`.
+3. **Upstream auth.** `Authorization: Bearer <access token>`, `anthropic-version`, and `anthropic-beta` including `oauth-2025-04-20`.
+4. **Refresh (untested).** The login is `~/.claude/.credentials.json` `claudeAiOauth.{accessToken, refreshToken, expiresAt (epoch ms), refreshTokenExpiresAt, scopes, subscriptionType, rateLimitTier}`; the access token lasts about 4 hours. The gateway reads `backendAuth.key` once at startup, with no file or env source and no reload, so an expired token gives 401 until restart.
+5. **Gateway gaps.** (1) The `host` backend builds only `http://` upstream URLs, so no TLS pass-through. (2) The `ai` backend forwards no client headers, and `set` replaces the client's `anthropic-beta` instead of merging it: 2 of the CLI's 3 calls got 400 (`output_config`, `context_management`) and the CLI retried without those features. (3) The `anthropic` provider translates from the OpenAI format and sends `x-api-key`, not a Bearer token. (4) Token usage is parsed only in the OpenAI format, so 0 tokens were logged. (5) The key is inline YAML only. (6) Only `/v1/messages` was routed; the CLI's other calls (such as the metrics opt-out check) failed harmlessly.
+6. **Cleanup.** Gateway stopped, `/tmp/lel-1412-spike` deleted, nothing committed.
+
+**Sequencing (S4).** A pass on this config is not enough for S4 to switch over. S4's orch-side `net` writing and CLI wiring may be built and tested behind the current path, but orch does not point builders at the gateway, and D166's read-only `~/.claude` root (as delivered by D251) is not removed, until a gateway slice has merged that closes gap 2 (merge the client's `anthropic-beta` with the required `oauth-2025-04-20` instead of replacing it), gap 5 (a key source the gateway re-reads without a restart) and token refresh, and a run longer than one token lifetime has passed. Gaps 1, 3, 4 and 6 do not block S4: the `openAI` pass-through route works, and usage parsing for Anthropic's format is a follow-up (needed before gateway token counts feed spend, D321 does not rely on them). Ask-first items in that slice (726-sandbox-design §11), each needing Nano's yes before it is built or done: a new gateway config field for a file- or env-sourced, reloadable key (public API); the refresh mechanism, since it decides how the gateway stores and refreshes Nano's login (credentials) and may write `~/.claude/.credentials.json` on BaileyAi (host write); any further live-token run, since D321 approved one; and the gateway service or systemd unit on BaileyAi (host write, deployment). The beta-header merge is gateway behaviour inside the approved route and is not ask-first by itself.
+
+**Why.** D322 item 7 and the spike doc require the result here before S4 relies on it. With a ~4 h token read once at startup, every builder run longer than the token's remaining life would fail with 401 mid-run, while D166's path works today; removing it first would trade a working login for a broken one. Replacing `anthropic-beta` silently disables CLI features on every call. Building S4 behind the current path keeps the work moving and is reversible.
+
+**Rejected.** a) Start S4 now on this config, removing D166's root: breaks long builder runs at token expiry and drops CLI beta features. b) Restart the gateway on a timer to re-read the key: still needs an inline-key rewrite (a host write of the token) and drops in-flight streams.
+
+**Tag.** [default] · remind-me: mem_2568cfb4ca43487bb6940e62a0bd3cc2. The result is agent-reported, not Nano's words.
+**Key.** lel:1412:gateway-oauth-spike-result
+**Source.** Remote Control session on BaileyAi ("ai"), run on Nano's request "can you connect and run it", thread message `cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS` (author `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-02T00:22:29Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; its report relayed by the caller and recorded by let-em-loose-expert. `1412-gateway-oauth-spike.md` § After the run; D321, D322 item 7, D166, D251, D101; 726-sandbox-design §9.5, §11.
+
+## D336. #1397 calibration design defaults
+
+**Decision.** Build defaults for 1397-calibration-design.md, inside D28, D29, D37, D88, D92 and D112:
+- **Clock.** orch-store dates each `AcceptLine` settlement with an insert-only `settlement_seen` stamp (`seen_ms`, `seen_rev`, later `horizon_rev`), written by `lens run` and `calibrate`, plus `horizon_ms`. The outcome is folded from `bbp why --at horizon_rev` and never stored. A horizon first looked at more than a day after day 14 is missed and its outcome is unknown, since the log can't date a reversal (Codex review of PR #2020, comment 4744664340).
+- **Outcomes.** Reversed: leaving `Accepted` through contrary executed evidence (a reopen counts even if re-accepted), a contrary executed result on an acted-on claim, a later `Human` step out of `Accepted`, or a failed `golden:` profile in the D112 report named on the settlement. Held: none of these by the 14-day horizon. Unknown: horizon not reached or missed, `Dep` or `Intent` reopen, `intent_changed`, superseded, abandoned. `Human` and `Choose` settlements are not units.
+- **Proposal rule.** Cells need 20 known outcomes; 90% Wilson interval against the accept line's nominal `p = 1/(1+3^(−score/4))`; one change per version: a line ±2, cited or opinion ±1, executed pass and fail together at 2:1. Floors: opinion never reaches accept alone, opinion < cited < executed pass, `accept_at_strict` ≥ `accept_at` + 2. Carrying-kind ties go executed, cited, opinion.
+- **Rule files** live at `docs/projects/let-em-loose/rules/confidence-vN.json`.
+- Slice 2 (the read-only report) waits only on design approval, not on #1322.
+**Why.** Implementation detail inside D37, D28, D29, D88, D92, D112 and the claims addendum's confidence formula and 2:1 weight. Outcomes are recomputed from the stamps and the log, so every choice can be undone.
+**Rejected.** Dating from bbp file times (copies and restores change them). A horizon counted in log steps, which would reverse D37. Storing outcomes. Letting fail fall below twice pass.
+**Tag.** [default] · remind-me: mem_0aa737c58b27455da10ea61be37b6d2c
+**Key.** lel:1397:calibration-build-defaults
+**Source.** let-em-loose-expert, 2026-11-30, answering #1397 design questions 1–8.
+
+## D337. #1397: calibration design approved, Q80 a, Q81 a
+
+**Decision.** Nano approved 1397-calibration-design.md, including everything its "What this approval covers" lists: the read-only `rusty_orch calibrate` command and its flags and output, the `settlement_seen` orch-store record, and the additive `ClaimsConfig.weights` BBP change (built only if a weight change is approved). Q80 a: any approved rule change, line or weight, closes #1397. Q81 a: claims opens are held to Nano's approved confidence rule through a human-only host record of the current rule version, as D115 does for erosion limits; an open whose claims config doesn't match it is refused.
+**Why.** The data may only justify a line change, so the card shouldn't force a schema change (Q80). D115's reason applies directly: an agent opening a task must not pick the numbers (Q81).
+**Rejected.** Only a weight change closes the card. No check on which claims config an open uses.
+**Tag.** [stated] · remind-me: mem_dd0a9cf40ef74c87b33b0c5662817b84
+**Key.** lel:1397:design-approved
+**Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a" (asked as Q77 and Q78; renumbered Q80 and Q81 because PRs #2022 and #2019 use Q77 and Q79); confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q80 and Q81.
+
+## D338. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
+
+**Decision.** Build detail inside D304 to D306.
+1. `lens seal` prints the seal report and manifest as JSON and stores nothing in orch-store or BBP. The seed commit carries the seed task id as a trailer (D306). Every later check (design-builder admission, a re-seed's parent) recomputes the seal from that task's BBP log.
+2. The seal takes the seed task's `baseline` from its accepted candidates' `base`. The host holds that equal to the pinned baseline when `protected` is set (addendum § Protected test paths). Differing bases fail closed.
+3. Design-builder admission is a precondition in `rusty_orch builder` (`builder/live.rs`), checked before the pure `orch_lens::builder::admit`, which is unchanged (no new `Refusal` variant). It applies to builders on claims outside the `tests` domain; tests-claim builders (seed work) skip it. A failure is reported as `intent_unsealed`, or as the seal failure, in orch's admission report.
+4. Admission needs the real task's pinned baseline before any candidate exists, so it waits on a verified baseline lookup (the open `bbp baseline` escalation). An operator-stated baseline must not feed this gate. Until then the lookup sits behind a seam that is faked in tests, and the gate is not enabled.
+**Amended.** Item 4: the verified lookup is `bbp profile-set` (D339). #2031 (slice 5c) adds only the producer, `bbp profile-set`, and the shared `rusty_bbp::paths` matcher; the lookup is then available, but nothing reads it yet and no gate is enforced. The Survey base call reads `baseline` from it in #2032 (slice 5d). `lens seal` in #2048 (slice 5e) reads `baseline` and `protected` from it, and the admission gate is still not enforced there. The design-builder admission gate reads it and becomes active only in #2049 (slice 5f), under that slice's admission-gate-scope decision; until then the faked seam stays and no builder is refused for an unsealed base.
+**Why.** The design says no orch-store schema, and D306 already authenticates seals by recomputing them from BBP. Keeping `admit` pure and unchanged avoids an orch-lens API change. Candidate `base` is enforced by the host, so the seal needs no lookup; admission before any candidate does.
+**Rejected.** An orch-store seal record. A new `Refusal` variant in orch-lens. Trusting an operator-stated baseline at admission.
+**Tag.** [default] · remind-me: mem_5d100b7c791947129d4814de9ce389b3
+**Key.** lel:1456:seal-output-and-admission
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 3. D304, D305, D306; `rusty_bbp/src/record.rs` (`Candidate.base`); `orch-lens/src/builder.rs`; `rusty_orch/src/builder/live.rs`.
+
+## D339. #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths`
+
+**Decision.** Nano chose option a).
+1. **`bbp profile-set --dir D --task T`.** A new read-only host command. It loads the task's frozen profile set through `profiles::load(dir, task, profile_digest)`, so the digest is checked, and prints `{"baseline": str|null, "protected": [..], "test_paths": [..], "profiles": [{"name", "args"}]}`. It never prints env values, and it leaves out the other fields (`program`, `read_roots`, `limits`, `tree`, `erosion`). It exits non-zero, with nothing on stdout, for an unknown task, a missing profile set or a digest mismatch. orch reads `baseline` and `protected` from it for the Survey base call, `lens seal` and design-builder admission.
+2. **One glob grammar.** `path_matches` and its helpers move unchanged into a new `rusty_bbp::paths`. The host re-exports them, so its call sites are unchanged, and orch matches `protected` with the same code the host uses (addendum § Protected test paths).
+**Clarified.** `bbp profile-set` prints each profile's `args` verbatim in its JSON output; only `env` values are left out. orch may log that output. Profile args are therefore not a place for secrets: put credentials and other secrets in `env`, which is never printed, and never in `program` or `args`.
+**Why.** The frozen profile set is the only digest-checked source of `baseline` and `protected`. Leaving env values out keeps credentials out of orch's output and logs. One matcher can't drift from the host's (the card's recommendation reason).
+**Rejected.** b) Printing the whole profile set, env values included. c) Neither for now: the seal and admission gate would wait, and Survey would keep the unverified `--baseline` flag. Earlier: a narrower `bbp baseline` command (card withdrawn in favour of this one), an orch dependency on `rusty_bbp_host`, and orch parsing the profile file itself.
+**Tag.** [stated] · remind-me: mem_8e13b3485b334c50bb360462f1a3b6a4
+**Key.** lel:1456:profile-set-read
+**Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D338 item 4; closes Q87. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.

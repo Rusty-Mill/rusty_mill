@@ -46,6 +46,13 @@ const VERDICT_WAIT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(500);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
+/// The resolver config glibc reads; on systemd hosts a link into `/run`.
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+/// The builder's memory cap, its cgroup's `memory.max` (D274).
+const MEMORY_MAX: u64 = 16 << 30;
+/// lel-jail's RLIMIT_AS: only a backstop (D274). V8 reserves far more
+/// address space than it uses, so a tight one breaks the CLI's wasm.
+const ADDRESS_SPACE: u64 = 1 << 40;
 
 /// Admit one session for `o.claim` and run it to its end.
 pub fn run(o: &Options) -> Result<String, String> {
@@ -127,6 +134,9 @@ struct Live<'a> {
     signer: Option<Signer>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
+    /// The session's Claude config dir once made; removed when the ports
+    /// drop, after the end path (D251).
+    config: Option<ClaudeConfig>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -174,6 +184,7 @@ impl<'a> Live<'a> {
             exited: false,
             signer: None,
             token: None,
+            config: None,
         }
     }
 
@@ -410,15 +421,22 @@ impl Ports for Live<'_> {
             &self.o.dir,
             &self.paths.cgroup,
         )?;
+        // Before the holder and the launch: no cap, no agent (D274).
+        cap_memory(&self.o.cgroup_parent, &self.paths.cgroup, MEMORY_MAX)?;
         let status = self.paths.run.join("status");
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
+        let config = self
+            .config
+            .insert(claude_config(&self.paths.run, Path::new(&home))?);
+        let config = config.path().to_owned();
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
             status: &status,
             worktree: &self.paths.worktree,
             home: Path::new(&home),
+            config: &config,
             extra: &self.o.read,
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
@@ -582,6 +600,8 @@ pub struct JailInputs<'a> {
     pub status: &'a Path,
     pub worktree: &'a Path,
     pub home: &'a Path,
+    /// The session's own Claude config dir, from [`claude_config`].
+    pub config: &'a Path,
     pub extra: &'a [PathBuf],
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
@@ -589,11 +609,14 @@ pub struct JailInputs<'a> {
     pub token: Option<FileToken>,
 }
 
-/// The builder's `jail.json` (D107, D166, D187, D189): the worktree is the
-/// only write root; the system roots that exist, `~/.claude` and `extra`
-/// are read roots; the token slot only when orch minted one (D232, D233;
+/// The builder's `jail.json` (D107, D166, D187, D189): the worktree and the
+/// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
+/// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
-/// fd 4 so the agent's tools can't reach it.
+/// fd 4 so the agent's tools can't reach it. The resolver config's directory is
+/// read too when no root covers it (LEL `lel:1318:jail-reads-resolver-config`,
+/// [`resolver_root`]). Its RLIMIT_AS is only a backstop:
+/// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
         .iter()
@@ -602,25 +625,142 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         .collect();
     read.push(i.home.join(".claude").display().to_string());
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
+    let resolv = std::fs::canonicalize(RESOLV_CONF).ok();
+    read.extend(resolver_root(resolv.as_deref(), &read));
     let worktree = i.worktree.display().to_string();
+    let config = i.config.display().to_string();
+    let mut env = i.env.clone();
+    env.insert(CONFIG_VAR.to_owned(), config.clone());
     JailFile {
         cgroup: i.cgroup.display().to_string(),
         status: i.status.display().to_string(),
         cwd: worktree.clone(),
         read,
-        write: vec![worktree],
+        write: vec![worktree, config],
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
-            memory_bytes: 16 << 30,
+            memory_bytes: ADDRESS_SPACE,
             file_bytes: 4 << 30,
             open_files: 4096,
             processes: 512,
         },
-        env: i.env.clone(),
+        env,
         token: i.token.clone(),
+        // Gateway-only egress waits for the model route (#1412 S4):
+        // without it the CLI couldn't reach its model.
+        net: None,
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
+}
+
+/// Where the Claude CLI keeps its state, read by it from the environment.
+const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
+/// The login file the CLI reads from its config dir.
+const CREDENTIALS: &str = ".credentials.json";
+
+/// The session's writable Claude config dir, `<run>/claude` (D251). The CLI
+/// writes its debug log and session state there, never under `~/.claude`,
+/// which stays a read-only root (D166). Holds one symlink to
+/// `~/.claude/.credentials.json`, so the login is read in place and nothing
+/// is copied. Fails when there is no login file to link.
+///
+/// The dir lives only as long as the guard: dropping it removes the dir and
+/// whatever the CLI left there, so no login or session state outlives the
+/// session in its retained run dir.
+pub fn claude_config(run: &Path, home: &Path) -> Result<ClaudeConfig, String> {
+    use std::os::unix::fs::{symlink, DirBuilderExt};
+
+    let login = home.join(".claude").join(CREDENTIALS);
+    if !login.is_file() {
+        return Err(format!(
+            "{}: no Claude login to read (log in with `claude` first)",
+            login.display()
+        ));
+    }
+    let dir = run.join("claude");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Guard first, so a failed link still removes the dir.
+    let config = ClaudeConfig { dir };
+    let link = config.dir.join(CREDENTIALS);
+    symlink(&login, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+    Ok(config)
+}
+
+/// A session's Claude config dir, owned by it alone: [`claude_config`]
+/// created it exclusively, and dropping the guard removes it on every end,
+/// stored, failed or aborted. The removal unlinks the login symlink and never
+/// follows it, so `~/.claude` is untouched. Only an orch that dies without
+/// unwinding leaves one behind; a later session never reuses it.
+#[derive(Debug)]
+pub struct ClaudeConfig {
+    dir: PathBuf,
+}
+
+impl ClaudeConfig {
+    /// The dir's path, for `CLAUDE_CONFIG_DIR` and the jail's write roots.
+    pub fn path(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for ClaudeConfig {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir) {
+            eprintln!(
+                "rusty_orch builder: Claude config dir {} not removed: {e}",
+                self.dir.display()
+            );
+        }
+    }
+}
+
+/// The read root name resolution needs (LEL
+/// `lel:1318:jail-reads-resolver-config`): the directory of the resolver
+/// config's real path `resolv` when no root in `read` covers it,
+/// else none. The directory, not the file: systemd-resolved replaces its
+/// stub by rename, and a Landlock rule on a file keeps the old inode.
+/// Without it the CLI can't resolve the API's host (`EAI_AGAIN`).
+pub fn resolver_root(resolv: Option<&Path>, read: &[String]) -> Option<String> {
+    let resolv = resolv?;
+    if read.iter().any(|r| resolv.starts_with(r)) {
+        return None;
+    }
+    resolv.parent().map(|d| d.display().to_string())
+}
+
+/// Cap `cgroup`'s real memory at `bytes` (D274): enable the memory
+/// controller for `parent`'s children, write `cgroup`'s `memory.max` and
+/// read it back. Never creates either file, so a missing controller fails
+/// here, before anything runs.
+pub fn cap_memory(parent: &Path, cgroup: &Path, bytes: u64) -> Result<(), String> {
+    let control = parent.join("cgroup.subtree_control");
+    write_existing(&control, "+memory")
+        .map_err(|e| format!("{e} (is the memory controller delegated to this user?)"))?;
+    let max = cgroup.join("memory.max");
+    write_existing(&max, &bytes.to_string())?;
+    let read = std::fs::read_to_string(&max).map_err(|e| format!("{}: {e}", max.display()))?;
+    match read.trim() == bytes.to_string() {
+        true => Ok(()),
+        false => Err(format!(
+            "{}: reads {:?}, not {bytes}",
+            max.display(),
+            read.trim()
+        )),
+    }
+}
+
+/// Write `text` to a file that must already exist, as cgroup files do.
+fn write_existing(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The descriptor number `slot-hold --slots` printed as its first line.
@@ -1085,12 +1225,19 @@ mod tests {
             status: Path::new("/s/builders/7/1/status"),
             worktree: Path::new("/s/wt/7/1"),
             home: Path::new("/home/nano"),
+            config: Path::new("/s/builders/7/1/claude"),
             extra: &extra,
             cpu_secs: 10_800,
             env,
             token: None,
         });
-        assert_eq!(file.write, ["/s/wt/7/1"]);
+        assert_eq!(file.write, ["/s/wt/7/1", "/s/builders/7/1/claude"]);
+        assert_eq!(
+            file.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/s/builders/7/1/claude"),
+            "the CLI writes its state there, not under ~/.claude (D251)"
+        );
+        assert_eq!(file.env.get("PATH").map(String::as_str), Some("/usr/bin"));
         assert_eq!(file.cwd, "/s/wt/7/1");
         assert!(file.read.contains(&"/home/nano/.claude".to_owned()));
         assert!(file.read.contains(&"/opt/node".to_owned()));
@@ -1099,6 +1246,112 @@ mod tests {
         assert_eq!(file.program, "/bin/sh");
         assert_eq!(file.args[1], "exec claude-code-acp <&4 >&4 4>&-");
         JailSpec::validate(file).expect("lel-jail accepts it");
+    }
+
+    #[test]
+    fn the_claude_config_links_the_login_and_copies_nothing() {
+        let root = std::env::temp_dir().join(format!("orch-claude-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, run) = (root.join("home"), root.join("run"));
+        std::fs::create_dir_all(&run).expect("run");
+
+        let e = claude_config(&run, &home).expect_err("no login yet");
+        assert!(e.contains("no Claude login"), "{e}");
+        assert!(!run.join("claude").exists(), "nothing made without a login");
+
+        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
+        let login = home.join(".claude/.credentials.json");
+        std::fs::write(&login, "{}").expect("login");
+        let config = claude_config(&run, &home).expect("config dir");
+        let dir = config.path().to_owned();
+        assert_eq!(dir, run.join("claude"));
+        let link = dir.join(".credentials.json");
+        assert_eq!(std::fs::read_link(&link).expect("a symlink"), login);
+        let names: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
+        assert_eq!(names.len(), 1, "only the link");
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(claude_config(&run, &home).is_err(), "never reuses a dir");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dropping_the_claude_config_removes_its_state_and_spares_the_login() {
+        let root = std::env::temp_dir().join(format!("orch-claude-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, run) = (root.join("home"), root.join("run"));
+        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
+        std::fs::create_dir_all(&run).expect("run");
+        let login = home.join(".claude/.credentials.json");
+        std::fs::write(&login, "synthetic-login").expect("login");
+        std::fs::write(run.join("acp.log"), "kept").expect("acp.log");
+
+        let config = claude_config(&run, &home).expect("config dir");
+        // What the CLI may leave: a debug log, session state, a refreshed login.
+        let dir = config.path().to_owned();
+        std::fs::create_dir_all(dir.join("debug")).expect("debug");
+        std::fs::write(dir.join("debug/s1.txt"), "log").expect("debug log");
+        std::fs::write(dir.join("projects.json"), "{}").expect("state");
+        drop(config);
+
+        assert!(!dir.exists(), "no session state outlives the session");
+        assert_eq!(
+            std::fs::read_to_string(&login).expect("login"),
+            "synthetic-login"
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.join("acp.log")).expect("acp.log"),
+            "kept"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_resolver_dir_is_read_only_when_no_root_covers_it() {
+        let read = vec!["/usr".to_owned(), "/etc".to_owned()];
+        let stub = Path::new("/run/systemd/resolve/stub-resolv.conf");
+        assert_eq!(
+            resolver_root(Some(stub), &read),
+            Some("/run/systemd/resolve".to_owned()),
+            "the systemd stub's directory, not all of /run"
+        );
+        let plain = Path::new("/etc/resolv.conf");
+        assert_eq!(resolver_root(Some(plain), &read), None, "/etc already read");
+        // A path that only shares a prefix string is not covered.
+        let near = Path::new("/etcetera/resolv.conf");
+        assert_eq!(
+            resolver_root(Some(near), &read),
+            Some("/etcetera".to_owned())
+        );
+        assert_eq!(resolver_root(None, &read), None, "no resolv.conf: nothing");
+    }
+
+    #[test]
+    fn the_memory_cap_is_the_cgroup_s_and_never_made_up() {
+        let root = std::env::temp_dir().join(format!("orch-memcap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (parent, cgroup) = (root.clone(), root.join("builder-7-1-10"));
+        std::fs::create_dir_all(&cgroup).expect("cgroup");
+
+        // No controller to enable: refused, and nothing is created.
+        let e = cap_memory(&parent, &cgroup, MEMORY_MAX).expect_err("no subtree_control");
+        assert!(e.contains("memory controller delegated"), "{e}");
+        assert!(!parent.join("cgroup.subtree_control").exists());
+
+        // Enabled, but the cgroup has no memory.max: refused, none made.
+        std::fs::write(parent.join("cgroup.subtree_control"), "").expect("control");
+        let e = cap_memory(&parent, &cgroup, MEMORY_MAX).expect_err("no memory.max");
+        assert!(e.contains("memory.max"), "{e}");
+        assert!(!cgroup.join("memory.max").exists());
+
+        std::fs::write(cgroup.join("memory.max"), "max").expect("memory.max");
+        cap_memory(&parent, &cgroup, MEMORY_MAX).expect("capped");
+        let control = std::fs::read_to_string(parent.join("cgroup.subtree_control"));
+        assert_eq!(control.expect("control"), "+memory");
+        let max = std::fs::read_to_string(cgroup.join("memory.max")).expect("max");
+        assert_eq!(max, "17179869184");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

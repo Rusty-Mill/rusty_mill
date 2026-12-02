@@ -71,6 +71,7 @@ EXP=$(unit_expected "$SU" "$S" "$B" "$LX" "$DD")
 X="{ path=$B/rusty_mill_board ; argv[]=$B/rusty_mill_board ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
 show() {   # show [KEY=VALUE overrides...]: `systemctl show` of the unit as this script installs it
   local base="LoadState=loaded
+NeedDaemonReload=no
 FragmentPath=$SU
 DropInPaths=$SU.d/lel.conf
 User=mill-board
@@ -88,6 +89,33 @@ ok uec 0 "$(show)"
 ok uec 0 "$(show)"$'\n'"ExecStartPre="$'\n'"PassEnvironment="     # empty properties printed explicitly
 no uec 0 "$(show LoadState=masked)"
 no uec 0 "$(show "DropInPaths=$SU.d/lel.conf /etc/systemd/system/service.d/10-all.conf")"
+# Fedora's all-service drop-in is exempt only at its exact path and only with its stock content. The file is a fixture.
+VD=/usr/lib/systemd/system/service.d/10-timeout-abort.conf
+VFX=$(mktemp); trap 'rm -rf "$T" "$VFX"' EXIT
+VFAIL=
+vendor_dropin_body() {   # VFAIL: print the body, then fail like a read cut short
+  [ "$1" = "$VD" ] || return 1
+  sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^[#;]/d' -- "$VFX"
+  [ -z "$VFAIL" ]
+}
+printf '%s\n' '#  SPDX-License-Identifier: LGPL-2.1-or-later' '# Abort a stuck stop.' '' '[Service]' 'TimeoutStopFailureMode=abort' >"$VFX"
+ok uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # unchanged stock file
+no uec 0 "$(show "DropInPaths=$VD")"                                        # without this script's drop-in
+VFAIL=1; no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"; VFAIL=          # stock body, but the read failed
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf" NeedDaemonReload=yes)"    # stock on disk, loaded state stale
+no uec 1 "$(show "DropInPaths=$VD $SU.d/lel.conf" NeedDaemonReload=yes)"    # same after install
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf" | sed /^NeedDaemonReload=/d)"   # staleness not reported
+ok uec 0 "$(show NeedDaemonReload=yes)"                                     # stale state alone changes nothing compared
+no uec 0 "$(show "DropInPaths=/usr/lib/systemd/system/service.d/20-other.conf $SU.d/lel.conf")"
+no uec 0 "$(show "DropInPaths=/etc/systemd/system/service.d/10-timeout-abort.conf $SU.d/lel.conf")"
+printf '%s\n' '[Service]' 'TimeoutStopFailureMode=abort' 'ExecStartPre=/bin/true' >"$VFX"
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # same path, an unrelated directive
+printf '%s\n' '[Service]' 'NoNewPrivileges=no' >"$VFX"
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # same path, other content
+: >"$VFX"
+no uec 0 "$(show "DropInPaths=$VD $SU.d/lel.conf")"                         # same path, empty
+printf '%s\n' '[Service]' 'TimeoutStopFailureMode=abort' >"$VFX"
+eq "$(cd "$T" && touch a b && drop_vendor "* $VD" 1)" "*" "drop-in paths split literally, no pathname expansion"
 no uec 0 "$(show FragmentPath=/usr/lib/systemd/system/mill-board.service)"
 no uec 0 "$(show User=root)"
 # D132: the unit may not change the service's groups; the account check alone would miss these

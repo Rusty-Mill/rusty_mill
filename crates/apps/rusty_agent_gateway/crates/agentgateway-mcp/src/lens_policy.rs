@@ -25,9 +25,10 @@
 //! # Fails closed
 //!
 //! A token with no lens, an unknown lens, or a digest that is not the loaded
-//! file's sees **no tool** and can call none. A route with lens policies serves
-//! no prompts or resources: the policy names only tools. A tool must match an
-//! `allow` and no `deny`; an empty `allow` allows nothing.
+//! file's sees **no tool** and can call none, and reads no skill. A route with
+//! lens policies serves no upstream prompts or resources, only its own skill
+//! packs (#1381). A tool must match an `allow` and no `deny`; an empty `allow`
+//! allows nothing.
 
 use std::collections::BTreeMap;
 
@@ -35,6 +36,7 @@ use rusty_codec::toml::TomlValue;
 
 use crate::glob::glob;
 use crate::rules::Subject;
+use crate::skills::SkillCatalog;
 
 /// The only schema this build reads.
 const SCHEMA: i64 = 1;
@@ -86,6 +88,7 @@ impl Policy {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LensPolicies {
     by_lens: BTreeMap<String, Policy>,
+    skills: SkillCatalog,
 }
 
 impl LensPolicies {
@@ -105,7 +108,35 @@ impl LensPolicies {
                 return Err(fail(&file, format!("lens `{lens}` is defined twice")));
             }
         }
-        Ok(LensPolicies { by_lens })
+        Ok(LensPolicies {
+            by_lens,
+            skills: SkillCatalog::default(),
+        })
+    }
+
+    /// The same policies, serving `skills` to the lenses that name its packs.
+    #[must_use]
+    pub fn with_skills(self, skills: SkillCatalog) -> Self {
+        LensPolicies { skills, ..self }
+    }
+
+    /// The skill packs the route serves; empty unless [`Self::with_skills`].
+    pub fn skills(&self) -> &SkillCatalog {
+        &self.skills
+    }
+
+    /// Every `(lens, pack)` where a policy names a pack the catalog lacks,
+    /// for startup to report once. Such a pack serves nothing.
+    pub fn missing_skill_packs(&self) -> Vec<(&str, &str)> {
+        self.by_lens
+            .iter()
+            .flat_map(|(lens, policy)| {
+                self.skills
+                    .missing(&policy.packs)
+                    .into_iter()
+                    .map(move |pack| (lens.as_str(), pack))
+            })
+            .collect()
     }
 
     /// How many lenses are loaded.

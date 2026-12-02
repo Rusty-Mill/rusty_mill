@@ -43,6 +43,9 @@ APT normally. Missing system `python3-apt` means no restored bytes are accepted 
 no cache is published; it does not install a new verifier dependency. The helper
 does not change repositories, mirror priorities, suites or signature settings.
 The independent mirror work in #926 remains compatible and runs before APT update.
+Every `apt-get` call it makes sets `Acquire::http(s)::Timeout=20` and
+`Acquire::Retries=3`, so a stalled mirror connection fails and is retried
+(on the image's next listed mirror) instead of running the step out of time.
 Self-hosted/Linux developers do not use the download cache; the normal install
 path is unchanged. No setup/install command is run locally by the fixture tests.
 

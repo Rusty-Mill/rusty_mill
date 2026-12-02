@@ -1,0 +1,142 @@
+name: Dottius queue pilot
+
+# The environment must allow only main and require owner review before a key is added.
+# This test never checks out or executes content from the PR being queued.
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Reviewed docs-only probe PR number
+        required: true
+        type: string
+      reviewed_head:
+        description: Full independently reviewed Git commit SHA
+        required: true
+        type: string
+      enqueue:
+        description: Enqueue after verification (unchecked is read-only)
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: dottius-queue-pilot
+  cancel-in-progress: false
+
+jobs:
+  pilot:
+    if: github.repository == 'Rusty-Mill/rusty_mill' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    environment: dottius-queue-pilot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Preflight reviewed head, scope, and required gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]{0,8}$ && "$REVIEWED_HEAD" =~ ^[a-f0-9]{40}$ ]] || {
+            echo 'Expected a PR number and a full lower-case commit SHA.' >&2
+            exit 1
+          }
+          repo="repos/Rusty-Mill/rusty_mill"
+          pr="$(gh api "$repo/pulls/$PR_NUMBER")"
+          jq -e --arg sha "$REVIEWED_HEAD" '
+            .state == "open" and .draft == false and .mergeable_state == "clean"
+            and .head.sha == $sha and .head.ref == "dottius/queue-pilot-probe"
+            and .head.repo.full_name == "Rusty-Mill/rusty_mill"
+            and .base.ref == "main" and .base.repo.full_name == "Rusty-Mill/rusty_mill"
+            and .changed_files == 2
+          ' <<<"$pr" >/dev/null
+          gh api "$repo/pulls/$PR_NUMBER/files?per_page=3" | jq -e '
+            length == 2 and all(.[]; .status == "added")
+            and (map(.filename) | sort) ==
+              ["changes/2026-11-29-dottius-queue-pilot-probe.md", "docs/queue-pilot-probe.md"]
+          ' >/dev/null
+          gh api "$repo/rulesets/25803042" | jq -e '
+            .enforcement == "active"
+            and (.conditions.ref_name.include == ["~DEFAULT_BRANCH"]
+              and .conditions.ref_name.exclude == [])
+            and (.rules | any(.type == "merge_queue" and .parameters.merge_method == "MERGE"))
+            and (.rules | any(.type == "required_status_checks"
+              and (.parameters.required_status_checks | any(
+                .context == "required-gate" and .integration_id == 15368))))
+          ' >/dev/null
+          gh api "$repo/commits/$REVIEWED_HEAD/check-runs?check_name=required-gate&filter=latest" |
+            jq -e --arg sha "$REVIEWED_HEAD" '
+              .total_count == 1 and (.check_runs | length) == 1
+              and (.check_runs[0] | .name == "required-gate" and .app.id == 15368
+                and .head_sha == $sha and .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+          echo "Preflight passed for PR #$PR_NUMBER at $REVIEWED_HEAD."
+
+      - name: Mint a token for rusty_mill only
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: '5980572'
+          private-key: ${{ secrets.DOTTIUS_QUEUE_PILOT_PRIVATE_KEY }}
+          owner: Rusty-Mill
+          repositories: rusty_mill
+          permission-contents: ${{ inputs.enqueue && 'write' || 'read' }}
+          permission-pull-requests: ${{ inputs.enqueue && 'write' || 'read' }}
+          permission-merge-queues: ${{ inputs.enqueue && 'write' || 'read' }}
+
+      - name: Verify App installation and enqueue the exact head if requested
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INSTALLATION_ID: ${{ steps.app.outputs.installation-id }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          REVIEWED_HEAD: ${{ inputs.reviewed_head }}
+          ENQUEUE: ${{ inputs.enqueue }}
+        run: |
+          set -euo pipefail
+          [[ "$INSTALLATION_ID" == '187201990' && -n "$APP_SLUG" && -n "$GH_TOKEN" ]]
+          gh api '/installation/repositories?per_page=2' | jq -e '
+            .total_count == 1 and (.repositories | map(.full_name)) == ["Rusty-Mill/rusty_mill"]
+          ' >/dev/null
+          read_query="$(cat <<'GRAPHQL'
+            query($number: Int!) {
+              repository(owner: "Rusty-Mill", name: "rusty_mill") {
+                pullRequest(number: $number) {
+                  id headRefOid state isDraft baseRefName isMergeQueueEnabled isInMergeQueue autoMergeRequest { enabledAt }
+                }
+              }
+            }
+          GRAPHQL
+          )"
+          state="$(gh api graphql -F number="$PR_NUMBER" -f query="$read_query")"
+          node_id="$(jq -er --arg sha "$REVIEWED_HEAD" '
+            select((.errors // []) == []) | .data.repository.pullRequest
+            | select(.state == "OPEN" and .isDraft == false and .baseRefName == "main"
+              and .headRefOid == $sha and .isMergeQueueEnabled == true and .isInMergeQueue == false and .autoMergeRequest == null)
+            | .id | select(type == "string" and length > 0)
+          ' <<<"$state")"
+          if [[ "$ENQUEUE" == 'false' ]]; then
+            echo "Read-only: App $APP_SLUG, installation $INSTALLATION_ID, PR #$PR_NUMBER at $REVIEWED_HEAD."
+            exit 0
+          fi
+          [[ "$ENQUEUE" == 'true' ]]
+          # No retry or alternate merge path. If the response is lost, inspect the queue manually.
+          enqueue_query="$(cat <<'GRAPHQL'
+            mutation($id: ID!, $head: GitObjectID!) {
+              enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head, jump: false}) {
+                mergeQueueEntry { id }
+              }
+            }
+          GRAPHQL
+          )"
+          entry="$(gh api graphql -f id="$node_id" -f head="$REVIEWED_HEAD" -f query="$enqueue_query" | jq -er 'select((.errors // []) == []) | .data.enqueuePullRequest.mergeQueueEntry.id
+            | select(type == "string" and length > 0)')"
+          printf 'Enqueued PR #%s at %s as %s; queue entry %s. Protected CI is not yet verified.\n' \
+            "$PR_NUMBER" "$REVIEWED_HEAD" "$APP_SLUG" "$entry"

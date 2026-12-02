@@ -17,6 +17,7 @@ pub mod fs_store;
 pub mod history;
 pub mod ids;
 pub mod metrics;
+pub mod paths;
 pub mod policy;
 pub mod record;
 pub mod role;

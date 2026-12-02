@@ -30,6 +30,7 @@ use rusty_mill_board::api::Shared;
 use rusty_mill_board::backfill;
 use rusty_mill_board::bbp_cli::BbpCli;
 use rusty_mill_board::board::{Board, Roles, system_ms};
+use rusty_mill_board::client;
 use rusty_mill_board::drain::{InFlight, begin_stop, serve_until_drained};
 use rusty_mill_board::github::{GITHUB_COM_API, GithubMerged};
 use rusty_mill_board::lift;
@@ -83,6 +84,17 @@ fn refuse_retired_env() -> Result<(), String> {
 /// Mill Board: kanban for humans and agents.
 #[derive(Parser)]
 struct Cli {
+    /// Call one board operation on a running board (`/api/<OP>`), print its JSON reply and
+    /// exit; the Let Em Loose tab uses it. Needs --board-url and the token in
+    /// MILL_BOARD_CLIENT_TOKEN.
+    #[arg(long, value_name = "OP", requires = "board_url")]
+    call: Option<String>,
+    /// With --call: the arguments, a JSON object (default `{}`).
+    #[arg(long, value_name = "JSON", requires = "call")]
+    call_args: Option<String>,
+    /// With --call: the board's base URL, e.g. `http://127.0.0.1:8787`.
+    #[arg(long, value_name = "URL", env = "MILL_BOARD_URL")]
+    board_url: Option<String>,
     /// Export validated project ownership and exit before opening stores or services.
     /// Requires --projects; emits the existing projects file format.
     #[arg(long, requires = "projects")]
@@ -584,6 +596,19 @@ fn run_migrate(cli: &Cli) -> Result<(), String> {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    if let Some(op) = &cli.call {
+        let url = cli
+            .board_url
+            .as_deref()
+            .ok_or("--call requires --board-url")?;
+        let token = std::env::var("MILL_BOARD_CLIENT_TOKEN")
+            .map_err(|_| "--call needs the token in MILL_BOARD_CLIENT_TOKEN")?;
+        println!(
+            "{}",
+            client::call(url, &token, op, cli.call_args.as_deref())?
+        );
+        return Ok(());
+    }
     refuse_retired_env()?;
     if cli.export_projects {
         let path = cli

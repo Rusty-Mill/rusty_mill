@@ -1361,6 +1361,32 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "archive-replay",
+        doc: "Reopen an archived block, read-only, as a new held block of a window: its \
+              transcript is the screen and history, its name `replay <id>`. Closing it \
+              leaves the record.",
+        params: &[
+            required(
+                "window",
+                Ty::Id(Entity::Window),
+                "The window to add the block to.",
+            ),
+            COLS,
+            ROWS,
+            required("id", Ty::Text, "The record's id, from `archive-list`."),
+        ],
+        needs: Features::ARCHIVE_REPLAY,
+        returns: Returns::Created(Entity::Block),
+        build: |req, a| {
+            Ok(Message::ArchiveReplay {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+                size: a.size()?,
+                id: a.text("id")?,
+            })
+        },
+    },
+    Method {
         name: "reload-config",
         doc: "Have the server read its config file again: the `server` section's \
               defaults for new blocks. A file with problems is refused, naming each, and \
@@ -1639,6 +1665,27 @@ pub static CATALOG: &[Method] = &[
         needs: Features::BLOCK_CALL.union(Features::WORKSPACE_STATUS),
         returns: Returns::Text,
         build: |req, a| block_call(req, a, "terminal.workspace-touched"),
+    },
+    Method {
+        name: "terminal.workspace-touched-by",
+        doc: "What differs in the block's own workspace from its `HEAD`, for the workspace \
+              explorer's per-block badges (D381). It is read as data and no `git` runs, so \
+              it answers for an agent's block, which `terminal.workspace-touched` refuses. \
+              The first line is `.`; each other is `XY<TAB>PATH` with `X` always `.` and `Y` \
+              `M` (content or kind differs from `HEAD`), `D` (in `HEAD`, gone from the work \
+              tree) or `A` (in the work tree and the index, not in `HEAD`); paths are \
+              relative to the workspace, and paths that are not UTF-8 are counted in a last \
+              `!<TAB>N` line. Every file `HEAD` has is compared by its content hash, never \
+              by size or time alone. Untracked files and commits are not shown: a commit \
+              hides a change. It names the block's workspace, not the writer. The tree is \
+              walked without following links; the call is refused when `.git` is not the \
+              work tree's own, when `HEAD` cannot be read, when the tree is over its read \
+              limits or the few seconds allowed, or when the reply would pass 256 KiB; \
+              never a partial list. Needs the lease; Linux only.",
+        params: &[BLOCK],
+        needs: Features::BLOCK_CALL.union(Features::WORKSPACE_ATTRIBUTION),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.workspace-touched-by"),
     },
     Method {
         name: "terminal.reset",
