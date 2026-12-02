@@ -310,6 +310,11 @@ Precise contracts used by this guide:
 | D~lel:596:ask-slot | #596 slice 2: an ask is a scheduler-made `Slot::Ask(Gap)` job, offered only to a policy that asks | [default] 2026-11-30 (#596) |
 | D~lel:596:question-record | #596 slice 2: orch-store `QuestionRecord::v1` in `questions.mmap`, one row per ask that made a call | [default] 2026-11-30 (#596) |
 | D~lel:596:asks-scope | #596 slice 2: asks run only under `--policy value:<N>`; a value shadow reports its ask picks but asks nothing | [default] 2026-11-30 (#596) |
+| D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
+| D336 | #1397 calibration design defaults: horizon stamp, outcome rules, proposal rule, rule-file location | [default] 2026-11-30 (1397) |
+| D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
+| D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
+| D339 | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3245,3 +3250,71 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 **Tag.** [default] · remind-me: mem_0227d22682394b8ab41039bbbac13df2
 **Key.** lel:596:asks-scope
 **Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D36, D309, D324, D325.
+## D335. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
+
+**Decision.** The one live-token spike D321 approved (prompt and rules in `1412-gateway-oauth-spike.md`) ran on BaileyAi on 2026-12-02 and **passed**. Result as reported by the session that ran it:
+1. **Build and CLI.** `rusty_agent_gateway` from origin/main c3ee4612d; Claude CLI 2.1.332 with a scratch `CLAUDE_CONFIG_DIR` holding no credentials, `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder `ANTHROPIC_AUTH_TOKEN` (replaced by the gateway). `claude -p "say ok"` printed "ok", exit 0. The token appeared in no line of output or logs.
+2. **Route.** An `ai` backend, provider `openAI` (sends the body unchanged and streams the reply through), `hostOverride: https://api.anthropic.com`, on an exact route path `/v1/messages`, with policies `urlRewrite.path.full: /v1/messages`, `backendAuth.key` = the OAuth access token, and `requestHeaderModifier.set` of `anthropic-version: 2023-06-01` and `anthropic-beta: oauth-2025-04-20,claude-code-20250219`.
+3. **Upstream auth.** `Authorization: Bearer <access token>`, `anthropic-version`, and `anthropic-beta` including `oauth-2025-04-20`.
+4. **Refresh (untested).** The login is `~/.claude/.credentials.json` `claudeAiOauth.{accessToken, refreshToken, expiresAt (epoch ms), refreshTokenExpiresAt, scopes, subscriptionType, rateLimitTier}`; the access token lasts about 4 hours. The gateway reads `backendAuth.key` once at startup, with no file or env source and no reload, so an expired token gives 401 until restart.
+5. **Gateway gaps.** (1) The `host` backend builds only `http://` upstream URLs, so no TLS pass-through. (2) The `ai` backend forwards no client headers, and `set` replaces the client's `anthropic-beta` instead of merging it: 2 of the CLI's 3 calls got 400 (`output_config`, `context_management`) and the CLI retried without those features. (3) The `anthropic` provider translates from the OpenAI format and sends `x-api-key`, not a Bearer token. (4) Token usage is parsed only in the OpenAI format, so 0 tokens were logged. (5) The key is inline YAML only. (6) Only `/v1/messages` was routed; the CLI's other calls (such as the metrics opt-out check) failed harmlessly.
+6. **Cleanup.** Gateway stopped, `/tmp/lel-1412-spike` deleted, nothing committed.
+
+**Sequencing (S4).** A pass on this config is not enough for S4 to switch over. S4's orch-side `net` writing and CLI wiring may be built and tested behind the current path, but orch does not point builders at the gateway, and D166's read-only `~/.claude` root (as delivered by D251) is not removed, until a gateway slice has merged that closes gap 2 (merge the client's `anthropic-beta` with the required `oauth-2025-04-20` instead of replacing it), gap 5 (a key source the gateway re-reads without a restart) and token refresh, and a run longer than one token lifetime has passed. Gaps 1, 3, 4 and 6 do not block S4: the `openAI` pass-through route works, and usage parsing for Anthropic's format is a follow-up (needed before gateway token counts feed spend, D321 does not rely on them). Ask-first items in that slice (726-sandbox-design §11), each needing Nano's yes before it is built or done: a new gateway config field for a file- or env-sourced, reloadable key (public API); the refresh mechanism, since it decides how the gateway stores and refreshes Nano's login (credentials) and may write `~/.claude/.credentials.json` on BaileyAi (host write); any further live-token run, since D321 approved one; and the gateway service or systemd unit on BaileyAi (host write, deployment). The beta-header merge is gateway behaviour inside the approved route and is not ask-first by itself.
+
+**Why.** D322 item 7 and the spike doc require the result here before S4 relies on it. With a ~4 h token read once at startup, every builder run longer than the token's remaining life would fail with 401 mid-run, while D166's path works today; removing it first would trade a working login for a broken one. Replacing `anthropic-beta` silently disables CLI features on every call. Building S4 behind the current path keeps the work moving and is reversible.
+
+**Rejected.** a) Start S4 now on this config, removing D166's root: breaks long builder runs at token expiry and drops CLI beta features. b) Restart the gateway on a timer to re-read the key: still needs an inline-key rewrite (a host write of the token) and drops in-flight streams.
+
+**Tag.** [default] · remind-me: mem_2568cfb4ca43487bb6940e62a0bd3cc2. The result is agent-reported, not Nano's words.
+**Key.** lel:1412:gateway-oauth-spike-result
+**Source.** Remote Control session on BaileyAi ("ai"), run on Nano's request "can you connect and run it", thread message `cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS` (author `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-02T00:22:29Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; its report relayed by the caller and recorded by let-em-loose-expert. `1412-gateway-oauth-spike.md` § After the run; D321, D322 item 7, D166, D251, D101; 726-sandbox-design §9.5, §11.
+
+## D336. #1397 calibration design defaults
+
+**Decision.** Build defaults for 1397-calibration-design.md, inside D28, D29, D37, D88, D92 and D112:
+- **Clock.** orch-store dates each `AcceptLine` settlement with an insert-only `settlement_seen` stamp (`seen_ms`, `seen_rev`, later `horizon_rev`), written by `lens run` and `calibrate`, plus `horizon_ms`. The outcome is folded from `bbp why --at horizon_rev` and never stored. A horizon first looked at more than a day after day 14 is missed and its outcome is unknown, since the log can't date a reversal (Codex review of PR #2020, comment 4744664340).
+- **Outcomes.** Reversed: leaving `Accepted` through contrary executed evidence (a reopen counts even if re-accepted), a contrary executed result on an acted-on claim, a later `Human` step out of `Accepted`, or a failed `golden:` profile in the D112 report named on the settlement. Held: none of these by the 14-day horizon. Unknown: horizon not reached or missed, `Dep` or `Intent` reopen, `intent_changed`, superseded, abandoned. `Human` and `Choose` settlements are not units.
+- **Proposal rule.** Cells need 20 known outcomes; 90% Wilson interval against the accept line's nominal `p = 1/(1+3^(−score/4))`; one change per version: a line ±2, cited or opinion ±1, executed pass and fail together at 2:1. Floors: opinion never reaches accept alone, opinion < cited < executed pass, `accept_at_strict` ≥ `accept_at` + 2. Carrying-kind ties go executed, cited, opinion.
+- **Rule files** live at `docs/projects/let-em-loose/rules/confidence-vN.json`.
+- Slice 2 (the read-only report) waits only on design approval, not on #1322.
+**Why.** Implementation detail inside D37, D28, D29, D88, D92, D112 and the claims addendum's confidence formula and 2:1 weight. Outcomes are recomputed from the stamps and the log, so every choice can be undone.
+**Rejected.** Dating from bbp file times (copies and restores change them). A horizon counted in log steps, which would reverse D37. Storing outcomes. Letting fail fall below twice pass.
+**Tag.** [default] · remind-me: mem_0aa737c58b27455da10ea61be37b6d2c
+**Key.** lel:1397:calibration-build-defaults
+**Source.** let-em-loose-expert, 2026-11-30, answering #1397 design questions 1–8.
+
+## D337. #1397: calibration design approved, Q80 a, Q81 a
+
+**Decision.** Nano approved 1397-calibration-design.md, including everything its "What this approval covers" lists: the read-only `rusty_orch calibrate` command and its flags and output, the `settlement_seen` orch-store record, and the additive `ClaimsConfig.weights` BBP change (built only if a weight change is approved). Q80 a: any approved rule change, line or weight, closes #1397. Q81 a: claims opens are held to Nano's approved confidence rule through a human-only host record of the current rule version, as D115 does for erosion limits; an open whose claims config doesn't match it is refused.
+**Why.** The data may only justify a line change, so the card shouldn't force a schema change (Q80). D115's reason applies directly: an agent opening a task must not pick the numbers (Q81).
+**Rejected.** Only a weight change closes the card. No check on which claims config an open uses.
+**Tag.** [stated] · remind-me: mem_dd0a9cf40ef74c87b33b0c5662817b84
+**Key.** lel:1397:design-approved
+**Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a" (asked as Q77 and Q78; renumbered Q80 and Q81 because PRs #2022 and #2019 use Q77 and Q79); confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q80 and Q81.
+
+## D338. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
+
+**Decision.** Build detail inside D304 to D306.
+1. `lens seal` prints the seal report and manifest as JSON and stores nothing in orch-store or BBP. The seed commit carries the seed task id as a trailer (D306). Every later check (design-builder admission, a re-seed's parent) recomputes the seal from that task's BBP log.
+2. The seal takes the seed task's `baseline` from its accepted candidates' `base`. The host holds that equal to the pinned baseline when `protected` is set (addendum § Protected test paths). Differing bases fail closed.
+3. Design-builder admission is a precondition in `rusty_orch builder` (`builder/live.rs`), checked before the pure `orch_lens::builder::admit`, which is unchanged (no new `Refusal` variant). It applies to builders on claims outside the `tests` domain; tests-claim builders (seed work) skip it. A failure is reported as `intent_unsealed`, or as the seal failure, in orch's admission report.
+4. Admission needs the real task's pinned baseline before any candidate exists, so it waits on a verified baseline lookup (the open `bbp baseline` escalation). An operator-stated baseline must not feed this gate. Until then the lookup sits behind a seam that is faked in tests, and the gate is not enabled.
+**Amended.** Item 4: the verified lookup is `bbp profile-set` (D339). #2031 (slice 5c) adds only the producer, `bbp profile-set`, and the shared `rusty_bbp::paths` matcher; the lookup is then available, but nothing reads it yet and no gate is enforced. The Survey base call reads `baseline` from it in #2032 (slice 5d). `lens seal` in #2048 (slice 5e) reads `baseline` and `protected` from it, and the admission gate is still not enforced there. The design-builder admission gate reads it and becomes active only in #2049 (slice 5f), under that slice's admission-gate-scope decision; until then the faked seam stays and no builder is refused for an unsealed base.
+**Why.** The design says no orch-store schema, and D306 already authenticates seals by recomputing them from BBP. Keeping `admit` pure and unchanged avoids an orch-lens API change. Candidate `base` is enforced by the host, so the seal needs no lookup; admission before any candidate does.
+**Rejected.** An orch-store seal record. A new `Refusal` variant in orch-lens. Trusting an operator-stated baseline at admission.
+**Tag.** [default] · remind-me: mem_5d100b7c791947129d4814de9ce389b3
+**Key.** lel:1456:seal-output-and-admission
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 3. D304, D305, D306; `rusty_bbp/src/record.rs` (`Candidate.base`); `orch-lens/src/builder.rs`; `rusty_orch/src/builder/live.rs`.
+
+## D339. #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths`
+
+**Decision.** Nano chose option a).
+1. **`bbp profile-set --dir D --task T`.** A new read-only host command. It loads the task's frozen profile set through `profiles::load(dir, task, profile_digest)`, so the digest is checked, and prints `{"baseline": str|null, "protected": [..], "test_paths": [..], "profiles": [{"name", "args"}]}`. It never prints env values, and it leaves out the other fields (`program`, `read_roots`, `limits`, `tree`, `erosion`). It exits non-zero, with nothing on stdout, for an unknown task, a missing profile set or a digest mismatch. orch reads `baseline` and `protected` from it for the Survey base call, `lens seal` and design-builder admission.
+2. **One glob grammar.** `path_matches` and its helpers move unchanged into a new `rusty_bbp::paths`. The host re-exports them, so its call sites are unchanged, and orch matches `protected` with the same code the host uses (addendum § Protected test paths).
+**Clarified.** `bbp profile-set` prints each profile's `args` verbatim in its JSON output; only `env` values are left out. orch may log that output. Profile args are therefore not a place for secrets: put credentials and other secrets in `env`, which is never printed, and never in `program` or `args`.
+**Why.** The frozen profile set is the only digest-checked source of `baseline` and `protected`. Leaving env values out keeps credentials out of orch's output and logs. One matcher can't drift from the host's (the card's recommendation reason).
+**Rejected.** b) Printing the whole profile set, env values included. c) Neither for now: the seal and admission gate would wait, and Survey would keep the unverified `--baseline` flag. Earlier: a narrower `bbp baseline` command (card withdrawn in favour of this one), an orch dependency on `rusty_bbp_host`, and orch parsing the profile file itself.
+**Tag.** [stated] · remind-me: mem_8e13b3485b334c50bb360462f1a3b6a4
+**Key.** lel:1456:profile-set-read
+**Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D338 item 4; closes Q87. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.

@@ -22,6 +22,7 @@
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
 //! - [`intent`]: #1456 Intent lens: suggest an intent revision's `affects`.
 //! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
+//! - [`seal`]: #1456 seed-task seal: coverage, manifest diffs, evidence.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
 //! - [`record`]: a lens's track record, one informational line.
@@ -59,6 +60,7 @@ pub mod record;
 pub mod round;
 pub mod saved;
 pub mod schedule;
+pub mod seal;
 pub mod shadow;
 pub mod survey;
 pub mod taint;
