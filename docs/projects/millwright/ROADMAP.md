@@ -28,7 +28,7 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | G4 | not started | Waits on L3 and G3 | none |
 | B0 | done | #1447 (Done 2026-11-29); #1643 project status; Ledger, Conflux closed (#928, #847 by Nano); four projects set paused 2026-11-15 | live. #1447 applied 56 clear parks and then Proposals A and B; its unsure list and conditional closes were not applied. apprentice_ai went back to active on 2026-11-20 |
 | B1 | done | #1434, #1435, #1436, #1437, #1439, #1568 (milestone 4 of 4 done); per-agent logins #1654, #1658, #1664, #1667 | #1434 deployed and verified 2026-11-30. #1435 to #1437 merged (#1910, #1914, #1918; 2026-11-26); their cards still read "not deployed" |
-| B2 | done, approval unrecorded | #1438 (Done 2026-11-19); ADR-0007 merged as PR #1637 with status Proposed; PR #1811 `SqliteStore` merged 2026-11-19 | merged. B2 is done only when Nano approves the note; no approval is recorded |
+| B2 | blocked | #1438 (Done 2026-11-19); ADR-0007 merged as PR #1637 with status Proposed; PR #1811 `SqliteStore` merged 2026-11-19 | merged. Blocked on Nano: B2 is done only when he approves the note (DECISIONS.md board-store-design-start), and no approval is recorded. Board Done on #1438 is not that approval |
 | B3 | not started | `SqliteStore` is merged, but no migration authorisation, dry run or rusty_tick archive was found | none |
 | B4 | not started | Waits on L3 and B3 | none |
 | R0 | done | #1449 (Done 2026-11-25) | notes in remind-me |
@@ -52,8 +52,7 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | S3 | not started | Waits on S2 | none |
 | S4 | not started | Waits on S3 | none |
 
-Totals: 13 done (12, plus B2 whose approval is unrecorded), 4 open or blocked (G1, R3,
-L3, P2), 13 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B3, B4, R4, L4,
+Totals: 12 done, 5 open or blocked (G1, B2, R3, L3, P2), 13 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B3, B4, R4, L4,
 P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
 that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 

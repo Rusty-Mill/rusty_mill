@@ -17,7 +17,7 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
 - Phase 2 and 3 work has run ahead of its gate: the Let Em Loose smoke runs (L2 done),
   the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
   smoke (P2, awaiting independent validation, card #1424).
-- Of 30 milestones: 13 done, 4 open or blocked, 13 not started. Per-milestone evidence is
+- Of 30 milestones: 12 done, 5 open or blocked, 13 not started. Per-milestone evidence is
   in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 - Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
   waits on a deploy and a dry run.
