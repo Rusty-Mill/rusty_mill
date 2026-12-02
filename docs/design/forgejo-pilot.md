@@ -93,7 +93,7 @@ The bridge never writes to GitHub and acts on nothing it learns from Forgejo.
 
 PR code from the shadow queue runs on BaileyAi, so the runner gets nothing worth taking:
 
-- Jobs run in a fresh rootless Podman container each (ephemeral runner), as a dedicated
+- Jobs run in a fresh rootless Podman container each (a `docker`-type runner label starts a new container per job), as a dedicated
   `forgejo-ci` user that has no GitHub credentials, no SSH keys and no tailnet login.
 - No host paths are mounted except the build-cache volume, which holds no secrets.
 - Job containers get no route to the tailnet or to other host services (Let Em Loose,
@@ -104,6 +104,8 @@ PR code from the shadow queue runs on BaileyAi, so the runner gets nothing worth
   the queue service. Neither is visible to jobs.
 
 ## Porting the workflows
+
+Setup steps for BaileyAi: [forgejo-pilot-setup.md](forgejo-pilot-setup.md). Report: `.github/scripts/forgejo_pilot_compare.py` turns the two forges' queue records into the pass-mark table below.
 
 `ci.yml` is 2,198 lines and already self-contained (local actions, pinned SHAs). Expected
 edits, all on a pilot copy under `.forgejo/workflows/`, never in `.github/`:
