@@ -10926,6 +10926,7 @@ dependencies = [
  "rusty_mcp_proto",
  "rusty_oauth",
  "rusty_rand",
+ "rusty_rsa",
  "rusty_serve",
  "rusty_time",
  "rusty_tokio",

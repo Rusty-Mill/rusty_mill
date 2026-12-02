@@ -12,6 +12,7 @@ pub(crate) enum Kind {
     Prompts,
     Resources,
     Templates,
+    Skills,
 }
 
 impl Kind {
@@ -21,6 +22,7 @@ impl Kind {
             Kind::Prompts => "prompts",
             Kind::Resources => "resources",
             Kind::Templates => "templates",
+            Kind::Skills => "skills",
         }
     }
 }

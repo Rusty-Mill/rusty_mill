@@ -276,3 +276,42 @@ fn a_server_that_goes_away_is_closed_not_hung() {
         "{err}"
     );
 }
+
+#[test]
+fn skills_are_listed_got_and_read() {
+    use rusty_mcp_client_native::proto::SkillFiles;
+    use rusty_mcp_server::{ServedSkill, SkillFile};
+    let fm =
+        Value::from_json_str(r#"{"name":"git-workflow","description":"Team Git conventions"}"#)
+            .unwrap();
+    let skill = ServedSkill::new(
+        "git-workflow",
+        fm,
+        vec![SkillFile::new(
+            "SKILL.md",
+            "---\nname: git-workflow\ndescription: Team Git conventions\n---\n",
+        )],
+    )
+    .unwrap();
+    let mut c = connect(builder().skill(skill).build().unwrap(), config(), NoHandler);
+    let caps = c.session().server_capabilities().unwrap().clone();
+    assert!(caps
+        .extensions
+        .as_ref()
+        .and_then(|e| e.get("io.modelcontextprotocol/skills"))
+        .is_some());
+    let listed = c.list_skills().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name(), Some("git-workflow"));
+    assert!(matches!(&listed[0].resources, SkillFiles::Listed(f) if f.len() == 1));
+    let got = c.get_skill("skill://git-workflow/SKILL.md").unwrap();
+    assert_eq!(got, listed[0]);
+    assert!(matches!(
+        c.get_skill("skill://nope/SKILL.md").unwrap_err(),
+        ClientError::Rpc(e) if e.code.0 == -32602
+    ));
+    let read = c.read_resource(&got.uri).unwrap();
+    assert!(
+        matches!(&read.contents[0], ResourceContents::Text { text, .. } if text.starts_with("---\nname: git-workflow"))
+    );
+}

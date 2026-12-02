@@ -19,10 +19,10 @@ use rusty_mcp_proto::subscribe::{
 use rusty_mcp_proto::task::{self, GetTaskResult, TaskAckResult, TaskIdParams, UpdateTaskParams};
 use rusty_mcp_proto::{
     CacheScope, CallToolParams, CompleteParams, CompleteResult, CreateTaskResult, ErrorCode,
-    ErrorData, GetPromptParams, InputRequiredResult, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Message, PaginatedParams,
-    Paging, Prompt, ProtocolVersion, ReadResourceParams, Reference, RequestId, Resource,
-    ResourceTemplate, ResultType, SubscriptionFilter, Tool, Wire,
+    ErrorData, GetPromptParams, GetSkillParams, GetSkillResult, InputRequiredResult,
+    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult,
+    ListToolsResult, Message, PaginatedParams, Paging, Prompt, ProtocolVersion, ReadResourceParams,
+    Reference, RequestId, Resource, ResourceTemplate, ResultType, SubscriptionFilter, Tool, Wire,
 };
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -252,6 +252,45 @@ impl Connection {
             .tasks
             .get(id)
             .ok_or_else(|| invalid_params("unknown task"))
+    }
+
+    pub(crate) fn skills_list(&self, params: &Option<Value>) -> Result<Value, ErrorData> {
+        let skills = &self.server().skills;
+        if skills.is_empty() {
+            return Err(not_offered("skills"));
+        }
+        let (range, paging) = self.list_window(params, Kind::Skills, skills.len())?;
+        Ok(ListSkillsResult {
+            skills: skills[range].to_vec(),
+            paging,
+        }
+        .to_value())
+    }
+
+    pub(crate) fn skills_get(&self, params: &Option<Value>) -> Result<Value, ErrorData> {
+        let skills = &self.server().skills;
+        if skills.is_empty() {
+            return Err(not_offered("skills"));
+        }
+        let (version, _) = self.version_for(params)?;
+        let get: GetSkillParams = decode_params(params).map_err(invalid_params)?;
+        let skill = skills
+            .iter()
+            .find(|s| s.uri == get.uri)
+            .ok_or_else(|| invalid_params(format!("no skill at {}", get.uri)))?;
+        let mut result = GetSkillResult {
+            result_type: None,
+            ttl_ms: None,
+            cache_scope: None,
+            skill: skill.clone(),
+            meta: None,
+        };
+        complete_type(&version, &mut result.result_type);
+        if version.is_stateless() {
+            result.ttl_ms = Some(0);
+            result.cache_scope = Some(CacheScope::Public);
+        }
+        Ok(result.to_value())
     }
 
     pub(crate) fn tasks_get(&self, params: &Option<Value>) -> Result<Value, ErrorData> {
