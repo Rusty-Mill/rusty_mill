@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use agentgateway_config::KeyFile;
 
-use super::{Failure, FileKey, extract};
+use super::{Failure, FileKey, MAX_LEN, extract};
 
 /// A token that must never show up in an error or `Debug` output.
 const TOKEN: &str = "sk-ant-oat01-FIXTURE-never-print-me";
@@ -160,4 +160,53 @@ fn a_json_error_carries_only_its_position() {
         extract("{\"a\": ", Some("/a")),
         Err(Failure::Json { line: 1, column: 6 })
     );
+}
+
+#[test]
+fn a_directory_is_refused_at_load() {
+    let config = KeyFile {
+        path: std::env::temp_dir(),
+        json_pointer: None,
+    };
+    let error = load_error(&config);
+    assert!(error.contains("not a regular file"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_at_load_without_waiting_for_a_writer() {
+    let file = Scratch::new("");
+    std::fs::remove_file(&file.0).expect("make room for the fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&file.0)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo failed");
+    let error = load_error(&file.config(None));
+    assert!(error.contains("not a regular file"), "{error}");
+}
+
+#[test]
+fn a_file_over_the_cap_is_refused_at_load() {
+    let len = usize::try_from(MAX_LEN).expect("fits") + 1;
+    let file = Scratch::new(&"k".repeat(len));
+    let error = load_error(&file.config(None));
+    assert!(error.contains("larger than"), "{error}");
+}
+
+#[test]
+fn a_file_at_the_cap_is_read() {
+    let len = usize::try_from(MAX_LEN).expect("fits");
+    let file = Scratch::new(&"k".repeat(len));
+    let key = FileKey::load(&file.config(None), "routes[0]").expect("loads");
+    assert_eq!(key.current().len(), len);
+}
+
+#[test]
+fn an_oversized_rewrite_keeps_the_last_good_key() {
+    let file = Scratch::new(&credentials("good-token"));
+    let key = FileKey::load(&file.config(Some(POINTER)), "routes[0]").expect("loads");
+    let len = usize::try_from(MAX_LEN).expect("fits") + 1;
+    file.replace(&"k".repeat(len));
+    assert_eq!(key.current(), "good-token");
 }

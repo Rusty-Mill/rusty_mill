@@ -1688,8 +1688,9 @@ file changes (its modification time, size or inode), so a login that another
 program refreshes, such as the Claude CLI's, never goes stale here and needs no
 restart. The gateway never writes the file and never refreshes the login.
 
-At startup, a file that gives no key stops the gateway: unreadable, not JSON,
-nothing or no string at the pointer, or empty. Later, a changed file that gives
+At startup, a file that gives no key stops the gateway: unreadable, not a
+regular file, over 64 KiB, not JSON, nothing or no string at the pointer, or
+empty. A FIFO or device is refused without waiting on it. Later, a changed file that gives
 no key keeps the last good key and is logged once per change. Errors and logs
 name the path and pointer, never the key or the file's text.
 

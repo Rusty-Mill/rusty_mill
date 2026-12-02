@@ -16,7 +16,8 @@
 //! only its line and column, because serde's message can quote the text it
 //! choked on.
 
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -53,6 +54,10 @@ enum Failure {
     NotAbsolute,
     #[error("cannot be read ({0})")]
     Unreadable(std::io::ErrorKind),
+    #[error("is not a regular file")]
+    NotAFile,
+    #[error("is larger than {MAX_LEN} bytes")]
+    TooLarge,
     #[error("is not valid JSON (line {line}, column {column})")]
     Json { line: usize, column: usize },
     #[error("the pointer names nothing in the file")]
@@ -62,6 +67,10 @@ enum Failure {
     #[error("the key is empty")]
     Empty,
 }
+
+/// The most a key file may hold. A credentials file is well under 1 KiB;
+/// the cap keeps a wrong or runaway file from filling the gateway's memory.
+const MAX_LEN: u64 = 64 * 1024;
 
 /// A file's identity as far as a reload cares: any change means read again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,15 +204,47 @@ impl FileKey {
 
 /// The file's stamp and the key in it.
 ///
-/// The stamp is taken before the read, so a write that lands during the read
-/// leaves a stamp that differs from the file's next one, and the next request
-/// reads again.
+/// The stamp comes from the opened file, before its bytes are read, so a
+/// write that lands during the read leaves a stamp that differs from the
+/// file's next one, and the next request reads again. Only a regular file of
+/// at most [`MAX_LEN`] bytes is read: a FIFO or device could block the
+/// request, and an unbounded read could exhaust memory.
 fn read(path: &Path, pointer: Option<&str>) -> Result<(Stamp, String), Failure> {
     let unreadable = |e: std::io::Error| Failure::Unreadable(e.kind());
-    let stamp = Stamp::of(&std::fs::metadata(path).map_err(unreadable)?);
-    let text = std::fs::read_to_string(path).map_err(unreadable)?;
+    let file = open(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    if !metadata.is_file() {
+        return Err(Failure::NotAFile);
+    }
+    let stamp = Stamp::of(&metadata);
+    let mut bytes = Vec::new();
+    file.take(MAX_LEN + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_LEN {
+        return Err(Failure::TooLarge);
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Failure::Unreadable(std::io::ErrorKind::InvalidData))?;
     let key = extract(&text, pointer)?;
     Ok((stamp, key))
+}
+
+/// Opens a file for reading without waiting on a writer: a FIFO opens at
+/// once and is then refused as not a regular file. On a regular file
+/// `O_NONBLOCK` changes nothing.
+#[cfg(unix)]
+fn open(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open(path: &Path) -> std::io::Result<File> {
+    File::open(path)
 }
 
 /// The key in a file's text: the whole text, or the string at `pointer`.
