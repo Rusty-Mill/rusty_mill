@@ -29,6 +29,7 @@ mod meters;
 mod probes;
 mod questions;
 mod record;
+mod settlements;
 mod shadows;
 mod taints;
 mod watch;
@@ -63,12 +64,14 @@ use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
 use orch_lens::ask::QuestionRow;
 use orch_lens::builder::Session;
+use orch_lens::calibrate::Seen;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
 use orch_lens::shadow::ShadowRow;
 use probes::ProbeRecord;
 use questions::QuestionRecord;
 use record::{ById, GoalRecord, Revision};
+use settlements::SettlementSeenRecord;
 use shadows::ShadowRecord;
 use taints::TaintRecord;
 use watch::WatchRecord;
@@ -96,6 +99,8 @@ const WATCH_FILE: &str = "watch.mmap";
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
 /// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
 const LESSONS_FILE: &str = "lessons.mmap";
+/// When orch first saw each accept-line settlement (#1397, `settlement_seen`).
+const SETTLEMENTS_FILE: &str = "settlement-seen.mmap";
 /// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
 const SHADOWS_FILE: &str = "shadows.mmap";
 /// #596 question records, one per ask that made a call (lel:596:question-record).
@@ -195,6 +200,9 @@ pub struct Store {
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
+    /// Opened on the first calibration read or stamp, so an ordinary open
+    /// never creates or reads the calibration file (#1397).
+    settlements: Option<GenericMmapStore<SettlementSeenRecord, ById, Revision>>,
     /// Opened on the first shadow save, so a run without `--shadow` leaves
     /// no shadow file and never reads one (lel:596:shadow-record).
     shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
@@ -301,6 +309,7 @@ impl Store {
             watch,
             lens_records,
             lessons,
+            settlements: None,
             shadows: None,
             questions: None,
             dir: dir.to_path_buf(),
@@ -936,6 +945,92 @@ impl Store {
             self.lessons.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
+    }
+
+    /// The `settlement_seen` stamp of `board`'s settlement `s` names
+    /// (claim, epoch and rev; its times are ignored).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another settlement or the
+    /// record does not check out; [`StoreError::Engine`] when the table, opened
+    /// here on first use, can't be.
+    pub fn settlement_seen(&mut self, board: &str, s: &Seen) -> Result<Option<Seen>, StoreError> {
+        let Some(r) = self
+            .settlement_table()?
+            .get(settlements::key(board, s.claim, s.epoch, s.rev))
+        else {
+            return Ok(None);
+        };
+        if !r.is(board, s) {
+            return Err(StoreError::Corrupt(
+                "settlement stamp key holds another settlement".to_owned(),
+            ));
+        }
+        r.into_seen().map(Some)
+    }
+
+    /// Save `s` as `board`'s stamp for its settlement. A stamp is insert
+    /// only: a saved one may gain its horizon (rev and time) once, and nothing else
+    /// about it changes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another settlement or `s`
+    /// would change a saved stamp; [`StoreError::Engine`] when the write
+    /// fails.
+    pub fn save_settlement_seen(&mut self, board: &str, s: &Seen) -> Result<(), StoreError> {
+        let table = self.settlement_table()?;
+        let existing = table.get(settlements::key(board, s.claim, s.epoch, s.rev));
+        if let Some(r) = &existing {
+            if !r.is(board, s) {
+                return Err(StoreError::Corrupt(
+                    "settlement stamp key holds another settlement".to_owned(),
+                ));
+            }
+            let old = r.clone().into_seen()?;
+            let gains_horizon = old.horizon_rev.is_none()
+                && Seen {
+                    horizon_rev: None,
+                    horizon_ms: None,
+                    ..*s
+                } == old;
+            if old == *s {
+                return Ok(());
+            }
+            if !gains_horizon {
+                return Err(StoreError::Corrupt(
+                    "a settlement stamp cannot change".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = SettlementSeenRecord::new(board, s, revision);
+        let written = if existing.is_none() {
+            table.insert(record).map_err(engine_error)
+        } else {
+            table.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The `settlement_seen` table, opened or created on first use under the
+    /// store's lock.
+    fn settlement_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<SettlementSeenRecord, ById, Revision>, StoreError> {
+        let table = match self.settlements.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(SETTLEMENTS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.settlements.insert(table))
     }
 
     /// Every blind review job saved for `board`, sorted by lens, claim,

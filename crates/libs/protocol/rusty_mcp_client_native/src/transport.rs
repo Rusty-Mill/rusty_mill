@@ -78,6 +78,13 @@ pub trait Transport {
 
     /// Stop naming a revision: the one set was only being tried.
     fn clear_protocol_version(&mut self) {}
+
+    /// Whether this transport carries tool arguments marked `x-mcp-header`
+    /// as `Mcp-Param-*` headers (Streamable HTTP does; stdio may ignore the
+    /// annotations).
+    fn mirrors_tool_params(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
