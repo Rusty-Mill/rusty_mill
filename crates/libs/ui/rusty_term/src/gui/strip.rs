@@ -277,9 +277,11 @@ pub(crate) fn paint(
     x += DIVIDER_SPACE * s + 1.0;
 
     // The tabs, then "+".
-    let room = right - x - (TAB_GAP + ADD_BOX) * s;
+    // "+" and the LEL tab keep their room: the LEL tab is the only way in.
+    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + lel_width(font, s);
+    let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
-        if x + plan.w > right {
+        if x + plan.w > right - reserve {
             break;
         }
         let r = chip(x, plan.w);
@@ -343,6 +345,14 @@ pub(crate) fn paint(
     Strip { pixmap: p, spots }
 }
 
+const LEL_LABEL: &str = "let em loose";
+
+/// The LEL tab's widest size in px (selected, medium weight), as [`lel_tab`]
+/// sizes it.
+fn lel_width(font: &UiText, s: f32) -> f32 {
+    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, Weight::Medium, TEXT_PX * s)
+}
+
 /// The client-local "let em loose" tab at `x` (D103), if it fits before
 /// `right`. It keeps working offline: it is the client's own, not the server's.
 fn lel_tab(
@@ -354,7 +364,6 @@ fn lel_tab(
     right: f32,
     (mid, base): (f32, f32),
 ) {
-    const LABEL: &str = "let em loose";
     let (s, c) = (look.scale, &look.chrome);
     let open = look.lel_open;
     let weight = if open {
@@ -362,7 +371,7 @@ fn lel_tab(
     } else {
         Weight::Regular
     };
-    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LABEL, weight, TEXT_PX * s);
+    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, weight, TEXT_PX * s);
     if x + w > right {
         return;
     }
@@ -380,7 +389,7 @@ fn lel_tab(
     let fg = if lit { c.text } else { c.muted };
     p.text(
         font,
-        LABEL,
+        LEL_LABEL,
         weight,
         TEXT_PX * s,
         x + TAB_PAD.0 * s,
@@ -699,7 +708,7 @@ mod tests {
                 .find(|(_, s)| *s == Spot::Tab(key))
                 .map(|(r, _)| r.w)
         };
-        let tight = paint(&session(3), &[], &look(1.0), 760, &mut font());
+        let tight = paint(&session(3), &[], &look(1.0), 880, &mut font());
         let (a, b) = (
             tab_w(&roomy, 11).expect("tab"),
             tab_w(&tight, 11).expect("tab"),
@@ -895,6 +904,17 @@ mod tests {
         assert!(at(&plain).is_some_and(|r| r.w > 0.0));
         // Medium weight is a little wider; the tab stays where it is.
         assert_eq!(at(&plain).map(|r| r.x), at(&open).map(|r| r.x));
+    }
+
+    #[test]
+    fn the_lel_tab_stays_reachable_in_a_crowded_strip() {
+        let mut f = font();
+        for width in [700, 900, 1100, 1400] {
+            let strip = paint(&session(12), &[], &look(1.0), width, &mut f);
+            let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
+            assert!(has(Spot::Lel), "{width}px: LEL tab");
+            assert!(has(Spot::NewWindow), "{width}px: +");
+        }
     }
 
     /// Writes dark and light PPMs of the strip over the "let em loose" tab to
