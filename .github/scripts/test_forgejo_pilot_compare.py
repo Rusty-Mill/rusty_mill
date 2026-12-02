@@ -12,7 +12,11 @@ import forgejo_pilot_compare as fpc
 N = fpc.MIN_SAMPLES
 
 
-def raw(attempt: str, pr: int = 1, *, head: str = "h1", base: str = "b",
+def sha(c: str) -> str:
+    return c * 40
+
+
+def raw(attempt: str, pr: int = 1, *, head: str = sha("a"), base: str = sha("b"),
         wait: int | None = 60, outcome: str = "merged", platform: str | None = None,
         check: float | None = 600.0) -> dict[str, object]:
     started = None if wait is None else f"2026-12-03T10:{wait // 60:02d}:{wait % 60:02d}+00:00"
@@ -50,8 +54,8 @@ class PairTest(unittest.TestCase):
         self.assertEqual(result.github_only, 1)
 
     def test_base_or_head_mismatch_is_counted_not_compared(self) -> None:
-        result = fpc.pair(entries(raw("a1", base="x"), raw("a2", head="p")),
-                          entries(raw("a1", base="y"), raw("a2", head="q")))
+        result = fpc.pair(entries(raw("a1", base=sha("c")), raw("a2", head=sha("d"))),
+                          entries(raw("a1", base=sha("e")), raw("a2", head=sha("f"))))
         self.assertEqual(result.pairs, [])
         self.assertEqual(result.mismatch, 2)
 
@@ -154,6 +158,31 @@ class LoadTest(unittest.TestCase):
         for bad in (None, ""):
             with self.subTest(value=bad), self.assertRaisesRegex(ValueError, "failed_platform"):
                 fpc.parse_entry(raw("a1", outcome="ejected", platform=bad))
+
+    def test_bad_fields_rejected(self) -> None:
+        cases = {
+            "head_sha": raw("a1", head="abc123"),
+            "base_sha": raw("a1", base=sha("A")),
+            "failed_platform": raw("a1", outcome="ejected", platform="solaris"),
+            "timezone": raw("a1") | {"enqueued_at": "2026-12-03T10:00:00"},
+            "before enqueued_at": raw("a1") | {"started_at": "2026-12-03T09:59:00+00:00"},
+            "finite": raw("a1", check=float("nan")),
+            ">= 0": raw("a1", check=-5.0),
+            "a number": raw("a1") | {"linux_check_seconds": "600"},
+        }
+        for reason, record in cases.items():
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                fpc.parse_entry(record)
+
+    def test_negative_forgejo_duration_cannot_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i, check=1000) for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, check=-1.0) for i in range(N)))
+            self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
+
+    def test_sha256_revisions_accepted(self) -> None:
+        entry = fpc.parse_entry(raw("a1", head="a" * 64))
+        self.assertEqual(len(entry.head_sha), 64)
 
     def test_unknown_outcome_rejected(self) -> None:
         with self.assertRaises(ValueError):

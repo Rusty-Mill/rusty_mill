@@ -27,6 +27,8 @@ Exit status: 0 when every mark passes, 1 when one fails or lacks data,
 from __future__ import annotations
 
 import json
+import math
+import re
 import statistics
 import sys
 from collections.abc import Callable
@@ -120,30 +122,76 @@ def required_text(raw: dict[str, object], key: str) -> str:
     return value
 
 
+PLATFORMS = frozenset({"linux", "windows", "macos"})
+REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def revision(raw: dict[str, object], key: str) -> str:
+    """An exact lowercase SHA-1 or SHA-256 commit id."""
+    value = raw.get(key)
+    if not isinstance(value, str) or not REVISION.fullmatch(value):
+        raise ValueError(f"{key} must be a full commit id, got {value!r}")
+    return value
+
+
+def timestamp(value: object, key: str) -> datetime:
+    """A timezone-aware ISO 8601 time."""
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be an ISO 8601 string, got {value!r}")
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError(f"{key} must carry a timezone, got {value!r}")
+    return parsed
+
+
+def duration(value: object) -> float | None:
+    """A finite, non-negative number of seconds, or None when not measured."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"linux_check_seconds must be a number, got {value!r}")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"linux_check_seconds must be finite and >= 0, got {value!r}")
+    return seconds
+
+
+def platform_of(value: object, outcome: Outcome) -> str | None:
+    """The failed platform: required on an ejection, one of PLATFORMS when given."""
+    if value is None:
+        if outcome is Outcome.EJECTED:
+            raise ValueError("an ejected attempt needs failed_platform")
+        return None
+    if value not in PLATFORMS:
+        raise ValueError(f"failed_platform must be one of {sorted(PLATFORMS)}, got {value!r}")
+    return str(value)
+
+
 def parse_entry(raw: dict[str, object]) -> Entry:
     """Build an Entry from one JSON object; raise ValueError on a bad record.
 
-    Revision identities must be present, so unknown revisions can never pair,
-    and an ejection must name its failed platform, so an unattributed failure
-    is never counted as a known non-Linux one.
+    Only well-formed records enter the cohort: exact commit ids (so unknown
+    revisions never pair), timezone-aware times with the start not before the
+    enqueue, finite non-negative durations, and a known platform on every
+    ejection (so an unattributed failure never counts as non-Linux).
     """
     try:
-        started = raw.get("started_at")
-        seconds = raw.get("linux_check_seconds")
-        platform = raw.get("failed_platform")
         outcome = Outcome(raw["outcome"])
-        if outcome is Outcome.EJECTED and not (isinstance(platform, str) and platform.strip()):
-            raise ValueError("an ejected attempt needs failed_platform")
+        enqueued = timestamp(raw.get("enqueued_at"), "enqueued_at")
+        started_raw = raw.get("started_at")
+        started = None if started_raw is None else timestamp(started_raw, "started_at")
+        if started is not None and started < enqueued:
+            raise ValueError("started_at is before enqueued_at")
         return Entry(
             attempt=required_text(raw, "attempt"),
             pr=int(raw["pr"]),
-            head_sha=required_text(raw, "head_sha"),
-            base_sha=required_text(raw, "base_sha"),
-            enqueued_at=datetime.fromisoformat(str(raw["enqueued_at"])),
-            started_at=datetime.fromisoformat(str(started)) if started else None,
+            head_sha=revision(raw, "head_sha"),
+            base_sha=revision(raw, "base_sha"),
+            enqueued_at=enqueued,
+            started_at=started,
             outcome=outcome,
-            failed_platform=str(platform) if platform else None,
-            linux_check_seconds=float(seconds) if seconds is not None else None,
+            failed_platform=platform_of(raw.get("failed_platform"), outcome),
+            linux_check_seconds=duration(raw.get("linux_check_seconds")),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise ValueError(f"bad queue entry {raw!r}: {err}") from err
