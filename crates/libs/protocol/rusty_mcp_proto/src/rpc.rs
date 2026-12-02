@@ -2,6 +2,7 @@
 //! responses and errors. Batches are not part of MCP and are refused.
 
 use crate::codec::{field, object, opt_string, opt_value, string, Obj, Wire};
+use crate::version::ProtocolVersion;
 use crate::{Error, Result};
 use rusty_json::Value;
 
@@ -52,7 +53,8 @@ impl ErrorCode {
     pub const INVALID_PARAMS: Self = Self(-32602);
     /// The server failed.
     pub const INTERNAL_ERROR: Self = Self(-32603);
-    /// A resource URI names nothing.
+    /// A resource URI names nothing, before 2026-07-28. From 2026-07-28 it is
+    /// [`Self::INVALID_PARAMS`]; use [`Self::resource_not_found`] to pick.
     pub const RESOURCE_NOT_FOUND: Self = Self(-32002);
     /// 2026-07-28: an `Mcp-*` header disagrees with the body.
     pub const HEADER_MISMATCH: Self = Self(-32020);
@@ -60,6 +62,16 @@ impl ErrorCode {
     pub const MISSING_REQUIRED_CLIENT_CAPABILITY: Self = Self(-32021);
     /// 2026-07-28: the requested protocol revision is not served.
     pub const UNSUPPORTED_PROTOCOL_VERSION: Self = Self(-32022);
+
+    /// The "resource not found" code `version` expects: `-32602` from
+    /// 2026-07-28 (SEP-2164), [`Self::RESOURCE_NOT_FOUND`] before it.
+    pub fn resource_not_found(version: &ProtocolVersion) -> Self {
+        if version.is_stateless() {
+            Self::INVALID_PARAMS
+        } else {
+            Self::RESOURCE_NOT_FOUND
+        }
+    }
 }
 
 /// The `error` member of an error response.

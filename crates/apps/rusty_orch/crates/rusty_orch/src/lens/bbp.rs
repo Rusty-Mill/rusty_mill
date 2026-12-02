@@ -69,6 +69,41 @@ impl From<CallError> for String {
     }
 }
 
+/// The task's frozen profile set, from `bbp profile-set` (#1456,
+/// D339): digest-checked by the host, env values
+/// never printed. Inherited BBP, API and push credentials are removed.
+///
+/// # Errors
+///
+/// `bbp` can't run, refuses (an unknown task, no profile set, a digest
+/// mismatch), or prints something else.
+pub fn profile_set(
+    bbp: &Path,
+    dir: &Path,
+    task: &str,
+) -> Result<orch_lens::frozen::Frozen, String> {
+    let mut cmd = Command::new(bbp);
+    for var in orch_bbp::SCRUB {
+        cmd.env_remove(var);
+    }
+    let out = cmd
+        .arg("profile-set")
+        .arg("--dir")
+        .arg(dir)
+        .args(["--task", task])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bbp.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "bbp profile-set: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|e| format!("bbp profile-set: {e}"))?;
+    orch_lens::frozen::parse(&text).map_err(|e| format!("bbp profile-set: {e}"))
+}
+
 /// A `bbp mcp` session process for one lens.
 pub struct Child {
     child: std::process::Child,
@@ -1804,6 +1839,30 @@ mod tests {
         ]);
         assert_eq!(tool_text(&bad), Err(CallError::Answered("no".to_owned())));
         assert!(tool_text(&map(vec![])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_set_is_read_and_refusals_carry_the_hosts_reason() {
+        let ok = stand_in(
+            "profile-set-ok",
+            "#!/bin/sh\n[ \"$1 $2 $4 $5\" = 'profile-set --dir --task t1' ] || exit 9\nprintf '%s\\n' '{\"baseline\":\"0123456789abcdef0123456789abcdef01234567\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":[],\"profiles\":[]}'\n",
+        );
+        let f = profile_set(&ok.join("bbp"), Path::new("/d"), "t1").expect("read");
+        assert_eq!(
+            f.baseline.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert!(f.protects("tests/frozen/x.rs"));
+        let no = stand_in(
+            "profile-set-no",
+            "#!/bin/sh\necho 'profiles: no such file' >&2\nexit 1\n",
+        );
+        let e = profile_set(&no.join("bbp"), Path::new("/d"), "t1").unwrap_err();
+        assert_eq!(e, "bbp profile-set: profiles: no such file");
+        let odd = stand_in("profile-set-odd", "#!/bin/sh\necho '{}'\n");
+        let e = profile_set(&odd.join("bbp"), Path::new("/d"), "t1").unwrap_err();
+        assert!(e.contains("no \"baseline\""), "{e}");
     }
 
     /// A stand-in `bbp mcp`: answers initialize, then one tool call with

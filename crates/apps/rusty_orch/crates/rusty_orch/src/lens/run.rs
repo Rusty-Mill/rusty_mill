@@ -62,7 +62,7 @@ use crate::args::ArgsError;
 /// Passes when none is named.
 pub const DEFAULT_MAX_PASSES: u32 = 20;
 
-pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien] [--baseline <commit>]\n           [--policy event|value:<N>] [--shadow event|value:<N>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\n--policy which scheduled jobs each round runs (#596): `event` runs them all (the\n         default), `value:<N>` only those of the N highest-value claims.\n--shadow a second policy whose pick is saved beside the run's, never run (Phase A);\n         `lens shadow` reports the rows. Must differ from --policy.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, with --baseline and no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state. That call is held for now: a cloud provider\nreads only a filtered view, which the worktree is not, so with no local CLI provider it is\nskipped and logged.\n\n--baseline  the task's pinned baseline commit (full id), as stated by the operator.";
+pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien]\n           [--policy event|value:<N>] [--shadow event|value:<N>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\n--policy which scheduled jobs each round runs (#596): `event` runs them all (the\n         default), `value:<N>` only those of the N highest-value claims.\n--shadow a second policy whose pick is saved beside the run's, never run (Phase A);\n         `lens shadow` reports the rows. Must differ from --policy.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, when the task pins a baseline (read with `bbp profile-set`) and has no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state. That call is held for now: a cloud provider\nreads only a filtered view, which the worktree is not, so with no local CLI provider it is\nskipped and logged.";
 
 /// What to run.
 #[derive(Debug, PartialEq, Eq)]
@@ -79,9 +79,6 @@ pub struct Options {
     pub max_passes: u32,
     /// Run the alien lens's pass after the ordinary passes (#708).
     pub alien: bool,
-    /// The task's pinned baseline, for the Survey base call (#1456). A
-    /// stopgap stated by the operator until BBP can be asked.
-    pub baseline: Option<String>,
     /// The policy that picks each round's jobs, and one only reported (#596).
     pub policy: PolicySpec,
     pub shadow: Option<PolicySpec>,
@@ -98,7 +95,7 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
     let mut config = None;
     let mut alien = false;
     let mut flags: BTreeMap<&'static str, String> = BTreeMap::new();
-    const FLAGS: [&str; 12] = [
+    const FLAGS: [&str; 11] = [
         "--policy",
         "--shadow",
         "--bbp",
@@ -110,7 +107,6 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         "--assertions",
         "--repo",
         "--max-passes",
-        "--baseline",
     ];
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
@@ -169,7 +165,6 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         repo: take("--repo").map(PathBuf::from).unwrap_or(cwd),
         max_passes,
         alien,
-        baseline: take("--baseline"),
         policy,
         shadow,
     })
@@ -903,11 +898,12 @@ pub fn run(o: &Options) -> Result<String, String> {
 }
 
 /// Open the Survey lens and run its pass (#1456). The base call gets a
-/// detached worktree of `--baseline` and adapters working in it; a base
-/// that can't be read skips that call only. That worktree is not the
-/// filtered view a cloud provider may read, so with no local CLI provider
-/// the base call is held and no worktree is made
-/// (D330).
+/// detached worktree of the baseline the task's frozen profile set pins
+/// (`bbp profile-set`, D339) and adapters working in
+/// it; a baseline that can't be read skips that call only.
+/// That worktree is not the filtered view a cloud provider may read, so
+/// with no local CLI provider the base call is held and no worktree is
+/// made (D330).
 #[allow(clippy::too_many_arguments)]
 fn survey_pass(
     config: &LensConfig,
@@ -927,12 +923,14 @@ fn survey_pass(
         prompt: &kit.prompt,
         rules,
     };
-    let held = super::survey::base_providers(&lens, false).is_empty();
-    let tree = o
-        .baseline
-        .as_deref()
-        .filter(|_| !held)
-        .map(|c| BaseTree::open(&o.repo, &o.state, c));
+    let pinned = super::bbp::profile_set(&o.bbp, &o.dir, &o.task).map(|s| s.baseline);
+    let held =
+        matches!(pinned, Ok(Some(_))) && super::survey::base_providers(&lens, false).is_empty();
+    let tree = match pinned {
+        Ok(Some(c)) if !held => Some(BaseTree::open(&o.repo, &o.state, &c)),
+        Ok(_) => None,
+        Err(e) => Some(Err(e)),
+    };
     let mut base_models = match &tree {
         Some(Ok(t)) => Some(Registry::build(config, t.dir(), grants)?),
         _ => None,
@@ -942,9 +940,7 @@ fn survey_pass(
         _ => false,
     };
     let base_tree = match (&tree, base_models.as_mut()) {
-        (None, _) if held && o.baseline.is_some() => {
-            SurveyBase::Unready(super::survey::held_reason(false).to_owned())
-        }
+        (None, _) if held => SurveyBase::Unready(super::survey::held_reason(false).to_owned()),
         (None, _) => SurveyBase::None,
         (Some(Err(e)), _) => SurveyBase::Unready(e.clone()),
         (Some(Ok(t)), Some(models)) => SurveyBase::Ready {
@@ -2511,13 +2507,6 @@ mod tests {
         assert_eq!(o.rules, None);
         assert!(!o.alien, "the alien lens is off by default");
         assert_eq!((o.policy, o.shadow), (PolicySpec::Event, None));
-        assert_eq!(o.baseline, None);
-        let based = options(
-            argv("run c.json --bbp /b --dir /d --task t1 --state /s --experiment e --baseline abc"),
-            PathBuf::new(),
-        )
-        .expect("options");
-        assert_eq!(based.baseline.as_deref(), Some("abc"));
         let on = options(
             argv("run c.json --alien --bbp /b --dir /d --task t1 --state /s --experiment e"),
             PathBuf::new(),
@@ -2557,20 +2546,19 @@ mod tests {
     }
 
     #[test]
-    fn policy_shadow_and_baseline_parse_together() {
+    fn policy_and_shadow_parse_together() {
         let all = options(
             argv(
                 "run c.json --bbp /b --dir /d --task t1 --state /s --experiment e \
-                 --baseline abc --policy value:2 --shadow event --alien",
+                 --policy value:2 --shadow event --alien",
             ),
             PathBuf::new(),
         )
         .expect("options");
         let two = PolicySpec::parse("value:2").expect("value:2");
-        assert_eq!(all.baseline.as_deref(), Some("abc"));
         assert_eq!((all.policy, all.shadow), (two, Some(PolicySpec::Event)));
         assert!(all.alien);
-        for flag in ["--policy", "--shadow", "--baseline"] {
+        for flag in ["--policy", "--shadow"] {
             let dup = options(
                 argv(&format!("run c.json {flag} event {flag} event")),
                 PathBuf::new(),

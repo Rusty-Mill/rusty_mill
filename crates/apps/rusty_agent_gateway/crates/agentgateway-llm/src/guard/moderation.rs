@@ -84,6 +84,15 @@ pub enum CredentialError {
         /// Where in the configuration it came from.
         at: String,
     },
+    /// The rule names, or would borrow, a `keyFile`.
+    #[error(
+        "{at}: moderation reads its key once and cannot follow a `keyFile`; give the rule its \
+         own `policies.backendAuth.key`"
+    )]
+    KeyFile {
+        /// Where in the configuration it came from.
+        at: String,
+    },
     /// Nothing on the route or the rule is an OpenAI key.
     #[error(
         "{at}: moderation calls OpenAI and has no key to call it with; give the rule a \
@@ -111,8 +120,20 @@ pub enum CredentialError {
 pub struct Borrowable<'a> {
     /// The route's own moderation URL, `hostOverride` included.
     pub endpoint: &'a str,
-    /// The route's `backendAuth.key`, if it has one.
-    pub key: Option<&'a str>,
+    /// What the route's `backendAuth` can lend.
+    pub key: Lent<'a>,
+}
+
+/// A route's credential, as a moderation rule may see it.
+#[derive(Debug, Clone, Copy)]
+pub enum Lent<'a> {
+    /// `backendAuth.key`, which may be borrowed.
+    Key(&'a str),
+    /// `backendAuth.keyFile`, which may not: it changes while the gateway
+    /// runs, and a moderation rule reads its key once.
+    KeyFile,
+    /// No key at all.
+    Nothing,
 }
 
 /// A compiled `openAIModeration` rule.
@@ -146,15 +167,25 @@ impl Moderation {
             Some(BackendAuth::Passthrough(_)) => {
                 return Err(CredentialError::Passthrough { at: at.to_string() });
             }
+            Some(BackendAuth::KeyFile(_)) => {
+                return Err(CredentialError::KeyFile { at: at.to_string() });
+            }
             None => match borrowable {
                 Some(Borrowable {
                     endpoint,
-                    key: Some(key),
+                    key: Lent::Key(key),
                 }) => (endpoint.to_string(), key.to_string()),
+                Some(Borrowable {
+                    key: Lent::KeyFile, ..
+                }) => {
+                    return Err(CredentialError::KeyFile { at: at.to_string() });
+                }
                 // An OpenAI route with no key of its own: there is nothing to
                 // borrow, so the rule needs one. Named separately from the
                 // provider case because the fix is different.
-                Some(Borrowable { key: None, .. }) => {
+                Some(Borrowable {
+                    key: Lent::Nothing, ..
+                }) => {
                     return Err(CredentialError::Missing {
                         at: at.to_string(),
                         provider: None,
