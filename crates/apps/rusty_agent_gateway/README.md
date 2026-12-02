@@ -1684,9 +1684,13 @@ policies:
 ```
 
 The key is read from the file, and read again on the first request after the
-file changes (its modification time, size or inode), so a login that another
-program refreshes, such as the Claude CLI's, never goes stale here and needs no
-restart. The gateway never writes the file and never refreshes the login.
+file changes (its modification time, size or inode). When another program, such
+as the Claude CLI, writes a new login there and that change is detectable, the
+gateway picks it up without a restart. The gateway never writes the file and
+never refreshes the login, so it does not guarantee the key stays valid: if the
+other program stops refreshing, or a reread fails and the last good key is kept,
+that key can expire (whether the CLI refreshes the file on an unattended run is
+open question Q85).
 
 At startup, a file that gives no key stops the gateway: unreadable, not a
 regular file, over 64 KiB, not JSON, nothing or no string at the pointer, or

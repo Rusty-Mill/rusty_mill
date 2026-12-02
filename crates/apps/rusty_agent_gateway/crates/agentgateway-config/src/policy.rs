@@ -1029,8 +1029,9 @@ one_of_enum! {
         "key" => Key(String),
         /// Forward the client's own `Authorization` header unchanged.
         "passthrough" => Passthrough(bool),
-        /// A key read from a file and read again whenever the file changes,
-        /// so a login another program keeps fresh never goes stale here.
+        /// A key read from a file and read again when a change to the file is
+        /// detected, so a login another program updates is picked up without
+        /// a restart. The gateway never refreshes it or checks it is valid.
         /// `ai` backends only.
         "keyFile" => KeyFile(KeyFile),
     }
