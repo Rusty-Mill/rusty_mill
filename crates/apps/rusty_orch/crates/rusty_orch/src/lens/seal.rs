@@ -625,10 +625,12 @@ impl<'a> Trees<'a> {
         for f in &at_seal {
             got.seal
                 .insert(f.clone(), list(&self.seal, &seal_status, f)?);
-            if at_base.contains(f) {
-                got.base
-                    .insert(f.clone(), list(&self.base, &base_status, f)?);
-            }
+        }
+        // Every baseline file, including one the seal deletes, so a lost
+        // pre-existing test fails closed in `seal::collect`.
+        for f in &at_base {
+            got.base
+                .insert(f.clone(), list(&self.base, &base_status, f)?);
         }
         got.whole = list(&self.seal, &seal_status, FROZEN)?;
         if self.seal.hashes(frozen, tree)? != got.files {
@@ -1102,6 +1104,53 @@ mod tests {
         let e = seed_commit(&repo, "seed-1", &tree, &base).unwrap_err();
         assert!(e.contains("never moved"), "{e}");
         assert_eq!(git_ok(&repo_dir, &["rev-parse", "seed/seed-1"]), commit);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #2048 review: a deleted baseline test file is still listed at the
+    /// baseline, so its tests can't vanish behind a replacement's new ones.
+    #[test]
+    fn a_seal_that_deletes_a_baseline_test_file_fails_closed() {
+        let (root, _) = repo("deleted");
+        let dir = root.join("repo");
+        std::fs::create_dir_all(dir.join("tests/frozen")).unwrap();
+        std::fs::write(dir.join("tests/frozen/a.rs"), "fn old() {}\n").unwrap();
+        git_ok(&dir, &["add", "."]);
+        git_ok(
+            &dir,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        );
+        let base = git_ok(&dir, &["rev-parse", "HEAD"]);
+        let repo = Repo::open(&dir).unwrap();
+        let fz = frozen(&base);
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/seed-3"),
+            task: "seed-3",
+            baseline: &base,
+            frozen: &fz,
+            brief: BRIEF,
+        };
+        let delete = "diff --git a/tests/frozen/a.rs b/tests/frozen/a.rs\ndeleted file mode 100644\n--- a/tests/frozen/a.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-fn old() {}\n";
+        let mut b = board(&base);
+        b.texts.insert(ArtId(2), format!("{delete}{DIFF}"));
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: false,
+        };
+        let e = sealing.seal(&b, &names).unwrap_err();
+        assert!(
+            e.contains("pre-existing test \"old\" in \"tests/frozen/a.rs\" is no longer listed"),
+            "{e}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
