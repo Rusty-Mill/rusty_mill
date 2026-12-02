@@ -12,8 +12,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// Longest line accepted; a longer one is dropped.
-pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Longest line accepted; a longer one is dropped. Room for a
+/// `resources/read` of one file at the Skills extension's 16 MiB limit,
+/// Base64-inflated and JSON-framed.
+pub const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 
 /// A transport over any reader and writer.
 pub struct StdioTransport {
@@ -140,5 +142,40 @@ impl Drop for StdioTransport {
         }
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// A `ping` request whose `_meta` pads the line to about `len` bytes.
+    fn line_of(len: usize) -> Vec<u8> {
+        let head = br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"pad":""#;
+        let tail = b"\"}}}\n";
+        let mut line = head.to_vec();
+        line.resize(len.saturating_sub(tail.len()), b'x');
+        line.extend_from_slice(tail);
+        line
+    }
+
+    fn read(input: Vec<u8>) -> usize {
+        let (tx, rx) = channel();
+        read_lines(io::Cursor::new(input), &tx);
+        drop(tx);
+        rx.iter().count()
+    }
+
+    #[test]
+    fn a_line_over_the_old_8_mib_cap_is_read() {
+        assert_eq!(read(line_of(9 * 1024 * 1024)), 1);
+    }
+
+    #[test]
+    fn a_line_over_the_cap_is_dropped_and_the_next_one_read() {
+        let mut input = line_of(MAX_LINE_BYTES + 10);
+        input.extend(line_of(100));
+        assert_eq!(read(input), 1);
     }
 }
