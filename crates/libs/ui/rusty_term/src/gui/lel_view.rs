@@ -1,0 +1,748 @@
+//! Painting the LEL tab body (gui-design D53-D58, frame L1) into a pixmap
+//! that covers the window under the strip: the stage strip, the read-only
+//! intent panel, the claims map and the decision inbox, with the inbox rows a
+//! click can hit. Pure drawing: the data is [`Map`] and [`Tab`], the colours
+//! are the chrome's, and no new colour is introduced (D54).
+
+use super::chrome::Chrome;
+use super::lel_inbox::Item;
+use super::lel_map::{Map, MapClaim, Stage, StageState, Status};
+use super::lel_tab::Tab;
+use super::paint::{Pixmap, Rect, icons};
+use super::text::{UiText, Weight};
+
+/// The strip above the view and the ribbon under it, which stay.
+const STRIP_H: f32 = 52.0;
+const RIBBON_H: f32 = 34.0;
+/// The view's inset from the window's sides and the strip (D47).
+const INSET: f32 = 8.0;
+const MARGIN: f32 = 16.0;
+const GAP: f32 = 12.0;
+const RADIUS: f32 = 9.0;
+const INTENT_W: f32 = 300.0;
+const INBOX_W: f32 = 360.0;
+/// The least a claims panel is given before the intent panel gives way.
+const CLAIMS_MIN: f32 = 240.0;
+const STAGE_H: f32 = 36.0;
+const HEAD_H: f32 = 32.0;
+const ROW_H: f32 = 48.0;
+const CARD_H: f32 = 64.0;
+const NAME_PX: f32 = 13.0;
+const SMALL_PX: f32 = 12.0;
+const ICON: f32 = 16.0;
+const STROKE: f32 = 1.4;
+const BAR_H: f32 = 4.0;
+const RING: f32 = 2.0;
+
+/// A painted tab: its pixels and the inbox rows on them, by list index.
+pub(crate) struct Painted {
+    pub pixmap: Pixmap,
+    pub rows: Vec<(Rect, usize)>,
+}
+
+impl Painted {
+    /// The inbox row under `(x, y)`, in the pixmap's own px.
+    pub(crate) fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.rows
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|&(_, i)| i)
+    }
+}
+
+/// The view's size in px for a window `view` px wide and high at `s`.
+fn size(view: (f32, f32), s: f32) -> (f32, f32) {
+    let w = (view.0 - 2.0 * INSET * s).max(1.0);
+    let h = (view.1 - (STRIP_H + RIBBON_H + INSET) * s).max(1.0);
+    (w.round(), h.round())
+}
+
+/// Paints the tab for `chrome` at `scale`. `map` is `None` until the first
+/// claims read arrives.
+pub(crate) fn paint(
+    tab: &Tab,
+    map: Option<&Map>,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+    view: (f32, f32),
+) -> Painted {
+    let (w, h) = size(view, s);
+    let mut out = Pixmap::clear(w as usize, h as usize);
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    out.fill(whole, RADIUS * s, c.frame);
+    let (x0, y0) = (MARGIN * s, MARGIN * s);
+    let inner_w = w - 2.0 * x0;
+    if let Some(map) = map {
+        paint_stages(&mut out, map, (x0, y0, inner_w), (c, s), font);
+    }
+    let top = y0 + (STAGE_H + GAP) * s;
+    let panel_h = (h - top - MARGIN * s).max(1.0);
+    let at = |x: f32, w: f32| Rect {
+        x,
+        y: top,
+        w,
+        h: panel_h,
+    };
+    let (gap, bw) = (GAP * s, INBOX_W * s);
+    // Narrow views drop the intent panel first, then the claims map, so no
+    // panel is ever squeezed below its minimum or drawn past the pixmap.
+    let three = (INTENT_W + CLAIMS_MIN + INBOX_W + 2.0 * GAP) * s;
+    let two = (CLAIMS_MIN + INBOX_W + GAP) * s;
+    let (intent, claims, inbox) = if inner_w >= three {
+        let iw = INTENT_W * s;
+        let cw = inner_w - iw - bw - 2.0 * gap;
+        (
+            Some(at(x0, iw)),
+            Some(at(x0 + iw + gap, cw)),
+            at(x0 + iw + cw + 2.0 * gap, bw),
+        )
+    } else if inner_w >= two {
+        let cw = inner_w - bw - gap;
+        (None, Some(at(x0, cw)), at(x0 + cw + gap, bw))
+    } else {
+        (None, None, at(x0, inner_w.max(1.0)))
+    };
+    for r in [intent, claims, Some(inbox)].into_iter().flatten() {
+        out.fill(r, RADIUS * s, c.base);
+        out.border(r, RADIUS * s, s, c.line);
+    }
+    if let Some(r) = intent {
+        paint_intent(&mut out, map, r, (c, s), font);
+    }
+    if let Some(r) = claims {
+        paint_claims(&mut out, map, r, (c, s), font);
+    }
+    let rows = paint_inbox(&mut out, tab, inbox, (c, s), font);
+    out.border(whole, RADIUS * s, s, c.line);
+    Painted { pixmap: out, rows }
+}
+
+fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Intent => "Intent",
+        Stage::Skeletons => "Skeletons",
+        Stage::UnderAttack => "Under attack",
+        Stage::ShadowRun => "Shadow run",
+        Stage::LivingApp => "Living app",
+    }
+}
+
+fn stage_word(state: StageState) -> &'static str {
+    match state {
+        StageState::Done => "Done",
+        StageState::Current => "Now",
+        StageState::Pending => "Later",
+    }
+}
+
+/// The five stages, numbered, each with a glyph and a word (D55).
+fn paint_stages(
+    out: &mut Pixmap,
+    map: &Map,
+    (x, y, w): (f32, f32, f32),
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    let cell = w / map.stages.len() as f32;
+    for (i, &(stage, state)) in map.stages.iter().enumerate() {
+        let left = x + i as f32 * cell;
+        let mid = y + STAGE_H * s / 2.0;
+        let color = match state {
+            StageState::Current => c.accent,
+            StageState::Done => c.muted,
+            StageState::Pending => c.dim,
+        };
+        let glyph = match state {
+            StageState::Done => icons::CHECK,
+            StageState::Current => icons::CHEVRON_RIGHT,
+            StageState::Pending => icons::PAUSE,
+        };
+        out.icon(
+            glyph,
+            left,
+            mid - ICON * s / 2.0,
+            ICON * s,
+            STROKE * s,
+            color,
+        );
+        let px = NAME_PX * s;
+        let label = format!("{} {}", i + 1, stage_name(stage));
+        let label = font.fit(&label, Weight::Medium, px, cell - (ICON + 24.0) * s);
+        let used = out.text(
+            font,
+            &label,
+            Weight::Medium,
+            px,
+            left + (ICON + 6.0) * s,
+            mid + font.centre_drop(px),
+            if state == StageState::Current {
+                c.text
+            } else {
+                color
+            },
+        );
+        let spx = SMALL_PX * s;
+        out.text(
+            font,
+            stage_word(state),
+            Weight::Regular,
+            spx,
+            left + (ICON + 12.0) * s + used,
+            mid + font.centre_drop(spx),
+            c.muted,
+        );
+    }
+}
+
+/// A panel's header: a title on the left, a note on the right.
+fn paint_head(
+    out: &mut Pixmap,
+    r: Rect,
+    (title, note): (&str, &str),
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) -> f32 {
+    let px = NAME_PX * s;
+    let mid = r.y + HEAD_H * s / 2.0;
+    let x = r.x + MARGIN * s * 0.75;
+    out.text(
+        font,
+        title,
+        Weight::Medium,
+        px,
+        x,
+        mid + font.centre_drop(px),
+        c.text,
+    );
+    let spx = SMALL_PX * s;
+    let width = font.width(note, Weight::Regular, spx);
+    out.text(
+        font,
+        note,
+        Weight::Regular,
+        spx,
+        r.x + r.w - MARGIN * s * 0.75 - width,
+        mid + font.centre_drop(spx),
+        c.muted,
+    );
+    r.y + HEAD_H * s
+}
+
+/// The task brief, read-only (D56).
+fn paint_intent(
+    out: &mut Pixmap,
+    map: Option<&Map>,
+    r: Rect,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    let y = paint_head(out, r, ("Product intent", "Read-only"), (c, s), font);
+    let x = r.x + MARGIN * s * 0.75;
+    let (px, room) = (SMALL_PX * s, r.w - 1.5 * MARGIN * s);
+    let Some(brief) = map.and_then(|m| m.intent.brief.as_deref()) else {
+        let base = y + 8.0 * s + font.centre_drop(px);
+        out.text(font, "No brief yet", Weight::Regular, px, x, base, c.muted);
+        return;
+    };
+    for (i, line) in brief
+        .lines()
+        .take((((r.h - HEAD_H * s) / (18.0 * s)) as usize).saturating_sub(2))
+        .enumerate()
+    {
+        let line = font.fit(line, Weight::Regular, px, room);
+        let base = y + (8.0 + 18.0 * i as f32) * s + font.centre_drop(px);
+        out.text(font, &line, Weight::Regular, px, x, base, c.text);
+    }
+    let base = r.y + r.h - 14.0 * s;
+    out.text(
+        font,
+        "This is the task brief. It is edited outside this view.",
+        Weight::Regular,
+        px,
+        x,
+        base,
+        c.dim,
+    );
+}
+
+fn status_word(status: Status) -> &'static str {
+    match status {
+        Status::Accepted => "Settled",
+        Status::Open => "Open",
+        Status::Escalated => "Needs you",
+        Status::Dropped => "Dropped",
+        Status::Void => "Void",
+        Status::Superseded => "Superseded",
+    }
+}
+
+/// The claims, grouped by feature area. No new colour (D54): a claim that
+/// needs the human takes the accent, a settled one slate, the rest muted.
+fn paint_claims(
+    out: &mut Pixmap,
+    map: Option<&Map>,
+    r: Rect,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    let total: usize = map.map_or(0, |m| m.groups.iter().map(|g| g.claims.len()).sum());
+    let note = match map {
+        Some(m) if m.gathering => "new, gathering".to_owned(),
+        Some(_) => format!("{total} claims"),
+        None => "reading".to_owned(),
+    };
+    let mut y = paint_head(out, r, ("Claims", &note), (c, s), font);
+    let Some(map) = map else {
+        return;
+    };
+    let x = r.x + MARGIN * s * 0.75;
+    let room = r.w - 1.5 * MARGIN * s;
+    let bottom = r.y + r.h;
+    for group in &map.groups {
+        if y + ROW_H * s > bottom {
+            break;
+        }
+        let px = SMALL_PX * s;
+        out.text(
+            font,
+            &group.name,
+            Weight::Medium,
+            px,
+            x,
+            y + 10.0 * s + font.centre_drop(px),
+            c.muted,
+        );
+        y += 22.0 * s;
+        for claim in &group.claims {
+            if y + ROW_H * s > bottom {
+                return;
+            }
+            paint_claim(
+                out,
+                claim,
+                Rect {
+                    x,
+                    y,
+                    w: room,
+                    h: ROW_H * s,
+                },
+                (c, s),
+                font,
+            );
+            y += ROW_H * s;
+        }
+    }
+}
+
+/// One claim: its text, a status glyph and word, and progress to accept.
+fn paint_claim(
+    out: &mut Pixmap,
+    claim: &MapClaim,
+    r: Rect,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    let color = match claim.status {
+        Status::Escalated => c.accent,
+        Status::Accepted => c.muted,
+        _ => c.dim,
+    };
+    let glyph = match claim.status {
+        Status::Accepted => icons::CHECK,
+        Status::Escalated => icons::ALERT,
+        _ => icons::PAUSE,
+    };
+    let px = NAME_PX * s;
+    let word = status_word(claim.status);
+    let spx = SMALL_PX * s;
+    let word_w = font.width(word, Weight::Regular, spx);
+    let right = r.x + r.w;
+    let line = r.y + 14.0 * s;
+    out.icon(
+        glyph,
+        right - word_w - (ICON + 6.0) * s,
+        line - ICON * s / 2.0,
+        ICON * s,
+        STROKE * s,
+        color,
+    );
+    out.text(
+        font,
+        word,
+        Weight::Regular,
+        spx,
+        right - word_w,
+        line + font.centre_drop(spx),
+        color,
+    );
+    let text = font.fit(
+        &claim.text,
+        Weight::Regular,
+        px,
+        r.w - word_w - (ICON + 18.0) * s,
+    );
+    out.text(
+        font,
+        &text,
+        Weight::Regular,
+        px,
+        r.x,
+        line + font.centre_drop(px),
+        c.text,
+    );
+    let bar = Rect {
+        x: r.x,
+        y: r.y + 32.0 * s,
+        w: r.w,
+        h: BAR_H * s,
+    };
+    out.fill(bar, BAR_H * s / 2.0, c.sunk);
+    let done = progress(claim);
+    if done > 0.0 {
+        out.fill(
+            Rect {
+                w: bar.w * done,
+                ..bar
+            },
+            BAR_H * s / 2.0,
+            color,
+        );
+    }
+}
+
+/// How far a claim is to its accept point, 0 to 1.
+fn progress(claim: &MapClaim) -> f32 {
+    if claim.status == Status::Accepted {
+        return 1.0;
+    }
+    if claim.accept_at <= 0 {
+        return 0.0;
+    }
+    (claim.score.max(0) as f32 / claim.accept_at as f32).clamp(0.0, 1.0)
+}
+
+/// The decision inbox: a card per waiting decision, the selected one ringed.
+fn paint_inbox(
+    out: &mut Pixmap,
+    tab: &Tab,
+    r: Rect,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) -> Vec<(Rect, usize)> {
+    let items = tab.list().items();
+    let waiting = if items.is_empty() {
+        String::new()
+    } else {
+        format!("{} waiting", items.len())
+    };
+    let mut y = paint_head(out, r, ("Inbox", &waiting), (c, s), font);
+    let x = r.x + MARGIN * s * 0.75;
+    let room = r.w - 1.5 * MARGIN * s;
+    let mut rows = Vec::new();
+    if items.is_empty() {
+        let (px, spx) = (NAME_PX * s, SMALL_PX * s);
+        out.text(
+            font,
+            "Nothing needs you",
+            Weight::Regular,
+            px,
+            x,
+            y + 10.0 * s + font.centre_drop(px),
+            c.text,
+        );
+        let hint = "Decisions appear here when a claim needs your call.";
+        let hint = font.fit(hint, Weight::Regular, spx, room);
+        out.text(
+            font,
+            &hint,
+            Weight::Regular,
+            spx,
+            x,
+            y + 30.0 * s + font.centre_drop(spx),
+            c.muted,
+        );
+    }
+    let selected = tab.list().selected().map(|i| i.id.as_str());
+    // As many cards as fit under the header; the window follows the selection
+    // so the decision an action would target is always on screen.
+    let step = (CARD_H + 8.0) * s;
+    let room_h = r.y + r.h - y - 24.0 * s;
+    let cap = (room_h / step).floor().max(0.0) as usize;
+    let at = items
+        .iter()
+        .position(|i| Some(i.id.as_str()) == selected)
+        .unwrap_or(0);
+    let first = (at + 1).saturating_sub(cap);
+    let last = (first + cap).min(items.len());
+    for (i, item) in items.iter().enumerate().take(last).skip(first) {
+        let card = Rect {
+            x,
+            y,
+            w: room,
+            h: CARD_H * s,
+        };
+        paint_card(
+            out,
+            item,
+            card,
+            selected == Some(item.id.as_str()),
+            (c, s),
+            font,
+        );
+        rows.push((card, i));
+        y += step;
+    }
+    if cap > 0 && items.len() > last - first {
+        let spx = SMALL_PX * s;
+        let more = format!("{}-{} of {}", first + 1, last, items.len());
+        let width = font.width(&more, Weight::Regular, spx);
+        out.text(
+            font,
+            &more,
+            Weight::Regular,
+            spx,
+            r.x + r.w - MARGIN * s * 0.75 - width,
+            r.y + r.h - 14.0 * s,
+            c.muted,
+        );
+    }
+    if let Some(note) = tab.note() {
+        let spx = SMALL_PX * s;
+        let note = font.fit(note, Weight::Regular, spx, (room - 90.0 * s).max(0.0));
+        out.text(
+            font,
+            &note,
+            Weight::Regular,
+            spx,
+            x,
+            r.y + r.h - 14.0 * s,
+            c.muted,
+        );
+    }
+    rows
+}
+
+/// A decision card: glyph and title, then the host's reason and detail.
+fn paint_card(
+    out: &mut Pixmap,
+    item: &Item,
+    r: Rect,
+    selected: bool,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    out.fill(r, RADIUS * s, c.raised);
+    out.border(r, RADIUS * s, s, c.line);
+    let pad = 12.0 * s;
+    let (px, spx) = (NAME_PX * s, SMALL_PX * s);
+    let lead = if item.irreversible {
+        icons::ALERT
+    } else {
+        icons::BRANCH
+    };
+    let line = r.y + 18.0 * s;
+    out.icon(
+        lead,
+        r.x + pad,
+        line - ICON * s / 2.0,
+        ICON * s,
+        STROKE * s,
+        c.accent,
+    );
+    let tx = r.x + pad + (ICON + 6.0) * s;
+    let title = font.fit(&item.title, Weight::Medium, px, r.x + r.w - pad - tx);
+    out.text(
+        font,
+        &title,
+        Weight::Medium,
+        px,
+        tx,
+        line + font.centre_drop(px),
+        c.text,
+    );
+    let reason = match &item.detail {
+        Some(d) => format!("{} · {d}", item.reason),
+        None => item.reason.clone(),
+    };
+    let reason = font.fit(&reason, Weight::Regular, spx, r.w - 2.0 * pad);
+    out.text(
+        font,
+        &reason,
+        Weight::Regular,
+        spx,
+        r.x + pad,
+        r.y + 42.0 * s + font.centre_drop(spx),
+        c.muted,
+    );
+    if selected {
+        out.border(r.inset(s), RADIUS * s, RING * s, c.accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gui::chrome::Chrome;
+
+    fn chrome() -> Chrome {
+        Chrome::from_theme(&crate::core::Theme::default())
+    }
+
+    const INBOX: &str = include_str!("testdata/lel_inbox.json");
+
+    fn tab() -> Tab {
+        let mut tab = Tab::default();
+        tab.loaded(Ok(INBOX));
+        tab
+    }
+
+    #[test]
+    fn the_view_fills_the_window_less_strip_and_ribbon() {
+        let (w, h) = size((1000.0, 700.0), 2.0);
+        assert_eq!((w, h), (968.0, 512.0));
+    }
+
+    #[test]
+    fn a_waiting_decision_is_a_hittable_row() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let tab = tab();
+        let n = tab.list().items().len();
+        assert!(n > 0, "the fixture has decisions");
+        let p = paint(&tab, None, (&chrome(), 1.0), &mut font, (1400.0, 900.0));
+        assert_eq!(p.rows.len(), n.min(p.rows.len()));
+        let (r, i) = p.rows[0];
+        assert_eq!(p.hit(r.x + 2.0, r.y + 2.0), Some(i));
+        assert_eq!(p.hit(1.0, 1.0), None);
+    }
+
+    #[test]
+    fn an_empty_inbox_draws_no_rows() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let p = paint(
+            &Tab::default(),
+            None,
+            (&chrome(), 1.0),
+            &mut font,
+            (1400.0, 900.0),
+        );
+        assert!(p.rows.is_empty());
+        assert_eq!((p.pixmap.width, p.pixmap.height), (1384, 806));
+    }
+
+    #[test]
+    fn a_short_view_with_a_brief_does_not_underflow() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let map = Map {
+            intent: crate::gui::lel_map::Intent {
+                brief: Some("Goal\nAlways\nNever".to_owned()),
+                version: 1,
+            },
+            stages: [
+                (Stage::Intent, StageState::Done),
+                (Stage::Skeletons, StageState::Current),
+                (Stage::UnderAttack, StageState::Pending),
+                (Stage::ShadowRun, StageState::Pending),
+                (Stage::LivingApp, StageState::Pending),
+            ],
+            groups: vec![],
+            gathering: false,
+        };
+        let p = paint(
+            &tab(),
+            Some(&map),
+            (&chrome(), 1.0),
+            &mut font,
+            (1400.0, 240.0),
+        );
+        assert_eq!(p.pixmap.height, 146, "painted without underflow");
+    }
+
+    #[test]
+    fn the_selection_stays_on_screen_in_a_short_inbox() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let mut tab = tab();
+        let n = tab.list().items().len();
+        for _ in 0..n {
+            tab.key(crate::gui::lel_tab::Key::Down);
+        }
+        let at = tab
+            .list()
+            .items()
+            .iter()
+            .position(|i| Some(&i.id) == tab.list().selected().map(|s| &s.id))
+            .unwrap();
+        let p = paint(&tab, None, (&chrome(), 1.0), &mut font, (1400.0, 400.0));
+        assert!(p.rows.len() < n, "the view is too short for every card");
+        assert!(p.rows.iter().any(|&(_, i)| i == at));
+    }
+
+    #[test]
+    fn short_views_keep_every_hit_row_inside_the_pixmap() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        for height in [240.0, 180.0, 120.0] {
+            let p = paint(&tab(), None, (&chrome(), 1.0), &mut font, (1400.0, height));
+            let h = p.pixmap.height as f32;
+            for (r, _) in &p.rows {
+                assert!(
+                    r.y >= 0.0 && r.y + r.h <= h,
+                    "{height}: {} > {h}",
+                    r.y + r.h
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_views_keep_every_hit_row_inside_the_pixmap() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        for width in [400.0, 600.0, 800.0] {
+            let p = paint(&tab(), None, (&chrome(), 1.0), &mut font, (width, 900.0));
+            let w = p.pixmap.width as f32;
+            for (r, _) in &p.rows {
+                assert!(r.x >= 0.0 && r.x + r.w <= w, "{width}: {} > {w}", r.x + r.w);
+            }
+        }
+    }
+
+    #[test]
+    fn a_settled_claim_is_full_and_an_open_one_is_partial() {
+        let claim = |status, score| MapClaim {
+            id: 1,
+            text: String::new(),
+            domains: vec![],
+            status,
+            score,
+            accept_at: 10,
+            confidence: 0,
+            spent: 0,
+            budget: 0,
+            deps: vec![],
+            candidates: vec![],
+            current: None,
+            human_touched: false,
+            holdout_due: false,
+            proven_at: None,
+        };
+        assert_eq!(progress(&claim(Status::Accepted, 0)), 1.0);
+        assert_eq!(progress(&claim(Status::Open, 5)), 0.5);
+        assert_eq!(progress(&claim(Status::Open, 99)), 1.0);
+        assert_eq!(progress(&claim(Status::Open, -3)), 0.0);
+    }
+}
