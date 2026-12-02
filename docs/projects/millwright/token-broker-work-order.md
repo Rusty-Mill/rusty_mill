@@ -1,6 +1,6 @@
 # Work order: GitHub App token broker v1
 
-Implements [token-broker-design.md](token-broker-design.md) (approved 2026-12-02, `token-broker` in DECISIONS.md). Not startable until Nano approves the **Ask-first** list below. The broker is switched on only after the g1 ruleset change is live and test E has run; building is not gated on that.
+Implements [token-broker-design.md](token-broker-design.md) (approved 2026-12-02, `token-broker-approved` in DECISIONS.md). Not startable until Nano approves the **Ask-first** list below. The broker is switched on only after the g1 ruleset change is live and test E has run; building is not gated on that.
 
 ## Goal
 One small service that returns a 1 h, one-repo GitHub App installation token to a cloud session that presents a valid bearer. v1: family `claude`, repo `Rusty-Mill/rusty_mill`.

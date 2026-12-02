@@ -3242,7 +3242,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 5. **Still open for Nano.** Hostname, host operator and the dependency list, decided when the work order proposes them (ask-first).
 **Why.** Keys stay off the orch host (no TLS server, shared uid), and a separate host narrows the blast radius. A board grant check adds no real boundary in v1 because any connector sign-in can self-register an `agent_id`.
 **Rejected.** The board-grant check (the draft of Q88). Running the broker inside orch, the BBP host or Mill Board (a board compromise would become a repo-write compromise).
-**Tag.** [stated] · remind-me: mem_a816bec0f00d4b2580bf1545c9426482 (same decision as `mw:token-broker`, mem_859a558d891e44ee96fa372200ff1f35)
+**Tag.** [stated] · remind-me: mem_a816bec0f00d4b2580bf1545c9426482 (same decision as `mw:token-broker-approved`, mem_859a558d891e44ee96fa372200ff1f35)
 **Key.** `lel:general:token-broker-placement-auth`
 **Source.** Nano, direct chat turn "I posted comment 01a237aa-d1c3-7553-9f75-3798b8d460b2 on card #24", Claude Code session_017VLiNhk3mdDgxhgh5hL7V3, event 35c7921e-b339-48f5-890f-a5b69dceabc8 (desktop_app, 2026-12-02T16:53:58Z), read by the expert with list_events. The comment text is Mill Board card #24, comment 01a237aa-d1c3-7553-9f75-3798b8d460b2 (author `admin`, at_ms 1796230271427). His turns "What do you recommend" (16:39:17Z) and "Proceed with your recommendations" (16:40:23Z) in the same session accept the limits and gates. Closes Q88. Design note v3 (`token-broker-design.md`).
 
