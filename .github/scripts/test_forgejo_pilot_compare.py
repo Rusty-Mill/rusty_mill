@@ -136,6 +136,25 @@ class LoadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate attempt 'a1'"):
                 fpc.load(path)
 
+    def test_missing_revision_identity_rejected(self) -> None:
+        for key in ("head_sha", "base_sha", "attempt"):
+            for bad in (None, "", "  "):
+                record = raw("a1") | {key: bad}
+                with self.subTest(key=key, value=bad), self.assertRaisesRegex(ValueError, key):
+                    fpc.parse_entry(record)
+
+    def test_null_revisions_cannot_satisfy_coverage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            nulls = [raw(f"a{i}", i) | {"head_sha": None, "base_sha": None} for i in range(N)]
+            gh = write(Path(tmp, "gh.jsonl"), *nulls)
+            fj = write(Path(tmp, "fj.jsonl"), *nulls)
+            self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
+
+    def test_unattributed_ejection_rejected(self) -> None:
+        for bad in (None, ""):
+            with self.subTest(value=bad), self.assertRaisesRegex(ValueError, "failed_platform"):
+                fpc.parse_entry(raw("a1", outcome="ejected", platform=bad))
+
     def test_unknown_outcome_rejected(self) -> None:
         with self.assertRaises(ValueError):
             fpc.parse_entry(raw("a1", outcome="lost"))

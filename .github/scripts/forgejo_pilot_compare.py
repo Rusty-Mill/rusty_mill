@@ -112,20 +112,36 @@ class Mark:
         return self.covered and self.met
 
 
+def required_text(raw: dict[str, object], key: str) -> str:
+    """A non-empty string field; null, empty or non-string values are refused."""
+    value = raw.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} must be a non-empty string, got {value!r}")
+    return value
+
+
 def parse_entry(raw: dict[str, object]) -> Entry:
-    """Build an Entry from one JSON object; raise ValueError on a bad record."""
+    """Build an Entry from one JSON object; raise ValueError on a bad record.
+
+    Revision identities must be present, so unknown revisions can never pair,
+    and an ejection must name its failed platform, so an unattributed failure
+    is never counted as a known non-Linux one.
+    """
     try:
         started = raw.get("started_at")
         seconds = raw.get("linux_check_seconds")
         platform = raw.get("failed_platform")
+        outcome = Outcome(raw["outcome"])
+        if outcome is Outcome.EJECTED and not (isinstance(platform, str) and platform.strip()):
+            raise ValueError("an ejected attempt needs failed_platform")
         return Entry(
-            attempt=str(raw["attempt"]),
+            attempt=required_text(raw, "attempt"),
             pr=int(raw["pr"]),
-            head_sha=str(raw["head_sha"]),
-            base_sha=str(raw["base_sha"]),
+            head_sha=required_text(raw, "head_sha"),
+            base_sha=required_text(raw, "base_sha"),
             enqueued_at=datetime.fromisoformat(str(raw["enqueued_at"])),
             started_at=datetime.fromisoformat(str(started)) if started else None,
-            outcome=Outcome(raw["outcome"]),
+            outcome=outcome,
             failed_platform=str(platform) if platform else None,
             linux_check_seconds=float(seconds) if seconds is not None else None,
         )
