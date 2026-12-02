@@ -6,7 +6,7 @@
 //! Servers and clients on stdio or Streamable HTTP are built on top of it.
 //!
 //! Covered: the envelope, both handshakes, capabilities, tools, prompts,
-//! resources, completion, cancel/progress, subscriptions, tasks and
+//! resources, completion, cancel/progress, subscriptions, tasks, skills and
 //! multi-round-trip input:
 //!
 //! - [`rpc`]: [`Message`], [`RequestId`], [`ErrorData`], [`ErrorCode`].
@@ -27,6 +27,8 @@
 //! - [`notify`]: [`CancelledParams`], [`ProgressParams`].
 //! - [`subscribe`]: [`SubscriptionFilter`], [`ListenParams`], [`ListenResult`].
 //! - [`task`]: [`Task`], [`DetailedTask`], [`CreateTaskResult`], [`GetTaskResult`].
+//! - [`skill`]: the Skills extension: [`Skill`], [`SkillFiles`],
+//!   [`ListSkillsResult`], [`GetSkillParams`], [`GetSkillResult`].
 //! - [`input`]: [`InputRequiredResult`], [`CallToolResponse`], [`Outcome`],
 //!   [`ElicitParams`], [`ElicitResult`].
 //!
@@ -61,6 +63,7 @@ pub mod prompt;
 pub mod resource;
 pub mod rpc;
 pub mod schema;
+pub mod skill;
 pub mod subscribe;
 pub mod task;
 pub mod tool;
@@ -97,6 +100,9 @@ pub use resource::{
 };
 pub use rpc::{ErrorCode, ErrorData, Message, RequestId};
 pub use schema::{Kind, Schema};
+pub use skill::{
+    GetSkillParams, GetSkillResult, ListSkillsResult, Skill, SkillFiles, SkillResource,
+};
 pub use subscribe::{
     AcknowledgedParams, ListenParams, ListenResult, ResourceUpdatedParams, SubscribeParams,
     SubscriptionFilter,

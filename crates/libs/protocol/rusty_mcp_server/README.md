@@ -183,6 +183,35 @@ a task; the handler runs on a thread of its own and the client polls
 - Status changes are polled; `notifications/tasks` is not sent. Tasks are not
   advertised per tool (no `execution` metadata).
 
+## Skills
+
+Serve an [Agent Skill](https://agentskills.io/specification) with `skill`
+(extension `io.modelcontextprotocol/skills`, SEP-2640). Each file becomes a
+resource at `skill://<skill-path>/<file-path>`, read with `resources/read`
+(text when UTF-8, otherwise Base64), and the server declares the extension and
+answers `skills/list` and `skills/get`.
+
+```rust,ignore
+let skill = ServedSkill::new(
+    "acme/billing/refunds",                      // ends in the skill's name
+    json!({"name": "refunds", "description": "Process refund requests"}),
+    vec![SkillFile::new("SKILL.md", skill_md), SkillFile::new("examples/email.md", email)],
+)?;
+Server::builder("s", "1").skill(skill)
+```
+
+- `ServedSkill::new` checks the rules the extension sets (`SKILL.md` present,
+  name valid and equal to the path's last segment, clean relative file paths,
+  at most 512 files and 16 MiB) and computes each file's `sha256:` digest and
+  size once. The entry lists every file.
+- **The frontmatter is given as JSON, not parsed from `SKILL.md`**: the crate
+  has no YAML parser. The extension requires the two to agree field for
+  field, and hosts check it, so pass exactly what the file's frontmatter says.
+- `skills/get` for a URI that names no served skill is `-32602`. A file URI
+  that is already a registered resource fails `build` with `DuplicateResource`.
+- Not done: `resources/directory/read` (`directoryRead` is not declared) and
+  dynamic skills (`"resources": "dynamic"`).
+
 ## Acceptance: `rusty-mcp-demo`
 
 `crates/libs/protocol/rusty_mcp/crates/rusty-mcp-demo` is built on this crate

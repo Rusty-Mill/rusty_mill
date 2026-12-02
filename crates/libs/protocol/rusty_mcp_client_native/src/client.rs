@@ -10,13 +10,15 @@ use crate::error::ClientError;
 use crate::session::{ClientConfig, ClientSession, Incoming};
 use crate::transport::{HeaderOverride, Recv, Transport};
 use rusty_json::Value;
+use rusty_mcp_proto::skill;
 use rusty_mcp_proto::task::{method as task_method, TaskPayload};
 use rusty_mcp_proto::{
     header_params, CallToolResponse, CallToolResult, CompleteParams, CompleteResult, ElicitAction,
     ElicitParams, ElicitResult, ErrorCode, ErrorData, GetPromptParams, GetPromptResult,
-    HeaderParam, HeaderParamError, InputRequest, ListPromptsResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListToolsResult, Message, PaginatedParams, Prompt, ReadResourceParams,
-    ReadResourceResult, Resource, ResourceTemplate, Tool, Wire,
+    GetSkillParams, GetSkillResult, HeaderParam, HeaderParamError, InputRequest, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult, Message,
+    PaginatedParams, Prompt, ReadResourceParams, ReadResourceResult, Resource, ResourceTemplate,
+    Skill, Tool, Wire,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -453,6 +455,29 @@ impl<T: Transport, H: Handler> Client<T, H> {
             "resources/templates/list",
             |r: ListResourceTemplatesResult| (r.resource_templates, r.paging.next_cursor),
         )
+    }
+
+    /// Every skill (extension `io.modelcontextprotocol/skills`), following
+    /// the pages. Call it only when the server declares the extension; a
+    /// listing may be partial, and [`Client::get_skill`] still answers for a
+    /// skill it leaves out.
+    ///
+    /// # Errors
+    /// As [`Client::call`].
+    pub fn list_skills(&mut self) -> Result<Vec<Skill>, ClientError> {
+        self.pages(skill::method::LIST, |r: ListSkillsResult| {
+            (r.skills, r.paging.next_cursor)
+        })
+    }
+
+    /// `skills/get`: the entry for the skill whose `SKILL.md` is at `uri`.
+    ///
+    /// # Errors
+    /// As [`Client::call`]; the server answers `-32602` when `uri` names no
+    /// skill it serves.
+    pub fn get_skill(&mut self, uri: &str) -> Result<Skill, ClientError> {
+        let got: GetSkillResult = self.typed(skill::method::GET, &GetSkillParams::new(uri))?;
+        Ok(got.skill)
     }
 
     /// `prompts/get`.
