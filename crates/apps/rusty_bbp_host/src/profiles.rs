@@ -333,47 +333,7 @@ pub fn load(dir: &Path, task: &TaskId, expected: Sha256) -> Result<ProfileSet, S
     ProfileSet::from_bytes(&bytes)
 }
 
-pub use rusty_bbp::paths::path_matches;
-
-/// `glob` is in the grammar of [`path_matches`]: relative `/`-separated
-/// segments, none empty, `.` or `..`, with `**` only as a whole segment and
-/// no syntax it does not implement (`[`, `]`, `{`, `}`, `\`, `!`). A
-/// control character or a Windows drive prefix (`C:`) is refused too: such
-/// a pattern looks absolute or unprintable and never matches a repository
-/// path, so it would protect nothing. `!` is refused, not read literally.
-pub fn check_glob(glob: &str) -> Result<(), String> {
-    if glob.is_empty() {
-        return Err("empty".into());
-    }
-    if glob.chars().any(char::is_control) {
-        return Err("a control character".into());
-    }
-    if let [d, b':', ..] = glob.as_bytes() {
-        if d.is_ascii_alphabetic() {
-            return Err("a drive prefix makes it absolute".into());
-        }
-    }
-    if let Some(c) = glob.chars().find(|c| "[]{}\\!".contains(*c)) {
-        return Err(format!("{c:?} is not supported; only *, ** and ? are"));
-    }
-    for seg in glob.split('/') {
-        match seg {
-            "" => return Err("absolute, or an empty segment".into()),
-            "." | ".." => return Err(format!("{seg:?} segment")),
-            "**" => {}
-            s if s.contains("**") => return Err("** must be a whole segment".into()),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// A full commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
-pub fn is_commit_id(s: &str) -> bool {
-    matches!(s.len(), 40 | 64)
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub use rusty_bbp::paths::{check_glob, is_commit_id, path_matches};
 
 /// The `erosion check` flags after `check`, as the bin parses them: each
 /// flag at most once, `--base` required, and one mode: `--report-only`,
