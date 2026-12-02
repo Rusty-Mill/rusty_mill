@@ -114,6 +114,13 @@ def copy_verified(source: Path, destination: Path, index: ArchiveIndex) -> int:
     return count
 
 
+# A stalled mirror connection fails after 20 s instead of hanging the step, and
+# each fetch is retried; APT's mirror+file method moves a failed fetch to the
+# next mirror in the image's list. Network options only: no trust setting.
+APT_GET = ["apt-get", "-o", "Acquire::http::Timeout=20", "-o", "Acquire::https::Timeout=20",
+           "-o", "Acquire::Retries=3"]
+
+
 def apt_options(archives: Path) -> list[str]:
     """Keep downloads outside image docker-clean hooks and retain them after install."""
     return ["-o", f"Dir::Cache::archives={archives}", "-o", "APT::Keep-Downloaded-Packages=true",
@@ -143,9 +150,9 @@ def emit(output: Path, values: dict[str, str]) -> None:
 def install(names: list[str], staging: Path | None, output: Path) -> None:
     """Always update/install; only verified cache bytes enter the private APT directory."""
     started = time.monotonic()
-    subprocess.run(["apt-get", "update"], check=True)
+    subprocess.run([*APT_GET, "update"], check=True)
     if staging is None:
-        subprocess.run(["apt-get", "install", "-y", *names], check=True)
+        subprocess.run([*APT_GET, "install", "-y", *names], check=True)
         return
     archives = Path(tempfile.mkdtemp(prefix="rusty-mill-apt-", dir="/var/tmp"))
     archives.chmod(0o755)
@@ -162,7 +169,7 @@ def install(names: list[str], staging: Path | None, output: Path) -> None:
     except OSError:
         print("::warning::Cannot read restored archives; fetching missing packages normally.")
         reused = 0
-    command = ["apt-get", *apt_options(archives)]
+    command = [*APT_GET, *apt_options(archives)]
     plan = subprocess.run([*command, "--print-uris", "install", "-y", *names],
                           check=True, capture_output=True, text=True)
     expected = planned_downloads(plan.stdout)
