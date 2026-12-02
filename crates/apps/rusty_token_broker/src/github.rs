@@ -169,19 +169,19 @@ fn exchange<T: Read + Write>(
         .map_err(|e| format!("sending body: {e}"))?;
     let head = transport
         .read_response_head(MAX_HEAD_BYTES)
-        .map_err(|e| format!("reading response: {e}"))?;
+        .map_err(|_| "reading response failed".to_string())?;
     let framing = body::response_framing(&head.headers, &Method::Post, head.status)
-        .map_err(|e| format!("framing: {e}"))?;
+        .map_err(|_| "response framing is invalid".to_string())?;
     let bytes = match framing {
         Framing::None => Ok(Vec::new()),
         Framing::ContentLength(n) if n > MAX_RESPONSE_BYTES => {
             return Err("response too large".to_string())
         }
         Framing::ContentLength(n) => transport.read_content_length_body(n, MAX_RESPONSE_BYTES),
-        Framing::Chunked => transport.read_chunked_body(body::DEFAULT_MAX_LINE_LEN),
+        Framing::Chunked => transport.read_request_body(Framing::Chunked, MAX_RESPONSE_BYTES),
         Framing::Close => transport.read_close_delimited_body(MAX_RESPONSE_BYTES),
     }
-    .map_err(|e| format!("reading body: {e}"))?;
+    .map_err(|_| "reading body failed".to_string())?;
     Ok((head.status.as_u16(), bytes))
 }
 
