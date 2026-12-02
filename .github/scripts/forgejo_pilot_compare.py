@@ -135,6 +135,13 @@ def revision(raw: dict[str, object], key: str) -> str:
     return value
 
 
+def pr_number(value: object) -> int:
+    """A positive integer PR number; booleans, floats and strings are refused."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"pr must be a positive integer, got {value!r}")
+    return value
+
+
 def timestamp(value: object, key: str) -> datetime:
     """A timezone-aware ISO 8601 time."""
     if not isinstance(value, str):
@@ -185,7 +192,7 @@ def parse_entry(raw: dict[str, object], platforms: frozenset[str] = PLATFORMS) -
             raise ValueError("started_at is before enqueued_at")
         return Entry(
             attempt=required_text(raw, "attempt"),
-            pr=int(raw["pr"]),
+            pr=pr_number(raw.get("pr")),
             head_sha=revision(raw, "head_sha"),
             base_sha=revision(raw, "base_sha"),
             enqueued_at=enqueued,

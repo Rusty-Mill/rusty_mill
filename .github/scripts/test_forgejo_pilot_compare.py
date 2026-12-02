@@ -32,7 +32,7 @@ def entries(*raws: dict[str, object]) -> list[fpc.Entry]:
 
 
 def cohort(n: int = N, **kwargs: object) -> list[fpc.Entry]:
-    return entries(*(raw(f"a{i}", i, **kwargs) for i in range(n)))  # type: ignore[arg-type]
+    return entries(*(raw(f"a{i}", i + 1, **kwargs) for i in range(n)))  # type: ignore[arg-type]
 
 
 def write(path: Path, *raws: dict[str, object]) -> Path:
@@ -88,7 +88,7 @@ class MarksTest(unittest.TestCase):
     def test_pending_shadow_work_cannot_vanish_from_wait_gate(self) -> None:
         gh = cohort(N, wait=600)
         fj = cohort(N // 2, wait=60) + entries(
-            *(raw(f"a{i}", i, wait=None, outcome="unfinished") for i in range(N // 2, N)))
+            *(raw(f"a{i}", i + 1, wait=None, outcome="unfinished") for i in range(N // 2, N)))
         wait = fpc.marks(fpc.pair(gh, fj).pairs)[0]
         self.assertEqual((wait.eligible, wait.used), (N, N // 2))
         self.assertTrue(wait.met)
@@ -149,7 +149,7 @@ class LoadTest(unittest.TestCase):
 
     def test_null_revisions_cannot_satisfy_coverage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            nulls = [raw(f"a{i}", i) | {"head_sha": None, "base_sha": None} for i in range(N)]
+            nulls = [raw(f"a{i}", i + 1) | {"head_sha": None, "base_sha": None} for i in range(N)]
             gh = write(Path(tmp, "gh.jsonl"), *nulls)
             fj = write(Path(tmp, "fj.jsonl"), *nulls)
             self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
@@ -176,19 +176,30 @@ class LoadTest(unittest.TestCase):
 
     def test_negative_forgejo_duration_cannot_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i, check=1000) for i in range(N)))
-            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, check=-1.0) for i in range(N)))
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i + 1, check=1000) for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i + 1, check=-1.0) for i in range(N)))
             self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
 
     def test_shadow_input_refuses_non_linux_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i, check=1000) for i in range(N)))
-            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, check=500, outcome="ejected",
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i + 1, check=1000) for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i + 1, check=500, outcome="ejected",
                                                     platform="windows") for i in range(N)))
             self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
             with self.assertRaisesRegex(ValueError, "failed_platform"):
                 fpc.load(fj, fpc.SHADOW_PLATFORMS)
             self.assertEqual(len(fpc.load(fj)), N)
+
+    def test_malformed_pr_rejected(self) -> None:
+        for bad in (1.1, True, "1", 0, -3, None):
+            with self.subTest(pr=bad), self.assertRaisesRegex(ValueError, "pr must be"):
+                fpc.parse_entry(raw("a1") | {"pr": bad})
+
+    def test_fractional_prs_cannot_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", check=1000) | {"pr": 1.1} for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", check=500) | {"pr": 1.9} for i in range(N)))
+            self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
 
     def test_sha256_revisions_accepted(self) -> None:
         entry = fpc.parse_entry(raw("a1", head="a" * 64))
@@ -200,9 +211,9 @@ class LoadTest(unittest.TestCase):
 
     def test_main_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i, wait=600, check=1000) for i in range(N)))
-            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, wait=60, check=500) for i in range(N)))
-            few = write(Path(tmp, "few.jsonl"), raw("a0", 0, wait=60, check=500))
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i + 1, wait=600, check=1000) for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i + 1, wait=60, check=500) for i in range(N)))
+            few = write(Path(tmp, "few.jsonl"), raw("a0", 1, wait=60, check=500))
             self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 0)
             self.assertEqual(fpc.main(["x", str(gh), str(few)]), 1)
             self.assertEqual(fpc.main(["x", str(gh)]), 2)
