@@ -62,7 +62,7 @@ here; milestone evidence is in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 | b0-triage-approved, close-ledger, pause-conflux, archive-swarm-os | Carried out (S0, S1 done; #928 and #847 closed by Nano) |
 | paused-project-status, project-status-order | Carried out (PR #1643). apprentice_ai was set back to active on 2026-11-20 |
 | project-priorities | In force; open cards in paused and archived projects were parked on 2026-11-29 (#1447) |
-| board-store-design-start | ADR-0007 merged as Proposed (PR #1637) and `SqliteStore` merged (PR #1811); approval and migration not recorded |
+| board-store-design-start | B2 done: ADR-0007 merged (PR #1637) and Accepted 2026-11-18 (`mem_573093b1e0b143c1986f9da69f09c13e`); `SqliteStore` merged (PR #1811). Migration (B3) not authorised or recorded |
 | remind-me-order | Seams and port done (#1617); benchmark run, SQLite chosen 2026-11-25 (#1618); migration not authorised |
 | l2-baileyai-host, lel-m1-commit | Carried out: deploy and smoke runs done 2026-11-17 to 2026-11-24 |
 | lel-freeze | Smoke runs done; the dedup cards (#1234 to #1322) are Ready |

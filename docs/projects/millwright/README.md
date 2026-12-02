@@ -17,7 +17,7 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
 - Phase 2 and 3 work has run ahead of its gate: the Let Em Loose smoke runs (L2 done),
   the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
   smoke (P2, awaiting independent validation, card #1424).
-- Of 30 milestones: 12 done, 5 open or blocked, 13 not started. Per-milestone evidence is
+- Of 30 milestones: 13 done, 4 open or blocked, 13 not started. Per-milestone evidence is
   in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 - Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
   waits on a deploy and a dry run.
@@ -36,8 +36,8 @@ Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
    the GitHub App build a card yet? Until then 1 to 2 stays closed.
 4. **Order of phases:** Phase 2 and 3 work (R2, R3, L3, P2, B2) ran before the 1-to-2 gate.
    Keep gates strict from here, or let those milestones run ahead of G1?
-5. **B2 and B3:** `SqliteStore` merged (PR #1811) and ADR-0007 is still Proposed. Do you approve
-   the note, and has the board migrated to its own store?
+5. **B3:** ADR-0007 is Accepted and `SqliteStore` is merged (PR #1811). Has the board migrated
+   to its own store, and do you authorise the migration, the deletions and archiving rusty_tick?
 6. **Deployed or not:** are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have
    carried them), and has #1564's deploy and dry run happened?
 7. **R3 follow-through:** SQLite was chosen on 2026-11-25. Do you authorise R4's migration,
