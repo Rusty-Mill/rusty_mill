@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusty_mux_client::workspace::{self, Call, Explorer, Kind, Tree, Want};
+use rusty_mux_client::workspace::{self, ATTRIBUTED_NOTE, Call, Explorer, Kind, Tree, Want};
 use rusty_mux_proto::schema::Value;
 use rusty_term::gui::explorer::{Intent, Row, Snapshot, State};
 use rusty_term::gui::source::ListDone;
@@ -54,18 +54,30 @@ enum Which {
     /// A directory of a loaded tree; still fills it after one.
     Dir,
     Touched,
+    /// `-touched-by`, after `-touched` was refused (an agent's block, D381).
+    TouchedBy,
     Stat,
 }
 
+/// What the server answers on the block's connection, besides listings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Answers {
+    /// The marks and stat calls (`WORKSPACE_STATUS`).
+    pub status: bool,
+    /// `terminal.workspace-touched-by` may be asked (`WORKSPACE_ATTRIBUTION`
+    /// granted and `RUSTY_MUX_ATTRIBUTION` not `off`; gui-design D102).
+    pub attributed: bool,
+}
+
 impl Workspace {
-    /// Opens the tree: asks for the workspace root. `status`: the server
-    /// answers the marks and stat calls. `held`: this client holds the
+    /// Opens the tree: asks for the workspace root. `answers`: what the
+    /// server answers beyond listings. `held`: this client holds the
     /// block's input lease, which every call needs.
-    pub fn open(port: Arc<dyn Port>, status: bool, held: bool, lost: u64) -> Arc<Self> {
+    pub fn open(port: Arc<dyn Port>, answers: Answers, held: bool, lost: u64) -> Arc<Self> {
         let this = Arc::new(Self {
             port,
             inner: Mutex::new(Inner {
-                explorer: Explorer::opened(status),
+                explorer: Explorer::opened(answers.status).attributing(answers.attributed),
                 held,
                 epoch: 0,
                 lost,
@@ -208,7 +220,12 @@ impl Workspace {
                 (Which::Root | Which::Dir, Ok(text)) => ex.load(&text),
                 (Which::Root | Which::Dir, Err(why)) => ex.refuse(&why),
                 (Which::Touched, Ok(text)) => ex.load_touched(&text),
-                (Which::Touched, Err(_)) => {}
+                // Refused where there is no git, or on an agent's block;
+                // with attribution on, `-touched-by` is then asked once.
+                (Which::Touched, Err(_)) => ex.touched_refused(),
+                (Which::TouchedBy, Ok(text)) => ex.load_touched_by(&text),
+                // Its refusal is a plain miss: no marks, nothing said (D102).
+                (Which::TouchedBy, Err(_)) => {}
                 (Which::Stat, Ok(text)) => ex.load_stat(Some(&text)),
                 (Which::Stat, Err(_)) => ex.load_stat(None),
             }
@@ -240,9 +257,14 @@ impl Workspace {
                         epoch,
                     );
                 }
-                // Never asked: this client does not call `attribute()`; its
-                // badge look is the design expert's (D381).
-                Call::TouchedBy => {}
+                Call::TouchedBy => {
+                    self.ask(
+                        Which::TouchedBy,
+                        "terminal.workspace-touched-by",
+                        Vec::new(),
+                        epoch,
+                    );
+                }
                 Call::Stat(path) => {
                     let args = vec![("path".to_owned(), Value::Text(path))];
                     self.ask(Which::Stat, "terminal.workspace-stat", args, epoch);
@@ -315,6 +337,7 @@ fn snapshot(inner: &Inner, now: u64) -> Snapshot {
             p => p,
         },
         footer: ex.stat_line(now),
+        note: ex.attributed().then(|| ATTRIBUTED_NOTE.to_owned()),
     }
 }
 
@@ -329,6 +352,7 @@ fn flat(row: &workspace::Row) -> Row {
         open: row.open,
         mark: row.mark,
         summary: row.summary,
+        note: false,
     }
 }
 
@@ -381,9 +405,85 @@ mod tests {
     const ROOT: &str = ".\nd\tsrc\nf\tREADME.md\n";
 
     fn open(held: bool, status: bool) -> (Arc<Fake>, Arc<Workspace>) {
+        open_with(
+            held,
+            Answers {
+                status,
+                attributed: false,
+            },
+        )
+    }
+
+    fn open_with(held: bool, answers: Answers) -> (Arc<Fake>, Arc<Workspace>) {
         let fake = Arc::new(Fake::default());
-        let ws = Workspace::open(fake.clone(), status, held, 0);
+        let ws = Workspace::open(fake.clone(), answers, held, 0);
         (fake, ws)
+    }
+
+    const ATTRIBUTED: Answers = Answers {
+        status: true,
+        attributed: true,
+    };
+
+    /// The root read, its `-touched` refused (an agent's block) and its
+    /// stat refused: what is left waiting is `-touched-by`, if asked.
+    fn refused_touched(answers: Answers) -> (Arc<Fake>, Arc<Workspace>) {
+        let (fake, ws) = open_with(true, answers);
+        fake.answer(Ok(ROOT.into()));
+        fake.answer(Err("refused on an agent's block".into()));
+        fake.answer(Err("no stat".into()));
+        (fake, ws)
+    }
+
+    #[test]
+    fn a_refused_touched_asks_touched_by_once_and_shows_its_marks_with_the_note() {
+        let (fake, _ws) = refused_touched(ATTRIBUTED);
+        assert_eq!(
+            fake.methods(),
+            [
+                "terminal.workspace-list",
+                "terminal.workspace-touched",
+                "terminal.workspace-stat",
+                "terminal.workspace-touched-by"
+            ]
+        );
+        fake.answer(Ok(".\n.M\tREADME.md\n".into()));
+        let s = fake.last();
+        let readme = s.rows.iter().find(|r| r.name == "README.md").expect("row");
+        assert_eq!(readme.mark, Some('M'));
+        assert_eq!(s.note.as_deref(), Some(ATTRIBUTED_NOTE));
+        assert_eq!(fake.methods().len(), 4, "asked once");
+    }
+
+    #[test]
+    fn a_refused_touched_by_shows_nothing_and_says_nothing() {
+        let (fake, _ws) = refused_touched(ATTRIBUTED);
+        fake.answer(Err("the repository reaches outside the workspace".into()));
+        let s = fake.last();
+        assert!(s.rows.iter().all(|r| r.mark.is_none()));
+        assert_eq!(s.note, None);
+        assert_eq!(s.state, State::Tree);
+    }
+
+    #[test]
+    fn without_attribution_a_refused_touched_asks_nothing_more() {
+        let (fake, _ws) = refused_touched(Answers {
+            status: true,
+            attributed: false,
+        });
+        assert!(!fake.methods().iter().any(|m| m.ends_with("touched-by")));
+        assert_eq!(fake.last().note, None);
+    }
+
+    #[test]
+    fn plain_marks_carry_no_note() {
+        let (fake, _ws) = open_with(true, ATTRIBUTED);
+        fake.answer(Ok(ROOT.into()));
+        fake.answer(Ok(".\n.M\tREADME.md\n".into()));
+        let s = fake.last();
+        assert!(s.rows.iter().any(|r| r.mark == Some('M')));
+        assert_eq!(s.note, None);
+        assert!(!fake.methods().iter().any(|m| m.ends_with("touched-by")));
     }
 
     #[test]

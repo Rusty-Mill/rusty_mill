@@ -18,6 +18,31 @@ pub struct Row {
     pub mark: Option<char>,
     /// A cut-listing summary, such as "3 not shown": drawn quiet, never selected.
     pub summary: bool,
+    /// One wrapped line of the snapshot's note, which the view puts above
+    /// the rows: drawn in the state style, never selected (gui-design D102).
+    pub note: bool,
+}
+
+impl Row {
+    /// Neither selected, lit nor clicked: a summary or a note line.
+    #[must_use]
+    pub fn inert(&self) -> bool {
+        self.summary || self.note
+    }
+
+    /// A line of the note, as the view wraps it.
+    #[must_use]
+    pub fn note_line(text: String) -> Self {
+        Self {
+            depth: 0,
+            name: text,
+            dir: false,
+            open: false,
+            mark: None,
+            summary: false,
+            note: true,
+        }
+    }
 }
 
 /// What the panel shows besides rows.
@@ -48,6 +73,9 @@ pub struct Snapshot {
     pub path: String,
     /// Size and age of the selected row, when the server tells them.
     pub footer: Option<String>,
+    /// Said above the rows while the marks are attributed ones (gui-design
+    /// D102); the view wraps it into leading [`Row::note`] lines.
+    pub note: Option<String>,
 }
 
 /// What the user asked of the source.
@@ -180,12 +208,14 @@ impl Panel {
     }
 
     /// A click on visible row `n` (counted from the first drawn); one past
-    /// the rows, or on a summary, asks nothing.
+    /// the rows, or on a summary or note line, asks nothing. The row asked
+    /// for is counted as the source counts it, without the note lines.
     #[must_use]
     pub fn click(&self, n: usize) -> Option<Out> {
         let at = self.top + n;
         let row = self.snap.rows.get(at)?;
-        (!row.summary).then_some(Out::Ask(Intent::Select(at)))
+        let notes = self.snap.rows.iter().take_while(|r| r.note).count();
+        (!row.inert()).then(|| Out::Ask(Intent::Select(at - notes)))
     }
 }
 
@@ -201,6 +231,7 @@ mod tests {
             open: false,
             mark: None,
             summary: false,
+            note: false,
         }
     }
 
@@ -282,5 +313,18 @@ mod tests {
         p.set(7, s);
         assert_eq!(p.click(1), None);
         assert_eq!(p.click(0), Some(Out::Ask(Intent::Select(0))));
+    }
+
+    #[test]
+    fn a_click_on_a_note_asks_nothing_and_rows_below_it_count_without_it() {
+        let mut p = open(10);
+        let mut s = snap(3, 2);
+        s.rows.insert(0, Row::note_line("a".into()));
+        s.rows.insert(1, Row::note_line("b".into()));
+        assert!(p.set(7, s));
+        assert_eq!(p.click(0), None);
+        assert_eq!(p.click(1), None);
+        assert_eq!(p.click(2), Some(Out::Ask(Intent::Select(0))));
+        assert_eq!(p.click(4), Some(Out::Ask(Intent::Select(2))));
     }
 }
