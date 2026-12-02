@@ -1,7 +1,7 @@
 # #1397 Calibration that acts: design
 
-Status: approved by Nano 2026-11-30 (D~lel:1397:design-approved), with Q80 a and Q81 a. Card #1397
-(bbp_factory, M4). Build defaults: D~lel:1397:calibration-build-defaults.
+Status: approved by Nano 2026-11-30 (D337), with Q80 a and Q81 a. Card #1397
+(bbp_factory, M4). Build defaults: D336.
 
 Goal: turn recorded outcomes into one change to the confidence rule that Nano approves, applied
 to tasks opened afterwards, while every old log replays to the same outcome (D28, D37).

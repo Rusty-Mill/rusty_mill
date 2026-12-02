@@ -20,6 +20,7 @@
 //! - [`meter`]: integer micro-dollars, reserved before every call.
 //! - [`breaker`]: pause a task whose spend rises while its claims stay flat.
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
+//! - [`intent`]: #1456 Intent lens: suggest an intent revision's `affects`.
 //! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
@@ -29,6 +30,7 @@
 //! - [`untested`]: #600's open-time check for Windows-only intent lines.
 //! - [`value`] and [`policy`]: the #596 value score, and the policies that
 //!   pick a round's jobs (event-driven baseline, value-driven).
+//! - [`shadow`]: #596 Phase A's shadow rows and their summary.
 
 #![cfg_attr(
     not(test),
@@ -46,6 +48,7 @@ pub mod compose;
 pub mod config;
 pub mod context;
 pub mod hunt;
+pub mod intent;
 pub mod lesson;
 pub mod meter;
 pub mod policy;
@@ -55,6 +58,7 @@ pub mod record;
 pub mod round;
 pub mod saved;
 pub mod schedule;
+pub mod shadow;
 pub mod survey;
 pub mod taint;
 pub mod tier;
@@ -63,6 +67,6 @@ pub mod value;
 
 pub use class::DataClass;
 pub use config::LensConfig;
-pub use policy::{EventDriven, Policy, ValueDriven};
+pub use policy::{EventDriven, Policy, PolicySpec, ValueDriven};
 pub use port::{Answer, Model, Question, Reply, Shape, Usage};
 pub use post::{check, parse, Allowed, Post};
