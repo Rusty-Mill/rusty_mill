@@ -49,6 +49,7 @@ mod lel_map;
 mod lel_spend;
 #[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 mod lel_tab;
+mod lel_ui;
 #[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 mod lel_view;
 mod link_policy;

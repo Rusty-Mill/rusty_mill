@@ -49,6 +49,8 @@ use super::explorer_view::ExplorerUi;
 use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::layout::{Dir, Layout, Rect};
+use super::lel_tab;
+use super::lel_ui::LelUi;
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -257,7 +259,7 @@ fn attached_scene<'a>(
     confirm: Option<&'a Confirm>,
     palette: &'a PaletteUi,
     overview: &'a OverviewUi,
-    explorer: &'a ExplorerUi,
+    (explorer, lel): (&'a ExplorerUi, &'a LelUi),
 ) -> Scene<'a> {
     let body = body.painted();
     Scene {
@@ -271,7 +273,8 @@ fn attached_scene<'a>(
             .or_else(|| confirm.and_then(Confirm::painted))
             .or_else(|| palette.painted())
             .or_else(|| overview.painted())
-            .or_else(|| explorer.painted()),
+            .or_else(|| explorer.painted())
+            .or_else(|| lel.painted()),
     }
 }
 
@@ -307,6 +310,8 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
+    /// The client-local "let em loose" tab (gui-design D103).
+    Lel,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// A control on an attached window's blocks: a zoom button, "Exit
@@ -321,6 +326,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
+            Hit::Lel => Spot::Lel,
             Hit::Detached => Spot::Detached,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
@@ -344,6 +350,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
+            Spot::Lel => Hit::Lel,
             Spot::Detached => Hit::Detached,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
@@ -816,6 +823,8 @@ struct WindowState<'a> {
     explorer: ExplorerUi,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
+    /// The client-local "let em loose" tab (gui-design D103).
+    lel: LelUi,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1439,6 +1448,7 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
+        self.lel.repaint(tokens, scale, view);
         let oy = self.grid_oy();
         // The command dock renders as one more (synthetic, unfocused) pane
         // right of the pane area. Built before the renderer is borrowed and
@@ -1471,7 +1481,7 @@ impl WindowState<'_> {
                 self.confirm.as_ref(),
                 &self.palette,
                 &self.overview,
-                &self.explorer,
+                (&self.explorer, &self.lel),
             );
             renderer.render(
                 &[],
@@ -1654,7 +1664,7 @@ impl WindowState<'_> {
             self.confirm.as_ref(),
             &self.palette,
             &self.overview,
-            &self.explorer,
+            (&self.explorer, &self.lel),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
         let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
@@ -1869,6 +1879,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
+            lel_open: self.lel.is_open(),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2448,11 +2459,17 @@ impl WindowState<'_> {
         match hit {
             Hit::Window(key) => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.select(key);
             }
             Hit::NewWindow => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.new_window();
+            }
+            Hit::Lel => {
+                self.close_overlay();
+                self.lel.open();
             }
             Hit::Session => {
                 self.close_overlay();
@@ -6493,6 +6510,22 @@ impl WindowState<'_> {
         }
     }
 
+    /// A key while the "let em loose" tab is open: arrows move the inbox
+    /// selection; the rest is dropped (D105).
+    fn lel_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => lel_tab::Key::Up,
+            Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
+            _ => return,
+        };
+        if self.lel.key(mapped)
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+    }
+
     /// Whether a popover is open.
     fn popover_open(&self) -> bool {
         self.popover_kind().is_some()
@@ -7092,6 +7125,17 @@ impl WindowState<'_> {
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
+                // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
+                // nothing); the prefix still reaches its handler.
+                if self.lel.is_open()
+                    && !self.popover_open()
+                    && !self.armed
+                    && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
+                {
+                    self.lel_key(&event.logical_key);
+                    self.consumed_keys.consume(event.physical_key);
+                    return;
+                }
                 // An open popover owns every key (gui-design D60, D61).
                 if self.popover_open() {
                     self.popover_key(&event.logical_key);
@@ -7281,7 +7325,7 @@ impl WindowState<'_> {
                         self.palette_out(out);
                         return;
                     }
-                    if self.popover_open() || self.explorer.owns_keys() {
+                    if self.popover_open() || self.explorer.owns_keys() || self.lel.is_open() {
                         return;
                     }
                     // The find bar owns composed text while it's open — mirror
@@ -7477,6 +7521,12 @@ impl WindowState<'_> {
                         if !self.popover_open()
                             && self.explorer.is_open()
                             && self.explorer_click(self.mouse_pos.0, self.mouse_pos.1) => {}
+                    // The tab is the client's own page: a click on it reaches no block.
+                    ElementState::Pressed
+                        if !self.popover_open()
+                            && self.lel.is_open()
+                            && self.mouse_pos.1
+                                >= strip::height(self.scale_factor as f32) as f64 => {}
                     ElementState::Pressed if self.popover_open() => {
                         self.popover_click(self.mouse_pos.0, self.mouse_pos.1);
                     }
@@ -7732,6 +7782,7 @@ impl<'a> App<'a> {
             palette_origin: None,
             explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
+            lel: LelUi::new().ok_or("the interface font failed to parse")?,
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
