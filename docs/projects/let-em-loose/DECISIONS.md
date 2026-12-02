@@ -294,9 +294,9 @@ Precise contracts used by this guide:
 | D321 | #1412 S2+S4: gateway-only egress for jails, with the gateway holding Nano's Claude login (new `jail.json` `net` field, one live-token spike); ends D166's exception | [stated] 2026-11-30 (1412) |
 | D322 | #1412 S2: `net` is `{gateway, listen}`; a pre-namespace forwarder process gets the init's in-namespace listener; `net` stays optional and unwritten by orch until S4 | [default] 2026-11-30 (1412) |
 | D323 | #1412: the agent gets its own PID namespace under a reaping init; the mux's group signals reach only the agent, and the launcher passes the pty hang-up on (supersedes D290 item 2) | [default] 2026-11-30 (1412) |
-| D~lel:1412:jail-dev-nodes-and-tmpdir | lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell | [default] 2026-12-01 (1412) |
-| D~lel:1318:builder-prompt-inputs | The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md | [default] 2026-12-01 (1318) |
-| D~lel:1318:release-skips-exited-block | orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note | [default] 2026-12-01 (1318) |
+| D351 | lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell | [default] 2026-12-01 (1412) |
+| D352 | The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md | [default] 2026-12-01 (1318) |
+| D353 | orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note | [default] 2026-12-01 (1318) |
 | D324 | #596 slice 1b: `lens run --policy`/`--shadow` take `event` or `value:<N>`; default `event`, no shadow; aging in memory per run | [default] 2026-11-30 (#596) |
 | D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
 | D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
@@ -3037,7 +3037,7 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Key.** lel:1412:pid-namespace-reaping-init
 **Source.** The #1412 builder's as-built report via the coordinator, 2026-11-30 (commit 23be7bb84); amended to PR #2012 as merged 2026-11-30 (merge 23f3d4429; `orch-jail` `src/init.rs`, `tests/jail.rs` on main), including the fail-closed fix 3ae07b059 for review comment 7291981901 on #2012 (`baileyrd` login; pointer only, not attributed); supersedes D290 item 2; D107 (exit and fail-closed contract), contract C76; `rusty_mux` `pty/linux.rs` `kill_tree`. Pending id, numbered at merge (#2011).
 
-## D~lel:1412:jail-dev-nodes-and-tmpdir. lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell
+## D351. lel-jail binds five standard char devices; orch gives each builder a private TMPDIR; the free pass checks a login shell
 
 **Decision.** Implementation default inside the approved #600 and #726 designs, from finding 1 of the D320 rerun (`1318-toy-run.md` § Result):
 1. **lel-jail.** The minimal root (D290 item 4) always binds the host's `/dev/null`, `/dev/zero` and `/dev/full` (read and write) and `/dev/random` and `/dev/urandom` (read only), each with a matching Landlock file rule, the way `/proc` is always bound. No `jail.json` field. No other device: not `/dev/tty`, `/dev/pts`, `/dev/shm`, block devices or the rest of `/dev`. A missing host node fails the launch closed (exit 125, D107).
@@ -3049,7 +3049,7 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Key.** lel:1412:jail-dev-nodes-and-tmpdir
 **Source.** Caller question from the #1318 toy-run thread, 2026-12-01, on PR #2057 (`1318-toy-run.md` § Result, finding 1); D290 item 4; `orch-jail` `src/ns.rs`; `rusty_orch` `builder/live.rs` `jail_file` and `SYSTEM`; 600-builder-session-design.md §4; D101, D107, D251, D318. It widens what the jail can open, so it is security-sensitive: it needs dottiusmaximus's independent review, as D318 did. Review, merge and ask-first gates still apply.
 
-## D~lel:1318:builder-prompt-inputs. The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md
+## D352. The builder prompt names INTENT.md and carries the claim's dependencies and failing profiles; toy runs commit their brief as INTENT.md
 
 **Decision.** Implementation default inside the approved #600 design (§4 step 3, D66) and D188, from finding 2 of the D320 rerun:
 1. `rusty_orch` `builder::prompt` names `INTENT.md` when the session's base commit has it, includes the texts of the claim's dependencies, and on a retry includes the failing profile names and counts. orch reads them host-side from the claim card, as it does when it assembles lens contexts.
@@ -3061,7 +3061,7 @@ No BBP tool for builders (D188 rejected c), no schema change.
 **Key.** lel:1318:builder-prompt-inputs
 **Source.** Caller question from the #1318 toy-run thread, 2026-12-01, on PR #2057 (`1318-toy-run.md` § Result, finding 2); `rusty_orch` `src/builder.rs` `prompt`; 600-builder-session-design.md §4; D18, D66, D179, D188, D197.
 
-## D~lel:1318:release-skips-exited-block. orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note
+## D353. orch doesn't release a mux block whose program it has seen exit, so the row gets no false release note
 
 **Decision.** Implementation default inside D104 and the mux's C76 contract, from finding 5 of the D320 rerun: orch's builder `release` skips a block whose program it has already seen exit, since there is no PTY left to free, and writes no note for it. Any other release refusal is still noted on the row. No mux change.
 **Why.** Both rows carried "the mux refused: exited: the block's program is no longer running": orch asked to release blocks that had already exited, and the mux refuses release once there is no live program (`rusty_mux` server `state.rs`, C76). The note is noise that would hide a real release failure. It never affected the verdict: only `save:` notes fail the launch-pass rule.
