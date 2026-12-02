@@ -48,6 +48,26 @@ Only what Nano has stated. Each row gives the date, the reason, and where he sai
 | lel-bbp-backlog-first-run-only | "Work through the open BBP cards in the backlog" (2026-11-17, `cmsg_014AqbZs58L565hMV2pFkCX5NYyr26ywnMRi2uv1yhJJhD`) covers first-run work only: build #758, already Ready for M1/L1. Every other bbp_factory Backlog card stays in Backlog until after the first run. Does not lift lel-freeze; the Backlog-to-Ready gate stays Nano's. Settles handoff/OPEN_QUESTIONS.md Q13. | The freeze exists to reach the first run on the smallest set of cards; the other cards add nothing to that run and would take builder time from L1. | 2026-11-17 | `mem_0237ccf1884a49c59dc251306511a088` (option A "First-run work only" tapped on decision card `cmsg_014AqbZs58L565hMV2pFkCX5C6iP2AxsnmYhpfyWQiwkRE`, 2026-11-17T02:41:35Z) |
 | rusty-fuse-priority | rusty_fuse (board project) is LOW: committed work, no new work unless it unblocks a High project. Its Phase 0 spike cards (#1613, #1614, #1615) stay and the project status moves from experiment to active. Supersedes Nano's earlier same-day "As an experimental project" answer (rusty_fuse D18, no PRIORITIES.md row). Phase 1 stays blocked on rusty_fuse Q1 (first real backend). Applies backlog-commit. Authorises nothing on the board by itself; review, merge and ask-first gates stand. | Spikes only and Phase 1 is blocked on Q1, so Low commits the work without competing with High projects. | 2026-11-20 | `mem_095b8aab0cfb4b4aaf6dba931b4ea035` (option "Low": "Row added as Low; no new work unless it unblocks a High project. Spike cards stay, project status moves to active." Tapped on decision card `cmsg_01BLJh9ATZT4ZqU8tAS1sCthUaybQEcr7gtp9y67KpzQRd` in thread `cmsg_01BLJh9ATZT4ZqU8tAS1sCthE2Qn2rRkyrq9XZmSeDUMat`, 2026-11-20T20:12:35Z) |
 
+## Status marks (2026-12-02)
+
+Where a decision above has been carried out, or its premise has moved. No decision changes
+here; milestone evidence is in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
+
+| Key | Mark |
+| --- | --- |
+| name | Review was due 2026-12-02; not acted on. Open for Nano (README questions) |
+| M-merge | Still not in effect: G1 accepted 2026-11-30, ruleset and GitHub App not yet made (#24) |
+| m1-role-fix, m2-design-role | Built as `record` (#1654), labels (#1658), `agent_enrol` (#1664), `agent_register` (#1667); the AGENTS.md merge rule is unchanged |
+| o2-claude-github-app | Accepted with g1-identity.md options a and b on 2026-11-30; the App is not built |
+| b0-triage-approved, close-ledger, pause-conflux, archive-swarm-os | Carried out (S0, S1 done; #928 and #847 closed by Nano) |
+| paused-project-status, project-status-order | Carried out (PR #1643). apprentice_ai was set back to active on 2026-11-20 |
+| project-priorities | In force; open cards in paused and archived projects were parked on 2026-11-29 (#1447) |
+| board-store-design-start | ADR-0007 merged as Proposed (PR #1637) and `SqliteStore` merged (PR #1811); approval and migration not recorded |
+| remind-me-order | Seams and port done (#1617); benchmark run, SQLite chosen 2026-11-25 (#1618); migration not authorised |
+| l2-baileyai-host, lel-m1-commit | Carried out: deploy and smoke runs done 2026-11-17 to 2026-11-24 |
+| lel-freeze | Smoke runs done; the dedup cards (#1234 to #1322) are Ready |
+| triage-close-won't-do | Carried out for Ledger and Conflux; the board refuses to close started cards (handoff Q11) |
+
 ## Not decided
 
 Everything in QUESTIONS.md. The ask-first list (migrations, deletions, dependency and

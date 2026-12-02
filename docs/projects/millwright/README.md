@@ -4,15 +4,58 @@ Millwright is the programme that came out of the 2026-11-10 ecosystem audits: im
 the tools the rest of Rusty Mill runs on, then use them. It is a label for a programme
 (Nano, 2026-11-11). It is not a crate, a repository or a Mill Board project.
 
-Status: **draft, recommendations only.** Nothing here is approved until Nano answers
-the questions in [QUESTIONS.md](QUESTIONS.md). Settled answers move to
-[DECISIONS.md](DECISIONS.md).
+Status: **under way; unanswered questions are still recommendations only.** Settled
+answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QUESTIONS.md).
 
-## Where we are
+## Where we are (2026-12-02)
 
-- Current phase: **0, clear the ground** (not started).
-- Next gate: 0 to 1. See [ROADMAP.md](ROADMAP.md#phase-gates).
-- Waiting on: Nano's answers to the seven first questions.
+- Phase 0 is done on the board and the 0-to-1 gate is passable, waiting on Nano's
+  confirmation (the gate counts four paused projects; apprentice_ai is active again).
+- Phase 1 is open. R1 and B1 are done; **G1 is the blocker**. Nano accepted it on
+  2026-11-30 and has not yet applied the ruleset or built the GitHub App (card #24). The
+  1-to-2 gate is not passable.
+- Phase 2 and 3 work has run ahead of its gate: the Let Em Loose smoke runs (L2 done),
+  the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
+  smoke (P2, awaiting independent validation, card #1424).
+- Of 30 milestones: 13 done, 4 open or blocked, 13 not started. Per-milestone evidence is
+  in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
+- Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
+  waits on a deploy and a dry run.
+- The decision that named the programme (DECISIONS.md `name`, 2026-11-11) had a review due
+  2026-12-02. It is not decided here; see "Questions for Nano" below.
+
+## Questions for Nano
+
+Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
+
+1. **Programme name:** keep "Millwright" as it is, or change it? The review of the 2026-11-11
+   `name` decision was due today.
+2. **0-to-1 gate:** confirm it passed? And should the gate text drop "four paused projects",
+   since apprentice_ai is active again (2026-11-20)?
+3. **G1 (#24):** when will you apply the ruleset (approvals 0 to 1, bypass for you), and is
+   the GitHub App build a card yet? Until then 1 to 2 stays closed.
+4. **Order of phases:** Phase 2 and 3 work (R2, R3, L3, P2, B2) ran before the 1-to-2 gate.
+   Keep gates strict from here, or let those milestones run ahead of G1?
+5. **B2 and B3:** `SqliteStore` merged (PR #1811) and ADR-0007 is still Proposed. Do you approve
+   the note, and has the board migrated to its own store?
+6. **Deployed or not:** are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have
+   carried them), and has #1564's deploy and dry run happened?
+7. **R3 follow-through:** SQLite was chosen on 2026-11-25. Do you authorise R4's migration,
+   and does the OAuth review (R7, R8) get a card?
+8. **P2 and #1425:** #1425 was moved to Done on 2026-11-17 without independent acceptance;
+   should #1424's independent validation be scheduled, or is the live smoke enough?
+9. **Missing cards:** tag the untagged cards under "Cards to review" in ROADMAP.md
+   (#1166, #1556, #1234 and others), and card P1 (slim down)? Phase 2 to 4 milestones get
+   cards only when their gate passes.
+10. **S2:** Communications cards were parked on 2026-11-29. Does "one trial, then close" still
+    stand?
+11. **Pending docs bundle** (project notes): the `project-status-order` row is already in
+    DECISIONS.md. Q5 has no row in `handoff/OPEN_QUESTIONS.md`, and the S1 patch in the project
+    files is already merged as PR #1679. Treat the bundle as obsolete and drop it?
+12. **New decisions not recorded here:** card movement rules lifted (2026-11-20, review due
+    2026-12-11, `mem_67c18df0d8714398b5b4e9abe2909877`); G1 accepted (2026-11-30); store is SQLite
+    (2026-11-25, #1618 comment); apprentice_ai active again (2026-11-20). Add them as
+    DECISIONS.md rows?
 
 ## The plan in five phases
 

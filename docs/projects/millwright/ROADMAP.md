@@ -6,8 +6,74 @@ questions and set priorities. Sizes are rough: S is one pull request or a config
 change, M is a handful of pull requests, L is a multi-step effort with a migration or an
 experiment. "Needs Nano" refers to question numbers in [QUESTIONS.md](QUESTIONS.md).
 
-Status: draft. It assumes the recommendations in QUESTIONS.md are accepted. A different
-answer to M1, O2, L6 or R2 changes the shape of G1, L3 or R3.
+Status: draft, with a status snapshot as of 2026-12-02 below. The plan still assumes the
+recommendations in QUESTIONS.md that Nano has not answered. A different answer to L6 or R2
+changes the shape of L3 or R3 (M1 and O2 are answered; see DECISIONS.md).
+
+## Status as of 2026-12-02
+
+Read from Mill Board (cards tagged `millwright` or `millwright:phase-N`, archived included,
+plus the cards each milestone names), remind-me and rusty_mill PRs. Marks: **done**,
+**open** (work under way, not finished), **blocked** (waits on a named person or thing),
+**not started**. *Merged* means the PR is on `main`; *live* means it is deployed and
+checked, and is only claimed where a card or memory says so. Of the 27 tagged cards, 24 are Done and 3 are open (#24, #1424 and #1671, this
+refresh). Some milestones map to untagged cards; see "Cards to review" below.
+
+| Code | Status | Evidence | Merged or live |
+| --- | --- | --- | --- |
+| G0 | done | #1448 (Done 2026-11-25); PR #1639; AGENTS.md "New work: notes first" section | live (docs rule) |
+| G1 | blocked | #24 (Backlog; G1 accepted 2026-11-30). Built: #1654 `record`, #1658 label, #1664 `agent_enrol`, #1667 `agent_register`, #1668 | built parts merged; the ruleset change (0 to 1 approval, ruleset 24802062) and the GitHub App are Nano's and not made; the AGENTS.md merge rule is unchanged |
+| G2 | not started | No card, no digest found | none |
+| G3 | not started | Waits on L2 and P2 | none |
+| G4 | not started | Waits on L3 and G3 | none |
+| B0 | done | #1447 (Done 2026-11-29); #1643 project status; Ledger, Conflux closed (#928, #847 by Nano); four projects set paused 2026-11-15 | live. #1447 applied 56 clear parks and then Proposals A and B; its unsure list and conditional closes were not applied. apprentice_ai went back to active on 2026-11-20 |
+| B1 | done | #1434, #1435, #1436, #1437, #1439, #1568 (milestone 4 of 4 done); per-agent logins #1654, #1658, #1664, #1667 | #1434 deployed and verified 2026-11-30. #1435 to #1437 merged (#1910, #1914, #1918; 2026-11-26); their cards still read "not deployed" |
+| B2 | done, approval unrecorded | #1438 (Done 2026-11-19); ADR-0007 merged as PR #1637 with status Proposed; PR #1811 `SqliteStore` merged 2026-11-19 | merged. B2 is done only when Nano approves the note; no approval is recorded |
+| B3 | not started | `SqliteStore` is merged, but no migration authorisation, dry run or rusty_tick archive was found | none |
+| B4 | not started | Waits on L3 and B3 | none |
+| R0 | done | #1449 (Done 2026-11-25) | notes in remind-me |
+| R1 | done | #1450, #1183 (Done 2026-11-16); rusty-remind-me #389 | live: core profile deployed on remindme 2026-11-15 |
+| R2 | done | #1617 (Done 2026-11-23) | merged |
+| R3 | open | #1618 (Done 2026-11-26): spec signed 2026-11-21, three candidates run, Nano chose SQLite on 2026-11-25. The OAuth review (R7, R8) has no card | store chosen, not adopted |
+| R4 | not started | Needs Nano's authorisation to migrate. Related: #528 transcript store and #1616 protected dialog rows (#1616 Done 2026-11-23) | none |
+| L0 | done | #1077, #1402; Let Em Loose D128 to D130 | live (docs) |
+| L1 | done | #1092 (Done 2026-11-25), #1123, #1124, #1556 | live: BaileyAi host (D131); the run results below |
+| L2 | done | #1166 (Done 2026-11-24); smoke-1 to smoke-3 on 2026-11-17, `bbp verify` chain intact; #1642 end-to-end run 2026-11-30 | live. Builder-run: no re-run by a reviewer from the other model family is recorded |
+| L3 | open | Ready, all tagged `m2` not `millwright`: #1234 done; #1236 done check met, waits on Nano to move; #1319 criteria met; #1238 golden set needs Nano; #1320 run and #1321 shadow run need hands on; #1322 judge | none |
+| L4 | not started | Waits on L3 and G4 | none |
+| P0 | done | portfolio_intelligence PR #18 (D38 to D44), 2026-11-12 | merged |
+| P1 | not started | Milestone "P1 slim down" holds no card; no evidence found | none |
+| P2 | open | #1424 (V&V: "builder work complete; awaiting independent validation"); PRs #20, #34, #41, #50, #51, #52. Live smoke 2026-11-17 operator-run, one bug fixed (#51) | merged, not independently validated. #1425 was moved to Done on Nano's request 2026-11-17 without independent acceptance |
+| P3 | not started | The smoke ran extract on four READMEs; overlap was not exercised | none |
+| P4 | not started | Waits on P3 and B3 | none |
+| S0 | done | #1449; b0-triage-approved; #928 and #847 closed by Nano | closed |
+| S1 | done | PR #1679; baileyrd/ledger#5 merged (pin 1.98.1, rusqlite 0.41.1); Conflux repo archived | merged |
+| S2 | not started | No cards. Communications cards were parked on 2026-11-29 (#1447 Proposal A) | none |
+| S3 | not started | Waits on S2 | none |
+| S4 | not started | Waits on S3 | none |
+
+Totals: 13 done (12, plus B2 whose approval is unrecorded), 4 open or blocked (G1, R3,
+L3, P2), 13 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B3, B4, R4, L4,
+P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
+that ran ahead of its gate: R2, R3, B2 and the L3 cards.
+
+### Phase gates now
+
+| Gate | Passable now? | Why |
+| --- | --- | --- |
+| 0 to 1 | Yes, awaiting Nano's confirmation | Ledger and Conflux hold no open cards; every project has a priority (#1448); the entry rule is in AGENTS.md; the paused status exists and is set. The gate text names four paused projects, and apprentice_ai is active again since 2026-11-20. Duetius's report and Nano's confirmation are not recorded |
+| 1 to 2 | No | G1 is open: the ruleset and the GitHub App are not in place, so there is no demonstration of a builder refused at a gate and a self-merge, and no routine PR has merged on green CI plus a cross-family review with no action from Nano. The default-search part is met (R1) |
+| 2 to 3 | No | The smoke run and the live sync both happened, but both were run by builders and neither was re-run by a reviewer from the other model family. It also sits behind 1 to 2 |
+| 3 to 4 | No | Not started |
+
+### Cards to review
+
+Listed, not decided. Nano says which to tag, create or leave.
+
+- **Milestones with no card:** G2, G3, G4, B3, B4, R4, L4, P1, P3, P4, S2, S3, S4 and the R3 OAuth review (R7, R8). Only P1 and B3 sit in a phase that has started.
+- **Cards that evidence a milestone but carry no `millwright` tag:** #1438 and PR #1811 (B2, B3); #1166 and #1556 (L1, L2); #1234, #1236, #1238 and #1319 to #1322 (L3); #528 (R4). The G1 PRs (#1654, #1658, #1664, #1667) name no card; which card each closes was not checked.
+- **Phase tag that disagrees with the table:** #1424 and #1425 carry `millwright:phase-0` but are P2's work, a Phase 2 milestone.
+- **Card state that disagrees with a decision or memory:** #1564 says "waiting on Nano's deploy and dry run", while remind-me records `decisions normalize --apply` as run live on 2026-11-20 (`mem_0f2a0c7772e94c1cbb3b1e885c162ef8`).
 
 ## Overview
 
