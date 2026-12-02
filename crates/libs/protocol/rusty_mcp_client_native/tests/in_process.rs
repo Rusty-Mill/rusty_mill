@@ -131,7 +131,7 @@ fn prompts_resources_and_templates() {
     }
     assert!(matches!(
         c.read_resource("mem://nope").unwrap_err(),
-        ClientError::Rpc(e) if e.code.0 == -32002
+        ClientError::Rpc(e) if e.code.0 == -32602
     ));
 }
 

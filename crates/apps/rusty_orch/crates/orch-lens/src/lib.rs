@@ -22,6 +22,7 @@
 //! - [`builder`]: #600 builder sessions: limits, admission, the session row.
 //! - [`intent`]: #1456 Intent lens: suggest an intent revision's `affects`.
 //! - [`survey`]: #1456 Survey lens: intent lines, reply, seed claims.
+//! - [`frozen`]: #1456 a task's frozen profile set, as `bbp profile-set` prints it.
 //! - [`seal`]: #1456 seed-task seal: coverage, manifest diffs, evidence.
 //! - [`schedule`]: which jobs run now; the blind-first, look-harder,
 //!   proposer, rebel and fairness rules as checks.
@@ -41,12 +42,14 @@
 pub mod alien;
 pub mod breaker;
 pub mod builder;
+pub mod calibrate;
 pub mod call;
 pub mod card;
 pub mod class;
 pub mod compose;
 pub mod config;
 pub mod context;
+pub mod frozen;
 pub mod hunt;
 pub mod intent;
 pub mod lesson;
