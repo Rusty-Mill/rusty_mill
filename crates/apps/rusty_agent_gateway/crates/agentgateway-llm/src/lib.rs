@@ -857,17 +857,25 @@ fn anthropic_beta(headers: &HeaderMap) -> Option<String> {
 /// features, and the API then refuses the fields that need them. So when,
 /// and only when, the route sets the header, the caller's comma-separated
 /// features are appended after the route's, each once. The route's are
-/// always kept. No other caller header passes, and a route that doesn't set
-/// `anthropic-beta` sends none of the caller's.
+/// always kept, every value of them when `set` and `add` both name the
+/// header. No other caller header passes, and a route that doesn't set
+/// `anthropic-beta` sends none of the caller's. A route value that isn't
+/// text leaves the header as the route made it.
 fn merge_anthropic_beta(headers: &mut HeaderMap, client: Option<&str>) {
     let Some(client) = client else {
         return;
     };
-    let Some(route) = headers.get(ANTHROPIC_BETA).and_then(|v| v.to_str().ok()) else {
+    let route: Option<Vec<&str>> = headers
+        .get_all(ANTHROPIC_BETA)
+        .iter()
+        .map(|value| value.to_str().ok())
+        .collect();
+    let Some(route) = route.filter(|values| !values.is_empty()) else {
         return;
     };
     let mut features: Vec<&str> = Vec::new();
-    for feature in route.split(',').chain(client.split(',')) {
+    let route_features = route.iter().flat_map(|value| value.split(','));
+    for feature in route_features.chain(client.split(',')) {
         let feature = feature.trim();
         if !feature.is_empty() && !features.contains(&feature) {
             features.push(feature);
@@ -1282,6 +1290,24 @@ mod tests {
             let mut headers = route(None);
             merge_anthropic_beta(&mut headers, Some("a-1"));
             assert_eq!(beta(&headers), None);
+        }
+
+        #[test]
+        fn every_route_value_is_kept_when_set_and_add_both_name_it() {
+            let mut headers = route(Some("oauth-2025-04-20"));
+            headers.append(ANTHROPIC_BETA, HeaderValue::from_static("route-added-1"));
+            merge_anthropic_beta(&mut headers, Some("a-1,route-added-1"));
+            assert_eq!(beta(&headers), Some("oauth-2025-04-20,route-added-1,a-1"));
+            assert_eq!(headers.get_all(ANTHROPIC_BETA).iter().count(), 1);
+        }
+
+        #[test]
+        fn a_route_value_that_is_not_text_is_left_alone() {
+            let mut headers = route(Some("oauth-2025-04-20"));
+            let raw = HeaderValue::from_bytes(b"caf\xe9").expect("an opaque value");
+            headers.append(ANTHROPIC_BETA, raw);
+            merge_anthropic_beta(&mut headers, Some("a-1"));
+            assert_eq!(headers.get_all(ANTHROPIC_BETA).iter().count(), 2);
         }
 
         #[test]
