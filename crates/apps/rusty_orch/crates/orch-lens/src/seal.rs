@@ -1,5 +1,5 @@
 //! The seed-task seal's pure core (#1456, D303, D304, D305,
-//! D~lel:1456:seal-output-and-admission): step 3 of the design, judged
+//! D333): step 3 of the design, judged
 //! from BBP data and listings the shell gathered. Nothing here reads a
 //! repo, runs a command or stores anything.
 //!
