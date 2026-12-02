@@ -41,6 +41,7 @@
 
 mod error;
 mod format;
+pub(crate) mod heap;
 mod hint;
 
 pub(crate) use error::SegmentError;
@@ -547,6 +548,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// [`SegmentError::Poisoned`] as for a seal inside an append.
+    #[cfg(test)]
     pub(crate) fn seal(&self) -> Result<(), SegmentError> {
         self.refuse_if_poisoned()?;
         let mut writer = self.lock()?;
@@ -635,7 +637,13 @@ impl SegmentLog {
         let (head, payload) = frame.split_at(head_len);
         let header = split_frame_header(head, self.config.id_width)
             .ok_or_else(|| corrupt("short frame".to_owned()))?;
-        if frame_crc(head, payload) != header.crc {
+        #[cfg(feature = "test-support")]
+        let injected =
+            crate::test_support::take_fault(|fault| fault == crate::test_support::Fault::ReadCrc)
+                .is_some();
+        #[cfg(not(feature = "test-support"))]
+        let injected = false;
+        if injected || frame_crc(head, payload) != header.crc {
             return Err(corrupt("CRC mismatch".to_owned()));
         }
         if EntryKind::from_byte(header.kind) != Some(EntryKind::Put) {
@@ -712,11 +720,22 @@ impl SegmentLog {
         Ok(writer.segments.range(..number).next().is_none())
     }
 
+    /// Whether segment `number`'s file is unlinked: its removal is done,
+    /// durable or not ([`Self::is_oldest`] still counts it until durable).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::is_oldest`].
+    pub(crate) fn is_unlinked(&self, number: u32) -> Result<bool, SegmentError> {
+        Ok(self.lock()?.segments.get(&number) != Some(&SegmentState::Present))
+    }
+
     /// Every segment number still counted as present, oldest first.
     ///
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn segment_numbers(&self) -> Result<Vec<u32>, SegmentError> {
         Ok(self.lock()?.segments.keys().copied().collect())
     }
@@ -726,6 +745,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn next_seq(&self) -> Result<u64, SegmentError> {
         Ok(self.lock()?.next_seq)
     }
@@ -736,6 +756,7 @@ impl SegmentLog {
     /// # Errors
     ///
     /// As [`Self::is_oldest`].
+    #[cfg(test)]
     pub(crate) fn hint_failures(&self) -> Result<u64, SegmentError> {
         Ok(self.lock()?.hint_failures)
     }
@@ -745,6 +766,121 @@ impl SegmentLog {
         self.poisoned.load(Ordering::Acquire)
     }
 
+    /// The segment taking appends.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::is_oldest`].
+    pub(crate) fn active_segment(&self) -> Result<u32, SegmentError> {
+        Ok(self.lock()?.active.number)
+    }
+
+    /// Every entry of sealed segment `number`, by a full scan (compaction
+    /// reads a segment this way, never through its hint). Any bad entry is
+    /// [`SegmentError::Corrupt`]: a sealed segment was synced before it
+    /// was sealed (§8.3).
+    ///
+    /// # Errors
+    ///
+    /// As above, [`SegmentError::Invalid`] for the active segment, and
+    /// [`SegmentError::Io`] when the file cannot be read.
+    pub(crate) fn rows_of(&self, number: u32) -> Result<Vec<Row>, SegmentError> {
+        if number == self.active_segment()? {
+            return Err(SegmentError::Invalid(format!(
+                "segment {number} is active; only a sealed segment is read whole"
+            )));
+        }
+        let path = self.config.segment_path(number);
+        let len = std::fs::metadata(&path)
+            .map_err(io_at(&path, "stat segment"))?
+            .len();
+        let mut rows = Vec::new();
+        let end = format::scan(&path, len, self.config.id_width, &mut |row| rows.push(row))?;
+        if let Some((offset, cause)) = end.bad {
+            return Err(SegmentError::Corrupt {
+                path,
+                offset,
+                cause: format!("{cause} in a sealed segment"),
+            });
+        }
+        Ok(rows)
+    }
+
+    /// The payload of every live put in `at`, in the order given, through
+    /// one handle per segment: the sequential pass `for_each_overlaid` and
+    /// compaction use (§7.7). Each entry is checked as [`Self::read`]
+    /// checks it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`], or whatever `f` returns.
+    pub(crate) fn read_each<E: From<SegmentError>>(
+        &self,
+        at: &[(Location, Vec<u8>)],
+        f: &mut EachEntry<'_, E>,
+    ) -> Result<(), E> {
+        for (location, id) in at {
+            let payload = self.read(location, id)?;
+            f(id, payload)?;
+        }
+        Ok(())
+    }
+}
+
+/// What [`SegmentLog::read_each`] calls for each entry: its id and payload.
+pub(crate) type EachEntry<'a, E> = dyn FnMut(&[u8], Vec<u8>) -> Result<(), E> + 'a;
+
+/// Whether any segment file exists for the store at `path`.
+///
+/// # Errors
+///
+/// [`SegmentError::Io`] when the directory cannot be listed.
+pub(crate) fn exists(path: &Path) -> Result<bool, SegmentError> {
+    Ok(!list_segments(&probe_config(path))?.is_empty())
+}
+
+/// The store UUID in the header of the lowest-numbered segment at `path`,
+/// `None` when there is no segment or it is too short to carry one (a torn
+/// first segment, which open recreates).
+///
+/// # Errors
+///
+/// [`SegmentError::Io`] when the directory or the segment cannot be read.
+pub(crate) fn read_store_uuid(path: &Path) -> Result<Option<[u8; UUID_LEN]>, SegmentError> {
+    let config = probe_config(path);
+    let Some(&lowest) = list_segments(&config)?.first() else {
+        return Ok(None);
+    };
+    let segment = config.segment_path(lowest);
+    let mut bytes = Vec::with_capacity(format::SEGMENT_HEADER_LEN);
+    File::open(&segment)
+        .and_then(|file| {
+            file.take(format::SEGMENT_HEADER_LEN as u64)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(io_at(&segment, "read segment header"))?;
+    let Some(uuid) = bytes.get(format::SEGMENT_HEADER_LEN - UUID_LEN..format::SEGMENT_HEADER_LEN)
+    else {
+        return Ok(None);
+    };
+    let mut out = [0u8; UUID_LEN];
+    out.copy_from_slice(uuid);
+    Ok(Some(out))
+}
+
+/// A config that can name and list this store's files, for the probes
+/// above; its tag, UUID and sizes are never used.
+fn probe_config(path: &Path) -> LogConfig {
+    LogConfig {
+        path: path.to_path_buf(),
+        tag: "",
+        store_uuid: [0; UUID_LEN],
+        id_width: 1,
+        segment_bytes: MIN_SEGMENT_BYTES,
+    }
+}
+
+impl SegmentLog {
     fn lock(&self) -> Result<MutexGuard<'_, Writer>, SegmentError> {
         self.writer.lock().map_err(|_| {
             self.poison("the segment writer's lock was poisoned by a panic".to_owned())
