@@ -39,7 +39,7 @@ refresh). On 2026-12-02 11 more cards were tagged and #1675 (P1) was created; se
 | L0 | done | #1077, #1402; Let Em Loose D128 to D130 | live (docs) |
 | L1 | done | #1092 (Done 2026-11-25), #1123, #1124, #1556 | live: BaileyAi host (D131); the run results below |
 | L2 | done | #1166 (Done 2026-11-24); smoke-1 to smoke-3 on 2026-11-17, `bbp verify` chain intact; #1642 end-to-end run 2026-11-30 | live. Builder-run: no re-run by a reviewer from the other model family is recorded |
-| L3 | open | Ready, all tagged `m2` not `millwright`: #1234 done; #1236 done check met, waits on Nano to move; #1319 criteria met; #1238 golden set needs Nano; #1320 run and #1321 shadow run need hands on; #1322 judge | none |
+| L3 | open | Ready, tagged `m2`, and `millwright:phase-3` since 2026-12-02 (tagging does not pass a gate): #1234 done; #1236 done check met, waits on Nano to move; #1319 criteria met; #1238 golden set needs Nano; #1320 run and #1321 shadow run need hands on; #1322 judge | none |
 | L4 | not started | Waits on L3 and G4 | none |
 | P0 | done | portfolio_intelligence PR #18 (D38 to D44), 2026-11-12 | merged |
 | P1 | not started | #1675 (Backlog, linked to milestone "Millwright P1: slim down"); no work yet | none |
@@ -52,7 +52,7 @@ refresh). On 2026-12-02 11 more cards were tagged and #1675 (P1) was created; se
 | S3 | not started | Waits on S2 | none |
 | S4 | not started | Waits on S3 | none |
 
-Totals: 13 done, 5 open or blocked (G1, B3, R3, L3, P2), 12 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B4, R4, L4,
+Totals: 13 done, 5 open or blocked (G1, B3, R3, L3, P2), 12 not started. Before 2026-12-02 phases 2 to 4 had no tagged cards; the cards tagged that day are listed under "Cards to review". For G2 to G4, B4, R4, L4,
 P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
 that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
