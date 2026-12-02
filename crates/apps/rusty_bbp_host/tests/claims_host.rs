@@ -1087,6 +1087,7 @@ fn a_skipped_seed_profile_lets_a_red_by_design_base_open() {
         },
     ];
     set.protected = vec!["tests/frozen/**".into()];
+    set.env.push(("SEAL_SECRET".into(), "not-for-orch".into()));
     let all = runner::isolated_baseline(&Unconfined, &set, None, &repo, &dir.join("w0"), &base)
         .expect("ran");
     assert!(!all.green(), "the seed test is red at the base");
@@ -1117,9 +1118,48 @@ fn a_skipped_seed_profile_lets_a_red_by_design_base_open() {
     );
     assert_eq!(
         rusty_bbp_host::profiles::pinned_base(&dir, &task()).unwrap(),
-        Some(base),
+        Some(base.clone()),
         "the frozen set keeps every profile and pins the base"
     );
+    let shown = rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap();
+    assert_eq!(
+        shown,
+        format!(
+            "{{\"baseline\":\"{base}\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":{},\"profiles\":[{{\"name\":\"build-tests\",\"args\":[\"-c\",\"true\"]}},{{\"name\":\"suite:intent-x\",\"args\":[\"tests/frozen/x.sh\"]}}]}}",
+            rusty_serde::json::to_string(&set.test_paths).unwrap()
+        ),
+        "baseline, protected, test paths and profile args only"
+    );
+    for (k, v) in &set.env {
+        assert!(!shown.contains(k.as_str()), "env {k} leaked: {shown}");
+        assert!(
+            !shown.contains(v.as_str()),
+            "env value of {k} leaked: {shown}"
+        );
+    }
+    let master = dir.join("master");
+    std::fs::rename(&master, dir.join("master.away")).unwrap();
+    let log = rusty_bbp::log_path_for(&dir, &task());
+    let before = std::fs::read(&log).unwrap();
+    assert_eq!(
+        rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap(),
+        shown,
+        "no master secret needed"
+    );
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        before,
+        "the log is not touched"
+    );
+    std::fs::rename(dir.join("master.away"), &master).unwrap();
+    let unknown = TaskId("no-such-task".into());
+    assert!(rusty_bbp_host::profiles::public_json(&dir, &unknown).is_err());
+    let file = rusty_bbp_host::profiles::path(&dir, &task());
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.push(b' ');
+    std::fs::write(&file, bytes).unwrap();
+    let e = rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap_err();
+    assert!(e.contains("frozen digest"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
