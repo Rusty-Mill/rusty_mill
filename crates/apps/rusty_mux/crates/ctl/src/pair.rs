@@ -110,6 +110,13 @@ pub(crate) fn parse(args: &[String], paired: bool) -> Result<PairCommand, String
     {
         return Err(format!("pair: unknown flag --{bad}"));
     }
+    if let Some((_, (dup, _))) = found
+        .iter()
+        .enumerate()
+        .find(|(i, (k, _))| found[..*i].iter().any(|(j, _)| j == k))
+    {
+        return Err(format!("pair: --{dup} given twice"));
+    }
     let get = |key: &str| found.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
     let file = get("file").ok_or(USAGE)?.to_owned();
     let verb = match head {
@@ -382,6 +389,11 @@ mod tests {
             ),
             ("phone --for ts:a --address h:1 --file f --pin x", false),
             ("phone --for ts:a --address h:1 --file f --yes=false", false),
+            (
+                "phone --for ts:a --address h:1 --file f --yes --yes=false",
+                false,
+            ),
+            ("phone --for ts:a --address h:1 --file f --file g", false),
             ("phone --for ts:a --address h:1 --file f --yes=", false),
             ("revoke --file f", false),
             ("revoke --file f", true),
