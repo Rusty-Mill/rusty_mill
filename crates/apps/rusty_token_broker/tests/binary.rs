@@ -13,9 +13,10 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const BEARER: &str = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe";
+const GITHUB_DETAIL: &str = "detail-that-must-not-leak";
 const FAKE_TOKEN: &str = "ghs_binarytestfaketoken";
 
-fn fake_github() -> String {
+fn fake_github(fail: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -33,14 +34,24 @@ fn fake_github() -> String {
             }
             let mut body = vec![0u8; length];
             let _ = reader.read_exact(&mut body);
-            let reply = format!(
-                r#"{{"token":"{FAKE_TOKEN}","expires_at":"{}"}}"#,
-                format_rfc3339(SystemClock.now_unix() + 3600)
-            );
+            let (status_line, reply) = if fail {
+                (
+                    "500 Internal Server Error",
+                    format!(r#"{{"message":"{GITHUB_DETAIL}"}}"#),
+                )
+            } else {
+                (
+                    "201 Created",
+                    format!(
+                        r#"{{"token":"{FAKE_TOKEN}","expires_at":"{}"}}"#,
+                        format_rfc3339(SystemClock.now_unix() + 3600)
+                    ),
+                )
+            };
             let mut stream = reader.into_inner();
             let _ = write!(
                 stream,
-                "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len()
             );
         }
@@ -62,8 +73,42 @@ fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
+struct Run {
+    response: String,
+    stdout: String,
+    stderr: String,
+    audit: String,
+}
+
 #[test]
 fn binary_serves_prints_no_secret_and_drains_on_sigterm() {
+    let run = run_broker(false);
+    assert!(run.response.starts_with("HTTP/1.1 200"), "{}", run.response);
+    assert!(run.response.contains(FAKE_TOKEN));
+    assert!(run.stdout.contains("stopped"));
+    assert_eq!(run.audit.lines().count(), 1);
+    for secret in [FAKE_TOKEN, BEARER] {
+        assert!(!run.stdout.contains(secret) && !run.stderr.contains(secret));
+        assert!(!run.audit.contains(secret));
+    }
+}
+
+#[test]
+fn binary_failure_path_prints_no_token_bearer_or_github_body() {
+    let run = run_broker(true);
+    assert!(run.response.starts_with("HTTP/1.1 502"), "{}", run.response);
+    assert!(run.stderr.contains("GitHub answered 500"), "{}", run.stderr);
+    assert_eq!(run.audit.lines().count(), 1);
+    for secret in [FAKE_TOKEN, BEARER, GITHUB_DETAIL] {
+        assert!(!run.response.contains(secret));
+        assert!(!run.stdout.contains(secret) && !run.stderr.contains(secret));
+        assert!(!run.audit.contains(secret));
+    }
+}
+
+/// Start the binary against a fake GitHub (answering 500 when
+/// `github_fails`), send one mint request, SIGTERM it and collect output.
+fn run_broker(github_fails: bool) -> Run {
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("claude.pem");
     let out = Command::new("openssl")
@@ -106,7 +151,7 @@ valid_from = "2020-01-01T00:00:00Z"
 valid_to = "2099-01-01T00:00:00Z"
 "#,
         dir = dir.path().display(),
-        github = fake_github(),
+        github = fake_github(github_fails),
         key = key.display(),
         hash = sha256_hex(BEARER),
     );
@@ -141,8 +186,6 @@ valid_to = "2099-01-01T00:00:00Z"
         .unwrap();
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains(FAKE_TOKEN));
 
     let status = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -151,17 +194,11 @@ valid_to = "2099-01-01T00:00:00Z"
     assert!(status.success());
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "exits 0 after draining");
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stdout.contains("stopped"));
-    for secret in [FAKE_TOKEN, BEARER] {
-        assert!(!stdout.contains(secret) && !stderr.contains(secret));
-    }
-    let audit = std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap();
-    assert_eq!(audit.lines().count(), 1);
-    for secret in [FAKE_TOKEN, BEARER] {
-        assert!(!audit.contains(secret));
+    Run {
+        response,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        audit: std::fs::read_to_string(dir.path().join("audit.jsonl")).unwrap(),
     }
 }
 

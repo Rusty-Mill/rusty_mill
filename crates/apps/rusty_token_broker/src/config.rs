@@ -72,11 +72,12 @@ struct RawConfig {
     listen: String,
     kill_switch_file: PathBuf,
     audit_log: PathBuf,
-    // Only readable from TOML in tests or with the `test-hooks` feature; in
-    // a deployed build the key is an unknown field and the config is refused.
-    #[cfg_attr(not(any(test, feature = "test-hooks")), serde(skip))]
+    // Refused unless tests or the `test-hooks` feature allow it; see
+    // `Config::parse_with`.
     #[serde(default)]
     github_api: Option<String>,
+    #[serde(default)]
+    behind_tls_terminator: bool,
     apps: BTreeMap<String, RawApp>,
     #[serde(default)]
     bearers: Vec<RawBearer>,
@@ -150,6 +151,9 @@ pub struct Config {
     pub audit_log: PathBuf,
     /// GitHub API base URL; [`DEFAULT_GITHUB_API`] outside tests.
     pub github_api: String,
+    /// Set when a TLS terminator fronts this plain-HTTP listener; required
+    /// to listen on a non-loopback address.
+    pub behind_tls_terminator: bool,
     /// Apps by family.
     pub apps: BTreeMap<String, AppConfig>,
     /// Accepted bearers.
@@ -187,11 +191,32 @@ impl Config {
     /// unknown family or a bad hash or time, or two bearers with the same
     /// name or hash whose validity windows overlap.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        Self::parse_with(text, cfg!(any(test, feature = "test-hooks")))
+    }
+
+    /// Like [`Config::parse`], with the test-only `github_api` key allowed
+    /// or refused explicitly. A listen address that is not loopback is
+    /// refused unless `behind_tls_terminator = true`, because the server
+    /// speaks plain HTTP and bearers would cross the network in the clear.
+    ///
+    /// # Errors
+    /// As [`Config::parse`], plus `github_api` when `allow_github_api` is
+    /// false.
+    pub fn parse_with(text: &str, allow_github_api: bool) -> Result<Self, ConfigError> {
         let raw: RawConfig = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        if raw.github_api.is_some() && !allow_github_api {
+            return Err(invalid("github_api is not allowed outside tests"));
+        }
         let listen = raw
             .listen
             .parse::<SocketAddr>()
             .map_err(|e| invalid(format!("listen {:?}: {e}", raw.listen)))?;
+        if !listen.ip().is_loopback() && !raw.behind_tls_terminator {
+            return Err(invalid(format!(
+                "listen {listen} is not loopback and the server speaks plain HTTP; \
+                 set behind_tls_terminator = true only if a TLS terminator fronts it"
+            )));
+        }
         let mut apps = BTreeMap::new();
         for (family, app) in raw.apps {
             apps.insert(family.clone(), validate_app(&family, app)?);
@@ -211,6 +236,7 @@ impl Config {
             github_api: raw
                 .github_api
                 .unwrap_or_else(|| DEFAULT_GITHUB_API.to_string()),
+            behind_tls_terminator: raw.behind_tls_terminator,
             apps,
             bearers,
         })

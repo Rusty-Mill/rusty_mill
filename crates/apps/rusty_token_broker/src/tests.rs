@@ -1196,3 +1196,200 @@ fn http_routes_statuses_and_headers() {
     runner.join().unwrap().unwrap();
     assert!(stop.wait_idle(Duration::from_secs(5)));
 }
+
+// ---- review round 1 ------------------------------------------------------
+
+fn with_diag(h: &Harness) -> (Broker, Arc<Mutex<Vec<String>>>) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    let broker = Broker::new(
+        h.broker.config().clone(),
+        keys_for_tests(),
+        Arc::new(HttpGithub::new(&h.github.url).unwrap()),
+        h.audit.clone(),
+        h.clock.clone(),
+    )
+    .with_diag(Arc::new(move |line| {
+        sink.lock().unwrap().push(line.to_string());
+    }));
+    (broker, lines)
+}
+
+fn mint_with(broker: &Broker, secret: &str) -> Reply {
+    broker.mint(&MintInput {
+        authorization: Some(&format!("Bearer {secret}")),
+        content_type: Some("application/json"),
+        body: GOOD_BODY.as_bytes(),
+    })
+}
+
+#[test]
+fn listen_must_be_loopback_unless_behind_a_tls_terminator() {
+    let base = config_text(
+        "http://127.0.0.1:1",
+        Path::new("/tmp"),
+        Path::new("/tmp/k"),
+        &default_bearers(),
+    );
+    for ok in ["127.0.0.1:8443", "[::1]:8443", "127.0.0.1:0"] {
+        let text = base.replace("127.0.0.1:0", ok);
+        Config::parse(&text).unwrap_or_else(|e| panic!("{ok}: {e}"));
+    }
+    for bad in ["0.0.0.0:8443", "10.1.2.3:8443", "[::]:8443"] {
+        let text = base.replace("127.0.0.1:0", bad);
+        let err = Config::parse(&text).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Invalid(m) if m.contains("behind_tls_terminator")),
+            "{bad}: {err}"
+        );
+        let flagged = format!("behind_tls_terminator = true\n{text}");
+        let parsed = Config::parse(&flagged).unwrap_or_else(|e| panic!("{bad}: {e}"));
+        assert!(parsed.behind_tls_terminator);
+    }
+}
+
+#[test]
+fn github_api_is_refused_when_test_hooks_are_off() {
+    let text = config_text(
+        "http://127.0.0.1:1",
+        Path::new("/tmp"),
+        Path::new("/tmp/k"),
+        &default_bearers(),
+    );
+    // What a deployed build (no `test-hooks`, not `cfg(test)`) does.
+    let err = Config::parse_with(&text, false).unwrap_err();
+    assert!(matches!(&err, ConfigError::Invalid(m) if m.contains("github_api")));
+    assert!(Config::parse_with(&text, true).is_ok());
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("github_api"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parsed = Config::parse_with(&without, false).unwrap();
+    assert_eq!(parsed.github_api, crate::config::DEFAULT_GITHUB_API);
+}
+
+#[test]
+fn kill_switch_fails_closed_on_a_stat_error() {
+    use crate::broker::kill_switch_engaged;
+    assert!(!kill_switch_engaged(Path::new("/definitely/not/here")));
+    // A NUL byte makes the stat fail with something other than NotFound.
+    assert!(kill_switch_engaged(Path::new("a\0b")));
+    let h = Harness::new();
+    let mut config = h.broker.config().clone();
+    config.kill_switch_file = PathBuf::from("a\0b");
+    let broker = Broker::new(
+        config,
+        keys_for_tests(),
+        Arc::new(HttpGithub::new(&h.github.url).unwrap()),
+        h.audit.clone(),
+        h.clock.clone(),
+    );
+    expect(&mint_with(&broker, SECRET_A), 503, "disabled");
+    assert!(h.github.requests().is_empty());
+}
+
+#[test]
+fn audit_failure_after_a_mint_reports_hash_prefix_and_name_on_the_diag_sink() {
+    let h = Harness::new();
+    let (broker, lines) = with_diag(&h);
+    h.audit.fail_record.store(true, Ordering::SeqCst);
+    expect(&mint_with(&broker, SECRET_A), 503, "audit_unavailable");
+    let token = h.github.issued_tokens().remove(0);
+    let prefix = rusty_hex::encode(&sha256(token.as_bytes()))[..8].to_string();
+    let text = lines.lock().unwrap().join("\n");
+    assert!(text.contains("bearer=cloud-env-1"), "{text}");
+    assert!(text.contains(&format!("token_sha256_8={prefix}")), "{text}");
+    assert!(!text.contains(&token) && !text.contains(SECRET_A), "{text}");
+    assert!(h.audit.records.lock().unwrap().is_empty(), "no audit line");
+}
+
+#[test]
+fn github_failure_reason_is_logged_without_the_body_or_secrets() {
+    let h = Harness::new();
+    let (broker, lines) = with_diag(&h);
+    h.github.set(Behaviour::Fail(500));
+    let reply = mint_with(&broker, SECRET_A);
+    expect(&reply, 502, "github_error");
+    let text = lines.lock().unwrap().join("\n");
+    assert!(text.contains("GitHub answered 500"), "{text}");
+    for secret in [GITHUB_SECRET_DETAIL, SECRET_A] {
+        assert!(!text.contains(secret) && !reply.body.contains(secret));
+    }
+}
+
+#[test]
+fn audit_lines_for_disabled_and_github_error_and_none_for_audit_unavailable() {
+    let h = Harness::new();
+    std::fs::write(h.kill_switch(), "").unwrap();
+    expect(&h.mint(GOOD_BODY), 503, "disabled");
+    std::fs::remove_file(h.kill_switch()).unwrap();
+    h.github.set(Behaviour::Fail(500));
+    expect(&h.mint(GOOD_BODY), 502, "github_error");
+    {
+        let records = h.audit.records.lock().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].result, "disabled");
+        assert_eq!(records[0].bearer, "unknown");
+        assert_eq!(records[0].repo, None);
+        assert_eq!(records[1].result, "github_error");
+        assert_eq!(records[1].bearer, "cloud-env-1");
+        assert_eq!(records[1].repo.as_deref(), Some("Rusty-Mill/rusty_mill"));
+        assert_eq!(records[1].token_sha256_8, None);
+    }
+    // When the audit cannot be written there is, by definition, no line.
+    h.audit.fail_ready.store(true, Ordering::SeqCst);
+    h.audit.fail_record.store(true, Ordering::SeqCst);
+    expect(&h.mint(GOOD_BODY), 503, "audit_unavailable");
+    assert_eq!(h.audit.records.lock().unwrap().len(), 2);
+}
+
+fn serve(
+    h: &Harness,
+) -> (
+    std::net::SocketAddr,
+    rusty_serve::ShutdownHandle,
+    std::thread::JoinHandle<std::io::Result<()>>,
+) {
+    let server = crate::server::bind(h.broker.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let stop = server.shutdown_handle().unwrap();
+    (addr, stop, std::thread::spawn(move || server.run()))
+}
+
+#[test]
+fn http_body_over_64_kib_is_rejected_without_minting() {
+    let h = Harness::new();
+    let (addr, stop, runner) = serve(&h);
+    let pad = " ".repeat(64 * 1024 + 1);
+    let body = format!("{GOOD_BODY}{pad}");
+    let (status, _, _) = http(
+        addr,
+        &post("/v1/token", Some(SECRET_A), "application/json", &body),
+    );
+    assert_eq!(status, 413);
+    assert!(h.github.requests().is_empty());
+    assert!(h.audit.records.lock().unwrap().is_empty());
+    stop.shutdown();
+    runner.join().unwrap().unwrap();
+}
+
+#[test]
+fn http_token_cap_carries_retry_after() {
+    let h = Harness::with(Opts {
+        limiter: Limiter::new(30, 1),
+        ..Opts::default()
+    });
+    let (addr, stop, runner) = serve(&h);
+    let request = post("/v1/token", Some(SECRET_A), "application/json", GOOD_BODY);
+    assert_eq!(http(addr, &request).0, 200);
+    let (status, head, body) = http(addr, &request);
+    assert_eq!(status, 429);
+    assert!(body.contains("token_cap"));
+    assert!(
+        head.to_ascii_lowercase().contains("retry-after: 3600"),
+        "{head}"
+    );
+    stop.shutdown();
+    runner.join().unwrap().unwrap();
+}

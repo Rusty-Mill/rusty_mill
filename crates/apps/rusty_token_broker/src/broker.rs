@@ -45,7 +45,13 @@ pub struct Broker {
     audit: Arc<dyn AuditSink>,
     clock: Arc<dyn Clock>,
     limiter: Mutex<Limiter>,
+    diag: Diag,
 }
+
+/// Operator diagnostics sink (stderr by default). Receives fixed text, the
+/// bearer's configured name and a token hash prefix; never a token, a
+/// bearer secret or a GitHub body.
+pub type Diag = Arc<dyn Fn(&str) + Send + Sync>;
 
 fn error_reply(code: Code, retry_after: Option<u64>) -> Reply {
     Reply {
@@ -92,7 +98,15 @@ impl Broker {
             audit,
             clock,
             limiter: Mutex::new(limiter),
+            diag: Arc::new(|line| eprintln!("rusty_token_broker: {line}")),
         }
+    }
+
+    /// Replace the diagnostics sink (tests capture it).
+    #[must_use]
+    pub fn with_diag(mut self, diag: Diag) -> Self {
+        self.diag = diag;
+        self
     }
 
     /// The validated config this broker runs on.
@@ -103,7 +117,7 @@ impl Broker {
     /// Run the check order and, if every check passes, mint.
     pub fn mint(&self, input: &MintInput<'_>) -> Reply {
         let now = self.clock.now_unix();
-        if self.config.kill_switch_file.exists() {
+        if kill_switch_engaged(&self.config.kill_switch_file) {
             return self.refuse(
                 Code::Disabled,
                 now,
@@ -183,6 +197,11 @@ impl Broker {
             token_sha256_8: Some(token_hash_prefix(&token)),
         };
         if self.audit.record(&record).is_err() {
+            (self.diag)(&format!(
+                "audit write failed after a mint: bearer={} token_sha256_8={}",
+                bearer.name,
+                token_hash_prefix(&token)
+            ));
             // The token exists at GitHub but is never released; it expires
             // within the hour and the mint stays counted against the caps.
             return error_reply(Code::AuditUnavailable, None);
@@ -224,8 +243,14 @@ impl Broker {
                 repo_name,
                 permissions: &app.permissions,
             })
-            .map_err(|_| Code::GithubError)?;
-        let expires_at = parse_rfc3339(&minted.expires_at).map_err(|_| Code::GithubError)?;
+            .map_err(|e| {
+                (self.diag)(&format!("GitHub mint failed: {}", e.0));
+                Code::GithubError
+            })?;
+        let expires_at = parse_rfc3339(&minted.expires_at).map_err(|_| {
+            (self.diag)("GitHub mint failed: expires_at is not RFC 3339");
+            Code::GithubError
+        })?;
         if minted.token.is_empty() {
             return Err(Code::GithubError);
         }
@@ -265,6 +290,13 @@ impl Broker {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Whether the kill switch is on. The file existing turns minting off, and
+/// so does any failure to find out (a stat error other than not-found), so
+/// an unreadable path never fails open.
+pub fn kill_switch_engaged(path: &std::path::Path) -> bool {
+    path.try_exists().unwrap_or(true)
 }
 
 fn known<'a>(bearer: &'a Bearer, request: Option<&'a TokenRequest>) -> Subject<'a> {

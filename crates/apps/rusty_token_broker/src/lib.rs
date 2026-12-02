@@ -13,6 +13,37 @@
 //! - [`github`], [`audit`], [`server`], [`signal`]: the I/O edges. TLS is a
 //!   documented seam in [`server`]: this server speaks plain HTTP.
 
+//!
+//! # Configuration
+//!
+//! TOML, mode 0600, read at start (restart to change). The server speaks
+//! plain HTTP, so `listen` must be loopback unless
+//! `behind_tls_terminator = true` says a TLS terminator fronts it.
+//!
+//! ```toml
+//! listen = "127.0.0.1:8443"        # non-loopback needs the flag below
+//! # behind_tls_terminator = true   # only with a TLS terminator in front
+//! kill_switch_file = "/etc/token-broker/disabled"
+//! audit_log = "/var/log/token-broker/audit.jsonl"
+//! [apps.claude]
+//! app_id = 123456
+//! installation_id = 7890123
+//! key_path = "/etc/token-broker/claude-app-key"   # PKCS#8 or PKCS#1 PEM, mode 0600
+//! permissions = { contents = "write", pull_requests = "write", checks = "read", metadata = "read" }
+//! repos = ["Rusty-Mill/rusty_mill"]
+//! [[bearers]]
+//! name = "cloud-env-1"
+//! sha256 = "<hex of sha256(bearer)>"
+//! family = "claude"
+//! valid_from = "2026-12-02T00:00:00Z"
+//! valid_to = "2027-03-02T00:00:00Z"
+//! ```
+//!
+//! # Tests
+//!
+//! The unit tests generate a throwaway RSA key with the `openssl` command;
+//! `tests/binary.rs` (Unix only) also needs `kill`.
+
 pub mod audit;
 pub mod broker;
 pub mod clock;
