@@ -1,7 +1,7 @@
 # #1412 spike: Claude subscription login through the gateway (D321, D322)
 
 Let Em Loose, 2026-11-30. Status: **run 2026-12-02: pass, with gateway gaps**
-(D333). Nano approved this one live-token spike
+(D~lel:1412:gateway-oauth-spike-result). Nano approved this one live-token spike
 on 2026-11-30 (decision card `cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN`,
 option a) and asked for it to be run on BaileyAi on 2026-12-02 (thread message
 `cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS`). The approved run is used
