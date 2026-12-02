@@ -120,6 +120,15 @@ pub fn header_params(input_schema: &Value) -> Result<Vec<HeaderParam>, HeaderPar
     Ok(out)
 }
 
+/// Keywords whose value maps names to schemas.
+const SCHEMA_MAPS: [&str; 5] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+];
+
 /// Walk `node`. `reachable` stays true only along a chain of `properties`.
 fn collect(
     node: &Value,
@@ -149,13 +158,19 @@ fn collect(
         if key == ANNOTATION || DATA_KEYWORDS.contains(&key.as_str()) {
             continue;
         }
-        let Some(props) = child.as_object().filter(|_| key == "properties") else {
+        let map = child
+            .as_object()
+            .filter(|_| SCHEMA_MAPS.contains(&key.as_str()));
+        let Some(map) = map else {
             collect(child, path, false, out)?;
             continue;
         };
-        for (name, sub) in props.iter() {
+        // A map's keys are names, not keywords: walk each value as a schema.
+        // Only `properties` keeps the chain reachable.
+        let keep = reachable && key == "properties";
+        for (name, sub) in map.iter() {
             path.push(name.clone());
-            collect(sub, path, reachable, out)?;
+            collect(sub, path, keep, out)?;
             path.pop();
         }
     }

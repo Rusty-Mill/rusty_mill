@@ -72,8 +72,9 @@ pub struct Client<T: Transport, H: Handler = NoHandler> {
 
 /// The `Mcp-Param-*` headers for a call with `arguments` to a tool annotated
 /// with `params`. Encoding needs the `http` feature; without it there is no
-/// transport that sends them.
-fn param_headers(params: &[HeaderParam], arguments: Option<&Value>) -> HeaderOverride {
+/// transport that sends them. A proxy that forwards raw `tools/call`
+/// requests uses this to mirror the arguments as the client would.
+pub fn param_headers(params: &[HeaderParam], arguments: Option<&Value>) -> HeaderOverride {
     #[cfg(feature = "http")]
     let set = params
         .iter()

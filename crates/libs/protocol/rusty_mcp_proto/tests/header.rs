@@ -78,6 +78,23 @@ fn rejects_annotations_not_reached_through_properties_alone() {
 }
 
 #[test]
+fn schema_map_keys_are_names_not_annotations() {
+    for schema in [
+        r#"{"type":"object","patternProperties":{"x-mcp-header":{"type":"string"}}}"#,
+        r#"{"type":"object","$defs":{"x-mcp-header":{"type":"string"}}}"#,
+        r#"{"type":"object","definitions":{"x-mcp-header":{"type":"string"}}}"#,
+        r#"{"type":"object","dependentSchemas":{"x-mcp-header":{"required":["a"]}}}"#,
+        r#"{"type":"object","properties":{"x-mcp-header":{"type":"string"}}}"#,
+    ] {
+        assert!(params(schema).is_empty(), "{schema}");
+    }
+    // An annotation inside a map other than `properties` is still unreachable.
+    assert!(rejected(
+        r#"{"type":"object","patternProperties":{"^a":{"type":"string","x-mcp-header":"A"}}}"#
+    ));
+}
+
+#[test]
 fn data_keywords_are_not_searched() {
     assert!(params(
         r#"{"type":"object","default":{"x-mcp-header":"NotASchema"},"properties":{"a":{"type":"string","const":{"x-mcp-header":"Nope"}}}}"#
