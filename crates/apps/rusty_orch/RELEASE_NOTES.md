@@ -4,6 +4,15 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## lens seal
+**2026-11-30**
+
+- `rusty_orch lens seal` checks a seed task's coverage, builds and lists its
+  frozen tests in the sandbox, and writes the `seed/<task>` branch. Nothing
+  checks real tasks against it yet.
+
+---
+
 ## Calibration report
 **2026-11-30**
 
