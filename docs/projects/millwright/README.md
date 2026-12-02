@@ -17,7 +17,7 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
 - Phase 2 and 3 work has run ahead of its gate, and Nano says let it run: the Let Em Loose smoke runs (L2 done),
   the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
   smoke (P2, awaiting independent validation, card #1424).
-- Of 30 milestones: 14 done, 4 open or blocked, 12 not started. Per-milestone evidence is
+- Of 30 milestones: 13 done, 5 open or blocked, 12 not started. Per-milestone evidence is
   in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 - Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
   waits on a deploy and a dry run.
@@ -32,7 +32,7 @@ Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
 2. ~~**0-to-1 gate:**~~ Answered 2026-12-02: Nano believes it passed and confirms it (same message). The gate text can drop "four paused projects"; apprentice_ai is active again.
 3. ~~**G1 (#24):**~~ Answered 2026-12-02: the GitHub Apps are built; the ruleset will be applied when Nano is ready (messages `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`, `cmsg_01632CBKCXsWe6RyFWvE9dovQefyGFAcWFNevHv7L2ja3u`). Not yet applied and not verified here, so 1-to-2 stays closed.
 4. ~~**Order of phases:**~~ Answered 2026-12-02: "Let em run" (phases 2 and 3 work may run ahead of the gates; message `cmsg_01632CBKCXsWe6RyFWvE9dov8o5TEHq3TAMzeYoaf7x6kg`).
-5. ~~**B3:**~~ Answered 2026-12-02: the board has migrated to its own store and rusty_tick is retired. Owner-reported; the migration record and the Tick adapter removal were not checked here.
+5. ~~**B3:**~~ Answered 2026-12-02: the board has migrated to its own store and rusty_tick is retired. Owner-reported cutover. B3 stays open: the Tick adapter is still in the code and ADR-0007 separates removal and archive from cutover.
 6. **Deployed or not:** Nano is not sure. Are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have carried them), and has #1564's deploy and dry run happened? Needs a check on the host.
 7. **R3 follow-through:** Nano asked what R4 is. R4 is remind-me's background refinement and intake (ROADMAP.md): migrate the store to SQLite, run refinement as a background worker, move pipeline tools off the agent surface and resume knowledge intake. Open: authorise R4's migration, and give the OAuth review (R7, R8) a card?
 8. ~~**P2 and #1425:**~~ Answered 2026-12-02: yes, schedule independent validation of #1424.
