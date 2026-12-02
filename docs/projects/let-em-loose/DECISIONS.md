@@ -305,7 +305,7 @@ Precise contracts used by this guide:
 | D331 | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
 | D333 | #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M | [default] 2026-11-30 (1354) |
 | D334 | #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2) | [stated] 2026-11-30 (1354) |
-| D~lel:1412:gateway-oauth-spike-result | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
+| D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -3154,7 +3154,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 
 **Source.** Nano tapped option A "Approve as recommended" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-11-30T19:26:58Z, record `cmsg_014AqbZs58L565hMV2pFkCX545aPgKe5jhqGQuWRnwuiBa`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5KQuxNZpohBntpbTPq1spD7` ("Approve the orch-store segments plan and its asks E1 and E2?"). The card was posted in thread `cmsg_014AqbZs58L565hMV2pFkCX5PkXaVSY4PXriiEbBK6B5rz`. E3 is excluded per that thread's message `cmsg_014AqbZs58L565hMV2pFkCX5KCWfxKRVntkmYbRQ6gNg5K` ("Merging PR 3 is a separate yes later"). This confirms D333.
 
-## D~lel:1412:gateway-oauth-spike-result. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
+## D335. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
 
 **Decision.** The one live-token spike D321 approved (prompt and rules in `1412-gateway-oauth-spike.md`) ran on BaileyAi on 2026-12-02 and **passed**. Result as reported by the session that ran it:
 1. **Build and CLI.** `rusty_agent_gateway` from origin/main c3ee4612d; Claude CLI 2.1.332 with a scratch `CLAUDE_CONFIG_DIR` holding no credentials, `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder `ANTHROPIC_AUTH_TOKEN` (replaced by the gateway). `claude -p "say ok"` printed "ok", exit 0. The token appeared in no line of output or logs.
