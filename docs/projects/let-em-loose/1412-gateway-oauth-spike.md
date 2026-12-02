@@ -1,9 +1,13 @@
 # #1412 spike: Claude subscription login through the gateway (D321, D322)
 
-Let Em Loose, 2026-11-30. Status: **ready for Nano to run.** Nano approved this
-one live-token spike on 2026-11-30 (decision card
-`cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN`, option a). No agent runs
-it. No other step that touches the live login is approved.
+Let Em Loose, 2026-11-30. Status: **run 2026-12-02: pass, with gateway gaps**
+(D335). Nano approved this one live-token spike
+on 2026-11-30 (decision card `cmsg_014AqbZs58L565hMV2pFkCX55cYcF9R2m6TcpcABNfD4wN`,
+option a) and asked for it to be run on BaileyAi on 2026-12-02 (thread message
+`cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS`). The approved run is used
+up: no other step that touches the live login is approved. S4 waits for a gateway
+slice that closes the beta-header merge, a reloadable key and token refresh; see
+that entry for the result and the ask-first items.
 
 ## Why
 
