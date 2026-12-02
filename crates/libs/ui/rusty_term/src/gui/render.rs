@@ -59,6 +59,9 @@ pub(crate) struct Scene<'a> {
     pub over: &'a [(Pixmap, (usize, usize))],
     pub floats: &'a [FloatLayer<'a>],
     pub top: &'a [(Pixmap, (usize, usize))],
+    /// A client-local page (the LEL tab) at window px, under `top` and the
+    /// popover, so a popover opens over it.
+    pub page: Option<(&'a Pixmap, (usize, usize))>,
     pub pop: Option<(&'a Pixmap, (usize, usize))>,
 }
 
@@ -547,6 +550,9 @@ fn draw_over(buffer: &mut [u32], w: usize, h: usize, scene: &Scene, top: usize) 
 /// Draw what goes over the floats: `scene`'s `top` pixmaps, then its
 /// popover.
 fn draw_top(buffer: &mut [u32], w: usize, h: usize, scene: &Scene, top: usize) {
+    if let Some((pixmap, (x, y))) = scene.page {
+        cpu::draw_pixmap(buffer, w, h, pixmap, x, y);
+    }
     for (pixmap, (x, y)) in scene.top {
         cpu::draw_pixmap(buffer, w, h, pixmap, *x, top + y);
     }
@@ -964,5 +970,23 @@ mod tests {
         assert_eq!(blend(0x000000, 0xFFFFFF, 255), 0xFFFFFF); // full coverage = fg
         assert_eq!(blend(0x0000FF, 0xFF0000, 0), 0x0000FF); // zero coverage = bg
         assert_eq!(blend(0x000000, 0xFFFFFF, 128), 0x808080); // half = mid-gray
+    }
+
+    #[test]
+    fn a_popover_opens_over_the_page() {
+        let (page, pop) = (Pixmap::new(30, 30, 0x00AA00), Pixmap::new(10, 10, 0x0000AA));
+        let scene = Scene {
+            page: Some((&page, (0, 0))),
+            pop: Some((&pop, (0, 0))),
+            ..Scene::default()
+        };
+        let mut buf = vec![0; 30 * 30];
+        draw_top(&mut buf, 30, 30, &scene, 0);
+        assert_eq!(buf[0] & 0xFF_FFFF, 0x0000AA, "the popover is on top");
+        assert_eq!(
+            buf[29 * 30 + 29] & 0xFF_FFFF,
+            0x00AA00,
+            "the page shows round it"
+        );
     }
 }

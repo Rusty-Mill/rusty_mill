@@ -4,6 +4,39 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## seal core
+**2026-11-30**
+
+- The checks behind the coming `rusty_orch lens seal`: whether every
+  intent line has accepted tests, which diffs make up the seed commit,
+  and which collected test proves which claim. Nothing runs them yet.
+- Known limitations: no command yet; it waits on how orch reads a
+  task's protected paths (Q87).
+
+## lens intent
+**2026-11-30**
+
+- `rusty_orch lens intent` suggests which claims and domains a draft
+  intent revision affects and prints the `bbp human ... intent` command
+  for Nano to run or edit. It posts nothing.
+- Known limitations: the suggestion is not shown in the Mill Board inbox
+  (Q71); the Intent prompt ships in a later slice.
+
+---
+
+## Survey pass in lens run
+**2026-12-01**
+
+- With a `survey` entry in the lens config, `lens run` first seeds one
+  claim per intent line not seeded yet, asking only models that run with
+  no tools.
+- Known limitations: the claims on what the base code already does are
+  held, because cloud models may read only a filtered copy of the code and
+  that copy doesn't exist yet. `--baseline` is typed by the operator until
+  BBP can report it; the Survey prompt ships in a later slice.
+
+---
+
 ## The jail can be limited to the gateway
 **2026-11-30**
 

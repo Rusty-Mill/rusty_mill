@@ -514,6 +514,61 @@ async fn a_request_modifier_reaches_the_model_provider() {
     shutdown.cancel();
 }
 
+async fn post_with_beta(url: &str, beta: &str) {
+    http::Client::new()
+        .post(url)
+        .header("anthropic-beta", beta)
+        .json(&chat_request())
+        .send()
+        .await
+        .expect("the gateway should answer");
+}
+
+fn betas(seen: &[(String, String)]) -> Vec<&str> {
+    seen.iter()
+        .filter(|(k, _)| k == "anthropic-beta")
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+#[rusty_tokio::test]
+async fn a_route_that_sets_anthropic_beta_keeps_its_features_and_adds_the_callers() {
+    // The Claude CLI sends its own features; a route holding a subscription
+    // login must add `oauth-2025-04-20` without dropping them (#1412 spike).
+    let (provider_port, seen) = provider(openai_reply(), None).await;
+    let (url, shutdown) = start_with(
+        "openAI",
+        provider_port,
+        "",
+        "              requestHeaderModifier:\n                set:\n                  anthropic-beta: oauth-2025-04-20",
+    )
+    .await;
+
+    post_with_beta(&url, "context-management-2025-06-27, oauth-2025-04-20").await;
+
+    let seen = seen.lock().expect("lock");
+    assert_eq!(
+        betas(&seen.headers),
+        ["oauth-2025-04-20,context-management-2025-06-27"],
+        "the route's feature first, the caller's added once"
+    );
+
+    shutdown.cancel();
+}
+
+#[rusty_tokio::test]
+async fn a_route_that_does_not_set_anthropic_beta_sends_none_of_the_callers() {
+    let (provider_port, seen) = provider(openai_reply(), None).await;
+    let (url, shutdown) = start_with("openAI", provider_port, "", "").await;
+
+    post_with_beta(&url, "context-management-2025-06-27").await;
+
+    let seen = seen.lock().expect("lock");
+    assert!(betas(&seen.headers).is_empty(), "saw {:?}", seen.headers);
+
+    shutdown.cancel();
+}
+
 #[rusty_tokio::test]
 async fn a_request_modifier_can_take_back_the_provider_credential() {
     // The modifier runs after the provider's own headers, matching the `host`

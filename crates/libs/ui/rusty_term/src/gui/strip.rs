@@ -63,6 +63,8 @@ pub(crate) enum Spot {
     NewWindow,
     /// The detached chip: its popover (D61).
     Detached,
+    /// The client-local "let em loose" tab (D103).
+    Lel,
     Minimize,
     Maximize,
     Close,
@@ -77,6 +79,8 @@ pub(crate) struct Look {
     pub pressed: Option<Spot>,
     /// Whether the detached popover is open (D61: raised, accent border).
     pub detached_open: bool,
+    /// Whether the "let em loose" tab is the one shown (D103).
+    pub lel_open: bool,
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
     pub offline: bool,
@@ -273,13 +277,15 @@ pub(crate) fn paint(
     x += DIVIDER_SPACE * s + 1.0;
 
     // The tabs, then "+".
-    let room = right - x - (TAB_GAP + ADD_BOX) * s;
+    // "+" and the LEL tab keep their room: the LEL tab is the only way in.
+    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + lel_width(font, s);
+    let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
-        if x + plan.w > right {
+        if x + plan.w > right - reserve {
             break;
         }
         let r = chip(x, plan.w);
-        let selected = plan.tab.shown;
+        let selected = plan.tab.shown && !look.lel_open;
         let spot = Spot::Tab(plan.tab.key);
         surface(&mut p, look, spot, r, selected.then_some(c.base));
         if selected {
@@ -330,11 +336,67 @@ pub(crate) fn paint(
             fg,
         );
         spots.push((r, Spot::NewWindow));
+        x += r.w + TAB_GAP * s;
     }
+    lel_tab(&mut p, &mut spots, look, font, x, right, (mid, base));
     if look.offline {
         disable_server_spots(&mut p, &mut spots, c.frame);
     }
     Strip { pixmap: p, spots }
+}
+
+const LEL_LABEL: &str = "let em loose";
+
+/// The LEL tab's widest size in px (selected, medium weight), as [`lel_tab`]
+/// sizes it.
+fn lel_width(font: &UiText, s: f32) -> f32 {
+    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, Weight::Medium, TEXT_PX * s)
+}
+
+/// The client-local "let em loose" tab at `x` (D103), if it fits before
+/// `right`. It keeps working offline: it is the client's own, not the server's.
+fn lel_tab(
+    p: &mut Pixmap,
+    spots: &mut Vec<(Rect, Spot)>,
+    look: &Look,
+    font: &mut UiText,
+    x: f32,
+    right: f32,
+    (mid, base): (f32, f32),
+) {
+    let (s, c) = (look.scale, &look.chrome);
+    let open = look.lel_open;
+    let weight = if open {
+        Weight::Medium
+    } else {
+        Weight::Regular
+    };
+    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, weight, TEXT_PX * s);
+    if x + w > right {
+        return;
+    }
+    let r = Rect {
+        x,
+        y: mid - CHIP_H * s / 2.0,
+        w,
+        h: CHIP_H * s,
+    };
+    surface(p, look, Spot::Lel, r, open.then_some(c.base));
+    if open {
+        p.border(r, CHIP_R * s, 1.0, c.line);
+    }
+    let lit = open || look.hover == Some(Spot::Lel) || look.pressed == Some(Spot::Lel);
+    let fg = if lit { c.text } else { c.muted };
+    p.text(
+        font,
+        LEL_LABEL,
+        weight,
+        TEXT_PX * s,
+        x + TAB_PAD.0 * s,
+        base,
+        fg,
+    );
+    spots.push((r, Spot::Lel));
 }
 
 /// Fade the spots that need the server to 45% and drop them (D62).
@@ -580,6 +642,7 @@ mod tests {
             hover: None,
             pressed: None,
             detached_open: false,
+            lel_open: false,
             offline: false,
         }
     }
@@ -613,6 +676,7 @@ mod tests {
                 Spot::Tab(11),
                 Spot::Tab(12),
                 Spot::NewWindow,
+                Spot::Lel,
                 Spot::Minimize,
                 Spot::Maximize,
                 Spot::Close,
@@ -644,7 +708,7 @@ mod tests {
                 .find(|(_, s)| *s == Spot::Tab(key))
                 .map(|(r, _)| r.w)
         };
-        let tight = paint(&session(3), &[], &look(1.0), 760, &mut font());
+        let tight = paint(&session(3), &[], &look(1.0), 880, &mut font());
         let (a, b) = (
             tab_w(&roomy, 11).expect("tab"),
             tab_w(&tight, 11).expect("tab"),
@@ -791,6 +855,7 @@ mod tests {
         let shut = paint(&with_detached(1), &[], &look(1.0), 1200, &mut f);
         let open = Look {
             detached_open: true,
+            lel_open: false,
             ..look(1.0)
         };
         let open = paint(&with_detached(1), &[], &open, 1200, &mut f);
@@ -809,7 +874,91 @@ mod tests {
         let spots: Vec<Spot> = strip.spots.iter().map(|&(_, s)| s).collect();
         assert_eq!(
             spots,
-            [Spot::Minimize, Spot::Maximize, Spot::Close, Spot::Session]
+            [
+                Spot::Minimize,
+                Spot::Maximize,
+                Spot::Close,
+                Spot::Session,
+                Spot::Lel
+            ]
         );
+    }
+
+    #[test]
+    fn the_lel_tab_takes_the_selection_from_the_session_tab() {
+        let mut f = font();
+        let sess = session(3);
+        let plain = paint(&sess, &[], &look(1.0), 1400, &mut f);
+        let lit = Look {
+            lel_open: true,
+            ..look(1.0)
+        };
+        let open = paint(&sess, &[], &lit, 1400, &mut f);
+        assert_ne!(plain.pixmap, open.pixmap);
+        let at = |s: &super::Strip| {
+            s.spots
+                .iter()
+                .find(|(_, k)| *k == Spot::Lel)
+                .map(|&(r, _)| r)
+        };
+        assert!(at(&plain).is_some_and(|r| r.w > 0.0));
+        // Medium weight is a little wider; the tab stays where it is.
+        assert_eq!(at(&plain).map(|r| r.x), at(&open).map(|r| r.x));
+    }
+
+    #[test]
+    fn the_lel_tab_stays_reachable_in_a_crowded_strip() {
+        let mut f = font();
+        for width in [700, 900, 1100, 1400] {
+            let strip = paint(&session(12), &[], &look(1.0), width, &mut f);
+            let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
+            assert!(has(Spot::Lel), "{width}px: LEL tab");
+            assert!(has(Spot::NewWindow), "{width}px: +");
+        }
+    }
+
+    /// Writes dark and light PPMs of the strip over the "let em loose" tab to
+    /// `$LEL_SHOTS` for a look by eye:
+    /// `LEL_SHOTS=/tmp/x cargo test -p rusty_term --features gui lel_shots -- --ignored`.
+    #[test]
+    #[ignore = "writes files for a look by eye"]
+    fn lel_shots() {
+        use crate::core::Theme;
+        use crate::gui::lel_ui::LelUi;
+        let dir = std::env::var("LEL_SHOTS").expect("LEL_SHOTS");
+        let light = Theme {
+            fg: 0x0022_2222,
+            bg: 0x00FA_F8F3,
+            ..Theme::default()
+        };
+        for (name, theme) in [("dark", Theme::default()), ("light", light)] {
+            let (w, h) = (1400usize, 900usize);
+            let chrome = Chrome::from_theme(&theme);
+            let look = Look {
+                chrome,
+                lel_open: true,
+                ..look(1.0)
+            };
+            let strip = paint(&session(3), &[], &look, w, &mut font());
+            let mut ui = LelUi::new().expect("font");
+            ui.open();
+            ui.repaint(chrome, 1.0, (w as f32, h as f32));
+            let (view, at) = ui.painted().expect("painted");
+            let mut win = vec![chrome.base; w * h];
+            win[..strip.pixmap.pixels().len()].copy_from_slice(strip.pixmap.pixels());
+            for y in 0..view.height {
+                for x in 0..view.width {
+                    let px = view.pixels()[y * view.width + x];
+                    if px != 0 {
+                        win[(y + at.1) * w + x + at.0] = px & 0x00FF_FFFF;
+                    }
+                }
+            }
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for p in win {
+                ppm.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+            }
+            std::fs::write(format!("{dir}/lel-{name}.ppm"), ppm).expect("write");
+        }
     }
 }
