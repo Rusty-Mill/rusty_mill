@@ -42,6 +42,7 @@
 pub mod alien;
 pub mod breaker;
 pub mod builder;
+pub mod calibrate;
 pub mod call;
 pub mod card;
 pub mod class;

@@ -11,6 +11,21 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   frozen tests in the sandbox, and writes the `seed/<task>` branch. Nothing
   checks real tasks against it yet.
 
+---
+
+## Calibration report
+**2026-11-30**
+
+- `rusty_orch calibrate` shows how often claims accepted at each line held up
+  after 14 days, by accept line, by the evidence kind that carried the
+  acceptance, and by lens, against the confidence the line promises. With
+  `--propose` it suggests at most one bounded rule change for Nano to approve;
+  it never applies one.
+- orch-store keeps a small insert-only stamp per settlement, because the BBP
+  log has no wall time.
+
+---
+
 ## Survey reads the pinned baseline
 **2026-11-30**
 
