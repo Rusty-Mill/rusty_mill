@@ -85,6 +85,9 @@ fn schema_map_keys_are_names_not_annotations() {
         r#"{"type":"object","definitions":{"x-mcp-header":{"type":"string"}}}"#,
         r#"{"type":"object","dependentSchemas":{"x-mcp-header":{"required":["a"]}}}"#,
         r#"{"type":"object","properties":{"x-mcp-header":{"type":"string"}}}"#,
+        r#"{"type":"object","dependentRequired":{"x-mcp-header":["other"]}}"#,
+        r#"{"type":"object","dependencies":{"x-mcp-header":["other"]}}"#,
+        r#"{"type":"object","x-vendor":{"x-mcp-header":"NotASchema"}}"#,
     ] {
         assert!(params(schema).is_empty(), "{schema}");
     }

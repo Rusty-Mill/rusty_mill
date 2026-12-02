@@ -23,9 +23,6 @@ pub const BASE64_SUFFIX: &str = "?=";
 /// Largest integer a mirrored parameter may carry (2^53 - 1).
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-/// Schema keywords whose values are data, not schemas: never searched.
-const DATA_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
-
 /// One `x-mcp-header` annotation of a tool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderParam {
@@ -120,16 +117,39 @@ pub fn header_params(input_schema: &Value) -> Result<Vec<HeaderParam>, HeaderPar
     Ok(out)
 }
 
+/// Keywords whose value is a schema, or an array of schemas. Every other
+/// keyword (`enum`, `default`, `dependentRequired`, unknown ones) holds data
+/// and is never searched.
+const SUBSCHEMAS: [&str; 15] = [
+    "additionalItems",
+    "additionalProperties",
+    "allOf",
+    "anyOf",
+    "contains",
+    "else",
+    "if",
+    "items",
+    "not",
+    "oneOf",
+    "prefixItems",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+
 /// Keywords whose value maps names to schemas.
-const SCHEMA_MAPS: [&str; 5] = [
+const SCHEMA_MAPS: [&str; 6] = [
     "properties",
+    "dependencies",
     "patternProperties",
     "$defs",
     "definitions",
     "dependentSchemas",
 ];
 
-/// Walk `node`. `reachable` stays true only along a chain of `properties`.
+/// Walk the schema (or array of schemas) `node`. `reachable` stays true only
+/// along a chain of `properties`.
 fn collect(
     node: &Value,
     path: &mut Vec<String>,
@@ -155,14 +175,12 @@ fn collect(
         out.push(annotated(raw, node, path)?);
     }
     for (key, child) in obj.iter() {
-        if key == ANNOTATION || DATA_KEYWORDS.contains(&key.as_str()) {
+        let key = key.as_str();
+        if SUBSCHEMAS.contains(&key) {
+            collect(child, path, false, out)?;
             continue;
         }
-        let map = child
-            .as_object()
-            .filter(|_| SCHEMA_MAPS.contains(&key.as_str()));
-        let Some(map) = map else {
-            collect(child, path, false, out)?;
+        let Some(map) = child.as_object().filter(|_| SCHEMA_MAPS.contains(&key)) else {
             continue;
         };
         // A map's keys are names, not keywords: walk each value as a schema.
