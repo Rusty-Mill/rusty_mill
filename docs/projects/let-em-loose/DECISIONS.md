@@ -306,6 +306,8 @@ Precise contracts used by this guide:
 | D333 | #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M | [default] 2026-11-30 (1354) |
 | D334 | #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2) | [stated] 2026-11-30 (1354) |
 | D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
+| D336 | #1397 calibration design defaults: horizon stamp, outcome rules, proposal rule, rule-file location | [default] 2026-11-30 (1397) |
+| D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
 
 ## D1. Lenses, not stages
 
@@ -3173,3 +3175,27 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Tag.** [default] · remind-me: mem_2568cfb4ca43487bb6940e62a0bd3cc2. The result is agent-reported, not Nano's words.
 **Key.** lel:1412:gateway-oauth-spike-result
 **Source.** Remote Control session on BaileyAi ("ai"), run on Nano's request "can you connect and run it", thread message `cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS` (author `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-02T00:22:29Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; its report relayed by the caller and recorded by let-em-loose-expert. `1412-gateway-oauth-spike.md` § After the run; D321, D322 item 7, D166, D251, D101; 726-sandbox-design §9.5, §11.
+
+## D336. #1397 calibration design defaults
+
+**Decision.** Build defaults for 1397-calibration-design.md, inside D28, D29, D37, D88, D92 and D112:
+- **Clock.** orch-store dates each `AcceptLine` settlement with an insert-only `settlement_seen` stamp (`seen_ms`, `seen_rev`, later `horizon_rev`), written by `lens run` and `calibrate`, plus `horizon_ms`. The outcome is folded from `bbp why --at horizon_rev` and never stored. A horizon first looked at more than a day after day 14 is missed and its outcome is unknown, since the log can't date a reversal (Codex review of PR #2020, comment 4744664340).
+- **Outcomes.** Reversed: leaving `Accepted` through contrary executed evidence (a reopen counts even if re-accepted), a contrary executed result on an acted-on claim, a later `Human` step out of `Accepted`, or a failed `golden:` profile in the D112 report named on the settlement. Held: none of these by the 14-day horizon. Unknown: horizon not reached or missed, `Dep` or `Intent` reopen, `intent_changed`, superseded, abandoned. `Human` and `Choose` settlements are not units.
+- **Proposal rule.** Cells need 20 known outcomes; 90% Wilson interval against the accept line's nominal `p = 1/(1+3^(−score/4))`; one change per version: a line ±2, cited or opinion ±1, executed pass and fail together at 2:1. Floors: opinion never reaches accept alone, opinion < cited < executed pass, `accept_at_strict` ≥ `accept_at` + 2. Carrying-kind ties go executed, cited, opinion.
+- **Rule files** live at `docs/projects/let-em-loose/rules/confidence-vN.json`.
+- Slice 2 (the read-only report) waits only on design approval, not on #1322.
+**Why.** Implementation detail inside D37, D28, D29, D88, D92, D112 and the claims addendum's confidence formula and 2:1 weight. Outcomes are recomputed from the stamps and the log, so every choice can be undone.
+**Rejected.** Dating from bbp file times (copies and restores change them). A horizon counted in log steps, which would reverse D37. Storing outcomes. Letting fail fall below twice pass.
+**Tag.** [default] · remind-me: mem_0aa737c58b27455da10ea61be37b6d2c
+**Key.** lel:1397:calibration-build-defaults
+**Source.** let-em-loose-expert, 2026-11-30, answering #1397 design questions 1–8.
+
+## D337. #1397: calibration design approved, Q80 a, Q81 a
+
+**Decision.** Nano approved 1397-calibration-design.md, including everything its "What this approval covers" lists: the read-only `rusty_orch calibrate` command and its flags and output, the `settlement_seen` orch-store record, and the additive `ClaimsConfig.weights` BBP change (built only if a weight change is approved). Q80 a: any approved rule change, line or weight, closes #1397. Q81 a: claims opens are held to Nano's approved confidence rule through a human-only host record of the current rule version, as D115 does for erosion limits; an open whose claims config doesn't match it is refused.
+**Why.** The data may only justify a line change, so the card shouldn't force a schema change (Q80). D115's reason applies directly: an agent opening a task must not pick the numbers (Q81).
+**Rejected.** Only a weight change closes the card. No check on which claims config an open uses.
+**Tag.** [stated] · remind-me: mem_dd0a9cf40ef74c87b33b0c5662817b84
+**Key.** lel:1397:design-approved
+**Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a" (asked as Q77 and Q78; renumbered Q80 and Q81 because PRs #2022 and #2019 use Q77 and Q79); confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q80 and Q81.
+
