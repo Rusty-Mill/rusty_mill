@@ -193,6 +193,80 @@ fn a_segment_from_another_store_is_foreign() {
     ));
 }
 
+/// The segment files on disk for the store at `path`, by name.
+fn segment_files(path: &Path) -> Vec<String> {
+    let prefix = format!("{}.seg-", path.file_name().unwrap().to_string_lossy());
+    let mut names: Vec<String> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_open_after_create_stopped_before_the_slot_file_recovers() {
+    let path = path_in("segstore_interrupted_create_open");
+    // As if create published segment 1 and stopped before the slot file.
+    drop(Store::create_segments(&path, small()).unwrap());
+    std::fs::remove_file(&path).unwrap();
+
+    let mut store = Store::open_segments(&path, small()).unwrap();
+    assert_eq!(store.id_count(), 0);
+    store.insert(task(1, 0)).unwrap();
+    store.close().unwrap();
+    let store = Store::open_segments(&path, small()).unwrap();
+    assert_eq!(store.try_get(1).unwrap(), Some(task(1, 0)));
+}
+
+#[test]
+fn a_retried_create_finishes_one_that_stopped_before_the_slot_file() {
+    let path = path_in("segstore_interrupted_create_retry");
+    drop(Store::create_segments(&path, small()).unwrap());
+    std::fs::remove_file(&path).unwrap();
+
+    let mut store = Store::create_segments(&path, small()).unwrap();
+    assert_eq!(store.id_count(), 0);
+    store.insert(task(1, 0)).unwrap();
+    drop(store);
+    let store = Store::open_segments(&path, small()).unwrap();
+    assert_eq!(store.try_get(1).unwrap(), Some(task(1, 0)));
+}
+
+#[test]
+fn a_missing_slot_file_beside_records_is_refused_never_reset() {
+    let path = path_in("segstore_missing_slots");
+    let mut store = Store::create_segments(&path, small()).unwrap();
+    for id in 0..10 {
+        store.insert(task(id, 0)).unwrap();
+    }
+    store.close().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let before: Vec<Vec<u8>> = segment_files(&path)
+        .iter()
+        .map(|name| std::fs::read(path.with_file_name(name)).unwrap())
+        .collect();
+
+    let refused = |result: Result<Store, DurabilityError>| match result {
+        Err(DurabilityError::Io(error)) => {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+            assert!(error.to_string().contains("slot file"), "{error}");
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+        Ok(_) => panic!("a store with records and no slot file must not open"),
+    };
+    refused(Store::open_segments(&path, small()));
+    refused(Store::create_segments(&path, small()));
+
+    assert!(!path.exists(), "no slot file was made up");
+    let after: Vec<Vec<u8>> = segment_files(&path)
+        .iter()
+        .map(|name| std::fs::read(path.with_file_name(name)).unwrap())
+        .collect();
+    assert_eq!(before, after, "the segments are untouched");
+}
+
 /// Flip the last payload byte of `id`'s live entry on disk.
 fn corrupt_body_of(path: &Path, store: &Store, id: u32) {
     let (segment, end) = store.inner.body_end(&id).expect("a live body");
@@ -477,6 +551,13 @@ mod faults {
     use super::*;
     use crate::test_support::{arm_fault, Fault};
 
+    /// `<path>.<suffix>`, beside the slot file at `path`.
+    fn sibling(path: &Path, suffix: &str) -> std::path::PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{suffix}"));
+        name.into()
+    }
+
     #[test]
     fn a_read_crc_failure_reaches_the_caller_and_the_next_write_is_poisoned() {
         let path = path_in("segstore_fault_readcrc");
@@ -527,6 +608,117 @@ mod faults {
             Some(task(1, 0)),
             "reads keep working"
         );
+    }
+
+    #[test]
+    fn close_never_flushes_the_slots_ahead_of_unsynced_segment_data() {
+        let path = path_in("segstore_fault_close_order");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.insert(task(1, 0)).unwrap();
+        store.defer_sync();
+        store.insert(task(2, 0)).unwrap();
+        // Deferred segment data whose sync will now fail: a failed read
+        // poisons the heap, so the segment sync in close refuses.
+        arm_fault(Fault::ReadCrc);
+        assert!(store.try_get(1).is_err());
+        arm_fault(Fault::SlotFlush);
+        assert!(matches!(
+            store.close(),
+            Err(DurabilityError::Poisoned { .. })
+        ));
+        assert!(
+            crate::test_support::take_fault(|fault| fault == Fault::SlotFlush).is_some(),
+            "close flushed the slots before the segment data was durable"
+        );
+        assert!(!sibling(&path, "hint-000001").exists(), "no close hint");
+    }
+
+    #[test]
+    fn close_installs_its_hint_only_after_the_segment_sync_succeeds() {
+        let path = path_in("segstore_fault_close_sync");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.defer_sync();
+        store.insert(task(1, 0)).unwrap();
+        arm_fault(Fault::SegmentSync);
+        assert!(matches!(
+            store.close(),
+            Err(DurabilityError::Poisoned { .. })
+        ));
+        assert!(!sibling(&path, "hint-000001").exists(), "no close hint");
+
+        let path = path_in("segstore_fault_close_flush");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.defer_sync();
+        store.insert(task(1, 0)).unwrap();
+        arm_fault(Fault::SlotFlush);
+        assert!(matches!(store.close(), Err(DurabilityError::Io(_))));
+        assert!(!sibling(&path, "hint-000001").exists(), "no close hint");
+
+        let path = path_in("segstore_fault_close_ok");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.defer_sync();
+        store.insert(task(1, 0)).unwrap();
+        store.close().unwrap();
+        assert!(
+            sibling(&path, "hint-000001").exists(),
+            "a clean close hints"
+        );
+    }
+
+    /// Every segment compaction may pick is still on disk.
+    #[track_caller]
+    fn assert_accounted_segments_exist(path: &Path, store: &Store) {
+        let on_disk = segment_files(path);
+        for number in store.accounted_segments() {
+            let name = format!(
+                "{}.seg-{number:06}",
+                path.file_name().unwrap().to_string_lossy()
+            );
+            assert!(
+                on_disk.contains(&name),
+                "segment {number} is accounted for but gone: {on_disk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn after_a_failed_unlink_directory_sync_flush_and_compaction_make_progress() {
+        let path = path_in("segstore_fault_dirsync");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        for id in 0..400 {
+            store.insert(task(id, 0)).unwrap();
+        }
+        for id in (0..400).filter(|id| id % 3 != 0) {
+            store.replace(task(id, 1)).unwrap();
+        }
+        store.seal_active_segment().unwrap();
+        // The first compacted segment is unlinked, but the directory sync
+        // that makes the unlink durable fails once.
+        arm_fault(Fault::SkipDirSync);
+        assert!(matches!(store.compact(), Err(DurabilityError::Io(_))));
+        assert!(!store.is_poisoned());
+        assert_accounted_segments_exist(&path, &store);
+        // Without reopening: the flush retries the directory sync, and
+        // compaction then moves on instead of picking the gone segment.
+        store.flush().unwrap();
+        store.compact().unwrap();
+        // New dead segments are compacted as usual.
+        for id in 0..400 {
+            store.replace(task(id, 2)).unwrap();
+        }
+        store.seal_active_segment().unwrap();
+        let report = store.compact().unwrap();
+        assert!(report.segments_compacted > 0, "{report:?}");
+        assert_accounted_segments_exist(&path, &store);
+        let want = |id: u32| task(id, 2);
+        for id in 0..400 {
+            assert_eq!(store.try_get(id).unwrap(), Some(want(id)), "id {id}");
+        }
+        store.close().unwrap();
+        let store = Store::open_segments(&path, small()).unwrap();
+        for id in 0..400 {
+            assert_eq!(store.try_get(id).unwrap(), Some(want(id)), "reopened {id}");
+        }
     }
 
     #[test]

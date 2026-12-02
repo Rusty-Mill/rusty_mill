@@ -22,6 +22,15 @@ changelog: rusty_multimodal_db_engine gains an opt-in segment-backed record stor
   `CompactionReport::default()`. Layer `Replace`/`Delete` (and `Ordered`'s
   re-keying update) read the old record through `TryGetById` instead of
   `GetById`, so they work over a segment store.
+- **Added:** durability rules for the segment layout. `close` and `flush`
+  sync segment data before flushing the slots and return the first error;
+  `close` writes its hint only after both succeed. A `create_segments`
+  that stopped after the first segment and before the slot file is
+  finished by a retried create or by `open_segments`; a store whose
+  segments hold entries but whose slot file is missing is refused with a
+  recovery-required `NotFound` error, never reset. After an unlink whose
+  directory sync failed, compaction no longer picks the removed segment,
+  and the next flush retries the sync without a reopen.
 - **Added:** `test_support::Fault::ReadCrc`.
 - **Known limitations:** opt-in only; no consumer uses it. Migration tools
   (#1648), server backup and metrics (#1649), the crash-writer segment mode

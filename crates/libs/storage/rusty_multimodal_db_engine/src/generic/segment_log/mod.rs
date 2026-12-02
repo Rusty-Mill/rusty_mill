@@ -720,6 +720,16 @@ impl SegmentLog {
         Ok(writer.segments.range(..number).next().is_none())
     }
 
+    /// Whether segment `number`'s file is unlinked: its removal is done,
+    /// durable or not ([`Self::is_oldest`] still counts it until durable).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::is_oldest`].
+    pub(crate) fn is_unlinked(&self, number: u32) -> Result<bool, SegmentError> {
+        Ok(self.lock()?.segments.get(&number) != Some(&SegmentState::Present))
+    }
+
     /// Every segment number still counted as present, oldest first.
     ///
     /// # Errors

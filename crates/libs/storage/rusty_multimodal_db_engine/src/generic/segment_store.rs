@@ -222,6 +222,13 @@ where
         self.stats().poisoned
     }
 
+    /// The segments compaction may pick from (tests check them against
+    /// the files on disk).
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn accounted_segments(&self) -> Vec<u32> {
+        self.inner.accounted_segments()
+    }
+
     /// Seal the active segment now (tests set up compaction with it).
     #[cfg(test)]
     pub(crate) fn seal_active_segment(&self) -> Result<(), DurabilityError> {

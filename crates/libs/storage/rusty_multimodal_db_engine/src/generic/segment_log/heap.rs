@@ -261,6 +261,12 @@ where
         self.keydir.contains_key(id)
     }
 
+    /// Whether no segment holds any entry, put or tombstone: nothing was
+    /// ever written, or all of it was compacted away.
+    pub(crate) fn has_no_entries(&self) -> bool {
+        self.bytes.values().all(|b| b.entries == 0)
+    }
+
     /// Live records.
     pub(crate) fn len(&self) -> usize {
         self.keydir.len()
@@ -495,8 +501,18 @@ where
         for (id, to) in moved {
             self.record_put(id, to);
         }
-        self.log.remove_segment(number)?;
-        let reclaimed = self.bytes.remove(&number).map_or(0, |b| b.entries);
+        let removed = self.log.remove_segment(number);
+        // Once the file is unlinked, it is gone from the accounting too,
+        // even when the directory sync that makes the unlink durable
+        // failed: compaction must never pick it again. The log still
+        // counts it until that sync succeeds (`SegmentLog::sync` retries
+        // it), so tombstones stay conservative meanwhile (§7.8).
+        let reclaimed = if removed.is_ok() || self.log.is_unlinked(number)? {
+            self.bytes.remove(&number).map_or(0, |b| b.entries)
+        } else {
+            0
+        };
+        removed?;
         Ok(reclaimed)
     }
 
@@ -566,6 +582,13 @@ where
         if let Some(target) = target {
             self.keydir.insert(*id, target);
         }
+    }
+
+    /// The segments the heap keeps byte accounting for, oldest first:
+    /// what compaction may pick from.
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn accounted_segments(&self) -> Vec<u32> {
+        self.bytes.keys().copied().collect()
     }
 
     /// Seal the active segment now (tests set up compaction with it).

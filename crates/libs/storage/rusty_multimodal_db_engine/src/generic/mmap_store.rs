@@ -569,6 +569,20 @@ where
         }
     }
 
+    /// Make the segment data durable, then flush the slots (design §8.1),
+    /// returning the first failure: the slot index is never published
+    /// ahead of the bodies it points at. On the map layout, the slots only.
+    ///
+    /// # Errors
+    ///
+    /// The segment sync's error, or else the slot flush's.
+    fn sync_bodies_then_slots(&self) -> Result<(), DurabilityError> {
+        if let Bodies::Segments(heap) = &self.bodies {
+            heap.sync()?;
+        }
+        self.file.flush()
+    }
+
     /// Whether `id` has a live record.
     fn contains(&self, id: &R::Id) -> bool {
         match &self.bodies {
@@ -1237,6 +1251,15 @@ where
                 format!("a store already exists at {}", path.display()),
             )));
         }
+        if super::segment_log::exists(path)? {
+            // An earlier create published the first segment and stopped
+            // before the slot file: finish it, as open does. Open refuses
+            // a log that holds any entry, so nothing is ever reset.
+            return Self::open_segments_locked(path, segment_bytes, lock);
+        }
+        // The segment first, then the slot file. A create that stops
+        // between them leaves an entry-free log and no slot file, which
+        // `open_segments_locked` (and a retried create) completes.
         let heap = SegmentHeap::create(path, R::SCHEMA_TAG, segment_bytes, lock)?;
         let file = SlotFile::create(path, std::iter::empty())?;
         Ok(Self {
@@ -1288,7 +1311,23 @@ where
             live.push((record.id(), record.scannable_value()));
             Ok(())
         })?;
-        let mut file = SlotFile::open(path)?;
+        let mut file = if path.exists() {
+            SlotFile::open(path)?
+        } else if heap.has_no_entries() {
+            // A create that stopped after publishing the first segment and
+            // before the slot file: no write ever happened, so the empty
+            // slot file it would have made is the whole recovery.
+            SlotFile::create(path, std::iter::empty())?
+        } else {
+            return Err(DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "segment store at {} holds entries but its slot file is missing; \
+                     recovery required: restore from backup (ADR-0065/0070)",
+                    path.display()
+                ),
+            )));
+        };
         let persisted = file.committed_pairs();
         let mut position_index = HashMap::with_capacity(live.len());
         let mut missing = Vec::new();
@@ -1326,15 +1365,23 @@ where
         }
     }
 
-    /// Clean close: sync, flush the slots, and on the segment layout write
-    /// the active segment's hint (design §8.2). Dropping a store without
+    /// Clean close: flush the slots and sync, and on the segment layout
+    /// write the active segment's hint (design §8.2). The segment layout
+    /// syncs its data before the slots, as [`Flush::flush`] does, and
+    /// writes the hint only after both succeeded. Dropping a store without
     /// this is safe; the next open just scans the active segment.
     ///
     /// # Errors
     ///
     /// A sync or flush failure.
     pub(crate) fn close(self) -> Result<(), DurabilityError> {
-        self.file.flush()?;
+        match &self.bodies {
+            // The map layout's order is unchanged.
+            Bodies::Map { .. } => self.file.flush()?,
+            // Segment data durable first, then the slots (design §8.1),
+            // and the hint only once both succeeded.
+            Bodies::Segments(_) => self.sync_bodies_then_slots()?,
+        }
         match self.bodies {
             Bodies::Map { mut log, .. } => log.close(),
             Bodies::Segments(heap) => heap.close(),
@@ -1370,6 +1417,15 @@ where
         match &self.bodies {
             Bodies::Map { .. } => Ok(()),
             Bodies::Segments(heap) => heap.seal(),
+        }
+    }
+
+    /// [`SegmentHeap::accounted_segments`]; empty on the map layout.
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn accounted_segments(&self) -> Vec<u32> {
+        match &self.bodies {
+            Bodies::Map { .. } => Vec::new(),
+            Bodies::Segments(heap) => heap.accounted_segments(),
         }
     }
 
@@ -1650,10 +1706,7 @@ where
     /// On the segment layout the active segment is synced first, then the
     /// slots (design §8.1): a redo owner calls this before checkpointing.
     fn flush(&self) -> Result<(), DurabilityError> {
-        if let Bodies::Segments(heap) = &self.bodies {
-            heap.sync()?;
-        }
-        self.file.flush()
+        self.sync_bodies_then_slots()
     }
 }
 
