@@ -21,6 +21,8 @@ const GAP: f32 = 12.0;
 const RADIUS: f32 = 9.0;
 const INTENT_W: f32 = 300.0;
 const INBOX_W: f32 = 360.0;
+/// The least a claims panel is given before the intent panel gives way.
+const CLAIMS_MIN: f32 = 240.0;
 const STAGE_H: f32 = 36.0;
 const HEAD_H: f32 = 32.0;
 const ROW_H: f32 = 48.0;
@@ -80,25 +82,41 @@ pub(crate) fn paint(
     }
     let top = y0 + (STAGE_H + GAP) * s;
     let panel_h = (h - top - MARGIN * s).max(1.0);
-    let (iw, bw) = (INTENT_W * s, INBOX_W * s);
-    let cw = (inner_w - iw - bw - 2.0 * GAP * s).max(1.0);
     let at = |x: f32, w: f32| Rect {
         x,
         y: top,
         w,
         h: panel_h,
     };
-    let (intent, claims, inbox) = (
-        at(x0, iw),
-        at(x0 + iw + GAP * s, cw),
-        at(x0 + iw + cw + 2.0 * GAP * s, bw),
-    );
-    for r in [intent, claims, inbox] {
+    let (gap, bw) = (GAP * s, INBOX_W * s);
+    // Narrow views drop the intent panel first, then the claims map, so no
+    // panel is ever squeezed below its minimum or drawn past the pixmap.
+    let three = (INTENT_W + CLAIMS_MIN + INBOX_W + 2.0 * GAP) * s;
+    let two = (CLAIMS_MIN + INBOX_W + GAP) * s;
+    let (intent, claims, inbox) = if inner_w >= three {
+        let iw = INTENT_W * s;
+        let cw = inner_w - iw - bw - 2.0 * gap;
+        (
+            Some(at(x0, iw)),
+            Some(at(x0 + iw + gap, cw)),
+            at(x0 + iw + cw + 2.0 * gap, bw),
+        )
+    } else if inner_w >= two {
+        let cw = inner_w - bw - gap;
+        (None, Some(at(x0, cw)), at(x0 + cw + gap, bw))
+    } else {
+        (None, None, at(x0, inner_w.max(1.0)))
+    };
+    for r in [intent, claims, Some(inbox)].into_iter().flatten() {
         out.fill(r, RADIUS * s, c.base);
         out.border(r, RADIUS * s, s, c.line);
     }
-    paint_intent(&mut out, map, intent, (c, s), font);
-    paint_claims(&mut out, map, claims, (c, s), font);
+    if let Some(r) = intent {
+        paint_intent(&mut out, map, r, (c, s), font);
+    }
+    if let Some(r) = claims {
+        paint_claims(&mut out, map, r, (c, s), font);
+    }
     let rows = paint_inbox(&mut out, tab, inbox, (c, s), font);
     out.border(whole, RADIUS * s, s, c.line);
     Painted { pixmap: out, rows }
@@ -233,7 +251,7 @@ fn paint_intent(
     };
     for (i, line) in brief
         .lines()
-        .take(((r.h - HEAD_H * s) / (18.0 * s)) as usize - 2)
+        .take((((r.h - HEAD_H * s) / (18.0 * s)) as usize).saturating_sub(2))
         .enumerate()
     {
         let line = font.fit(line, Weight::Regular, px, room);
@@ -450,16 +468,24 @@ fn paint_inbox(
         );
     }
     let selected = tab.list().selected().map(|i| i.id.as_str());
-    for (i, item) in items.iter().enumerate() {
+    // As many cards as fit under the header; the window follows the selection
+    // so the decision an action would target is always on screen.
+    let step = (CARD_H + 8.0) * s;
+    let room_h = r.y + r.h - y - 24.0 * s;
+    let cap = ((room_h / step).floor() as usize).max(1);
+    let at = items
+        .iter()
+        .position(|i| Some(i.id.as_str()) == selected)
+        .unwrap_or(0);
+    let first = (at + 1).saturating_sub(cap);
+    let last = (first + cap).min(items.len());
+    for (i, item) in items.iter().enumerate().take(last).skip(first) {
         let card = Rect {
             x,
             y,
             w: room,
             h: CARD_H * s,
         };
-        if card.y + card.h > r.y + r.h {
-            break;
-        }
         paint_card(
             out,
             item,
@@ -469,11 +495,25 @@ fn paint_inbox(
             font,
         );
         rows.push((card, i));
-        y += (CARD_H + 8.0) * s;
+        y += step;
+    }
+    if items.len() > last - first {
+        let spx = SMALL_PX * s;
+        let more = format!("{}-{} of {}", first + 1, last, items.len());
+        let width = font.width(&more, Weight::Regular, spx);
+        out.text(
+            font,
+            &more,
+            Weight::Regular,
+            spx,
+            r.x + r.w - MARGIN * s * 0.75 - width,
+            r.y + r.h - 14.0 * s,
+            c.muted,
+        );
     }
     if let Some(note) = tab.note() {
         let spx = SMALL_PX * s;
-        let note = font.fit(note, Weight::Regular, spx, room);
+        let note = font.fit(note, Weight::Regular, spx, (room - 90.0 * s).max(0.0));
         out.text(
             font,
             &note,
@@ -596,6 +636,71 @@ mod tests {
         );
         assert!(p.rows.is_empty());
         assert_eq!((p.pixmap.width, p.pixmap.height), (1384, 806));
+    }
+
+    #[test]
+    fn a_short_view_with_a_brief_does_not_underflow() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let map = Map {
+            intent: crate::gui::lel_map::Intent {
+                brief: Some("Goal\nAlways\nNever".to_owned()),
+                version: 1,
+            },
+            stages: [
+                (Stage::Intent, StageState::Done),
+                (Stage::Skeletons, StageState::Current),
+                (Stage::UnderAttack, StageState::Pending),
+                (Stage::ShadowRun, StageState::Pending),
+                (Stage::LivingApp, StageState::Pending),
+            ],
+            groups: vec![],
+            gathering: false,
+        };
+        let p = paint(
+            &tab(),
+            Some(&map),
+            (&chrome(), 1.0),
+            &mut font,
+            (1400.0, 240.0),
+        );
+        assert!(!p.rows.is_empty());
+    }
+
+    #[test]
+    fn the_selection_stays_on_screen_in_a_short_inbox() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        let mut tab = tab();
+        let n = tab.list().items().len();
+        for _ in 0..n {
+            tab.key(crate::gui::lel_tab::Key::Down);
+        }
+        let at = tab
+            .list()
+            .items()
+            .iter()
+            .position(|i| Some(&i.id) == tab.list().selected().map(|s| &s.id))
+            .unwrap();
+        let p = paint(&tab, None, (&chrome(), 1.0), &mut font, (1400.0, 400.0));
+        assert!(p.rows.len() < n, "the view is too short for every card");
+        assert!(p.rows.iter().any(|&(_, i)| i == at));
+    }
+
+    #[test]
+    fn narrow_views_keep_every_hit_row_inside_the_pixmap() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        for width in [400.0, 600.0, 800.0] {
+            let p = paint(&tab(), None, (&chrome(), 1.0), &mut font, (width, 900.0));
+            let w = p.pixmap.width as f32;
+            for (r, _) in &p.rows {
+                assert!(r.x >= 0.0 && r.x + r.w <= w, "{width}: {} > {w}", r.x + r.w);
+            }
+        }
     }
 
     #[test]
