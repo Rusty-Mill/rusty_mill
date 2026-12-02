@@ -32,6 +32,7 @@ request-state = ["dep:rusty_oauth", "dep:rusty_crypto_key"]
 rusty_json = { path = "../../../foundation/rusty_json", version = "0.1.0", default-features = false, features = ["std"] }
 rusty_mcp_proto = { workspace = true }
 rusty_base64 = { workspace = true }
+rusty_sha2 = { workspace = true }
 rusty_rand = { workspace = true }
 rusty_time = { workspace = true }
 rusty_serve = { workspace = true, optional = true }

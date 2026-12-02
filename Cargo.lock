@@ -10926,6 +10926,7 @@ dependencies = [
  "rusty_oauth",
  "rusty_rand",
  "rusty_serve",
+ "rusty_sha2",
  "rusty_time",
  "rusty_tokio",
  "serde",
