@@ -14,7 +14,7 @@
 use rusty_json::Value;
 use rusty_mcp_proto::skill::{is_valid_name, MAX_FILES, MAX_TOTAL_SIZE, SCHEME, SKILL_FILE};
 use rusty_mcp_proto::{Resource, Skill, SkillFiles, SkillResource};
-use rusty_sha2::{Hash, Sha256};
+use rusty_rsa::sha256;
 use std::fmt;
 use std::sync::Arc;
 
@@ -228,10 +228,10 @@ fn file_name(path: &str) -> &str {
 /// `sha256:` and the lowercase hex digest of `bytes`.
 fn digest(bytes: &[u8]) -> String {
     use fmt::Write as _;
-    let hash = Sha256::digest(bytes);
+    let hash = sha256(bytes);
     let mut out = String::with_capacity(7 + 64);
     out.push_str("sha256:");
-    for b in hash.as_ref() {
+    for b in hash {
         let _ = write!(out, "{b:02x}");
     }
     out

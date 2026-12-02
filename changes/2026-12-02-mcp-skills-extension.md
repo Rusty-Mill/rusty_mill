@@ -7,5 +7,5 @@ changelog: MCP crates support the Skills extension (io.modelcontextprotocol/skil
 - **Added:** `rusty_mcp_proto::skill`, the extension's wire types (`Skill`, `SkillFiles`, `SkillResource`, `ListSkillsResult`, `GetSkillParams`, `GetSkillResult`) and helpers for skill paths and Agent Skills names.
 - **Added:** `rusty_mcp_server` serves skills: `ServedSkill::new` checks a skill against the extension's rules and computes its `sha256:` digests, and `ServerBuilder::skill` exposes each file as a `skill://` resource, declares the extension in `server/discover`, and answers `skills/list` (paginated, cache hints) and `skills/get` (`-32602` for an unknown URI). Digests match the extension spec's example byte for byte.
 - **Added:** `rusty_mcp_client_native` `Client::list_skills` and `Client::get_skill`, also on `AsyncClient`.
-- **Changed:** `rusty_mcp_server` depends on the first-party `rusty_sha2` for the digests.
+- **Changed:** `rusty_mcp_server` depends on the first-party `rusty_rsa` (no dependencies, MSRV 1.70) for SHA-256 digests.
 - **Known limitations:** the frontmatter is passed in as JSON, not parsed from `SKILL.md` (no YAML parser in these crates), so the caller keeps the two in agreement. `resources/directory/read` and dynamic skills are not implemented.
