@@ -67,6 +67,7 @@ mod hosts;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
+mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
@@ -499,6 +500,12 @@ fn run_with(
                 Err((exit, reason)) => report(err, exit, &reason),
             };
         }
+        Command::Pair(command) => {
+            return match pair::run(&command, invocation.json, out) {
+                Ok(()) => Exit::Ok,
+                Err((exit, reason)) => report(err, exit, &reason),
+            };
+        }
         Command::Sync(sync) => {
             return match sync::run(&sync, env, invocation.json, out) {
                 Ok(()) => Exit::Ok,
@@ -896,6 +903,7 @@ fn execute(
         | Command::Hosts(_)
         | Command::Sync(_)
         | Command::Token(_)
+        | Command::Pair(_)
         | Command::Ssh(_)
         | Command::Terminfo(_)
         | Command::Agent(_)

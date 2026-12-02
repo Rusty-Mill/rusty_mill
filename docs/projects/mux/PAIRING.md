@@ -25,8 +25,8 @@ principal on the server, with no password and no manual allowlist edit.
    token, keeps only its SHA-256, name, the expected principal, expiry and a `once` flag in the one pairing state file
    (P5; 0600, same module `rusty_mux_script::token`). Default
    lifetime 5 minutes, at most 1 hour. It is printed once, never logged.
-2. **QR payload (P2).** `rustymux://pair?h=HOST:PORT&t=BASE64URL` plus, on a TLS listener,
-   `&f=<cert SHA-256>` so the phone pins on first use (D235). About 100 bytes: QR version 6,
+2. **QR payload (P2).** `rustymux://pair?h=HOST:PORT&t=HEX` (the token as 64 hex digits, as `token create` shows one; no base64 crate needed) plus, on a TLS listener,
+   `&f=<cert SHA-256>` so the phone pins on first use (D235). About 110 bytes (about 180 with the fingerprint): QR version 6 to 9,
    level L, byte mode. The terminal prints it in half-block characters; `--png` is out of
    scope. The same text is shown as a link for a device with no camera.
 3. **Two paths; an enrollment preface for unlisted peers, nothing new for admitted ones (P3).**
@@ -65,8 +65,8 @@ principal on the server, with no password and no manual allowlist edit.
    expected principal and expiry; a paired line holds the principal, the pairing name and
    the date. Every change replaces the whole file, so pending and paired can never disagree.
 6. **QR encoder (P6, PQ2).** First-party, in `rusty_mux_script::qr`: byte mode,
-   versions 1-10, level L/M, about 250 lines, tested against known vectors and a round
-   trip through a reference decoder in dev tests only. No new crate, no dependency.
+   versions 1-10, level L only, about 300 lines, tested against known vectors and the
+   modules checked against a reference encoder's (SHA-256 of each) at versions 1-10. No new crate, no dependency.
 
 7. **Redemption is one serialized, durable replace (P7).** One file means one atomic
    step, so no crash or race can leave a spent token usable or a principal admitted without

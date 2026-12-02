@@ -46,6 +46,20 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ),
     ("token", &["create", "rotate", "revoke", "--file"]),
     (
+        "pair",
+        &[
+            "list",
+            "revoke",
+            "--for",
+            "--address",
+            "--file",
+            "--ttl",
+            "--fingerprint",
+            "--yes",
+        ],
+    ),
+    ("paired", &["list", "revoke", "--file"]),
+    (
         "ssh",
         &[
             "check",
