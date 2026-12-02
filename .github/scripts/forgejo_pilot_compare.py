@@ -123,6 +123,7 @@ def required_text(raw: dict[str, object], key: str) -> str:
 
 
 PLATFORMS = frozenset({"linux", "windows", "macos"})
+SHADOW_PLATFORMS = frozenset({"linux"})
 REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -156,18 +157,18 @@ def duration(value: object) -> float | None:
     return seconds
 
 
-def platform_of(value: object, outcome: Outcome) -> str | None:
-    """The failed platform: required on an ejection, one of PLATFORMS when given."""
+def platform_of(value: object, outcome: Outcome, allowed: frozenset[str]) -> str | None:
+    """The failed platform: required on an ejection, one of `allowed` when given."""
     if value is None:
         if outcome is Outcome.EJECTED:
             raise ValueError("an ejected attempt needs failed_platform")
         return None
-    if value not in PLATFORMS:
-        raise ValueError(f"failed_platform must be one of {sorted(PLATFORMS)}, got {value!r}")
+    if value not in allowed:
+        raise ValueError(f"failed_platform must be one of {sorted(allowed)}, got {value!r}")
     return str(value)
 
 
-def parse_entry(raw: dict[str, object]) -> Entry:
+def parse_entry(raw: dict[str, object], platforms: frozenset[str] = PLATFORMS) -> Entry:
     """Build an Entry from one JSON object; raise ValueError on a bad record.
 
     Only well-formed records enter the cohort: exact commit ids (so unknown
@@ -190,22 +191,27 @@ def parse_entry(raw: dict[str, object]) -> Entry:
             enqueued_at=enqueued,
             started_at=started,
             outcome=outcome,
-            failed_platform=platform_of(raw.get("failed_platform"), outcome),
+            failed_platform=platform_of(raw.get("failed_platform"), outcome, platforms),
             linux_check_seconds=duration(raw.get("linux_check_seconds")),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise ValueError(f"bad queue entry {raw!r}: {err}") from err
 
 
-def load(path: Path) -> list[Entry]:
-    """Read a JSON Lines file of entries; reject a repeated attempt id."""
+def load(path: Path, platforms: frozenset[str] = PLATFORMS) -> list[Entry]:
+    """Read a JSON Lines file of entries; reject a repeated attempt id.
+
+    `platforms` limits failure attribution: the Linux-only shadow passes
+    SHADOW_PLATFORMS, so a Windows or macOS failure there is refused rather
+    than counted as a measured non-Linux ejection.
+    """
     entries: list[Entry] = []
     seen: set[str] = set()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
-            entry = parse_entry(json.loads(line))
+            entry = parse_entry(json.loads(line), platforms)
         except (json.JSONDecodeError, ValueError) as err:
             raise ValueError(f"{path}:{number}: {err}") from err
         if entry.attempt in seen:
@@ -341,7 +347,7 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        github, forgejo = load(Path(argv[1])), load(Path(argv[2]))
+        github, forgejo = load(Path(argv[1])), load(Path(argv[2]), SHADOW_PLATFORMS)
     except (OSError, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2

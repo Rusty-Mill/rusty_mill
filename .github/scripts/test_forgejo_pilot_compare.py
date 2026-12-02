@@ -180,6 +180,16 @@ class LoadTest(unittest.TestCase):
             fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, check=-1.0) for i in range(N)))
             self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
 
+    def test_shadow_input_refuses_non_linux_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = write(Path(tmp, "gh.jsonl"), *(raw(f"a{i}", i, check=1000) for i in range(N)))
+            fj = write(Path(tmp, "fj.jsonl"), *(raw(f"a{i}", i, check=500, outcome="ejected",
+                                                    platform="windows") for i in range(N)))
+            self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 2)
+            with self.assertRaisesRegex(ValueError, "failed_platform"):
+                fpc.load(fj, fpc.SHADOW_PLATFORMS)
+            self.assertEqual(len(fpc.load(fj)), N)
+
     def test_sha256_revisions_accepted(self) -> None:
         entry = fpc.parse_entry(raw("a1", head="a" * 64))
         self.assertEqual(len(entry.head_sha), 64)
