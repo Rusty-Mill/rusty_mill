@@ -14,7 +14,9 @@ use rusty_bbp::{ClaimStatus, Direction, EvidenceKind, MsgId, PrincipalId};
 use crate::card::{Card, Item};
 use crate::config::LensConfig;
 use crate::context::Phase;
-use crate::schedule::{allowed, foreign, is_question, schedule, Job, JobKey, Slot, State};
+use crate::schedule::{
+    allowed, foreign, is_question, review_ready, schedule, Job, JobKey, Slot, State,
+};
 use crate::tier::route;
 
 /// What stops an open claim settling, most specific first.
@@ -172,6 +174,7 @@ impl QuestionRow {
 
 /// One ask job per open, non-question claim with a gap, for the lens the
 /// rotation picks; none when no lens qualifies with a cleared provider.
+/// A candidate is asked only when it is ready for review (`review_ready`).
 /// Rotation: the qualifying lens with the fewest asks of that gap
 /// in `asked`, ties to config order. Its providers that already answered
 /// that gap on that claim go last.
@@ -187,8 +190,10 @@ pub fn asks(config: &LensConfig, cards: &[Card], state: &State, asked: &[Asked])
     for a in asked {
         *count.entry((a.lens.as_str(), a.gap)).or_default() += 1;
     }
+    let by_id: BTreeMap<MsgId, &Card> = cards.iter().map(|c| (c.id, c)).collect();
     cards
         .iter()
+        .filter(|card| review_ready(card, &by_id, state))
         .filter_map(|card| {
             let g = gap(card)?;
             // A lens with no provider cleared for the card can't serve the
@@ -260,7 +265,7 @@ mod tests {
     use crate::card::fixtures::{card, item};
     use crate::class::DataClass;
     use crate::config::tests::STARTER;
-    use crate::schedule::{Pass, Progress};
+    use crate::schedule::{Attacks, Pass, Progress};
 
     fn id(s: &str) -> AgentId {
         AgentId::new(s).expect("id")
@@ -523,5 +528,53 @@ mod tests {
             "research comes first in config order but has only cloud providers"
         );
         assert!(!jobs[0].providers.is_empty());
+    }
+
+    /// Question 3 with candidates 7 and 11, past its proposal and rebel
+    /// stages; candidate 7 has had `passes_7` attack passes, 11 has had
+    /// none. Every review lens has done its blind pass on 7.
+    fn candidates(passes_7: u32) -> ([Card; 3], State) {
+        let mut q = open(vec![]);
+        q.id = MsgId(3);
+        q.domains = vec!["question".to_owned()];
+        q.candidates = vec![MsgId(7), MsgId(11)];
+        let cand = |n| {
+            let mut c = open(vec![]);
+            c.id = MsgId(n);
+            c.answers = Some(MsgId(3));
+            c
+        };
+        let mut state = reviewed();
+        let seen = state.questions.entry(MsgId(3)).or_default();
+        seen.settled = [0, 1].into();
+        seen.rebel_landed = true;
+        seen.attacks.insert(
+            MsgId(7),
+            Attacks {
+                epoch: 0,
+                passes: passes_7,
+            },
+        );
+        ([q, cand(7), cand(11)], state)
+    }
+
+    #[test]
+    fn a_candidate_ahead_of_its_siblings_is_not_asked() {
+        let (cards, state) = candidates(1);
+        let jobs = asks(&config(), &cards, &state, &[]);
+        assert!(
+            jobs.iter().all(|j| j.key.claim != MsgId(7)),
+            "7 has more attack passes than open sibling 11, so it waits"
+        );
+    }
+
+    #[test]
+    fn a_candidate_level_with_its_siblings_is_asked() {
+        let (cards, state) = candidates(0);
+        let jobs = asks(&config(), &cards, &state, &[]);
+        assert!(
+            jobs.iter().any(|j| j.key.claim == MsgId(7)),
+            "7 is ready for review, so it can be asked"
+        );
     }
 }

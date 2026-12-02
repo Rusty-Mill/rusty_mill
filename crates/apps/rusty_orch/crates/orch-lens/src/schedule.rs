@@ -278,13 +278,8 @@ fn review(
     by_id: &BTreeMap<MsgId, &Card>,
     state: &State,
 ) -> Option<Wanted> {
-    if lens.evidence.is_empty() {
+    if lens.evidence.is_empty() || !review_ready(card, by_id, state) {
         return None;
-    }
-    if let Some(q) = card.answers {
-        if !attack_ready(card, q, by_id, state) {
-            return None;
-        }
     }
     let me = PrincipalId(lens.id.clone());
     let p = state
@@ -347,6 +342,16 @@ pub fn reviews_settled(config: &LensConfig, card: &Card, state: &State) -> bool 
         p.blind
             .is_some_and(|blind| look_harder_owed(p, blind, &route(config, lens, card)).is_none())
     })
+}
+
+/// May `card` be reviewed now? A claim that is not a candidate always
+/// may; a candidate waits until `attack_ready`. Shared by ordinary review
+/// and asks, so neither advances a candidate ahead of its open siblings.
+pub(crate) fn review_ready(card: &Card, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
+    match card.answers {
+        None => true,
+        Some(q) => attack_ready(card, q, by_id, state),
+    }
 }
 
 /// May candidate `card` of question `q` be attacked now?
