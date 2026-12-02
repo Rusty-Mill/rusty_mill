@@ -46,6 +46,13 @@ impl ProviderKind {
     pub fn has_tools(self) -> bool {
         self.is_cloud()
     }
+
+    /// Whether the kind's adapter can enforce a tool-less call. Codex has
+    /// no tool-less mode: its read-only sandbox reads the whole filesystem
+    /// (D329).
+    pub fn tool_less(self) -> bool {
+        !matches!(self, Self::CodexCli)
+    }
 }
 
 /// One configured provider.
@@ -134,6 +141,17 @@ impl Survey {
     /// The largest `max_claims` a config may set.
     pub const MAX_CLAIMS_CAP: usize = 50;
 
+    /// The providers that may take the brief-only intent-line call, which
+    /// must be tool-less: those whose adapter enforces it, in fallback
+    /// order (D329).
+    pub fn brief_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
+        self.providers
+            .iter()
+            .filter(|p| providers.get(*p).is_some_and(|q| q.kind.tool_less()))
+            .copied()
+            .collect()
+    }
+
     /// The providers that may take the base-behaviour call, which uses
     /// read-only tools: the CLI ones, in fallback order.
     pub fn tool_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
@@ -153,6 +171,19 @@ impl Survey {
     }
 }
 
+/// The #1456 Intent lens (D301, D312): one call
+/// that suggests which claims and domains an intent revision affects, for
+/// `lens intent` to print. It posts nothing and uses no tools, so any
+/// provider kind may take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Intent {
+    /// Its BBP role id, which it reads the task through.
+    pub id: String,
+    pub prompt: String,
+    /// In fallback order.
+    pub providers: Vec<AgentId>,
+}
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensConfig {
@@ -169,6 +200,8 @@ pub struct LensConfig {
     /// The Survey lens, when configured; `lens run` then runs its pass on
     /// every task (D299).
     pub survey: Option<Survey>,
+    /// The Intent lens, when configured; `lens intent` needs it.
+    pub intent: Option<Intent>,
     /// #723: compose each lens prompt per claim from the Factory catalog
     /// beside this config and the target repo's `DOMAIN.md`. Off when absent.
     pub compose: bool,
@@ -190,6 +223,7 @@ impl LensConfig {
                 "lenses",
                 "alien",
                 "survey",
+                "intent",
                 "compose",
             ],
             "config",
@@ -220,6 +254,17 @@ impl LensConfig {
                     .map_err(|e| format!("survey.{e}"))?,
             ),
         };
+        let taken: Vec<&str> = alien
+            .iter()
+            .map(|a| a.id.as_str())
+            .chain(survey.iter().map(|s| s.id.as_str()))
+            .collect();
+        let intent = match top.get("intent") {
+            None => None,
+            Some(v) => {
+                Some(intent(v, &providers, &lenses, &taken).map_err(|e| format!("intent.{e}"))?)
+            }
+        };
         let compose = match top.get("compose") {
             None => false,
             Some(c) => c.as_bool().ok_or("compose: true or false")?,
@@ -233,6 +278,7 @@ impl LensConfig {
             lenses,
             alien,
             survey,
+            intent,
             compose,
         })
     }
@@ -581,12 +627,50 @@ fn survey(
             .filter(|n| (1..=Survey::MAX_CLAIMS_CAP).contains(n))
             .ok_or_else(|| format!("max_claims: 1 to {} required", Survey::MAX_CLAIMS_CAP))?,
     };
-    Ok(Survey {
+    let s = Survey {
         id: id.to_owned(),
         prompt: string(m, "prompt")?.to_owned(),
         providers: list,
         max_claims,
         collect: collect(m)?,
+    };
+    match s.brief_providers(providers).is_empty() {
+        true => Err("providers: none can make the tool-less intent-line call".to_owned()),
+        false => Ok(s),
+    }
+}
+
+fn intent(
+    v: &Value,
+    providers: &BTreeMap<AgentId, Provider>,
+    lenses: &[Lens],
+    taken: &[&str],
+) -> Result<Intent, String> {
+    let m = obj(v, "intent")?;
+    only(m, &["id", "prompt", "providers"], "intent")?;
+    let id = string(m, "id")?;
+    AgentId::new(id).map_err(|e| format!("id: {e}"))?;
+    if lenses.iter().any(|l| l.id == id) || taken.contains(&id) {
+        return Err(format!("id: {id:?} is already a lens"));
+    }
+    let list = ids(m, "providers")?;
+    if list.is_empty() {
+        return Err("providers: at least one required".to_owned());
+    }
+    if let Some(p) = list.iter().find(|p| !providers.contains_key(*p)) {
+        return Err(format!("providers: provider {p} is not configured"));
+    }
+    let prompt = string(m, "prompt")?.to_owned();
+    let no_tool_less = list
+        .iter()
+        .find(|p| providers.get(*p).is_some_and(|q| !q.kind.tool_less()));
+    if let Some(p) = no_tool_less {
+        return Err(format!("providers: {p} can't run tool-less"));
+    }
+    Ok(Intent {
+        id: id.to_owned(),
+        prompt,
+        providers: list,
     })
 }
 
@@ -1116,6 +1200,9 @@ pub(crate) mod tests {
         let tools: Vec<AgentId> = s.tool_providers(&c.providers);
         let tools: Vec<&str> = tools.iter().map(AgentId::as_str).collect();
         assert_eq!(tools, ["codex", "claude"], "local models take no tool call");
+        let brief: Vec<AgentId> = s.brief_providers(&c.providers);
+        let brief: Vec<&str> = brief.iter().map(AgentId::as_str).collect();
+        assert_eq!(brief, ["local", "claude"], "codex has no tool-less mode");
         assert_eq!(
             s.collect_argv("tests/frozen/a.rs"),
             ["tools/list-tests", "tests/frozen/a.rs"]
@@ -1131,7 +1218,7 @@ pub(crate) mod tests {
             (51, false),
         ] {
             let v = format!(
-                r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "max_claims": {n}, {COLLECT}}}"#
+                r#"{{"id": "survey", "prompt": "p", "providers": ["claude"], "max_claims": {n}, {COLLECT}}}"#
             );
             let got = LensConfig::parse(&with_survey(&v));
             match ok {
@@ -1183,6 +1270,10 @@ pub(crate) mod tests {
                 "survey.collect: empty argument",
             ),
             (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.providers: none can make the tool-less intent-line call",
+            ),
+            (
                 format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "domains": ["*"], {COLLECT}}}"#),
                 "survey: unknown field \"domains\"",
             ),
@@ -1201,5 +1292,76 @@ pub(crate) mod tests {
         );
         let e = LensConfig::parse(&text).expect_err("clash");
         assert!(e.contains("survey.id: \"seer\" is already a lens"), "{e}");
+    }
+
+    /// STARTER with an Intent lens and the given extra top-level entries.
+    fn with_intent(intent: &str, extra: &str) -> String {
+        let at = STARTER.rfind(']').expect("lenses end");
+        format!("{}],\n{extra}\"intent\": {intent}\n}}", &STARTER[..at])
+    }
+
+    #[test]
+    fn the_intent_lens_is_optional_and_checked() {
+        assert_eq!(LensConfig::parse(STARTER).expect("loads").intent, None);
+        let good =
+            r#"{"id": "intent", "prompt": "lenses/intent.md", "providers": ["local", "claude"]}"#;
+        let i = LensConfig::parse(&with_intent(good, ""))
+            .expect("loads")
+            .intent
+            .expect("intent");
+        assert_eq!(
+            (i.id.as_str(), i.prompt.as_str()),
+            ("intent", "lenses/intent.md")
+        );
+        let ids: Vec<&str> = i.providers.iter().map(AgentId::as_str).collect();
+        assert_eq!(ids, ["local", "claude"], "any kind that can run tool-less");
+        let survey = format!(
+            r#""survey": {{"id": "seer", "prompt": "s", "providers": ["local"], {COLLECT}}},"#
+        );
+        for (intent, extra, expected) in [
+            (
+                r#"{"id": "research", "prompt": "p", "providers": ["codex"]}"#,
+                "",
+                "intent.id: \"research\" is already a lens",
+            ),
+            (
+                r#"{"id": "seer", "prompt": "p", "providers": ["codex"]}"#,
+                survey.as_str(),
+                "intent.id: \"seer\" is already a lens",
+            ),
+            (
+                r#"{"id": "seer", "prompt": "p", "providers": ["codex"]}"#,
+                r#""alien": {"id": "seer", "prompt": "a", "providers": ["codex"]},"#,
+                "intent.id: \"seer\" is already a lens",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": []}"#,
+                "",
+                "intent.providers: at least one required",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["gemini"]}"#,
+                "",
+                "provider gemini is not configured",
+            ),
+            (
+                r#"{"id": "intent", "providers": ["codex"]}"#,
+                "",
+                "intent.prompt: non-empty string required",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["codex"], "tools": "read-only"}"#,
+                "",
+                "intent: unknown field \"tools\"",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["local", "codex"]}"#,
+                "",
+                "intent.providers: codex can't run tool-less",
+            ),
+        ] {
+            let e = LensConfig::parse(&with_intent(intent, extra)).expect_err(expected);
+            assert!(e.contains(expected), "{expected:?} not in {e:?}");
+        }
     }
 }
