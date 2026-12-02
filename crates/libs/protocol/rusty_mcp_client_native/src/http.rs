@@ -8,7 +8,9 @@
 //! - **Revision headers.** After the handshake every request names the
 //!   revision (`MCP-Protocol-Version`); on a stateless revision it also
 //!   carries `Mcp-Method` and, for the methods that have one, `Mcp-Name`
-//!   (base64-wrapped when it is not header-safe).
+//!   (base64-wrapped when it is not header-safe), plus the `Mcp-Param-*`
+//!   headers [`crate::Client`] derives from the tool's `x-mcp-header`
+//!   annotations.
 //! - **Sessions.** A server that issues `Mcp-Session-Id` is echoed; `DELETE`
 //!   ends the session when the transport is dropped. On a classic session the
 //!   transport also opens the standalone `GET` stream by itself (when
@@ -30,6 +32,7 @@
 use crate::sse::SseParser;
 use crate::transport::{HeaderOverride, Recv, Transport};
 use rusty_json::Value;
+use rusty_mcp_proto::header::{is_plain_header_value, BASE64_PREFIX, BASE64_SUFFIX};
 use rusty_mcp_proto::{ErrorCode, ErrorData, Message, ProtocolVersion, RequestId, Wire};
 use rusty_request::{Client, StatusCode};
 use rusty_tokio::task::JoinHandle;
@@ -190,16 +193,13 @@ fn route_name(method: &str, params: Option<&Value>) -> Option<String> {
 }
 
 /// A header value as the server expects it: plain when it is visible ASCII,
-/// otherwise `=?base64?...?=`.
-fn header_safe(value: &str) -> String {
-    let plain = !value.is_empty()
-        && value.trim() == value
-        && value.bytes().all(|b| (0x20..=0x7e).contains(&b));
-    if plain {
+/// otherwise `=?base64?...?=` (also when it would look like that wrapper).
+pub(crate) fn header_safe(value: &str) -> String {
+    if is_plain_header_value(value) {
         value.to_owned()
     } else {
         format!(
-            "=?base64?{}?=",
+            "{BASE64_PREFIX}{}{BASE64_SUFFIX}",
             rusty_base64::encode_standard(value.as_bytes())
         )
     }
@@ -462,6 +462,10 @@ async fn push_loop(
 impl Transport for HttpTransport {
     fn send(&mut self, message: &Message) -> io::Result<()> {
         self.send_with(message, &HeaderOverride::default())
+    }
+
+    fn mirrors_tool_params(&self) -> bool {
+        true
     }
 
     fn send_with(&mut self, message: &Message, overrides: &HeaderOverride) -> io::Result<()> {

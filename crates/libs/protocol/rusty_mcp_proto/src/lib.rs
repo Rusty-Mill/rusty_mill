@@ -51,6 +51,7 @@ pub mod capabilities;
 pub mod codec;
 pub mod completion;
 pub mod content;
+pub mod header;
 pub mod input;
 pub mod lifecycle;
 pub mod meta;
@@ -74,6 +75,7 @@ pub use codec::Wire;
 pub use completion::{ArgumentInfo, CompleteParams, CompleteResult, CompletionInfo, Reference};
 pub use content::{ContentBlock, Extras};
 pub use error::Error;
+pub use header::{header_params, HeaderParam, HeaderParamError};
 pub use input::{
     CallToolResponse, ElicitAction, ElicitParams, ElicitResult, GetPromptResponse, InputRequest,
     InputRequests, InputRequiredResult, Outcome, ReadResourceResponse,
