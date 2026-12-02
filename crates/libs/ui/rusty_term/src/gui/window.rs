@@ -2483,6 +2483,8 @@ impl WindowState<'_> {
             }
             Hit::Lel => {
                 self.close_overlay();
+                self.close_explorer();
+                self.overview.close();
                 self.end_terminal_modes();
                 self.lel.open();
             }
