@@ -315,6 +315,7 @@ Precise contracts used by this guide:
 | D341 | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
+| D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3295,3 +3296,22 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Tag.** [default] · remind-me: mem_e221e83cec4b4752bd75eea562abbd8b
 **Key.** lel:1456:seal-shell-reads
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5e questions. Addendum C-R8 and § Protected test paths; D96, D97, D119, D216, D304-D306. Items 1 and 2 amended 2026-11-30 after the builder found `state.human` and older candidates unreachable through orch's reads. Item 1 re-amended 2026-11-30 after the builder found that human drops are `ClaimDecided` events (`rusty_bbp` `claims_engine.rs` `decide`), not `decision` messages; `history.rs` `Rule::Human`, D216. Item 4 amended 2026-11-30 after the builder found `SandboxSpec::new` needs the cwd inside a write root.
+
+## D344. #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline
+
+**Decision.** Build detail inside D304 and D338.
+1. **Scope.** The gate in `rusty_orch builder` applies only when the lens config has a `survey` entry, and only to builders on claims outside the `tests` domain.
+2. **Checks, in order, all failing as `intent_unsealed`:**
+   - the real task's baseline from `bbp profile-set` (D339); none fails;
+   - that commit's `Seed-Task:` trailer; none fails;
+   - the seed task's seal, recomputed with `lens seal`'s own code, writing no commit;
+   - the baseline commit's tree must equal the recomputed seal tree, and its single parent the seal's baseline;
+   - the real task's current brief must match the sealed intent: the same sha256, or the same ordered line keys; otherwise the refusal lists the added and removed `<section>/<text>` keys.
+   The recompute re-runs `collect`, so it also re-checks the full listing.
+3. **`--base`.** With the gate on, a builder whose `--base` does not resolve to the pinned baseline is refused.
+4. **Closed seed tasks.** Role sessions cannot read an ended task (`claims_engine::check_credential`), so the gate fails closed once a seed task is closed. Seed tasks stay open; there is no new read path.
+**Why.** Survey, and with it the seed task and seal, is optional by config (D299). Without it no task can be sealed, so applying the gate everywhere would refuse every ordinary #600/#1318 builder run. Checking `--base` against the pinned baseline keeps the checked commit and the built commit the same.
+**Rejected.** Applying the gate to every task. Keying it on `protected` covering `tests/frozen/**`, which a hand-frozen #600 suite could match without a seed task. Trusting `--base` unchecked. A new host read path for closed seed tasks (ask-first; not needed while seed tasks stay open).
+**Tag.** [default] · remind-me: mem_26c257fa64054e9c934162d8ba3a2de0
+**Key.** lel:1456:admission-gate-scope
+**Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5f questions. Design §5, D299, D304, D338, D339; `rusty_bbp` `claims_engine.rs` `check_credential`.
