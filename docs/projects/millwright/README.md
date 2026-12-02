@@ -36,7 +36,7 @@ Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
 6. **Deployed or not:** Nano is not sure. Are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have carried them), and has #1564's deploy and dry run happened? Needs a check on the host.
 7. **R3 follow-through:** Nano asked what R4 is. R4 is remind-me's background refinement and intake (ROADMAP.md): migrate the store to SQLite, run refinement as a background worker, move pipeline tools off the agent surface and resume knowledge intake. Open: authorise R4's migration, and give the OAuth review (R7, R8) a card?
 8. ~~**P2 and #1425:**~~ Answered 2026-12-02: yes, schedule independent validation of #1424.
-9. ~~**Missing cards:**~~ Answered 2026-12-02: yes, tag the untagged cards under "Cards to review" in ROADMAP.md and card P1. Not done here: card #1671 forbids new cards, so a follow-up does it.
+9. ~~**Missing cards:**~~ Answered 2026-12-02: yes, tag the untagged cards under "Cards to review" in ROADMAP.md and card P1. Done 2026-12-02: 11 cards tagged, P1 carded as #1675.
 10. **S2:** Nano is not sure. Communications cards were parked on 2026-11-29; does "one trial, then close" still stand?
 11. ~~**Pending docs bundle:**~~ Answered 2026-12-02: drop it.
 12. ~~**New decisions not recorded here:**~~ Answered 2026-12-02: yes; added to DECISIONS.md.

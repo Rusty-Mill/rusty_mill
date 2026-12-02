@@ -17,7 +17,7 @@ plus the cards each milestone names), remind-me and rusty_mill PRs. Marks: **don
 **open** (work under way, not finished), **blocked** (waits on a named person or thing),
 **not started**. *Merged* means the PR is on `main`; *live* means it is deployed and
 checked, and is only claimed where a card or memory says so. Of the 27 tagged cards, 24 are Done and 3 are open (#24, #1424 and #1671, this
-refresh). Some milestones map to untagged cards; see "Cards to review" below.
+refresh). On 2026-12-02 11 more cards were tagged and #1675 (P1) was created; see "Cards to review" below.
 
 | Code | Status | Evidence | Merged or live |
 | --- | --- | --- | --- |
@@ -39,10 +39,10 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | L0 | done | #1077, #1402; Let Em Loose D128 to D130 | live (docs) |
 | L1 | done | #1092 (Done 2026-11-25), #1123, #1124, #1556 | live: BaileyAi host (D131); the run results below |
 | L2 | done | #1166 (Done 2026-11-24); smoke-1 to smoke-3 on 2026-11-17, `bbp verify` chain intact; #1642 end-to-end run 2026-11-30 | live. Builder-run: no re-run by a reviewer from the other model family is recorded |
-| L3 | open | Ready, all tagged `m2` not `millwright`: #1234 done; #1236 done check met, waits on Nano to move; #1319 criteria met; #1238 golden set needs Nano; #1320 run and #1321 shadow run need hands on; #1322 judge | none |
+| L3 | open | Ready, tagged `m2`, and `millwright:phase-3` since 2026-12-02 (tagging does not pass a gate): #1234 done; #1236 done check met, waits on Nano to move; #1319 criteria met; #1238 golden set needs Nano; #1320 run and #1321 shadow run need hands on; #1322 judge | none |
 | L4 | not started | Waits on L3 and G4 | none |
 | P0 | done | portfolio_intelligence PR #18 (D38 to D44), 2026-11-12 | merged |
-| P1 | not started | Milestone "P1 slim down" holds no card; no evidence found | none |
+| P1 | not started | #1675 (Backlog, linked to milestone "Millwright P1: slim down"); no work yet | none |
 | P2 | open | #1424 (V&V: "builder work complete; awaiting independent validation"); PRs #20, #34, #41, #50, #51, #52. Live smoke 2026-11-17 operator-run, one bug fixed (#51) | merged, not independently validated. #1425 was moved to Done on Nano's request 2026-11-17 without independent acceptance |
 | P3 | not started | The smoke ran extract on four READMEs; overlap was not exercised | none |
 | P4 | not started | Waits on P3 and B3 | none |
@@ -52,7 +52,7 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | S3 | not started | Waits on S2 | none |
 | S4 | not started | Waits on S3 | none |
 
-Totals: 13 done, 5 open or blocked (G1, B3, R3, L3, P2), 12 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B4, R4, L4,
+Totals: 13 done, 5 open or blocked (G1, B3, R3, L3, P2), 12 not started. Before 2026-12-02 phases 2 to 4 had no tagged cards; the cards tagged that day are listed under "Cards to review". For G2 to G4, B4, R4, L4,
 P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
 that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
@@ -69,8 +69,8 @@ that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
 Listed, not decided. Nano says which to tag, create or leave.
 
-- **Milestones with no card:** G2, G3, G4, B4, R4, L4, P1, P3, P4, S2, S3, S4 and the R3 OAuth review (R7, R8). Only P1 sits in a phase that has started. Nano said on 2026-12-02 to tag the untagged cards below and to card P1; that is a follow-up, not part of #1671.
-- **Cards that evidence a milestone but carry no `millwright` tag:** #1438 and PR #1811 (B2, B3); #1166 and #1556 (L1, L2); #1234, #1236, #1238 and #1319 to #1322 (L3); #528 (R4). The G1 PRs (#1654, #1658, #1664, #1667) name no card; which card each closes was not checked.
+- **Milestones with no card:** G2, G3, G4, B4, R4, L4, P3, P4, S2, S3, S4 and the R3 OAuth review (R7, R8). P1 got #1675 on 2026-12-02 (Nano's go); R4 has only #528 as related work.
+- **Tagged 2026-12-02** with `millwright`, a phase tag and the milestone code: #1556 (L1, phase-1); #1166 (L2, phase-2); #1438 (B2 and B3, phase-2, the earlier of the two); #1234, #1236, #1238 and #1319 to #1322 (L3, phase-3); #528 (R4, phase-4). The board dropped #1438's `needs-nano` tag on save. The G1 PRs (#1654, #1658, #1664, #1667) name no card; which card each closes was not checked.
 - **Phase tag that disagrees with the table:** #1424 and #1425 carry `millwright:phase-0` but are P2's work, a Phase 2 milestone.
 - **Card state that disagrees with a decision or memory:** #1564 says "waiting on Nano's deploy and dry run", while remind-me records `decisions normalize --apply` as run live on 2026-11-20 (`mem_0f2a0c7772e94c1cbb3b1e885c162ef8`).
 
