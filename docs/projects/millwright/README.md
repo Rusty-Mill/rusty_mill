@@ -4,15 +4,42 @@ Millwright is the programme that came out of the 2026-11-10 ecosystem audits: im
 the tools the rest of Rusty Mill runs on, then use them. It is a label for a programme
 (Nano, 2026-11-11). It is not a crate, a repository or a Mill Board project.
 
-Status: **draft, recommendations only.** Nothing here is approved until Nano answers
-the questions in [QUESTIONS.md](QUESTIONS.md). Settled answers move to
-[DECISIONS.md](DECISIONS.md).
+Status: **under way; unanswered questions are still recommendations only.** Settled
+answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QUESTIONS.md).
 
-## Where we are
+## Where we are (2026-12-02)
 
-- Current phase: **0, clear the ground** (not started).
-- Next gate: 0 to 1. See [ROADMAP.md](ROADMAP.md#phase-gates).
-- Waiting on: Nano's answers to the seven first questions.
+- Phase 0 is done and the 0-to-1 gate passed (Nano confirmed 2026-12-02; the gate text
+  counts four paused projects, and apprentice_ai is active again).
+- Phase 1 is open. R1 and B1 are done; **G1 is the blocker**. Nano accepted it on
+  2026-11-30; he says the Apps are built and the ruleset waits until he is ready (card #24). The
+  1-to-2 gate is not passable.
+- Phase 2 and 3 work has run ahead of its gate, and Nano says let it run: the Let Em Loose smoke runs (L2 done),
+  the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
+  smoke (P2, awaiting independent validation, card #1424).
+- Of 30 milestones: 13 done, 5 open or blocked, 12 not started. Per-milestone evidence is
+  in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
+- Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
+  waits on a deploy and a dry run.
+- The decision that named the programme (DECISIONS.md `name`, 2026-11-11) was reviewed
+  2026-12-02: Nano kept the name as is.
+
+## Questions for Nano
+
+Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
+
+1. ~~**Programme name:**~~ Answered 2026-12-02: keep "Millwright" as it is (Nano, project thread, message `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`).
+2. ~~**0-to-1 gate:**~~ Answered 2026-12-02: Nano believes it passed and confirms it (same message). The gate text can drop "four paused projects"; apprentice_ai is active again.
+3. ~~**G1 (#24):**~~ Answered 2026-12-02: the GitHub Apps are built; the ruleset will be applied when Nano is ready (messages `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`, `cmsg_01632CBKCXsWe6RyFWvE9dovQefyGFAcWFNevHv7L2ja3u`). Not yet applied and not verified here, so 1-to-2 stays closed.
+4. ~~**Order of phases:**~~ Answered 2026-12-02: "Let em run" (phases 2 and 3 work may run ahead of the gates; message `cmsg_01632CBKCXsWe6RyFWvE9dov8o5TEHq3TAMzeYoaf7x6kg`).
+5. ~~**B3:**~~ Answered 2026-12-02: the board has migrated to its own store and rusty_tick is retired. Owner-reported cutover. B3 stays open: the Tick adapter is still in the code and ADR-0007 separates removal and archive from cutover.
+6. **Deployed or not:** Nano is not sure. Are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have carried them), and has #1564's deploy and dry run happened? Needs a check on the host.
+7. **R3 follow-through:** Nano asked what R4 is. R4 is remind-me's background refinement and intake (ROADMAP.md): migrate the store to SQLite, run refinement as a background worker, move pipeline tools off the agent surface and resume knowledge intake. Open: authorise R4's migration, and give the OAuth review (R7, R8) a card?
+8. ~~**P2 and #1425:**~~ Answered 2026-12-02: yes, schedule independent validation of #1424.
+9. ~~**Missing cards:**~~ Answered 2026-12-02: yes, tag the untagged cards under "Cards to review" in ROADMAP.md and card P1. Not done here: card #1671 forbids new cards, so a follow-up does it.
+10. **S2:** Nano is not sure. Communications cards were parked on 2026-11-29; does "one trial, then close" still stand?
+11. ~~**Pending docs bundle:**~~ Answered 2026-12-02: drop it.
+12. ~~**New decisions not recorded here:**~~ Answered 2026-12-02: yes; added to DECISIONS.md.
 
 ## The plan in five phases
 
