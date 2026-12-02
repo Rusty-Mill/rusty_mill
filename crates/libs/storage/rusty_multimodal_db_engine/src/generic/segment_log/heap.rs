@@ -540,6 +540,19 @@ where
         Ok(self.log.close()?)
     }
 
+    /// [`Self::close`], handing back the writer lock instead of releasing
+    /// it, so the store can reopen with no unlocked window (design §11
+    /// step 5). On an error the lock is released with the heap.
+    ///
+    /// # Errors
+    ///
+    /// As [`SegmentLog::close`].
+    pub(crate) fn close_keeping_lock(self) -> Result<DirLock, DurabilityError> {
+        let Self { log, _lock, .. } = self;
+        log.close()?;
+        Ok(_lock)
+    }
+
     /// Where `id`'s live entry sits: its segment and the byte just past
     /// its payload. Tests corrupt a body through it.
     #[cfg(test)]

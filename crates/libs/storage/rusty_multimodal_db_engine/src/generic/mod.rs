@@ -98,6 +98,7 @@
 pub mod edge_blob;
 #[doc(hidden)]
 pub mod insert_log;
+pub mod migrate;
 pub mod mmap_field;
 pub mod mmap_scanned;
 pub mod mmap_store;
