@@ -55,6 +55,7 @@ use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
 use super::pace::Pacer;
+use super::paint::Pixmap;
 use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
@@ -250,6 +251,15 @@ pub(crate) enum UserEvent {
     RerunRefused(String),
 }
 
+/// A painted page and its window px.
+type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
+
+/// The "let em loose" body to show: not while a settings page or shell
+/// menu is up (`no_overlay` false), which take the window.
+fn lel_page(lel: &LelUi, no_overlay: bool) -> Page<'_> {
+    lel.painted().filter(|_| no_overlay)
+}
+
 /// What an attached window draws besides its panes: the strip, the
 /// body and its overlays, and an open popover.
 fn attached_scene<'a>(
@@ -259,7 +269,7 @@ fn attached_scene<'a>(
     confirm: Option<&'a Confirm>,
     palette: &'a PaletteUi,
     overview: &'a OverviewUi,
-    (explorer, lel): (&'a ExplorerUi, &'a LelUi),
+    (explorer, page): (&'a ExplorerUi, Page<'a>),
 ) -> Scene<'a> {
     let body = body.painted();
     Scene {
@@ -273,8 +283,8 @@ fn attached_scene<'a>(
             .or_else(|| confirm.and_then(Confirm::painted))
             .or_else(|| palette.painted())
             .or_else(|| overview.painted())
-            .or_else(|| explorer.painted())
-            .or_else(|| lel.painted()),
+            .or_else(|| explorer.painted()),
+        page,
     }
 }
 
@@ -1481,7 +1491,7 @@ impl WindowState<'_> {
                 self.confirm.as_ref(),
                 &self.palette,
                 &self.overview,
-                (&self.explorer, &self.lel),
+                (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
             );
             renderer.render(
                 &[],
@@ -1664,7 +1674,7 @@ impl WindowState<'_> {
             self.confirm.as_ref(),
             &self.palette,
             &self.overview,
-            (&self.explorer, &self.lel),
+            (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
         let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
@@ -7128,6 +7138,7 @@ impl WindowState<'_> {
                 // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
                 // nothing); the prefix still reaches its handler.
                 if self.lel.is_open()
+                    && self.overlay.is_none()
                     && !self.popover_open()
                     && !self.armed
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
@@ -7524,6 +7535,7 @@ impl WindowState<'_> {
                     // The tab is the client's own page: a click on it reaches no block.
                     ElementState::Pressed
                         if !self.popover_open()
+                            && self.overlay.is_none()
                             && self.lel.is_open()
                             && self.mouse_pos.1
                                 >= strip::height(self.scale_factor as f32) as f64 => {}
