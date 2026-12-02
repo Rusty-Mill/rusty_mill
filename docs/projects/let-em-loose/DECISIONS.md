@@ -310,7 +310,7 @@ Precise contracts used by this guide:
 | D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
 | D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 | D339 | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
-| D~lel:1456:seal-shell-reads | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
+| D340 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3228,7 +3228,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Key.** lel:1456:profile-set-read
 **Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D338 item 4; closes Q87. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.
 
-## D~lel:1456:seal-shell-reads. #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit
+## D340. #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit
 **Decision.** Build detail inside D304 to D306 and D338.
 1. **Human drops.** A human drop is the human channel's `ClaimDecision { Drop }`, which writes `ClaimDecided`, not a message. For each Survey claim, orch reads the existing host read `bbp why --task T --claim N` (`rusty_bbp` `history.rs` `claim_history`), which `rusty_orch lens why` already uses (D216). A dropped line claim counts as dropped by the human only if its last `Status` step has rule `Rule::Human { accept: false }` and no `Evidence` step follows it. `DropLine`, `Void`, `Choose` or any other rule is not the human's, and the seal blocks (C-R8). The seal report lists every line the human dropped. The human channel is an attestation (D119).
 2. **Own diffs.** A diff's owner is the lowest-ArtId candidate artifact whose `diffs` list it. orch finds candidates by `get_artifact` on every ArtId from 1 up to the highest current-candidate ArtId among the accepted claims; an earlier owner can't have a higher id. It reads them with the seal's own role session after the claims settle, and accepts the R11 read charges. Ids that do not resolve are skipped; a forbidden read fails the seal closed.
