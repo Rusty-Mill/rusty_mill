@@ -1,7 +1,10 @@
 # Design note: GitHub App token broker (G1 follow-up, option b)
 
-Status: **proposal; nothing built.** Nano approved drafting this and a minimal build on
-2026-11-16 ("yes"). The build waits on the ask-first items at the end. Written 2026-11-16.
+Status: **proposal; nothing built.** Drafted at Nano's request in the project thread,
+2026-11-16. Whether to build it at all is open (Millwright `handoff/OPEN_QUESTIONS.md` Q15):
+G1's phase gate does not need it, because local agents already use their per-agent Apps
+and cloud Claude stays on option a. Merging this note authorises no build. Written
+2026-11-16, updated 2026-12-02.
 
 ## Problem
 G1 gives each agent role its own GitHub identity (Apps, O2). Cloud sessions cannot hold App
@@ -17,7 +20,7 @@ narrowed to that role. No session holds an App key.
 ### Where it runs and how sessions reach it
 - **A separate process from Mill Board.** Fault isolation is the forcing function: the board
   has a web UI and keeps agent keys in clear; the broker holds signing keys and nothing else.
-- **Host: BaileyAi** for now (Nano, 2026-11-16).
+- **Host: BaileyAi** proposed (reference pending, ask-first item 1).
 - **Reached as an MCP connector**, like Mill Board and remind-me. Sessions already reach
   connectors, so no environment network allowlist change and no shared secret. One tool:
   `token_mint {role, repo}` returns `{token, expires_at, permissions, repos}`.
@@ -91,26 +94,37 @@ Not fixed: the GitHub MCP tools in a cloud session still act as `baileyrd`
 Option a (cloud Claude comments only, never approves) still stands; a reviewer-App token
 *can* approve, so that stays a rule the reviewer checks until `gh_proxy` restricts it.
 
+### Relation to #1997
+Dottius's draft queue App adapter (#1997) is a separate mechanism under G1: it enqueues one
+reviewed PR and never returns a token, so neither waits on the other. Both need a host that
+holds App private keys, so an overlap check on key custody comes before either is built
+(Millwright `handoff/OPEN_QUESTIONS.md` Q16).
+
 ## Smallest viable build
-New crate `crates/apps/rusty_token_broker` **in rusty_mill, not a new repo** (entry-rule:
-no repo without overlap check; it reuses `rusty_mcp_server`, `rusty_oauth_server`,
-`rusty_request`, `rusty_log`, CI and the review flow). Modules, each testable alone:
+A new crate `rusty_token_broker` **in rusty_mill, not a new repo** (entry-rule: no repo
+without overlap check; it reuses `rusty_mcp_server`, `rusty_oauth_server`, `rusty_request`,
+`rusty_log`, CI and the review flow). Millwright is a label, not an owner, so the project
+that owns the crate is Nano's to set if the build is committed (Q16). Modules, each testable alone:
 `policy` (pure: request + identity -> grant or deny), `signer` (port: RS256 JWT),
 `github` (mint adapter), `identity` (port: board verify), `audit`, `mcp` (one tool).
 v0 = policy + signer + github + audit + a bearer-token identity for one local test, proven
 against a throwaway App. v1 = board identity adapter. v2 = task binding, `gh_proxy`.
 
 ## Ask-first items for Nano
-Five tracked gates; items 1 and 2 are decided, the rest are open. This note authorises none of them.
-1. **Host** (**decided, Nano 2026-11-16: "yes BaileyAi for now"**): BaileyAi, revisit later.
-2. **Signing dependency** (**decided, Nano 2026-11-16, decision card: openssl shell-out**): rusty_rsa only verifies. Options: (a) shell out to `openssl dgst
+The build question and five tracked gates, all open. Items 1 and 2 have answers recorded in remind-me, but
+Nano's original wording has not been located, so they stay pending until it is
+(Millwright `handoff/OPEN_QUESTIONS.md` Q14). This note authorises none of them.
+0. **Build at all** (Q15): defer, commit now, or supersede. Gates 1 to 5 matter only if
+   the build is committed.
+1. **Host** (**pending reference**; recorded answer "BaileyAi for now"): BaileyAi, revisit later.
+2. **Signing dependency** (**pending reference**; recorded answer: openssl shell-out): rusty_rsa only verifies. Options: (a) shell out to `openssl dgst
    -sign` behind the `signer` port, no new dependency, recommended for v0; (b) the `rsa`
    crate, already in Cargo.lock; (c) write private-key signing in `rusty_rsa` (needs
    blinding; most work and risk).
 3. **Mill Board verify tool** (read-only: `agent_id`+`key` -> effective role **and projects**). A public API change
    queued behind Mill Board's in-flight change (one-change-per-system). v0 avoids it.
-4. **Role table** (approved 2026-11-15, remind-me `mem_6d5d9c2e307743598c46fa521f1e509f`; the proposal file `g1-roles-proposal.md` lives in the project Library, not this repo) and **which App serves which
-   role**; Apps exist, roles unmapped.
+4. **Role table** (recorded as approved 2026-11-15, remind-me `mem_6d5d9c2e307743598c46fa521f1e509f`; the proposal file `g1-roles-proposal.md` lives in the project Library, not this repo) and **which App serves which
+   role**; Apps exist, roles unmapped. Decide once the build is committed.
 5. **Option a vs b**: building this is the move from a to b for builder work.
 
 [agent-register-design.md]: agent-register-design.md
