@@ -75,8 +75,9 @@ show the queue wait and ejection behaviour Nano wants fixed.
 
 ### Cohort: the same queue arrivals on both forges
 
-The unit of comparison is a **queue entry**, keyed by PR number and head SHA, not an open
-PR. Drafts and PRs that never enter GitHub's queue are not copied.
+The unit of comparison is one **enqueue attempt**, not an open PR. The bridge gives each
+GitHub enqueue an attempt id, and the shadow attempt it starts carries the same id, so a
+PR that re-enters the queue on the same head is a new pair. Drafts and PRs that never enter GitHub's queue are not copied.
 
 1. The bridge polls GitHub's merge queue (read-only API) and sees each enqueue event.
 2. At that moment it pushes the same head SHA to Forgejo and enqueues it on the shadow
@@ -84,8 +85,8 @@ PR. Drafts and PRs that never enter GitHub's queue are not copied.
 3. It records every outcome on both sides: merged, ejected (with the failing job),
    withdrawn, superseded by a new head, or unfinished when the window closes. Nothing
    is dropped because it never merged.
-4. A pair counts toward the comparison only when both sides tested the same head on the
-   same base SHA. Mismatched pairs are counted and reported, not compared.
+4. A pair counts toward the comparison only when both sides tested the same PR, head and
+   base SHA. Mismatched pairs are counted and reported, not compared.
 
 The bridge never writes to GitHub and acts on nothing it learns from Forgejo.
 
@@ -163,7 +164,12 @@ GitHub is measured the same way for the comparison:
 - GitHub's full queue figures (all platforms) are reported next to them for context. The
   pilot cannot claim a full-queue improvement from Linux-only numbers.
 
-| Measure (matched Linux, paired entries) | Pass |
+Coverage gates, so pending or unstarted work cannot drop out of a timing mark: at least
+80% of GitHub's attempts must be paired, and each mark must use at least 30 pairs and 80% of
+its eligible pairs, or it reports NO DATA instead of PASS. Ejections count only pairs that
+reached a final outcome on both sides.
+
+| Measure (matched Linux, paired attempts) | Pass |
 |---|---|
 | Queue wait (enqueue to merge-test start), p90 | ≤ 50% of GitHub's |
 | Gate check time, median | ≤ 70% of GitHub's |
