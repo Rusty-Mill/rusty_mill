@@ -298,10 +298,13 @@ Precise contracts used by this guide:
 | D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
 | D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
 | D327 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
+| D332 | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
 | D328 | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D329 | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
 | D330 | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
 | D331 | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
+| D333 | #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M | [default] 2026-11-30 (1354) |
+| D334 | #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2) | [stated] 2026-11-30 (1354) |
 | D~lel:1412:gateway-key-from-file | #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h | [stated] 2026-12-02 (1412) |
 | D~lel:1412:key-file-build-spec | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D~lel:1412:anthropic-beta-merge | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
@@ -3065,6 +3068,19 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Key.** lel:596:question-records-slice-2
 **Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D309; card #596 design v0 comment (2026-11-02).
 
+## D332. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
+
+**Decision.** Asked whether re-running an ended agent block should resume its saved conversation or start clean, Nano chose option C, "Ask on each re-run". The re-run key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone and says why. The choice is one `resume: bool` field on the re-run request to orch, not a stored setting. The re-run itself is rusty_term handoff D338 (`docs/projects/rusty_term/handoff/DECISIONS.md`; agent blocks re-run through orch and the profile, never by argv replay). This is not approval of the design or of any paid run.
+
+**Why.** Whether the agent remembers its conversation is something Nano sees, and the right answer depends on the run; a per-request field keeps it reversible.
+
+**Rejected.** Always resume; always clean.
+
+**Tag.** [stated] · remind-me: mem_f230e1bab258417b90c1b03fa0e7fdd0
+
+**Key.** lel:1635:rerun-ask-resume-or-clean
+
+**Source.** Nano, tap on option C of the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" in the Mill_Board project thread, decision message `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, 2026-11-30T18:24Z, relayed by the coordinator; rusty_term handoff D338; `1635-agent-block-rerun-design.md` § 5 (PR #2015, draft). First numbered D290 on the branch; main took D290 for #1412 S1, so this entry now carries its pending id and is stamped before queueing.
 ## D328. #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout
 
 **Decision.** Build detail inside D300 and D313. The Survey base-behaviour call reads the base tree from a temporary detached worktree of `baseline` in `--repo` (`git worktree add --detach`, under the orch state dir, removed afterwards), the way the alien pass builds its trees (D99). `baseline` must be a full lowercase commit id present in `--repo`; otherwise the base call is skipped and logged, and the intent-line call is unaffected. A file named in the reply must be a blob at `baseline` (`git cat-file -t <baseline>:<path>` is `blob`), or it is dropped (D311 item 4).
@@ -3101,6 +3117,44 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Tag.** [default] · remind-me: mem_cc00296baaf54724b748e3a731d31b52
 **Key.** lel:1456:baseline-skip-matching
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 2. D303, D304; `rusty_bbp_host/src/baseline.rs`, `profiles.rs`.
+
+## D333. #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M
+
+**Decision.** The #1354 plan (`1354-orch-store-segments-plan.md`) is built on these choices inside the accepted paged-records design (STORAGE-PAGED-RECORDS-DESIGN.md §10 phase 4, §11). Code waits for phase 3 (#1647, #1648, #1649), phase M (#1112) and Nano's approval of the plan (D25).
+1. **Scope.** All tables in an orch-store directory migrate in one command: goals, assignments-v2, meters, taints, probes, hunts, lens-states, builder-sessions, watch, lens-records and lessons. The card's "three stores" is out of date.
+2. **Legacy read-through retired first.** An earlier PR folds each v1 `assignments.mmap` record into `assignments-v2` (`AssignmentRecord::from`) for goals with no v2 record, checks that `load_factory` returns the same Factory for every goal, and moves the v1 file aside. Segments never sees a legacy table. The fold is a data change; Nano allowed it to merge and run if Q79 finds the file (D334, E2).
+3. **Cutover per directory, all or nothing.** The command holds `<state>/lock` and a fresh `<state>.segments/lock` throughout, clean-closes each source table with the opener for its layout (never through `Store::open`, whose layout depends on the build), runs `migrate_to_segments` on each table, verifies, records the cutover in the new directory, and stops. The operator swaps the directory names (ADR-0066). The new binary opens segments only. An old-layout or mixed directory is refused with `NeedsMigration`. There is no dual-layout path and no migrate-on-open. Rollback before the first write: the previous binary on the untouched source. After it: `migrate_to_map` per table into a fresh directory, with orch stopped. Merging the switch PR is a schema/data change and needs Nano's yes.
+4. **Static readers.** `read_builder_sessions`, `read_lens_reviews`, `read_meter` and `read_taints` keep taking orch's existing dir lock and open segments under it. They never write a record, so D111, D137 and D199 still hold. Engine housekeeping (lock files, temp and hint cleanup, the torn-tail recovery `Store::open` would also do) is allowed, and the "writing nothing" doc comments are reworded to say records.
+5. **G4.** The target is set by #1112 (phase M). The plan assumes orch-store is not body-heavy unless phase M says so.
+
+**Why.** Design §11 already fixes the per-consumer command, the fresh destination, the operator swap and both rollback windows. Card #1354 leaves retire-vs-migrate of the legacy read-through to the expert, and retiring it first keeps one record type per table in the segment code. A read-only engine segment reader is not in the accepted design and would be an ask-first public API change. D199's "read-only" is about records and the dir lock, and point 4 keeps both.
+
+**Rejected.** Migrating only "three stores". Migrating the legacy table to segments and keeping the read-through. Opening both layouts in one binary until phase 5. Auto-migrating on open. Per-table cutover. A new engine read-only segment reader.
+
+**Tag.** [default] · remind-me: mem_40c0e01d3fa148359a991902e6155b45
+
+**Key.** lel:1354:orch-store-segments-plan-defaults
+
+**Source.** let-em-loose-expert, 2026-11-30, answering the #1354 planning thread. STORAGE-PAGED-RECORDS-DESIGN.md §7.2, §10, §11, §12 G4, §13 PAGED-T7/T8; `crates/apps/rusty_orch/crates/orch-store/src/lib.rs`; card #1354 prompt; D111, D137, D199. The new `rusty_orch store` commands (E1) and the legacy fold (E2) were approved by Nano in D334.
+
+## D334. #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2)
+
+**Decision.** Nano approves `1354-orch-store-segments-plan.md` (PR #2019) as recommended. Option A: "Plan approved (D25), the two rusty_orch store commands allowed (E1), and the legacy fold allowed if Q77 finds the file (E2). Code still waits on phase 3 and phase M." (The card said Q77; that question is now Q79, renumbered because Q77 was taken by other PRs.)
+1. **D25.** The plan is approved, and #1354 code may start once its dependencies land: #1647, #1648 and #1649 (paged phase 3) and #1112 (phase M).
+2. **E1.** Two new public commands are allowed: `rusty_orch store migrate --state <dir> --to <dir>` and `rusty_orch store rollback --state <dir> --to <dir>`. The approval covers these two only. Any other new `rusty_orch` command or flag is still ask-first (D199).
+3. **E2.** If Q79 finds a v1 `assignments.mmap` in a real orch state directory, the legacy fold (D333, point 2) may merge and may run on that state. The fold renames the v1 file and never deletes it. If Q79 finds no such file, the retire PR only drops the read-through and refuses directories that still hold the file.
+
+Not covered, and each still needs Nano's own yes: merging the PR that switches orch to segments (E3, defaults point 3), and running `store migrate` or `store rollback` on real data. Nano runs the BaileyAi steps himself. Review by dottiusmaximus and the merge rules still apply.
+
+**Why.** New public commands and data changes are ask-first (`LEL/SPEC.md` § Constraints, D199), and code waits for design approval (D25). He chose the recommended option, which follows the accepted paged-records design.
+
+**Rejected.** Option B "Approve plan, no legacy fold" (refuse directories that still hold v1 `assignments.mmap` and handle them case by case). Option C "Change the plan first".
+
+**Tag.** [stated] · remind-me: mem_5656ed0607ef408cb836f8c2932f95c1
+
+**Key.** lel:1354:orch-store-segments-plan-approved
+
+**Source.** Nano tapped option A "Approve as recommended" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-11-30T19:26:58Z, record `cmsg_014AqbZs58L565hMV2pFkCX545aPgKe5jhqGQuWRnwuiBa`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5KQuxNZpohBntpbTPq1spD7` ("Approve the orch-store segments plan and its asks E1 and E2?"). The card was posted in thread `cmsg_014AqbZs58L565hMV2pFkCX5PkXaVSY4PXriiEbBK6B5rz`. E3 is excluded per that thread's message `cmsg_014AqbZs58L565hMV2pFkCX5KCWfxKRVntkmYbRQ6gNg5K` ("Merging PR 3 is a separate yes later"). This confirms D333.
 
 ## D~lel:1412:gateway-key-from-file. #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h
 
