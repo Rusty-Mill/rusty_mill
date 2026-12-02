@@ -2483,6 +2483,7 @@ impl WindowState<'_> {
             }
             Hit::Lel => {
                 self.close_overlay();
+                self.end_terminal_modes();
                 self.lel.open();
             }
             Hit::Session => {
@@ -6526,6 +6527,19 @@ impl WindowState<'_> {
         }
     }
 
+    /// Leave search and copy mode, so the "let em loose" page owns the keys
+    /// outright and the prefix is never eaten by a mode behind it.
+    fn end_terminal_modes(&mut self) {
+        if self.searching.take().is_some() {
+            self.grid_clear_search();
+        }
+        if self.copy_mode.take().is_some()
+            && let Some(p) = self.pane()
+        {
+            p.grid.lock().selection = None;
+        }
+    }
+
     /// Whether the "let em loose" page is what the window shows: open and
     /// not under a settings page or shell menu.
     fn lel_owns_body(&self) -> bool {
@@ -6894,7 +6908,7 @@ impl WindowState<'_> {
     /// host is elsewhere, sent there first (C82).
     fn drop_file(&mut self, path: std::path::PathBuf) {
         // The explorer is read-only: a drop on it is discarded (D99).
-        if self.overview.is_open() || self.explorer.is_open() {
+        if self.overview.is_open() || self.explorer.is_open() || self.lel_owns_body() {
             return;
         }
         if self.start_upload(path.clone()) {
