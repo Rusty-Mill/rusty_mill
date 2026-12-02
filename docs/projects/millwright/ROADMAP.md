@@ -22,7 +22,7 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | Code | Status | Evidence | Merged or live |
 | --- | --- | --- | --- |
 | G0 | done | #1448 (Done 2026-11-25); PR #1639; AGENTS.md "New work: notes first" section | live (docs rule) |
-| G1 | blocked | #24 (Backlog; G1 accepted 2026-11-30). Built: #1654 `record`, #1658 label, #1664 `agent_enrol`, #1667 `agent_register`, #1668 | built parts merged; the ruleset change (0 to 1 approval, ruleset 24802062) and the GitHub App are Nano's and not made; the AGENTS.md merge rule is unchanged |
+| G1 | blocked | #24 (Backlog; G1 accepted 2026-11-30). Built: #1654 `record`, #1658 label, #1664 `agent_enrol`, #1667 `agent_register`, #1668 | built parts merged; the ruleset change (0 to 1 approval, ruleset 24802062) is Nano's and he will apply it when ready (2026-12-02); he says the Apps are built (not verified here); the AGENTS.md merge rule is unchanged |
 | G2 | not started | No card, no digest found | none |
 | G3 | not started | Waits on L2 and P2 | none |
 | G4 | not started | Waits on L3 and G3 | none |
@@ -60,8 +60,8 @@ that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
 | Gate | Passable now? | Why |
 | --- | --- | --- |
-| 0 to 1 | Yes, awaiting Nano's confirmation | Ledger and Conflux hold no open cards; every project has a priority (#1448); the entry rule is in AGENTS.md; the paused status exists and is set. The gate text names four paused projects, and apprentice_ai is active again since 2026-11-20. Duetius's report and Nano's confirmation are not recorded |
-| 1 to 2 | No | G1 is open: the ruleset and the GitHub App are not in place, so there is no demonstration of a builder refused at a gate and a self-merge, and no routine PR has merged on green CI plus a cross-family review with no action from Nano. The default-search part is met (R1) |
+| 0 to 1 | Passed; Nano confirmed 2026-12-02 | Ledger and Conflux hold no open cards; every project has a priority (#1448); the entry rule is in AGENTS.md; the paused status exists and is set. The gate text names four paused projects, and apprentice_ai is active again since 2026-11-20 |
+| 1 to 2 | No | G1 is open: the ruleset is not applied (the Apps are built, per Nano), so there is no demonstration of a builder refused at a gate and a self-merge, and no routine PR has merged on green CI plus a cross-family review with no action from Nano. The default-search part is met (R1) |
 | 2 to 3 | No | The smoke run and the live sync both happened, but both were run by builders and neither was re-run by a reviewer from the other model family. It also sits behind 1 to 2 |
 | 3 to 4 | No | Not started |
 

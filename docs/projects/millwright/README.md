@@ -9,10 +9,10 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
 
 ## Where we are (2026-12-02)
 
-- Phase 0 is done on the board and the 0-to-1 gate is passable, waiting on Nano's
-  confirmation (the gate counts four paused projects; apprentice_ai is active again).
+- Phase 0 is done and the 0-to-1 gate passed (Nano confirmed 2026-12-02; the gate text
+  counts four paused projects, and apprentice_ai is active again).
 - Phase 1 is open. R1 and B1 are done; **G1 is the blocker**. Nano accepted it on
-  2026-11-30 and has not yet applied the ruleset or built the GitHub App (card #24). The
+  2026-11-30; he says the Apps are built and the ruleset waits until he is ready (card #24). The
   1-to-2 gate is not passable.
 - Phase 2 and 3 work has run ahead of its gate: the Let Em Loose smoke runs (L2 done),
   the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
@@ -21,19 +21,16 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
   in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 - Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
   waits on a deploy and a dry run.
-- The decision that named the programme (DECISIONS.md `name`, 2026-11-11) had a review due
-  2026-12-02. It is not decided here; see "Questions for Nano" below.
+- The decision that named the programme (DECISIONS.md `name`, 2026-11-11) was reviewed
+  2026-12-02: Nano kept the name as is.
 
 ## Questions for Nano
 
 Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
 
-1. **Programme name:** keep "Millwright" as it is, or change it? The review of the 2026-11-11
-   `name` decision was due today.
-2. **0-to-1 gate:** confirm it passed? And should the gate text drop "four paused projects",
-   since apprentice_ai is active again (2026-11-20)?
-3. **G1 (#24):** when will you apply the ruleset (approvals 0 to 1, bypass for you), and is
-   the GitHub App build a card yet? Until then 1 to 2 stays closed.
+1. ~~**Programme name:**~~ Answered 2026-12-02: keep "Millwright" as it is (Nano, project thread, message `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`).
+2. ~~**0-to-1 gate:**~~ Answered 2026-12-02: Nano believes it passed and confirms it (same message). The gate text can drop "four paused projects"; apprentice_ai is active again.
+3. ~~**G1 (#24):**~~ Answered 2026-12-02: the GitHub Apps are built; the ruleset will be applied when Nano is ready (messages `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`, `cmsg_01632CBKCXsWe6RyFWvE9dovQefyGFAcWFNevHv7L2ja3u`). Not yet applied and not verified here, so 1-to-2 stays closed.
 4. **Order of phases:** Phase 2 and 3 work (R2, R3, L3, P2, B2) ran before the 1-to-2 gate.
    Keep gates strict from here, or let those milestones run ahead of G1?
 5. **B3:** ADR-0007 is Accepted and `SqliteStore` is merged (PR #1811). Has the board migrated

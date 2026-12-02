@@ -55,10 +55,10 @@ here; milestone evidence is in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 
 | Key | Mark |
 | --- | --- |
-| name | Review was due 2026-12-02; not acted on. Open for Nano (README questions) |
-| M-merge | Still not in effect: G1 accepted 2026-11-30, ruleset and GitHub App not yet made (#24) |
+| name | Reviewed 2026-12-02: Nano kept it as is |
+| M-merge | Still not in effect: G1 accepted 2026-11-30; Apps built per Nano, ruleset not yet applied (#24) |
 | m1-role-fix, m2-design-role | Built as `record` (#1654), labels (#1658), `agent_enrol` (#1664), `agent_register` (#1667); the AGENTS.md merge rule is unchanged |
-| o2-claude-github-app | Accepted with g1-identity.md options a and b on 2026-11-30; the App is not built |
+| o2-claude-github-app | Accepted with g1-identity.md options a and b on 2026-11-30; Apps built per Nano 2026-12-02 |
 | b0-triage-approved, close-ledger, pause-conflux, archive-swarm-os | Carried out (S0, S1 done; #928 and #847 closed by Nano) |
 | paused-project-status, project-status-order | Carried out (PR #1643). apprentice_ai was set back to active on 2026-11-20 |
 | project-priorities | In force; open cards in paused and archived projects were parked on 2026-11-29 (#1447) |
