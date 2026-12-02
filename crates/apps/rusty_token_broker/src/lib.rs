@@ -11,18 +11,26 @@
 //! - [`broker`]: the check order, over injected [`clock::Clock`],
 //!   [`github::GithubApi`] and [`audit::AuditSink`].
 //! - [`github`], [`audit`], [`server`], [`signal`]: the I/O edges. TLS is a
-//!   documented seam in [`server`]: this server speaks plain HTTP.
+//!   `rusty_serve`'s accept wrapper in [`server`] terminates TLS in-process when
+//!   configured; otherwise this server speaks plain HTTP.
 
 //!
 //! # Configuration
 //!
-//! TOML, mode 0600, read at start (restart to change). The server speaks
-//! plain HTTP, so `listen` must be loopback unless
-//! `behind_tls_terminator = true` says a TLS terminator fronts it.
+//! TOML, mode 0600, read at start (restart to change). Without TLS the server
+//! speaks plain HTTP, so `listen` must then be loopback unless
+//! `behind_tls_terminator = true` says an external TLS terminator fronts it.
+//! With `tls_cert_path` and `tls_key_path` the broker terminates TLS itself
+//! and `listen` may be any address. The two paths are set together or not at
+//! all, and they exclude `behind_tls_terminator`. The key file must be mode
+//! 0600 like an App key; the certificate chain file (PEM, leaf first) need not
+//! be. A key that does not match the certificate stops the start.
 //!
 //! ```toml
-//! listen = "127.0.0.1:8443"        # non-loopback needs the flag below
-//! # behind_tls_terminator = true   # only with a TLS terminator in front
+//! listen = "127.0.0.1:8443"        # non-loopback needs TLS or the flag below
+//! # tls_cert_path = "/etc/token-broker/tls.crt"   # PEM chain, leaf first
+//! # tls_key_path = "/etc/token-broker/tls-key"    # PKCS#8, PKCS#1 or SEC1 PEM, mode 0600
+//! # behind_tls_terminator = true   # only with an external terminator, and no tls_* paths
 //! kill_switch_file = "/etc/token-broker/disabled"
 //! audit_log = "/var/log/token-broker/audit.jsonl"
 //! [apps.claude]
@@ -41,8 +49,10 @@
 //!
 //! # Tests
 //!
-//! The unit tests generate a throwaway RSA key with the `openssl` command;
-//! `tests/binary.rs` (Unix only) also needs `kill`.
+//! The unit tests generate a throwaway RSA key and self-signed certificate
+//! with the `openssl` command; `tests/binary.rs` and `tests/tls.rs` (Unix
+//! only) also need `kill`. `tests/tls.rs` makes a real TLS request to the
+//! binary, trusting only that certificate.
 
 pub mod audit;
 pub mod broker;

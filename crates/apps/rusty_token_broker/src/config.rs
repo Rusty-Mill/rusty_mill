@@ -4,6 +4,7 @@
 
 use crate::clock::parse_rfc3339;
 use crate::jwt::SigningKey;
+use rusty_tls::TlsAcceptor;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,6 +35,8 @@ pub enum ConfigError {
     Parse(String),
     /// A rule in the work order is broken (see the message).
     Invalid(String),
+    /// The TLS certificate or key is not usable.
+    Tls(String),
     /// An App's PEM is not a usable RSA key.
     Key {
         /// The family whose key failed.
@@ -57,6 +60,7 @@ impl fmt::Display for ConfigError {
             ),
             Self::Parse(m) => write!(f, "config is not valid: {m}"),
             Self::Invalid(m) => write!(f, "config is not valid: {m}"),
+            Self::Tls(m) => write!(f, "TLS identity is not usable: {m}"),
             Self::Key { family, reason } => {
                 write!(f, "key for app {family:?} is not usable: {reason}")
             }
@@ -78,6 +82,10 @@ struct RawConfig {
     github_api: Option<String>,
     #[serde(default)]
     behind_tls_terminator: bool,
+    #[serde(default)]
+    tls_cert_path: Option<PathBuf>,
+    #[serde(default)]
+    tls_key_path: Option<PathBuf>,
     apps: BTreeMap<String, RawApp>,
     #[serde(default)]
     bearers: Vec<RawBearer>,
@@ -154,6 +162,11 @@ pub struct Config {
     /// Set when a TLS terminator fronts this plain-HTTP listener; required
     /// to listen on a non-loopback address.
     pub behind_tls_terminator: bool,
+    /// PEM certificate chain this process serves TLS with; set together with
+    /// `tls_key_path`, or not at all.
+    pub tls_cert_path: Option<PathBuf>,
+    /// PEM private key for `tls_cert_path`; read only if mode 0600.
+    pub tls_key_path: Option<PathBuf>,
     /// Apps by family.
     pub apps: BTreeMap<String, AppConfig>,
     /// Accepted bearers.
@@ -166,6 +179,9 @@ pub struct Loaded {
     pub config: Config,
     /// Signing key per family.
     pub keys: BTreeMap<String, SigningKey>,
+    /// The TLS acceptor built from `tls_cert_path` and `tls_key_path`, when
+    /// both are set. Holds the key; has no `Debug`.
+    pub tls: Option<TlsAcceptor>,
 }
 
 /// Whether `s` is `owner/name` with each part non-empty `[A-Za-z0-9._-]`.
@@ -196,8 +212,11 @@ impl Config {
 
     /// Like [`Config::parse`], with the test-only `github_api` key allowed
     /// or refused explicitly. A listen address that is not loopback is
-    /// refused unless `behind_tls_terminator = true`, because the server
-    /// speaks plain HTTP and bearers would cross the network in the clear.
+    /// refused unless TLS is configured (`tls_cert_path` and `tls_key_path`
+    /// together) or `behind_tls_terminator = true`, because otherwise the
+    /// server speaks plain HTTP and bearers would cross the network in the
+    /// clear. Only one of the two TLS paths, or both TLS paths and
+    /// `behind_tls_terminator`, is refused.
     ///
     /// # Errors
     /// As [`Config::parse`], plus `github_api` when `allow_github_api` is
@@ -211,10 +230,26 @@ impl Config {
             .listen
             .parse::<SocketAddr>()
             .map_err(|e| invalid(format!("listen {:?}: {e}", raw.listen)))?;
-        if !listen.ip().is_loopback() && !raw.behind_tls_terminator {
+        let tls = match (&raw.tls_cert_path, &raw.tls_key_path) {
+            (Some(_), Some(_)) => true,
+            (None, None) => false,
+            _ => {
+                return Err(invalid(
+                    "tls_cert_path and tls_key_path must be set together or not at all",
+                ))
+            }
+        };
+        if tls && raw.behind_tls_terminator {
+            return Err(invalid(
+                "behind_tls_terminator = true says a terminator fronts a plain-HTTP listener; \
+                 it contradicts tls_cert_path and tls_key_path (this process terminates TLS)",
+            ));
+        }
+        if !listen.ip().is_loopback() && !tls && !raw.behind_tls_terminator {
             return Err(invalid(format!(
-                "listen {listen} is not loopback and the server speaks plain HTTP; \
-                 set behind_tls_terminator = true only if a TLS terminator fronts it"
+                "listen {listen} is not loopback and the server would speak plain HTTP; \
+                 configure tls_cert_path and tls_key_path, or set behind_tls_terminator = true \
+                 only if a TLS terminator fronts it"
             )));
         }
         let mut apps = BTreeMap::new();
@@ -237,6 +272,8 @@ impl Config {
                 .github_api
                 .unwrap_or_else(|| DEFAULT_GITHUB_API.to_string()),
             behind_tls_terminator: raw.behind_tls_terminator,
+            tls_cert_path: raw.tls_cert_path,
+            tls_key_path: raw.tls_key_path,
             apps,
             bearers,
         })
@@ -352,11 +389,26 @@ fn read(path: &Path) -> Result<String, ConfigError> {
     })
 }
 
-/// Read, check and parse the config at `path`, then read every App's key.
+/// Read the TLS key (mode 0600, like an App key) and certificate chain and
+/// build the acceptor; a key that does not match the certificate is refused
+/// here, not at the first connection.
+fn load_tls(cert_path: &Path, key_path: &Path) -> Result<TlsAcceptor, ConfigError> {
+    check_mode(key_path)?;
+    let tls = |m: String| ConfigError::Tls(m);
+    let chain = crate::pem::certificate_chain_der(&read(cert_path)?)
+        .map_err(|m| tls(format!("{}: {m}", cert_path.display())))?;
+    let key = crate::pem::tls_private_key_der(&read(key_path)?)
+        .map_err(|m| tls(format!("{}: {m}", key_path.display())))?;
+    TlsAcceptor::new(chain, key).map_err(|e| tls(e.to_string()))
+}
+
+/// Read, check and parse the config at `path`, then read every App's key
+/// and, when configured, the TLS identity.
 ///
 /// # Errors
 /// Any [`ConfigError`]: a missing file, a mode that is not 0600-like (config
-/// and PEM files), invalid contents, or an unreadable or unusable PEM.
+/// and App and TLS key files), invalid contents, or an unreadable or unusable
+/// PEM.
 pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
     check_mode(path)?;
     let config = Config::parse(&read(path)?)?;
@@ -370,5 +422,9 @@ pub fn load(path: &Path) -> Result<Loaded, ConfigError> {
         })?;
         keys.insert(family.clone(), key);
     }
-    Ok(Loaded { config, keys })
+    let tls = match (&config.tls_cert_path, &config.tls_key_path) {
+        (Some(cert), Some(key)) => Some(load_tls(cert, key)?),
+        _ => None,
+    };
+    Ok(Loaded { config, keys, tls })
 }

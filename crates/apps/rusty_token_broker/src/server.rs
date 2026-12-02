@@ -1,20 +1,19 @@
 //! HTTP routing on `rusty_serve`: `POST /v1/token`, `GET /healthz`, 404 for
 //! anything else, 405 for the wrong method on a known path.
 //!
-//! # TLS seam
+//! # TLS
 //!
-//! `rusty_serve::Server` owns a `std::net::TcpListener` and hands the
-//! handler parsed requests; it has no hook to wrap an accepted stream in
-//! `rusty_tls::TlsAcceptor`. Making it take one is a change to `rusty_serve`,
-//! which this crate does not make. So this server speaks **plain HTTP** and
-//! [`bind`] is the only place a socket is opened: put a TLS terminator in
-//! front of it (or, later, swap `bind` for a TLS-wrapping listener) without
-//! touching [`route`] or the broker. Until then, bind it to loopback or a
-//! private interface behind the terminator, because bearers cross this hop.
+//! [`bind`] opens a plain-HTTP listener: put it on loopback, or behind an
+//! external TLS terminator (`behind_tls_terminator`), because bearers cross
+//! the hop. [`bind_tls`] terminates TLS in this process: it wraps each
+//! accepted socket in a `rusty_tls` server stream through
+//! `rusty_serve::Server::with_accept_wrapper`, before any HTTP is parsed.
+//! [`route`] and the broker never see the transport.
 
 use crate::broker::{Broker, MintInput};
 use rusty_http::{Method, StatusCode};
-use rusty_serve::{Limits, Request, Response, Server};
+use rusty_serve::{Conn, Limits, Request, Response, Server};
+use rusty_tls::TlsAcceptor;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -79,8 +78,8 @@ pub fn route(broker: &Broker, request: &Request<'_>) -> Response {
     }
 }
 
-/// Bind `addr` and return a server ready to [`Server::run`]. The single
-/// place a socket is opened; see the module's TLS seam note.
+/// Bind `addr` and return a plain-HTTP server ready to [`Server::run`]; see
+/// the module's TLS note.
 ///
 /// # Errors
 /// The bind error.
@@ -90,5 +89,24 @@ pub fn bind(broker: Arc<Broker>, addr: SocketAddr) -> io::Result<Server> {
         max_body_bytes: TRANSPORT_MAX_BODY,
         idle_timeout: Duration::from_secs(15),
         ..Limits::default()
+    }))
+}
+
+/// Like [`bind`], but every connection is TLS: the handshake runs on the
+/// connection's thread under the idle timeout, so a stalled or failing one
+/// is closed without an HTTP answer and holds no connection slot.
+///
+/// # Errors
+/// The bind error.
+pub fn bind_tls(
+    broker: Arc<Broker>,
+    addr: SocketAddr,
+    acceptor: TlsAcceptor,
+) -> io::Result<Server> {
+    Ok(bind(broker, addr)?.with_accept_wrapper(move |stream| {
+        let other = |e: rusty_tls::Error| io::Error::other(e.to_string());
+        let mut tls = acceptor.accept(stream).map_err(other)?;
+        tls.complete_handshake().map_err(other)?;
+        Ok(Box::new(tls) as Box<dyn Conn>)
     }))
 }

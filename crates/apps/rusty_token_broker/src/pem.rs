@@ -1,6 +1,7 @@
 //! PEM to DER for the App private key. GitHub issues PKCS#1 (the
 //! `RSA PRIVATE KEY` label); `openssl genpkey` and most tooling write PKCS#8
-//! (the `PRIVATE KEY` label). Both are accepted.
+//! (the `PRIVATE KEY` label). Both are accepted. The TLS identity (certificate
+//! chain and key) is read here too.
 
 use rusty_base64::decode_standard;
 
@@ -38,6 +39,55 @@ pub fn private_key_der(pem: &str) -> Result<(KeyFormat, Vec<u8>), String> {
             .collect();
         let der = decode_standard(&b64).map_err(|_| "PEM body is not valid base64".to_string())?;
         return Ok((format, der));
+    }
+    Err("no private key PEM block found".to_string())
+}
+
+/// The DER of every `-----BEGIN {label}-----` block in `pem`, in order.
+fn blocks(pem: &str, label: &str) -> Result<Vec<Vec<u8>>, String> {
+    let begin = format!("-----BEGIN {label}-----");
+    let end = format!("-----END {label}-----");
+    let mut out = Vec::new();
+    let mut rest = pem;
+    while let Some(start) = rest.find(&begin) {
+        let body_start = start + begin.len();
+        let Some(len) = rest[body_start..].find(&end) else {
+            return Err(format!("PEM block {label:?} has no END line"));
+        };
+        let b64: String = rest[body_start..body_start + len]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        out.push(decode_standard(&b64).map_err(|_| "PEM body is not valid base64".to_string())?);
+        rest = &rest[body_start + len + end.len()..];
+    }
+    Ok(out)
+}
+
+/// The certificate chain in `pem` as DER, leaf first as written.
+///
+/// # Errors
+/// A message when there is no `CERTIFICATE` block or one is malformed.
+pub fn certificate_chain_der(pem: &str) -> Result<Vec<Vec<u8>>, String> {
+    let chain = blocks(pem, "CERTIFICATE")?;
+    if chain.is_empty() {
+        return Err("no CERTIFICATE PEM block found".to_string());
+    }
+    Ok(chain)
+}
+
+/// The first TLS private key in `pem` as DER: PKCS#8 (`PRIVATE KEY`),
+/// PKCS#1 (`RSA PRIVATE KEY`) or SEC1 (`EC PRIVATE KEY`). `rusty_tls`
+/// detects which from the DER.
+///
+/// # Errors
+/// A message (never key material) when no such block is found or it is
+/// malformed.
+pub fn tls_private_key_der(pem: &str) -> Result<Vec<u8>, String> {
+    for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
+        if let Some(der) = blocks(pem, label)?.into_iter().next() {
+            return Ok(der);
+        }
     }
     Err("no private key PEM block found".to_string())
 }

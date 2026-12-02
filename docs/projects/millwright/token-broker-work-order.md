@@ -10,7 +10,7 @@ One small service that returns a 1 h, one-repo GitHub App installation token to 
 2. Dependencies, all already in the workspace, none new:
    - `rusty_http` + `rusty_serve` (blocking HTTP/1.1 server, one thread per connection, bounded head/body/idle/connections). Chosen over `rusty_axum` (async, heavier) for a 3-route service.
    - `ring` 0.17 (workspace) for RS256 signing: `RsaKeyPair::from_pkcs8` + `RSA_PKCS1_SHA256`. `rusty_rsa` and `rusty_pk` cannot sign (`rusty_rsa` explicitly refuses private-key operations), so signing is new work and must not be hand-rolled. Alternative: vendored `jsonwebtoken` (`rust_crypto`); `ring` is smaller.
-   - `rusty_tls` `TlsAcceptor` (sync) for TLS, wrapped over `rusty_serve`'s transport if it allows, otherwise a platform-provided TLS terminator in front. The builder reports which in the PR; if `rusty_serve` cannot take a TLS stream without changing it, stop and ask (Q76-style gate).
+   - `rusty_tls` `TlsAcceptor` (sync) for TLS, wrapped over `rusty_serve`'s transport if it allows, otherwise a platform-provided TLS terminator in front. The builder reports which in the PR; if `rusty_serve` cannot take a TLS stream without changing it, stop and ask (Q76-style gate). **Resolved (Nano approved the `rusty_serve` change, 2026-12-02):** `rusty_serve` gained `Server::with_accept_wrapper`, and the broker terminates TLS itself through it; an external terminator stays allowed.
    - Client calls to `api.github.com`: `rusty_http` sync client over `rusty_tls` (same ask as Q76 for orch; here it is the broker's own dependency).
    - Config and JSON: use whatever TOML/JSON crates the workspace already pins; list them in the PR. No new third-party crate.
 3. Hostname, host and operator: TBD (Nano). The crate does not need them; deployment does.
@@ -27,10 +27,12 @@ Mint: sign an RS256 JWT (`iat` = now-60 s, `exp` = now+9 min, `iss` = app id), c
 
 Limits: 30 mints per bearer in a sliding hour; 10 live tokens per bearer (live = minted and `expires_at` in the future). Only successful mints count. In memory; a restart resets them (accepted). Kill switch: a file whose existence returns 503 on mints, checked per request.
 
-Config (TOML, mode 0600 checked at start; the process refuses to start on a bad file, missing or unreadable PEM, a bearer with an unknown family, overlapping windows, or an empty repo list):
+Config (TOML, mode 0600 checked at start; the process refuses to start on a bad file, missing or unreadable PEM, only one of `tls_cert_path`/`tls_key_path`, a TLS key that is group- or world-accessible, unreadable, or not matching its certificate, `behind_tls_terminator = true` together with the TLS paths, a bearer with an unknown family, overlapping windows, or an empty repo list):
 ```toml
-listen = "127.0.0.1:8443"   # a non-loopback address is refused unless behind_tls_terminator = true
-behind_tls_terminator = false
+listen = "127.0.0.1:8443"   # a non-loopback address is refused unless TLS is configured or behind_tls_terminator = true
+# tls_cert_path = "/etc/token-broker/tls.crt"   # PEM chain, leaf first; set with tls_key_path or not at all
+# tls_key_path = "/etc/token-broker/tls-key"    # PEM (PKCS#8, PKCS#1 or SEC1), mode 0600 like the App key
+behind_tls_terminator = false   # only for an external terminator; refused together with the tls_* paths
 kill_switch_file = "/etc/token-broker/disabled"
 audit_log = "/var/log/token-broker/audit.jsonl"
 [apps.claude]
@@ -63,6 +65,7 @@ Use an injectable GitHub base URL (config field `github_api`, default `https://a
 - sliding-window hourly cap and live cap with an injected clock; failed mints do not count;
 - bearer window (`valid_from`/`valid_to`) and rotation overlap;
 - startup refusals listed above;
+- TLS: a real TLS mint request to the binary on a non-loopback `listen`, the client trusting only a throwaway self-signed certificate (`tests/tls.rs`); plain HTTP or garbage on the TLS port gets no HTTP answer and does not stop the server; half-configured TLS is refused;
 - audit line for success and refusal; the token and bearer never appear in the audit, stdout or stderr output;
 - audit write failure returns 503 and mints nothing;
 - JWT claims (`iat`, `exp`, `iss`) and RS256 signature verified with the matching public key.

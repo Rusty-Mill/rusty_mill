@@ -1393,3 +1393,138 @@ fn http_token_cap_carries_retry_after() {
     stop.shutdown();
     runner.join().unwrap().unwrap();
 }
+
+// ---- TLS configuration ---------------------------------------------------
+
+/// A throwaway self-signed certificate and its private key, both PEM.
+struct TlsPair {
+    cert: String,
+    key: String,
+}
+
+fn self_signed() -> TlsPair {
+    let dir = tempfile::tempdir().unwrap();
+    let (cert, key) = (dir.path().join("c.pem"), dir.path().join("k.pem"));
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        "-keyout",
+        key.to_str().unwrap(),
+        "-out",
+        cert.to_str().unwrap(),
+    ]);
+    TlsPair {
+        cert: std::fs::read_to_string(cert).unwrap(),
+        key: std::fs::read_to_string(key).unwrap(),
+    }
+}
+
+impl Startup {
+    /// A config with the given extra top-level lines (`{dir}` is the
+    /// startup directory); the TLS files are not written.
+    fn with_lines(&self, lines: &str) -> PathBuf {
+        let lines = lines.replace("{dir}", &self.dir.path().display().to_string());
+        self.config(|t| format!("{lines}\n{t}"))
+    }
+}
+
+const TLS_LINES: &str = "tls_cert_path = \"{dir}/tls.crt\"\ntls_key_path = \"{dir}/tls.pem\"";
+
+#[test]
+fn startup_refuses_half_configured_tls() {
+    let s = Startup::new();
+    for (lines, which) in [
+        ("tls_cert_path = \"/x/tls.crt\"", "cert only"),
+        ("tls_key_path = \"/x/tls.pem\"", "key only"),
+    ] {
+        let err = config::load(&s.with_lines(lines)).err();
+        assert!(
+            matches!(&err, Some(ConfigError::Invalid(m)) if m.contains("together")),
+            "{which}: {err:?}"
+        );
+    }
+    // Both TLS paths and the external-terminator flag contradict.
+    let both = format!("behind_tls_terminator = true\n{TLS_LINES}");
+    let err = config::load(&s.with_lines(&both)).err();
+    assert!(
+        matches!(&err, Some(ConfigError::Invalid(m)) if m.contains("contradicts")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn tls_allows_a_non_loopback_listen_and_the_external_terminator_still_does() {
+    let base = config_text(
+        "http://127.0.0.1:1",
+        Path::new("/tmp"),
+        Path::new("/tmp/k"),
+        &default_bearers(),
+    )
+    .replace("127.0.0.1:0", "0.0.0.0:8443");
+    let err = Config::parse(&base).unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Invalid(m) if m.contains("tls_cert_path")),
+        "{err}"
+    );
+    let tls = format!("tls_cert_path = \"/x/c\"\ntls_key_path = \"/x/k\"\n{base}");
+    let parsed = Config::parse(&tls).unwrap();
+    assert!(!parsed.behind_tls_terminator);
+    assert_eq!(parsed.tls_cert_path.unwrap(), Path::new("/x/c"));
+    let terminator = format!("behind_tls_terminator = true\n{base}");
+    Config::parse(&terminator).unwrap();
+}
+
+#[test]
+fn startup_loads_a_tls_identity_and_refuses_an_unusable_one() {
+    let s = Startup::new();
+    let path = s.with_lines(TLS_LINES);
+    let (crt, tls_key) = (s.dir.path().join("tls.crt"), s.dir.path().join("tls.pem"));
+    // Missing files.
+    assert!(matches!(
+        config::load(&path),
+        Err(ConfigError::Unreadable { .. })
+    ));
+    let pair = self_signed();
+    std::fs::write(&crt, &pair.cert).unwrap();
+    write_private(&tls_key, &pair.key);
+    assert!(config::load(&path).unwrap().tls.is_some());
+
+    // The TLS key obeys the same mode rule as an App key; the certificate
+    // is public and may be world-readable.
+    #[cfg(unix)]
+    {
+        set_mode(&crt, 0o644);
+        assert!(config::load(&path).is_ok());
+        set_mode(&tls_key, 0o640);
+        let err = config::load(&path).err();
+        assert!(
+            matches!(&err, Some(ConfigError::BadMode { path, .. }) if *path == tls_key),
+            "{err:?}"
+        );
+        set_mode(&tls_key, 0o600);
+    }
+
+    // Without the two paths there is no acceptor (this rewrites the config).
+    assert!(config::load(&s.config(|t| t)).unwrap().tls.is_none());
+    let path = s.with_lines(TLS_LINES);
+
+    // Not PEM, no certificate, a key for another certificate.
+    write_private(&tls_key, "not a pem");
+    assert!(matches!(config::load(&path), Err(ConfigError::Tls(_))));
+    write_private(&tls_key, &pair.key);
+    std::fs::write(&crt, "not a pem").unwrap();
+    assert!(matches!(config::load(&path), Err(ConfigError::Tls(_))));
+    std::fs::write(&crt, self_signed().cert).unwrap();
+    let err = config::load(&path).err().expect("mismatched key refused");
+    assert!(matches!(err, ConfigError::Tls(_)), "{err}");
+    assert!(!err.to_string().contains("PRIVATE KEY"));
+}

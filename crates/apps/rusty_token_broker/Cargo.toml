@@ -19,10 +19,12 @@ test-hooks = []
 
 [dependencies]
 # Blocking HTTP/1.1 server (one thread per connection) and framing; the same
-# pair rusty_tick uses. Plain HTTP only: see `server` for the TLS seam.
+# pair rusty_tick uses. TLS terminates in-process through
+# `Server::with_accept_wrapper`; see `server`.
 rusty_http = { workspace = true }
 rusty_serve = { workspace = true }
-# TLS for the client calls to api.github.com.
+# TLS for the client calls to api.github.com, and `TlsAcceptor` for the
+# listener when `tls_cert_path`/`tls_key_path` are set.
 rusty_tls = { workspace = true }
 # RS256 signing (RsaKeyPair + RSA_PKCS1_SHA256), SHA-256 and constant-time compare.
 ring = { workspace = true }
@@ -37,5 +39,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# `CertificateDer` for `TrustPolicy::PinnedAnchors` in `tests/tls.rs`.
+rustls = { workspace = true }
 # Turns on `test-hooks` for the binary built by `tests/binary.rs`.
 rusty_token_broker = { path = ".", features = ["test-hooks"] }

@@ -25,8 +25,18 @@ fn main() -> ExitCode {
 fn run(path: &std::path::Path) -> Result<(), String> {
     let loaded = config::load(path).map_err(|e| e.to_string())?;
     let addr = loaded.config.listen;
+    let loaded_tls = loaded.tls.clone();
     let broker = build_broker(loaded)?;
-    let server = server::bind(broker, addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let scheme = if loaded_tls.is_some() {
+        "https"
+    } else {
+        "http"
+    };
+    let server = match loaded_tls {
+        Some(acceptor) => server::bind_tls(broker, addr, acceptor),
+        None => server::bind(broker, addr),
+    }
+    .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let bound = server.local_addr().map_err(|e| e.to_string())?;
     let handle = server.shutdown_handle().map_err(|e| e.to_string())?;
     signal::install();
@@ -37,7 +47,7 @@ fn run(path: &std::path::Path) -> Result<(), String> {
         }
         watcher.shutdown();
     });
-    println!("rusty_token_broker listening on http://{bound}");
+    println!("rusty_token_broker listening on {scheme}://{bound}");
     server.run().map_err(|e| e.to_string())?;
     if !handle.wait_idle(DRAIN) {
         return Err("in-flight requests did not finish before the drain deadline".to_string());

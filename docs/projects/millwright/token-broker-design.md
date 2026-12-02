@@ -59,7 +59,7 @@ One JSON line per mint or refusal: time, bearer name, repo, `agent` label, resul
 Broker unreachable or erroring: the client helper fails closed (no token, no push). The session falls back to option a (comment only). This is discipline only: the broker cannot stop the GitHub MCP tools acting as `baileyrd`. Pushing as `baileyrd` needs Nano's per-session OK, labelled in the PR body.
 
 ## Reachability and TLS
-Needs a public hostname on the cloud environment's network allowlist (ask-first). `rusty_tls` has a server side (`TlsAcceptor`, sync; an async adapter behind the `rusty-tokio` feature), so the broker can terminate TLS itself with no reverse proxy, subject to the same ask-first dependency gate as Q76. The work order picks that or a platform-provided TLS and names the component; no extra hop to operate.
+Needs a public hostname on the cloud environment's network allowlist (ask-first). `rusty_tls` has a server side (`TlsAcceptor`, sync; an async adapter behind the `rusty-tokio` feature), so the broker can terminate TLS itself with no reverse proxy, subject to the same ask-first dependency gate as Q76. The broker does: `rusty_serve::Server::with_accept_wrapper` wraps each accepted socket in `rusty_tls::TlsAcceptor` (config `tls_cert_path`, `tls_key_path`); an external terminator (`behind_tls_terminator`) stays allowed. No extra hop to operate.
 
 ## Work order carries (not decided here)
 Config file format and validation, request check order and `bad_request` rules, rate-limit algorithm, GitHub JWT claims and mint mapping, error-to-client-action table, audit schema, client helper interface and bot author identity, crate name and dependency list, deployment, test assertions with an injectable fake GitHub URL.

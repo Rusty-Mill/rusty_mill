@@ -11544,6 +11544,7 @@ version = "0.0.1"
 dependencies = [
  "libc",
  "ring",
+ "rustls",
  "rusty_base64",
  "rusty_hex",
  "rusty_http",
