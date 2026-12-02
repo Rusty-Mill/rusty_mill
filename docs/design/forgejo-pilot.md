@@ -63,13 +63,45 @@ of the pilot, not an assumption.
 ## Pilot repository
 
 **rusty_mill itself, as a shadow mirror**, not a smaller repo. A small repo would not
-show the queue wait and ejection behaviour Nano wants fixed. The shadow:
+show the queue wait and ejection behaviour Nano wants fixed.
 
-1. Forgejo pull-mirrors `Rusty-Mill/rusty_mill` `main`.
-2. A bridge script (read-only GitHub token) copies each open PR head to the mirror as a
-   branch and opens a matching Forgejo PR. It never writes to GitHub.
-3. When a PR merges on GitHub, the bridge closes its Forgejo copy; the queue result there
-   is recorded, not acted on.
+### Refs: canonical and shadow kept apart
+
+- `github/main` is a read-only mirror of GitHub `main`. Nothing on Forgejo writes to it.
+- `shadow/main` is the shadow queue's target. It is disposable: whenever GitHub `main`
+  moves, the bridge resets `shadow/main` to the new `github/main`, so a PR that landed
+  on Forgejo but not yet on GitHub never leaks into later shadow entries.
+- Every shadow queue run records its base SHA, the PR head SHA and the resulting tree.
+
+### Cohort: the same queue arrivals on both forges
+
+The unit of comparison is a **queue entry**, keyed by PR number and head SHA, not an open
+PR. Drafts and PRs that never enter GitHub's queue are not copied.
+
+1. The bridge polls GitHub's merge queue (read-only API) and sees each enqueue event.
+2. At that moment it pushes the same head SHA to Forgejo and enqueues it on the shadow
+   queue, so arrival times and order match GitHub's.
+3. It records every outcome on both sides: merged, ejected (with the failing job),
+   withdrawn, superseded by a new head, or unfinished when the window closes. Nothing
+   is dropped because it never merged.
+4. A pair counts toward the comparison only when both sides tested the same head on the
+   same base SHA. Mismatched pairs are counted and reported, not compared.
+
+The bridge never writes to GitHub and acts on nothing it learns from Forgejo.
+
+### Credential boundary
+
+PR code from the shadow queue runs on BaileyAi, so the runner gets nothing worth taking:
+
+- Jobs run in a fresh rootless Podman container each (ephemeral runner), as a dedicated
+  `forgejo-ci` user that has no GitHub credentials, no SSH keys and no tailnet login.
+- No host paths are mounted except the build-cache volume, which holds no secrets.
+- Job containers get no route to the tailnet or to other host services (Let Em Loose,
+  the board inbox, Ollama); outbound is limited to the package registries the build
+  needs.
+- The bridge runs as its own user and holds the only GitHub credential: a fine-grained,
+  read-only token scoped to rusty_mill. The queue's Forgejo write token lives only with
+  the queue service. Neither is visible to jobs.
 
 ## Porting the workflows
 
@@ -119,18 +151,29 @@ for it before anything else.
 
 ## Pass marks
 
-Measured over the same PRs on both forges for 14 days, against GitHub's figures for that
-window:
+Measured over the paired queue entries above for 14 days. The shadow runs Linux only, so
+GitHub is measured the same way for the comparison:
 
-| Measure | Pass |
+- GitHub's figures for the thresholds use only its Linux gate jobs: Linux check time, and
+  ejections caused by a Linux job. Ejections caused by Windows or macOS jobs are excluded.
+- The shadow uses the same `ci_plan.py` rules, including its reuse of an earlier green
+  Linux run. Check time compares only entries where Linux actually ran on both sides.
+- GitHub's full queue figures (all platforms) are reported next to them for context. The
+  pilot cannot claim a full-queue improvement from Linux-only numbers.
+
+| Measure (matched Linux, paired entries) | Pass |
 |---|---|
 | Queue wait (enqueue to merge-test start), p90 | ≤ 50% of GitHub's |
-| Gate check time (Linux jobs), median | ≤ 70% of GitHub's |
-| Conflict and flake ejections per merged PR | ≤ GitHub's |
+| Gate check time, median | ≤ 70% of GitHub's |
+| Linux-caused conflict and flake ejections per entry | ≤ GitHub's |
 | BaileyAi impact | No Let Em Loose or benchmark run delayed; slice limits never hit OOM |
 | Operations | Under 1 hour a week of upkeep; one Forgejo 15.0.x patch upgrade done |
 
 If check time passes but queue wait does not, the speed comes from the host, not the forge.
+
+**Stop gates.** The runner is stopped at once, and the pilot paused for Nano, if a Let Em
+Loose or benchmark run is delayed, a slice hits OOM, the cache directory passes 200 GB, or
+any write to GitHub from the pilot is seen.
 
 ## Rollback
 
@@ -149,3 +192,8 @@ on BaileyAi), the bridge script, the workflow copy, and a daily comparison check
 only, GitHub stays canonical), or stop here?** Recommendation: run it. It answers the
 speed question on real PRs at no risk to the current flow, and its numbers decide whether
 any move is worth the cloud-agent and Windows blockers above.
+
+**Decided 2026-12-02:** Nano chose "Run the shadow pilot" (decision card in the card #1672
+project thread). That authorises the pilot as written here and nothing more: each setup
+step is a numbered bash step Nano runs on BaileyAi himself, no GitHub setting changes, and
+any widening (Windows runner, more job slots, writes to GitHub) goes back to him first.
