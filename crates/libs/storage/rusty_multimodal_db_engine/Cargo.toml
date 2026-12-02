@@ -34,8 +34,15 @@ name = "fulltext_prefix"
 harness = false
 
 [[bench]]
-# Design review Tranche 5: the engine against SQLite at matched durability.
+# Design review Tranche 5: the engine against SQLite at matched durability;
+# also the write-side harness for paged-records gate PAGED-G1.
 name = "vs_sqlite"
+harness = false
+
+[[bench]]
+# Map-layout baselines for paged-records gates PAGED-G2 to G4 (design section 12,
+# docs/design/paged-records/gates.md in rusty_multimodal_db).
+name = "paged_gates"
 harness = false
 
 [dev-dependencies]
