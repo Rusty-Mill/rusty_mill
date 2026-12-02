@@ -11,7 +11,7 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   intent line has accepted tests, which diffs make up the seed commit,
   and which collected test proves which claim. Nothing runs them yet.
 - Known limitations: no command yet; it waits on how orch reads a
-  task's protected paths (Q83).
+  task's protected paths (Q87).
 
 ## lens intent
 **2026-11-30**
