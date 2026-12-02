@@ -29,7 +29,8 @@ Limits: 30 mints per bearer in a sliding hour; 10 live tokens per bearer (live =
 
 Config (TOML, mode 0600 checked at start; the process refuses to start on a bad file, missing or unreadable PEM, a bearer with an unknown family, overlapping windows, or an empty repo list):
 ```toml
-listen = "0.0.0.0:8443"
+listen = "127.0.0.1:8443"   # a non-loopback address is refused unless behind_tls_terminator = true
+behind_tls_terminator = false
 kill_switch_file = "/etc/token-broker/disabled"
 audit_log = "/var/log/token-broker/audit.jsonl"
 [apps.claude]

@@ -296,7 +296,12 @@ impl Broker {
 /// so does any failure to find out (a stat error other than not-found), so
 /// an unreadable path never fails open.
 pub fn kill_switch_engaged(path: &std::path::Path) -> bool {
-    path.try_exists().unwrap_or(true)
+    // `symlink_metadata` does not follow links, so a dangling symlink at the
+    // path still counts as present.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 fn known<'a>(bearer: &'a Bearer, request: Option<&'a TokenRequest>) -> Subject<'a> {
