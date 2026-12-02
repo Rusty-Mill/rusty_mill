@@ -485,11 +485,11 @@ pub fn open_in_editor(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // `start` is a cmd builtin; the empty quoted arg is its title slot.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(path)
-            .spawn()
-            .map(drop)
+        // CREATE_NO_WINDOW: a caller with no console (`rusty-mux-gui`)
+        // would otherwise see one open for cmd (D447).
+        let mut cmd = std::process::Command::new("cmd");
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        cmd.args(["/C", "start", ""]).arg(path).spawn().map(drop)
     }
     #[cfg(target_os = "macos")]
     {

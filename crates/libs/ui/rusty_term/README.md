@@ -86,6 +86,14 @@ after `--`; other window flags (`--title`, `--maximized`, `--fullscreen`,
 local mode that ran shells inside the window is retired (term ROADMAP
 question 1).
 
+On Windows, `rusty_term` is a console program, so starting it from a shortcut
+or Explorer shows a console while it waits for the window. For a window with no
+console, start `rusty-mux-gui.exe` (a release build) directly; it takes `--cwd`
+and `-- <program>`, not `--starting-directory` or `-e`. A terminal does not wait
+for it, though its messages still print there. Started with no terminal, it
+shows only fatal errors, in a message box: a mistyped config setting falls back
+to its default without a word.
+
 ```sh
 # Native window, CPU renderer (builds rusty-mux-gui and the server too).
 cargo build -p rusty_mux_gui -p rusty_mux_server && cargo run -- --gui
