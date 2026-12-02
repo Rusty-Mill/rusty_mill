@@ -1,6 +1,6 @@
 # Design note: GitHub App token broker for cloud agents (v3)
 
-**Status:** v3, approved by Nano 2026-12-02 (DECISIONS.md `token-broker-approved`; Let Em Loose `D344`). Hostname, host operator and the dependency list are open. Not built.
+**Status:** v3, approved by Nano 2026-12-02 (DECISIONS.md `token-broker-approved`; Let Em Loose `D345`). Hostname, host operator and the dependency list are open. Not built.
 
 ## Summary
 A small service on its own host holds a GitHub App private key. A cloud agent session asks it for a 1-hour installation token scoped to one repo, so the session's `git push` and PRs are authored by the App bot instead of `baileyrd` (Nano's own account, which cloud sessions use today).

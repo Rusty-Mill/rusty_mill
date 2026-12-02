@@ -310,7 +310,7 @@ Precise contracts used by this guide:
 | D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
 | D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 | D339 | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
-| D344 | Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check | [stated] 2026-12-02 (general) |
+| D345 | Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check | [stated] 2026-12-02 (general) |
 | D340 | #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h | [stated] 2026-12-02 (1412) |
 | D341 | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
@@ -3233,7 +3233,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Key.** lel:1456:profile-set-read
 **Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D338 item 4; closes Q87. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.
 
-## D344. Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check
+## D345. Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check
 
 **Decision.** Nano approved the GitHub App token broker design note v3 (Millwright G1/O2).
 1. **Placement.** A separate small service on its own host. Not inside `rusty_orch`, the BBP host or the Mill Board server.
