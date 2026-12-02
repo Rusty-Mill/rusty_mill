@@ -192,7 +192,7 @@ fn admission_scratch(task: &str) -> String {
     format!("admit-{}-{}-{n}", &id[..16], std::process::id())
 }
 
-/// Does the admission gate apply (D~lel:1456:admission-gate-scope)? Only
+/// Does the admission gate apply (D344)? Only
 /// with a `survey` entry configured, and only to a claim outside the
 /// `tests` domain: seed work builds the tests themselves.
 pub fn gated(config: &LensConfig, domains: &[String]) -> bool {

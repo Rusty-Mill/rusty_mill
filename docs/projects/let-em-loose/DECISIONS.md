@@ -314,7 +314,7 @@ Precise contracts used by this guide:
 | D341 | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
-| D~lel:1456:admission-gate-scope | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
+| D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3282,7 +3282,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Key.** lel:1456:seal-shell-reads
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5e questions. Addendum C-R8 and § Protected test paths; D96, D97, D119, D216, D304-D306. Items 1 and 2 amended 2026-11-30 after the builder found `state.human` and older candidates unreachable through orch's reads. Item 1 re-amended 2026-11-30 after the builder found that human drops are `ClaimDecided` events (`rusty_bbp` `claims_engine.rs` `decide`), not `decision` messages; `history.rs` `Rule::Human`, D216. Item 4 amended 2026-11-30 after the builder found `SandboxSpec::new` needs the cwd inside a write root.
 
-## D~lel:1456:admission-gate-scope. #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline
+## D344. #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline
 
 **Decision.** Build detail inside D304 and D338.
 1. **Scope.** The gate in `rusty_orch builder` applies only when the lens config has a `survey` entry, and only to builders on claims outside the `tests` domain.
