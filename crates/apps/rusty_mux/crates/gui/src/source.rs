@@ -1662,7 +1662,7 @@ struct Block {
     workspace: bool,
     status: bool,
     /// The tree may ask which block changed what (`WORKSPACE_ATTRIBUTION`,
-    /// unless `RUSTY_MUX_ATTRIBUTION=off`; gui-design D102).
+    /// unless `RUSTY_MUX_ATTRIBUTION=off`; gui-design D108).
     attributed: bool,
     /// Told whether this client holds the lease, after each change to it,
     /// while an explorer tree is open on the block.

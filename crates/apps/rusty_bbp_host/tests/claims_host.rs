@@ -1062,6 +1062,67 @@ fn a_red_base_refuses_the_open_and_writes_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1456: `--baseline-skip` leaves red seed profiles out of the base run,
+/// so the open goes ahead, and the stored baseline lists them.
+#[test]
+fn a_skipped_seed_profile_lets_a_red_by_design_base_open() {
+    let dir = tempdir("base-skip");
+    let (repo, _) = repo(&dir);
+    std::fs::create_dir_all(repo.join("tests/frozen")).unwrap();
+    std::fs::write(repo.join("tests/frozen/x.sh"), "exit 1\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "seed"]);
+    let base = rusty_bbp_host::baseline::resolve(&repo, "main").unwrap();
+    let mut set = profiles();
+    set.profiles = vec![
+        rusty_bbp_host::profiles::Profile {
+            name: "build-tests".into(),
+            program: "sh".into(),
+            args: vec!["-c".into(), "true".into()],
+        },
+        rusty_bbp_host::profiles::Profile {
+            name: "suite:intent-x".into(),
+            program: "sh".into(),
+            args: vec!["tests/frozen/x.sh".into()],
+        },
+    ];
+    set.protected = vec!["tests/frozen/**".into()];
+    let all = runner::isolated_baseline(&Unconfined, &set, None, &repo, &dir.join("w0"), &base)
+        .expect("ran");
+    assert!(!all.green(), "the seed test is red at the base");
+    let (run, skipped) = rusty_bbp_host::baseline::skip(&set, "suite:intent*").unwrap();
+    let b = runner::isolated_baseline(&Unconfined, &run, None, &repo, &dir.join("w1"), &base)
+        .expect("ran");
+    let b = rusty_bbp_host::baseline::Baseline { skipped, ..b };
+    assert!(b.green(), "{b:?}");
+    let opened = admin::open_claims_task(
+        &dir,
+        &task(),
+        "local",
+        b"Make the flag say ok.",
+        &PrincipalId("human".into()),
+        &set,
+        None,
+        vec![lens("a", 0), lens("b", 1)],
+        ClaimsConfig::default(),
+        Some(&b),
+        || Ok(()),
+    )
+    .expect("open");
+    assert!(!matches!(opened, Response::Rejected(_)), "{opened:?}");
+    let stored = std::fs::read_to_string(rusty_bbp_host::baseline::path(&dir, &task())).unwrap();
+    assert!(
+        stored.contains("\"skipped\":[\"suite:intent-x\"]"),
+        "{stored}"
+    );
+    assert_eq!(
+        rusty_bbp_host::profiles::pinned_base(&dir, &task()).unwrap(),
+        Some(base),
+        "the frozen set keeps every profile and pins the base"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Counts every execution it is asked for and runs none.
 #[derive(Default)]
 struct Counting(std::cell::Cell<u32>);

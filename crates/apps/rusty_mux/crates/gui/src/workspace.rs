@@ -65,7 +65,7 @@ pub struct Answers {
     /// The marks and stat calls (`WORKSPACE_STATUS`).
     pub status: bool,
     /// `terminal.workspace-touched-by` may be asked (`WORKSPACE_ATTRIBUTION`
-    /// granted and `RUSTY_MUX_ATTRIBUTION` not `off`; gui-design D102).
+    /// granted and `RUSTY_MUX_ATTRIBUTION` not `off`; gui-design D108).
     pub attributed: bool,
 }
 
@@ -224,7 +224,7 @@ impl Workspace {
                 // with attribution on, `-touched-by` is then asked once.
                 (Which::Touched, Err(_)) => ex.touched_refused(),
                 (Which::TouchedBy, Ok(text)) => ex.load_touched_by(&text),
-                // Its refusal is a plain miss: no marks, nothing said (D102).
+                // Its refusal is a plain miss: no marks, nothing said (D108).
                 (Which::TouchedBy, Err(_)) => {}
                 (Which::Stat, Ok(text)) => ex.load_stat(Some(&text)),
                 (Which::Stat, Err(_)) => ex.load_stat(None),

@@ -90,7 +90,7 @@ impl ExplorerUi {
     }
 
     /// The source's newest snapshot; whether it was for the open block.
-    /// Its note becomes leading lines that scroll with the rows (D102).
+    /// Its note becomes leading lines that scroll with the rows (D108).
     pub(crate) fn set(&mut self, key: u64, mut snapshot: Snapshot) -> bool {
         if let Some(note) = snapshot.note.take() {
             let room = WIDTH - 2.0 * (BORDER + PAD);
@@ -346,7 +346,7 @@ fn paint_rows(
 fn paint_row(out: &mut Pixmap, row: &Row, r: Rect, (c, s): (&Chrome, f32), font: &mut UiText) {
     let mid = r.y + r.h / 2.0;
     if row.note {
-        // The state style (D99, D102): slate, 12 px regular, padded 0 12.
+        // The state style (D99, D108): slate, 12 px regular, padded 0 12.
         let px = SMALL_PX * s;
         let base = mid + font.centre_drop(px);
         let x = r.x + PAD * s;

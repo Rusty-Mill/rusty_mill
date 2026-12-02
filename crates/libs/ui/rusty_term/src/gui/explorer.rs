@@ -19,7 +19,7 @@ pub struct Row {
     /// A cut-listing summary, such as "3 not shown": drawn quiet, never selected.
     pub summary: bool,
     /// One wrapped line of the snapshot's note, which the view puts above
-    /// the rows: drawn in the state style, never selected (gui-design D102).
+    /// the rows: drawn in the state style, never selected (gui-design D108).
     pub note: bool,
 }
 
@@ -74,7 +74,7 @@ pub struct Snapshot {
     /// Size and age of the selected row, when the server tells them.
     pub footer: Option<String>,
     /// Said above the rows while the marks are attributed ones (gui-design
-    /// D102); the view wraps it into leading [`Row::note`] lines.
+    /// D108); the view wraps it into leading [`Row::note`] lines.
     pub note: Option<String>,
 }
 
