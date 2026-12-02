@@ -41,3 +41,7 @@ async-stream = { workspace = true }
 rusty_tokio = { workspace = true }
 thiserror = "2"
 rusty_log = { workspace = true }
+
+# O_NONBLOCK, so opening a key file that turned out to be a FIFO cannot hang.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

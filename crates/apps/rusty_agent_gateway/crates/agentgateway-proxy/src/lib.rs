@@ -53,6 +53,16 @@ pub enum ProxyError {
     /// A `dynamic` backend's `target` will not compile.
     #[error(transparent)]
     Target(#[from] TargetError),
+
+    /// `backendAuth.keyFile` names a key only an `ai` backend can read.
+    #[error(
+        "{at}.backendAuth: `keyFile` is for `ai` backends only; a `host` route takes a `key` \
+         or `passthrough`"
+    )]
+    KeyFile {
+        /// Where in the configuration it came from.
+        at: String,
+    },
 }
 
 /// Where a route sends a request.
@@ -131,6 +141,9 @@ impl HostProxy {
 
     /// Everything both constructors share: the policies applied per request.
     fn build(destination: Destination, policies: &Policies, at: &str) -> Result<Self, ProxyError> {
+        if let Some(BackendAuth::KeyFile(_)) = policies.backend_auth {
+            return Err(ProxyError::KeyFile { at: at.to_string() });
+        }
         let rewrite = match policies.url_rewrite.as_ref() {
             Some(rewrite) => Some(Rewrite::new(rewrite, &format!("{at}.urlRewrite"))?),
             None => None,

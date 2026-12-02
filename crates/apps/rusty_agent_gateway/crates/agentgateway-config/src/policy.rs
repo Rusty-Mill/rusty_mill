@@ -1029,7 +1029,28 @@ one_of_enum! {
         "key" => Key(String),
         /// Forward the client's own `Authorization` header unchanged.
         "passthrough" => Passthrough(bool),
+        /// A key read from a file and read again when a change to the file is
+        /// detected, so a login another program updates is picked up without
+        /// a restart. The gateway never refreshes it or checks it is valid.
+        /// `ai` backends only.
+        "keyFile" => KeyFile(KeyFile),
     }
+}
+
+/// Where a [`BackendAuth::KeyFile`] key lives.
+///
+/// Holds only where to look, never the key, so printing or serialising it
+/// is safe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyFile {
+    /// Absolute path of the file. No `~` or variable expansion.
+    pub path: std::path::PathBuf,
+
+    /// RFC 6901 pointer to a string in the file, read as JSON, such as
+    /// `/claudeAiOauth/accessToken`. Absent: the whole file, trimmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_pointer: Option<String>,
 }
 
 /// Request and backend timeouts.
