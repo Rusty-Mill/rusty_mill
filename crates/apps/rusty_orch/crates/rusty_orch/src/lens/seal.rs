@@ -210,41 +210,75 @@ pub fn gated(config: &LensConfig, domains: &[String]) -> bool {
 ///
 /// `intent_unsealed: …` with the reason, or the recomputed seal's failures.
 pub fn admission(o: &Options, config: &LensConfig, base: &str, brief: &str) -> Result<(), String> {
-    let unsealed = |why: String| format!("intent_unsealed: {why}");
-    let baseline = profile_set(&o.bbp, &o.dir, &o.task)?
-        .baseline
-        .ok_or_else(|| unsealed(format!("task {} pins no baseline", o.task)))?;
-    if base != baseline {
-        return Err(unsealed(format!(
-            "the builder's base {base} is not the task's pinned baseline {baseline}"
-        )));
-    }
+    let baseline = profile_set(&o.bbp, &o.dir, &o.task)?.baseline;
     let repo = Repo::open(&o.repo)?;
-    let seed = seed_of(&repo, &baseline)?;
-    let task = seed
-        .task
-        .clone()
-        .ok_or_else(|| unsealed(format!("baseline {baseline} has no Seed-Task trailer")))?;
-    let seed_task = Options {
-        task: task.clone(),
-        bbp: o.bbp.clone(),
-        dir: o.dir.clone(),
-        config: o.config.clone(),
-        repo: o.repo.clone(),
-        state: o.state.clone(),
+    let reseal = |task: &str| {
+        let seed_task = Options {
+            task: task.to_owned(),
+            bbp: o.bbp.clone(),
+            dir: o.dir.clone(),
+            config: o.config.clone(),
+            repo: o.repo.clone(),
+            state: o.state.clone(),
+        };
+        recompute(&seed_task, config, &admission_scratch(&o.task))
     };
-    let sealed = recompute(&seed_task, config, &admission_scratch(&o.task)).map_err(|e| {
-        unsealed(format!(
-            "seed task {task} does not seal (a closed seed task can't be read): {e}"
-        ))
-    })?;
-    if seed.tree != sealed.tree || seed.parents != [sealed.seal.plan.baseline.clone()] {
-        return Err(unsealed(format!(
-            "baseline {baseline} is not the tree seed task {task} seals to on {}",
-            sealed.seal.plan.baseline
-        )));
+    let gate = Gate {
+        task: &o.task,
+        base,
+        baseline: baseline.as_deref(),
+        brief,
+    };
+    gate.admit(|c| seed_of(&repo, c), reseal)
+}
+
+/// What admission decides on, with its two reads (the seed commit and the
+/// seed task's recompute) passed to [`Gate::admit`].
+struct Gate<'a> {
+    /// The real task.
+    task: &'a str,
+    /// The commit the builder will work on.
+    base: &'a str,
+    /// The real task's pinned baseline.
+    baseline: Option<&'a str>,
+    /// The real task's current brief.
+    brief: &'a str,
+}
+
+impl Gate<'_> {
+    fn admit(
+        &self,
+        seed_of: impl FnOnce(&str) -> Result<SeedCommit, String>,
+        reseal: impl FnOnce(&str) -> Result<Sealed, String>,
+    ) -> Result<(), String> {
+        let unsealed = |why: String| format!("intent_unsealed: {why}");
+        let baseline = self
+            .baseline
+            .ok_or_else(|| unsealed(format!("task {} pins no baseline", self.task)))?;
+        if self.base != baseline {
+            return Err(unsealed(format!(
+                "the builder's base {} is not the task's pinned baseline {baseline}",
+                self.base
+            )));
+        }
+        let seed = seed_of(baseline)?;
+        let task = seed
+            .task
+            .clone()
+            .ok_or_else(|| unsealed(format!("baseline {baseline} has no Seed-Task trailer")))?;
+        let sealed = reseal(&task).map_err(|e| {
+            unsealed(format!(
+                "seed task {task} does not seal (a closed seed task can't be read): {e}"
+            ))
+        })?;
+        if seed.tree != sealed.tree || seed.parents != [sealed.seal.plan.baseline.clone()] {
+            return Err(unsealed(format!(
+                "baseline {baseline} is not the tree seed task {task} seals to on {}",
+                sealed.seal.plan.baseline
+            )));
+        }
+        intent_sealed(&sealed.seal, self.brief).map_err(unsealed)
     }
-    intent_sealed(&sealed.seal, brief).map_err(unsealed)
 }
 
 /// Is `brief` the sealed intent: the same text, or the same line keys in
@@ -1362,6 +1396,90 @@ mod tests {
             e.contains("added [\"always/keeps no copy\"]; removed [\"always/keeps every copy\"]"),
             "{e}"
         );
+    }
+
+    fn gate<'a>(base: &'a str, baseline: Option<&'a str>, brief: &'a str) -> Gate<'a> {
+        Gate {
+            task: "real",
+            base,
+            baseline,
+            brief,
+        }
+    }
+
+    /// #2049 review: the whole gate, with its two reads stubbed by a real
+    /// seed commit and a real recompute of the seed task.
+    #[test]
+    fn admission_admits_only_the_sealed_seed_commit_and_intent() {
+        let (root, base) = repo("admit");
+        let repo = Repo::open(&root.join("repo")).unwrap();
+        let fz = frozen(&base);
+        let sealing = Sealing {
+            repo: &repo,
+            root: &root.join("state/seal/admit"),
+            baseline: &base,
+            frozen: &fz,
+            brief: BRIEF,
+        };
+        let names = Names {
+            runs: Cell::new(0),
+            dirty: false,
+        };
+        let reseal = |task: &str| {
+            assert_eq!(task, "seed-a", "the trailer's task is resealed");
+            sealing.seal(&board(&base), &names)
+        };
+        let tree = reseal("seed-a").unwrap().tree;
+        let seed = seed_commit(&repo, "seed-a", &tree, &base).unwrap();
+        let read = |c: &str| seed_of(&repo, c);
+        assert_eq!(gate(&seed, Some(&seed), BRIEF).admit(read, reseal), Ok(()));
+        let refused = |g: Gate<'_>, reseal_ok: bool, want: &str| {
+            let e = match reseal_ok {
+                true => g.admit(read, reseal),
+                false => g.admit(read, |_| Err("no such task".to_owned())),
+            }
+            .unwrap_err();
+            assert!(
+                e.starts_with("intent_unsealed: ") && e.contains(want),
+                "{want:?} not in {e}"
+            );
+        };
+        refused(gate(&seed, None, BRIEF), true, "pins no baseline");
+        refused(
+            gate(&base, Some(&seed), BRIEF),
+            true,
+            "is not the task's pinned baseline",
+        );
+        refused(
+            gate(&base, Some(&base), BRIEF),
+            true,
+            "has no Seed-Task trailer",
+        );
+        refused(gate(&seed, Some(&seed), BRIEF), false, "does not seal");
+        let base_tree = git_ok(
+            &root.join("repo"),
+            &["rev-parse", &format!("{base}^{{tree}}")],
+        );
+        let wrong_tree = &seed_commit(&repo, "seed-a-tree", &base_tree, &base).unwrap();
+        let wrong_parent = &seed_commit(&repo, "seed-a-parent", &tree, &seed).unwrap();
+        for (commit, task) in [
+            (&wrong_tree, "seed-a-tree"),
+            (&wrong_parent, "seed-a-parent"),
+        ] {
+            let e = gate(commit, Some(commit), BRIEF)
+                .admit(read, |t: &str| {
+                    assert_eq!(t, task);
+                    sealing.seal(&board(&base), &names)
+                })
+                .unwrap_err();
+            assert!(e.contains("is not the tree seed task"), "{e}");
+        }
+        refused(
+            gate(&seed, Some(&seed), "always:\n  - keeps no copy\n"),
+            true,
+            "differ from the sealed intent",
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
