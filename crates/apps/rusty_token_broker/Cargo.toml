@@ -1,0 +1,41 @@
+[package]
+name = "rusty_token_broker"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+description = "GitHub App installation-token broker for cloud agent sessions (Millwright token-broker v1)"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[features]
+# Lets the TOML `github_api` field through in a non-test build, so the
+# binary can be run against a fake GitHub by `tests/binary.rs`. Never enable
+# it in a deployed build: it lets the config redirect the App JWT.
+test-hooks = []
+
+[dependencies]
+# Blocking HTTP/1.1 server (one thread per connection) and framing; the same
+# pair rusty_tick uses. Plain HTTP only: see `server` for the TLS seam.
+rusty_http = { workspace = true }
+rusty_serve = { workspace = true }
+# TLS for the client calls to api.github.com.
+rusty_tls = { workspace = true }
+# RS256 signing (RsaKeyPair + RSA_PKCS1_SHA256), SHA-256 and constant-time compare.
+ring = { workspace = true }
+rusty_base64 = { workspace = true }
+rusty_hex = { workspace = true }
+rusty_time = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+# One signal handler (SIGTERM drain) in `signal`; the only unsafe in the crate.
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+# Turns on `test-hooks` for the binary built by `tests/binary.rs`.
+rusty_token_broker = { path = ".", features = ["test-hooks"] }
