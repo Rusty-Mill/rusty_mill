@@ -472,7 +472,7 @@ fn paint_inbox(
     // so the decision an action would target is always on screen.
     let step = (CARD_H + 8.0) * s;
     let room_h = r.y + r.h - y - 24.0 * s;
-    let cap = ((room_h / step).floor() as usize).max(1);
+    let cap = (room_h / step).floor().max(0.0) as usize;
     let at = items
         .iter()
         .position(|i| Some(i.id.as_str()) == selected)
@@ -497,7 +497,7 @@ fn paint_inbox(
         rows.push((card, i));
         y += step;
     }
-    if items.len() > last - first {
+    if cap > 0 && items.len() > last - first {
         let spx = SMALL_PX * s;
         let more = format!("{}-{} of {}", first + 1, last, items.len());
         let width = font.width(&more, Weight::Regular, spx);
@@ -665,7 +665,7 @@ mod tests {
             &mut font,
             (1400.0, 240.0),
         );
-        assert!(!p.rows.is_empty());
+        assert_eq!(p.pixmap.height, 146, "painted without underflow");
     }
 
     #[test]
@@ -687,6 +687,24 @@ mod tests {
         let p = paint(&tab, None, (&chrome(), 1.0), &mut font, (1400.0, 400.0));
         assert!(p.rows.len() < n, "the view is too short for every card");
         assert!(p.rows.iter().any(|&(_, i)| i == at));
+    }
+
+    #[test]
+    fn short_views_keep_every_hit_row_inside_the_pixmap() {
+        let Some(mut font) = UiText::embedded() else {
+            return;
+        };
+        for height in [240.0, 180.0, 120.0] {
+            let p = paint(&tab(), None, (&chrome(), 1.0), &mut font, (1400.0, height));
+            let h = p.pixmap.height as f32;
+            for (r, _) in &p.rows {
+                assert!(
+                    r.y >= 0.0 && r.y + r.h <= h,
+                    "{height}: {} > {h}",
+                    r.y + r.h
+                );
+            }
+        }
     }
 
     #[test]
