@@ -302,7 +302,7 @@ Precise contracts used by this guide:
 | D329 | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
 | D330 | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
 | D331 | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
-| D332 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
+| D~lel:1456:seal-output-and-admission | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3100,7 +3100,7 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Key.** lel:1456:baseline-skip-matching
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5 build question 2. D303, D304; `rusty_bbp_host/src/baseline.rs`, `profiles.rs`.
 
-## D332. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
+## D~lel:1456:seal-output-and-admission. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
 
 **Decision.** Build detail inside D304 to D306.
 1. `lens seal` prints the seal report and manifest as JSON and stores nothing in orch-store or BBP. The seed commit carries the seed task id as a trailer (D306). Every later check (design-builder admission, a re-seed's parent) recomputes the seal from that task's BBP log.
