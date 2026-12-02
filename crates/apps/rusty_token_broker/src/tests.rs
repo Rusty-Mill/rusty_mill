@@ -115,6 +115,12 @@ enum Behaviour {
     Garbage,
     /// Accept and say nothing for this long.
     Hang(Duration),
+    /// A chunked 201 whose decoded body is over the 64 KiB response limit.
+    ChunkedOversize,
+    /// A chunked 201 whose chunk-size line holds this text.
+    BadChunk(String),
+    /// A response head whose status line holds this text.
+    BadHead(String),
 }
 
 #[derive(Clone)]
@@ -183,6 +189,9 @@ fn serve_fake(
     counter: &AtomicUsize,
     clock: &FakeClock,
 ) {
+    let Ok(mut raw) = stream.try_clone() else {
+        return;
+    };
     let mut t = SyncTransport::new(stream);
     let Ok(head) = t.read_request_head(16 * 1024) else {
         return;
@@ -218,6 +227,28 @@ fn serve_fake(
         Behaviour::Garbage => (201, "not json".to_string()),
         Behaviour::Hang(d) => {
             std::thread::sleep(d);
+            return;
+        }
+        Behaviour::ChunkedOversize => {
+            let mut wire = b"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            for _ in 0..9 {
+                wire.extend_from_slice(b"2000\r\n");
+                wire.extend_from_slice(&[b'a'; 0x2000]);
+                wire.extend_from_slice(b"\r\n");
+            }
+            wire.extend_from_slice(b"0\r\n\r\n");
+            let _ = raw.write_all(&wire);
+            return;
+        }
+        Behaviour::BadChunk(marker) => {
+            let wire = format!(
+                "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n{marker}\r\nabc\r\n0\r\n\r\n"
+            );
+            let _ = raw.write_all(wire.as_bytes());
+            return;
+        }
+        Behaviour::BadHead(marker) => {
+            let _ = raw.write_all(format!("HTTP/1.1 {marker}\r\n\r\n").as_bytes());
             return;
         }
     };
@@ -1315,6 +1346,46 @@ fn github_failure_reason_is_logged_without_the_body_or_secrets() {
     assert!(text.contains("GitHub answered 500"), "{text}");
     for secret in [GITHUB_SECRET_DETAIL, SECRET_A] {
         assert!(!text.contains(secret) && !reply.body.contains(secret));
+    }
+}
+
+/// Token-JSON-shaped text an upstream might echo; it must never be logged.
+fn leak_marker() -> String {
+    format!("{{\"token\":\"{}_marker\"}}", "example")
+}
+
+#[test]
+fn an_oversize_chunked_github_reply_is_502_and_the_broker_stays_up() {
+    let h = Harness::new();
+    let (broker, lines) = with_diag(&h);
+    h.github.set(Behaviour::ChunkedOversize);
+    let reply = mint_with(&broker, SECRET_A);
+    expect(&reply, 502, "github_error");
+    let diag = lines.lock().unwrap().join("\n");
+    assert!(diag.contains("reading body failed"), "{diag}");
+    h.github.set(Behaviour::Token(3600));
+    let again = mint_with(&broker, SECRET_A);
+    assert_eq!(ok_json(&again)["token"], "ghs_faketoken0000");
+}
+
+#[test]
+fn malformed_chunked_and_head_replies_are_502_and_leak_nothing() {
+    let marker = leak_marker();
+    for behaviour in [
+        Behaviour::BadChunk(marker.clone()),
+        Behaviour::BadHead(marker.clone()),
+    ] {
+        let h = Harness::new();
+        let (broker, lines) = with_diag(&h);
+        h.github.set(behaviour);
+        let reply = mint_with(&broker, SECRET_A);
+        expect(&reply, 502, "github_error");
+        let diag = lines.lock().unwrap().join("\n");
+        assert!(!diag.is_empty(), "the failure is still reported");
+        let audit = format!("{:?}", h.audit.records.lock().unwrap());
+        for text in [&reply.body, &diag, &audit] {
+            assert!(!text.contains("marker"), "upstream text leaked: {text}");
+        }
     }
 }
 
