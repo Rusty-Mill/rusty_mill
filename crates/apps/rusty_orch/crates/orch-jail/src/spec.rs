@@ -42,6 +42,11 @@ pub struct JailFile {
     /// `Launch` or in this file.
     #[rusty_serde(default)]
     pub token: Option<FileToken>,
+    /// Gateway-only egress (#1412). With it, the agent's only
+    /// network is a loopback whose one open port leads to the gateway;
+    /// without it, v0's IPv4/IPv6 egress (D107) until the model route lands.
+    #[rusty_serde(default)]
+    pub net: Option<FileNet>,
     /// The program to exec (looked up on the environment's `PATH`).
     pub program: String,
     /// Its arguments.
@@ -72,6 +77,25 @@ pub struct FileToken {
     pub file: String,
     /// Variable the agent receives it in.
     pub var: String,
+}
+
+/// The `net` object of `jail.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[rusty_serde(deny_unknown_fields)]
+pub struct FileNet {
+    /// The gateway, as a literal `ip:port`: no name to resolve.
+    pub gateway: String,
+    /// The port the agent reaches it on, at `127.0.0.1` inside the jail.
+    pub listen: u16,
+}
+
+/// Gateway-only egress, validated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Net {
+    /// Where the launcher's forwarder connects, outside the jail.
+    pub gateway: std::net::SocketAddr,
+    /// The jail's loopback port it accepts on.
+    pub listen: u16,
 }
 
 /// A token the launcher reads and hands over in one variable.
@@ -129,6 +153,7 @@ pub struct JailSpec {
     /// set it.
     cwd: Option<PathBuf>,
     token: Option<Token>,
+    net: Option<Net>,
     program: OsString,
     args: Vec<OsString>,
 }
@@ -180,6 +205,7 @@ impl JailSpec {
         )
         .map_err(|e| format!("sandbox: {e}"))?;
         let token = file.token.map(|t| token(&sandbox, t)).transpose()?;
+        let net = file.net.map(net).transpose()?;
         Ok(Self {
             cgroup,
             status,
@@ -187,6 +213,7 @@ impl JailSpec {
             handles: None,
             cwd: None,
             token,
+            net,
             program: file.program.into(),
             args: file.args.into_iter().map(Into::into).collect(),
         })
@@ -217,10 +244,25 @@ impl JailSpec {
         &self,
         real: impl Fn(&Path) -> Result<Resolved, String>,
     ) -> Result<Self, String> {
-        let all = |roots: &[PathBuf]| roots.iter().map(|r| real(r)).collect::<Result<Vec<_>, _>>();
+        self.resolve_roots(&real, &real)
+    }
+
+    /// [`Self::resolve`], resolving read roots with `read` and everything
+    /// else (write roots, `cwd`, the token) with `real`.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub fn resolve_roots(
+        &self,
+        real: impl Fn(&Path) -> Result<Resolved, String>,
+        read: impl Fn(&Path) -> Result<Resolved, String>,
+    ) -> Result<Self, String> {
+        let all = |roots: &[PathBuf], f: &dyn Fn(&Path) -> Result<Resolved, String>| {
+            roots.iter().map(|r| f(r)).collect::<Result<Vec<_>, _>>()
+        };
         let (read, write, cwd) = (
-            all(self.sandbox.read_roots())?,
-            all(self.sandbox.write_roots())?,
+            all(self.sandbox.read_roots(), &read)?,
+            all(self.sandbox.write_roots(), &real)?,
             real(self.sandbox.cwd())?,
         );
         let binds = bind_all(&[
@@ -295,6 +337,12 @@ impl JailSpec {
         Self { status, ..self }
     }
 
+    /// Gateway-only egress, if the spec asks for it.
+    #[must_use]
+    pub fn net(&self) -> Option<Net> {
+        self.net
+    }
+
     /// The token reference, if the session has one.
     #[must_use]
     pub fn token(&self) -> Option<&Token> {
@@ -352,6 +400,20 @@ fn bind_all(groups: &[(&[PathBuf], &[Resolved])]) -> Vec<Bind> {
             handle: r.handle.clone(),
         })
         .collect()
+}
+
+fn net(raw: FileNet) -> Result<Net, String> {
+    let gateway = raw
+        .gateway
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| format!("net.gateway: {:?} is not a literal ip:port", raw.gateway))?;
+    if gateway.port() == 0 || raw.listen == 0 {
+        return Err("net: a port of 0".into());
+    }
+    Ok(Net {
+        gateway,
+        listen: raw.listen,
+    })
 }
 
 fn paths(field: &str, raw: &[String]) -> Result<Vec<PathBuf>, String> {
@@ -461,6 +523,40 @@ mod tests {
         assert!(req.env.contains(&("LEL_TOKEN".into(), "secret".into())));
         assert_eq!(req.args, [OsString::from("--acp-fd"), "4".into()]);
         assert_eq!(req.cpu_secs, 60);
+    }
+
+    #[test]
+    fn net_takes_a_literal_gateway_and_nonzero_ports_only() {
+        let at = r#""program""#;
+        let ok = with(
+            at,
+            r#""net": {"gateway": "10.0.0.2:8443", "listen": 9000}, "program""#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.net(),
+            Some(Net {
+                gateway: "10.0.0.2:8443".parse().unwrap(),
+                listen: 9000
+            })
+        );
+        assert_eq!(JailSpec::parse(&good()).unwrap().net(), None, "optional");
+        for (bad, field) in [
+            (
+                r#"{"gateway": "gw.lan:8443", "listen": 9000}"#,
+                "net.gateway",
+            ),
+            (r#"{"gateway": "10.0.0.2", "listen": 9000}"#, "net.gateway"),
+            (r#"{"gateway": "10.0.0.2:0", "listen": 9000}"#, "port of 0"),
+            (r#"{"gateway": "10.0.0.2:8443", "listen": 0}"#, "port of 0"),
+            (
+                r#"{"gateway": "10.0.0.2:8443", "listen": 9000, "internet": true}"#,
+                "internet",
+            ),
+        ] {
+            let err = with(at, &format!(r#""net": {bad}, "program""#)).unwrap_err();
+            assert!(err.contains(field), "{bad}: {err}");
+        }
     }
 
     #[test]
