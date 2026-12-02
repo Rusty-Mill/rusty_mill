@@ -1,5 +1,5 @@
 //! `rusty_orch lens seal` (#1456, D303, D304-D305,
-//! D338, D340):
+//! D338, D~lel:1456:seal-shell-reads):
 //! seal a seed task and write its seed commit.
 //!
 //! The shell around [`orch_lens::seal`]. It reads the Survey claims through
@@ -225,7 +225,7 @@ struct Board {
 
 /// The Survey claims, each dropped one's cause, and every stored artifact
 /// from 1 up to the highest current candidate of an accepted claim
-/// (D340 items 1 and 2).
+/// (D~lel:1456:seal-shell-reads items 1 and 2).
 fn read_board<R: Rpc>(
     session: &mut Session<R>,
     survey: &str,
