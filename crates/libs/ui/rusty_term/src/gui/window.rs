@@ -2105,6 +2105,10 @@ impl WindowState<'_> {
         if self.overlay.is_some() {
             return self.overlay_click(x, y);
         }
+        // The "let em loose" page is the client's own: a click on it reaches no block.
+        if self.lel_owns_body() {
+            return;
+        }
         if let Some(spot) = self.body_hit(x, y) {
             return self.on_body_click(spot);
         }
@@ -7540,13 +7544,6 @@ impl WindowState<'_> {
                         if !self.popover_open()
                             && self.explorer.is_open()
                             && self.explorer_click(self.mouse_pos.0, self.mouse_pos.1) => {}
-                    // The tab is the client's own page: a click on it reaches no block.
-                    ElementState::Pressed
-                        if !self.popover_open()
-                            && self.overlay.is_none()
-                            && self.lel.is_open()
-                            && self.mouse_pos.1
-                                >= strip::height(self.scale_factor as f32) as f64 => {}
                     ElementState::Pressed if self.popover_open() => {
                         self.popover_click(self.mouse_pos.0, self.mouse_pos.1);
                     }
@@ -7556,7 +7553,10 @@ impl WindowState<'_> {
                         // for that click. Left-button only: the resize/chrome/
                         // selection semantics in `on_left_press` are as well.
                         if kind == MouseButtonKind::Left {
-                            if self.mods.control_key() && self.open_link_under_pointer() {
+                            if self.mods.control_key()
+                                && !self.lel_owns_body()
+                                && self.open_link_under_pointer()
+                            {
                                 return;
                             }
                             self.on_left_press();
@@ -7568,6 +7568,9 @@ impl WindowState<'_> {
                             }
                         }
                         if kind == MouseButtonKind::Middle {
+                            if self.lel_owns_body() {
+                                return;
+                            }
                             if self.searching.is_some() {
                                 let text = self.primary_text();
                                 self.paste_into_search(text);
