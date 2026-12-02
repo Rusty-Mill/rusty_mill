@@ -26,6 +26,11 @@ then the consumers that use `rmcp`'s client (`rusty-mcp-client`, `rp-mcp`,
   on a stateless revision also `Mcp-Method` and, where the method has one,
   `Mcp-Name` (`=?base64?...?=` when not header-safe). Optional bearer token and
   extra headers in `HttpConfig`.
+- **`x-mcp-header`.** At 2026-07-28 over HTTP, `Client::list_tools` reads each
+  tool's annotations, drops tools whose annotations break the spec (see
+  `Client::rejected_tools`), and `call_tool` sends the marked arguments as
+  `Mcp-Param-{Name}`. A call to a tool not listed yet that the server refuses
+  with `HeaderMismatch` lists the tools again and retries once.
 - **Sessions.** `Mcp-Session-Id` is echoed; dropping the transport sends
   `DELETE` (bounded to 2 s). On a classic session the transport opens the
   standalone `GET` stream itself and reconnects with `Last-Event-ID` (or the

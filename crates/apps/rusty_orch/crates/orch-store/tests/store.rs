@@ -1232,3 +1232,103 @@ mod shadows {
         assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
     }
 }
+
+mod settlements {
+    use super::*;
+    use orch_lens::calibrate::Seen;
+    use orch_lens::record::MsgId;
+
+    fn seen(claim: u64, horizon_rev: Option<u64>) -> Seen {
+        Seen {
+            claim: MsgId(claim),
+            epoch: 1,
+            rev: 7,
+            seen_ms: 1_000,
+            horizon_rev,
+            horizon_ms: horizon_rev.map(|_| 5_000),
+        }
+    }
+
+    #[test]
+    fn a_stamp_survives_reopening_and_gains_its_horizon_once() {
+        let d = dir("settlements_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.settlement_seen("b1", &seen(4, None)).expect("read"), None);
+            s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+            s.save_settlement_seen("b2", &seen(4, Some(3)))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, Some(99))).expect("read"),
+            Some(seen(4, None))
+        );
+        s.save_settlement_seen("b1", &seen(4, None))
+            .expect("the same stamp again");
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(9)))
+        );
+        assert_eq!(
+            s.settlement_seen("b2", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(3)))
+        );
+    }
+
+    #[test]
+    fn a_stamp_never_changes_its_time_or_horizon() {
+        let d = dir("settlements_no_change");
+        let mut s = Store::open(&d).expect("open");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        let later = Seen {
+            seen_ms: 2_000,
+            ..seen(4, None)
+        };
+        assert!(matches!(
+            s.save_settlement_seen("b1", &later),
+            Err(StoreError::Corrupt(_))
+        ));
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        for other in [seen(4, None), seen(4, Some(10))] {
+            assert!(matches!(
+                s.save_settlement_seen("b1", &other),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_plain_open_leaves_no_settlement_file_until_calibration_asks() {
+        let d = dir("settlements_lazy");
+        let file = d.join("settlement-seen.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(
+            !file.exists(),
+            "an ordinary open writes no calibration state"
+        );
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        drop(s);
+        assert!(file.exists(), "the first stamp creates it");
+    }
+
+    #[test]
+    fn a_bad_settlement_file_fails_only_calibration() {
+        let d = dir("settlements_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("settlement-seen.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("an ordinary open never reads it");
+        assert!(
+            s.settlement_seen("b1", &seen(4, None)).is_err(),
+            "calibration's read fails closed"
+        );
+        assert!(
+            s.save_settlement_seen("b1", &seen(4, None)).is_err(),
+            "and so does its stamp"
+        );
+    }
+}

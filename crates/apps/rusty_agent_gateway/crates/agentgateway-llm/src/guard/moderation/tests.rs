@@ -46,7 +46,7 @@ fn a_rule_with_its_own_key_calls_openai_itself() {
         &rule(Some(BackendAuth::Key("sk-rule".into()))),
         Some(Borrowable {
             endpoint: "http://vllm:8000/v1/moderations",
-            key: Some("not-an-openai-key"),
+            key: Lent::Key("not-an-openai-key"),
         }),
         "openai",
     )
@@ -64,7 +64,7 @@ fn a_borrowed_key_goes_no_further_than_the_route_it_came_from() {
         &rule(None),
         Some(Borrowable {
             endpoint: "http://127.0.0.1:9/v1/moderations",
-            key: Some("sk-route"),
+            key: Lent::Key("sk-route"),
         }),
         "openai",
     )
@@ -94,7 +94,7 @@ fn an_openai_route_with_no_key_at_all_says_so_differently() {
         &rule(None),
         Some(Borrowable {
             endpoint: "https://api.openai.com/v1/moderations",
-            key: None,
+            key: Lent::Nothing,
         }),
         "openai",
     )
@@ -113,7 +113,7 @@ fn passthrough_is_refused_rather_than_ignored() {
         &rule(Some(BackendAuth::Passthrough(true))),
         Some(Borrowable {
             endpoint: "https://api.openai.com/v1/moderations",
-            key: Some("sk-route"),
+            key: Lent::Key("sk-route"),
         }),
         "openai",
     )
@@ -231,7 +231,7 @@ async fn nothing_to_classify_is_allowed_without_a_call() {
         &rule(Some(BackendAuth::Key("sk".into()))),
         Some(Borrowable {
             endpoint: "http://127.0.0.1:9/v1/moderations",
-            key: Some("sk"),
+            key: Lent::Key("sk"),
         }),
         "openai",
     )

@@ -4,6 +4,25 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Calibration report
+**2026-11-30**
+
+- `rusty_orch calibrate` shows how often claims accepted at each line held up
+  after 14 days, by accept line, by the evidence kind that carried the
+  acceptance, and by lens, against the confidence the line promises. With
+  `--propose` it suggests at most one bounded rule change for Nano to approve;
+  it never applies one.
+- orch-store keeps a small insert-only stamp per settlement, because the BBP
+  log has no wall time.
+
+---
+
+## Survey reads the pinned baseline
+**2026-11-30**
+
+- `lens run` now asks BBP for the task's pinned baseline (`bbp profile-set`)
+  before Survey's base-behaviour call; the `--baseline` flag is gone.
+
 ## seal core
 **2026-11-30**
 

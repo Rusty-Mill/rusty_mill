@@ -43,7 +43,8 @@ does the generic part for you:
   `resources/list`) and carry `ttlMs`/`cacheScope` on 2026-07-28.
 - `prompts/get` refuses a call missing an argument the prompt declares required.
 - `resources/read` tries the exact URI first, then templates in registration
-  order, and answers `-32002` with the URI in `data` when nothing matches.
+  order, and answers with the URI in `data` when nothing matches: `-32602`
+  on 2026-07-28 (SEP-2164), `-32002` on earlier revisions.
   Templates support `{name}` (one path segment) and `{+name}` (anything, with
   slashes); the handler receives the matched variables, still percent-encoded.
   Any other operator is refused at `build` rather than half-supported.
@@ -233,7 +234,11 @@ its `_meta` (2026-07-28), else the `MCP-Protocol-Version` header, else
 - 2026-07-28 requests must carry `Mcp-Method` (and `Mcp-Name` for
   `tools/call`, `prompts/get`, `resources/*`, `tasks/*`, base64-wrapped when
   needed) agreeing with the body, and a version header agreeing with `_meta`;
-  otherwise `400` with `-32020`. Modern errors map to HTTP statuses (`-32602`
+  otherwise `400` with `-32020`. A `tools/call` to a registered tool whose
+  `inputSchema` marks arguments with `x-mcp-header` must also carry each
+  present, non-null one as `Mcp-Param-{Name}` with the same value (Base64
+  sentinel decoded, numbers compared numerically), or it gets the same `400`.
+  Tools from a `ToolSource` are not checked. Modern errors map to HTTP statuses (`-32602`
   400, `-32601` 404); classic ones stay `200`.
 - `Host` must be loopback unless `allowed_hosts` says otherwise; a request with
   an `Origin` not in `allowed_origins` (default none) is refused `403`, which

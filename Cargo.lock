@@ -467,6 +467,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "libc",
  "regex",
  "rusty_log",
  "rusty_request",
