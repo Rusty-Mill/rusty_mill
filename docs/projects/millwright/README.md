@@ -14,10 +14,10 @@ answers are in [DECISIONS.md](DECISIONS.md); open ones stay in [QUESTIONS.md](QU
 - Phase 1 is open. R1 and B1 are done; **G1 is the blocker**. Nano accepted it on
   2026-11-30; he says the Apps are built and the ruleset waits until he is ready (card #24). The
   1-to-2 gate is not passable.
-- Phase 2 and 3 work has run ahead of its gate: the Let Em Loose smoke runs (L2 done),
+- Phase 2 and 3 work has run ahead of its gate, and Nano says let it run: the Let Em Loose smoke runs (L2 done),
   the remind-me store benchmark (R3, SQLite chosen) and the Portfolio Intelligence live
   smoke (P2, awaiting independent validation, card #1424).
-- Of 30 milestones: 13 done, 4 open or blocked, 13 not started. Per-milestone evidence is
+- Of 30 milestones: 14 done, 4 open or blocked, 12 not started. Per-milestone evidence is
   in [ROADMAP.md](ROADMAP.md#status-as-of-2026-12-02).
 - Merged is not live: #1435 to #1437 are merged and their cards read "not deployed"; #1564
   waits on a deploy and a dry run.
@@ -31,28 +31,15 @@ Raised by the 2026-12-02 status refresh (card #1671). Nothing below is decided.
 1. ~~**Programme name:**~~ Answered 2026-12-02: keep "Millwright" as it is (Nano, project thread, message `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`).
 2. ~~**0-to-1 gate:**~~ Answered 2026-12-02: Nano believes it passed and confirms it (same message). The gate text can drop "four paused projects"; apprentice_ai is active again.
 3. ~~**G1 (#24):**~~ Answered 2026-12-02: the GitHub Apps are built; the ruleset will be applied when Nano is ready (messages `cmsg_01632CBKCXsWe6RyFWvE9dovQqobNLGKDf28RNDZsiL4eF`, `cmsg_01632CBKCXsWe6RyFWvE9dovQefyGFAcWFNevHv7L2ja3u`). Not yet applied and not verified here, so 1-to-2 stays closed.
-4. **Order of phases:** Phase 2 and 3 work (R2, R3, L3, P2, B2) ran before the 1-to-2 gate.
-   Keep gates strict from here, or let those milestones run ahead of G1?
-5. **B3:** ADR-0007 is Accepted and `SqliteStore` is merged (PR #1811). Has the board migrated
-   to its own store, and do you authorise the migration, the deletions and archiving rusty_tick?
-6. **Deployed or not:** are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have
-   carried them), and has #1564's deploy and dry run happened?
-7. **R3 follow-through:** SQLite was chosen on 2026-11-25. Do you authorise R4's migration,
-   and does the OAuth review (R7, R8) get a card?
-8. **P2 and #1425:** #1425 was moved to Done on 2026-11-17 without independent acceptance;
-   should #1424's independent validation be scheduled, or is the live smoke enough?
-9. **Missing cards:** tag the untagged cards under "Cards to review" in ROADMAP.md
-   (#1166, #1556, #1234 and others), and card P1 (slim down)? Phase 2 to 4 milestones get
-   cards only when their gate passes.
-10. **S2:** Communications cards were parked on 2026-11-29. Does "one trial, then close" still
-    stand?
-11. **Pending docs bundle** (project notes): the `project-status-order` row is already in
-    DECISIONS.md. Q5 has no row in `handoff/OPEN_QUESTIONS.md`, and the S1 patch in the project
-    files is already merged as PR #1679. Treat the bundle as obsolete and drop it?
-12. **New decisions not recorded here:** card movement rules lifted (2026-11-20, review due
-    2026-12-11, `mem_67c18df0d8714398b5b4e9abe2909877`); G1 accepted (2026-11-30); store is SQLite
-    (2026-11-25, #1618 comment); apprentice_ai active again (2026-11-20). Add them as
-    DECISIONS.md rows?
+4. ~~**Order of phases:**~~ Answered 2026-12-02: "Let em run" (phases 2 and 3 work may run ahead of the gates; message `cmsg_01632CBKCXsWe6RyFWvE9dov8o5TEHq3TAMzeYoaf7x6kg`).
+5. ~~**B3:**~~ Answered 2026-12-02: the board has migrated to its own store and rusty_tick is retired. Owner-reported; the migration record and the Tick adapter removal were not checked here.
+6. **Deployed or not:** Nano is not sure. Are #1435 to #1437 live (the #1434 deploy on 2026-11-30 may have carried them), and has #1564's deploy and dry run happened? Needs a check on the host.
+7. **R3 follow-through:** Nano asked what R4 is. R4 is remind-me's background refinement and intake (ROADMAP.md): migrate the store to SQLite, run refinement as a background worker, move pipeline tools off the agent surface and resume knowledge intake. Open: authorise R4's migration, and give the OAuth review (R7, R8) a card?
+8. ~~**P2 and #1425:**~~ Answered 2026-12-02: yes, schedule independent validation of #1424.
+9. ~~**Missing cards:**~~ Answered 2026-12-02: yes, tag the untagged cards under "Cards to review" in ROADMAP.md and card P1. Not done here: card #1671 forbids new cards, so a follow-up does it.
+10. **S2:** Nano is not sure. Communications cards were parked on 2026-11-29; does "one trial, then close" still stand?
+11. ~~**Pending docs bundle:**~~ Answered 2026-12-02: drop it.
+12. ~~**New decisions not recorded here:**~~ Answered 2026-12-02: yes; added to DECISIONS.md.
 
 ## The plan in five phases
 

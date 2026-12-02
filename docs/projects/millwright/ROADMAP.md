@@ -29,8 +29,8 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | B0 | done | #1447 (Done 2026-11-29); #1643 project status; Ledger, Conflux closed (#928, #847 by Nano); four projects set paused 2026-11-15 | live. #1447 applied 56 clear parks and then Proposals A and B; its unsure list and conditional closes were not applied. apprentice_ai went back to active on 2026-11-20 |
 | B1 | done | #1434, #1435, #1436, #1437, #1439, #1568 (milestone 4 of 4 done); per-agent logins #1654, #1658, #1664, #1667 | #1434 deployed and verified 2026-11-30. #1435 to #1437 merged (#1910, #1914, #1918; 2026-11-26); their cards still read "not deployed" |
 | B2 | done | #1438 (Done 2026-11-19); ADR-0007 merged as PR #1637 and now reads Accepted (2026-11-18, Nano: "I approve it", `mem_573093b1e0b143c1986f9da69f09c13e`); PR #1811 `SqliteStore` merged 2026-11-19 | merged. B3's migration, deletions and archive stay separately authorised |
-| B3 | not started | `SqliteStore` is merged, but no migration authorisation, dry run or rusty_tick archive was found | none |
-| B4 | not started | Waits on L3 and B3 | none |
+| B3 | done (owner-reported) | `SqliteStore` merged (PR #1811); Nano 2026-12-02: the board has migrated to its own store and rusty_tick is retired | live per Nano; no migration record, dry run or Tick adapter removal was checked here |
+| B4 | not started | Waits on L3 | none |
 | R0 | done | #1449 (Done 2026-11-25) | notes in remind-me |
 | R1 | done | #1450, #1183 (Done 2026-11-16); rusty-remind-me #389 | live: core profile deployed on remindme 2026-11-15 |
 | R2 | done | #1617 (Done 2026-11-23) | merged |
@@ -45,14 +45,14 @@ refresh). Some milestones map to untagged cards; see "Cards to review" below.
 | P1 | not started | Milestone "P1 slim down" holds no card; no evidence found | none |
 | P2 | open | #1424 (V&V: "builder work complete; awaiting independent validation"); PRs #20, #34, #41, #50, #51, #52. Live smoke 2026-11-17 operator-run, one bug fixed (#51) | merged, not independently validated. #1425 was moved to Done on Nano's request 2026-11-17 without independent acceptance |
 | P3 | not started | The smoke ran extract on four READMEs; overlap was not exercised | none |
-| P4 | not started | Waits on P3 and B3 | none |
+| P4 | not started | Waits on P3 | none |
 | S0 | done | #1449; b0-triage-approved; #928 and #847 closed by Nano | closed |
 | S1 | done | PR #1679; baileyrd/ledger#5 merged (pin 1.98.1, rusqlite 0.41.1); Conflux repo archived | merged |
 | S2 | not started | No cards. Communications cards were parked on 2026-11-29 (#1447 Proposal A) | none |
 | S3 | not started | Waits on S2 | none |
 | S4 | not started | Waits on S3 | none |
 
-Totals: 13 done, 4 open or blocked (G1, R3, L3, P2), 13 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B3, B4, R4, L4,
+Totals: 14 done, 4 open or blocked (G1, R3, L3, P2), 12 not started. Phases 2 to 4 have no tagged cards. For G2 to G4, B4, R4, L4,
 P1, P3, P4 and S2 to S4 no work was found, so it is not started rather than unlabelled. Work
 that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
@@ -69,7 +69,7 @@ that ran ahead of its gate: R2, R3, B2 and the L3 cards.
 
 Listed, not decided. Nano says which to tag, create or leave.
 
-- **Milestones with no card:** G2, G3, G4, B3, B4, R4, L4, P1, P3, P4, S2, S3, S4 and the R3 OAuth review (R7, R8). Only P1 and B3 sit in a phase that has started.
+- **Milestones with no card:** G2, G3, G4, B4, R4, L4, P1, P3, P4, S2, S3, S4 and the R3 OAuth review (R7, R8). Only P1 sits in a phase that has started. Nano said on 2026-12-02 to tag the untagged cards below and to card P1; that is a follow-up, not part of #1671.
 - **Cards that evidence a milestone but carry no `millwright` tag:** #1438 and PR #1811 (B2, B3); #1166 and #1556 (L1, L2); #1234, #1236, #1238 and #1319 to #1322 (L3); #528 (R4). The G1 PRs (#1654, #1658, #1664, #1667) name no card; which card each closes was not checked.
 - **Phase tag that disagrees with the table:** #1424 and #1425 carry `millwright:phase-0` but are P2's work, a Phase 2 milestone.
 - **Card state that disagrees with a decision or memory:** #1564 says "waiting on Nano's deploy and dry run", while remind-me records `decisions normalize --apply` as run live on 2026-11-20 (`mem_0f2a0c7772e94c1cbb3b1e885c162ef8`).
