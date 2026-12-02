@@ -1,5 +1,5 @@
 //! The Survey lens's pass in `lens run` (#1456; D299, D300, D302,
-//! D313, D~lel:1456:survey-base-tree-read):
+//! D313, D328):
 //! when the config has a `survey` entry, one pass per run, before the
 //! ordinary passes, through the lens's own BBP session.
 //!
@@ -13,7 +13,7 @@
 //!    in a detached worktree of `baseline`. A cloud provider reads only a
 //!    filtered view (D138, D59), which that worktree is not, so the call
 //!    goes to no cloud provider for now and, every CLI being cloud, is
-//!    skipped and logged (D~lel:1456:survey-base-call-held).
+//!    skipped and logged (D330).
 //!
 //! Every call is metered against the task. A ceiling ends the pass and is
 //! returned, so the caller pauses the task. A reply that does not parse, or
@@ -265,7 +265,7 @@ fn base_call(
 
 /// The listed providers that may take the base call: the CLI ones (read-only
 /// tools), and of those only non-cloud ones unless the tree is the filtered
-/// view (D138, D~lel:1456:survey-base-call-held).
+/// view (D138, D330).
 pub fn base_providers(lens: &Surveying<'_>, filtered: bool) -> Vec<AgentId> {
     let providers = &lens.config.providers;
     lens.survey
@@ -281,7 +281,7 @@ pub fn held_reason(filtered: bool) -> &'static str {
         "no CLI provider is listed for read-only tools"
     } else {
         "held: the base tree is not the filtered view a cloud provider may read, \
-         and no listed CLI provider is local (D~lel:1456:survey-base-call-held)"
+         and no listed CLI provider is local (D330)"
     }
 }
 
@@ -475,7 +475,7 @@ impl Kit {
 }
 
 /// A detached worktree of `baseline` under `<state>/survey/base`, removed
-/// on drop (D~lel:1456:survey-base-tree-read).
+/// on drop (D328).
 pub struct BaseTree {
     repo: Repo,
     dir: PathBuf,
@@ -986,6 +986,8 @@ mod tests {
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("src")).expect("mkdir");
         git(&repo, &["init", "-q"]);
+        // Windows runners check text out with CRLF; the bytes are the point.
+        git(&repo, &["config", "core.autocrlf", "false"]);
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").expect("write");
         git(&repo, &["add", "."]);
         git(
@@ -1016,18 +1018,21 @@ mod tests {
             tree.dir().to_path_buf()
         };
         assert!(!dir.exists(), "removed on drop");
-        // A relative state dir is the runner's, not the repo's.
-        let cwd = std::env::current_dir().expect("cwd");
-        let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
-        let relative = up.join(state.strip_prefix("/").expect("absolute temp dir"));
-        // A repo deeper than the runner's dir, so `..`s from it don't
-        // collapse to the same place.
-        let deep = root.join("1/2/3/4/5/6/7/8/9/10/11/12/repo");
-        std::fs::create_dir_all(&deep).expect("mkdir");
-        git(&deep, &["clone", "-q", repo.to_str().expect("utf-8"), "."]);
-        {
-            let tree = BaseTree::open(&deep, &relative, &commit).expect("relative state");
-            assert!(tree.dir().starts_with(state.canonicalize().expect("canon")));
+        // A relative state dir is the runner's, not the repo's. Unix only: a
+        // Windows temp dir and the runner's dir can sit on different drives.
+        if cfg!(unix) {
+            let cwd = std::env::current_dir().expect("cwd");
+            let up: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+            let relative = up.join(state.strip_prefix("/").expect("absolute temp dir"));
+            // A repo deeper than the runner's dir, so `..`s from it don't
+            // collapse to the same place.
+            let deep = root.join("1/2/3/4/5/6/7/8/9/10/11/12/repo");
+            std::fs::create_dir_all(&deep).expect("mkdir");
+            git(&deep, &["clone", "-q", repo.to_str().expect("utf-8"), "."]);
+            {
+                let tree = BaseTree::open(&deep, &relative, &commit).expect("relative state");
+                assert!(tree.dir().starts_with(state.canonicalize().expect("canon")));
+            }
         }
         for (bad, why) in [
             ("abc", "not a full lowercase commit id"),

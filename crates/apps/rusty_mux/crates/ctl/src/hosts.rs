@@ -76,17 +76,21 @@ pub(crate) fn load(path: &Path) -> Result<Vec<Host>, String> {
     }
 }
 
-/// The hosts the config at `path` declares; none without a config file.
+/// The hosts the config at `path` and its overlay declare; none without either.
 /// Only `hosts` and `home` are checked, so an unrelated typo in the config
 /// never stops `--host`.
 pub(crate) fn load_declared(path: Option<&Path>) -> Result<Declared, String> {
     let Some(path) = path else {
         return Ok(Declared::default());
     };
-    match read(path)? {
-        None => Ok(Declared::default()),
-        Some(text) => rusty_mux_script::parse_declared(&text).map_err(|p| named(path, &p)),
+    let file = read(path)?;
+    let overlay = crate::config::read_overlay(Some(path))?;
+    if file.is_none() && overlay.trim().is_empty() {
+        return Ok(Declared::default());
     }
+    // The client settings overlay (C59) is laid over the file first.
+    let text = rusty_mux_script::overlay::merge(&file.unwrap_or_default(), &overlay)?;
+    rusty_mux_script::parse_declared(&text).map_err(|p| named(path, &p))
 }
 
 /// The text at `path`; `None` when there is no file.
@@ -686,6 +690,29 @@ pub(crate) fn changed_line(json: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn declared_hosts_take_the_overlay_over_the_file() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-declared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        std::fs::write(&file, r#"{"home":"a"}"#).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("a")
+        );
+        std::fs::write(dir.join("overlay.json"), r#"{"home":"b"}"#).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("b")
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("b")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
