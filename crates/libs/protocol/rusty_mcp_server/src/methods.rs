@@ -486,7 +486,7 @@ impl Connection {
             let mut data = Value::object();
             data.insert("uri", read.uri.as_str());
             return Err(ErrorData {
-                code: ErrorCode::RESOURCE_NOT_FOUND,
+                code: ErrorCode::resource_not_found(&version),
                 message: format!("resource not found: {}", read.uri),
                 data: Some(data),
             });

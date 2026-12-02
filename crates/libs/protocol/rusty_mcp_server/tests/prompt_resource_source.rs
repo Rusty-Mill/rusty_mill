@@ -175,8 +175,9 @@ fn resources_and_templates_come_from_the_source_and_reads_fall_through() {
         r["result"]["contents"][0]["text"].as_str(),
         Some("from source")
     );
+    // 2026-07-28 reports a missing resource as Invalid Params (SEP-2164).
     let r = read("mem://missing");
-    assert_eq!(r["error"]["code"].as_i64(), Some(-32002));
+    assert_eq!(r["error"]["code"].as_i64(), Some(-32602));
 }
 
 #[test]

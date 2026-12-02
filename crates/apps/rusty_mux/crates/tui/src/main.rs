@@ -1117,11 +1117,13 @@ mod client {
         Ok(())
     }
 
-    /// Whether `RUSTY_MUX_ATTRIBUTION=on` lets the workspace tree ask which
-    /// block changed what (D381). Off by default: the badges stay gated on
-    /// the builder-layout check (Q111).
+    /// Whether the workspace tree may ask which block changed what (D381).
+    /// On unless `RUSTY_MUX_ATTRIBUTION=off`: Nano's go lifted the Q111 gate
+    /// once the builder-layout check passed (#2017).
     fn attribution_on() -> bool {
-        std::env::var_os("RUSTY_MUX_ATTRIBUTION").is_some_and(|v| v == "on")
+        rusty_mux_client::workspace::attribution_from(
+            std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref(),
+        )
     }
 
     /// Whether to try UDP: unless `RUSTY_MUX_UDP=off`.
@@ -1355,8 +1357,8 @@ mod client {
         /// Whether it also tells what is in it: [`Features::WORKSPACE_STATUS`].
         status: bool,
         /// Whether `terminal.workspace-touched-by` may be asked: the server
-        /// grants [`Features::WORKSPACE_ATTRIBUTION`] and `RUSTY_MUX_ATTRIBUTION=on`
-        /// (off until the builder-layout check, Q111).
+        /// grants [`Features::WORKSPACE_ATTRIBUTION`] and `RUSTY_MUX_ATTRIBUTION`
+        /// is not `off` (on by default since the builder-layout check, Q111).
         attributed: bool,
         /// Whether the server re-runs this block's command: `terminal.rerun`
         /// needs [`Features::BLOCK_CALL`] over [`Features::HOLD`].

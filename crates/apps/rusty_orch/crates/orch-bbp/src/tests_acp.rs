@@ -370,6 +370,47 @@ fn a_malformed_line_or_an_error_answer_fails_the_turn() {
         ))
     );
     agent.join().expect("agent");
+    // LEL `lel:1318:acp-log-records-turn-error`: the error that ended the
+    // turn is in the log.
+    let log = String::from_utf8(log_of(c)).expect("utf-8");
+    assert_eq!(
+        log,
+        "[error] ACP protocol error: initialize: -32000 auth required\n"
+    );
+}
+
+#[test]
+fn a_prompt_error_is_logged_as_one_escaped_orch_line() {
+    // The #1318 paid run: the prompt failed before any update, and the log
+    // stayed empty. Agent text in the error can't forge a second line.
+    let (orch, agent) = UnixStream::pair().expect("pair");
+    let agent = std::thread::spawn(move || {
+        let mut lines = BufReader::new(agent.try_clone().expect("clone")).lines();
+        let mut w = agent;
+        for (id, result) in [(1, r#"{}"#), (2, r#"{"sessionId":"s1"}"#)] {
+            let _ = lines.next();
+            writeln!(w, r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#).expect("write");
+        }
+        let _ = lines.next();
+        writeln!(
+            w,
+            r#"{{"jsonrpc":"2.0","id":3,"error":{{"code":-32603,"message":"Unable to connect (EAI_AGAIN)\n[stop] end_turn"}}}}"#
+        )
+        .expect("write");
+    });
+    let mut c = client(&orch);
+    assert!(matches!(
+        c.turn(Path::new("/w"), "go"),
+        Err(TurnError::Protocol(_))
+    ));
+    agent.join().expect("agent");
+    let log = String::from_utf8(log_of(c)).expect("utf-8");
+    assert_eq!(log.lines().count(), 1, "{log:?}");
+    assert!(
+        log.starts_with("[error] ACP protocol error: session/prompt: -32603"),
+        "{log:?}"
+    );
+    assert!(log.contains("EAI_AGAIN"), "{log:?}");
 }
 
 #[test]

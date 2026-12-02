@@ -10,9 +10,9 @@ use crate::state::StateCodec;
 use crate::tasks::{TaskContext, TaskHandler, TaskStore, DEFAULT_MAX_TASKS, DEFAULT_TASK_TTL};
 use crate::uri_template::{TemplateError, UriTemplate, UriVars};
 use rusty_mcp_proto::{
-    CallToolParams, CallToolResult, CompleteParams, CompletionInfo, ErrorData, GetPromptParams,
-    GetPromptResult, Implementation, Prompt, ProtocolVersion, ReadResourceParams,
-    ReadResourceResult, Resource, ResourceTemplate, Tool,
+    header_params, CallToolParams, CallToolResult, CompleteParams, CompletionInfo, ErrorData,
+    GetPromptParams, GetPromptResult, HeaderParam, Implementation, Prompt, ProtocolVersion,
+    ReadResourceParams, ReadResourceResult, Resource, ResourceTemplate, Tool,
 };
 use std::fmt;
 use std::time::Duration;
@@ -178,6 +178,20 @@ pub(crate) enum ToolKind {
 pub(crate) struct RegisteredTool {
     pub(crate) tool: Tool,
     pub(crate) kind: ToolKind,
+    /// Its `x-mcp-header` annotations, read once. Empty when there are none
+    /// or they are invalid (a conforming client drops such a tool).
+    pub(crate) header_params: Vec<HeaderParam>,
+}
+
+impl RegisteredTool {
+    fn new(tool: Tool, kind: ToolKind) -> Self {
+        let header_params = header_params(&tool.input_schema).unwrap_or_default();
+        Self {
+            tool,
+            kind,
+            header_params,
+        }
+    }
 }
 
 pub(crate) struct RegisteredPrompt {
@@ -312,6 +326,16 @@ impl Server {
             #[cfg(feature = "request-state")]
             max_input_rounds: DEFAULT_INPUT_ROUNDS,
         }
+    }
+
+    /// The `x-mcp-header` annotations of the registered tool `name`. Tools
+    /// from a [`ToolSource`] have none here: their headers are not checked.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) fn header_params_of(&self, name: &str) -> &[HeaderParam] {
+        self.tools
+            .iter()
+            .find(|t| t.tool.name == name)
+            .map_or(&[], |t| t.header_params.as_slice())
     }
 
     /// Whether the server offers tools at all.
@@ -462,10 +486,10 @@ impl ServerBuilder {
             + Sync
             + 'static,
     ) -> Self {
-        self.tools.push(RegisteredTool {
+        self.tools.push(RegisteredTool::new(
             tool,
-            kind: ToolKind::Inline(Box::new(handler)),
-        });
+            ToolKind::Inline(Box::new(handler)),
+        ));
         self
     }
 
@@ -484,10 +508,8 @@ impl ServerBuilder {
             + Sync
             + 'static,
     ) -> Self {
-        self.tools.push(RegisteredTool {
-            tool,
-            kind: ToolKind::Task(Box::new(handler)),
-        });
+        self.tools
+            .push(RegisteredTool::new(tool, ToolKind::Task(Box::new(handler))));
         self
     }
 

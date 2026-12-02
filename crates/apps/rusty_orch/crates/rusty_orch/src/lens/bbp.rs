@@ -70,7 +70,7 @@ impl From<CallError> for String {
 }
 
 /// The task's frozen profile set, from `bbp profile-set` (#1456,
-/// D~lel:1456:profile-set-read): digest-checked by the host, env values
+/// D339): digest-checked by the host, env values
 /// never printed. Inherited BBP, API and push credentials are removed.
 ///
 /// # Errors
@@ -508,7 +508,7 @@ impl<R: Rpc> Session<R> {
     }
 
     /// Artifact `id` as the seal reads it (#1456,
-    /// D~lel:1456:seal-shell-reads item 2). Each first read is charged
+    /// D343 item 2). Each first read is charged
     /// once to the role (R11).
     ///
     /// # Errors
@@ -1927,10 +1927,13 @@ mod tests {
     fn the_profile_set_is_read_and_refusals_carry_the_hosts_reason() {
         let ok = stand_in(
             "profile-set-ok",
-            "#!/bin/sh\n[ \"$1 $2 $4 $5\" = 'profile-set --dir --task t1' ] || exit 9\nprintf '%s\\n' '{\"baseline\":\"abc\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":[],\"profiles\":[]}'\n",
+            "#!/bin/sh\n[ \"$1 $2 $4 $5\" = 'profile-set --dir --task t1' ] || exit 9\nprintf '%s\\n' '{\"baseline\":\"0123456789abcdef0123456789abcdef01234567\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":[],\"profiles\":[]}'\n",
         );
         let f = profile_set(&ok.join("bbp"), Path::new("/d"), "t1").expect("read");
-        assert_eq!(f.baseline.as_deref(), Some("abc"));
+        assert_eq!(
+            f.baseline.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
         assert!(f.protects("tests/frozen/x.rs"));
         let no = stand_in(
             "profile-set-no",

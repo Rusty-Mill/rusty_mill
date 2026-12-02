@@ -1143,3 +1143,192 @@ mod lessons {
         );
     }
 }
+
+mod shadows {
+    use orch_lens::schedule::Slot;
+    use orch_lens::shadow::ShadowRow;
+    use orch_store::{Store, StoreError};
+
+    use super::dir;
+
+    fn row(task: &str, run: &str, pass: u32, lens: &str) -> ShadowRow {
+        ShadowRow {
+            task: task.to_owned(),
+            run: run.to_owned(),
+            pass,
+            lens: lens.to_owned(),
+            policy: "event".to_owned(),
+            shadow_policy: "value:2".to_owned(),
+            ran: vec![(7, Slot::Review), (8, Slot::Propose(0))],
+            shadow: vec![(8, Slot::Propose(0))],
+            values: vec![(7, 100), (8, 400)],
+        }
+    }
+
+    #[test]
+    fn shadow_rows_survive_reopening_per_task_in_order() {
+        let d = dir("shadow_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            s.save_shadow(&row("t", "r2", 1, "adversary"))
+                .expect("save");
+            s.save_shadow(&row("t", "r1", 2, "operator")).expect("save");
+            s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+            s.save_shadow(&row("u", "r1", 1, "operator"))
+                .expect("other task");
+            s.save_shadow(&row("t", "r1", 1, "operator"))
+                .expect("save again");
+        }
+        let rows = Store::read_shadows(&d, "t").expect("read");
+        let keys: Vec<(&str, u32, &str)> = rows
+            .iter()
+            .map(|r| (r.run.as_str(), r.pass, r.lens.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("r1", 1, "operator"),
+                ("r1", 2, "operator"),
+                ("r2", 1, "adversary")
+            ],
+            "one row per round, sorted, other tasks left out"
+        );
+        assert_eq!(rows[0], row("t", "r1", 1, "operator"));
+    }
+
+    #[test]
+    fn reading_without_a_store_is_missing_and_an_empty_store_has_none() {
+        let d = dir("shadow_missing");
+        assert!(matches!(
+            Store::read_shadows(&d.join("nowhere"), "t"),
+            Err(StoreError::Missing(_))
+        ));
+        drop(Store::open(&d).expect("open"));
+        assert_eq!(Store::read_shadows(&d, "t").expect("read"), vec![]);
+    }
+
+    #[test]
+    fn a_plain_open_leaves_no_shadow_file_until_the_first_save() {
+        let d = dir("shadow_lazy");
+        let file = d.join("shadows.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(!file.exists(), "an unshadowed run writes no shadow table");
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        assert_eq!(
+            Store::read_shadows(&d, "t").expect("read"),
+            vec![row("t", "r1", 1, "operator")]
+        );
+    }
+
+    #[test]
+    fn a_bad_shadow_file_fails_only_its_reader() {
+        let d = dir("shadow_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("shadows.mmap"), b"not a table").expect("write");
+        drop(Store::open(&d).expect("an unshadowed open never reads it"));
+        assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
+    }
+}
+
+mod settlements {
+    use super::*;
+    use orch_lens::calibrate::Seen;
+    use orch_lens::record::MsgId;
+
+    fn seen(claim: u64, horizon_rev: Option<u64>) -> Seen {
+        Seen {
+            claim: MsgId(claim),
+            epoch: 1,
+            rev: 7,
+            seen_ms: 1_000,
+            horizon_rev,
+            horizon_ms: horizon_rev.map(|_| 5_000),
+        }
+    }
+
+    #[test]
+    fn a_stamp_survives_reopening_and_gains_its_horizon_once() {
+        let d = dir("settlements_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.settlement_seen("b1", &seen(4, None)).expect("read"), None);
+            s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+            s.save_settlement_seen("b2", &seen(4, Some(3)))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, Some(99))).expect("read"),
+            Some(seen(4, None))
+        );
+        s.save_settlement_seen("b1", &seen(4, None))
+            .expect("the same stamp again");
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(9)))
+        );
+        assert_eq!(
+            s.settlement_seen("b2", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(3)))
+        );
+    }
+
+    #[test]
+    fn a_stamp_never_changes_its_time_or_horizon() {
+        let d = dir("settlements_no_change");
+        let mut s = Store::open(&d).expect("open");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        let later = Seen {
+            seen_ms: 2_000,
+            ..seen(4, None)
+        };
+        assert!(matches!(
+            s.save_settlement_seen("b1", &later),
+            Err(StoreError::Corrupt(_))
+        ));
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        for other in [seen(4, None), seen(4, Some(10))] {
+            assert!(matches!(
+                s.save_settlement_seen("b1", &other),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_plain_open_leaves_no_settlement_file_until_calibration_asks() {
+        let d = dir("settlements_lazy");
+        let file = d.join("settlement-seen.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(
+            !file.exists(),
+            "an ordinary open writes no calibration state"
+        );
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        drop(s);
+        assert!(file.exists(), "the first stamp creates it");
+    }
+
+    #[test]
+    fn a_bad_settlement_file_fails_only_calibration() {
+        let d = dir("settlements_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("settlement-seen.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("an ordinary open never reads it");
+        assert!(
+            s.settlement_seen("b1", &seen(4, None)).is_err(),
+            "calibration's read fails closed"
+        );
+        assert!(
+            s.save_settlement_seen("b1", &seen(4, None)).is_err(),
+            "and so does its stamp"
+        );
+    }
+}
