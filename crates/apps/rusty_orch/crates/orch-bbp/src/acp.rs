@@ -9,7 +9,10 @@
 //!
 //! Permission requests are answered with the offered `allow_once` option,
 //! or `allow_always` only when there is no `allow_once`; with neither the
-//! request is cancelled. Every request and answer is written to the log. In
+//! request is cancelled. The log shows the agent's updates, each permission
+//! request and orch's answer, refused requests, and how the turn ended: its
+//! usage and stop, or the error that ended it (LEL
+//! `lel:1318:acp-log-records-turn-error`), so it is never empty. In
 //! v0 the jail confines and the agent's built-in tools stay on (D101, D187):
 //! a permission prompt is not a boundary.
 //!
@@ -264,6 +267,22 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
     /// # Errors
     /// See [`TurnError`]; each ends the session as failed.
     pub fn turn(&mut self, cwd: &Path, prompt: &str) -> Result<Turn, TurnError> {
+        let ended = self.run(cwd, prompt);
+        let Err(e) = ended else {
+            return ended;
+        };
+        // LEL `lel:1318:acp-log-records-turn-error`: the error goes to the
+        // log too, so a failed turn still shows why; a log that can't take it
+        // is reported with the error.
+        let line = self.render.error(&e);
+        match self.log(&line) {
+            Ok(()) => Err(e),
+            Err(log) => Err(TurnError::Io(format!("{e}; writing it to the log: {log}"))),
+        }
+    }
+
+    /// The turn itself, without the error line.
+    fn run(&mut self, cwd: &Path, prompt: &str) -> Result<Turn, TurnError> {
         self.call("initialize", initialize_params())?;
         let session = self.call("session/new", new_session_params(cwd))?;
         let session = session
@@ -492,6 +511,12 @@ impl Render {
     /// The line for an agent request this client does not offer.
     pub fn refused(&mut self, method: &str) -> String {
         self.line(&format!("[refused] {}: not offered", clean(method, false)))
+    }
+
+    /// The line for an error that ended the turn (LEL
+    /// `lel:1318:acp-log-records-turn-error`).
+    pub fn error(&mut self, e: &TurnError) -> String {
+        self.line(&format!("[error] {}", clean(&e.to_string(), false)))
     }
 
     /// The closing lines: usage (or that none was reported) and the stop.

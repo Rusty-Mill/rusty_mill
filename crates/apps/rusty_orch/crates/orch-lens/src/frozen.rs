@@ -1,10 +1,10 @@
 //! A task's frozen profile set as `bbp profile-set` prints it (#1456,
-//! D~lel:1456:profile-set-read): the digest-checked `baseline` and
+//! D339): the digest-checked `baseline` and
 //! `protected` globs that Survey's base call, the seal and admission read.
 //! Parsed strictly; `protected` is matched with the host's own grammar
 //! ([`rusty_bbp::paths::path_matches`]).
 
-use rusty_bbp::paths::path_matches;
+use rusty_bbp::paths::{check_glob, is_commit_id, path_matches};
 use rusty_json::{Map, Value};
 
 /// The fields orch reads from a frozen profile set.
@@ -30,7 +30,10 @@ impl Frozen {
 /// # Errors
 ///
 /// Output that is not the printed object: a missing or mistyped field, or
-/// one the command never prints.
+/// one the command never prints. The digest the host checked does not
+/// cover the host's own rules, so they are checked again here: a baseline
+/// is a full commit id, each `protected` glob is in the matched grammar,
+/// and `protected` paths need a baseline.
 pub fn parse(text: &str) -> Result<Frozen, String> {
     let v = Value::parse(text.trim()).map_err(|e| format!("profile set is not JSON: {e}"))?;
     let m: &Map = v.as_object().ok_or("profile set is not an object")?;
@@ -47,12 +50,28 @@ pub fn parse(text: &str) -> Result<Frozen, String> {
         .iter()
         .map(profile)
         .collect::<Result<_, _>>()?;
+    let protected = strings(list(m, "protected")?, "protected")?;
+    check(baseline.as_deref(), &protected)?;
     Ok(Frozen {
         baseline,
-        protected: strings(list(m, "protected")?, "protected")?,
+        protected,
         test_paths: strings(list(m, "test_paths")?, "test_paths")?,
         profiles,
     })
+}
+
+/// The host's `check_protected` rules, applied to what it printed.
+fn check(baseline: Option<&str>, protected: &[String]) -> Result<(), String> {
+    if let Some(b) = baseline.filter(|b| !is_commit_id(b)) {
+        return Err(format!("baseline {b:?} is not a full commit id"));
+    }
+    for g in protected {
+        check_glob(g).map_err(|e| format!("protected glob {g:?}: {e}"))?;
+    }
+    if baseline.is_none() && !protected.is_empty() {
+        return Err("protected paths need a baseline commit".to_owned());
+    }
+    Ok(())
 }
 
 fn list<'a>(m: &'a Map, k: &str) -> Result<&'a Vec<Value>, String> {
@@ -84,12 +103,13 @@ fn profile(v: &Value) -> Result<(String, Vec<String>), String> {
 mod tests {
     use super::*;
 
-    const SHOWN: &str = r#"{"baseline":"abc","protected":["tests/frozen/**"],"test_paths":["tests/**"],"profiles":[{"name":"build-tests","args":["-c","true"]}]}"#;
+    const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    const SHOWN: &str = r#"{"baseline":"0123456789abcdef0123456789abcdef01234567","protected":["tests/frozen/**"],"test_paths":["tests/**"],"profiles":[{"name":"build-tests","args":["-c","true"]}]}"#;
 
     #[test]
     fn the_printed_set_parses_and_protects_by_the_hosts_grammar() {
         let f = parse(SHOWN).unwrap();
-        assert_eq!(f.baseline.as_deref(), Some("abc"));
+        assert_eq!(f.baseline.as_deref(), Some(ID));
         assert_eq!(
             f.profiles,
             [(
@@ -99,8 +119,13 @@ mod tests {
         );
         assert!(f.protects("tests/frozen/a/b.rs"));
         assert!(!f.protects("tests/other.rs"));
-        let none = parse(&SHOWN.replace("\"abc\"", "null")).unwrap();
-        assert_eq!(none.baseline, None);
+        let none = parse(
+            &SHOWN
+                .replace(&format!("\"{ID}\""), "null")
+                .replace("\"tests/frozen/**\"", ""),
+        )
+        .unwrap();
+        assert_eq!((none.baseline, none.protected), (None, vec![]));
     }
 
     #[test]
@@ -131,6 +156,22 @@ mod tests {
             (
                 r#"{"baseline":null,"protected":[],"test_paths":[],"profiles":[],"env":[]}"#,
                 "unknown field \"env\"",
+            ),
+            (
+                r#"{"baseline":"abc","protected":[],"test_paths":[],"profiles":[]}"#,
+                "not a full commit id",
+            ),
+            (
+                &SHOWN.replace("tests/frozen/**", "tests/[ab]/**"),
+                "'[' is not supported",
+            ),
+            (
+                &SHOWN.replace("tests/frozen/**", "/tests/**"),
+                "protected glob \"/tests/**\"",
+            ),
+            (
+                &SHOWN.replace(&format!("\"{ID}\""), "null"),
+                "need a baseline",
             ),
         ] {
             let e = parse(text).unwrap_err();

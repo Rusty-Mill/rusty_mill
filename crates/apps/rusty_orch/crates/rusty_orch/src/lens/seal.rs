@@ -1,5 +1,5 @@
 //! `rusty_orch lens seal` (#1456, D303, D304-D305,
-//! D~lel:1456:seal-output-and-admission, D~lel:1456:seal-shell-reads):
+//! D338, D~lel:1456:seal-shell-reads):
 //! seal a seed task and write its seed commit.
 //!
 //! The shell around [`orch_lens::seal`]. It reads the Survey claims through

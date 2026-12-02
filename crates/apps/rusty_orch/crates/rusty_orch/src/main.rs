@@ -176,7 +176,9 @@ fn maintain(argv: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn lens(argv: impl IntoIterator<Item = String>) -> ExitCode {
-    use rusty_orch::lens::{alien, breaker, check, intent, record, run, seal, untested, why};
+    use rusty_orch::lens::{
+        alien, breaker, check, intent, record, run, seal, shadow, untested, why,
+    };
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(error) => {
@@ -194,6 +196,7 @@ fn lens(argv: impl IntoIterator<Item = String>) -> ExitCode {
         Some("why") => lens_command(why::USAGE, why::options(argv), why::run),
         Some("intent") => lens_command(intent::USAGE, intent::options(argv, cwd), intent::run),
         Some("seal") => lens_command(seal::USAGE, seal::options(argv), seal::run),
+        Some("shadow") => lens_command(shadow::USAGE, shadow::options(argv), shadow::run),
         _ => lens_command(check::USAGE, check::options(argv, cwd), check::run),
     }
 }

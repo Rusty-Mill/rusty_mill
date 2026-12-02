@@ -29,4 +29,9 @@ pub mod ns;
 pub mod init;
 
 #[cfg(target_os = "linux")]
-pub use spec::{Bind, FileLimits, FileToken, JailFile, JailSpec, Resolved, Token, CGROUP_ROOT};
+pub mod net;
+
+#[cfg(target_os = "linux")]
+pub use spec::{
+    Bind, FileLimits, FileNet, FileToken, JailFile, JailSpec, Net, Resolved, Token, CGROUP_ROOT,
+};
