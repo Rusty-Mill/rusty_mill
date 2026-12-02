@@ -346,6 +346,7 @@ where
                         profiles: vec![],
                         tests,
                         error: Some(refused),
+                        skipped: vec![],
                     };
                 }
             };
@@ -359,6 +360,7 @@ where
                 profiles: o.profiles,
                 tests,
                 error,
+                skipped: vec![],
             }
         }
         Err(e) => crate::baseline::Baseline {
@@ -368,6 +370,7 @@ where
             profiles: vec![],
             tests: vec![],
             error: Some(format!("prepare: {e}")),
+            skipped: vec![],
         },
     }
 }
