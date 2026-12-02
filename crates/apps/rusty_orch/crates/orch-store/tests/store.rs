@@ -1300,4 +1300,35 @@ mod settlements {
             ));
         }
     }
+
+    #[test]
+    fn a_plain_open_leaves_no_settlement_file_until_calibration_asks() {
+        let d = dir("settlements_lazy");
+        let file = d.join("settlement-seen.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(
+            !file.exists(),
+            "an ordinary open writes no calibration state"
+        );
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        drop(s);
+        assert!(file.exists(), "the first stamp creates it");
+    }
+
+    #[test]
+    fn a_bad_settlement_file_fails_only_calibration() {
+        let d = dir("settlements_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("settlement-seen.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("an ordinary open never reads it");
+        assert!(
+            s.settlement_seen("b1", &seen(4, None)).is_err(),
+            "calibration's read fails closed"
+        );
+        assert!(
+            s.save_settlement_seen("b1", &seen(4, None)).is_err(),
+            "and so does its stamp"
+        );
+    }
 }

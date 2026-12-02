@@ -195,7 +195,9 @@ pub struct Store {
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
-    settlements: GenericMmapStore<SettlementSeenRecord, ById, Revision>,
+    /// Opened on the first calibration read or stamp, so an ordinary open
+    /// never creates or reads the calibration file (#1397).
+    settlements: Option<GenericMmapStore<SettlementSeenRecord, ById, Revision>>,
     /// Opened on the first shadow save, so a run without `--shadow` leaves
     /// no shadow file and never reads one (lel:596:shadow-record).
     shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
@@ -280,12 +282,6 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
-        let path = dir.join(SETTLEMENTS_FILE);
-        let settlements = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
         let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
         let legacy = if path.exists() {
             Some(GenericMmapStore::open_portable(&path)?)
@@ -305,7 +301,7 @@ impl Store {
             watch,
             lens_records,
             lessons,
-            settlements,
+            settlements: None,
             shadows: None,
             dir: dir.to_path_buf(),
             _lock: lock,
@@ -876,10 +872,11 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::Corrupt`] when the key holds another settlement or the
-    /// record does not check out.
-    pub fn settlement_seen(&self, board: &str, s: &Seen) -> Result<Option<Seen>, StoreError> {
+    /// record does not check out; [`StoreError::Engine`] when the table, opened
+    /// here on first use, can't be.
+    pub fn settlement_seen(&mut self, board: &str, s: &Seen) -> Result<Option<Seen>, StoreError> {
         let Some(r) = self
-            .settlements
+            .settlement_table()?
             .get(settlements::key(board, s.claim, s.epoch, s.rev))
         else {
             return Ok(None);
@@ -902,9 +899,8 @@ impl Store {
     /// would change a saved stamp; [`StoreError::Engine`] when the write
     /// fails.
     pub fn save_settlement_seen(&mut self, board: &str, s: &Seen) -> Result<(), StoreError> {
-        let existing = self
-            .settlements
-            .get(settlements::key(board, s.claim, s.epoch, s.rev));
+        let table = self.settlement_table()?;
+        let existing = table.get(settlements::key(board, s.claim, s.epoch, s.rev));
         if let Some(r) = &existing {
             if !r.is(board, s) {
                 return Err(StoreError::Corrupt(
@@ -930,11 +926,30 @@ impl Store {
         let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
         let record = SettlementSeenRecord::new(board, s, revision);
         let written = if existing.is_none() {
-            self.settlements.insert(record).map_err(engine_error)
+            table.insert(record).map_err(engine_error)
         } else {
-            self.settlements.replace(record).map_err(engine_error)
+            table.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
+    }
+
+    /// The `settlement_seen` table, opened or created on first use under the
+    /// store's lock.
+    fn settlement_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<SettlementSeenRecord, ById, Revision>, StoreError> {
+        let table = match self.settlements.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(SETTLEMENTS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.settlements.insert(table))
     }
 
     /// Every blind review job saved for `board`, sorted by lens, claim,
