@@ -39,8 +39,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domain::{
-    BoardError, Card, CloseReason, Closure, Column, Comment, DEFAULT_PROJECT, Event, EventKind,
-    ExecutionLink, Span, next_event_id, reserved_tag,
+    BoardError, Card, CloseReason, Closure, Column, Comment, CommentKind, DEFAULT_PROJECT, Event,
+    EventKind, ExecutionLink, Span, next_event_id, reserved_tag,
 };
 use crate::external::{ExternalRef, Provider, RefState};
 use crate::http::Http;
@@ -277,12 +277,24 @@ struct BoardDoc {
     execution: Option<ExecutionLink>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     prompt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    acceptance: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    scope: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    why: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     external_refs: Vec<StoredRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    duties: Vec<crate::duties::Duty>,
     /// Fields this binary does not know, written back unchanged, so a newer board's fields
     /// survive this one's writes (a rollback loses nothing; ADR-0006).
     #[serde(flatten)]
@@ -302,6 +314,11 @@ impl BoardDoc {
             synced_text: card.synced_text,
             execution: card.execution.clone(),
             prompt: card.prompt.clone(),
+            acceptance: card.acceptance.clone(),
+            scope: card.scope.clone(),
+            why: card.why.clone(),
+            summary: card.summary.clone(),
+            state: card.state.clone(),
             target_ms: card.target_ms,
             external_refs: card
                 .external_refs
@@ -310,6 +327,7 @@ impl BoardDoc {
                 .map(StoredRef::from)
                 .collect(),
             evidence: card.evidence.clone(),
+            duties: card.duties.clone(),
             unknown: serde_json::Map::new(),
         }
     }
@@ -340,7 +358,7 @@ impl BoardDoc {
             .map_err(|e| BoardError::Storage(format!("board document: {e}")))?;
         if bytes.len() > MAX_DOC_BYTES {
             return Err(BoardError::Invalid(
-                "the card's prompt and links are larger than 64 KiB once stored",
+                "the card's prompt, fields and links are larger than 64 KiB once stored",
             ));
         }
         Ok(body)
@@ -545,6 +563,11 @@ fn card_of(parts: Parts) -> Result<Card, BoardError> {
         title: task.title,
         body: task.notes,
         prompt: doc.prompt,
+        acceptance: doc.acceptance,
+        scope: doc.scope,
+        why: doc.why,
+        summary: doc.summary,
+        state: doc.state,
         column,
         claim,
         tags,
@@ -571,7 +594,12 @@ fn card_of(parts: Parts) -> Result<Card, BoardError> {
         // Only shipped work has a ship date; won't-do is closed but never shipped.
         done_ms: task.completed_ms.filter(|_| task.status == "done"),
         closed,
+        // rusty_tick is retired (ADR-0007): its tasks carry no merge record, so a card read
+        // from it cannot be unclosed.
+        merged: None,
+        unclosed_prs: Vec::new(),
         evidence: doc.evidence,
+        duties: doc.duties,
         archived_ms,
         restored_ms,
         target_ms: doc.target_ms,
@@ -803,6 +831,9 @@ impl<T: TickApi> TickStore<T> {
                 by: body.by.unwrap_or_else(|| OWNER.to_owned()),
                 at_ms: body.created_ms,
                 text: body.text,
+                kind: crate::domain::CommentKind::Note,
+                id: None,
+                resolves: None,
             });
         }
         for comments in by_task.values_mut() {
@@ -1154,6 +1185,16 @@ fn check_claim(card: &Card) -> Result<(), BoardError> {
 }
 
 impl<T: TickApi> Store for TickStore<T> {
+    /// Tick keeps a comment as text, author and time: no id survives a read.
+    fn keeps_comment_ids(&self) -> bool {
+        false
+    }
+
+    /// rusty_tick has no field for it (retired, ADR-0007), so a merge close there cannot be undone.
+    fn keeps_merge_record(&self) -> bool {
+        false
+    }
+
     fn durable(&self) -> bool {
         true
     }
@@ -1168,6 +1209,8 @@ impl<T: TickApi> Store for TickStore<T> {
 
     /// The tasks alone: one read of the project lists and the tag's pages, never the board
     /// documents or comments, so prompts, links and comments are left empty.
+    ///
+    /// The `state` line lives in the board document, so it is empty here; `card_get` has it.
     fn summaries(&self) -> Result<Vec<Card>, BoardError> {
         self.board(false)
     }
@@ -1242,6 +1285,18 @@ impl<T: TickApi> Store for TickStore<T> {
         if current.rev + 1 != read {
             return Err(BoardError::Conflict);
         }
+        // Tick keeps a comment as text, author and time only; refuse what it would lose
+        // rather than read a blocker back as a note (#1436).
+        if event.kind == EventKind::Commented
+            && card
+                .comments
+                .last()
+                .is_some_and(|c| c.kind != CommentKind::Note || c.resolves.is_some())
+        {
+            return Err(BoardError::Refused(
+                "the rusty_tick store keeps plain notes only: comment kinds and `resolves` need the SQLite store".into(),
+            ));
+        }
         let doc = match BoardDoc::of(card) != BoardDoc::of(&current) {
             true => Some(BoardDoc::kept(card, stored.as_ref()).checked()?),
             false => None,
@@ -1254,7 +1309,19 @@ impl<T: TickApi> Store for TickStore<T> {
                 let comment = card.comments.last().ok_or_else(|| {
                     BoardError::Storage("a comment event carries no comment".into())
                 })?;
-                self.put_comment(card, comment, read)
+                let version = self.put_comment(card, comment, read)?;
+                // A comment that also sets the `state` line changes the board document: a
+                // second fenced write, reported as partly saved if it fails.
+                match doc {
+                    Some(doc) => {
+                        self.put_doc(card, doc, version)
+                            .map_err(|e| BoardError::PartlySaved {
+                                rev: version - 1,
+                                why: e.to_string(),
+                            })
+                    }
+                    None => Ok(version),
+                }
             } else {
                 let patch = self.task_patch(&current, card)?;
                 let task_changed = patch.as_object().is_some_and(|p| !p.is_empty());
@@ -1408,6 +1475,127 @@ impl<T: TickApi> Store for TickStore<T> {
                 "rusty_tick health is {status}"
             )))
         }
+    }
+}
+
+/// What rusty_tick keeps beside the cards, for the move to SQLite (ADR-0007).
+#[derive(Debug, Default)]
+pub struct TickHistory {
+    /// Every column entry in the move history: the card and when. rusty_tick keeps no column.
+    pub moves: Vec<(Uuid, i64)>,
+    /// Every card number ever reserved, and the card it was reserved for.
+    pub reservations: Vec<(u64, Uuid)>,
+    /// Board and comment documents [`TickStore::list`] cannot read and so leaves out of a
+    /// card, one line each. A copy made from the cards alone would silently lack them.
+    pub unreadable: Vec<String>,
+    /// Fields of a task's board document that this binary does not know, by task (ADR-0006,
+    /// a newer board's fields): the migration carries them so nothing is lost.
+    pub unknown_fields: Vec<(Uuid, serde_json::Map<String, Value>)>,
+    /// Each task's comment document ids, in the order its card lists the comments.
+    pub comment_ids: Vec<(Uuid, Vec<Uuid>)>,
+}
+
+impl<T: TickApi> TickStore<T> {
+    /// The whole move history and every number reservation, read only.
+    ///
+    /// # Errors
+    /// [`BoardError::Storage`] if rusty_tick cannot be read.
+    pub fn history(&self) -> Result<TickHistory, BoardError> {
+        let mut moves = Vec::new();
+        let mut after = 0u64;
+        loop {
+            let page = self.call(
+                TickRequest::new(
+                    "GET",
+                    format!("/moves?since=0&after={after}&limit={MOVES_PAGE}"),
+                ),
+                200,
+            )?;
+            let records: Vec<MoveRecord> = Self::decode(page.clone(), "moves")?;
+            moves.extend(records.iter().map(|m| (m.task_id, m.at_ms)));
+            // A page with no `next` is the last. A `next` that is not a number past `after`
+            // would end the loop with history missing, so it is an error, not an end.
+            match &page["next"] {
+                Value::Null => break,
+                n => match n.as_u64() {
+                    Some(next) if next > after => after = next,
+                    _ => {
+                        return Err(BoardError::Storage(format!(
+                            "rusty_tick sent move cursor {n} after {after}: the history is incomplete"
+                        )));
+                    }
+                },
+            }
+        }
+        let docs: Vec<Doc> = self.collection(&format!("/docs/{NUMBER_KIND}"), "docs")?;
+        let reservations = docs
+            .iter()
+            .map(|d| {
+                let reservation = (
+                    d.body["number"].as_u64(),
+                    serde_json::from_value::<Uuid>(d.body["taskId"].clone()).ok(),
+                );
+                match reservation {
+                    (Some(number), Some(task)) => Ok((number, task)),
+                    _ => Err(BoardError::Storage(format!(
+                        "rusty_tick number reservation {} is malformed: {}",
+                        d.id, d.body
+                    ))),
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        let mut unreadable = Vec::new();
+        let mut unknown_fields = Vec::new();
+        let boards: Vec<Doc> = self.collection("/docs/board", "docs")?;
+        for d in boards {
+            match serde_json::from_value::<BoardDoc>(d.body) {
+                Err(_) => unreadable.push(format!("board document {} cannot be read", d.id)),
+                Ok(mut doc) => {
+                    doc.unknown.remove("v"); // the format version, not a field
+                    if !doc.unknown.is_empty() {
+                        unknown_fields.push((d.id, doc.unknown));
+                    }
+                }
+            }
+        }
+        let comments: Vec<Doc> = self.collection("/docs/comment", "docs")?;
+        let mut by_task: BTreeMap<Uuid, Vec<(i64, Uuid)>> = BTreeMap::new();
+        for d in comments {
+            let body = serde_json::from_value::<CommentBody>(d.body.clone()).ok();
+            match body.and_then(|b| Some((Uuid::parse_str(&b.task_id).ok()?, b.created_ms))) {
+                Some((task, at_ms)) => by_task.entry(task).or_default().push((at_ms, d.id)),
+                None => unreadable.push(format!("comment document {} cannot be read", d.id)),
+            }
+        }
+        // The order `comments()` gives a card: by time, ties in document order.
+        let comment_ids = by_task
+            .into_iter()
+            .map(|(task, mut ids)| {
+                ids.sort_by_key(|(at_ms, _)| *at_ms);
+                (task, ids.into_iter().map(|(_, id)| id).collect())
+            })
+            .collect();
+        let projects = self.projects()?;
+        let milestones: Vec<Task> =
+            self.collection(&format!("/tags/{MILESTONE_TAG}/tasks"), "tasks")?;
+        unreadable.extend(
+            milestones
+                .into_iter()
+                .filter(Task::is_milestone)
+                .filter_map(|t| {
+                    let id = t.id;
+                    Self::milestone_of(&projects, t)
+                        .is_none()
+                        .then(|| format!("milestone task {id} has an unreadable version"))
+                }),
+        );
+        Ok(TickHistory {
+            moves,
+            reservations,
+            unreadable,
+            unknown_fields,
+            comment_ids,
+        })
     }
 }
 

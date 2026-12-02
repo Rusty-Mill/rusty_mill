@@ -16,6 +16,12 @@ fn temp() -> PathBuf {
     dir
 }
 
+/// [`run_with`], retried while another test's child still holds the
+/// repository lock this test just dropped (#1562).
+fn run_retrying(options: &Options, fake: &Fake, now: u64) -> Result<String> {
+    crate::test_lock::retry_locked(|| run_with(options, fake, now))
+}
+
 fn argv(s: &str) -> Vec<String> {
     s.split_whitespace().map(String::from).collect()
 }
@@ -240,6 +246,7 @@ fn the_cleanup_profile_gets_the_measured_base_and_other_modes_are_refused() {
 fn persist(dir: &Path, name: &str, repo: &str, accepted: u64) {
     let task = TaskId(name.into());
     let mut events = vec![Event::TaskOpened {
+        gates: None,
         claims: None,
         mode: Mode::Claims,
         schema: LOG_SCHEMA_CLAIMS,
@@ -385,14 +392,14 @@ fn execute_opens_a_cleanup_then_waits_for_it_and_for_five_new_claims() {
         execute: None,
         ..options.clone()
     };
-    let out = run_with(&plan, &fake, 7).unwrap();
+    let out = run_retrying(&plan, &fake, 7).unwrap();
     assert!(out.contains(r#""action":"open""#), "{out}");
     assert!(
         !root.join("git").join(STATE).exists(),
         "a plan writes nothing"
     );
 
-    let out = run_with(&options, &fake, 7).unwrap();
+    let out = run_retrying(&options, &fake, 7).unwrap();
     let task = format!("consolidate-{}-7", &BASE[..12]);
     assert!(
         out.contains(r#""action":"opened""#) && out.contains(&task),
@@ -422,7 +429,7 @@ fn execute_opens_a_cleanup_then_waits_for_it_and_for_five_new_claims() {
     .unwrap();
     assert!(frozen.contains(BASE), "{frozen}");
 
-    let out = run_with(&options, &fake, 8).unwrap();
+    let out = run_retrying(&options, &fake, 8).unwrap();
     assert!(out.contains(r#""action":"busy""#), "{out}");
     fs::remove_dir_all(root).unwrap();
 }
@@ -431,10 +438,10 @@ fn execute_opens_a_cleanup_then_waits_for_it_and_for_five_new_claims() {
 fn a_zero_floor_skips_and_moves_the_marker() {
     let (root, options, fake) = setup((0, 0));
     persist(&options.dir, "a", "r", 5);
-    let out = run_with(&options, &fake, 7).unwrap();
+    let out = run_retrying(&options, &fake, 7).unwrap();
     assert!(out.contains(r#""action":"skipped""#), "{out}");
     assert!(!fake.calls.borrow().iter().any(|c| c[1] == "open"));
-    let out = run_with(&options, &fake, 8).unwrap();
+    let out = run_retrying(&options, &fake, 8).unwrap();
     assert!(
         out.contains(r#""action":"wait""#) && out.contains(r#""accepted":0"#),
         "{out}"
@@ -446,12 +453,12 @@ fn a_zero_floor_skips_and_moves_the_marker() {
 fn a_journal_for_another_repo_is_refused() {
     let (root, options, fake) = setup((0, 0));
     persist(&options.dir, "a", "r", 5);
-    run_with(&options, &fake, 7).unwrap();
+    run_retrying(&options, &fake, 7).unwrap();
     let other = Options {
         repo: "other".into(),
         ..options
     };
-    assert!(run_with(&other, &fake, 8)
+    assert!(run_retrying(&other, &fake, 8)
         .unwrap_err()
         .contains("belongs to repo"));
     fs::remove_dir_all(root).unwrap();
@@ -470,7 +477,7 @@ fn a_terminal_cleanup_no_longer_blocks() {
 fn without_limits_a_waiting_run_measures_nothing() {
     let (root, options, fake) = setup((10, 10));
     persist(&options.dir, "a", "r", 1);
-    let out = run_with(&options, &fake, 7).unwrap();
+    let out = run_retrying(&options, &fake, 7).unwrap();
     assert!(out.contains(r#""half":"inactive""#), "{out}");
     assert!(!fake.calls.borrow().iter().any(|c| c[0] == "erosion"));
     fs::remove_dir_all(root).unwrap();
@@ -484,26 +491,26 @@ fn the_half_leg_starts_at_head_then_opens_on_half_a_limit() {
         execute: None,
         ..options.clone()
     };
-    let out = run_with(&plan, &fake, 6).unwrap();
+    let out = run_retrying(&plan, &fake, 6).unwrap();
     assert!(out.contains(r#""half":"start""#), "{out}");
     assert!(
         !root.join("git").join(STATE).exists(),
         "a plan writes nothing"
     );
 
-    let out = run_with(&options, &fake, 7).unwrap();
+    let out = run_retrying(&options, &fake, 7).unwrap();
     assert!(
         out.contains(r#""half":"start""#) && out.contains(r#""action":"wait""#),
         "{out}"
     );
     *fake.levels.borrow_mut() = (104, 50);
-    let out = run_with(&options, &fake, 8).unwrap();
+    let out = run_retrying(&options, &fake, 8).unwrap();
     assert!(
         out.contains(r#""half":"below""#) && out.contains(r#""last_base""#),
         "{out}"
     );
     *fake.levels.borrow_mut() = (105, 50);
-    let out = run_with(&options, &fake, 9).unwrap();
+    let out = run_retrying(&options, &fake, 9).unwrap();
     assert!(
         out.contains(r#""action":"opened""#) && out.contains(r#""trigger":"half""#),
         "{out}"

@@ -118,6 +118,156 @@ the method does not exist. A target that never advertised prompts is not asked
 for them either — a missing capability is not a fault, and a mixed federation is
 the normal case.
 
+### Identity upstream
+
+The gateway reaches an upstream with its own credential, so the upstream only
+learns whom a call is for from what the gateway says. A target's `identity`
+says it on every `tools/call`, filled only from the verified `jwtAuth` token:
+
+```yaml
+targets:
+  - name: board
+    mcp: { host: 127.0.0.1, port: 7300 }
+    identity:
+      strip: { "*": [actor, role, agent_id, agent_key] }   # tool glob -> arguments
+      set: { actor: "lel-gateway/{{jwt.lel.lens}}-{{jwt.lel.claim:8}}" }
+      headers: { x-lel-sub: "{{jwt.sub}}" }               # `mcp:` targets only
+```
+
+`strip` drops what an agent could use to name itself, then `set` writes the
+arguments from claims. `{{jwt.<claim>}}` reads a top-level claim (`lel.lens` is
+the key `"lel.lens"`); `:<n>` keeps its first `n` characters. It runs after the
+guardrail chain, so no rewrite can put an agent-chosen identity back. A claim
+that is missing, empty or not text refuses the call rather than sending it
+anonymous, and a template that names no claim, or `headers` on a `stdio`
+target, is a startup error.
+
+### Upstream modes
+
+Who shares a target's upstream connections is the target's `mode`:
+
+```yaml
+targets:
+  - name: board                 # stateless: who called travels with each call
+    mcp: { host: 127.0.0.1, port: 7300 }
+    mode: pooled
+    connections: 16             # per pool; default 8; a stdio child is always 1
+  - name: github
+    mcp: { host: 127.0.0.1, port: 7400 }
+    mode: per_credential        # one pool per outgoing `authorization` value
+  - name: sandbox               # no mode: per_session
+    stdio: { cmd: lel-fs-shell }
+```
+
+`per_session` gives each downstream session and token principal its own
+connection, or its own child process, so two agents never share a stateful
+server. It closes when the client ends the session (`DELETE`), when the session
+goes idle, or after 15 minutes unused. **A target with no `mode` is
+`per_session`**: it is the safe reading for a server nobody said is stateless,
+and `--check` lists every target that took it. Calls, prompt gets and resource
+reads are keyed; listings use the target's first connection.
+
+The session is the one the MCP server validated for the request (known, live,
+opened by the same principal), never the raw `Mcp-Session-Id` header. **A call
+with no session** (a stateless 2026-07-28 request, or a classic one that names
+none) gets an upstream of its own for that call alone, opened with the call and
+closed after it. Nothing it leaves behind reaches another call, the same
+principal's included. A client that needs state across calls opens a classic
+session; a server that keeps none should be `mode: pooled` (or
+`per_credential`), which share upstreams on purpose and are never chosen by
+default.
+
+Once a session ends, a call admitted just before the end opens no new upstream
+for it, and calls queued on its upstream are refused; a call already running
+finishes within its timeout, and its connection is then closed. An upstream a
+call is still using is never closed for being idle, and an idle one closes on a
+timer, whether or not anyone calls the target again.
+
+A `per_session` stdio target can start each session's child from the verified
+token, for example under that session's jail. The gateway only builds the
+command; whether the child is confined depends on what that command enforces:
+
+```yaml
+  - name: sandbox
+    stdio:
+      cmd: orch-fs-shell                       # the probe: startup check and listings
+      args: [--root, /var/empty, --mode, critic]
+      session:                                  # each session's own child
+        cmd: lel-jail
+        args: ["/srv/lel/{{jwt.lel.claim}}/jail.json"]
+```
+
+`session` takes `cmd`, `args` and `env`, each a `{{jwt.<claim>[:n]}}` template
+as in `identity`. **A claim value must be `[A-Za-z0-9._-]+` and not `.` or
+`..`**; anything else, or a missing claim, refuses the call and starts nothing.
+**A launch needs a validated session and a verified token**, even when every
+template is literal text: a stateless call or a call without claims starts
+nothing.
+Claims that fill the launch differently get different children. Nothing in a
+launch comes from the call. A `session` launch on a target that isn't
+`per_session` stops startup.
+
+### Lens policies
+
+A route can carry Let Em Loose lens policies, which decide per token which
+tools a jailed agent sees and may call:
+
+```yaml
+policies:
+  jwtAuth: { ... }
+  lelPolicy:
+    dir: /srv/lel/lens-policies     # every <lens>.toml in it
+    factory: /srv/lel/factory       # optional: skill packs from its domains.json
+    revoked: /srv/lel/revoked.jsonl # optional: orch's revoked tokens
+```
+
+```toml
+# critic.toml
+schema = 1
+lens = "critic"                     # must match the file name
+role = "critic"                     # or "builder"
+
+[tools]                             # federated names, `*` globs
+allow = ["sandbox_read", "sandbox_list"]
+deny  = []
+
+[skills]                            # optional: skill packs this lens may read
+packs = ["rust"]
+```
+
+A token selects a file by its `lel.lens` claim and must carry the sha256 of
+that file's bytes as `lel.policy`, so it is bound to the policy as written. A
+tool must match an `allow` and no `deny`. **An unknown lens, a stale digest or
+no token sees no tools and can call none**. The check runs on the listing and
+again on every call, alongside `mcpAuthorization`. A bad file stops startup.
+`[workspace]` and `[grants]` are read by orch and the sandbox, not by this gate.
+
+**Skill packs.** A lens-policy route serves no upstream prompts or resources,
+only its own skill packs. With `factory` set, the gateway reads
+`<factory>/domains.json` (the Factory domain map, `{"rust": {"knowledge": [...],
+"standards": [...]}}`) at startup; each domain token is a pack, and each file it
+lists is the resource `skill://<token>/<path>`, text, at most 64 KiB. A token
+lists and reads only the packs its verified policy names in `[skills].packs`; a
+read outside them looks like a missing file. Each listing carries the pack's
+sha256 digest in `_meta` as `lel.pack_digest`. A pack a policy names but the
+map lacks serves nothing and is logged once. The map and every listed file
+must resolve, links followed, to a regular file inside the canonical `factory`
+root. Sizes are bounded before anything is read: the map at 1 MiB, a file at
+64 KiB, the catalog at 4096 files and 16 MiB. A missing or bad map, a path or
+link that leaves the checkout, or an unreadable, non-UTF-8 or oversize file
+stops startup; no partial catalog is served. `factory` is trusted config like
+`dir`: it must not change while the gateway starts. Restart to reload.
+
+`revoked` names orch's revoked-token list, one `{"jti": ..., "exp": ...}` line
+per revoked token. The gateway re-reads it within about a second of a change,
+refuses a listed token with `401 invalid_token`, and ends the MCP sessions that
+token opened or used, closing their per-session upstreams; a session can't be
+opened or resumed with it afterwards, even by a request already in flight.
+Another token for the same subject keeps its own sessions. A token with no `jti` is
+refused on such a route. **It fails closed:** a missing or malformed list stops
+startup, and one that breaks later answers `503` to every token on the route
+until it reads cleanly again.
+
 ### Degraded operation
 
 A target that fails to come up does not take the gateway down. Five targets
@@ -136,7 +286,7 @@ Implemented and tested:
 - Hostname matching on listeners and routes, including single-label wildcards
 - `mcp` backends: `stdio` and Streamable HTTP (`mcp:`) targets, federating
   tools, prompts and resources with name and URI qualification, `via` egress,
-  per-target `filters`, route-level `mcpAuthorization` — both the `allowTools`/`denyTools`
+  per-target `filters`, `identity` and `mode` (see [Identity upstream](#identity-upstream) and [Upstream modes](#upstream-modes)), route-level `mcpAuthorization` and `lelPolicy` (see [Lens policies](#lens-policies)) — both the `allowTools`/`denyTools`
   lists and upstream's CEL `rules`, see [Authorization](#authorization)
 - `mcpGuardrails`: external MCP policy processors over gRPC, able to rewrite as
   well as refuse — see [Guardrails](#guardrails)

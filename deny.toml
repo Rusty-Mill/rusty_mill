@@ -12,6 +12,8 @@ unmaintained = "workspace"
 ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack, no patched release exists (patched = []). Reached via jsonwebtoken for JWT RS* verification; re-check on every rsa release." },
     { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 unmaintained (its team ceased development; 1.3.3 is declared complete, no known defect). It is the on-disk and wire encoding of rusty_multimodal_db and rusty_multimodal_db_engine (pinned \"1\" on purpose), so replacing it needs a format migration. Planned: ADR-0009 future growth." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained (announced 2026-11-17; every version affected, no fixed release). 31 workspace crates use it directly, so moving to jiff or time is its own migration, not a CI fix. No known defect; re-check when that migration is planned." },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 backend bug (owner decision 2026-11-29). 5.x is fixed by the lock at 5.1.0; this ignore is for 4.1.3, which has no fixed release and is reached via crypto_box 0.9.1, ed25519-dalek 2.2.0 (vendored jsonwebtoken) and x25519-dalek 2.0.1 (boringtun, ts-key). On 4.0-4.1.3 the bug needs a nightly build with runtime AVX-512 selection; the workspace builds on stable (rust-toolchain.toml). .github/scripts/check_dalek_lock.py (cargo-deny CI job) fails any other version, prereleases included. Owner: the dependency reviewer (dottiusmaximus, AGENTS.md). Review on the weekly cargo-deny sweep and on any PR touching these four parents; remove once jsonwebtoken 12, x25519-dalek 3 and boringtun/crypto_box releases leave 4.x." },
 ]
 
 [licenses]

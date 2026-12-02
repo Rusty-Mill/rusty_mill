@@ -83,6 +83,10 @@ pub mod nr {
     pub const SETPRIORITY: usize = 140;
     pub const GETPRIORITY: usize = 141;
     pub const PRCTL: usize = 167;
+    pub const UNSHARE: usize = 97;
+    pub const MOUNT: usize = 40;
+    pub const UMOUNT2: usize = 39;
+    pub const PIVOT_ROOT: usize = 41;
     pub const UNAME: usize = 160;
     pub const CLONE: usize = 220;
     pub const EXECVE: usize = 221;
@@ -98,6 +102,7 @@ pub mod nr {
     pub const PIDFD_OPEN: usize = 434;
     pub const CLONE3: usize = 435;
     pub const PIDFD_SEND_SIGNAL: usize = 424;
+    pub const PIDFD_GETFD: usize = 438;
     pub const MUNMAP: usize = 215;
     pub const MMAP: usize = 222;
     pub const MPROTECT: usize = 226;

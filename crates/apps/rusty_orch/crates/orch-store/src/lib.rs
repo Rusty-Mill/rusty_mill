@@ -20,12 +20,15 @@
 )]
 
 mod assignments;
+mod builder_sessions;
 mod hunts;
 mod lens_records;
 mod lens_states;
+mod lessons;
 mod meters;
 mod probes;
 mod record;
+mod shadows;
 mod taints;
 mod watch;
 
@@ -44,17 +47,26 @@ use rusty_multimodal_db_engine::dir_lock::{DirLock, DirLockError};
 use rusty_multimodal_db_engine::durability::record_blob::Fnv1a64;
 use rusty_multimodal_db_engine::durability::DurabilityError;
 use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
+use rusty_multimodal_db_engine::generic::traits::{
+    IndexedField, Record, ScannableField, SchemaTag,
+};
 use rusty_multimodal_db_engine::generic::GenericMmapStore;
 
 use assignments::{AssignmentRecord, LegacyAssignmentRecord};
+use builder_sessions::BuilderSessionRecord;
 use hunts::HuntRecord;
 use lens_records::LensRecordRecord;
 use lens_states::LensStateRecord;
+use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
+use orch_lens::builder::Session;
+use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
+use orch_lens::shadow::ShadowRow;
 use probes::ProbeRecord;
 use record::{ById, GoalRecord, Revision};
+use shadows::ShadowRecord;
 use taints::TaintRecord;
 use watch::WatchRecord;
 pub use watch::{PendingPost, WatchFinding, WatchSlot};
@@ -79,6 +91,12 @@ const LENS_STATES_FILE: &str = "lens-states.mmap";
 const WATCH_FILE: &str = "watch.mmap";
 /// Blind review jobs for lens track records (#599, `lens_record`).
 const LENS_RECORDS_FILE: &str = "lens-records.mmap";
+/// Lessons sent to remind-me (#599 §3, `lesson_written`, D286).
+const LESSONS_FILE: &str = "lessons.mmap";
+/// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
+const SHADOWS_FILE: &str = "shadows.mmap";
+/// Builder sessions, one record per BBP board (#600, `builder_session`).
+const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
 /// Everything a later process needs to continue a goal. The goal contract
 /// itself is not stored: `fingerprint` ties the snapshot to the goal file
@@ -168,8 +186,14 @@ pub struct Store {
     probes: GenericMmapStore<ProbeRecord, ById, Revision>,
     hunts: GenericMmapStore<HuntRecord, ById, Revision>,
     lens_states: GenericMmapStore<LensStateRecord, ById, Revision>,
+    builder_sessions: GenericMmapStore<BuilderSessionRecord, ById, Revision>,
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
+    lessons: GenericMmapStore<LessonRecord, ById, Revision>,
+    /// Opened on the first shadow save, so a run without `--shadow` leaves
+    /// no shadow file and never reads one (lel:596:shadow-record).
+    shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
+    dir: PathBuf,
     _lock: DirLock,
 }
 
@@ -226,6 +250,12 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
+        let path = dir.join(BUILDER_SESSIONS_FILE);
+        let builder_sessions = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
         let path = dir.join(WATCH_FILE);
         let watch = if path.exists() {
             GenericMmapStore::open_portable(&path)?
@@ -234,6 +264,12 @@ impl Store {
         };
         let path = dir.join(LENS_RECORDS_FILE);
         let lens_records = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
+        let path = dir.join(LESSONS_FILE);
+        let lessons = if path.exists() {
             GenericMmapStore::open_portable(&path)?
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
@@ -253,8 +289,12 @@ impl Store {
             probes,
             hunts,
             lens_states,
+            builder_sessions,
             watch,
             lens_records,
+            lessons,
+            shadows: None,
+            dir: dir.to_path_buf(),
             _lock: lock,
         })
     }
@@ -500,6 +540,72 @@ impl Store {
         written.map_err(StoreError::Engine)
     }
 
+    /// Save one shadowed round (#596, lel:596:shadow-record), replacing an earlier save of
+    /// the same (task, run, pass, lens).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another round;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_shadow(&mut self, row: &ShadowRow) -> Result<(), StoreError> {
+        let table = self.shadow_table()?;
+        let existing = table.get(shadows::key(row));
+        if let Some(r) = &existing {
+            if !r.is(row) {
+                return Err(StoreError::Corrupt(
+                    "shadow key holds another round".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = ShadowRecord::new(row, revision);
+        let written = if existing.is_none() {
+            table.insert(record).map_err(engine_error)
+        } else {
+            table.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The shadow table, opened or created on first use under the store's lock.
+    fn shadow_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<ShadowRecord, ById, Revision>, StoreError> {
+        let table = match self.shadows.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(SHADOWS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.shadows.insert(table))
+    }
+
+    /// Every shadow row of `task` in the store in `dir`, read without
+    /// changing anything, sorted by run, pass and lens; empty when none was
+    /// saved.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Missing`] when `dir` holds no store;
+    /// [`StoreError::Corrupt`] when a record does not check out.
+    pub fn read_shadows(dir: &Path, task: &str) -> Result<Vec<ShadowRow>, StoreError> {
+        let records = read_table::<ShadowRecord>(dir, SHADOWS_FILE)?.unwrap_or_default();
+        let mut rows = Vec::new();
+        for r in records {
+            let row = r.into_row()?;
+            if row.task == task {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| (&a.run, a.pass, &a.lens).cmp(&(&b.run, b.pass, &b.lens)));
+        Ok(rows)
+    }
+
     /// Every saved hunt, of `task` when given, sorted by task, claim and
     /// candidate.
     ///
@@ -593,6 +699,77 @@ impl Store {
 }
 
 impl Store {
+    /// Every builder session of BBP board `board` (named as for
+    /// [`Store::load_lens_state`]); empty when none was saved. Run
+    /// `orch_lens::builder::recover` on them after a restart.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the record names another board or a
+    /// row does not check out.
+    pub fn load_builder_sessions(&self, board: &str) -> Result<Vec<Session>, StoreError> {
+        self.builder_sessions
+            .get(builder_sessions::key(board))
+            .map_or(Ok(Vec::new()), |r| r.into_sessions(board))
+    }
+
+    /// [`Store::load_builder_sessions`] for the store in `dir`, read without
+    /// changing anything, as [`Store::read_lens_reviews`]: the directory's
+    /// existing lock, no file made, nothing written back.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::read_lens_reviews`]: [`StoreError::Missing`] when `dir`
+    /// has no lock or builder session file; [`StoreError::Locked`],
+    /// [`StoreError::Lock`]; [`StoreError::Engine`] when the table or its
+    /// records companion cannot be read; [`StoreError::Corrupt`] when the
+    /// board's record does not check out.
+    pub fn read_builder_sessions(dir: &Path, board: &str) -> Result<Vec<Session>, StoreError> {
+        let records = read_table::<BuilderSessionRecord>(dir, BUILDER_SESSIONS_FILE)?
+            .ok_or_else(|| StoreError::Missing(dir.join(BUILDER_SESSIONS_FILE)))?;
+        let id = builder_sessions::key(board);
+        records
+            .into_iter()
+            .find(|r| r.id() == id)
+            .map_or(Ok(Vec::new()), |r| r.into_sessions(board))
+    }
+
+    /// Save `sessions` as every builder session of `board`, replacing the
+    /// board's record without checking its revision: load, admit and save
+    /// under the one `&mut Store` the directory lock gives a process.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the sessions do not check out or the key
+    /// already holds another board's; [`StoreError::Engine`] when the write
+    /// fails.
+    pub fn save_builder_sessions(
+        &mut self,
+        board: &str,
+        sessions: &[Session],
+    ) -> Result<(), StoreError> {
+        orch_lens::builder::check(sessions).map_err(StoreError::Corrupt)?;
+        let existing = self.builder_sessions.get(builder_sessions::key(board));
+        if let Some(r) = &existing {
+            if r.board != board {
+                return Err(StoreError::Corrupt(format!(
+                    "builder session key for {board:?} holds {:?}",
+                    r.board
+                )));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = BuilderSessionRecord::new(board, sessions, revision);
+        let written = if existing.is_none() {
+            self.builder_sessions.insert(record).map_err(engine_error)
+        } else {
+            self.builder_sessions.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+}
+
+impl Store {
     /// Save one blind review job of `board` for its lens's track record. A
     /// job saved again (re-asked after a refusal, or rerun after a crash)
     /// keeps the union of its items, so a restart never drops or doubles one.
@@ -618,6 +795,64 @@ impl Store {
             self.lens_records.insert(record).map_err(engine_error)
         } else {
             self.lens_records.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The `lesson_written` row for `claim`'s `trigger` lesson on `board`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another lesson or the
+    /// record does not check out.
+    pub fn lesson(
+        &self,
+        board: &str,
+        claim: u64,
+        trigger: Trigger,
+    ) -> Result<Option<Written>, StoreError> {
+        let Some(r) = self.lessons.get(lessons::key(board, claim, trigger)) else {
+            return Ok(None);
+        };
+        if !r.is(board, claim, trigger) {
+            return Err(StoreError::Corrupt(
+                "lesson key holds another lesson".to_owned(),
+            ));
+        }
+        r.into_row().map(Some)
+    }
+
+    /// Save `row` as `board`'s lesson row: pending before any request byte
+    /// is sent, then unsent or written. A written row never changes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key holds another lesson, or `row`
+    /// would change a written lesson; [`StoreError::Engine`] when
+    /// the write fails.
+    pub fn save_lesson(&mut self, board: &str, row: &Written) -> Result<(), StoreError> {
+        let existing = self
+            .lessons
+            .get(lessons::key(board, row.claim, row.trigger));
+        if let Some(r) = &existing {
+            if !r.is(board, row.claim, row.trigger) {
+                return Err(StoreError::Corrupt(
+                    "lesson key holds another lesson".to_owned(),
+                ));
+            }
+            let old = r.clone().into_row()?;
+            if matches!(old.sent, Sent::Written(_)) && old.sent != row.sent {
+                return Err(StoreError::Corrupt(
+                    "a written lesson cannot change".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = LessonRecord::new(board, row, revision);
+        let written = if existing.is_none() {
+            self.lessons.insert(record).map_err(engine_error)
+        } else {
+            self.lessons.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }
@@ -649,19 +884,41 @@ impl Store {
     /// [`StoreError::Engine`] or [`StoreError::Corrupt`] when the table
     /// cannot be read.
     pub fn read_lens_reviews(dir: &Path, board: &str) -> Result<Vec<Review>, StoreError> {
-        let _lock = DirLock::acquire_existing(dir, LOCK_FILE).map_err(|e| match e {
-            DirLockError::Io(path, e) if e.kind() == std::io::ErrorKind::NotFound => {
-                StoreError::Missing(path)
-            }
-            e => e.into(),
-        })?;
-        let path = dir.join(LENS_RECORDS_FILE);
-        if !path.is_file() {
-            return Err(StoreError::Missing(path));
-        }
-        let records =
-            GenericMmapStore::<LensRecordRecord, ById, Revision>::read_portable_records(&path)?;
+        let records = read_table::<LensRecordRecord>(dir, LENS_RECORDS_FILE)?
+            .ok_or_else(|| StoreError::Missing(dir.join(LENS_RECORDS_FILE)))?;
         reviews(records, board)
+    }
+
+    /// [`Store::load_meter`] for the store in `dir`, read without changing
+    /// anything, as [`Store::read_lens_reviews`]. `None` when no meter was
+    /// saved under `experiment`, or the store has no meter table yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::read_lens_reviews`], without the missing table.
+    pub fn read_meter(dir: &Path, experiment: &str) -> Result<Option<Snapshot>, StoreError> {
+        let records = read_table::<MeterRecord>(dir, METERS_FILE)?.unwrap_or_default();
+        let id = meters::key(experiment);
+        records
+            .into_iter()
+            .find(|r| r.id() == id)
+            .map(|r| r.into_snapshot(experiment))
+            .transpose()
+    }
+
+    /// [`Store::load_taints`] for the store in `dir`, read without changing
+    /// anything, as [`Store::read_lens_reviews`]; empty when none was saved.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::read_lens_reviews`], without the missing table.
+    pub fn read_taints(dir: &Path, task: &str) -> Result<Taints, StoreError> {
+        let records = read_table::<TaintRecord>(dir, TAINTS_FILE)?.unwrap_or_default();
+        let id = taints::key(task);
+        records
+            .into_iter()
+            .find(|r| r.id() == id)
+            .map_or(Ok(Taints::default()), |r| r.into_taints(task))
     }
 
     /// BBP task `task`'s taint table; empty when none was saved.
@@ -726,6 +983,34 @@ fn merge(mut old: Review, row: &Review) -> Review {
     old.unsure |= row.unsure || (row.pending && old.pending);
     old.pending = row.pending;
     old
+}
+
+/// Every saved record of the table `file` in the store at `dir`, read under
+/// the directory's existing lock and recovered as [`Store::open`] would,
+/// writing nothing; `None` when the table file doesn't exist. A table file
+/// whose header [`Store::open`] would refuse fails here too.
+fn read_table<R>(dir: &Path, file: &str) -> Result<Option<Vec<R>>, StoreError>
+where
+    R: IndexedField<ById, Id = i64>
+        + ScannableField<Revision, ScanValue = i64>
+        + SchemaTag
+        + Clone
+        + serde::Serialize
+        + serde::de::DeserializeOwned,
+{
+    let _lock = DirLock::acquire_existing(dir, LOCK_FILE).map_err(|e| match e {
+        DirLockError::Io(path, e) if e.kind() == std::io::ErrorKind::NotFound => {
+            StoreError::Missing(path)
+        }
+        e => e.into(),
+    })?;
+    let path = dir.join(file);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(
+        GenericMmapStore::<R, ById, Revision>::read_checked_records(&path)?,
+    ))
 }
 
 /// Every blind review job in `records` saved for `board`, sorted by lens,

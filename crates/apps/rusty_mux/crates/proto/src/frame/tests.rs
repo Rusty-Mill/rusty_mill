@@ -1,15 +1,17 @@
 use rusty_mux_core::{
-    Axis, BlockId, ClientId, EntityId, Event, ExitStatus, Layout, Principal, Progress, Selection,
-    SessionId, Share, Side, Size, TailscaleState, Toward, Transport, WindowId,
+    Axis, BlockId, ClientId, EntityId, Event, ExitStatus, Float, FloatRect, Layout, Principal,
+    Progress, Selection, SessionId, Share, Side, Size, TailscaleState, Toward, Transport, WindowId,
 };
 use rusty_uuid::Uuid;
 use rusty_wire::Writer;
 
 use super::*;
+use crate::AgentMeta;
 use crate::field::Out;
 use crate::schema::Value;
 use crate::{
-    BlockSignal, Code, Cursor, DatagramKey, Echo, Entry, Features, Launch, Program, Takeover,
+    BlockSignal, Code, Cursor, DatagramKey, Echo, Entry, Features, Launch, Program, ShowTo,
+    Takeover,
 };
 use rusty_mux_core::InputMode;
 
@@ -199,6 +201,16 @@ fn every_message_round_trips() {
         },
         Message::Entry {
             req: 18,
+            entry: Entry::Floats {
+                window,
+                floats: vec![Float {
+                    block,
+                    at: FloatRect::new(0, 0, 100, 100).expect("a float rect"),
+                }],
+            },
+        },
+        Message::Entry {
+            req: 18,
             entry: Entry::Window {
                 window,
                 session,
@@ -255,6 +267,7 @@ fn every_message_round_trips() {
                 attached: Some(block),
                 principal: Some(Principal::unix(1000, Some("alice".into())).expect("valid")),
                 transport: Some(Transport::Datagram),
+                showable: Some(true),
             },
         },
         Message::Entry {
@@ -265,6 +278,7 @@ fn every_message_round_trips() {
                 attached: None,
                 principal: None,
                 transport: None,
+                showable: None,
             },
         },
         Message::Entry {
@@ -275,6 +289,7 @@ fn every_message_round_trips() {
                 attached: None,
                 principal: Some(Principal::new("sid:S-1-5-21-1", "").expect("valid")),
                 transport: Some(Transport::Socket),
+                showable: Some(false),
             },
         },
         Message::Whoami { req: 18 },
@@ -343,6 +358,21 @@ fn every_message_round_trips() {
             side: Side::Left,
         },
         Message::DetachBlock { req: 30, block },
+        Message::PlaceFloat {
+            req: 70,
+            block,
+            at: FloatRect::new(5, 10, 40, 90).expect("a float rect"),
+        },
+        Message::StackFloat {
+            req: 71,
+            block,
+            top: true,
+        },
+        Message::StackFloat {
+            req: 72,
+            block,
+            top: false,
+        },
         Message::MoveWindow {
             req: 31,
             window,
@@ -477,6 +507,89 @@ fn every_message_round_trips() {
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
         },
+        Message::ClipboardRead {
+            block,
+            selection: Selection::Primary,
+        },
+        Message::ClipboardReply {
+            req: 26,
+            block,
+            selection: Selection::Clipboard,
+            data: Some(b"text".to_vec()),
+        },
+        Message::ShowSession {
+            req: 28,
+            session,
+            to: ShowTo::Client(ClientId::from_uuid(Uuid::new_v4())),
+        },
+        Message::ShowSession {
+            req: 29,
+            session,
+            to: ShowTo::Others,
+        },
+        Message::SessionShown {
+            session,
+            by: ClientId::from_uuid(Uuid::new_v4()),
+        },
+        Message::ClipboardReply {
+            req: 27,
+            block,
+            selection: Selection::Clipboard,
+            data: None,
+        },
+        Message::OpenForward {
+            req: 30,
+            block,
+            port: 8080,
+            id: 3,
+        },
+        Message::ForwardData {
+            id: 3,
+            data: b"GET /".to_vec(),
+        },
+        Message::ForwardAck { id: 3, n: 5 },
+        Message::CloseForward {
+            id: 3,
+            reason: Some("refused".into()),
+        },
+        Message::CloseForward {
+            id: 4,
+            reason: None,
+        },
+        Message::ArchiveBlock {
+            req: 31,
+            block,
+            card: Some("card-7".into()),
+            label: Some("good".into()),
+            why: None,
+        },
+        Message::ArchiveBlock {
+            req: 32,
+            block,
+            card: None,
+            label: None,
+            why: Some("done".into()),
+        },
+        Message::ArchiveList {
+            req: 33,
+            card: None,
+            before: None,
+        },
+        Message::ArchiveList {
+            req: 34,
+            card: Some("card-7".into()),
+            before: Some("000000000001-abcdef12".into()),
+        },
+        Message::ArchiveShow {
+            req: 35,
+            id: "000000000001-abcdef12".into(),
+        },
+        Message::ArchiveReplay {
+            req: 36,
+            window: WindowId::from_uuid(Uuid::new_v4()),
+            size: Size::new(80, 24).expect("size"),
+            id: "000000000001-abcdef12".into(),
+        },
     ];
     for message in messages {
         round_trip(message);
@@ -606,6 +719,7 @@ fn every_event_round_trips() {
             title: String::new(),
             body: "done; ok".into(),
         },
+        Event::PortsChanged { block },
         Event::ProcessChanged {
             block,
             pid: u32::MAX,
@@ -641,6 +755,23 @@ fn every_event_round_trips() {
             window,
             layout: None,
             zoomed: None,
+        },
+        Event::FloatsChanged {
+            window,
+            floats: vec![
+                Float {
+                    block: BlockId::from_uuid(Uuid::new_v4()),
+                    at: FloatRect::new(0, 0, 100, 100).expect("a float rect"),
+                },
+                Float {
+                    block,
+                    at: FloatRect::new(0, 0, 100, 100).expect("a float rect"),
+                },
+            ],
+        },
+        Event::FloatsChanged {
+            window,
+            floats: vec![],
         },
         Event::ClipboardWritten {
             block,
@@ -1516,4 +1647,90 @@ fn block_signals_keep_their_linux_numbers_and_names() {
         );
     }
     assert_eq!(BlockSignal::from_name("usr1"), None);
+}
+
+#[test]
+fn agent_meta_round_trips_in_a_launch_and_an_entry() {
+    let meta = AgentMeta {
+        agent: "claude".into(),
+        role: "critic".into(),
+        card: "#1570".into(),
+    };
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([9; 16])),
+        size: Size::new(80, 24).expect("size"),
+        launch: Launch {
+            agent: Some(meta.clone()),
+            ..Launch::default()
+        },
+    });
+    round_trip(Message::Entry {
+        req: 1,
+        entry: Entry::Agent {
+            block: BlockId::from_uuid(Uuid::from_bytes([8; 16])),
+            meta,
+        },
+    });
+}
+
+#[test]
+fn a_launch_in_a_blocks_workspace_round_trips() {
+    round_trip(Message::Split {
+        req: 1,
+        block: BlockId::from_uuid(Uuid::from_bytes([7; 16])),
+        side: Side::Right,
+        launch: Launch {
+            workspace_of: Some(BlockId::from_uuid(Uuid::from_bytes([6; 16]))),
+            ..Launch::default()
+        },
+    });
+}
+
+#[test]
+fn agent_meta_is_all_three_texts_and_printable_or_malformed() {
+    let create = |body: &dyn Fn(&mut Out)| {
+        raw_frame(0x04, |out| {
+            out.varint(REQ_ID, 1)
+                .bytes(3, &[9u8; 16])
+                .varint(7, 80)
+                .varint(8, 24);
+            body(out);
+        })
+    };
+    let long = "x".repeat(AgentMeta::MAX_LEN + 1);
+    let cases: [&dyn Fn(&mut Out); 4] = [
+        &|out| {
+            out.bytes(72, b"claude");
+        },
+        &|out| {
+            out.bytes(73, b"builder").bytes(74, b"#1");
+        },
+        &|out| {
+            out.bytes(72, b"a\x1b[31m").bytes(73, b"r").bytes(74, b"c");
+        },
+        &|out| {
+            out.bytes(72, long.as_bytes())
+                .bytes(73, b"r")
+                .bytes(74, b"c");
+        },
+    ];
+    for body in cases {
+        assert!(decode(&create(body)).is_err());
+    }
+}
+
+#[test]
+fn agent_meta_refuses_bidi_and_zero_width_characters() {
+    let with = |c: char| AgentMeta {
+        agent: "claude".into(),
+        role: "builder".into(),
+        card: format!("#15{c}72"),
+    };
+    assert!(with('7').is_valid());
+    for c in [
+        '\u{200B}', '\u{200F}', '\u{202E}', '\u{2066}', '\u{2069}', '\u{FEFF}',
+    ] {
+        assert!(!with(c).is_valid(), "{c:?}");
+    }
 }

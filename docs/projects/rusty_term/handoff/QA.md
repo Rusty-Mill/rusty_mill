@@ -65,8 +65,8 @@ Asked 2026-11-13. Yes: Nano commented on PR #1650 (comment 6841530923, 2026-11-1
 Source: DECISIONS D232, D234.
 
 ## What did Nano answer on the three TLS-LISTENER.md questions (card #506, PR #1656)?
-Asked 2026-11-13. Nano answered "Recommend" to all three: (1) tailnet path (C27) first, TLS listener after (D235); (2) user-supplied certificate and key with client-side fingerprint pinning, no generator (D236); (3) 256-bit random tokens, stored hashed, shown once, rotated and revoked by `rusty-mux-ctl` (D237). Not yet confirmed on the PR itself; Dottius needs that (D37). Tag: stated.
-Source: D235; D236; D237; `docs/projects/mux/TLS-LISTENER.md`.
+Asked 2026-11-13. Nano answered "Recommend" to all three: (1) tailnet path (C27) first, TLS listener after (D235); (2) user-supplied certificate and key with client-side fingerprint pinning, no generator (D236); (3) 256-bit random tokens, stored hashed, shown once, rotated and revoked by `rusty-mux-ctl` (D237). Confirmed by Nano 2026-11-17 in the project thread (D319), which is the statement Dottius needs (D37). Tag: stated.
+Source: D235; D236; D237; D319; `docs/projects/mux/TLS-LISTENER.md`.
 
 ## What did Nano answer on the six MESH.md questions (C80, own mesh)?
 Asked 2026-11-13. Nano concurred with the recommendations, with comments on 2 (Tailscale stays a supported option) and 6 (Windows is a priority): spike A go (D248); Option A, Tailscale kept (D249); lift non-goal after spike A, own hub only (D250); `ts-hub` crate (D251); keep boringtun (D252); Windows priority, spike A-W needs its own go (D253).
@@ -95,3 +95,23 @@ Source: D268; D269; D45; mux `UDP-ACCOUNTS.md`, `SHARED-MODE.md`; `crates/apps/r
 ## How should hub failover (H8) promote and advertise standbys?
 Asked 2026-11-16. Manual promotion by restarting the standby with `--promote`, refused while the active still answers unless `--force`; an extra MapResponse field lists standby URLs, set by `--advertise-standby`; the test kills the active mid-transfer and checks existing pair, new join and a still-revoked machine. The replication channel is a shared secret over `/replicate` with the Noise key in the snapshot (Q67, D275).
 Source: D274; D275; MESH.md stage 4; hub-build-plan.md H8.
+
+## Where does the TUI workspace tree live and what does the first go cover?
+Asked 2026-11-24 (card #1573, order item 2). The go ("Go, go") covers the TUI tree over `terminal.workspace-list` only; stat, touched-by and new wire need their own go. The tree is a read-only modal overlay opened by prefix `e`, built from a pure model first (PR #1853); copy path, cd in a block and open in an editor are later questions.
+Source: D349; D337; D340; D343; D348; `tui/src/keys.rs`; `tui/src/find.rs`.
+
+## How does open-in-editor get the workspace root?
+Asked 2026-11-27 (card #1573). Nano chose to scope a server-side root first (D377, decision card cmsg_017MoLbtrGAAcyE1PVPZXuN691eJ44uMWoe2tYaF32xEXQ). That is a design note only: no wire until a later go and the owner gate. D376's "no wire" interim for the editor no longer holds; the editor action stays unbuilt. Candidate shapes are in Q108.
+Source: D377; D376; D375; `server/src/state.rs` launched()/create_block; `server/src/listing.rs` Workspace::spawn_cwd.
+
+## Which first-party crates can supply inflate and SHA-1 for workspace attribution?
+Asked 2026-11-28 (card #1573, D381). SHA-1: `rusty_sha1` (`crates/foundation/rusty_sha1`, `sha1()` and an incremental hasher), already used by `rusty_git`. Inflate: no crate does it yet. `rusty_compress` (`crates/foundation/rusty_compress/src/lib.rs`) decompresses only stored DEFLATE blocks and has no zlib wrapper; `rusty_git::zlib` wraps it, so it reads only objects `rusty_git` wrote. `rusty_git::index` accepts index v2 only (`index.rs` version check); there is no v3/v4, no packfile and no alternates reading. Real git objects are Huffman-compressed, so reading them needs new inflate code (Q109). Agent worktrees are clones with `objects/info/alternates` to the base (726-sandbox-design.md §7, per-session layout), so base objects live in the base's object store, loose or packed. The mux crates under `crates/apps/rusty_mux` depend on none of these three today.
+Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
+
+## Where does the attribution reader live, and in what order is it built?
+Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
+Source: D382; D381; Q109.
+
+## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
+Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
+Source: D440; D441; D442; D23; D11; D10.

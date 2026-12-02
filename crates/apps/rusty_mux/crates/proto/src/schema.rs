@@ -28,7 +28,8 @@
 use std::fmt;
 
 use rusty_mux_core::{
-    Axis, BlockId, ClientId, EntityId, InputMode, SessionId, Share, Side, Size, Toward, WindowId,
+    Axis, BlockId, ClientId, EntityId, FloatRect, InputMode, MIN_FLOAT, SessionId, Share, Side,
+    Size, Toward, WindowId,
 };
 use rusty_uuid::Uuid;
 
@@ -451,6 +452,8 @@ impl Args<'_> {
             env: None,
             fds: 0,
             hold: false,
+            agent: None,
+            workspace_of: None,
         })
     }
 
@@ -513,6 +516,27 @@ impl Args<'_> {
             Value::Lines(n) => Ok(*n),
             _ => Err(self.wrong(name, Ty::Lines)),
         }
+    }
+
+    /// The `x`, `y`, `width` and `height` parameters, in percent of the
+    /// window.
+    fn float_rect(&self) -> Result<FloatRect, CallError> {
+        let part = |name: &'static str| {
+            let n = self.number(name)?;
+            u8::try_from(n).map_err(|_| CallError::Invalid {
+                param: name,
+                why: format!("{n} is not a percent from 0 to 100"),
+            })
+        };
+        let (x, y, w, h) = (part("x")?, part("y")?, part("width")?, part("height")?);
+        FloatRect::new(x, y, w, h).map_err(|e| {
+            // Name the side that does not fit.
+            let wide = w >= MIN_FLOAT && u16::from(x) + u16::from(w) <= 100;
+            CallError::Invalid {
+                param: if wide { "height" } else { "width" },
+                why: e.to_string(),
+            }
+        })
     }
 
     /// The `percent` parameter, from 1 to 99.
@@ -593,6 +617,15 @@ const fn status_part(name: &'static str, doc: &'static str) -> Param {
 /// What `terminal.history` needs.
 const TERMINAL_HISTORY: Features = Features::BLOCK_CALL.union(Features::TERMINAL_HISTORY);
 
+/// What `terminal.prompts` and `terminal.find` need.
+const TERMINAL_FIND: Features = Features::BLOCK_CALL.union(Features::TERMINAL_FIND);
+
+/// What `terminal.rerun` needs: held blocks (C78), which it re-runs.
+const TERMINAL_RERUN: Features = Features::BLOCK_CALL.union(Features::HOLD);
+
+/// What `terminal.ports` needs.
+const TERMINAL_PORTS: Features = Features::BLOCK_CALL.union(Features::PORTS);
+
 /// An optional parameter of `terminal.history`.
 const fn history(name: &'static str, ty: Ty, doc: &'static str) -> Param {
     Param {
@@ -605,6 +638,18 @@ const fn history(name: &'static str, ty: Ty, doc: &'static str) -> Param {
     }
 }
 
+/// An optional parameter of `terminal.find`.
+const fn find_param(name: &'static str, ty: Ty, doc: &'static str) -> Param {
+    Param {
+        name,
+        ty,
+        doc,
+        presence: Presence::Optional {
+            needs: Features::TERMINAL_FIND,
+        },
+    }
+}
+
 /// An optional parameter of `terminal.set-theme`.
 const fn theme(name: &'static str, ty: Ty, doc: &'static str) -> Param {
     Param {
@@ -613,6 +658,18 @@ const fn theme(name: &'static str, ty: Ty, doc: &'static str) -> Param {
         doc,
         presence: Presence::Optional {
             needs: Features::TERMINAL_CONTROL,
+        },
+    }
+}
+
+/// An optional text parameter of the archive methods.
+const fn archive_part(name: &'static str, doc: &'static str) -> Param {
+    Param {
+        name,
+        ty: Ty::Text,
+        doc,
+        presence: Presence::Optional {
+            needs: Features::ARCHIVE,
         },
     }
 }
@@ -1097,6 +1154,68 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "place-float",
+        doc: "Float a block over its window, on top, or move and resize one that floats. \
+              A tiled block leaves the layout; a float is at least 10% of the window \
+              wide and tall, inside it.",
+        params: &[
+            required("block", Ty::Id(Entity::Block), "The block to float."),
+            required(
+                "x",
+                Ty::Lines,
+                "Its left edge, in percent of the window's width.",
+            ),
+            required(
+                "y",
+                Ty::Lines,
+                "Its top edge, in percent of the window's height.",
+            ),
+            required("width", Ty::Lines, "Its width, in percent of the window's."),
+            required(
+                "height",
+                Ty::Lines,
+                "Its height, in percent of the window's.",
+            ),
+        ],
+        needs: Features::FLOATS.union(Features::LAYOUT_EDIT),
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::PlaceFloat {
+                req,
+                block: a.block()?,
+                at: a.float_rect()?,
+            })
+        },
+    },
+    Method {
+        name: "stack-float",
+        doc: "Show a floating block over the other floats of its window, or under them.",
+        params: &[
+            required("block", Ty::Id(Entity::Block), "The floating block."),
+            required("to", Ty::Text, "`top` to raise it, `bottom` to lower it."),
+        ],
+        needs: Features::FLOATS.union(Features::LAYOUT_EDIT),
+        returns: Returns::Nothing,
+        build: |req, a| {
+            let to = a.text("to")?;
+            let top = match to.as_str() {
+                "top" => true,
+                "bottom" => false,
+                other => {
+                    return Err(CallError::Invalid {
+                        param: "to",
+                        why: format!("`{other}` is not top or bottom"),
+                    });
+                }
+            };
+            Ok(Message::StackFloat {
+                req,
+                block: a.block()?,
+                top,
+            })
+        },
+    },
+    Method {
         name: "move-window",
         doc: "Move a window to another place among its session's windows, shifting those \
               between by one.",
@@ -1173,6 +1292,97 @@ pub static CATALOG: &[Method] = &[
             Ok(Message::SelectWindow {
                 req,
                 window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+            })
+        },
+    },
+    Method {
+        name: "archive-block",
+        doc: "Archive a held block, then close it (C84): its screen, history, exit status, \
+              who and why are saved under the server's state directory, and any secret-like \
+              text in it marks the record sensitive. Refused while the program runs. \
+              `card`, `label` (say `good` or `bad`) and `why` are kept with it, at most 256 \
+              bytes each.",
+        params: &[
+            BLOCK,
+            archive_part("card", "The card the run was for."),
+            archive_part("label", "How the run went, such as `good` or `bad`."),
+            archive_part("why", "Why it was dismissed."),
+        ],
+        needs: Features::ARCHIVE,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::ArchiveBlock {
+                req,
+                block: BlockId::from_uuid(a.uuid("block", Entity::Block)?),
+                card: a.opt_text("card")?,
+                label: a.opt_text("label")?,
+                why: a.opt_text("why")?,
+            })
+        },
+    },
+    Method {
+        name: "archive-list",
+        doc: "List archived blocks, newest first, one per line as \
+              `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`). At most 1000 rows; \
+              more remaining are counted in a last line `+<TAB>N<TAB>ID`.",
+        params: &[
+            archive_part("card", "Only the runs for this card."),
+            archive_part(
+                "before",
+                "Only records older than this id: the next page, when a last line \
+                 `+<TAB>N<TAB>ID` says N more remain.",
+            ),
+        ],
+        needs: Features::ARCHIVE,
+        returns: Returns::Text,
+        build: |req, a| {
+            Ok(Message::ArchiveList {
+                req,
+                card: a.opt_text("card")?,
+                before: a.opt_text("before")?,
+            })
+        },
+    },
+    Method {
+        name: "archive-show",
+        doc: "Read one archived block: its header lines, a blank line, then its transcript.",
+        params: &[required(
+            "id",
+            Ty::Text,
+            "The record's id, from `archive-list`.",
+        )],
+        needs: Features::ARCHIVE,
+        returns: Returns::Text,
+        build: |req, a| {
+            Ok(Message::ArchiveShow {
+                req,
+                id: a.text("id")?,
+            })
+        },
+    },
+    Method {
+        name: "archive-replay",
+        doc: "Reopen an archived block, read-only, as a new held block of a window: its \
+              transcript is the screen and history, its name `replay <id>`. Closing it \
+              leaves the record.",
+        params: &[
+            required(
+                "window",
+                Ty::Id(Entity::Window),
+                "The window to add the block to.",
+            ),
+            COLS,
+            ROWS,
+            required("id", Ty::Text, "The record's id, from `archive-list`."),
+        ],
+        needs: Features::ARCHIVE_REPLAY,
+        returns: Returns::Created(Entity::Block),
+        build: |req, a| {
+            Ok(Message::ArchiveReplay {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+                size: a.size()?,
+                id: a.text("id")?,
             })
         },
     },
@@ -1294,6 +1504,188 @@ pub static CATALOG: &[Method] = &[
         needs: TERMINAL_CONTROL,
         returns: Returns::Text,
         build: |req, a| block_call(req, a, "terminal.size"),
+    },
+    Method {
+        name: "terminal.list-dir",
+        doc: "List a directory on the server's host for a directory browse, as text: the \
+              directory's resolved path on the first line, then one entry per line as \
+              `KIND<TAB>NAME`, `KIND` being `d` for a directory (or a link to one), `f` a \
+              file, `l` any other link, `o` anything else; directories first, then by name, \
+              and every name written as `terminal.process` writes a field. At most 1000 \
+              entries are listed. Then, each only when it applies: `+<TAB>N`, exactly N \
+              entries were left out; `><TAB>N`, the directory is too large to read whole, so \
+              at least N were left out; `!<TAB>N`, N entries could not be read. Read off \
+              the server's main thread and refused after 5 seconds. Refused to a \
+              watch-only client.",
+        params: &[
+            BLOCK,
+            Param {
+                name: "path",
+                ty: Ty::Text,
+                doc: "The directory, absolute or relative to the program's working directory; \
+                      by default the working directory itself.",
+                presence: Presence::Optional {
+                    needs: Features::DIR_LISTING,
+                },
+            },
+        ],
+        needs: Features::BLOCK_CALL.union(Features::DIR_LISTING),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.list-dir"),
+    },
+    Method {
+        name: "terminal.upload",
+        doc: "Refused on an agent's (jailed) block. Send a file to the server's host, a chunk at a time, into a folder kept for \
+              the block under the server's state directory. Each call appends `data` to \
+              the file `name` at `offset`, which must be the bytes received so far (0 \
+              starts the file again); the reply is then the bytes received, as a number. \
+              With `done` the file is committed and the reply is its absolute path. `name` \
+              is cleaned: a folder part, control and invisible format characters are \
+              dropped. A chunk is at most 1 MiB and a block keeps 2 GiB, the oldest files \
+              removed first, counted before each chunk is written, unfinished files too; a file \
+              over that is refused. At most 16 files are unfinished at once, and one untouched \
+              for 10 minutes is cleared by the next new file. The folder goes with the block. \
+              A lost reply to the last chunk is not safe to retry blindly: the file may \
+              already be in the folder (a resend from 0 is kept beside it as `name-1`), or \
+              its partial lost, and a nonzero offset then reports an unknown outcome; look \
+              at the folder first. Needs the lease and a server with a state directory.",
+        params: &[
+            BLOCK,
+            required(
+                "name",
+                Ty::Text,
+                "The file's name; its folder part is dropped.",
+            ),
+            required(
+                "offset",
+                Ty::Lines,
+                "The bytes already sent; 0 for the first chunk.",
+            ),
+            required("data", Ty::Bytes, "The next chunk, at most 1 MiB."),
+            Param {
+                name: "done",
+                ty: Ty::Flag,
+                doc: "Commit the file with this chunk and reply with its path.",
+                presence: Presence::Optional {
+                    needs: Features::NONE,
+                },
+            },
+        ],
+        needs: Features::BLOCK_CALL.union(Features::UPLOAD),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.upload"),
+    },
+    Method {
+        name: "terminal.download",
+        doc: "Refused on an agent's (jailed) block. Read a file of the server's host a chunk at a time, for a copy to the \
+              client. The reply is the file's size in bytes on the first line, then the \
+              base64 of at most 192 KiB of it from `offset` (empty past the end); ask \
+              again from `offset` plus the bytes got until the size is reached. `path` is \
+              absolute or relative to the program's working directory; a directory, \
+              another kind of file, a network path, a file over 2 GiB and a file in the \
+              server's state directory are refused. Read off the server's main thread and \
+              refused after 5 seconds. Needs the lease, as reading any file of the host \
+              is more than watching a block.",
+        params: &[
+            BLOCK,
+            required(
+                "path",
+                Ty::Text,
+                "The file, absolute or relative to the working directory.",
+            ),
+            required(
+                "offset",
+                Ty::Lines,
+                "The bytes already read; 0 for the first call.",
+            ),
+        ],
+        needs: Features::BLOCK_CALL.union(Features::DOWNLOAD),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.download"),
+    },
+    Method {
+        name: "terminal.workspace-list",
+        doc: "List a directory under the block's workspace (the directory its program \
+              was launched in) for the workspace explorer, in the same text form as \
+              `terminal.list-dir`. The path is relative to the workspace and the result \
+              never leaves it: `..`, an absolute path or a link in the path is refused, and a \
+              link in the listing is `l` and never followed. The first line is the path \
+              under the workspace (`.` for itself), and a refusal names nothing outside \
+              it. Refused to a watch-only client, and on a platform that cannot confine it (only \
+              Linux can today).",
+        params: &[
+            BLOCK,
+            Param {
+                name: "path",
+                ty: Ty::Text,
+                doc: "The directory, relative to the workspace; by default the workspace \
+                      itself.",
+                presence: Presence::Optional {
+                    needs: Features::WORKSPACE,
+                },
+            },
+        ],
+        needs: Features::BLOCK_CALL.union(Features::WORKSPACE),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.workspace-list"),
+    },
+    Method {
+        name: "terminal.workspace-stat",
+        doc: "What one entry under the block's workspace is, for the workspace explorer, \
+              as `KIND<TAB>SIZE<TAB>MTIME`: the kind as `terminal.workspace-list` gives \
+              it (a link is `l` and is not followed), the size in bytes and the \
+              modification time in seconds since the epoch. The path is confined as there; \
+              a refusal names nothing outside the workspace. Needs the lease; Linux only.",
+        params: &[
+            BLOCK,
+            Param {
+                name: "path",
+                ty: Ty::Text,
+                doc: "The entry, relative to the workspace; `.` is the workspace.",
+                presence: Presence::Required,
+            },
+        ],
+        needs: Features::BLOCK_CALL.union(Features::WORKSPACE_STATUS),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.workspace-stat"),
+    },
+    Method {
+        name: "terminal.workspace-touched",
+        doc: "What `git status` says changed under the block's workspace, for the \
+              workspace explorer's overlay of who is changing what. The first line is `.`; \
+              each other is `XY<TAB>PATH`: git's two status letters with a space as `.` \
+              (`M.` staged, `.M` in the work tree, `??` untracked) and the path relative \
+              to the workspace; an untracked directory is one line ending in `/`, and paths that \
+              are not UTF-8 are counted in a last `!<TAB>N` line. Renames show as a delete \
+              and an add. Refused on agent blocks, and when `.git` is not the work tree's own. `git` runs with its \
+              hooks, fsmonitor, pager and prompts off and is killed after a few seconds. \
+              Refused when the workspace is not in a git work tree, when git is missing or \
+              when there are too many changes to list. Needs the lease; Linux only.",
+        params: &[BLOCK],
+        needs: Features::BLOCK_CALL.union(Features::WORKSPACE_STATUS),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.workspace-touched"),
+    },
+    Method {
+        name: "terminal.workspace-touched-by",
+        doc: "What differs in the block's own workspace from its `HEAD`, for the workspace \
+              explorer's per-block badges (D381). It is read as data and no `git` runs, so \
+              it answers for an agent's block, which `terminal.workspace-touched` refuses. \
+              The first line is `.`; each other is `XY<TAB>PATH` with `X` always `.` and `Y` \
+              `M` (content or kind differs from `HEAD`), `D` (in `HEAD`, gone from the work \
+              tree) or `A` (in the work tree and the index, not in `HEAD`); paths are \
+              relative to the workspace, and paths that are not UTF-8 are counted in a last \
+              `!<TAB>N` line. Every file `HEAD` has is compared by its content hash, never \
+              by size or time alone. Untracked files and commits are not shown: a commit \
+              hides a change. It names the block's workspace, not the writer. The tree is \
+              walked without following links; the call is refused when `.git` is not the \
+              work tree's own, when `HEAD` cannot be read, when the tree is over its read \
+              limits or the few seconds allowed, or when the reply would pass 256 KiB; \
+              never a partial list. Needs the lease; Linux only.",
+        params: &[BLOCK],
+        needs: Features::BLOCK_CALL.union(Features::WORKSPACE_ATTRIBUTION),
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.workspace-touched-by"),
     },
     Method {
         name: "terminal.reset",
@@ -1455,6 +1847,71 @@ pub static CATALOG: &[Method] = &[
         needs: TERMINAL_HISTORY,
         returns: Returns::Text,
         build: |req, a| block_call(req, a, "terminal.history"),
+    },
+    Method {
+        name: "terminal.prompts",
+        doc: "Read where the shell's prompts started, by its OSC 133 or 633 `A` marks, \
+              over the block's scrollback and screen, oldest first: one line per prompt \
+              as `ROW<TAB>TEXT`. `ROW` counts from the top of the screen: 0 is its first \
+              row and -1 the row above it, so a row is negative in the scrollback. `TEXT` \
+              is the row, without trailing blanks. Empty until the shell sends marks, and \
+              only history still in the scrollback is covered, not what \
+              `terminal.history` reads.",
+        params: &[BLOCK],
+        needs: TERMINAL_FIND,
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.prompts"),
+    },
+    Method {
+        name: "terminal.find",
+        doc: "Find text in the block's scrollback and screen, case-insensitively, across \
+              rows the program wrapped: one line per match, oldest first, as \
+              `ROW<TAB>COL<TAB>TEXT`. `ROW` counts as for `terminal.prompts`, `COL` is the \
+              cell column the match starts at (a wide character counts twice, `TEXT` is in \
+              characters) and `TEXT` the row, without trailing blanks; a match across a wrap \
+              shows its first row. Combining marks are not matched. A query over 1024 \
+              characters is refused, and the reply stops before it passes the reply budget. \
+              Only history still in the scrollback is searched, not what `terminal.history` \
+              reads.",
+        params: &[
+            BLOCK,
+            required("query", Ty::Text, "The text to find; empty finds nothing."),
+            find_param(
+                "limit",
+                Ty::Lines,
+                "How many matches to give at most, from the oldest; 100 when absent, at \
+                 most 10000.",
+            ),
+        ],
+        needs: TERMINAL_FIND,
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.find"),
+    },
+    Method {
+        name: "terminal.ports",
+        doc: "Read the TCP ports the terminal's programs listen on: one line per listening \
+              socket as `PORT<TAB>PID<TAB>NAME`, by port and then pid, where `PID` and `NAME` \
+              are the process that holds it. A program listening on IPv4 and IPv6 at once is \
+              listed once. Only programs of the block's own session count, and only sockets \
+              in the server's network namespace. `NAME` is the kernel's \
+              name for the process (at most 15 characters), escaped as a name is in \
+              `terminal.process`. Empty when nothing listens.",
+        params: &[BLOCK],
+        needs: TERMINAL_PORTS,
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.ports"),
+    },
+    Method {
+        name: "terminal.rerun",
+        doc: "Start again the command a held block's program was started \
+              with (its program and arguments, in the directory the shell last reported with OSC 7 while that is still a local directory, else the one it was launched in), in the block, \
+              under the lease; the screen stays and a line says when. Only once the \
+              program is gone, and never for an agent's block, which is re-run through \
+              its orchestrator. Nothing runs again on its own after a restart.",
+        params: &[BLOCK],
+        needs: TERMINAL_RERUN,
+        returns: Returns::Nothing,
+        build: |req, a| block_call(req, a, "terminal.rerun"),
     },
     Method {
         name: "close-block",

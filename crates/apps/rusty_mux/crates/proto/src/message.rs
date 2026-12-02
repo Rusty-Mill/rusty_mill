@@ -1,8 +1,9 @@
 //! The messages and their field layouts.
 
 use rusty_mux_core::{
-    Axis, BlockId, ClientId, EntityId, Event, ExitStatus, InputMode, Layout, Principal, Progress,
-    Selection, SessionId, Share, Side, Size, TailscaleState, Toward, Transport, WindowId,
+    Axis, BlockId, ClientId, EntityId, Event, ExitStatus, Float, FloatRect, InputMode, Layout,
+    Principal, Progress, Selection, SessionId, Share, Side, Size, TailscaleState, Toward,
+    Transport, WindowId, floats_text, parse_floats,
 };
 use rusty_uuid::Uuid;
 use rusty_wire::{Reader, Writer};
@@ -10,6 +11,14 @@ use rusty_wire::{Reader, Writer};
 use crate::field::{In, Out};
 use crate::schema::Value;
 use crate::{Error, args, varint};
+
+/// The most bytes one [`Message::ForwardData`] carries (C81).
+pub const FORWARD_CHUNK: usize = 16 << 10;
+/// The bytes of a forward's data a sender may have unacknowledged, per
+/// direction (C81).
+pub const FORWARD_WINDOW: usize = 256 << 10;
+/// The most bytes a clipboard answer (`ClipboardReply`) carries (C38's OSC 52 limit).
+pub const MAX_CLIPBOARD: usize = 1 << 20;
 
 /// Optional protocol capabilities. Each peer sends its own; the session uses
 /// the intersection. Continuation checkpoints require explicit opt-in.
@@ -198,6 +207,19 @@ impl Features {
     /// at all.
     pub const LEASE_REQUESTS: Self = Self(1 << 37);
 
+    /// The block method `terminal.ports` (C80): the TCP ports the block's
+    /// programs listen on, as `PORT<TAB>PID<TAB>NAME` lines. It travels as
+    /// [`Message::BlockCall`], so the bit only says the server knows it. A
+    /// server offers it where it can read the sockets (Linux).
+    pub const PORTS: Self = Self(1 << 39);
+
+    /// Port forwards (C81): the input-lease holder of a block opens a
+    /// tunnel to a loopback port of the server's host with
+    /// [`Message::OpenForward`], and [`Message::ForwardData`],
+    /// [`Message::ForwardAck`] and [`Message::CloseForward`] carry it, in
+    /// both directions, over the same connection.
+    pub const PORT_FORWARD: Self = Self(1 << 40);
+
     /// A clean stop on request (C36b): [`Message::Shutdown`] has the server
     /// answer, save its state, hang up owned blocks and release its name,
     /// then close every connection. Only the server's own account may ask.
@@ -233,6 +255,90 @@ impl Features {
     /// session's blocks, announced by [`Event::ShareChanged`] (skipped for
     /// a client without it).
     pub const SHARING: Self = Self(1 << 46);
+
+    /// `terminal.list-dir` (C08): a client's directory browse reads a
+    /// directory on the server's host.
+    pub const DIR_LISTING: Self = Self(1 << 47);
+
+    /// Clipboard reads (C54): a program's OSC 52 read is asked of the
+    /// block's input-lease holder as [`Message::ClipboardRead`], which
+    /// answers with [`Message::ClipboardReply`] if its own policy allows.
+    /// The server never answers a read for a client, and no clipboard text
+    /// goes in an event.
+    pub const CLIPBOARD: Self = Self(1 << 48);
+
+    /// Sessions across client windows (C64): [`Message::ShowSession`] asks
+    /// one other client, or every other client, of the same account to show
+    /// a session, and each hears it as [`Message::SessionShown`]. A client
+    /// entry says whether it can be asked.
+    pub const SHOW_SESSION: Self = Self(1 << 51);
+    /// Floating layers (C42): [`Message::PlaceFloat`] and
+    /// [`Message::StackFloat`] float a block over its window (each needs
+    /// [`Features::LAYOUT_EDIT`] too), announced by
+    /// [`Event::FloatsChanged`] (skipped for a client without it) and
+    /// listed by [`Entry::Floats`]. Bit 49 is another capability's.
+    pub const FLOATS: Self = Self(1 << 50);
+
+    /// Who works a block (D336): [`Launch::agent`] names the agent, role and
+    /// card a block is launched for, and [`Entry::Agent`] lists them. The
+    /// server stores and echoes the three texts and never acts on them.
+    pub const AGENT_META: Self = Self(1 << 52);
+
+    /// `terminal.workspace-list` (card #1573, D337): one directory under the
+    /// block's launch directory, for the workspace explorer. A block call, so
+    /// the bit only says the server knows the method.
+    pub const WORKSPACE: Self = Self(1 << 53);
+
+    /// Archiving a block (C84, card #1570): [`Message::ArchiveBlock`] saves
+    /// a held block's transcript and outcome under the server's state
+    /// directory and closes the block; [`Message::ArchiveList`] and
+    /// [`Message::ArchiveShow`] read the records back. Bit 53 is another
+    /// capability's.
+    pub const ARCHIVE: Self = Self(1 << 54);
+
+    /// The block method `terminal.upload` (C82): a file sent in chunks to a
+    /// folder of the server's state directory, answered with its absolute
+    /// path. It travels as [`Message::BlockCall`], so the bit only says the
+    /// server knows it.
+    pub const UPLOAD: Self = Self(1 << 55);
+
+    /// The block method `terminal.download` (C83): a file of the server's
+    /// host read a chunk at a time, as base64 text. It travels as
+    /// [`Message::BlockCall`], so the bit only says the server knows it.
+    pub const DOWNLOAD: Self = Self(1 << 56);
+
+    /// The block methods `terminal.workspace-stat` and
+    /// `terminal.workspace-touched` (card #1573, slice 2): what one entry
+    /// under the block's launch directory is, and what `git status` says
+    /// changed there. They travel as [`Message::BlockCall`], so the bit only
+    /// says the server knows them. A server that grants it grants
+    /// [`Features::WORKSPACE`] too.
+    pub const WORKSPACE_STATUS: Self = Self(1 << 57);
+
+    /// [`Launch::workspace_of`] (card #1573, D377/D378): a new block starts in
+    /// the held workspace of an existing block, not in a path the client
+    /// names. A server that grants it grants [`Features::WORKSPACE`] too.
+    pub const LAUNCH_IN_WORKSPACE: Self = Self(1 << 58);
+
+    /// The block method `terminal.workspace-touched-by` (card #1573, D381):
+    /// what differs in the block's own workspace from its `HEAD`, read as
+    /// data, with no `git` run on the tree, so it answers for an agent's
+    /// block too. It travels as [`Message::BlockCall`], so the bit only says
+    /// the server knows it. A server that grants it grants
+    /// [`Features::WORKSPACE_STATUS`] and [`Features::WORKSPACE`] too.
+    pub const WORKSPACE_ATTRIBUTION: Self = Self(1 << 59);
+
+    /// [`Message::ArchiveReplay`] (C84 slice 2, card #1570): an archived
+    /// record reopened, read-only, as a held block of a window. Its own bit,
+    /// not [`Features::ARCHIVE`]'s, since servers granting that one predate
+    /// the message.
+    pub const ARCHIVE_REPLAY: Self = Self(1 << 60);
+
+    /// The block methods `terminal.prompts` and `terminal.find` (C55): the
+    /// rows where the shell's prompts started (OSC 133/633 `A`) and the rows
+    /// holding a text, over the block's scrollback and screen. They travel as
+    /// [`Message::BlockCall`], so the bit only says the server knows them.
+    pub const TERMINAL_FIND: Self = Self(1 << 49);
 
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
@@ -326,6 +432,31 @@ const NAMES: &[(Features, &str)] = &[
     (Features::SIGNAL_RELEASE, "signal and release"),
     (Features::TAILSCALE_STATUS, "tailscale status"),
     (Features::SHARING, "live sharing"),
+    (Features::DIR_LISTING, "directory listing"),
+    (Features::CLIPBOARD, "clipboard reads"),
+    (Features::SHOW_SESSION, "sessions across windows"),
+    (Features::FLOATS, "floating layers"),
+    (Features::TERMINAL_FIND, "prompts and find in scrollback"),
+    (Features::PORTS, "listening ports of a block"),
+    (Features::PORT_FORWARD, "port forwards"),
+    (Features::AGENT_META, "agent, role and card on blocks"),
+    (Features::WORKSPACE, "workspace explorer"),
+    (Features::ARCHIVE, "archive of dismissed blocks"),
+    (Features::UPLOAD, "file upload to a block"),
+    (Features::DOWNLOAD, "file download from a server"),
+    (
+        Features::WORKSPACE_STATUS,
+        "file status in the workspace explorer",
+    ),
+    (
+        Features::LAUNCH_IN_WORKSPACE,
+        "launch in a block's workspace",
+    ),
+    (
+        Features::WORKSPACE_ATTRIBUTION,
+        "which block changed a workspace file",
+    ),
+    (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -406,6 +537,51 @@ pub struct Launch {
     /// Keep the block, read-only, once its program exits (C78).
     /// Negotiated with [`Features::HOLD`].
     pub hold: bool,
+    /// Who works the block (D336). Negotiated with [`Features::AGENT_META`].
+    pub agent: Option<AgentMeta>,
+    /// Start in the held workspace of this block (D378): the directory the
+    /// server holds for it, by handle, so a rename of its path changes
+    /// nothing. Excludes `cwd`. Negotiated with
+    /// [`Features::LAUNCH_IN_WORKSPACE`]; the server needs the input lease
+    /// on that block and refuses an agent's block.
+    pub workspace_of: Option<BlockId>,
+}
+
+/// Who works a block, as the launcher names them (D336): the server keeps
+/// the texts and echoes them, and never branches on them. There is no
+/// project: the session is the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMeta {
+    pub agent: String,
+    pub role: String,
+    pub card: String,
+}
+
+impl AgentMeta {
+    /// The longest each text may be, in bytes.
+    pub const MAX_LEN: usize = 128;
+
+    /// Whether every text is non-empty, at most [`Self::MAX_LEN`] bytes and
+    /// free of control and invisible formatting characters (bidi overrides
+    /// and isolates, zero-width marks), so it prints as written in a header.
+    pub fn is_valid(&self) -> bool {
+        [&self.agent, &self.role, &self.card]
+            .into_iter()
+            .all(|t| !t.is_empty() && t.len() <= Self::MAX_LEN && !t.chars().any(unprintable))
+    }
+}
+
+/// A control character, or one that formats without showing.
+fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// What [`Message::SignalBlock`] may send (C76): a closed set, so no
@@ -510,6 +686,17 @@ pub enum Entry {
         /// [`Features::FOCUS`].
         focused: Option<BlockId>,
     },
+    /// A window's floating blocks (C42), back to front; sent after its
+    /// [`Entry::Window`], only while it has some and to a client with
+    /// [`Features::FLOATS`].
+    Floats {
+        window: WindowId,
+        floats: Vec<Float>,
+    },
+    /// Who works a block (D336); sent after its [`Entry::Block`], only for a
+    /// block launched with [`Launch::agent`] and to a client with
+    /// [`Features::AGENT_META`].
+    Agent { block: BlockId, meta: AgentMeta },
     Block {
         block: BlockId,
         window: WindowId,
@@ -541,7 +728,19 @@ pub enum Entry {
         principal: Option<Principal>,
         /// How it is connected; `None` from an older server.
         transport: Option<Transport>,
+        /// It can be asked to show a session ([`Features::SHOW_SESSION`]);
+        /// `None` from an older server.
+        showable: Option<bool>,
     },
+}
+
+/// Whom a [`Message::ShowSession`] asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowTo {
+    /// One client.
+    Client(ClientId),
+    /// Every other client of the sender's account that can show sessions.
+    Others,
 }
 
 /// One frame's content.
@@ -721,6 +920,21 @@ pub enum Message {
         req: u64,
         block: BlockId,
     },
+    /// Floats `block` over its window on top, or moves and resizes one that
+    /// floats; a tiled block leaves the layout. Negotiated with
+    /// [`Features::FLOATS`].
+    PlaceFloat {
+        req: u64,
+        block: BlockId,
+        at: FloatRect,
+    },
+    /// Raises a floating `block` over the others, or lowers it under them.
+    /// Negotiated with [`Features::FLOATS`].
+    StackFloat {
+        req: u64,
+        block: BlockId,
+        top: bool,
+    },
     /// Moves `window` to place `index`, from 0, among its session's
     /// windows. Negotiated with [`Features::LAYOUT_EDIT`].
     MoveWindow {
@@ -823,6 +1037,104 @@ pub enum Message {
     ReleaseBlock {
         req: u64,
         block: BlockId,
+    },
+    /// Answers [`Message::ClipboardRead`] with `data`, the `selection`'s
+    /// text, or `None` to deny; a denial writes an empty answer to the
+    /// program. Accepted only from the block's lease holder, like input,
+    /// and only once for a read it was asked and has not answered.
+    /// Negotiated with [`Features::CLIPBOARD`].
+    ClipboardReply {
+        req: u64,
+        block: BlockId,
+        selection: Selection,
+        data: Option<Vec<u8>>,
+    },
+    /// Asks `to` to show `session` (C64). Done once it is sent, which
+    /// changes nothing on the server: each target hears
+    /// [`Message::SessionShown`] and decides for itself. Refused for a
+    /// session that doesn't exist, a target of another account or without
+    /// [`Features::SHOW_SESSION`], and past the sender's rate limit. Sent
+    /// to [`ShowTo::Others`] with nobody eligible, it is still Done.
+    /// Negotiated with [`Features::SHOW_SESSION`].
+    ShowSession {
+        req: u64,
+        session: SessionId,
+        to: ShowTo,
+    },
+    /// Opens forward `id` (C81): a tunnel to `127.0.0.1:port` on the
+    /// server's host. Done means the forward is accepted; the connection
+    /// itself is made after, and a refused one ends with
+    /// [`Message::CloseForward`]. `id` is the client's own choice, unused
+    /// on this connection. Accepted from the block's input-lease holder
+    /// only, like input. Negotiated with [`Features::PORT_FORWARD`].
+    OpenForward {
+        req: u64,
+        block: BlockId,
+        port: u16,
+        id: u64,
+    },
+    /// Bytes of forward `id`, at most [`FORWARD_CHUNK`], in either
+    /// direction. The receiver gives the sender credit back with
+    /// [`Message::ForwardAck`]. Negotiated with [`Features::PORT_FORWARD`].
+    ForwardData {
+        id: u64,
+        data: Vec<u8>,
+    },
+    /// `n` bytes of forward `id`'s data were consumed, in either direction.
+    /// A sender has at most [`FORWARD_WINDOW`] bytes unacknowledged; one
+    /// that sends more has its forward closed.
+    ForwardAck {
+        id: u64,
+        n: u32,
+    },
+    /// Ends forward `id`, in either direction; the server says why, if it
+    /// can.
+    CloseForward {
+        id: u64,
+        reason: Option<String>,
+    },
+    /// Archives a held block, then closes it (C84): its screen, history and
+    /// exit status are saved with who and why. Refused while the program
+    /// runs. `card`, `label` (such as `good` or `bad`) and `why` are texts
+    /// the sender chose, each at most 256 bytes. Done carries nothing; the
+    /// record's id is in [`Message::ArchiveList`]. Needs the block's owner,
+    /// or the input lease on an open block. Negotiated with
+    /// [`Features::ARCHIVE`].
+    ArchiveBlock {
+        req: u64,
+        block: BlockId,
+        card: Option<String>,
+        label: Option<String>,
+        why: Option<String>,
+    },
+    /// Lists the archived blocks, newest first, one per line as
+    /// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`), as
+    /// [`Message::Text`]; only those of `card` when it names one. At most
+    /// 1000 rows are given; when more remain, a last line `+<TAB>N<TAB>ID`
+    /// says how many (`N`) and which row was the last listed (`ID`), to
+    /// pass as `before` for the next page: only records older than it.
+    ArchiveList {
+        req: u64,
+        card: Option<String>,
+        before: Option<String>,
+    },
+    /// One archived block as [`Message::Text`]: its record's header lines,
+    /// a blank line, then its transcript. `id` is as `ArchiveList` shows.
+    ArchiveShow {
+        req: u64,
+        id: String,
+    },
+    /// Reopens archived record `id` as a new block of `window`, read-only
+    /// and held, as a block whose program has exited (C84 slice 2): its
+    /// transcript is the screen and history, its name `replay <id>`. Done
+    /// carries the new block's id. Only for a client that may read the
+    /// archive ([`Message::ArchiveShow`]). Closing the block leaves the
+    /// record. Negotiated with [`Features::ARCHIVE_REPLAY`].
+    ArchiveReplay {
+        req: u64,
+        window: WindowId,
+        size: Size,
+        id: String,
     },
     // Server to client.
     /// With [`Features::EVENT_SEQ`], `cursor` is where this client's event
@@ -935,6 +1247,21 @@ pub enum Message {
         block: BlockId,
         client: ClientId,
         principal: Principal,
+    },
+    /// A program in `block` reads `selection` (OSC 52); sent to the block's
+    /// lease holder only, and never an event. Negotiated with
+    /// [`Features::CLIPBOARD`].
+    ClipboardRead {
+        block: BlockId,
+        selection: Selection,
+    },
+    /// Client `by` asks this client to show `session` (C64); never an
+    /// event, never replayed after a reconnect. The server attaches
+    /// nothing: the client decides. Negotiated with
+    /// [`Features::SHOW_SESSION`].
+    SessionShown {
+        session: SessionId,
+        by: ClientId,
     },
     /// The block's [`Echo`] changed, or the client just attached; it
     /// precedes the Output read after the change. Negotiated with
@@ -1049,8 +1376,30 @@ const HOLD: u32 = 60;
 const EXITED: u32 = 61;
 /// A [`TailscaleState`]: 1 running, 2 needs login, 3 stopped, 4 other (C27).
 const TAILSCALE: u32 = 62;
-// IDs 1..=TAILSCALE are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = TAILSCALE as usize;
+/// A client entry's mark that it can be asked to show a session: 1 yes, 0
+/// no, absent from an older server (C64).
+const SHOWABLE: u32 = 70;
+/// A `ShowSession`'s mark that it asks every other window: 1; a request
+/// has this or a client, never neither (C64).
+const EVERY: u32 = 71;
+/// A launch's or agent entry's agent, role and card texts (D336).
+const AGENT: u32 = 72;
+const ROLE: u32 = 73;
+const CARD: u32 = 74;
+/// A forward's id, the client's choice (C81).
+const FORWARD: u32 = 75;
+/// Bytes of credit a [`Message::ForwardAck`] gives back.
+const CREDIT: u32 = 76;
+/// An archive record's id (C84).
+const ARCHIVE: u32 = 77;
+/// A launch's block whose workspace it starts in (D378).
+const WORKSPACE_OF: u32 = 78;
+/// Floating blocks (C42) in the text form of [`rusty_mux_core::floats_text`].
+const FLOATS: u32 = 67;
+/// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
+const TOP: u32 = 68;
+// IDs 1..=ARCHIVE are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = WORKSPACE_OF as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1091,8 +1440,20 @@ mod ty {
     pub const SHUTDOWN: u8 = 0x24;
     pub const SHARE_SESSION: u8 = 0x25;
     pub const UNSHARE_SESSION: u8 = 0x26;
+    pub const OPEN_FORWARD: u8 = 0x27;
+    pub const FORWARD_DATA: u8 = 0x2b;
+    pub const FORWARD_ACK: u8 = 0x2c;
+    pub const CLOSE_FORWARD: u8 = 0x2d;
     pub const SIGNAL_BLOCK: u8 = 0x28;
     pub const RELEASE_BLOCK: u8 = 0x29;
+    pub const CLIPBOARD_REPLY: u8 = 0x2a;
+    pub const SHOW_SESSION: u8 = 0x30;
+    pub const ARCHIVE_BLOCK: u8 = 0x31;
+    pub const ARCHIVE_LIST: u8 = 0x32;
+    pub const ARCHIVE_SHOW: u8 = 0x33;
+    pub const ARCHIVE_REPLAY: u8 = 0x34;
+    pub const PLACE_FLOAT: u8 = 0x2e;
+    pub const STACK_FLOAT: u8 = 0x2f;
     pub const WELCOME: u8 = 0x81;
     pub const DONE: u8 = 0x82;
     pub const FAILED: u8 = 0x83;
@@ -1109,6 +1470,8 @@ mod ty {
     pub const INPUT_BATCH: u8 = 0x8e;
     pub const LEASE_REQUESTED: u8 = 0x8f;
     pub const HISTORY: u8 = 0x90;
+    pub const CLIPBOARD_READ: u8 = 0x91;
+    pub const SESSION_SHOWN: u8 = 0x92;
 }
 
 impl Message {
@@ -1247,6 +1610,90 @@ impl Message {
                 req_block(out, *req, *block, ty::SIGNAL_BLOCK)
             }
             M::ReleaseBlock { req, block } => req_block(out, *req, *block, ty::RELEASE_BLOCK),
+            M::OpenForward {
+                req,
+                block,
+                port,
+                id,
+            } => {
+                out.varint(PORT, (*port).into()).varint(FORWARD, *id);
+                req_block(out, *req, *block, ty::OPEN_FORWARD)
+            }
+            M::ForwardData { id, data } => {
+                out.varint(FORWARD, *id).bytes(DATA, data);
+                ty::FORWARD_DATA
+            }
+            M::ForwardAck { id, n } => {
+                out.varint(FORWARD, *id).varint(CREDIT, (*n).into());
+                ty::FORWARD_ACK
+            }
+            M::CloseForward { id, reason } => {
+                out.varint(FORWARD, *id);
+                if let Some(reason) = reason {
+                    out.bytes(REASON, reason.as_bytes());
+                }
+                ty::CLOSE_FORWARD
+            }
+            M::ArchiveBlock {
+                req,
+                block,
+                card,
+                label,
+                why,
+            } => {
+                out.varint(REQ, *req).uuid(BLOCK, block.uuid());
+                for (id, text) in [(CARD, card), (NAME, label), (REASON, why)] {
+                    if let Some(text) = text {
+                        out.bytes(id, text.as_bytes());
+                    }
+                }
+                ty::ARCHIVE_BLOCK
+            }
+            M::ArchiveList { req, card, before } => {
+                out.varint(REQ, *req);
+                if let Some(card) = card {
+                    out.bytes(CARD, card.as_bytes());
+                }
+                if let Some(before) = before {
+                    out.bytes(ARCHIVE, before.as_bytes());
+                }
+                ty::ARCHIVE_LIST
+            }
+            M::ArchiveShow { req, id } => {
+                out.varint(REQ, *req).bytes(ARCHIVE, id.as_bytes());
+                ty::ARCHIVE_SHOW
+            }
+            M::ArchiveReplay {
+                req,
+                window,
+                size,
+                id,
+            } => {
+                let out = out.varint(REQ, *req).uuid(WINDOW, window.uuid());
+                put_size(out, *size);
+                out.bytes(ARCHIVE, id.as_bytes());
+                ty::ARCHIVE_REPLAY
+            }
+            M::ShowSession { req, session, to } => {
+                out.varint(REQ, *req).uuid(SESSION, session.uuid());
+                match to {
+                    ShowTo::Client(client) => out.uuid(CLIENT, client.uuid()),
+                    ShowTo::Others => out.varint(EVERY, 1),
+                };
+                ty::SHOW_SESSION
+            }
+            M::ClipboardReply {
+                req,
+                block,
+                selection,
+                data,
+            } => {
+                out.varint(SELECTION, selection_wire(*selection));
+                if let Some(data) = data {
+                    out.bytes(DATA, data);
+                }
+                req_block(out, *req, *block, ty::CLIPBOARD_REPLY)
+            }
             M::ResizeSplit {
                 req,
                 block,
@@ -1280,6 +1727,22 @@ impl Message {
                 ty::MOVE_BLOCK
             }
             M::DetachBlock { req, block } => req_block(out, *req, *block, ty::DETACH_BLOCK),
+            M::PlaceFloat { req, block, at } => {
+                let float = Float {
+                    block: *block,
+                    at: *at,
+                };
+                out.varint(REQ, *req)
+                    .uuid(BLOCK, block.uuid())
+                    .bytes(FLOATS, float.to_string().as_bytes());
+                ty::PLACE_FLOAT
+            }
+            M::StackFloat { req, block, top } => {
+                out.varint(REQ, *req)
+                    .uuid(BLOCK, block.uuid())
+                    .varint(TOP, u64::from(*top));
+                ty::STACK_FLOAT
+            }
             M::MoveWindow { req, window, index } => {
                 out.varint(REQ, *req)
                     .uuid(WINDOW, window.uuid())
@@ -1364,6 +1827,15 @@ impl Message {
                 out.uuid(BLOCK, block.uuid()).uuid(CLIENT, client.uuid());
                 put_principal(out, principal);
                 ty::LEASE_REQUESTED
+            }
+            M::SessionShown { session, by } => {
+                out.uuid(SESSION, session.uuid()).uuid(CLIENT, by.uuid());
+                ty::SESSION_SHOWN
+            }
+            M::ClipboardRead { block, selection } => {
+                out.uuid(BLOCK, block.uuid())
+                    .varint(SELECTION, selection_wire(*selection));
+                ty::CLIPBOARD_READ
             }
             M::Welcome {
                 features,
@@ -1584,6 +2056,66 @@ impl Message {
                 req: f.varint(REQ)?,
                 block: block(&f, BLOCK)?,
             },
+            ty::OPEN_FORWARD => M::OpenForward {
+                req: f.varint(REQ)?,
+                block: block(&f, BLOCK)?,
+                port: u16::try_from(f.varint(PORT)?).map_err(|_| f.invalid(PORT))?,
+                id: f.varint(FORWARD)?,
+            },
+            ty::FORWARD_DATA => M::ForwardData {
+                id: f.varint(FORWARD)?,
+                data: f.bytes(DATA)?.to_vec(),
+            },
+            ty::FORWARD_ACK => M::ForwardAck {
+                id: f.varint(FORWARD)?,
+                n: u32::try_from(f.varint(CREDIT)?).map_err(|_| f.invalid(CREDIT))?,
+            },
+            ty::CLOSE_FORWARD => M::CloseForward {
+                id: f.varint(FORWARD)?,
+                reason: f.opt(REASON, |f, id| f.string(id))?,
+            },
+            ty::ARCHIVE_BLOCK => M::ArchiveBlock {
+                req: f.varint(REQ)?,
+                block: block(&f, BLOCK)?,
+                card: f.opt(CARD, In::string)?,
+                label: f.opt(NAME, In::string)?,
+                why: f.opt(REASON, In::string)?,
+            },
+            ty::ARCHIVE_LIST => M::ArchiveList {
+                req: f.varint(REQ)?,
+                card: f.opt(CARD, In::string)?,
+                before: f.opt(ARCHIVE, In::string)?,
+            },
+            ty::ARCHIVE_SHOW => M::ArchiveShow {
+                req: f.varint(REQ)?,
+                id: f.string(ARCHIVE)?,
+            },
+            ty::ARCHIVE_REPLAY => M::ArchiveReplay {
+                req: f.varint(REQ)?,
+                window: window(&f, WINDOW)?,
+                size: get_size(&f)?,
+                id: f.string(ARCHIVE)?,
+            },
+            ty::SHOW_SESSION => M::ShowSession {
+                req: f.varint(REQ)?,
+                session: session(&f, SESSION)?,
+                // A request that names no one is invalid, not a broadcast.
+                to: match (f.opt(CLIENT, client)?, f.opt(EVERY, In::varint)?) {
+                    (Some(client), None) => ShowTo::Client(client),
+                    (None, Some(1)) => ShowTo::Others,
+                    _ => return Err(f.invalid(EVERY)),
+                },
+            },
+            ty::SESSION_SHOWN => M::SessionShown {
+                session: session(&f, SESSION)?,
+                by: client(&f, CLIENT)?,
+            },
+            ty::CLIPBOARD_REPLY => M::ClipboardReply {
+                req: f.varint(REQ)?,
+                block: block(&f, BLOCK)?,
+                selection: selection(&f)?,
+                data: f.opt(DATA, |f, id| f.bytes(id).map(<[u8]>::to_vec))?,
+            },
             ty::RESIZE_SPLIT => M::ResizeSplit {
                 req: f.varint(REQ)?,
                 block: block(&f, BLOCK)?,
@@ -1607,6 +2139,24 @@ impl Message {
             ty::DETACH_BLOCK => M::DetachBlock {
                 req: f.varint(REQ)?,
                 block: block(&f, BLOCK)?,
+            },
+            ty::PLACE_FLOAT => M::PlaceFloat {
+                req: f.varint(REQ)?,
+                block: block(&f, BLOCK)?,
+                at: f
+                    .string(FLOATS)?
+                    .parse::<Float>()
+                    .map(|float| float.at)
+                    .map_err(|_| f.invalid(FLOATS))?,
+            },
+            ty::STACK_FLOAT => M::StackFloat {
+                req: f.varint(REQ)?,
+                block: block(&f, BLOCK)?,
+                top: match f.varint(TOP)? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(f.invalid(TOP)),
+                },
             },
             ty::MOVE_WINDOW => M::MoveWindow {
                 req: f.varint(REQ)?,
@@ -1658,6 +2208,10 @@ impl Message {
             ty::REQUEST_LEASE => M::RequestLease {
                 req: f.varint(REQ)?,
                 block: block(&f, BLOCK)?,
+            },
+            ty::CLIPBOARD_READ => M::ClipboardRead {
+                block: block(&f, BLOCK)?,
+                selection: selection(&f)?,
             },
             ty::LEASE_REQUESTED => M::LeaseRequested {
                 block: block(&f, BLOCK)?,
@@ -1756,6 +2310,12 @@ fn put_launch(out: &mut Out, launch: &Launch) {
     if launch.hold {
         out.varint(HOLD, 1);
     }
+    if let Some(meta) = &launch.agent {
+        put_meta(out, meta);
+    }
+    if let Some(block) = launch.workspace_of {
+        out.uuid(WORKSPACE_OF, block.uuid());
+    }
     put_input(out, launch.input);
     if let Some(env) = &launch.env {
         out.bytes(ENV, &strings(env.iter().flat_map(|(k, v)| [k, v])));
@@ -1815,7 +2375,35 @@ fn get_launch(f: &In<'_>) -> Result<Launch, Error> {
             Some(n) => u8::try_from(n).map_err(|_| f.invalid(FDS))?,
         },
         hold: f.opt(HOLD, In::varint)? == Some(1),
+        agent: get_meta(f)?,
+        workspace_of: f.opt(WORKSPACE_OF, In::uuid)?.map(BlockId::from_uuid),
     })
+}
+
+fn put_meta(out: &mut Out, meta: &AgentMeta) {
+    out.bytes(AGENT, meta.agent.as_bytes())
+        .bytes(ROLE, meta.role.as_bytes())
+        .bytes(CARD, meta.card.as_bytes());
+}
+
+/// All three texts or none; a partial or invalid set is malformed.
+fn get_meta(f: &In<'_>) -> Result<Option<AgentMeta>, Error> {
+    let Some(agent) = f.opt(AGENT, In::string)? else {
+        return match (f.opt(ROLE, In::string)?, f.opt(CARD, In::string)?) {
+            (None, None) => Ok(None),
+            _ => Err(f.invalid(AGENT)),
+        };
+    };
+    let meta = AgentMeta {
+        agent,
+        role: f.string(ROLE)?,
+        card: f.string(CARD)?,
+    };
+    if meta.is_valid() {
+        Ok(Some(meta))
+    } else {
+        Err(f.invalid(AGENT))
+    }
 }
 
 /// Name and value pairs; an odd count is malformed.
@@ -2026,6 +2614,8 @@ mod kind {
     pub const GRANT_CHANGED: u64 = 33;
     pub const TAILSCALE_STATUS_CHANGED: u64 = 34;
     pub const SHARE_CHANGED: u64 = 35;
+    pub const FLOATS_CHANGED: u64 = 36;
+    pub const PORTS_CHANGED: u64 = 37;
 }
 
 fn put_event(out: &mut Out, event: &Event) {
@@ -2217,6 +2807,10 @@ fn put_event(out: &mut Out, event: &Event) {
                 .uuid(BLOCK, block.uuid())
                 .bytes(STATUS, id.as_bytes());
         }
+        E::PortsChanged { block } => {
+            out.varint(KIND, kind::PORTS_CHANGED)
+                .uuid(BLOCK, block.uuid());
+        }
         E::ProcessChanged {
             block,
             pid,
@@ -2248,6 +2842,11 @@ fn put_event(out: &mut Out, event: &Event) {
                 .varint(KIND, kind::LAYOUT_CHANGED)
                 .uuid(WINDOW, window.uuid());
             put_layout(out, layout.as_ref(), zoomed);
+        }
+        E::FloatsChanged { window, ref floats } => {
+            out.varint(KIND, kind::FLOATS_CHANGED)
+                .uuid(WINDOW, window.uuid())
+                .bytes(FLOATS, floats_text(floats).as_bytes());
         }
     }
 }
@@ -2430,6 +3029,9 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
             title: f.string(TITLE)?,
             body: f.string(BODY)?,
         },
+        kind::PORTS_CHANGED => E::PortsChanged {
+            block: block(f, BLOCK)?,
+        },
         kind::PROCESS_CHANGED => E::ProcessChanged {
             block: block(f, BLOCK)?,
             pid: u32::try_from(f.varint(PID)?).map_err(|_| f.invalid(PID))?,
@@ -2456,8 +3058,16 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
             layout: get_layout(f)?,
             zoomed: f.opt(ZOOMED, block)?,
         },
+        kind::FLOATS_CHANGED => E::FloatsChanged {
+            window: window(f, WINDOW)?,
+            floats: get_floats(f)?,
+        },
         _ => return Err(f.invalid(KIND)),
     })
+}
+
+fn get_floats(f: &In<'_>) -> Result<Vec<Float>, Error> {
+    parse_floats(&f.string(FLOATS)?).map_err(|_| f.invalid(FLOATS))
 }
 
 mod entry {
@@ -2465,6 +3075,8 @@ mod entry {
     pub const WINDOW: u64 = 2;
     pub const BLOCK: u64 = 3;
     pub const CLIENT: u64 = 4;
+    pub const FLOATS: u64 = 5;
+    pub const AGENT: u64 = 6;
 }
 
 fn put_entry(out: &mut Out, entry: &Entry) {
@@ -2502,6 +3114,15 @@ fn put_entry(out: &mut Out, entry: &Entry) {
             if let Some(block) = focused {
                 out.uuid(FOCUSED, block.uuid());
             }
+        }
+        Entry::Agent { block, meta } => {
+            out.varint(KIND, entry::AGENT).uuid(BLOCK, block.uuid());
+            put_meta(out, meta);
+        }
+        Entry::Floats { window, floats } => {
+            out.varint(KIND, entry::FLOATS)
+                .uuid(WINDOW, window.uuid())
+                .bytes(FLOATS, floats_text(floats).as_bytes());
         }
         Entry::Block {
             block,
@@ -2544,6 +3165,7 @@ fn put_entry(out: &mut Out, entry: &Entry) {
             attached,
             principal,
             transport,
+            showable,
         } => {
             let o = out
                 .varint(KIND, entry::CLIENT)
@@ -2557,6 +3179,9 @@ fn put_entry(out: &mut Out, entry: &Entry) {
             }
             if let Some(transport) = transport {
                 o.varint(TRANSPORT, transport_wire(*transport));
+            }
+            if let Some(showable) = showable {
+                o.varint(SHOWABLE, u64::from(*showable));
             }
         }
     }
@@ -2579,6 +3204,14 @@ fn get_entry(f: &In<'_>) -> Result<Entry, Error> {
             zoomed: f.opt(ZOOMED, block)?,
             focused: f.opt(FOCUSED, block)?,
         },
+        entry::AGENT => Entry::Agent {
+            block: block(f, BLOCK)?,
+            meta: get_meta(f)?.ok_or_else(|| f.invalid(AGENT))?,
+        },
+        entry::FLOATS => Entry::Floats {
+            window: window(f, WINDOW)?,
+            floats: get_floats(f)?,
+        },
         entry::BLOCK => Entry::Block {
             block: block(f, BLOCK)?,
             window: window(f, WINDOW)?,
@@ -2597,6 +3230,7 @@ fn get_entry(f: &In<'_>) -> Result<Entry, Error> {
             attached: f.opt(BLOCK, block)?,
             principal: f.opt(PRINCIPAL, principal)?,
             transport: f.opt(TRANSPORT, transport)?,
+            showable: f.opt(SHOWABLE, In::varint)?.map(|v| v != 0),
         },
         _ => return Err(f.invalid(KIND)),
     })

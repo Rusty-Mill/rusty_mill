@@ -39,6 +39,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod hosts;
+pub mod overlay;
 mod parse;
 pub mod token;
 
@@ -187,12 +188,14 @@ pub const EVENTS: &[(&str, &[&str])] = &[
     ("bell", &["block"]),
     ("progress-changed", &["block", "state", "percent"]),
     ("notification", &["block", "title", "body"]),
+    ("ports-changed", &["block"]),
     ("process-changed", &["block", "pid", "name"]),
     ("session-renamed", &["session", "name"]),
     ("window-renamed", &["window", "name"]),
     ("block-renamed", &["block", "name"]),
     ("client-renamed", &["client", "name"]),
     ("layout-changed", &["window", "layout", "zoomed"]),
+    ("floats-changed", &["window", "floats"]),
     (
         "client-connection-changed",
         &["client", "principal", "user", "transport"],

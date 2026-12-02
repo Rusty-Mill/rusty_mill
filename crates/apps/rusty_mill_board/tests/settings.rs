@@ -195,6 +195,31 @@ fn registered_agents_are_listed_and_an_unknown_one_cannot_be_revoked() {
         &json!({"id": "x/abcdef"}),
     );
     assert_eq!(status, 422);
+    // Stale revoke: a dry run by default, and the age is bounded.
+    let (status, out, text) = f.admin("settings_registered_agent_revoke_stale", &json!({}));
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(
+        (
+            out["dry_run"].clone(),
+            out["count"].clone(),
+            out["older_than_hours"].clone()
+        ),
+        (json!(true), json!(0), json!(24))
+    );
+    assert_eq!(out["unsaved"], json!(false));
+    for body in [
+        json!({"older_than_hours": 1}),
+        json!({"older_than_hours": 721}),
+        json!({"hours": 24}),
+    ] {
+        let (status, _, text) = f.admin("settings_registered_agent_revoke_stale", &body);
+        assert!(status == 422 || status == 400, "{body}: {status} {text}");
+    }
+    let (status, out, _) = f.admin(
+        "settings_registered_agent_revoke_stale",
+        &json!({"revoke": true}),
+    );
+    assert_eq!((status, out["dry_run"].clone()), (200, json!(false)));
     // Setting a grant: an unknown agent, and a role or project that does not exist, are refused.
     for body in [
         json!({"id": "x#abcdef", "agent_role": "builder"}),
@@ -219,11 +244,13 @@ fn only_an_admin_may_change_settings() {
         "settings_agent_remove",
         "settings_agent_rotate",
         "settings_projects_set",
+        "settings_project_link",
         "settings_roles_set",
         "settings_role_rename",
         "settings_github_set",
         "settings_github_clear",
         "settings_registered_agent_revoke",
+        "settings_registered_agent_revoke_stale",
         "settings_registered_agent_set",
         "settings_rules_set",
     ] {
@@ -437,7 +464,8 @@ fn roles_are_edited_live_and_written_to_their_file() {
             "record",
             "project",
             "admin",
-            "enrol"
+            "enrol",
+            "approve"
         ])
     );
     let mut roles = out["roles"].clone();
@@ -815,6 +843,72 @@ fn a_registry_with_a_spanning_project_is_saved_read_back_and_kept_while_cards_us
 }
 
 #[test]
+fn a_project_is_linked_to_a_repository_and_unlinked_again() {
+    let f = start("link");
+    let registry = json!({
+        "version": 2,
+        "repos": {"mill": {}, "py": {}},
+        "projects": {"tooling": {"repos": {"mill": [".github"]}}},
+    });
+    assert_eq!(
+        f.admin("settings_projects_set", &json!({"registry": registry}))
+            .0,
+        200
+    );
+    let link = |extra: Value| {
+        let mut body = json!({"project": "tooling", "repo": "py"});
+        body.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().cloned().unwrap_or_default());
+        f.admin("settings_project_link", &body)
+    };
+    let (status, _, text) = link(json!({"paths": ["ci"]}));
+    assert_eq!(status, 200, "{text}");
+    let on_disk = std::fs::read_to_string(f.file("projects.json")).expect("file");
+    assert!(
+        on_disk.contains("\"version\": 2") && on_disk.contains("\"ci\""),
+        "{on_disk}"
+    );
+    let (_, got, _) = f.admin("settings_get", &json!({}));
+    assert_eq!(
+        got["registry"]["projects"]["tooling"]["repos"]["py"],
+        json!(["ci"])
+    );
+    // Refused: an unknown repository; and a repository a card is in.
+    let (status, _, _) = f.admin(
+        "settings_project_link",
+        &json!({"project": "tooling", "repo": "nope"}),
+    );
+    assert_eq!(status, 422);
+    let (status, _, text) = f.admin(
+        "card_add",
+        &json!({"title": "t", "project": "tooling", "repo": "py"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (status, _, text) = link(json!({"unlink": true}));
+    assert_eq!(
+        (status, text.contains("move the card")),
+        (422, true),
+        "{text}"
+    );
+    // The other link can go; the project keeps its last repository.
+    let (status, _, text) = f.admin(
+        "settings_project_link",
+        &json!({"project": "tooling", "repo": "mill", "unlink": true}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (status, _, text) = f.admin(
+        "settings_project_link",
+        &json!({"project": "tooling", "repo": "py", "unlink": true}),
+    );
+    assert_eq!(
+        (status, text.contains("only repository")),
+        (422, true),
+        "{text}"
+    );
+}
+
+#[test]
 fn the_github_sync_is_configured_without_ever_showing_its_token() {
     let f = start("github");
     let secret = "ghp_secret_token_value_0123456789";
@@ -887,6 +981,42 @@ fn the_github_sync_is_configured_without_ever_showing_its_token() {
 }
 
 #[test]
+fn auto_close_is_off_unless_set_and_survives_a_save_that_omits_it() {
+    let f = start("autoclose");
+    let set = |extra: Value| {
+        let mut body = json!({"repo": "owner/name", "token": "tok", "api": "http://127.0.0.1:9"});
+        body.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        f.admin("settings_github_set", &body)
+    };
+    let stored = || {
+        load_github(&f.file("github.json"))
+            .expect("file")
+            .expect("some")
+            .auto_close
+    };
+    // Missing means off.
+    assert_eq!(set(json!({})).0, 200);
+    assert!(!stored());
+    // A wrong type is refused and changes nothing.
+    assert_eq!(set(json!({"auto_close": "yes"})).0, 422);
+    assert!(!stored());
+    // On, and kept by a later save that says nothing about it.
+    let (status, out, text) = set(json!({"auto_close": true}));
+    assert_eq!(
+        (status, out["auto_close"].as_bool()),
+        (200, Some(true)),
+        "{text}"
+    );
+    assert!(stored());
+    assert_eq!(set(json!({"interval_secs": 60})).0, 200);
+    assert!(stored());
+    assert_eq!(set(json!({"auto_close": false})).0, 200);
+    assert!(!stored());
+}
+
+#[test]
 fn without_files_settings_can_be_read_but_not_changed() {
     let board: Arc<Shared> = Arc::new(Board::new(Box::new(MemStore::default()), Roles::default()));
     let settings = Settings::read_only(board);
@@ -895,6 +1025,8 @@ fn without_files_settings_can_be_read_but_not_changed() {
         role: "human".into(),
         projects: None,
         connector: false,
+        provider: None,
+        view: Default::default(),
     };
     let get = settings
         .call("settings_get", Some(&human), json!({}))
@@ -1479,5 +1611,191 @@ fn settings_are_mcp_tools_except_those_that_carry_a_secret() {
         &f.admin,
         &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"settings_get","arguments":{}}}),
     );
-    assert!(got["structuredContent"]["roles"].is_object(), "{got}");
+    let text = got["content"][0]["text"].as_str().expect("text result");
+    let parsed: serde_json::Value = serde_json::from_str(text).expect("text is the JSON result");
+    assert!(parsed["roles"].is_object(), "{got}");
+}
+
+#[test]
+fn a_refused_card_write_is_recorded_with_its_reason_and_never_its_token() {
+    let f = start("refusals");
+    let (_, made, text) = f.admin("card_add", &json!({"title": "needs evidence"}));
+    let card = made["card"]["id"].as_str().expect(&text).to_owned();
+    let token = f.add_agent("watcher", "reviewer");
+    let link = json!({"id": card, "links": ["https://github.com/o/r/pull/1"]});
+    let (status, _, text) = call(f.addr, &token, "card_evidence", &link);
+    assert_eq!(
+        status, 403,
+        "a reviewer holds none of close, merge or triage: {text}"
+    );
+    // A read that fails is not a write the owner has to chase.
+    let _ = call(f.addr, &token, "card_get", &json!({"id": "#99999"}));
+
+    let (status, out, text) = f.admin("settings_audit", &json!({"limit": 50}));
+    assert_eq!(status, 200, "{text}");
+    let seen: Vec<&Value> = out["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .filter(|r| r["op"] == "card_evidence")
+        .collect();
+    assert_eq!(seen.len(), 1, "{text}");
+    assert_eq!(seen[0]["result"], "denied");
+    assert_eq!(seen[0]["actor"], "watcher");
+    assert_eq!(seen[0]["card"], json!(card));
+    assert!(
+        seen[0]["why"].as_str().is_some_and(|w| w.contains("Close")),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&token) && !text.contains("pull/1"),
+        "no secret or argument: {text}"
+    );
+    assert!(
+        out["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .all(|r| r["op"] != "card_get")
+    );
+}
+
+#[test]
+fn a_refusal_is_attributed_to_the_credential_and_the_claim_is_kept_apart() {
+    let f = start("refusal_actor");
+    let token = f.add_agent("watcher", "reviewer");
+    let (_, made, text) = f.admin("card_add", &json!({"title": "t"}));
+    let card = made["card"]["id"].as_str().expect(&text).to_owned();
+    // The credential fixes the actor, so naming another is refused: and recorded as a claim only.
+    let (status, _, _) = call(
+        f.addr,
+        &token,
+        "card_comment",
+        &json!({"id": card, "text": "hi", "actor": "nano"}),
+    );
+    assert_eq!(status, 422);
+    let (_, out, text) = f.admin("settings_audit", &json!({"limit": 50}));
+    let rec = out["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|r| r["op"] == "card_comment")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        rec["actor"], "watcher",
+        "the verified credential, not the claim"
+    );
+    assert_eq!(rec["claimed_actor"], "nano");
+}
+
+#[test]
+fn a_malformed_argument_never_reaches_the_record_through_its_reason() {
+    let f = start("refusal_args");
+    let token = f.add_agent("dev", "builder");
+    let marker = "SECRET-MARKER-9f3a";
+    // A string where a list belongs: serde's own message would quote it.
+    let (status, _, text) = call(
+        f.addr,
+        &token,
+        "card_add",
+        &json!({"title": "t", "tags": marker}),
+    );
+    assert_eq!(status, 400, "{text}");
+    let (_, out, text) = f.admin("settings_audit", &json!({"limit": 50}));
+    assert!(!text.contains(marker), "{text}");
+    let rec = out["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .find(|r| r["op"] == "card_add")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(rec["result"], "bad_args");
+    assert_eq!(rec["why"], "the arguments did not parse");
+}
+
+#[test]
+fn refusal_records_stop_at_the_size_cap() {
+    let f = start("refusal_cap");
+    let token = f.add_agent("watcher", "reviewer");
+    let path = f.file("settings-audit.jsonl");
+    let junk = "x".repeat(1023) + "\n";
+    let mut file = std::fs::File::create(&path).expect("file");
+    for _ in 0..rusty_mill_board::settings::MAX_REFUSAL_FILE / 1024 {
+        file.write_all(junk.as_bytes()).expect("fill");
+    }
+    drop(file);
+    let before = std::fs::metadata(&path).expect("meta").len();
+    let link = json!({"id": "#1", "links": ["https://github.com/o/r/pull/1"]});
+    let (status, _, _) = call(f.addr, &token, "card_evidence", &link);
+    assert!(status >= 400);
+    assert_eq!(
+        std::fs::metadata(&path).expect("meta").len(),
+        before,
+        "nothing appended past the cap"
+    );
+}
+
+fn history(f: &Fixture, body: &Value) -> Vec<Value> {
+    let (status, out, text) = f.admin("settings_history", body);
+    assert_eq!(status, 200, "{text}");
+    out["entries"].as_array().expect(&text).clone()
+}
+
+#[test]
+fn a_settings_change_is_recorded_with_its_old_and_new_value() {
+    let f = start("history_rules");
+    assert!(history(&f, &json!({})).is_empty());
+    let (status, _, text) = f.admin("settings_rules_set", &json!({"movement": "open"}));
+    assert_eq!(status, 200, "{text}");
+    let h = history(&f, &json!({}));
+    assert_eq!(h.len(), 1, "{h:?}");
+    assert_eq!(h[0]["actor"], "admin");
+    assert_eq!(h[0]["op"], "settings_rules_set");
+    assert_eq!(h[0]["section"], "rules");
+    assert_ne!(h[0]["old"], h[0]["new"]);
+    assert!(h[0]["at_ms"].as_i64().is_some_and(|t| t > 0));
+}
+
+#[test]
+fn a_refused_or_unchanged_write_leaves_no_history() {
+    let f = start("history_none");
+    f.admin("settings_rules_set", &json!({"movement": "open"}));
+    // The same value again changes nothing.
+    f.admin("settings_rules_set", &json!({"movement": "open"}));
+    // A bad role name is refused.
+    let (status, _, _) = f.admin("settings_roles_set", &json!({"roles": {}}));
+    assert_ne!(status, 200);
+    assert_eq!(history(&f, &json!({})).len(), 1);
+}
+
+#[test]
+fn history_filters_by_section_and_never_holds_a_secret() {
+    let f = start("history_secrets");
+    let token = f.add_agent("watcher", "reviewer");
+    let (status, _, text) = f.admin(
+        "settings_github_set",
+        &json!({"repo": "o/r", "api": "https://api.github.com", "interval_secs": 60, "token": "ghp_SECRET-MARKER"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    f.admin("settings_rules_set", &json!({"movement": "open"}));
+
+    let (_, _, all) = f.admin("settings_history", &json!({}));
+    assert!(
+        !all.contains(&token) && !all.contains("SECRET-MARKER"),
+        "{all}"
+    );
+    let agents = history(&f, &json!({"section": "agents"}));
+    assert_eq!(agents.len(), 1, "{agents:?}");
+    assert!(agents[0]["new"].to_string().contains("watcher"));
+    let github = history(&f, &json!({"section": "github"}));
+    assert_eq!(github[0]["new"]["has_token"], true);
+    assert_eq!(history(&f, &json!({"limit": 1})).len(), 1);
+}
+
+#[test]
+fn history_needs_admin() {
+    let f = start("history_admin");
+    let token = f.add_agent("watcher", "reviewer");
+    let (status, _, _) = call(f.addr, &token, "settings_history", &json!({}));
+    assert_eq!(status, 403);
 }

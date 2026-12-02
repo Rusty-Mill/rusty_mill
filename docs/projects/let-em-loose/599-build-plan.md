@@ -79,6 +79,12 @@ non-claims tasks are errors naming the cause. The turn replay is unchanged.
 Tests: accept line, drop line, human decide, choose, reopen by evidence,
 escalation, supersede, `--at` truncation, non-scoring evidence, unknown claim.
 
+Action marks (D288): each `claim_acting` on the claim is an `Acting { mark,
+reference }` step and its `claim_action_result` an `ActionResult { mark,
+outcome }` step, read-only like D112's steps. The result reaches its claim
+through the mark. No wall time is shown: the revert lesson (§3) times a revert
+from git.
+
 ## 2. Track records
 
 Informational only (D29, Q2): never a weight. Replaces #594's unimplemented
@@ -179,6 +185,47 @@ Before building, verify that remind-me's HTTP add route carries `project`
 The research lens finds lessons by remind-me search over the domains and cites
 them as `cited` evidence (weight 2): a lesson informs and never decides.
 
+As built (D286-D289):
+
+- `rusty_orch lessons --bbp B --dir D --task T --state S --config C
+  --repo-path P [--remind-me URL]` reads the claim ids from `bbp claims` and
+  each history from `bbp why --claim`. The pure rules are in
+  `orch_lens::lesson`.
+- `drop-line` fires on a candidate's `Status` step into `Dropped` under
+  `DropLine`, when executed counter evidence counted in that epoch: appended
+  scoring in it, or woken into it by a reopen. `choose` fires on a `Status`
+  step into `Dropped` under `Choose`. `revert` reads each done action mark's
+  reference from the D288 steps, resolves it with `git rev-parse --verify
+  <ref>^{commit}`, and finds the revert with `git log --fixed-strings
+  --grep "This reverts commit <sha>"`. The grep only narrows: a candidate counts
+  only when its message has the marker as a whole line (`This reverts commit
+  <sha>.`, or `…, reversing` for a merge) and it descends from the merge
+  (`git merge-base --is-ancestor`), so a mere mention is never a revert. The
+  earliest true revert within 14 days by committer dates fires. A reference that doesn't resolve is reported `skipped`.
+- One lesson per (task, claim, trigger), at the rev of the step that fired
+  it. It is sensitive when the highest class of the claim's domains, raised
+  by its stored taint, is `sensitive`.
+- Template: `Lesson (<trigger>): task <T> claim msg:<N> "<first line, at most
+  200 chars>" <sentence>. Domains: <d1, d2>.` Sent as `memory_type:
+  learning`, `project: let-em-loose`, `source: rusty_orch`, with tags `lesson`,
+  the trigger, each domain and `lesson:<T>:<I>:<N>:<trigger>`, and metadata
+  task, `task_instance`, claim, trigger, rev and `lesson_key`. `<I>` is a
+  16-hex-digit FNV-1a-64 of the canonical BBP directory and the task, so two
+  directories with the same task name never confirm each other's lesson;
+  the path is never sent.
+- orch-store `lessons.mmap` (`LessonRecord::v1`): a row is `pending` before
+  any request byte is sent, then `unsent` (the request provably never left:
+  URL, connect or socket setup failed; sent again next run) or `written`
+  with its memory id. Any failure after the first byte leaves it `pending`:
+  looked up by its exact key tag next run, never resent. One match is
+  recorded; none is `unsure`; more than one fails closed.
+- Each lesson prints one JSON line (`written`, `already`, `found`, `unsure`,
+  `unsent`, `failed` or `skipped`); the command exits 1 when any is
+  `unsure`, `unsent` or `failed`.
+- The client speaks plain http to a loopback host only (D289, Q76). The
+  token comes only from env `REMIND_ME_TOKEN`, and redirects are not
+  followed.
+
 ## 4. Maintenance watcher
 
 `rusty_orch watch --factory DIR --bbp-dir DIR [--bbp PATH] [--app NAME]
@@ -195,8 +242,18 @@ daily on the BBP host (BaileyAi, D53; deploying is a separate step). It reads
     crate would post hundreds of claims.
   - `toolchain`: the app's `rust-toolchain.toml` channel against the watched
     Rust version.
-  - `canary`: a re-run of `profile` on `released_ref`, capped by `watch_usd`.
-    This is a later step, since it needs the BBP host's canary run.
+  - `canary`: a re-run of `profile` on `released_ref`. As built (D217):
+    `bbp canary --dir --task --repo-path --work --ref --profile` runs the
+    named profile from the task's frozen set on a clean sandboxed checkout
+    (the #598 baseline runner) and prints the report, writing nothing to the
+    task. A red run is a finding keyed `canary:<sha>:<profile>` in slot
+    `canary:<profile>`, domain `regression`; green posts nothing. No model is
+    called, so it costs $0 and `watch_usd` isn't read yet.
+    With `--budget-secs N` the run is refused, starting nothing, when the
+    time left can't cover the wall limit plus 60s cleanup, up front and
+    again after all setup, immediately before launch, so on Linux under
+    normal scheduling the sandbox's group kill comes first (the 60s after it is a reserve for the
+    report, not a bound); orch passes 3540 under its 3600s deadline.
 - Findings are posted by the task's `watcher` role (D79) as low-stakes,
   reversible claims citing the brief. A claim needs a second author to
   accept, and a human still merges.
@@ -248,6 +305,11 @@ daily on the BBP host (BaileyAi, D53; deploying is a separate step). It reads
 
 For one claim: the `bbp why --claim` history joined with orch's job records:
 the job, lens, model and cost behind each evidence post.
+
+As built (D216): `rusty_orch lens why --bbp --dir --task --claim --state
+[--at]` prints the history as one JSON line; each evidence step a saved
+`lens_record` job posted gains `job: {lens, epoch, look_harder, unsure}`.
+Model and cost wait on Q67, since `lens_record` stores neither.
 
 ## PR order
 

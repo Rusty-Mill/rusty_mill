@@ -26,10 +26,33 @@ use crate::api::{CallError, Identity, Shared, Who, acting};
 use crate::board::{ProjectsSink, Roles};
 use crate::domain::{Actor, BoardError, Capability, MoveRules, ProjectStatus};
 use crate::github::GithubConfig;
+use crate::history;
 use crate::identities::{Credentials, read_private};
 use crate::projects::{Projects, Statuses};
 use crate::syncer::{MIN_SECS, Syncer};
 use crate::workflow::Workflow;
+
+/// A signed-in app as the settings listing shows it (the OAuth crate has no serde).
+fn client_json(c: &rusty_oauth_server::ClientSummary) -> Value {
+    json!({
+        "client_id": c.client_id,
+        "client_name": c.client_name,
+        "client_id_issued_at": c.client_id_issued_at,
+        "redirect_uris": c.redirect_uris,
+        "access_tokens": c.access_tokens,
+        "refresh_tokens": c.refresh_tokens,
+    })
+}
+
+/// What revoking an app dropped.
+fn revoked_json(r: &rusty_oauth_server::RevokeSummary) -> Value {
+    json!({
+        "client_id": r.client_id,
+        "client_name": r.client_name,
+        "access_tokens": r.access_tokens,
+        "refresh_tokens": r.refresh_tokens,
+    })
+}
 
 const DEFAULT_API: &str = "https://api.github.com";
 const DEFAULT_SECS: u64 = 60;
@@ -55,6 +78,8 @@ pub struct Files {
     pub project_status: Option<PathBuf>,
     /// The append-only record of settings calls (one JSON object a line, never a secret).
     pub audit: Option<PathBuf>,
+    /// The append-only record of what each settings change altered (`history`).
+    pub history: Option<PathBuf>,
 }
 
 impl Files {
@@ -69,6 +94,7 @@ impl Files {
             workflow: Some(dir.join("workflow.json")),
             project_status: Some(dir.join("project-status.json")),
             audit: Some(dir.join("settings-audit.jsonl")),
+            history: Some(dir.join("settings-history.jsonl")),
         }
     }
 }
@@ -98,6 +124,10 @@ pub struct GithubFile {
     pub interval_secs: u64,
     /// The access token.
     pub token: String,
+    /// Close cards a merged pull request names with `Closes card #N` (the merge watch, #1620).
+    /// Off by default: the watch then only lists them in `board_metrics`.
+    #[serde(default)]
+    pub auto_close: bool,
 }
 
 fn default_api() -> String {
@@ -277,6 +307,8 @@ struct AgentAdd {
     name: String,
     role: String,
     projects: Option<Vec<String>>,
+    /// The model provider behind it, for separation of duties (#447).
+    provider: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +318,9 @@ struct AgentUpdate {
     /// Absent: unchanged. `null`: lift the limit. A list: limit to those projects.
     #[serde(default, deserialize_with = "present")]
     projects: Option<Option<Vec<String>>>,
+    /// Absent: unchanged. `null`: unset. A name: the model provider behind it (#447).
+    #[serde(default, deserialize_with = "present")]
+    provider: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -334,6 +369,33 @@ struct RegisteredAgentId {
     id: String,
 }
 
+/// Which registered agents to forget as stale, and whether to do it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StaleRevoke {
+    /// Unused for more than this many hours (2 to 720; default 24: above the hour a last use may lag on disk).
+    #[serde(default = "default_stale_hours")]
+    older_than_hours: i64,
+    /// Revoke them. Without it nothing changes and the answer is only the count.
+    #[serde(default)]
+    revoke: bool,
+    /// With `revoke`: only these ids (a previewed list), and only if still stale.
+    #[serde(default)]
+    ids: Option<Vec<String>>,
+    /// With `revoke`: release only these previewed claims (`card` and `holder` from the dry
+    /// run's `claims`), each only if still held by a revoked agent. Without it, only the
+    /// claims of the agents this call revokes.
+    #[serde(default)]
+    claims: Option<Vec<crate::board::ClaimRef>>,
+}
+
+/// The stale age the Settings view marks and its revoke-stale button uses, in hours.
+fn default_stale_hours() -> i64 {
+    24
+}
+
+const HOUR_MS: i64 = 3600 * 1000;
+
 #[derive(Deserialize)]
 struct AppId {
     client_id: String,
@@ -347,6 +409,18 @@ struct ProjectsSet {
     /// The version 2 registry (see `Projects::parse`): repositories and spanning projects.
     #[serde(default)]
     registry: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct ProjectLink {
+    project: String,
+    repo: String,
+    /// Paths the project owns in `repo` (none: the share no other project of it claims).
+    #[serde(default)]
+    paths: Vec<String>,
+    /// Remove the link instead of making it.
+    #[serde(default)]
+    unlink: bool,
 }
 
 #[derive(Deserialize)]
@@ -381,6 +455,8 @@ struct GithubSet {
     repo: String,
     api: Option<String>,
     interval_secs: Option<u64>,
+    /// Absent: keep the stored choice (off at first).
+    auto_close: Option<bool>,
     /// Absent or blank: keep the stored token.
     token: Option<String>,
 }
@@ -429,6 +505,13 @@ pub fn tools() -> Vec<SettingsTool> {
             &[],
         ),
         tool(
+            "settings_history",
+            "What each settings change altered (needs admin), oldest first: when, who, operation, section, old and new value; never a secret. Keeps the newest 5000 entries within 2 MiB; a response holds at most 256 KiB (`truncated` says it was cut), and a change too large to keep whole is kept without its values (`omitted_bytes`).",
+            json!({"limit": {"type": "integer", "description": "How many of the newest entries (1-500, default 50)."},
+                   "section": {"type": "string", "description": "Only this section: agents, registry, roles, github, rules, workflow, project_status or registered_agents."}}),
+            &[],
+        ),
+        tool(
             "settings_registered_agent_set",
             "Set a registered agent's own role, projects and nickname (needs admin). Anything left out is cleared, so it acts as its connector again. You can only give a role, capabilities and projects you hold; admin and enrol are never granted through a connector.",
             json!({"id": text, "agent_role": text, "agent_projects": list(text.clone()), "nickname": text}),
@@ -436,13 +519,19 @@ pub fn tools() -> Vec<SettingsTool> {
         ),
         tool(
             "settings_registered_agent_revoke",
-            "Forget a registered agent (needs admin): its key stops working at once; it can register again.",
+            "Forget a registered agent (needs admin): its key stops working at once and every card claim it held (in your projects) is released with a handoff comment (`released`; any that fail are in `not_released` and offered again by the revoke-stale preview). An unknown id changes nothing. It can register again, without its claims.",
             json!({"id": text}),
             &["id"],
         ),
         tool(
+            "settings_registered_agent_revoke_stale",
+            "Forget every registered agent last used (or, never used, created) more than `older_than_hours` ago (2-720), default 24 (needs admin), and release card claims of revoked agents. A dry run unless `revoke: true`: it returns `count`, the agent `ids` it would revoke, the `claims` it would release (the stale agents' claims and any left by agents revoked earlier, in your projects) and `unsaved` (a revocation that failed to write: call again with `revoke: true` to write it). Confirm with `revoke: true`, `ids` and `claims` (each `{card, holder}`) from the preview: only those are revoked and released, each only if still stale or still held by a revoked agent; without `claims`, only the claims of the agents revoked now. A real run returns the released `claims` and any `not_released`. After a board restart, a last use may count up to an hour late while registry writes succeed; if a last-use write failed, a recently used agent can look stale and must register again. Revoked agents can register again, without their claims.",
+            json!({"older_than_hours": {"type": "integer", "description": "2-720, default 24."}, "revoke": {"type": "boolean", "description": "Really revoke; default false (dry run)."}, "ids": {"type": "array", "items": {"type": "string"}, "description": "With revoke: only these previewed ids, and only if still stale."}, "claims": {"type": "array", "items": {"type": "object", "properties": {"card": {"type": "string"}, "holder": {"type": "string"}}, "required": ["card", "holder"]}, "description": "With revoke: release only these previewed claims ({card, holder} from the dry run), each only if still held by a revoked agent."}}),
+            &[],
+        ),
+        tool(
             "settings_agent_update",
-            "Change a token credential's role or project limit (needs admin): `{agent: {name, role?, projects?}}`; `projects: null` lifts the limit. You can only give what you hold.",
+            "Change a token credential's role, project limit or provider (needs admin): `{agent: {name, role?, projects?, provider?}}`; `projects: null` lifts the limit; `provider` (anthropic, openai, local, human, ...) is what separation of duties compares, `null` unsets it. You can only give what you hold.",
             json!({"agent": {"type": "object"}}),
             &["agent"],
         ),
@@ -457,6 +546,12 @@ pub fn tools() -> Vec<SettingsTool> {
             "Replace the projects registry (needs admin): either `repos` (repository -> project -> paths) or `registry` (the version 2 file: repositories with an optional `github` slug and projects spanning repositories). A project that cards still use cannot lose the repository they are in.",
             json!({"repos": {"type": "object"}, "registry": {"type": "object"}}),
             &[],
+        ),
+        tool(
+            "settings_project_link",
+            "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: what no other project of it claims); linking again replaces the paths. `unlink: true` removes the link; a project keeps at least one repository.",
+            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "unlink": {"type": "boolean"}}),
+            &["project", "repo"],
         ),
         tool(
             "settings_roles_set",
@@ -504,10 +599,24 @@ struct Caller {
 }
 
 #[derive(Deserialize)]
+struct HistoryRead {
+    /// How many of the newest entries (1-500, default 50).
+    limit: Option<usize>,
+    /// Only this section.
+    section: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct AuditRead {
     /// How many of the newest records (1-500, default 50).
     limit: Option<usize>,
 }
+
+/// Refusal records stop being appended once the audit file is this long, in bytes.
+pub const MAX_REFUSAL_FILE: u64 = 4 << 20;
+
+/// The longest reason kept in a refusal record, in characters.
+const MAX_WHY: usize = 200;
 
 /// Append `line` and a newline to `path`, creating it owner-only.
 fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
@@ -591,6 +700,7 @@ impl Settings {
         let run: fn(&Self, &Caller, Value) -> Res = match name {
             "settings_get" => |s, _, _| s.get(),
             "settings_audit" => |s, _, a| s.audit_read(&parse(a)?),
+            "settings_history" => |s, _, a| s.history_read(&parse(a)?),
             "settings_agent_add" => {
                 |s, by, a| s.agent_add(by, &parse::<WithAgent<AgentAdd>>(a)?.agent)
             }
@@ -600,6 +710,7 @@ impl Settings {
             "settings_agent_remove" => |s, _, a| s.agent_remove(&parse(a)?),
             "settings_agent_rotate" => |s, by, a| s.agent_rotate(by, &parse(a)?),
             "settings_projects_set" => |s, _, a| s.projects_set(&parse(a)?),
+            "settings_project_link" => |s, _, a| s.project_link(&parse(a)?),
             "settings_roles_set" => |s, by, a| s.roles_set(by, &parse(a)?),
             "settings_role_rename" => |s, _, a| s.role_rename(&parse(a)?),
             "settings_github_set" => |s, _, a| s.github_set(&parse(a)?),
@@ -610,7 +721,12 @@ impl Settings {
                 |s, by, a| s.workflow_set(&by.actor, parse::<WorkflowSet>(a)?.workflow)
             }
             "settings_registered_agent_set" => |s, by, a| s.registered_agent_set(by, &parse(a)?),
-            "settings_registered_agent_revoke" => |s, _, a| s.registered_agent_revoke(&parse(a)?),
+            "settings_registered_agent_revoke" => {
+                |s, by, a| s.registered_agent_revoke(by, &parse(a)?)
+            }
+            "settings_registered_agent_revoke_stale" => {
+                |s, by, a| s.registered_agent_revoke_stale(by, &parse(a)?)
+            }
             "settings_app_revoke" => |s, _, a| s.app_revoke(&parse(a)?),
             _ => return None,
         };
@@ -635,11 +751,17 @@ impl Settings {
             return Err(BoardError::Forbidden(Capability::Enrol).into());
         }
         let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
-        let out = if name == "agent_enrol" {
-            self.enrol(&actor, &lead.actor, &parse(args)?)
-        } else {
-            self.enrol_revoke(&lead.actor, &parse(args)?)
+        let caller = Caller {
+            actor: actor.clone(),
+            via_connector: lead.connector,
         };
+        let out = self.recorded(&caller, name, || {
+            if name == "agent_enrol" {
+                self.enrol(&actor, &lead.actor, &parse(args)?)
+            } else {
+                self.enrol_revoke(&lead.actor, &parse(args)?)
+            }
+        });
         out.map_err(CallError::Board)
     }
 
@@ -651,8 +773,13 @@ impl Settings {
             .0
             .get(&a.agent_role)
             .ok_or_else(|| refused(format!("there is no role {:?}", a.agent_role)))?;
-        if caps.contains(&Capability::Enrol) || caps.contains(&Capability::Admin) {
-            return Err(refused("a minted agent cannot hold enrol or admin"));
+        if [Capability::Enrol, Capability::Admin, Capability::Approve]
+            .iter()
+            .any(|c| caps.contains(c))
+        {
+            return Err(refused(
+                "a minted agent cannot hold enrol, admin or approve",
+            ));
         }
         if let Some(extra) = caps.iter().find(|c| !caller.caps.contains(c)) {
             return Err(refused(format!(
@@ -736,9 +863,53 @@ impl Settings {
             m.remove("agent_key");
         }
         let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
-        let out = run(self, &caller, args);
+        let out = self.recorded(&caller, &op, || run(self, &caller, args));
         self.audit(&caller, &op, out.as_ref().map(|_| ()));
         out.map_err(CallError::Board)
+    }
+
+    /// Run `run`, and when it succeeded, record each settings section it changed. Every settings
+    /// write passes here, so a new operation is covered without its own code. Callers hold the
+    /// `changing` lock, so the two snapshots see nothing but this change.
+    fn recorded(&self, by: &Caller, op: &str, run: impl FnOnce() -> Res) -> Res {
+        let Some(path) = self.files.history.as_deref() else {
+            return run();
+        };
+        let before = self.get().map(|v| history::snapshot(&v));
+        let out = run();
+        if out.is_ok() {
+            self.record_changes(path, by, op, before);
+        }
+        out
+    }
+
+    fn record_changes(
+        &self,
+        path: &Path,
+        by: &Caller,
+        op: &str,
+        before: Result<serde_json::Map<String, Value>, BoardError>,
+    ) {
+        let (Ok(before), Ok(after)) = (before, self.get().map(|v| history::snapshot(&v))) else {
+            rusty_log::warn!(op = %op, "could not read the settings to record their history");
+            return;
+        };
+        let at_ms = self.board.now_ms();
+        let entries: Vec<history::Entry> = history::changes(&before, &after)
+            .into_iter()
+            .map(|(section, old, new)| history::Entry {
+                at_ms,
+                actor: by.actor.name.clone(),
+                via_connector: by.via_connector,
+                op: op.to_owned(),
+                section,
+                old,
+                new,
+            })
+            .collect();
+        if let Err(e) = history::append(path, &entries) {
+            rusty_log::warn!(error = %e, "could not write the settings history");
+        }
     }
 
     /// Record one settings call: who, which operation, how it ended. Never its arguments, which
@@ -769,6 +940,85 @@ impl Settings {
         if let Err(e) = append_line(path, &line.to_string()) {
             rusty_log::warn!(error = %e, "could not write the settings audit record");
         }
+    }
+
+    /// Record a board operation that was refused or failed, in the same file `settings_audit`
+    /// reads: who, which operation, the card it named and why.
+    ///
+    /// `actor` is the verified caller: the credential's identity, or its registered agent only
+    /// when the agent's key checks out. What the call merely claimed, when that differs, is kept
+    /// apart as `claimed_actor`. The reason is the board's own error text, capped; a malformed
+    /// argument's detail (which can quote its value) is replaced by a fixed phrase, and the
+    /// arguments themselves are never stored. Reads are skipped, and the file stops growing at
+    /// [`MAX_REFUSAL_FILE`], so a looping client cannot fill the disk.
+    pub fn audit_refusal(
+        &self,
+        identity: Option<&Identity>,
+        op: &str,
+        args: &Value,
+        err: &CallError,
+    ) {
+        if op.starts_with("board_") || matches!(op, "card_get" | "card_trace" | "inbox_list") {
+            return;
+        }
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(|s| s.chars().take(64).collect::<String>())
+        };
+        let claimed = text("agent_id").or_else(|| text("actor"));
+        let verified_agent = identity.filter(|i| i.connector).and_then(|i| {
+            let (id, key) = (
+                args.get("agent_id")?.as_str()?,
+                args.get("agent_key")?.as_str()?,
+            );
+            self.board
+                .verify_agent(&i.actor, id, key)
+                .map(|_| id.chars().take(64).collect::<String>())
+        });
+        let actor = match identity {
+            Some(i) => verified_agent.clone().unwrap_or_else(|| i.actor.clone()),
+            None => claimed.clone().unwrap_or_default(),
+        };
+        let claimed_actor = claimed.filter(|c| *c != actor);
+        let (result, why) = match err {
+            CallError::BadArgs(_) => ("bad_args", "the arguments did not parse".to_owned()),
+            CallError::Board(
+                e @ (BoardError::Forbidden(_)
+                | BoardError::ForbiddenAny(_)
+                | BoardError::OutOfScope(_)),
+            ) => ("denied", e.to_string()),
+            CallError::Board(e) => ("refused", e.to_string()),
+        };
+        let line = json!({
+            "at_ms": self.board.now_ms(),
+            "actor": actor,
+            "claimed_actor": claimed_actor,
+            "via_connector": identity.is_some_and(|i| i.connector),
+            "op": op,
+            "card": text("id"),
+            "result": result,
+            "why": why.chars().take(MAX_WHY).collect::<String>(),
+        });
+        let Some(path) = &self.files.audit else {
+            return;
+        };
+        if std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_REFUSAL_FILE) {
+            rusty_log::warn!("the audit file is full: a refusal was not recorded");
+            return;
+        }
+        if let Err(e) = append_line(path, &line.to_string()) {
+            rusty_log::warn!(error = %e, "could not write the refusal record");
+        }
+    }
+
+    /// The newest `limit` history entries (of one section, when given), oldest first.
+    fn history_read(&self, a: &HistoryRead) -> Res {
+        let path = self.file(&self.files.history)?;
+        let limit = a.limit.unwrap_or(50).clamp(1, 500);
+        let page = history::read(&path, limit, a.section.as_deref())
+            .map_err(|e| refused(format!("{}: {e}", path.display())))?;
+        Ok(json!({ "entries": page.entries, "truncated": page.truncated }))
     }
 
     /// The newest `limit` audit records, oldest first.
@@ -827,15 +1077,22 @@ impl Settings {
         caps: impl Iterator<Item = Capability>,
     ) -> Result<(), BoardError> {
         let caps: Vec<Capability> = caps.collect();
-        let privileged = |c: &&Capability| matches!(c, Capability::Admin | Capability::Enrol);
+        let privileged = |c: &&Capability| {
+            matches!(
+                c,
+                Capability::Admin | Capability::Enrol | Capability::Approve
+            )
+        };
         if by.via_connector && caps.iter().any(|c| privileged(&c)) {
             return Err(refused(
-                "admin and enrol are granted by a person in Settings with their own token, not through a shared connector",
+                "admin, enrol and approve are granted by a person in Settings with their own token, not through a shared connector",
             ));
         }
         for cap in caps {
-            if !matches!(cap, Capability::Admin | Capability::Enrol)
-                && !by.actor.caps.contains(&cap)
+            if !matches!(
+                cap,
+                Capability::Admin | Capability::Enrol | Capability::Approve
+            ) && !by.actor.caps.contains(&cap)
             {
                 return Err(refused(format!(
                     "you do not hold {cap:?}, so you cannot grant it"
@@ -861,7 +1118,7 @@ impl Settings {
                 .collect()
         });
         let github = self.github.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|g| {
-            json!({ "repo": g.repo, "api": g.api, "interval_secs": g.interval_secs, "has_token": !g.token.is_empty(),
+            json!({ "repo": g.repo, "api": g.api, "interval_secs": g.interval_secs, "auto_close": g.auto_close, "has_token": !g.token.is_empty(),
                     "running": self.syncer.repo().is_some() })
         });
         Ok(json!({
@@ -884,8 +1141,11 @@ impl Settings {
             "rules": RulesFile { movement: self.board.move_rules() },
             "workflow": self.board.workflow(),
             "project_status": self.board.statuses(),
-            "apps": self.oauth.get().map(|p| p.store().list_clients()),
+            "apps": self.oauth.get().map(|p| p.store().list_clients().iter().map(client_json).collect::<Vec<_>>()),
             "registered_agents": self.board.agent_list(),
+            "registered_agent_slots": crate::agents::MAX_PER_CONNECTOR,
+            "registered_agent_stale_hours": default_stale_hours(),
+            "registered_agents_stale": self.board.stale_agents(default_stale_hours() * HOUR_MS),
             "server": self.server,
             "paths": {
                 "agents": self.files.identities,
@@ -944,13 +1204,46 @@ impl Settings {
         Ok((i.role.clone(), i.projects.clone()))
     }
 
-    /// Forget a registered agent: its key stops working at once; it can register again.
-    fn registered_agent_revoke(&self, a: &RegisteredAgentId) -> Res {
-        if self.board.revoke_agent(&a.id)? {
-            Ok(json!({"revoked": a.id}))
-        } else {
-            Err(refused(format!("no registered agent {:?}", a.id)))
+    /// Forget a registered agent: its key stops working at once and its claims are released
+    /// (#1644); it can register again, without them.
+    fn registered_agent_revoke(&self, by: &Caller, a: &RegisteredAgentId) -> Res {
+        let Some(r) = self.board.revoke_agent(&a.id, &by.actor)? else {
+            return Err(refused(format!("no registered agent {:?}", a.id)));
+        };
+        Ok(json!({"revoked": a.id, "released": r.released, "not_released": r.failed}))
+    }
+
+    /// Forget registered agents unused for `older_than_hours`: a dry run unless `revoke`.
+    /// A dry run lists the claims a real run would release (`claims`); a real run lists those it
+    /// released (`claims`) and any it could not (`not_released`).
+    fn registered_agent_revoke_stale(&self, by: &Caller, a: &StaleRevoke) -> Res {
+        if !(2..=720).contains(&a.older_than_hours) {
+            return Err(refused("older_than_hours is 2 to 720".to_owned()));
         }
+        let age_ms = a.older_than_hours * HOUR_MS;
+        let (ids, claims, failed) = if a.revoke {
+            let (ids, r) = self.board.revoke_stale_agents(
+                age_ms,
+                a.ids.as_deref(),
+                a.claims.as_deref(),
+                &by.actor,
+            )?;
+            rusty_log::warn!(
+                count = ids.len(),
+                released = r.released.len(),
+                hours = a.older_than_hours,
+                "stale registered agents revoked"
+            );
+            (ids, r.released, r.failed)
+        } else {
+            let ids = self.board.stale_agents(age_ms);
+            let claims = self.board.claims_released_by(&ids, &by.actor)?;
+            (ids, claims, Vec::new())
+        };
+        Ok(json!({
+            "dry_run": !a.revoke, "older_than_hours": a.older_than_hours, "count": ids.len(), "ids": ids,
+            "claims": claims, "not_released": failed, "unsaved": self.board.agents_unsaved(),
+        }))
     }
 
     /// Sign an app out: drop its registration and every token it holds. It can sign in again.
@@ -960,7 +1253,7 @@ impl Settings {
             .get()
             .ok_or_else(|| refused("OAuth sign-in is off: start the board with --issuer"))?;
         match provider.store().revoke_client(&a.client_id) {
-            Ok(Some(gone)) => Ok(json!(gone)),
+            Ok(Some(gone)) => Ok(revoked_json(&gone)),
             Ok(None) => Err(refused(format!("no app {:?}", a.client_id))),
             Err(e) => Err(refused(format!("not revoked: {e}"))),
         }
@@ -1020,11 +1313,16 @@ impl Settings {
     fn agent_add(&self, by: &Caller, a: &AgentAdd) -> Res {
         self.check_grant(&a.role, a.projects.as_deref())?;
         self.may_grant(by, Some(&a.role), a.projects.as_deref())?;
+        if let Some(p) = &a.provider {
+            crate::identities::check_provider(p).map_err(refused)?;
+        }
         let identity = Identity {
             actor: a.name.clone(),
             role: a.role.clone(),
             projects: a.projects.clone(),
             connector: false,
+            provider: a.provider.clone(),
+            view: crate::api::ViewProfile::default(),
         };
         let token = self.change_creds(|c| c.add(identity.clone()))?;
         Ok(json!({ "token": token, "agent": identity }))
@@ -1049,7 +1347,16 @@ impl Settings {
             Some(&role),
             a.projects.as_ref().and_then(Option::as_deref),
         )?;
-        self.change_creds(|c| c.update(&a.name, Some(role), a.projects.clone()))?;
+        if let Some(Some(p)) = &a.provider {
+            crate::identities::check_provider(p).map_err(refused)?;
+        }
+        self.change_creds(|c| {
+            c.update(&a.name, Some(role), a.projects.clone())?;
+            match &a.provider {
+                Some(p) => c.set_provider(&a.name, p.clone()),
+                None => Ok(()),
+            }
+        })?;
         let pruned = self.prune_minted()?;
         Ok(json!({ "ok": true, "removed": pruned }))
     }
@@ -1089,6 +1396,23 @@ impl Settings {
                 ));
             }
         };
+        self.apply_projects(path, new)
+    }
+
+    fn project_link(&self, a: &ProjectLink) -> Res {
+        let path = self.file(&self.files.projects)?;
+        let old = self.board.projects();
+        let new = if a.unlink {
+            old.without_link(&a.project, &a.repo)
+        } else {
+            old.with_link(&a.project, &a.repo, &a.paths)
+        }
+        .map_err(refused)?;
+        self.apply_projects(path, new)
+    }
+
+    /// Check `new` against the agents' project limits, then write and apply it together.
+    fn apply_projects(&self, path: PathBuf, new: Projects) -> Res {
         if let Some(creds) = &self.creds {
             let creds = creds.read().unwrap_or_else(PoisonError::into_inner);
             if let Some((who, p)) = creds.list().find_map(|i| {
@@ -1309,13 +1633,22 @@ impl Settings {
                 .or_else(|| current.as_ref().map(|c| c.interval_secs))
                 .unwrap_or(DEFAULT_SECS),
             token,
+            auto_close: a
+                .auto_close
+                .or_else(|| current.as_ref().map(|c| c.auto_close))
+                .unwrap_or(false),
         };
         let config = file.config().map_err(refused)?;
         let json = serde_json::to_string_pretty(&file).map_err(|e| refused(e.to_string()))?;
         rusty_atomic_file::write_private(&path, json.as_bytes())
             .map_err(|e| refused(format!("{}: {e}", path.display())))?;
         self.syncer
-            .start(config, &file.repo, Duration::from_secs(file.interval_secs))
+            .start(
+                config,
+                &file.repo,
+                Duration::from_secs(file.interval_secs),
+                file.auto_close,
+            )
             .map_err(|e| refused(format!("saved, but the sync did not start: {e}")))?;
         *self.github.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
         self.get().map(|v| v["github"].clone())

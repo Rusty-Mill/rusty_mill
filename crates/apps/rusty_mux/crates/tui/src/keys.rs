@@ -11,6 +11,10 @@
 //! | `H` `J` `K` `L` | make the focused block narrower, taller, shorter or wider |
 //! | `{` or `}` | swap the focused block with the previous or next block |
 //! | `D` | detach the focused block from the layout; it keeps running |
+//! | `/` | find in the focused block's scrollback (Enter or Ctrl-N next, Ctrl-P previous, Esc leaves) |
+//! | `e` | open the focused block's workspace tree, read-only (j/k or arrows move, Enter or l opens, h up, y copies the path, q or Esc leaves); needs the lease and a server with `workspace explorer` |
+//! | `r` | re-run the focused block's command once its program has ended (D338); needs the lease and a server with `terminal.rerun` |
+//! | `[` or `]` | scroll the focused block to the previous or next prompt (OSC 133) |
 //! | Ctrl-] | type a Ctrl-] |
 //!
 //! Any other key is dropped.
@@ -50,14 +54,45 @@ pub enum Action {
     },
     /// Take the focused block out of the layout, still running.
     DetachBlock,
+    /// Scroll the focused block's history to the next (`true`) or previous
+    /// prompt its shell marked (OSC 133). The next key typed returns to the
+    /// live screen.
+    Prompt {
+        next: bool,
+    },
+    /// Open find in the focused block's scrollback.
+    Find,
+    /// Open the workspace tree of the focused block (card #1573).
+    Explorer,
+    /// Start the focused block's ended command again (D338, card #1569).
+    Rerun,
+    /// Focus the next block shown, floats last, wrapping: the way to a
+    /// float that overlaps the tile under it, which no direction reaches.
+    Cycle,
+    /// Float the focused block over the window (C42).
+    Float,
+    /// Raise (`true`) or lower the focused float.
+    Stack {
+        top: bool,
+    },
+    /// Move the focused float one step toward the direction.
+    Move(Dir),
     /// A key after the prefix that means nothing.
     Unknown,
 }
 
 impl Action {
+    /// Whether this moves the focus to another block.
+    pub fn moves_focus(&self) -> bool {
+        matches!(self, Action::Focus(_) | Action::Cycle)
+    }
+
     /// Whether this acts on the focused block, which must then be shown.
     pub fn on_focused_block(&self) -> bool {
-        !matches!(self, Action::Detach | Action::Focus(_) | Action::Unknown)
+        !matches!(
+            self,
+            Action::Detach | Action::Focus(_) | Action::Cycle | Action::Unknown
+        )
     }
 }
 
@@ -71,6 +106,8 @@ enum State {
     Escape,
     /// `ESC [`, or `ESC O` with application cursor keys, after the prefix.
     Arrow,
+    /// `m` after the prefix: a direction key follows.
+    Move,
 }
 
 /// Turns keyboard bytes into actions.
@@ -96,6 +133,7 @@ impl Keys {
                 State::Escape if b == b'[' || b == b'O' => self.go(State::Arrow, None),
                 State::Escape => self.go(State::Typing, Some(Action::Unknown)),
                 State::Arrow => self.go(State::Typing, Some(arrow(b))),
+                State::Move => self.go(State::Typing, Some(step(b))),
             };
             let Some(action) = action else {
                 continue;
@@ -143,9 +181,30 @@ impl Keys {
             b'{' => Action::Swap { next: false },
             b'}' => Action::Swap { next: true },
             b'D' => Action::DetachBlock,
+            b'/' => Action::Find,
+            b'e' => Action::Explorer,
+            b'r' => Action::Rerun,
+            b'n' => Action::Cycle,
+            b'f' => Action::Float,
+            b'u' => Action::Stack { top: true },
+            b'U' => Action::Stack { top: false },
+            b'm' => return self.go(State::Move, None),
+            b'[' => Action::Prompt { next: false },
+            b']' => Action::Prompt { next: true },
             _ => Action::Unknown,
         };
         self.go(State::Typing, Some(action))
+    }
+}
+
+/// The direction key after `m`: vi keys; anything else means nothing.
+fn step(b: u8) -> Action {
+    match b {
+        b'h' => Action::Move(Dir::Left),
+        b'j' => Action::Move(Dir::Down),
+        b'k' => Action::Move(Dir::Up),
+        b'l' => Action::Move(Dir::Right),
+        _ => Action::Unknown,
     }
 }
 
@@ -180,6 +239,22 @@ mod tests {
                 Action::ToggleZoom,
                 Action::Input(b"b".to_vec()),
                 Action::Detach,
+            ]
+        );
+    }
+
+    #[test]
+    fn float_keys() {
+        let mut keys = Keys::default();
+        assert_eq!(
+            keys.feed(b"\x1dn\x1df\x1du\x1dU\x1dml\x1dmx"),
+            vec![
+                Action::Cycle,
+                Action::Float,
+                Action::Stack { top: true },
+                Action::Stack { top: false },
+                Action::Move(Dir::Right),
+                Action::Unknown,
             ]
         );
     }
@@ -229,6 +304,11 @@ mod tests {
             (b"\x1d{", Action::Swap { next: false }),
             (b"\x1d}", Action::Swap { next: true }),
             (b"\x1dD", Action::DetachBlock),
+            (b"\x1d/", Action::Find),
+            (b"\x1de", Action::Explorer),
+            (b"\x1dr", Action::Rerun),
+            (b"\x1d[", Action::Prompt { next: false }),
+            (b"\x1d]", Action::Prompt { next: true }),
             (b"\x1dq", Action::Unknown),
             (b"\x1d\x1bq", Action::Unknown),
             (b"\x1d\x1b[Z", Action::Unknown),

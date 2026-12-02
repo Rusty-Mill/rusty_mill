@@ -7,9 +7,11 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use rusty_mux_core::{BlockId, ClientId, Event, Layout, Principal, SessionId, WindowId};
-use rusty_mux_proto::{Entry, Message};
-use rusty_term::gui::source::{Session, SessionChoice, WindowTab};
+use rusty_mux_core::{BlockId, ClientId, Event, Float, Layout, Principal, SessionId, WindowId};
+use rusty_mux_proto::{AgentMeta, Entry, Message};
+use rusty_term::gui::source::{
+    OverviewCard, OverviewTile, Peer, Session, SessionChoice, WindowTab,
+};
 
 use crate::keys::Keys;
 use crate::tree::tree;
@@ -33,6 +35,15 @@ struct Win {
     focused: Option<BlockId>,
     /// The block shown alone, if any.
     zoomed: Option<BlockId>,
+    /// The floating blocks, back to front (C42).
+    floats: Vec<Float>,
+}
+
+impl Win {
+    /// Whether the window has anything to show: a tiled layout or floats.
+    fn shows(&self) -> bool {
+        self.layout.is_some() || !self.floats.is_empty()
+    }
 }
 
 /// A block, as the List and events tell it.
@@ -44,6 +55,12 @@ struct Blk {
     title: String,
     /// When this client saw it leave its window's layout, if it did.
     detached: Option<Instant>,
+    /// Who works it, when the server says (D336).
+    agent: Option<AgentMeta>,
+    /// Its program ended and the server holds the block (C78).
+    exited: bool,
+    /// Whose input lease it is.
+    holder: Option<ClientId>,
 }
 
 /// A detached block of the shown window (gui-design D61).
@@ -64,6 +81,8 @@ struct Client {
     name: String,
     /// The block whose output it receives, if any.
     attached: Option<BlockId>,
+    /// It can be asked to show a session (C64).
+    showable: bool,
 }
 
 /// What an event changed for the GUI window.
@@ -75,6 +94,8 @@ pub enum Change {
     Strip,
     /// The shown window's layout, and the strip's thumbnail of it.
     Layout,
+    /// The shown window's floating blocks (C42).
+    Floats,
     /// The shown window's focus moved to the block.
     Focus(BlockId),
     /// Another window is shown now.
@@ -111,6 +132,11 @@ pub struct Model {
     /// The shown session's name once a reconnect found it gone (handoff
     /// D114): nothing is shown until another session is picked.
     ended: Option<String>,
+    /// This window's own control client, to leave it out of its peers.
+    me: Option<ClientId>,
+    /// The server tells who works each block ([`Features::AGENT_META`]),
+    /// so the session overview has something to group by.
+    knows_agents: bool,
 }
 
 impl Model {
@@ -149,6 +175,8 @@ impl Model {
             clients: HashMap::new(),
             follows_active,
             ended: None,
+            me: None,
+            knows_agents: false,
         };
         for m in entries {
             if let Some(e) = entry(m) {
@@ -174,6 +202,8 @@ impl Model {
             clients: HashMap::new(),
             follows_active: self.follows_active,
             ended: self.ended.clone(),
+            me: self.me,
+            knows_agents: self.knows_agents,
         };
         for e in entries.iter().filter_map(entry) {
             model.take(e);
@@ -253,7 +283,7 @@ impl Model {
     /// but out of its layout. Newest first; those detached before this
     /// client saw it last, by id.
     pub fn detached(&self) -> Vec<DetachedBlock> {
-        let laid_out = self.view().0.map(Layout::blocks).unwrap_or_default();
+        let laid_out = self.shown_blocks();
         let mut out: Vec<DetachedBlock> = self
             .blocks
             .iter()
@@ -293,6 +323,57 @@ impl Model {
     /// The block the shown window shows alone, if any.
     pub fn zoomed(&self) -> Option<BlockId> {
         self.window(self.shown).and_then(|w| w.zoomed)
+    }
+
+    /// The shown window's floating blocks, back to front (C42).
+    pub fn floats(&self) -> Vec<Float> {
+        self.window(self.shown)
+            .map(|w| w.floats.clone())
+            .unwrap_or_default()
+    }
+
+    /// The blocks drawn in the shown window, tiled or floating.
+    pub fn shown_blocks(&self) -> Vec<BlockId> {
+        let mut blocks = self.view().0.map(Layout::blocks).unwrap_or_default();
+        blocks.extend(self.floats().iter().map(|f| f.block));
+        blocks
+    }
+
+    /// `window`'s floats are `floats` now: what the shown window shows
+    /// changes only when it is that one and they differ. A shown window
+    /// with no tile has only its floats to show: when they change it is
+    /// the whole scene that does (C42).
+    fn floated(&mut self, window: WindowId, floats: &[Float]) -> Change {
+        let shown = window == self.shown;
+        let change = self.with_window(window, |w| {
+            if w.floats == floats {
+                return Change::None;
+            }
+            w.floats = floats.to_vec();
+            match (shown, w.layout.is_some()) {
+                (false, _) => Change::Strip,
+                (true, true) => Change::Floats,
+                (true, false) => Change::Layout,
+            }
+        });
+        if change != Change::Layout || !self.follows_active {
+            return change;
+        }
+        self.nothing_tiled()
+    }
+
+    /// The shown window has no tile: it shows its detached blocks or its
+    /// floats if it has any (D61, C42); else the last block ended and the
+    /// server keeps the window, so move to a neighbour that shows blocks,
+    /// the one before it first; with none, the GUI ends as before.
+    fn nothing_tiled(&self) -> Change {
+        if !self.detached().is_empty() || !self.floats().is_empty() {
+            return Change::Layout;
+        }
+        match self.neighbour() {
+            Some(next) => Change::Emptied(next),
+            None => Change::Layout,
+        }
     }
 
     /// Show `session` instead (gui-design D60, handoff D109): its active
@@ -345,6 +426,129 @@ impl Model {
                 .collect(),
             // The source fills these in when it can put one back.
             detached: Vec::new(),
+            peers: self.peers(keys.peers),
+            overview: self.knows_agents.then(|| self.overview(keys)),
+        }
+    }
+
+    /// Says whether the server tells who works each block.
+    pub fn set_knows_agents(&mut self, knows: bool) {
+        self.knows_agents = knows;
+    }
+
+    /// The shown session's blocks grouped by the card their agent works
+    /// (D336), in order of first appearance, the blocks with no card last;
+    /// the same grouping as `rusty-mux-ctl overview`.
+    fn overview(&self, keys: &mut StripKeys<'_>) -> Vec<OverviewCard> {
+        let mut cards: Vec<OverviewCard> = Vec::new();
+        for id in self.session_blocks() {
+            let Some(b) = self.blocks.get(&id) else {
+                continue;
+            };
+            let name = match &b.agent {
+                Some(m) => m.agent.clone(),
+                None if b.name.is_empty() => b.title.clone(),
+                None => b.name.clone(),
+            };
+            let tile = OverviewTile {
+                key: keys.blocks.key(id),
+                window: keys.windows.key(b.window),
+                name,
+                role: b.agent.as_ref().map(|m| m.role.clone()).unwrap_or_default(),
+                exited: b.exited,
+                detached: b.detached.is_some() || !self.laid_out(id),
+                holder: b
+                    .holder
+                    .filter(|h| Some(*h) != self.me)
+                    .map(|h| self.client_name(h)),
+            };
+            let card = b
+                .agent
+                .as_ref()
+                .map(|m| m.card.as_str())
+                .filter(|c| !c.is_empty());
+            match cards.iter_mut().find(|c| c.card.as_deref() == card) {
+                Some(c) => c.tiles.push(tile),
+                None => cards.push(OverviewCard {
+                    card: card.map(str::to_owned),
+                    tiles: vec![tile],
+                }),
+            }
+        }
+        cards.sort_by_key(|c| c.card.is_none());
+        cards
+    }
+
+    /// Whether `block` is in its window's layout or floats.
+    fn laid_out(&self, block: BlockId) -> bool {
+        self.windows.iter().any(|w| {
+            w.layout
+                .as_ref()
+                .is_some_and(|l| l.blocks().contains(&block))
+                || w.floats.iter().any(|f| f.block == block)
+        })
+    }
+
+    /// Says which client is this window's own (C64).
+    pub fn set_me(&mut self, me: ClientId) {
+        self.me = Some(me);
+    }
+
+    /// The account's windows that can be asked to show a session, this one
+    /// left out (C64, gui-design D94): "Window {n}", n counting them with
+    /// this one in the order of their ids, then the client's name when it
+    /// has one. A client of another account, or one that can't show, is
+    /// no window of this one; with no principal known there are none.
+    fn windows_of_account(&self) -> Vec<(ClientId, usize)> {
+        let mine = self
+            .me
+            .and_then(|me| self.clients.get(&me))
+            .and_then(|c| c.principal.as_ref());
+        let Some(mine) = mine else {
+            return Vec::new();
+        };
+        let mut ids: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, c)| c.showable && c.principal.as_ref() == Some(mine))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_by_key(|id| id.uuid());
+        ids.into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i + 1))
+            .collect()
+    }
+
+    fn peers(&self, keys: &mut Keys<ClientId>) -> Vec<Peer> {
+        self.windows_of_account()
+            .into_iter()
+            .filter(|(id, _)| Some(*id) != self.me)
+            .map(|(id, n)| Peer {
+                key: keys.key(id),
+                label: self.window_label(id, n),
+            })
+            .collect()
+    }
+
+    /// "Window {n}", with `client`'s name after it when it has one.
+    fn window_label(&self, client: ClientId, n: usize) -> String {
+        match self.clients.get(&client).map(|c| c.name.as_str()) {
+            Some(name) if !name.is_empty() => format!("Window {n}, {name}"),
+            _ => format!("Window {n}"),
+        }
+    }
+
+    /// What a push from `client` calls the window it came from (C64).
+    pub fn window_name(&self, client: ClientId) -> String {
+        let n = self
+            .windows_of_account()
+            .into_iter()
+            .find(|(id, _)| *id == client)
+            .map(|(_, n)| n);
+        match n {
+            Some(n) => self.window_label(client, n),
+            None => self.client_name(client),
         }
     }
 
@@ -377,33 +581,55 @@ impl Model {
                 focused,
                 zoomed,
             } => {
-                let win = Win {
+                let mut win = Win {
                     id: *window,
                     session: *session,
                     name: name.clone(),
                     layout: layout.clone(),
                     focused: *focused,
                     zoomed: *zoomed,
+                    floats: Vec::new(),
                 };
                 match self.windows.iter_mut().find(|w| w.id == *window) {
-                    Some(w) => *w = win,
+                    // The floats come in their own entry, only while it has
+                    // some, and after this one: what is known stays.
+                    Some(w) => {
+                        win.floats = std::mem::take(&mut w.floats);
+                        *w = win;
+                    }
                     None => self.windows.push(win),
                 }
                 Change::Strip
             }
+            Entry::Floats { window, floats } => self.floated(*window, floats),
+            Entry::Agent { block, meta } => match self.blocks.get_mut(block) {
+                Some(b) if b.agent.as_ref() != Some(meta) => {
+                    b.agent = Some(meta.clone());
+                    Change::Strip
+                }
+                _ => Change::None,
+            },
             Entry::Block {
                 block,
                 window,
                 name,
                 title,
+                exited,
+                holder,
                 ..
             } => {
-                let detached = self.blocks.get(block).and_then(|b| b.detached);
+                let old = self.blocks.get(block);
+                let detached = old.and_then(|b| b.detached);
+                // An Agent entry follows its block's, so what is known stays.
+                let agent = old.and_then(|b| b.agent.clone());
                 let blk = Blk {
                     window: *window,
                     name: name.clone(),
                     title: title.clone(),
                     detached,
+                    agent,
+                    exited: *exited,
+                    holder: *holder,
                 };
                 match self.blocks.insert(*block, blk.clone()) {
                     Some(was) if was == blk => Change::None,
@@ -415,12 +641,14 @@ impl Model {
                 principal,
                 name,
                 attached,
+                showable,
                 ..
             } => {
                 let c = Client {
                     principal: principal.clone(),
                     name: name.clone(),
                     attached: *attached,
+                    showable: *showable == Some(true),
                 };
                 self.clients.insert(*client, c);
                 Change::Strip
@@ -463,6 +691,7 @@ impl Model {
                         layout: None,
                         focused: None,
                         zoomed: None,
+                        floats: Vec::new(),
                     });
                 }
                 Change::Strip
@@ -501,18 +730,9 @@ impl Model {
                 if change != Change::Layout || layout.is_some() || !self.follows_active {
                     return change;
                 }
-                // Its blocks are all detached: it shows that (D61).
-                if !self.detached().is_empty() {
-                    return Change::Layout;
-                }
-                // The last block of the shown window ended; the server keeps
-                // the window. Move to a neighbour that shows blocks, the one
-                // before it first; with none, the GUI ends as before.
-                match self.neighbour() {
-                    Some(next) => Change::Emptied(next),
-                    None => Change::Layout,
-                }
+                self.nothing_tiled()
             }
+            Event::FloatsChanged { window, floats } => self.floated(*window, floats),
             Event::FocusChanged { window, block } => {
                 let shown = *window == self.shown;
                 self.with_window(*window, |w| {
@@ -529,10 +749,27 @@ impl Model {
                     name: String::new(),
                     title: String::new(),
                     detached: None,
+                    agent: None,
+                    exited: false,
+                    holder: None,
                 };
                 self.blocks.insert(*block, blk);
                 Change::None
             }
+            Event::ProgramExited { block, .. } => match self.blocks.get_mut(block) {
+                Some(b) if !b.exited => {
+                    b.exited = true;
+                    Change::Strip
+                }
+                _ => Change::None,
+            },
+            Event::LeaseChanged { block, holder } => match self.blocks.get_mut(block) {
+                Some(b) if b.holder != *holder => {
+                    b.holder = *holder;
+                    Change::Strip
+                }
+                _ => Change::None,
+            },
             Event::BlockRenamed { block, name } => match self.blocks.get_mut(block) {
                 Some(b) => {
                     b.name.clone_from(name);
@@ -679,7 +916,7 @@ impl Model {
     /// The window a switch to `session` shows: its active one, else its
     /// first with blocks.
     fn window_to_show(&self, session: SessionId) -> Option<WindowId> {
-        let laid_out = |w: &&Win| w.session == session && w.layout.is_some();
+        let laid_out = |w: &&Win| w.session == session && w.shows();
         let active = self.sess(session)?.active;
         self.windows
             .iter()
@@ -704,7 +941,7 @@ impl Model {
             .iter()
             .rev()
             .chain(after.iter().skip(1))
-            .find(|w| w.layout.is_some())
+            .find(|w| w.shows())
             .map(|w| w.id)
     }
 
@@ -730,6 +967,7 @@ impl Model {
 
 /// The keys the window knows the server's ids by.
 pub struct StripKeys<'a> {
+    pub peers: &'a mut Keys<ClientId>,
     pub sessions: &'a mut Keys<SessionId>,
     pub windows: &'a mut Keys<WindowId>,
     pub blocks: &'a mut Keys,
@@ -763,7 +1001,7 @@ mod tests {
     use super::{Change, Model, StripKeys};
     use crate::keys::Keys;
     use rusty_mux_core::{BlockId, ClientId, Event, Layout, Principal, SessionId, WindowId};
-    use rusty_mux_proto::{Entry, Message};
+    use rusty_mux_proto::{AgentMeta, Entry, Message};
     use rusty_uuid::Uuid;
 
     fn ids<T>(f: impl Fn(Uuid) -> T) -> [T; 3] {
@@ -854,6 +1092,7 @@ mod tests {
 
     fn strip(m: &Model) -> rusty_term::gui::source::Session {
         m.session(&mut StripKeys {
+            peers: &mut Keys::default(),
             sessions: &mut Keys::default(),
             windows: &mut Keys::default(),
             blocks: &mut Keys::default(),
@@ -1182,6 +1421,61 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_groups_the_shown_sessions_blocks_by_card() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = model(s, &w, &b);
+        assert_eq!(strip(&m).overview, None, "the server never said");
+        m.set_knows_agents(true);
+        let meta = |agent: &str, role: &str, card: &str| AgentMeta {
+            agent: agent.into(),
+            role: role.into(),
+            card: card.into(),
+        };
+        m.take(&Entry::Agent {
+            block: b[0],
+            meta: meta("ann", "builder", "#7"),
+        });
+        m.take(&Entry::Agent {
+            block: b[2],
+            meta: meta("bob", "reviewer", "#7"),
+        });
+        // A block of another session is not in this one's overview.
+        let s2 = SessionId::from_uuid(Uuid::new_v4());
+        let (w2, b2) = (
+            WindowId::from_uuid(Uuid::new_v4()),
+            BlockId::from_uuid(Uuid::new_v4()),
+        );
+        second(&mut m, s2, w2, b2, false);
+        m.take(&Entry::Agent {
+            block: b2,
+            meta: meta("cy", "builder", "#9"),
+        });
+        let cards = strip(&m).overview.expect("known");
+        let shape: Vec<_> = cards
+            .iter()
+            .map(|c| {
+                let names: Vec<_> = c
+                    .tiles
+                    .iter()
+                    .map(|t| (t.name.as_str(), t.role.as_str()))
+                    .collect();
+                (c.card.as_deref(), names)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (Some("#7"), vec![("ann", "builder"), ("bob", "reviewer")]),
+                (None, vec![("", "")]),
+            ]
+        );
+    }
+
+    #[test]
     fn a_session_without_blocks_cannot_be_picked() {
         let (s, w, b) = (
             SessionId::from_uuid(Uuid::new_v4()),
@@ -1337,5 +1631,217 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].block, out[0].name.as_str()), (b[1], "htop"));
         assert_eq!(out[0].since, None, "detached before this client saw");
+    }
+
+    fn client_entry(client: ClientId, principal: &str, name: &str, showable: bool) -> Entry {
+        Entry::Client {
+            client,
+            name: name.into(),
+            attached: None,
+            principal: Some(Principal::unix(1000, Some(principal.into())).expect("valid")),
+            transport: None,
+            showable: Some(showable),
+        }
+    }
+
+    #[test]
+    fn peers_are_the_accounts_other_windows_numbered_with_this_one() {
+        let [s, ..] = ids(SessionId::from_uuid);
+        let mut m = model(s, &ids(WindowId::from_uuid), &ids(BlockId::from_uuid));
+        let [me, other, tool] = ids(ClientId::from_uuid);
+        m.set_me(me);
+        m.take(&client_entry(me, "a", "", true));
+        m.take(&client_entry(other, "a", "laptop", true));
+        // A client that can't show is no window.
+        m.take(&client_entry(tool, "a", "", false));
+        let mut keys = Keys::default();
+        let peers = m.peers(&mut keys);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(keys.id(peers[0].key), Some(other));
+        let n = m.windows_of_account();
+        assert_eq!(n.len(), 2, "this window counts too");
+        assert!(peers[0].label.starts_with("Window "));
+        assert!(peers[0].label.ends_with(", laptop"));
+        assert_eq!(m.window_name(other), peers[0].label);
+        // Unknown to the list: the plain client name.
+        assert_eq!(m.window_name(tool), "a");
+    }
+
+    #[test]
+    fn another_accounts_clients_are_no_windows_and_with_no_me_there_are_none() {
+        let [s, ..] = ids(SessionId::from_uuid);
+        let mut m = model(s, &ids(WindowId::from_uuid), &ids(BlockId::from_uuid));
+        let [me, guest, _] = ids(ClientId::from_uuid);
+        m.take(&client_entry(me, "a", "", true));
+        m.take(&client_entry(guest, "b", "", true));
+        assert!(m.peers(&mut Keys::default()).is_empty(), "me unknown");
+        m.set_me(me);
+        assert!(m.peers(&mut Keys::default()).is_empty());
+    }
+
+    fn float(block: BlockId, x: u8) -> rusty_mux_core::Float {
+        rusty_mux_core::Float {
+            block,
+            at: rusty_mux_core::FloatRect::new(x, 10, 40, 40).expect("a float"),
+        }
+    }
+
+    /// The window `w` of `s`, its blocks `b`: `b[1]` is listed in it but
+    /// out of the layout, as a float or a detached block is.
+    fn with_out_of_layout(s: SessionId, w: &[WindowId; 3], b: &[BlockId; 3]) -> Model {
+        let mut list = list(s, &w[..1], &b[..1], w[0]);
+        list.push(Message::Entry {
+            req: 1,
+            entry: Entry::Block {
+                block: b[1],
+                window: w[0],
+                size: rusty_mux_core::Size::new(80, 24).expect("a size"),
+                holder: None,
+                title: "htop".into(),
+                name: String::new(),
+                owner: None,
+                input: rusty_mux_core::InputMode::Open,
+                exited: false,
+            },
+        });
+        Model::from_list(&list, b[0], "box".into(), true).expect("a model")
+    }
+
+    #[test]
+    fn a_floating_block_is_shown_but_not_detached() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = with_out_of_layout(s, &w, &b);
+        assert_eq!(m.detached().len(), 1, "out of the layout, not floating");
+        assert_eq!(m.shown_blocks(), [b[0]]);
+        let told = m.apply(&Event::FloatsChanged {
+            window: w[0],
+            floats: vec![float(b[1], 20)],
+        });
+        assert_eq!(told, Change::Floats);
+        assert!(m.detached().is_empty(), "a float is not detached");
+        assert_eq!(m.shown_blocks(), [b[0], b[1]]);
+        assert_eq!(m.floats(), [float(b[1], 20)]);
+    }
+
+    #[test]
+    fn floats_change_the_shown_window_only_when_they_differ() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = model(s, &w, &b);
+        let floats = |at: u8| Event::FloatsChanged {
+            window: w[0],
+            floats: vec![float(b[1], at)],
+        };
+        assert_eq!(m.apply(&floats(20)), Change::Floats);
+        assert_eq!(m.apply(&floats(20)), Change::None, "told again");
+        assert_eq!(m.apply(&floats(30)), Change::Floats, "moved");
+        let other = Event::FloatsChanged {
+            window: w[1],
+            floats: vec![float(b[2], 5)],
+        };
+        assert_eq!(m.apply(&other), Change::Strip, "another window's floats");
+        assert_eq!(m.floats(), [float(b[1], 30)], "the shown window's own");
+        let none = Event::FloatsChanged {
+            window: w[0],
+            floats: Vec::new(),
+        };
+        assert_eq!(m.apply(&none), Change::Floats);
+        assert!(m.floats().is_empty());
+    }
+
+    #[test]
+    fn a_window_of_floats_alone_is_alive() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = model(s, &w, &b);
+        let floats = |floats| Event::FloatsChanged {
+            window: w[0],
+            floats,
+        };
+        let untiled = Event::LayoutChanged {
+            window: w[0],
+            layout: None,
+            zoomed: None,
+        };
+        // Its tile goes, its block floats: the window stays, as a layout.
+        assert_eq!(m.apply(&floats(vec![float(b[0], 20)])), Change::Floats);
+        assert_eq!(m.apply(&untiled), Change::Layout, "not handed over");
+        assert_eq!(m.shown_blocks(), [b[0]]);
+        // The server may say the float first, then that the tile went.
+        let mut m = model(s, &w, &b);
+        m.apply(&Event::BlockClosed { block: b[0] });
+        assert_eq!(m.apply(&untiled), Change::Emptied(w[1]), "nothing shown");
+        assert_eq!(
+            m.apply(&floats(vec![float(b[0], 20)])),
+            Change::Layout,
+            "a float is the whole scene of a window with no tile"
+        );
+        // Its last float closes: it is emptied as a window with no block is.
+        assert_eq!(m.apply(&floats(Vec::new())), Change::Emptied(w[1]));
+    }
+
+    #[test]
+    fn a_window_of_floats_alone_is_a_neighbour_to_hand_over_to() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = model(s, &w, &b);
+        m.apply(&Event::LayoutChanged {
+            window: w[1],
+            layout: None,
+            zoomed: None,
+        });
+        m.apply(&Event::FloatsChanged {
+            window: w[1],
+            floats: vec![float(b[1], 20)],
+        });
+        m.apply(&Event::BlockClosed { block: b[0] });
+        let told = m.apply(&Event::LayoutChanged {
+            window: w[0],
+            layout: None,
+            zoomed: None,
+        });
+        assert_eq!(told, Change::Emptied(w[1]), "it shows its float");
+    }
+
+    #[test]
+    fn a_floats_entry_and_a_later_window_entry_keep_the_floats() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut list = list(s, &w[..1], &b[..1], w[0]);
+        list.push(Message::Entry {
+            req: 1,
+            entry: Entry::Floats {
+                window: w[0],
+                floats: vec![float(b[1], 25)],
+            },
+        });
+        let mut m = Model::from_list(&list, b[0], "box".into(), true).expect("a model");
+        assert_eq!(m.floats(), [float(b[1], 25)]);
+        // A List answered again says the window first.
+        let again = window(w[0], s, "w0", b[0]);
+        let Message::Entry { entry, .. } = &again else {
+            unreachable!("window() makes an entry");
+        };
+        m.take(entry);
+        assert_eq!(m.floats(), [float(b[1], 25)]);
+        // A reconnect lists afresh: the floats come with it.
+        let relisted = m.relisted(&list);
+        assert_eq!(relisted.floats(), [float(b[1], 25)]);
     }
 }

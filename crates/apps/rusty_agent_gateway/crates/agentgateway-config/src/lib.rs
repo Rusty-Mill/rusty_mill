@@ -40,8 +40,8 @@ mod policy;
 
 pub use backend::{
     AiBackend, AiProvider, AiProviderParams, Backend, BackendTarget, DynamicBackend, FilterAction,
-    McpBackend, McpTarget, McpTargetKind, NameMode, ServiceRef, SseTarget, StdioTarget,
-    StreamableHttpTarget, ToolFilter,
+    McpBackend, McpTarget, McpTargetKind, NameMode, ServiceRef, SseTarget, StdioLaunch,
+    StdioTarget, StreamableHttpTarget, TargetIdentity, ToolFilter, UpstreamMode,
 };
 pub use inventory::{Health, NamedBackend, Service, ServicePorts, Workload};
 pub use matcher::{
@@ -51,7 +51,7 @@ pub use methods::{MCP_SERVED_METHODS, pattern_is_matchable, resolve};
 pub use policy::{
     A2aPolicy, AgentCardPolicy, AguiPolicy, AiPolicy, AuthorizationRule, BackendAuth, Builtin,
     CorsPolicy, DurationString, ExtAuthzPolicy, FailureMode, GuardAction, GuardPattern, GuardRule,
-    GuardWebhook, HeaderFilter, HeaderModifier, JwtAuth, JwtSource, LocalRateLimit,
+    GuardWebhook, HeaderFilter, HeaderModifier, JwtAuth, JwtSource, LelPolicy, LocalRateLimit,
     McpAuthorization, McpGuardrails, Moderation, ModerationPolicies, PathRewrite, Phase, Policies,
     Processor, PromptCaching, PromptGuard, PromptMessage, Prompts, RateLimitKind, RegexGuard,
     Rejection, RetryPolicy, TimeoutPolicy, UrlRewrite, WebhookTarget,

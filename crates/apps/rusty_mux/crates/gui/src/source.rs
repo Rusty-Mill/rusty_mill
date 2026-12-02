@@ -18,13 +18,15 @@
 //! grace it tries on the TUI's schedule; after, or when the server let the
 //! client go, it waits for the user's Retry, which attaches anew.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Shutdown;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver as Inbox, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{
+    Receiver as Inbox, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
+};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,25 +38,35 @@ use rusty_mux_client::attach::{
     first_session_name, reach_with, take_over_with,
 };
 use rusty_mux_client::checkpoint::{HistoryReceiver, Receiver};
+use rusty_mux_client::forward::{self, Spec, Want};
 use rusty_mux_client::older::Older;
-use rusty_mux_core::{BlockId, ClientId, Event, Layout, SessionId, Side, Size, WindowId};
-use rusty_mux_proto::{Features, Launch, Message, Program, Takeover};
+use rusty_mux_core::{
+    BlockId, ClientId, Event, Layout, Selection, SessionId, Side, Size, WindowId,
+};
+use rusty_mux_proto::MAX_CLIPBOARD;
+use rusty_mux_proto::schema::Value;
+use rusty_mux_proto::{Entry, Features, Launch, Message, Program, ShowTo, Takeover};
 use rusty_term::backend::BackendHandle;
 use rusty_term::gui::source::{
-    Act, BlockInfo, Detached, Dir, Feed, Link, Notice, PaneIo, Remote, Session, Source, Take, Tree,
+    Act, BlockInfo, Bound, Detached, Dir, DownloadDone, DownloadProgress, Explore, Explored, Feed,
+    Float as Pane, ForwardDone, Link, ListDone, Listed, Notice, PaneIo, Remote, RerunDone, Session,
+    Show, Source, Take, Tree, UploadDone, UploadProgress,
 };
 
+use crate::floats;
 use crate::headers::{Call, Effect, Headers};
 use crate::keys::Keys;
 use crate::lease::{Ask as LeaseAsk, Lease};
 use crate::session::{Change, Model, StripKeys, local_host};
 use crate::tree::tree;
+use crate::workspace::{Answers, Port as WorkspacePort, Workspace};
 
 /// What the GUI's control connection asks for: the TUI's set, plus names
 /// for the strip and who each client is, to count them, and block calls
 /// and the events that say a block's folder, status or foreground program
 /// changed, for its header (handoff D105), and launches, for a block that
-/// runs a chosen program or starts in a chosen folder. A server without
+/// runs a chosen program or starts in a chosen folder. Floats (C42), for
+/// blocks drawn over the layout, which the window draws and edits. A server without
 /// some grants the rest, and the chrome shows less.
 pub const GUI: Features = CONTROL
     .union(Features::LABELS)
@@ -64,15 +76,27 @@ pub const GUI: Features = CONTROL
     .union(Features::TERMINAL_EVENTS)
     .union(Features::PROCESS)
     .union(Features::MORE_PROGRAM_EVENTS)
-    .union(Features::LAUNCH);
+    .union(Features::LAUNCH)
+    .union(Features::FLOATS)
+    .union(Features::SHOW_SESSION)
+    .union(Features::AGENT_META);
 
 /// What a block's connection asks for: the panes' features, and the input
 /// gate's grants and lease requests, so an owner-only block can be taken
-/// over (handoff D153). The TUI's [`PANE`] stays as it is.
+/// over (handoff D153), and folder listings, for the palette's directory
+/// browse (D78), and file uploads (C82). [`PANE`] asks for clipboard reads
+/// (C54), which the window answers by its policy, and for `BLOCK_CALL` and
+/// `WORKSPACE` and `WORKSPACE_STATUS` (D349, D373), which the explorer panel's
+/// tree uses on the pane's own connection (D99).
 pub const BLOCK: Features = PANE
     .union(Features::INPUT_GATE)
     .union(Features::LEASE_REQUESTS)
-    .union(Features::BACKGROUND_HISTORY);
+    .union(Features::BACKGROUND_HISTORY)
+    .union(Features::BLOCK_CALL)
+    .union(Features::DIR_LISTING)
+    .union(Features::PORT_FORWARD)
+    .union(Features::UPLOAD)
+    .union(Features::DOWNLOAD);
 
 /// Never set: the handshakes here are not cancelled.
 static NEVER: AtomicBool = AtomicBool::new(false);
@@ -124,6 +148,9 @@ pub fn attach_with(
     start: Start,
 ) -> Result<Attached, String> {
     let start_cwd = start.first.cwd.clone();
+    let host = host_id(socket);
+    // Pinned: this and every later connection of the client go to one place.
+    let socket = host.as_deref().map_or(socket, Path::new);
     let (stream, mut conn) = hello(socket)?;
     let mut req = Requests {
         conn: &mut conn,
@@ -147,19 +174,26 @@ pub fn attach_with(
     };
     let entries = req.call(|req| Message::List { req })?;
     let follows_active = welcomed.features.contains(Features::ACTIVE_WINDOW);
-    let model = Model::from_list(&entries, block, local_host(), follows_active)?;
+    let mut model = Model::from_list(&entries, block, local_host(), follows_active)?;
+    model.set_me(welcomed.client);
+    model.set_knows_agents(welcomed.features.contains(Features::AGENT_META));
     let calls_blocks = welcomed.features.contains(Features::BLOCK_CALL);
     let next = req.next;
     let layout = model.view().0.cloned().unwrap_or(Layout::Block(block));
     let (asks, inbox) = std::sync::mpsc::channel();
     let state = Arc::new(State {
         socket: socket.to_owned(),
+        host,
         control: Mutex::new(Conn::new(clone(&stream)?)),
         next: AtomicU64::new(next),
         tells_focus: welcomed.features.contains(Features::FOCUS),
         edits_layout: welcomed.features.contains(Features::LAYOUT_EDIT),
         selects: follows_active,
+        floats: welcomed.features.contains(Features::FLOATS),
+        edits: Mutex::new(HashSet::new()),
+        opened: Mutex::new(HashSet::new()),
         calls_blocks,
+        shows: welcomed.features.contains(Features::SHOW_SESSION),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -167,6 +201,8 @@ pub fn attach_with(
         cwd: start_cwd,
         folders: Mutex::new(HashMap::new()),
         shell: start.shell,
+        remote: Mutex::new(None),
+        workspace: Mutex::new(None),
     });
     let (first, focus) = {
         let mut shown = state.shown();
@@ -174,6 +210,8 @@ pub fn attach_with(
         let focus = shown.keys.key(block);
         shown.focus = Some(focus);
         shown.window = Some(model.shown());
+        // Not the stand-in `layout`: a float-only window has no tile.
+        shown.tiled = model.view().0.map(Layout::blocks).unwrap_or_default();
         (first, focus)
     };
     state.tell_focus(block);
@@ -195,6 +233,22 @@ pub fn attach_with(
         first,
         events,
     })
+}
+
+/// The server's pinned destination: `socket` with every link resolved, as an
+/// absolute UTF-8 path. Every connection of the client goes to this path and
+/// persisted consent is named by it, so the name is the destination reached,
+/// not a path that can be pointed elsewhere later. `None` where it cannot be
+/// pinned (no such path, not UTF-8, too long to connect to, not Unix): consent
+/// then stays with the window and the path given is used as it was.
+fn host_id(socket: &Path) -> Option<String> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let path = socket.canonicalize().ok()?;
+    // A name the connection could not use is no pin: keep the path given.
+    rusty_mux_proto::endpoint::check_socket_path(&path).ok()?;
+    path.to_str().map(str::to_owned)
 }
 
 /// Connects to `socket` and says the GUI's Hello, asking for no takeover.
@@ -223,6 +277,8 @@ enum Ask {
 /// What the client and the window share.
 struct State {
     socket: PathBuf,
+    /// [`host_id`] of the socket, pinned at attach: `socket` is that same path.
+    host: Option<String>,
     control: Mutex<Conn<UnixStream>>,
     next: AtomicU64,
     /// The server takes `FocusBlock` (C41).
@@ -232,8 +288,19 @@ struct State {
     edits_layout: bool,
     /// The server takes `SelectWindow` and tells the active window.
     selects: bool,
+    /// The server floats blocks (C42): the window draws and edits them.
+    floats: bool,
+    /// The requests that place a float, until they are answered: one the
+    /// server refuses tells the window where the float is, so it snaps back.
+    edits: Mutex<HashSet<u64>>,
+    /// The `Sync`s sent after a pane opened, until answered: its client is
+    /// this window's from then, which changes who a header calls another
+    /// client holding input.
+    opened: Mutex<HashSet<u64>>,
     /// The server answers `BlockCall`, which the headers read with.
     calls_blocks: bool,
+    /// The server takes `ShowSession` (C64).
+    shows: bool,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -248,6 +315,10 @@ struct State {
     folders: Mutex<HashMap<BlockId, String>>,
     /// What a split or a new window runs.
     shell: Option<Program>,
+    /// Where the explorer panel's snapshots go, once the window follows.
+    remote: Mutex<Option<Remote>>,
+    /// The open explorer tree and its block's key (gui-design D99).
+    workspace: Mutex<Option<(u64, Arc<Workspace>)>>,
 }
 
 /// The blocks shown and which has the focus.
@@ -258,11 +329,25 @@ struct Shown {
     windows: Keys<WindowId>,
     /// The switcher's keys for the server's sessions.
     sessions: Keys<SessionId>,
+    /// The actions menu's keys for the account's other windows (C64).
+    peers: Keys<ClientId>,
     /// Each open pane's block connection, kept weakly: the window owns it.
     blocks: HashMap<u64, std::sync::Weak<Block>>,
     focus: Option<u64>,
     /// The server window shown.
     window: Option<WindowId>,
+    /// The shown window's tiled blocks: a float or a detached block is
+    /// none, and the server takes only a tile to place a block beside.
+    tiled: Vec<BlockId>,
+}
+
+/// The block a reattached one goes beside: the `focused` block if it is a
+/// tile, else the first tile, else none, which the server fills an empty or
+/// float-only window for (C42).
+fn anchor(tiled: &[BlockId], focused: Option<BlockId>) -> Option<BlockId> {
+    focused
+        .filter(|b| tiled.contains(b))
+        .or_else(|| tiled.first().copied())
 }
 
 impl State {
@@ -312,6 +397,24 @@ impl State {
         let _ = lock(&self.asks).send(ask);
     }
 
+    /// The server floats blocks and lets this client edit the layout: the
+    /// window may move them.
+    fn edits_floats(&self) -> bool {
+        self.floats && self.edits_layout
+    }
+
+    /// A place the window waits on that goes nowhere: tells the window where
+    /// its floats are by an answered no-op, so the one dropped there snaps
+    /// back instead of staying where it was let go.
+    fn floats_told_again(&self, act: &Act) {
+        if matches!(act, Act::Place { .. }) {
+            self.send(|req| {
+                lock(&self.edits).insert(req);
+                Message::Sync { req }
+            });
+        }
+    }
+
     /// Sends a request on the control connection, returning its number;
     /// the events reader skips its answer unless it asked for it.
     fn send(&self, make: impl FnOnce(u64) -> Message) -> u64 {
@@ -355,6 +458,93 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MuxSource(Arc<State>);
 
 impl MuxSource {
+    /// Opens the explorer tree on pane `key`'s block, replacing any other.
+    fn open_workspace(&self, key: u64) {
+        let (Some(block), Some(remote)) = (self.pane(key), lock(&self.0.remote).clone()) else {
+            return;
+        };
+        self.close_workspace();
+        let ws = block.holding.attach(
+            || {
+                let lease = block.lease();
+                (lease.held, lease.lost)
+            },
+            |held, lost| {
+                let port = Arc::new(BlockPort {
+                    block: Arc::clone(&block),
+                    remote,
+                    key,
+                });
+                let answers = Answers {
+                    status: block.status,
+                    attributed: block.attributed,
+                };
+                let ws = Workspace::open(port, answers, held, lost);
+                let follow = Arc::downgrade(&ws);
+                let hook: Holding = Box::new(move |held, lost| {
+                    if let Some(ws) = follow.upgrade() {
+                        ws.lease(held, lost);
+                    }
+                });
+                (ws, hook)
+            },
+        );
+        *lock(&self.0.workspace) = Some((key, ws));
+    }
+
+    /// Ends the open explorer tree, if any: its replies show nothing more.
+    fn close_workspace(&self) {
+        if let Some((key, ws)) = lock(&self.0.workspace).take() {
+            ws.close();
+            if let Some(block) = self.pane(key) {
+                block.holding.detach();
+            }
+        }
+    }
+
+    /// Pane `key`'s block connection, while the window has it open.
+    fn pane(&self, key: u64) -> Option<Arc<Block>> {
+        self.0
+            .shown()
+            .blocks
+            .get(&key)
+            .and_then(std::sync::Weak::upgrade)
+    }
+
+    /// Carries out the user's float `act` on pane `key`'s block (C42,
+    /// gui-design D91): the window follows the `FloatsChanged` it causes. A
+    /// place the server refuses is told back, so the float snaps to where it is.
+    fn float(&self, key: u64, act: Act) {
+        let block = self.0.shown().keys.id(key);
+        let (true, Some(block)) = (self.0.edits_floats(), block) else {
+            return self.0.floats_told_again(&act);
+        };
+        match act {
+            Act::Float(_) => {
+                if let Some(at) = floats::first() {
+                    self.0.send(|req| Message::PlaceFloat { req, block, at });
+                }
+            }
+            Act::Place { at, .. } => {
+                match floats::rect(at) {
+                    // Told before it is sent: a refusal can come back before
+                    // `send` does, and one not found here would be lost.
+                    Some(at) => {
+                        self.0.send(|req| {
+                            lock(&self.0.edits).insert(req);
+                            Message::PlaceFloat { req, block, at }
+                        });
+                    }
+                    None => self.0.floats_told_again(&act),
+                }
+            }
+            Act::Stack { top, .. } => {
+                self.0.send(|req| Message::StackFloat { req, block, top });
+            }
+            _ => {}
+        }
+    }
+
     /// Carries out the user's take-over `act` on pane `key`'s block
     /// (gui-design D64, handoff D153).
     fn take(&self, key: u64, act: Act) {
@@ -390,12 +580,147 @@ impl Source for MuxSource {
         shown.blocks.retain(|_, b| b.strong_count() > 0);
         shown.blocks.insert(key, Arc::downgrade(&pane.0));
         pane.0.want_lease(shown.focus == Some(key));
+        let serves_clipboard = pane.0.clipboard;
+        drop(shown);
+        // A lease event may have come before the pane was known as this
+        // window's: its headers are read again once everything sent so far is
+        // answered.
+        // Recorded before it is sent: the answer can come back first.
+        self.0.send(|req| {
+            lock(&self.0.opened).insert(req);
+            Message::Sync { req }
+        });
         Ok(PaneIo {
             writer: Box::new(pane),
             feed: Box::new(feed.into_iter()),
             // The server's own terminal answers the program's queries.
             answers_queries: false,
+            serves_clipboard,
         })
+    }
+
+    fn floating(&self) -> bool {
+        self.0.floats
+    }
+
+    fn lists(&self, key: u64) -> bool {
+        self.pane(key).is_some_and(|b| b.lists)
+    }
+
+    fn list_dir(&self, key: u64, path: Option<String>, done: ListDone) {
+        match self.pane(key) {
+            Some(block) => block.list_dir(path, done),
+            None => done(Err("the block is not open".into())),
+        }
+    }
+
+    fn explores(&self, key: u64) -> Explore {
+        match self.pane(key) {
+            Some(b) if b.workspace && b.status => Explore::Marked,
+            Some(b) if b.workspace => Explore::Tree,
+            _ => Explore::No,
+        }
+    }
+
+    fn explore(&self, key: u64, ask: Explored) {
+        match ask {
+            Explored::Open => self.open_workspace(key),
+            Explored::Close => self.close_workspace(),
+            Explored::Do(intent) => {
+                let open = lock(&self.0.workspace).clone();
+                if let Some((_, ws)) = open.filter(|(k, _)| *k == key) {
+                    ws.intent(intent);
+                }
+            }
+        }
+    }
+
+    fn forwards(&self, key: u64) -> bool {
+        self.pane(key).is_some_and(|b| b.forwards)
+    }
+
+    /// The server's socket as an absolute path, pinned when this
+    /// client attached (every connection goes to it), so a socket later
+    /// retargeted never renames the host an open pane reaches: what a saved
+    /// forward trust belongs to.
+    fn host_id(&self, key: u64) -> Option<String> {
+        self.pane(key)?;
+        self.0.host.clone()
+    }
+
+    fn uploads(&self, key: u64) -> bool {
+        self.pane(key).is_some_and(|b| b.uploads)
+    }
+
+    fn upload(
+        &self,
+        key: u64,
+        path: std::path::PathBuf,
+        progress: UploadProgress,
+        done: UploadDone,
+    ) {
+        match self.pane(key) {
+            Some(block) => block.upload(path, progress, done),
+            None => done(Err("the block is not open".into())),
+        }
+    }
+
+    fn reruns(&self, key: u64) -> bool {
+        self.pane(key).is_some_and(|b| b.reruns)
+    }
+
+    /// Needs the lease, as the server does; the server refuses a block
+    /// whose program still runs. A refusal leaves the lease as it was.
+    fn rerun(&self, key: u64, done: RerunDone) {
+        let Some(block) = self.pane(key) else {
+            return done(Err("the block is gone".into()));
+        };
+        if !block.lease().held {
+            return done(Err(
+                "Another client holds this block's input; take it over to re-run.".into(),
+            ));
+        }
+        block.call(
+            "terminal.rerun",
+            Vec::new(),
+            Box::new(move |answer| done(answer.map(drop))),
+        );
+    }
+
+    fn downloads(&self, key: u64) -> bool {
+        self.pane(key).is_some_and(|b| b.downloads)
+    }
+
+    fn download(&self, key: u64, path: String, done: DownloadDone) {
+        self.download_with_progress(key, path, Box::new(|_, _| {}), done);
+    }
+
+    fn download_with_progress(
+        &self,
+        key: u64,
+        path: String,
+        progress: DownloadProgress,
+        done: DownloadDone,
+    ) {
+        match self.pane(key) {
+            Some(block) => block.download(path, progress, done),
+            None => done(Err("the block is not open".into())),
+        }
+    }
+
+    fn forwarded_port(&self, key: u64, port: u16) -> Option<Bound> {
+        let block = self.pane(key)?;
+        let forwarder = lock(&block.forwarder);
+        let run = forwarder.as_ref()?;
+        let local = *run.ports.get(&port)?;
+        Some(Bound { local, run: run.id })
+    }
+
+    fn forward(&self, key: u64, port: u16, done: ForwardDone) {
+        match self.pane(key) {
+            Some(block) => block.forward(port, done),
+            None => done(Err("the block is not open".into())),
+        }
     }
 
     fn focus(&self, key: u64) {
@@ -421,16 +746,30 @@ impl Source for MuxSource {
         if let Act::TakeOver(key) | Act::CancelAsk(key) | Act::GiveBack(key) = act {
             return self.take(key, act);
         }
-        let (block, window, focused) = {
+        if let Act::Float(key) | Act::Place { key, .. } | Act::Stack { key, .. } = act {
+            return self.float(key, act);
+        }
+        let (block, window, focused, tiled) = {
             let shown = self.0.shown();
             let key = match act {
                 Act::Split { key, .. } | Act::Zoom(key) | Act::Close(key) | Act::Reattach(key) => {
                     Some(key)
                 }
-                Act::Unzoom | Act::TakeOver(_) | Act::CancelAsk(_) | Act::GiveBack(_) => None,
+                Act::Unzoom
+                | Act::TakeOver(_)
+                | Act::CancelAsk(_)
+                | Act::GiveBack(_)
+                | Act::Float(_)
+                | Act::Place { .. }
+                | Act::Stack { .. } => None,
             };
             let focused = shown.focus.and_then(|k| shown.keys.id(k));
-            (key.and_then(|k| shown.keys.id(k)), shown.window, focused)
+            (
+                key.and_then(|k| shown.keys.id(k)),
+                shown.window,
+                focused,
+                shown.tiled.clone(),
+            )
         };
         self.0.try_send(|req| match act {
             Act::Split { dir, .. } => block.map(|block| Message::Split {
@@ -445,14 +784,20 @@ impl Source for MuxSource {
             Act::Zoom(_) => block.map(|block| Message::Zoom { req, block }),
             Act::Close(_) => block.map(|block| Message::CloseBlock { req, block }),
             Act::Unzoom => window.map(|window| Message::Unzoom { req, window }),
-            // Beside the focused block; the server fills an empty window.
+            // Beside the focused tile, else the first; the server fills an
+            // empty window.
             Act::Reattach(_) => block.map(|block| Message::MoveBlock {
                 req,
                 block,
-                beside: focused,
+                beside: anchor(&tiled, focused),
                 side: Side::Right,
             }),
-            Act::TakeOver(_) | Act::CancelAsk(_) | Act::GiveBack(_) => None,
+            Act::TakeOver(_)
+            | Act::CancelAsk(_)
+            | Act::GiveBack(_)
+            | Act::Float(_)
+            | Act::Place { .. }
+            | Act::Stack { .. } => None,
         });
     }
 
@@ -475,6 +820,44 @@ impl Source for MuxSource {
         self.0.ask(Ask::Stop);
     }
 
+    /// Asks the other windows to show session `key` (C64).
+    fn show_in(&self, key: u64, to: Show) -> bool {
+        if !self.0.shows {
+            return false;
+        }
+        let (session, to) = {
+            let shown = self.0.shown();
+            let to = match to {
+                Show::All => Some(ShowTo::Others),
+                Show::Window(peer) => shown.peers.id(peer).map(ShowTo::Client),
+            };
+            (shown.sessions.id(key), to)
+        };
+        let (Some(session), Some(to)) = (session, to) else {
+            return false;
+        };
+        self.0.send(|req| Message::ShowSession { req, session, to });
+        true
+    }
+
+    /// Opens session `key` in a window of its own: another `rusty-mux-gui`
+    /// on that session's first block (C64).
+    fn open_window(&self, key: u64) -> bool {
+        let Some(session) = self.0.shown().sessions.id(key) else {
+            return false;
+        };
+        let socket = self.0.socket.clone();
+        std::thread::Builder::new()
+            .name("mux-open-window".into())
+            .spawn(move || {
+                if let Err(e) = open_session_window(&socket, session) {
+                    eprintln!("rusty-mux-gui: open in new window: {e}");
+                }
+            })
+            .map_err(|e| eprintln!("rusty-mux-gui: open in new window: {e}"))
+            .is_ok()
+    }
+
     /// Creates a window with one block and selects it, on a connection of
     /// its own so the UI never waits for the server.
     fn new_window(&self) {
@@ -495,6 +878,104 @@ impl Source for MuxSource {
             eprintln!("rusty-mux-gui: new window: {e}");
         }
     }
+}
+
+/// Starts a `rusty-mux-gui` on the first block of `session`'s first window
+/// (C64), with the options this one runs with.
+fn open_session_window(socket: &Path, session: SessionId) -> Result<(), String> {
+    let stream = connect(socket)?;
+    let mut conn = Conn::new(stream);
+    conn.send(&Message::Hello {
+        version: Some(rusty_mux_proto::VERSION.into()),
+        features: Features::CHECKPOINT_V6.union(Features::INSPECT),
+        resume: None,
+        takeover: None,
+    })
+    .map_err(|e| e.to_string())?;
+    let mut req = Requests {
+        conn: &mut conn,
+        next: 1,
+        by: Some(Instant::now() + HANDSHAKE),
+        cancel: &NEVER,
+    };
+    req.welcome()?;
+    let entries = req.call(|req| Message::List { req })?;
+    let block = first_block(&entries, session).ok_or("the session has no block to show")?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .args(forwarded(std::env::args_os().skip(1)))
+        .arg(socket)
+        .arg(block.to_string())
+        .spawn()
+        .map(|mut child| {
+            // Reaped when it ends, so it never lingers as a zombie.
+            std::thread::spawn(move || child.wait());
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// A laid-out block of `session` to show: the active window's first, else the
+/// first window with one, in the order listed. A detached block is not one:
+/// its window has no layout (a server that can ask for this always sends it).
+/// Nor is a float: the new window does not ask for floats (C42), so a session
+/// with only floating blocks has none to show, and the ask is refused.
+fn first_block(entries: &[Message], session: SessionId) -> Option<BlockId> {
+    let entries = || {
+        entries.iter().filter_map(|m| match m {
+            Message::Entry { entry, .. } => Some(entry),
+            _ => None,
+        })
+    };
+    let active = entries().find_map(|e| match e {
+        Entry::Session {
+            session: s, active, ..
+        } if *s == session => *active,
+        _ => None,
+    });
+    let windows = entries().filter_map(|e| match e {
+        Entry::Window {
+            window, session: s, ..
+        } if *s == session => Some(*window),
+        _ => None,
+    });
+    let in_window = |window: WindowId| {
+        entries().find_map(|e| match e {
+            Entry::Window {
+                window: w,
+                layout: Some(layout),
+                ..
+            } if *w == window => layout.blocks().first().copied(),
+            _ => None,
+        })
+    };
+    active.into_iter().chain(windows).find_map(in_window)
+}
+
+/// The options a new window runs with, as this one was started: the
+/// renderer, the config file and the profile.
+fn forwarded(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::new();
+    let mut args = args;
+    while let Some(arg) = args.next() {
+        let Some(text) = arg.to_str() else {
+            continue;
+        };
+        match text {
+            "--" => break,
+            "--gpu" => out.push(arg),
+            // Options this window keeps to itself still take their value.
+            "--cwd" => {
+                args.next();
+            }
+            "--config" | "--profile" => {
+                out.push(arg);
+                out.extend(args.next());
+            }
+            _ if text.starts_with("--config=") || text.starts_with("--profile=") => out.push(arg),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Creates a window in `session` with one block, and makes it active.
@@ -538,8 +1019,11 @@ fn create_window(socket: &Path, session: SessionId, launch: Launch) -> Result<()
 /// What the control connection tells the window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
-    /// Show this layout; `None` closes the window, and comes last.
-    Layout(Option<Tree>),
+    /// Show this layout with these floats over it, back to front; `None`
+    /// closes the window, and comes last.
+    Layout(Option<Tree>, Vec<Pane>),
+    /// Only the floats changed (C42): every float of the shown window.
+    Floats(Vec<Pane>),
     /// Another client moved the focus to this pane.
     Focus(u64),
     /// Show this pane alone, or every pane with `None`; follows the
@@ -558,6 +1042,9 @@ pub enum Out {
     /// The shown session, named, ended while the connection was away:
     /// show no block until another is picked (handoff D114).
     Ended(String),
+    /// Another window, named, asked this one to show the session with this
+    /// key (C64).
+    Shown(u64, String),
 }
 
 /// Why the events reader stopped following the session.
@@ -590,9 +1077,11 @@ impl Events {
     /// Follows the session on a thread of its own, telling `remote`; the
     /// session's end, or the connection's, closes the window.
     pub fn follow(self, remote: Remote) {
+        *lock(&self.state.remote) = Some(remote.clone());
         std::thread::spawn(move || {
             self.run(|out| match out {
-                Out::Layout(t) => remote.layout(t),
+                Out::Layout(t, floats) => remote.layout(t, floats),
+                Out::Floats(floats) => remote.floats(floats),
                 Out::Focus(k) => remote.focus(k),
                 Out::Zoom(k) => remote.zoom(k),
                 Out::Empty => remote.empty(),
@@ -601,6 +1090,7 @@ impl Events {
                 Out::Link(l) => remote.link(l),
                 Out::Notice(n) => remote.notice(n),
                 Out::Ended(name) => remote.ended(name),
+                Out::Shown(key, by) => remote.shown(key, by),
             })
         });
     }
@@ -610,6 +1100,7 @@ impl Events {
     /// every change.
     pub fn run(mut self, mut out: impl FnMut(Out) -> bool) {
         if !(out(Out::Session(self.session()))
+            && out(Out::Floats(self.floats()))
             && out(Out::Zoom(self.zoomed()))
             && out(Out::Notice(self.notice())))
         {
@@ -625,7 +1116,7 @@ impl Events {
             }
         };
         if stop == Stop::Gone {
-            out(Out::Layout(None));
+            out(Out::Layout(None, Vec::new()));
         }
     }
 
@@ -634,6 +1125,31 @@ impl Events {
     fn follow_session(&mut self, out: &mut impl FnMut(Out) -> bool) -> Stop {
         while let Ok(message) = self.conn.recv() {
             if !self.headed(&message, out) {
+                return Stop::Closed;
+            }
+            if let Message::SessionShown { session, by } = &message {
+                let key = self.state.shown().sessions.key(*session);
+                if !out(Out::Shown(key, self.model.window_name(*by))) {
+                    return Stop::Closed;
+                }
+            }
+            // A sync that fails is answered too, and forgotten.
+            if let Message::Failed { req, .. } = &message {
+                lock(&self.state.opened).remove(req);
+            }
+            if let Message::Done { req, .. } = &message
+                && lock(&self.state.opened).remove(req)
+                && !out(Out::Blocks(self.blocks()))
+            {
+                return Stop::Closed;
+            }
+            // A place the window waits on is answered with where its floats
+            // are: a refusal, or an answer with no change to follow, leaves
+            // the one dropped there where the server has it (D91).
+            if let Message::Failed { req, .. } | Message::Done { req, .. } = &message
+                && lock(&self.state.edits).remove(req)
+                && !out(Out::Floats(self.floats()))
+            {
                 return Stop::Closed;
             }
             let change = match &message {
@@ -645,11 +1161,16 @@ impl Events {
                 return Stop::Closed;
             }
             if let Message::Event {
-                event: Event::WindowCreated { .. } | Event::SessionCreated { .. },
+                event:
+                    Event::WindowCreated { .. }
+                    | Event::SessionCreated { .. }
+                    | Event::ClientConnected { .. }
+                    | Event::BlockCreated { .. },
                 ..
             } = message
             {
-                // Its name comes with its entry.
+                // Its name, what a client can do, or who works a new block
+                // (the overview's `Entry::Agent`, D97) comes with its entry.
                 self.state.send(|req| Message::List { req });
             }
             if matches!(change, Change::Layout | Change::Shown) {
@@ -662,6 +1183,11 @@ impl Events {
                 Change::None => true,
                 Change::Strip => out(Out::Session(self.session())),
                 Change::Holders => out(Out::Blocks(self.blocks())),
+                // The strip follows: a block that goes between a tile, a float
+                // and the detached list changes its thumbnail and that list.
+                Change::Floats => {
+                    out(Out::Floats(self.floats())) && out(Out::Session(self.session()))
+                }
                 // The strip follows: the thumbnail and detached blocks.
                 Change::Layout => self.layout(out) && out(Out::Session(self.session())),
                 Change::Focus(block) => {
@@ -823,7 +1349,7 @@ impl Events {
             takeover,
             features,
             version,
-            ..
+            client,
         } = req.welcome()?;
         // A new connection, perhaps to an upgraded server: told afresh.
         self.older = Older::check(GUI, features, version.as_deref());
@@ -831,6 +1357,8 @@ impl Events {
         let next = req.next;
         let writer = Conn::new(clone(&stream)?);
         self.install((conn, writer), takeover, next, &entries);
+        // A new client: the old one is no window of this one.
+        self.model.set_me(client);
         Ok(())
     }
 
@@ -977,6 +1505,7 @@ impl Events {
     fn session(&self) -> Session {
         let shown = &mut *self.state.shown();
         let mut session = self.model.session(&mut StripKeys {
+            peers: &mut shown.peers,
             sessions: &mut shown.sessions,
             windows: &mut shown.windows,
             blocks: &mut shown.keys,
@@ -1003,13 +1532,20 @@ impl Events {
     /// ends the GUI window, unless its blocks are detached (D61).
     fn layout(&self, out: &mut impl FnMut(Out) -> bool) -> bool {
         let (layout, focused) = self.model.view();
-        let shown = layout.map(|l| tree(l, &mut self.state.shown().keys));
-        self.keep_focus_in(layout.map(Layout::blocks).unwrap_or_default(), focused);
+        let floats = self.floats();
+        let tiled = layout.map(|l| tree(l, &mut self.state.shown().keys));
+        self.keep_focus_in(self.model.shown_blocks(), focused);
+        self.state.shown().tiled = layout.map(Layout::blocks).unwrap_or_default();
+        // A window of floats alone is alive: the first float stands for the
+        // tile under them, which draws nothing, as it floats (C42).
+        let shown = tiled.or_else(|| floats.first().map(|f| Tree::Pane(f.key)));
         if shown.is_none() && !self.model.detached().is_empty() {
             return out(Out::Empty);
         }
         let ended = shown.is_none();
-        out(Out::Layout(shown)) && !ended && out(Out::Zoom(self.zoomed()))
+        // With the layout, so a block that goes from a tile to a float keeps
+        // its pane.
+        out(Out::Layout(shown, floats)) && !ended && out(Out::Zoom(self.zoomed()))
     }
 
     /// Keeps the focus Reattach places beside on a block `laid_out`:
@@ -1028,6 +1564,15 @@ impl Events {
             .filter(|b| laid_out.contains(b))
             .or_else(|| laid_out.first().copied());
         shown.focus = block.map(|b| shown.keys.key(b));
+    }
+
+    /// The shown window's floats as the window knows them; none from a
+    /// server that does not float.
+    fn floats(&self) -> Vec<Pane> {
+        match self.state.floats {
+            true => floats::panes(&self.model.floats(), &mut self.state.shown().keys),
+            false => Vec::new(),
+        }
     }
 
     /// The pane the shown window shows alone, if any.
@@ -1050,6 +1595,46 @@ impl Events {
 /// One block's connection, shared by the pane's writer and its reader.
 /// A lost connection is handed back by [`Block::revive`], the client the
 /// same.
+/// What an open explorer tree is told when the lease changes.
+type Holding = Box<dyn Fn(bool, u64) + Send>;
+
+/// Carries lease changes to the open explorer. The lease is read under
+/// this lock, both when a hook is installed and when a change is
+/// delivered, so a change made while the explorer starts is neither
+/// missed nor overwritten by the start's older value, and deliveries
+/// reach the hook in order, each with the value current at the time.
+#[derive(Default)]
+struct Follow(Mutex<Option<Holding>>);
+
+impl Follow {
+    /// Starts following: `start` gets the lease as `now` reads it and
+    /// returns what it built with the hook that gets later changes.
+    fn attach<T>(
+        &self,
+        now: impl FnOnce() -> (bool, u64),
+        start: impl FnOnce(bool, u64) -> (T, Holding),
+    ) -> T {
+        let mut slot = lock(&self.0);
+        let (held, lost) = now();
+        let (built, hook) = start(held, lost);
+        *slot = Some(hook);
+        built
+    }
+
+    /// Delivers the lease as `now` reads it, if anything follows.
+    fn notify(&self, now: impl FnOnce() -> (bool, u64)) {
+        let slot = lock(&self.0);
+        if let Some(hook) = &*slot {
+            let (held, lost) = now();
+            hook(held, lost);
+        }
+    }
+
+    fn detach(&self) {
+        *lock(&self.0) = None;
+    }
+}
+
 struct Block {
     block: BlockId,
     /// The client the server made of this connection.
@@ -1070,6 +1655,173 @@ struct Block {
     /// heard last.
     to_window: Mutex<Option<SyncSender<Feed>>>,
     told: Mutex<Option<Take>>,
+    /// The server lists folders on this connection (`terminal.list-dir`).
+    lists: bool,
+    /// The server answers the workspace tree's calls on this connection
+    /// (`WORKSPACE`), and, beyond them, the marks and stat (`WORKSPACE_STATUS`).
+    workspace: bool,
+    status: bool,
+    /// The tree may ask which block changed what (`WORKSPACE_ATTRIBUTION`,
+    /// unless `RUSTY_MUX_ATTRIBUTION=off`; gui-design D108).
+    attributed: bool,
+    /// Told whether this client holds the lease, after each change to it,
+    /// while an explorer tree is open on the block.
+    holding: Follow,
+    /// The server asks this connection's client for clipboard reads
+    /// (C54), so the window answers them, not the pane's own grid.
+    clipboard: bool,
+    /// Who waits for a listing, by request number.
+    listings: Mutex<HashMap<u64, ListDone>>,
+    /// The server takes files on this connection (C82).
+    uploads: bool,
+    /// The server gives files on this connection (C83).
+    downloads: bool,
+    /// The server re-runs an ended command on this connection (C45, D338).
+    reruns: bool,
+    /// Who waits for an upload or download chunk's answer, by request number.
+    uploading: Mutex<HashMap<u64, Sender<Result<String, String>>>>,
+    /// The server tunnels ports on this connection (C81).
+    forwards: bool,
+    /// The run that tunnels this pane's ports, once one was asked for.
+    forwarder: Mutex<Option<Forwarder>>,
+    /// Which connection the block is on: 0 at first, and one more at each
+    /// [`Block::revive`]. A forward belongs to the connection it started on.
+    conn_gen: AtomicU64,
+}
+
+/// Numbers the forward runs of every pane, so none is taken for another.
+static RUNS: AtomicU64 = AtomicU64::new(1);
+
+/// Request numbers of a pane's forwards start here, apart from
+/// [`Block::next`]'s.
+const FORWARD_REQ: u64 = 1 << 40;
+
+/// Frames queued for a pane's forward run, and asks queued for it.
+const FORWARD_FRAMES: usize = 1024;
+const FORWARD_WANTS: usize = 16;
+
+/// The file name a download is saved as: the last part of the server's
+/// `path`, whatever separator that host uses. `None` when there is none, or
+/// when it could climb out of the Downloads folder.
+fn saved_name(path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let bad = name.is_empty() || name == "." || name == ".." || name.contains([':', '\0']);
+    (!bad).then(|| name.to_owned())
+}
+
+/// This machine's Downloads folder, if it has one.
+fn downloads_dir() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    let dir = PathBuf::from(home).join("Downloads");
+    dir.is_dir().then_some(dir)
+}
+
+/// Creates `name` in `dir`, or `name-1`, `name-2`... when it is taken, never
+/// replacing a file; the open file and its path.
+fn create_unique(dir: &Path, name: &str) -> Result<(std::fs::File, PathBuf), String> {
+    for n in 0..1000 {
+        let file = match n {
+            0 => name.to_owned(),
+            n => format!("{name}-{n}"),
+        };
+        let path = dir.join(file);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(f) => return Ok((f, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(format!("too many files named {name} in {}", dir.display()))
+}
+
+/// Bytes in one chunk of an upload. Each is written under the lock typing
+/// shares, so a small one keeps a slow link from holding up keystrokes for
+/// long.
+const UPLOAD_CHUNK: usize = 64 << 10;
+
+/// Bounds a write to the server by [`WRITE_WAIT`], so one that stalls ends
+/// the connection instead of holding the writer's lock, and typing with it,
+/// for ever.
+fn bound_writes(stream: &UnixStream) -> Result<(), String> {
+    stream
+        .set_write_timeout(Some(WRITE_WAIT))
+        .map_err(|e| format!("cannot bound writes to the server: {e}"))
+}
+
+/// `wrote`, a write to the server's connection `stream`; a failed one, a
+/// timed-out one too, may have left half a frame on the wire, so the
+/// connection is let go and the error is one nobody retries (a timeout
+/// would be resent whole behind its own prefix).
+fn drop_on_failure<T>(stream: &UnixStream, wrote: std::io::Result<T>) -> std::io::Result<T> {
+    use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
+    let Err(e) = wrote else { return wrote };
+    let _ = stream.shutdown(Shutdown::Both);
+    Err(match e.kind() {
+        WouldBlock | TimedOut | Interrupted => std::io::ErrorKind::BrokenPipe.into(),
+        _ => e,
+    })
+}
+
+/// The bytes of file data in one chunk's `terminal.upload` arguments.
+fn chunk_len(args: &[(String, Value)]) -> u64 {
+    args.iter()
+        .find_map(|(k, v)| match v {
+            Value::Bytes(b) if k == "data" => Some(b.len() as u64),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// How long a write to the server may take before the connection is let go.
+const WRITE_WAIT: Duration = Duration::from_secs(30);
+
+/// How long the server may take to answer one chunk of an upload.
+const UPLOAD_WAIT: Duration = Duration::from_secs(30);
+
+/// How long a port may take to be listened on.
+const LISTEN_WAIT: Duration = Duration::from_secs(10);
+
+/// A pane's running [`forward::run_fed`], and what it listens on.
+struct Forwarder {
+    /// This run's number (see [`RUNS`]).
+    id: u64,
+    /// The connection it tunnels over (see [`Block::conn_gen`]).
+    conn: u64,
+    /// What the reader passes it of the server's frames; bounded, so a run
+    /// that stalls never makes the reader wait or the queue grow.
+    frames: SyncSender<Message>,
+    wants: SyncSender<Want>,
+    stop: Arc<AtomicBool>,
+    /// The local port of each remote port listened on.
+    ports: HashMap<u16, u16>,
+}
+
+/// Writes frames to a block's connection, whole, under its lock, so they
+/// never interleave with the pane's own.
+struct ConnWriter(Arc<Block>, Arc<AtomicBool>, u64);
+
+impl std::io::Write for ConnWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // The check and the write are one step under the connection's lock,
+        // as is the swap of the connection (`Block::revive`), so a stopped
+        // run never writes through the connection that replaced its own.
+        let mut conn = lock(&self.0.conn);
+        // Stopped, or the block is on another connection than the run's.
+        if self.1.load(Ordering::SeqCst) || self.0.conn_gen.load(Ordering::SeqCst) != self.2 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        let wrote = conn.write_raw(buf);
+        drop_on_failure(&lock(&self.0.stream), wrote)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Why a block's reader stopped reading a connection.
@@ -1093,6 +1845,7 @@ impl Block {
             Missed::Retry(why) | Missed::Broken(why, _) => why,
             Missed::Dropped => "the server let the client go".into(),
         })?;
+        bound_writes(&opened.stream)?;
         let (revive, revived) = std::sync::mpsc::channel();
         let shared = Arc::new(Block {
             block,
@@ -1106,6 +1859,33 @@ impl Block {
             requests: opened.features.contains(Features::LEASE_REQUESTS),
             to_window: Mutex::new(None),
             told: Mutex::new(None),
+            lists: opened
+                .features
+                .contains(Features::BLOCK_CALL.union(Features::DIR_LISTING)),
+            workspace: opened
+                .features
+                .contains(Features::BLOCK_CALL.union(Features::WORKSPACE)),
+            status: opened.features.contains(Features::WORKSPACE_STATUS),
+            attributed: opened.features.contains(Features::WORKSPACE_ATTRIBUTION)
+                && rusty_mux_client::workspace::attribution_from(
+                    std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref(),
+                ),
+            holding: Follow::default(),
+            listings: Mutex::new(HashMap::new()),
+            clipboard: opened.features.contains(Features::CLIPBOARD),
+            uploads: opened
+                .features
+                .contains(Features::BLOCK_CALL.union(Features::UPLOAD)),
+            downloads: opened
+                .features
+                .contains(Features::BLOCK_CALL.union(Features::DOWNLOAD)),
+            reruns: opened
+                .features
+                .contains(Features::BLOCK_CALL.union(Features::HOLD)),
+            uploading: Mutex::new(HashMap::new()),
+            forwards: opened.features.contains(Features::PORT_FORWARD),
+            forwarder: Mutex::new(None),
+            conn_gen: AtomicU64::new(0),
         });
         shared.send(|req| Message::Attach { req, block });
         let (tx, feed) = std::sync::mpsc::sync_channel(FEED_AHEAD);
@@ -1134,8 +1914,23 @@ impl Block {
     /// screen again (an attached client's takeover), and the lease is
     /// asked for again if wanted, as silence may have lost it.
     fn revive(&self, opened: Opened) {
+        if bound_writes(&opened.stream).is_err() {
+            // Unbounded writes could hang the pane: let the connection go
+            // and the pane reconnects.
+            let _ = opened.stream.shutdown(Shutdown::Both);
+            return;
+        }
         *lock(&self.takeover) = opened.takeover;
-        *lock(&self.conn) = opened.writer;
+        {
+            // The runs of the old connection end before the new one is
+            // written to, under the writer's lock: no gap between them.
+            let mut conn = lock(&self.conn);
+            // Counted before the runs end: one started from here on is of
+            // the new connection, which it writes to once this lock is let go.
+            self.conn_gen.fetch_add(1, Ordering::SeqCst);
+            self.stop_forwards();
+            *conn = opened.writer;
+        }
         let old = std::mem::replace(&mut *lock(&self.stream), opened.stream);
         // The reader leaves the old connection once it ends.
         let _ = old.shutdown(Shutdown::Both);
@@ -1149,8 +1944,355 @@ impl Block {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         let conn = &mut self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         // A failed send ends the reader too, which ends the pane.
-        let _ = conn.send(&make(req));
+        let _ = drop_on_failure(&lock(&self.stream), conn.send(&make(req)));
         req
+    }
+
+    /// Asks the server to list `path` (the block's folder when `None`) and
+    /// calls `done` with the answer, or with why there is none.
+    fn list_dir(&self, path: Option<String>, done: ListDone) {
+        let args = path
+            .map(|p| ("path".into(), Value::Text(p)))
+            .into_iter()
+            .collect();
+        self.call("terminal.list-dir", args, done);
+    }
+
+    /// Calls `method` on the block and gives `done` the answer text, or
+    /// why there is none.
+    fn call(&self, method: &str, args: Vec<(String, Value)>, done: ListDone) {
+        let block = self.block;
+        let mut done = Some(done);
+        self.send(|req| {
+            if let Some(done) = done.take() {
+                lock(&self.listings).insert(req, done);
+            }
+            Message::BlockCall {
+                req,
+                block,
+                method: method.into(),
+                args,
+            }
+        });
+    }
+
+    /// Sends the file at `path` in chunks, from a thread of its own, and
+    /// calls `done` with its path on the server. Needs the lease, as the
+    /// server does. A chunk the server leaves unanswered for [`UPLOAD_WAIT`],
+    /// or a lost connection, ends it; see `rusty_mux_client::upload::send`
+    /// for what an error after the last chunk means.
+    fn upload(
+        self: &Arc<Self>,
+        path: std::path::PathBuf,
+        progress: UploadProgress,
+        done: UploadDone,
+    ) {
+        if !self.lease().held {
+            return done(Err(
+                "Another client holds this block's input; take it over to send files.".into(),
+            ));
+        }
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return done(Err("that is not a file".into()));
+        };
+        let block = Arc::clone(self);
+        std::thread::spawn(move || done(block.upload_file(&path, &name, &progress)));
+    }
+
+    fn upload_file(
+        &self,
+        path: &std::path::Path,
+        name: &str,
+        progress: &UploadProgress,
+    ) -> Result<String, String> {
+        // Looked at before it is opened: opening a FIFO would wait for a
+        // writer for ever and the upload would never answer.
+        let not_file = || format!("{} is not a file", path.display());
+        let looked = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !looked.is_file() {
+            return Err(not_file());
+        }
+        let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(not_file());
+        }
+        let id = self.block;
+        let total = looked.len();
+        let mut sent = 0u64;
+        let mut shown = None;
+        rusty_mux_client::upload::send_with(name, &mut file, UPLOAD_CHUNK, |args| {
+            let len = chunk_len(&args);
+            let (tx, rx) = channel();
+            let mut args = Some(args);
+            let req = self.send(|req| {
+                lock(&self.uploading).insert(req, tx);
+                Message::BlockCall {
+                    req,
+                    block: id,
+                    method: "terminal.upload".into(),
+                    args: args.take().unwrap_or_default(),
+                }
+            });
+            // Answered by the reader; a lost connection drops the sender.
+            let answer = rx.recv_timeout(UPLOAD_WAIT);
+            lock(&self.uploading).remove(&req);
+            let text = answer
+                .map_err(|_| std::io::Error::other("the server did not answer"))?
+                .map_err(std::io::Error::other)?;
+            sent += len;
+            // Told when the percent moves, not once per chunk.
+            let percent = (sent.min(total) * 100).checked_div(total).unwrap_or(100);
+            if shown != Some(percent) {
+                shown = Some(percent);
+                progress(sent, total);
+            }
+            Ok(text)
+        })
+        .map_err(|e| e.to_string())
+    }
+
+    /// Fetches the file at `path` in chunks, from a thread of its own, into
+    /// the Downloads folder and calls `done` with where it was saved. A chunk
+    /// left unanswered for [`UPLOAD_WAIT`], or a lost connection, ends it and
+    /// leaves no partial file.
+    fn download(self: &Arc<Self>, path: String, progress: DownloadProgress, done: DownloadDone) {
+        let Some(name) = saved_name(&path) else {
+            return done(Err(format!("{path} is not a file")));
+        };
+        let block = Arc::clone(self);
+        std::thread::spawn(move || done(block.download_file(&path, &name, &progress)));
+    }
+
+    fn download_file(
+        &self,
+        path: &str,
+        name: &str,
+        progress: &DownloadProgress,
+    ) -> Result<String, String> {
+        let dir = downloads_dir().ok_or("there is no Downloads folder")?;
+        let (mut file, saved) = create_unique(&dir, name)?;
+        let id = self.block;
+        let mut shown = None;
+        let told = |got: u64, total: u64| {
+            // Told when the percent moves, not once per chunk.
+            let percent = (got.min(total) * 100).checked_div(total).unwrap_or(100);
+            if shown != Some(percent) {
+                shown = Some(percent);
+                progress(got, total);
+            }
+        };
+        let fetched = rusty_mux_client::download::fetch_progress(path, &mut file, told, |args| {
+            let (tx, rx) = channel();
+            let mut args = Some(args);
+            let req = self.send(|req| {
+                lock(&self.uploading).insert(req, tx);
+                Message::BlockCall {
+                    req,
+                    block: id,
+                    method: "terminal.download".into(),
+                    args: args.take().unwrap_or_default(),
+                }
+            });
+            let answer = rx.recv_timeout(UPLOAD_WAIT);
+            lock(&self.uploading).remove(&req);
+            answer
+                .map_err(|_| std::io::Error::other("the server did not answer"))?
+                .map_err(std::io::Error::other)
+        });
+        // Writeback errors (a full quota, say) surface at the sync, not the
+        // write: the file counts as saved only once the sync succeeds.
+        let fetched = fetched.and_then(|size| file.sync_all().map(|()| size));
+        drop(file);
+        match fetched {
+            Ok(_) => Ok(saved.display().to_string()),
+            Err(e) => {
+                // Not the file asked for: leave none behind.
+                let _ = std::fs::remove_file(&saved);
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Answers every waiting listing with `why`: its connection is gone.
+    fn fail_listings(&self, why: &str) {
+        // Dropped senders end the uploads waiting on them.
+        lock(&self.uploading).clear();
+        let waiting: Vec<_> = lock(&self.listings).drain().collect();
+        for (_, done) in waiting {
+            done(Err(why.into()));
+        }
+    }
+
+    /// Hands an upload chunk's answer to whoever waits for `req`; whether
+    /// someone did.
+    fn uploaded(&self, req: u64, answer: Result<String, String>) -> bool {
+        let tx = lock(&self.uploading).remove(&req);
+        tx.map(|tx| tx.send(answer)).is_some()
+    }
+
+    /// Hands a listing's answer to whoever waits for `req`; whether
+    /// someone did.
+    fn listed(&self, req: u64, answer: Listed) -> bool {
+        let done = lock(&self.listings).remove(&req);
+        done.map(|done| done(answer)).is_some()
+    }
+
+    /// Listens on this machine for `port` of the block's host (C81) and
+    /// calls `done` with the local port. Needs the lease, as the server
+    /// does; a port already listened on answers with its listener. What
+    /// the server later refuses closes the connection that asked.
+    fn forward(self: &Arc<Self>, port: u16, done: ForwardDone) {
+        if !self.lease().held {
+            return done(Err(
+                "Another client holds this block's input; take it over to forward.".into(),
+            ));
+        }
+        let (answer, answered) = channel();
+        let generation = {
+            let mut forwarder = lock(&self.forwarder);
+            if let Some((run, local)) = forwarder
+                .as_ref()
+                .and_then(|f| Some((f.id, *f.ports.get(&port)?)))
+            {
+                return done(Ok(Bound { local, run }));
+            }
+            let run = forwarder.get_or_insert_with(|| self.start_forwarder());
+            let generation = Arc::clone(&run.stop);
+            let want = Want {
+                spec: Spec {
+                    local: None,
+                    remote: port,
+                },
+                answer,
+            };
+            match run.wants.try_send(want) {
+                Ok(()) => {}
+                Err(TrySendError::Full(_)) => {
+                    return done(Err("too many forwards are waiting; try again".into()));
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    *forwarder = None;
+                    return done(Err("the forward ended; try again".into()));
+                }
+            }
+            generation
+        };
+        let block = Arc::clone(self);
+        std::thread::spawn(move || {
+            let local = match answered.recv_timeout(LISTEN_WAIT) {
+                Ok(Ok(bound)) => bound.local,
+                Ok(Err(e)) => return done(Err(format!("could not listen here: {e}"))),
+                Err(_) => return done(Err("listening here took too long".into())),
+            };
+            // The run that listened may be gone, and another its replacement:
+            // only its own forward counts.
+            // Answered under the lock, so a replacement cannot slip between
+            // the check and the answer.
+            match lock(&block.forwarder).as_mut() {
+                Some(run) if Arc::ptr_eq(&run.stop, &generation) => {
+                    run.ports.insert(port, local);
+                    done(Ok(Bound { local, run: run.id }));
+                }
+                _ => done(Err("the forward ended; try again".into())),
+            }
+        });
+    }
+
+    /// Starts the run that tunnels this block's ports, over its own
+    /// connection: the reader passes it the frames it is for.
+    fn start_forwarder(self: &Arc<Self>) -> Forwarder {
+        let (frames_tx, frames) = sync_channel(FORWARD_FRAMES);
+        let (wants_tx, wants) = sync_channel(FORWARD_WANTS);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (block, flag) = (Arc::clone(self), Arc::clone(&stop));
+        let told = Arc::clone(self);
+        let id = RUNS.fetch_add(1, Ordering::Relaxed);
+        let conn = self.conn_gen.load(Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
+            .name(format!("mux-forward-{}", self.block))
+            .spawn(move || {
+                let ended = forward::run_fed(
+                    block.block,
+                    // Apart from every other run's, which may still be closing
+                    // its tunnels on this connection.
+                    FORWARD_REQ + (id << 24),
+                    frames,
+                    &wants,
+                    ConnWriter(Arc::clone(&block), Arc::clone(&flag), conn),
+                    &|| flag.load(Ordering::SeqCst),
+                    Box::new(move |refused| told.refused(refused)),
+                );
+                if let forward::Ended::Lost(e) = ended {
+                    eprintln!("rusty-mux-gui: block {}: forwards ended: {e}", block.block);
+                }
+                // Not a newer run of the same block.
+                let mut current = lock(&block.forwarder);
+                if current
+                    .as_ref()
+                    .is_some_and(|f| Arc::ptr_eq(&f.stop, &flag))
+                {
+                    *current = None;
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!(
+                "rusty-mux-gui: block {}: starting forwards: {e}",
+                self.block
+            );
+        }
+        Forwarder {
+            id,
+            conn,
+            frames: frames_tx,
+            wants: wants_tx,
+            stop,
+            ports: HashMap::new(),
+        }
+    }
+
+    /// Tells the window a forward ended with a reason, such as a dial
+    /// nothing answered.
+    fn refused(&self, refused: forward::Refused) {
+        if let Some(tell) = &*lock(&self.to_window) {
+            // A full feed drops the notice rather than stall the forwards.
+            let _ = tell.try_send(Feed::ForwardRefused {
+                port: refused.remote,
+                reason: refused.reason,
+            });
+        }
+    }
+
+    /// Ends the block's forwards, if any: its connection is going away.
+    fn stop_forwards(&self) {
+        if let Some(run) = lock(&self.forwarder).take() {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Ends the forwards of connection `conn`, which the reader of that
+    /// connection lost; the run of a newer connection is not its to end.
+    fn stop_forwards_of(&self, conn: u64) {
+        let mut forwarder = lock(&self.forwarder);
+        if let Some(run) = forwarder.take_if(|f| f.conn == conn) {
+            run.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Hands the forward run of connection `conn` a frame that connection
+    /// brought, if it is the run's.
+    fn to_forwards(&self, conn: u64, message: Message) {
+        let mut forwarder = lock(&self.forwarder);
+        let Some(run) = forwarder.as_ref().filter(|f| f.conn == conn) else {
+            return;
+        };
+        // The reader never waits: a run that cannot keep up is ended, and
+        // the next click starts a fresh one.
+        if let Err(TrySendError::Full(_)) = run.frames.try_send(message) {
+            eprintln!("rusty-mux-gui: block {}: forwards fell behind", self.block);
+            // Dropped, not stopped: its frames end, so the run closes its
+            // tunnels on the server while its writer still works.
+            forwarder.take();
+        }
     }
 
     /// Asks for the lease when `wanted`, or gives it back when not.
@@ -1177,6 +2319,10 @@ impl Block {
         // Not under the lease: the feed may block while it is full.
         drop(lease);
         self.tell(take);
+        self.holding.notify(|| {
+            let lease = self.lease();
+            (lease.held, lease.lost)
+        });
     }
 
     /// Tells the window `take`, when it changed and the server takes
@@ -1222,19 +2368,29 @@ impl Block {
         revived: &Inbox<Conn<UnixStream>>,
         feed: &SyncSender<Feed>,
     ) {
-        while let Read::Lost = self.read_one(&mut conn, feed) {
+        // The connection this reader is on, counted as `conn_gen` is.
+        let mut on = 0;
+        while let Read::Lost = self.read_one(&mut conn, feed, on) {
+            self.fail_listings("the connection to the server was lost");
+            // Its tunnels are gone with the connection, and only its own.
+            self.stop_forwards_of(on);
             match revived.recv() {
-                Ok(next) => conn = next,
+                Ok(next) => {
+                    conn = next;
+                    on += 1;
+                }
                 Err(_) => break,
             }
         }
         // The feed ends with the reader, which ends the pane.
         *lock(&self.to_window) = None;
+        self.fail_listings("the block ended");
+        self.stop_forwards();
     }
 
     /// Reads one connection into feed steps; the screen comes first, as
     /// a checkpoint.
-    fn read_one(&self, conn: &mut Conn<UnixStream>, feed: &SyncSender<Feed>) -> Read {
+    fn read_one(&self, conn: &mut Conn<UnixStream>, feed: &SyncSender<Feed>, on: u64) -> Read {
         let block = self.block;
         let mut checkpoint = Some(Receiver::default());
         // `None` once the history stream failed: the rest is ignored.
@@ -1284,6 +2440,12 @@ impl Block {
                     }
                 }
                 Message::Output { block: b, data } if b == block => Feed::Bytes(data),
+                Message::ClipboardRead {
+                    block: b,
+                    selection,
+                } if b == block => Feed::ClipboardRead {
+                    primary: selection == Selection::Primary,
+                },
                 Message::Event {
                     event: Event::BlockResized { block: b, size },
                     ..
@@ -1321,6 +2483,31 @@ impl Block {
                     self.update(|lease, send| lease.granted(until.is_some(), send));
                     continue;
                 }
+                forward @ (Message::ForwardData { .. }
+                | Message::ForwardAck { .. }
+                | Message::CloseForward { .. }) => {
+                    self.to_forwards(on, forward);
+                    continue;
+                }
+                answer @ (Message::Done { req, .. } | Message::Failed { req, .. })
+                    if req >= FORWARD_REQ =>
+                {
+                    self.to_forwards(on, answer);
+                    continue;
+                }
+                Message::Text { req, text } => {
+                    if !self.uploaded(req, Ok(text.clone())) {
+                        self.listed(req, Ok(text));
+                    }
+                    continue;
+                }
+                Message::Failed { req, reason, .. }
+                    if self.uploaded(req, Err(reason.clone()))
+                        || self.listed(req, Err(reason.clone())) =>
+                {
+                    continue;
+                }
+                Message::Done { req, .. } if self.listed(req, Ok(String::new())) => continue,
                 Message::Done { req, .. } => {
                     self.update(|lease, send| lease.answered(req, None, send));
                     continue;
@@ -1343,6 +2530,33 @@ impl Block {
 /// the lease is held. Dropping it detaches the block's connection.
 struct PaneWriter(Arc<Block>);
 
+/// The explorer tree's way to its block and to the window.
+struct BlockPort {
+    block: Arc<Block>,
+    remote: Remote,
+    key: u64,
+}
+
+impl WorkspacePort for BlockPort {
+    fn call(&self, method: &str, args: Vec<(String, Value)>, done: ListDone) -> bool {
+        if !self.block.lease().held {
+            return false;
+        }
+        self.block.call(method, args, done);
+        true
+    }
+
+    fn show(&self, snapshot: rusty_term::gui::explorer::Snapshot) {
+        self.remote.explorer(self.key, snapshot);
+    }
+
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+}
+
 impl BackendHandle for PaneWriter {
     fn read_into(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
         Ok(0) // the block's output comes through the feed
@@ -1357,6 +2571,35 @@ impl BackendHandle for PaneWriter {
             self.0.send(|req| Message::Input { req, block, data });
         }
         Ok(())
+    }
+
+    /// Answers the block's lease holder's read (C54); the server refuses it
+    /// from anyone else.
+    fn clipboard_reply(&mut self, primary: bool, text: Option<String>) {
+        let block = self.0.block;
+        let selection = if primary {
+            Selection::Primary
+        } else {
+            Selection::Clipboard
+        };
+        // Over the limit the server refuses the answer and the program would
+        // wait; deny it instead.
+        let data = text.map(String::into_bytes).filter(|d| {
+            let fits = d.len() <= MAX_CLIPBOARD;
+            if !fits {
+                eprintln!(
+                    "rusty-mux-gui: clipboard answer of {} bytes denied (over the limit)",
+                    d.len()
+                );
+            }
+            fits
+        });
+        self.0.send(|req| Message::ClipboardReply {
+            req,
+            block,
+            selection,
+            data,
+        });
     }
 
     fn try_clone(&self) -> std::io::Result<Box<dyn BackendHandle>> {
@@ -1385,5 +2628,301 @@ impl Drop for PaneWriter {
         lock(&self.0.revive).take();
         self.0.send(|req| Message::Detach { req });
         let _ = lock(&self.0.stream).shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_host_is_the_resolved_destination_and_none_where_it_cannot_be_pinned() {
+        use super::host_id;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("rusty-mux-gui-host-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&dir));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = dir.canonicalize().expect("canonical dir");
+        let (real, alias) = (dir.join("real.sock"), dir.join("alias.sock"));
+        std::fs::write(&real, b"").expect("file");
+        std::os::unix::fs::symlink(&real, &alias).expect("link");
+        let named = host_id(&alias).expect("a name");
+        assert_eq!(Some(named.as_str()), real.to_str(), "links are resolved");
+        assert_eq!(host_id(&real), Some(named));
+        assert_eq!(host_id(&dir.join("missing.sock")), None);
+        let raw = dir.join(std::ffi::OsStr::from_bytes(b"\xff.sock"));
+        std::fs::write(&raw, b"").expect("file");
+        assert_eq!(host_id(&raw), None, "no lossy name");
+        let deep = (0..8).fold(dir.clone(), |p, _| p.join("d".repeat(20)));
+        std::fs::create_dir_all(&deep).expect("deep");
+        std::fs::write(deep.join("s.sock"), b"").expect("file");
+        assert_eq!(
+            host_id(&deep.join("s.sock")),
+            None,
+            "too long to connect to"
+        );
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    use std::ffi::OsString;
+
+    use rusty_mux_core::{BlockId, InputMode, SessionId, Size, WindowId};
+    use rusty_mux_proto::{Entry, Message};
+    use rusty_uuid::Uuid;
+
+    use super::{Follow, anchor, create_unique, first_block, forwarded, saved_name};
+    #[test]
+    fn a_download_is_saved_under_the_last_part_of_the_servers_path() {
+        assert_eq!(saved_name("/home/me/a b.txt").as_deref(), Some("a b.txt"));
+        assert_eq!(saved_name("C:\\dev\\x.log").as_deref(), Some("x.log"));
+        assert_eq!(saved_name("C:x").as_deref(), None, "a drive-relative name");
+        assert_eq!(saved_name("dir\\x.log").as_deref(), Some("x.log"));
+        assert_eq!(saved_name("x").as_deref(), Some("x"));
+        for bad in ["", "/", "/a/", "..", "/a/..", "."] {
+            assert_eq!(saved_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number_and_nothing_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-gui-uniq-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let (_, first) = create_unique(&dir, "f.txt").expect("first");
+        std::fs::write(&first, b"keep").expect("write");
+        let (_, second) = create_unique(&dir, "f.txt").expect("second");
+        assert_eq!(second.file_name().and_then(|n| n.to_str()), Some("f.txt-1"));
+        assert_eq!(std::fs::read(&first).expect("read"), b"keep");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_lease_change_while_the_explorer_starts_is_delivered_after_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+        let lease = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let follow = Arc::new(Follow::default());
+        let mut grant = None;
+        let started = follow.attach(
+            || (lease.load(Ordering::SeqCst), 0),
+            |held, _| {
+                // The grant lands after the start read the lease and
+                // before its hook is installed.
+                lease.store(true, Ordering::SeqCst);
+                let (f, l) = (Arc::clone(&follow), Arc::clone(&lease));
+                grant = Some(std::thread::spawn(move || {
+                    f.notify(|| (l.load(Ordering::SeqCst), 0));
+                }));
+                let seen = Arc::clone(&seen);
+                (
+                    held,
+                    Box::new(move |held, _| seen.lock().unwrap().push(held)) as super::Holding,
+                )
+            },
+        );
+        grant.expect("spawned").join().expect("joined");
+        assert!(!started, "the start saw the lease before the grant");
+        assert_eq!(*seen.lock().unwrap(), [true], "the grant reaches the hook");
+    }
+
+    #[test]
+    fn a_lease_change_before_the_start_is_read_by_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let lease = AtomicBool::new(false);
+        let follow = Follow::default();
+        lease.store(true, Ordering::SeqCst);
+        follow.notify(|| (lease.load(Ordering::SeqCst), 0));
+        let held = follow.attach(
+            || (lease.load(Ordering::SeqCst), 0),
+            |held, _| (held, Box::new(|_, _| ()) as super::Holding),
+        );
+        assert!(held);
+    }
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_that_stalls_lets_the_connection_go_and_is_not_retried() {
+        use std::io::{ErrorKind, Read, Write};
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        a.set_write_timeout(Some(std::time::Duration::from_millis(50)))
+            .expect("timeout");
+        // Nobody reads `b`: the buffer fills and the write stalls part-way.
+        let stalled = a.write_all(&vec![7u8; 64 << 20]);
+        assert_eq!(
+            stalled.as_ref().err().map(|e| e.kind()),
+            Some(ErrorKind::WouldBlock)
+        );
+        let kind = super::drop_on_failure(&a, stalled)
+            .expect_err("failed")
+            .kind();
+        assert_eq!(kind, ErrorKind::BrokenPipe, "not a kind to retry");
+        // The peer reads what was written, then the end of the connection.
+        let mut rest = Vec::new();
+        b.read_to_end(&mut rest).expect("ends");
+        assert!(!rest.is_empty() && rest.len() < 64 << 20, "a partial frame");
+        assert_eq!(super::drop_on_failure(&a, Ok(3)).expect("kept"), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_to_the_server_are_bounded_and_chunk_sizes_counted() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        assert_eq!(a.write_timeout().expect("get"), None);
+        super::bound_writes(&a).expect("bound");
+        assert_eq!(a.write_timeout().expect("get"), Some(super::WRITE_WAIT));
+        let data = vec![(
+            "data".to_owned(),
+            rusty_mux_proto::schema::Value::Bytes(vec![0; 7]),
+        )];
+        assert_eq!(super::chunk_len(&data), 7);
+        assert_eq!(super::chunk_len(&[]), 0);
+    }
+
+    #[test]
+    fn a_new_window_keeps_the_renderer_config_and_profile_but_not_the_target() {
+        let given = args(&[
+            "--gpu",
+            "--config",
+            "a.toml",
+            "--profile=work",
+            "--cwd",
+            "--gpu",
+            "/run/mux.sock",
+            "--",
+            "vim",
+        ]);
+        assert_eq!(
+            forwarded(given.into_iter()),
+            args(&["--gpu", "--config", "a.toml", "--profile=work"])
+        );
+    }
+
+    fn entry(entry: Entry) -> Message {
+        Message::Entry { req: 1, entry }
+    }
+
+    fn window(window: WindowId, session: SessionId) -> Message {
+        laid(window, session, None)
+    }
+
+    fn laid(window: WindowId, session: SessionId, shown: Option<BlockId>) -> Message {
+        entry(Entry::Window {
+            window,
+            session,
+            name: String::new(),
+            layout: shown.map(rusty_mux_core::Layout::Block),
+            zoomed: None,
+            focused: None,
+        })
+    }
+
+    fn block(block: BlockId, window: WindowId) -> Message {
+        entry(Entry::Block {
+            block,
+            window,
+            size: Size::new(80, 24).expect("a size"),
+            holder: None,
+            title: String::new(),
+            name: String::new(),
+            owner: None,
+            input: InputMode::Open,
+            exited: false,
+        })
+    }
+
+    #[test]
+    fn a_new_window_opens_the_active_window_else_the_first_one_with_a_block() {
+        let s = SessionId::from_uuid(Uuid::new_v4());
+        let [w1, w2] = [(); 2].map(|_| WindowId::from_uuid(Uuid::new_v4()));
+        let b = BlockId::from_uuid(Uuid::new_v4());
+        let session = |active| {
+            entry(Entry::Session {
+                session: s,
+                name: "s".into(),
+                active,
+                generated: false,
+            })
+        };
+        // The first window is empty: the block in the second is found.
+        let list = [
+            session(None),
+            window(w1, s),
+            laid(w2, s, Some(b)),
+            block(b, w2),
+        ];
+        assert_eq!(first_block(&list, s), Some(b));
+        // With an active window, that one's block comes first.
+        let other = BlockId::from_uuid(Uuid::new_v4());
+        let list = [
+            session(Some(w2)),
+            laid(w1, s, Some(other)),
+            laid(w2, s, Some(b)),
+            block(other, w1),
+            block(b, w2),
+        ];
+        assert_eq!(first_block(&list, s), Some(b));
+        // A detached block is skipped for a laid-out one in another window.
+        let list = [
+            session(Some(w1)),
+            laid(w1, s, None),
+            block(other, w1),
+            laid(w2, s, Some(b)),
+            block(b, w2),
+        ];
+        assert_eq!(first_block(&list, s), Some(b));
+        // Floats are no block to show: a tile beside them is, floats alone are not.
+        let float = |window, block| {
+            entry(Entry::Floats {
+                window,
+                floats: vec![rusty_mux_core::Float {
+                    block,
+                    at: rusty_mux_core::FloatRect::new(10, 10, 40, 40).expect("a float"),
+                }],
+            })
+        };
+        let list = [
+            session(None),
+            laid(w1, s, Some(b)),
+            float(w1, other),
+            block(b, w1),
+            block(other, w1),
+        ];
+        assert_eq!(first_block(&list, s), Some(b), "mixed");
+        let list = [
+            session(None),
+            window(w1, s),
+            float(w1, other),
+            block(other, w1),
+        ];
+        assert_eq!(first_block(&list, s), None, "floats only");
+        // No block anywhere.
+        assert_eq!(first_block(&[session(None), window(w1, s)], s), None);
+    }
+
+    fn blocks() -> [BlockId; 3] {
+        std::array::from_fn(|_| BlockId::from_uuid(Uuid::new_v4()))
+    }
+
+    #[test]
+    fn a_reattached_block_goes_beside_the_focused_tile() {
+        let b = blocks();
+        assert_eq!(anchor(&[b[0], b[1]], Some(b[1])), Some(b[1]));
+    }
+
+    #[test]
+    fn a_focused_float_is_no_anchor_the_first_tile_is() {
+        let b = blocks();
+        assert_eq!(anchor(&[b[0], b[1]], Some(b[2])), Some(b[0]));
+        assert_eq!(anchor(&[b[0]], None), Some(b[0]), "no focus at all");
+    }
+
+    #[test]
+    fn a_window_with_no_tile_has_no_anchor() {
+        let b = blocks();
+        assert_eq!(anchor(&[], Some(b[0])), None, "floats alone");
+        assert_eq!(anchor(&[], None), None);
     }
 }

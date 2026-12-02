@@ -8,6 +8,7 @@ use orch_core::AgentId;
 use rusty_json::{Map, Value};
 
 use crate::breaker::{Breaker, Mode};
+use crate::builder::Builders;
 use crate::class::DataClass;
 use crate::meter::{Ceilings, Price};
 use crate::post::DirectionKey;
@@ -43,6 +44,13 @@ impl ProviderKind {
     /// Only CLI providers can run a lens's read-only tools.
     pub fn has_tools(self) -> bool {
         self.is_cloud()
+    }
+
+    /// Whether the kind's adapter can enforce a tool-less call. Codex has
+    /// no tool-less mode: its read-only sandbox reads the whole filesystem
+    /// (D329).
+    pub fn tool_less(self) -> bool {
+        !matches!(self, Self::CodexCli)
     }
 }
 
@@ -102,6 +110,77 @@ pub struct Alien {
     pub providers: Vec<AgentId>,
 }
 
+/// The #1456 Survey lens (D299, D300, D302): one pass per task, outside the
+/// scheduler, that seeds one claim per intent line and, with a `baseline`,
+/// up to `max_claims` base-behaviour claims. Its id is its own BBP role.
+/// The intent-line call reads only the brief, so any provider may take it;
+/// the base-behaviour call uses read-only tools, so only the CLI providers
+/// in `providers` take that one (Nano, 2026-11-30, narrowing D299).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Survey {
+    pub id: String,
+    pub prompt: String,
+    /// In fallback order.
+    pub providers: Vec<AgentId>,
+    /// Most base-behaviour claims one pass keeps (intent-line claims are
+    /// not capped).
+    pub max_claims: usize,
+    /// The test-listing argv the seed-task seal runs (D305); exactly one
+    /// argument holds [`Survey::PATH`].
+    pub collect: Vec<String>,
+}
+
+impl Survey {
+    /// Replaced in `collect` by one test file, or by `tests/frozen`.
+    pub const PATH: &'static str = "{path}";
+    /// `max_claims` when the key is absent (D300).
+    pub const MAX_CLAIMS: usize = 10;
+    /// The largest `max_claims` a config may set.
+    pub const MAX_CLAIMS_CAP: usize = 50;
+
+    /// The providers that may take the brief-only intent-line call, which
+    /// must be tool-less: those whose adapter enforces it, in fallback
+    /// order (D329).
+    pub fn brief_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
+        self.providers
+            .iter()
+            .filter(|p| providers.get(*p).is_some_and(|q| q.kind.tool_less()))
+            .copied()
+            .collect()
+    }
+
+    /// The providers that may take the base-behaviour call, which uses
+    /// read-only tools: the CLI ones, in fallback order.
+    pub fn tool_providers(&self, providers: &BTreeMap<AgentId, Provider>) -> Vec<AgentId> {
+        self.providers
+            .iter()
+            .filter(|p| providers.get(*p).is_some_and(|q| q.kind.has_tools()))
+            .copied()
+            .collect()
+    }
+
+    /// `collect` with [`Survey::PATH`] replaced by `path`.
+    pub fn collect_argv(&self, path: &str) -> Vec<String> {
+        self.collect
+            .iter()
+            .map(|a| a.replace(Self::PATH, path))
+            .collect()
+    }
+}
+
+/// The #1456 Intent lens (D301, D312): one call
+/// that suggests which claims and domains an intent revision affects, for
+/// `lens intent` to print. It posts nothing and uses no tools, so any
+/// provider kind may take it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Intent {
+    /// Its BBP role id, which it reads the task through.
+    pub id: String,
+    pub prompt: String,
+    /// In fallback order.
+    pub providers: Vec<AgentId>,
+}
+
 /// The whole configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LensConfig {
@@ -110,9 +189,19 @@ pub struct LensConfig {
     pub ceilings: Ceilings,
     /// The cost breaker; its defaults when the key is absent.
     pub breaker: Breaker,
+    /// Builder session limits (#600); their defaults when the key is absent.
+    pub builders: Builders,
     pub lenses: Vec<Lens>,
     /// The alien lens, when configured; `lens run --alien` needs it.
     pub alien: Option<Alien>,
+    /// The Survey lens, when configured; `lens run` then runs its pass on
+    /// every task (D299).
+    pub survey: Option<Survey>,
+    /// The Intent lens, when configured; `lens intent` needs it.
+    pub intent: Option<Intent>,
+    /// #723: compose each lens prompt per claim from the Factory catalog
+    /// beside this config and the target repo's `DOMAIN.md`. Off when absent.
+    pub compose: bool,
 }
 
 impl LensConfig {
@@ -127,8 +216,12 @@ impl LensConfig {
                 "domain_classes",
                 "ceilings",
                 "breaker",
+                "builders",
                 "lenses",
                 "alien",
+                "survey",
+                "intent",
+                "compose",
             ],
             "config",
         )?;
@@ -136,6 +229,9 @@ impl LensConfig {
         let domain_classes = domain_classes(top.get("domain_classes"))?;
         let ceilings = ceilings(field(top, "ceilings")?)?;
         let breaker = top.get("breaker").map_or(Ok(Breaker::default()), breaker)?;
+        let builders = top
+            .get("builders")
+            .map_or(Ok(Builders::default()), builders)?;
         let lenses = arr(field(top, "lenses")?, "lenses")?
             .iter()
             .enumerate()
@@ -148,13 +244,39 @@ impl LensConfig {
             None => None,
             Some(a) => Some(alien(a, &providers, &lenses).map_err(|e| format!("alien.{e}"))?),
         };
+        let survey = match top.get("survey") {
+            None => None,
+            Some(v) => Some(
+                survey(v, &providers, &lenses, alien.as_ref())
+                    .map_err(|e| format!("survey.{e}"))?,
+            ),
+        };
+        let taken: Vec<&str> = alien
+            .iter()
+            .map(|a| a.id.as_str())
+            .chain(survey.iter().map(|s| s.id.as_str()))
+            .collect();
+        let intent = match top.get("intent") {
+            None => None,
+            Some(v) => {
+                Some(intent(v, &providers, &lenses, &taken).map_err(|e| format!("intent.{e}"))?)
+            }
+        };
+        let compose = match top.get("compose") {
+            None => false,
+            Some(c) => c.as_bool().ok_or("compose: true or false")?,
+        };
         Ok(Self {
             providers,
             domain_classes,
             ceilings,
             breaker,
+            builders,
             lenses,
             alien,
+            survey,
+            intent,
+            compose,
         })
     }
 
@@ -314,6 +436,37 @@ fn breaker(v: &Value) -> Result<Breaker, String> {
     })
 }
 
+fn builders(v: &Value) -> Result<Builders, String> {
+    let m = obj(v, "builders")?;
+    only(
+        m,
+        &[
+            "builders_per_claim",
+            "max_live_builders",
+            "builder_wall_secs",
+        ],
+        "builders",
+    )?;
+    let d = Builders::default();
+    let num = |k: &str, default: u64| match m.get(k) {
+        None => Ok(default),
+        Some(_) => uint(m, k)
+            .and_then(|n| match n {
+                0 => Err(format!("{k}: must be above 0")),
+                n => Ok(n),
+            })
+            .map_err(|e| format!("builders.{e}")),
+    };
+    let count = |k: &str, default: u32| {
+        u32::try_from(num(k, u64::from(default))?).map_err(|_| format!("builders.{k}: too large"))
+    };
+    Ok(Builders {
+        per_claim: count("builders_per_claim", d.per_claim)?,
+        max_live: count("max_live_builders", d.max_live)?,
+        wall_secs: num("builder_wall_secs", d.wall_secs)?,
+    })
+}
+
 const LENS_KEYS: &[&str] = &[
     "id",
     "prompt",
@@ -427,6 +580,102 @@ fn alien(
         prompt: string(m, "prompt")?.to_owned(),
         providers: list,
     })
+}
+
+fn survey(
+    v: &Value,
+    providers: &BTreeMap<AgentId, Provider>,
+    lenses: &[Lens],
+    alien: Option<&Alien>,
+) -> Result<Survey, String> {
+    let m = obj(v, "survey")?;
+    only(
+        m,
+        &["id", "prompt", "providers", "max_claims", "collect"],
+        "survey",
+    )?;
+    let id = string(m, "id")?;
+    AgentId::new(id).map_err(|e| format!("id: {e}"))?;
+    if lenses.iter().any(|l| l.id == id) || alien.is_some_and(|a| a.id == id) {
+        return Err(format!("id: {id:?} is already a lens"));
+    }
+    let list = ids(m, "providers")?;
+    if list.is_empty() {
+        return Err("providers: at least one required".to_owned());
+    }
+    if let Some(p) = list.iter().find(|p| !providers.contains_key(*p)) {
+        return Err(format!("providers: provider {p} is not configured"));
+    }
+    let max_claims = match m.get("max_claims") {
+        None => Survey::MAX_CLAIMS,
+        Some(_) => usize::try_from(uint(m, "max_claims")?)
+            .ok()
+            .filter(|n| (1..=Survey::MAX_CLAIMS_CAP).contains(n))
+            .ok_or_else(|| format!("max_claims: 1 to {} required", Survey::MAX_CLAIMS_CAP))?,
+    };
+    let s = Survey {
+        id: id.to_owned(),
+        prompt: string(m, "prompt")?.to_owned(),
+        providers: list,
+        max_claims,
+        collect: collect(m)?,
+    };
+    match s.brief_providers(providers).is_empty() {
+        true => Err("providers: none can make the tool-less intent-line call".to_owned()),
+        false => Ok(s),
+    }
+}
+
+fn intent(
+    v: &Value,
+    providers: &BTreeMap<AgentId, Provider>,
+    lenses: &[Lens],
+    taken: &[&str],
+) -> Result<Intent, String> {
+    let m = obj(v, "intent")?;
+    only(m, &["id", "prompt", "providers"], "intent")?;
+    let id = string(m, "id")?;
+    AgentId::new(id).map_err(|e| format!("id: {e}"))?;
+    if lenses.iter().any(|l| l.id == id) || taken.contains(&id) {
+        return Err(format!("id: {id:?} is already a lens"));
+    }
+    let list = ids(m, "providers")?;
+    if list.is_empty() {
+        return Err("providers: at least one required".to_owned());
+    }
+    if let Some(p) = list.iter().find(|p| !providers.contains_key(*p)) {
+        return Err(format!("providers: provider {p} is not configured"));
+    }
+    let prompt = string(m, "prompt")?.to_owned();
+    let no_tool_less = list
+        .iter()
+        .find(|p| providers.get(*p).is_some_and(|q| !q.kind.tool_less()));
+    if let Some(p) = no_tool_less {
+        return Err(format!("providers: {p} can't run tool-less"));
+    }
+    Ok(Intent {
+        id: id.to_owned(),
+        prompt,
+        providers: list,
+    })
+}
+
+/// A non-empty argv of non-empty strings with exactly one `{path}` argument.
+fn collect(m: &Map) -> Result<Vec<String>, String> {
+    let argv = strings(m, "collect")?;
+    if argv.is_empty() {
+        return Err("collect: the listing argv is required".to_owned());
+    }
+    if argv.iter().any(|a| a.trim().is_empty()) {
+        return Err("collect: empty argument".to_owned());
+    }
+    match argv.iter().filter(|a| a.contains(Survey::PATH)).count() {
+        1 => Ok(argv),
+        n => Err(format!(
+            "collect: exactly one argument must hold {}, {n} do",
+            Survey::PATH
+        )),
+    }
 }
 
 fn may_post(v: &Value) -> Result<(BTreeSet<DirectionKey>, bool), String> {
@@ -648,6 +897,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn compose_is_off_unless_set_true() {
+        assert!(!LensConfig::parse(STARTER).expect("loads").compose);
+        let with = |v: &str| {
+            STARTER.replacen(
+                r#""lenses": ["#,
+                &format!("\"compose\": {v},\n\"lenses\": ["),
+                1,
+            )
+        };
+        assert!(LensConfig::parse(&with("true")).expect("loads").compose);
+        assert!(!LensConfig::parse(&with("false")).expect("loads").compose);
+        let e = LensConfig::parse(&with("\"yes\"")).expect_err("refused");
+        assert_eq!(e, "compose: true or false");
+    }
+
+    #[test]
     fn the_breaker_defaults_to_observe_and_reads_its_fields() {
         let c = LensConfig::parse(STARTER).expect("loads");
         assert_eq!(c.breaker, Breaker::default());
@@ -675,6 +940,42 @@ pub(crate) mod tests {
         bad(
             r#""breaker": {"windows": 3}"#,
             "breaker: unknown field \"windows\"",
+        );
+    }
+
+    #[test]
+    fn builders_default_and_read_their_fields() {
+        let c = LensConfig::parse(STARTER).expect("loads");
+        assert_eq!(c.builders, Builders::default());
+        let text = STARTER.replacen(
+            r#""lenses": ["#,
+            r#""builders": {"builders_per_claim": 2, "builder_wall_secs": 600},
+      "lenses": ["#,
+            1,
+        );
+        let b = LensConfig::parse(&text).expect("loads").builders;
+        assert_eq!((b.per_claim, b.max_live, b.wall_secs), (2, 3, 600));
+        let bad = |builders: &str, expected: &str| {
+            let text =
+                STARTER.replacen(r#""lenses": ["#, &format!("{builders},\n\"lenses\": ["), 1);
+            let e = LensConfig::parse(&text).expect_err(expected);
+            assert!(e.contains(expected), "{expected:?} not in {e:?}");
+        };
+        bad(
+            r#""builders": {"max_live_builders": 0}"#,
+            "builders.max_live_builders: must be above 0",
+        );
+        bad(
+            r#""builders": {"builders_per_claim": 4294967296}"#,
+            "builders.builders_per_claim: too large",
+        );
+        bad(
+            r#""builders": {"builders_per_claim": "two"}"#,
+            "builders.builders_per_claim: whole number required",
+        );
+        bad(
+            r#""builders": {"per_claim": 1}"#,
+            "builders: unknown field \"per_claim\"",
         );
     }
 
@@ -825,6 +1126,195 @@ pub(crate) mod tests {
             ),
         ] {
             let e = LensConfig::parse(&with_alien(alien)).expect_err(expected);
+            assert!(e.contains(expected), "{expected:?} not in {e:?}");
+        }
+    }
+
+    /// STARTER with a Survey lens added.
+    fn with_survey(survey: &str) -> String {
+        let at = STARTER.rfind(']').expect("lenses end");
+        format!("{}],\n  \"survey\": {survey}\n}}", &STARTER[..at])
+    }
+
+    const COLLECT: &str = r#""collect": ["tools/list-tests", "{path}"]"#;
+
+    #[test]
+    fn the_survey_lens_is_optional_and_defaults_its_cap() {
+        assert_eq!(LensConfig::parse(STARTER).expect("loads").survey, None);
+        let good = format!(
+            r#"{{"id": "survey", "prompt": "lenses/survey.md", "providers": ["local", "codex", "claude"], {COLLECT}}}"#
+        );
+        let c = LensConfig::parse(&with_survey(&good)).expect("loads");
+        let s = c.survey.clone().expect("survey");
+        assert_eq!(s.id, "survey");
+        assert_eq!(s.prompt, "lenses/survey.md");
+        assert_eq!(s.max_claims, Survey::MAX_CLAIMS);
+        let ids: Vec<&str> = s.providers.iter().map(AgentId::as_str).collect();
+        assert_eq!(ids, ["local", "codex", "claude"]);
+        let tools: Vec<AgentId> = s.tool_providers(&c.providers);
+        let tools: Vec<&str> = tools.iter().map(AgentId::as_str).collect();
+        assert_eq!(tools, ["codex", "claude"], "local models take no tool call");
+        let brief: Vec<AgentId> = s.brief_providers(&c.providers);
+        let brief: Vec<&str> = brief.iter().map(AgentId::as_str).collect();
+        assert_eq!(brief, ["local", "claude"], "codex has no tool-less mode");
+        assert_eq!(
+            s.collect_argv("tests/frozen/a.rs"),
+            ["tools/list-tests", "tests/frozen/a.rs"]
+        );
+    }
+
+    #[test]
+    fn max_claims_is_bounded() {
+        for (n, ok) in [
+            (1, true),
+            (Survey::MAX_CLAIMS_CAP, true),
+            (0, false),
+            (51, false),
+        ] {
+            let v = format!(
+                r#"{{"id": "survey", "prompt": "p", "providers": ["claude"], "max_claims": {n}, {COLLECT}}}"#
+            );
+            let got = LensConfig::parse(&with_survey(&v));
+            match ok {
+                true => assert_eq!(got.expect("loads").survey.expect("survey").max_claims, n),
+                false => assert!(got
+                    .expect_err("refused")
+                    .contains("survey.max_claims: 1 to 50")),
+            }
+        }
+    }
+
+    #[test]
+    fn survey_refusals_name_the_field() {
+        for (survey, expected) in [
+            (
+                format!(r#"{{"id": "research", "prompt": "p", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.id: \"research\" is already a lens",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": [], {COLLECT}}}"#),
+                "survey.providers: at least one required",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["gemini"], {COLLECT}}}"#),
+                "survey.providers: provider gemini is not configured",
+            ),
+            (
+                format!(r#"{{"id": "survey", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.prompt: non-empty string required",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "max_claims": "x", {COLLECT}}}"#),
+                "survey.max_claims: whole number required",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"]}"#.to_owned(),
+                "survey.collect: the listing argv is required",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["ls"]}"#.to_owned(),
+                "survey.collect: exactly one argument must hold {path}, 0 do",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["{path}", "{path}"]}"#.to_owned(),
+                "2 do",
+            ),
+            (
+                r#"{"id": "survey", "prompt": "p", "providers": ["codex"], "collect": ["", "{path}"]}"#.to_owned(),
+                "survey.collect: empty argument",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], {COLLECT}}}"#),
+                "survey.providers: none can make the tool-less intent-line call",
+            ),
+            (
+                format!(r#"{{"id": "survey", "prompt": "p", "providers": ["codex"], "domains": ["*"], {COLLECT}}}"#),
+                "survey: unknown field \"domains\"",
+            ),
+        ] {
+            let e = LensConfig::parse(&with_survey(&survey)).expect_err(expected);
+            assert!(e.contains(expected), "{expected:?} not in {e:?}");
+        }
+    }
+
+    #[test]
+    fn the_survey_id_may_not_be_the_alien_id() {
+        let at = STARTER.rfind(']').expect("lenses end");
+        let text = format!(
+            "{}],\n\"alien\": {{\"id\": \"seer\", \"prompt\": \"a\", \"providers\": [\"codex\"]}},\n\"survey\": {{\"id\": \"seer\", \"prompt\": \"s\", \"providers\": [\"codex\"], {COLLECT}}}\n}}",
+            &STARTER[..at]
+        );
+        let e = LensConfig::parse(&text).expect_err("clash");
+        assert!(e.contains("survey.id: \"seer\" is already a lens"), "{e}");
+    }
+
+    /// STARTER with an Intent lens and the given extra top-level entries.
+    fn with_intent(intent: &str, extra: &str) -> String {
+        let at = STARTER.rfind(']').expect("lenses end");
+        format!("{}],\n{extra}\"intent\": {intent}\n}}", &STARTER[..at])
+    }
+
+    #[test]
+    fn the_intent_lens_is_optional_and_checked() {
+        assert_eq!(LensConfig::parse(STARTER).expect("loads").intent, None);
+        let good =
+            r#"{"id": "intent", "prompt": "lenses/intent.md", "providers": ["local", "claude"]}"#;
+        let i = LensConfig::parse(&with_intent(good, ""))
+            .expect("loads")
+            .intent
+            .expect("intent");
+        assert_eq!(
+            (i.id.as_str(), i.prompt.as_str()),
+            ("intent", "lenses/intent.md")
+        );
+        let ids: Vec<&str> = i.providers.iter().map(AgentId::as_str).collect();
+        assert_eq!(ids, ["local", "claude"], "any kind that can run tool-less");
+        let survey = format!(
+            r#""survey": {{"id": "seer", "prompt": "s", "providers": ["local"], {COLLECT}}},"#
+        );
+        for (intent, extra, expected) in [
+            (
+                r#"{"id": "research", "prompt": "p", "providers": ["codex"]}"#,
+                "",
+                "intent.id: \"research\" is already a lens",
+            ),
+            (
+                r#"{"id": "seer", "prompt": "p", "providers": ["codex"]}"#,
+                survey.as_str(),
+                "intent.id: \"seer\" is already a lens",
+            ),
+            (
+                r#"{"id": "seer", "prompt": "p", "providers": ["codex"]}"#,
+                r#""alien": {"id": "seer", "prompt": "a", "providers": ["codex"]},"#,
+                "intent.id: \"seer\" is already a lens",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": []}"#,
+                "",
+                "intent.providers: at least one required",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["gemini"]}"#,
+                "",
+                "provider gemini is not configured",
+            ),
+            (
+                r#"{"id": "intent", "providers": ["codex"]}"#,
+                "",
+                "intent.prompt: non-empty string required",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["codex"], "tools": "read-only"}"#,
+                "",
+                "intent: unknown field \"tools\"",
+            ),
+            (
+                r#"{"id": "intent", "prompt": "p", "providers": ["local", "codex"]}"#,
+                "",
+                "intent.providers: codex can't run tool-less",
+            ),
+        ] {
+            let e = LensConfig::parse(&with_intent(intent, extra)).expect_err(expected);
             assert!(e.contains(expected), "{expected:?} not in {e:?}");
         }
     }

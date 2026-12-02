@@ -32,6 +32,10 @@ fn samples(method: &Method) -> Vec<(&'static str, Value)> {
             "side" => (p.name, Value::Text("right".into())),
             "axis" => (p.name, Value::Text("rows".into())),
             "toward" => (p.name, Value::Text("next".into())),
+            "to" => (p.name, Value::Text("top".into())),
+            // Percents of a window, as a float takes them.
+            "x" | "y" => (p.name, Value::Lines(10)),
+            "width" | "height" => (p.name, Value::Lines(40)),
             // A number, but a share from 1 to 99.
             "percent" => (p.name, Value::Lines(30)),
             // Text, but a colour.
@@ -97,11 +101,14 @@ fn catalog_covers_each_request_type_once() {
     // SelectWindow, 0x18 ReloadConfig, 0x19 to 0x1d the layout edits,
     // 0x1e and 0x1f focus, 0x20 NameSession. 0x21 to 0x23, the leases, and
     // 0x24 Shutdown (`rusty-mux-ctl server stop`) are not agent methods;
-    // 0x25 and 0x26, the session share (C14), are.
+    // 0x25 and 0x26, the session share (C14), are; so are 0x2e and 0x2f,
+    // the floats (C42), and 0x31 to 0x34, the archive (C84).
     let expected = (0x02..=0x14)
         .filter(|t| ![0x0d, 0x0f, 0x10].contains(t))
         .chain(0x16..=0x20)
-        .chain(0x25..=0x26);
+        .chain(0x25..=0x26)
+        .chain(0x2e..=0x2f)
+        .chain(0x31..=0x34);
     assert_eq!(unique, expected.collect());
     assert!(block.iter().all(|m| ty(m) == 0x0f));
     assert_eq!(renames.len(), 4);
@@ -125,13 +132,24 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             "terminal.status",
             "terminal.process",
             "terminal.size",
+            "terminal.list-dir",
+            "terminal.upload",
+            "terminal.download",
+            "terminal.workspace-list",
+            "terminal.workspace-stat",
+            "terminal.workspace-touched",
+            "terminal.workspace-touched-by",
             "terminal.reset",
             "terminal.set-theme",
             "terminal.modes",
             "terminal.clear",
             "terminal.shell",
             "terminal.report-status",
-            "terminal.history"
+            "terminal.history",
+            "terminal.prompts",
+            "terminal.find",
+            "terminal.ports",
+            "terminal.rerun"
         ]
     );
     let control = ["terminal.size", "terminal.reset", "terminal.set-theme"];
@@ -145,6 +163,21 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             (_, _, "terminal.shell") => Features::BLOCK_CALL.union(Features::TERMINAL_SHELL),
             (_, _, "terminal.report-status") => Features::BLOCK_CALL.union(Features::AGENT_STATUS),
             (_, _, "terminal.history") => Features::BLOCK_CALL.union(Features::TERMINAL_HISTORY),
+            (_, _, "terminal.prompts" | "terminal.find") => {
+                Features::BLOCK_CALL.union(Features::TERMINAL_FIND)
+            }
+            (_, _, "terminal.ports") => Features::BLOCK_CALL.union(Features::PORTS),
+            (_, _, "terminal.download") => Features::BLOCK_CALL.union(Features::DOWNLOAD),
+            (_, _, "terminal.upload") => Features::BLOCK_CALL.union(Features::UPLOAD),
+            (_, _, "terminal.workspace-list") => Features::BLOCK_CALL.union(Features::WORKSPACE),
+            (_, _, "terminal.rerun") => Features::BLOCK_CALL.union(Features::HOLD),
+            (_, _, "terminal.workspace-stat" | "terminal.workspace-touched") => {
+                Features::BLOCK_CALL.union(Features::WORKSPACE_STATUS)
+            }
+            (_, _, "terminal.workspace-touched-by") => {
+                Features::BLOCK_CALL.union(Features::WORKSPACE_ATTRIBUTION)
+            }
+            (_, _, "terminal.list-dir") => Features::BLOCK_CALL.union(Features::DIR_LISTING),
             _ => Features::BLOCK_CALL,
         };
         assert_eq!(method.needs, needs, "{name}");
@@ -153,6 +186,7 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             "terminal.reset"
             | "terminal.set-theme"
             | "terminal.clear"
+            | "terminal.rerun"
             | "terminal.report-status" => Returns::Nothing,
             _ => Returns::Text,
         };
@@ -201,7 +235,8 @@ fn only_create_methods_return_an_id() {
         let creates = matches!(method.returns, Returns::Created(_));
         assert_eq!(
             creates,
-            method.name.starts_with("create-") || method.name == "split-block",
+            method.name.starts_with("create-")
+                || matches!(method.name, "split-block" | "archive-replay"),
             "{}",
             method.name
         );
@@ -255,6 +290,13 @@ fn methods_need_the_features_their_messages_are_gated_by() {
     }
     for name in ["focus-block", "move-focus"] {
         assert_eq!(needs(name), Features::FOCUS, "{name}");
+    }
+    for name in ["place-float", "stack-float"] {
+        assert_eq!(
+            needs(name),
+            Features::FLOATS.union(Features::LAYOUT_EDIT),
+            "{name}"
+        );
     }
     assert_eq!(needs("reload-config"), Features::CONFIG_RELOAD);
     assert_eq!(needs("name-session"), Features::NAME_SESSION);
@@ -318,9 +360,17 @@ fn optional_parameters_add_their_features_only_when_given() {
             "arg",
             "cwd",
             "beside",
+            "card",
+            "label",
+            "why",
+            "card",
+            "before",
             "trim",
             "unwrap",
             "vt",
+            "path",
+            "done",
+            "path",
             "foreground",
             "background",
             "cursor",
@@ -332,7 +382,8 @@ fn optional_parameters_add_their_features_only_when_given() {
             "skip",
             "trim",
             "unwrap",
-            "vt"
+            "vt",
+            "limit"
         ]
     );
     let history = method("terminal.history").expect("history");

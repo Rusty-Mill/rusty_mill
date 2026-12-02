@@ -14,6 +14,8 @@
 //!   saved, a board that refused a post, a lens with no prefix. An
 //!   experiment stop only drops that job: free providers go on.
 //! - A proposal slot that no cleared provider can serve is settled.
+//! - The run [`Policy`] picks which scheduled jobs run, and in what order;
+//!   a shadow policy's pick for the same jobs is reported, not run (#596).
 
 use std::collections::BTreeMap;
 
@@ -23,12 +25,16 @@ use rusty_bbp::{Direction, MsgId};
 
 use crate::call::{call, Ctx, End, Models};
 use crate::card::Card;
-use crate::config::LensConfig;
-use crate::context::{Line, Parts, Phase};
+use crate::class::DataClass;
+use crate::compose::{domain_set, Plan};
+use crate::config::{LensConfig, Provider};
+use crate::context::{Frame, Line, Parts, Phase, Prefix};
 use crate::meter::Stop;
+use crate::policy::Policy;
 use crate::post::Post;
 use crate::record::Review;
 use crate::schedule::{schedule, Job, JobKey, Skipped, Slot, State};
+use crate::taint;
 
 /// Where answers go: the shared board.
 pub trait Board {
@@ -63,6 +69,14 @@ impl PostError {
     }
 }
 
+/// One lens's composed prefixes (#723): its frame, and a plan per claim
+/// domain set ([`domain_set`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Composing {
+    pub frame: Frame,
+    pub plans: BTreeMap<Vec<String>, Plan>,
+}
+
 /// What the shell read for this round.
 #[derive(Debug, Clone, Copy)]
 pub struct View<'a> {
@@ -71,9 +85,19 @@ pub struct View<'a> {
     pub lines: &'a [Line],
     /// Each lens's prefix ([`crate::context::prefix`]), by lens id.
     pub prefixes: &'a BTreeMap<String, String>,
+    /// #723 composed prefixes, by lens id: a job whose claim's domain set
+    /// has a plan uses it, fitted to each provider, instead of its flat
+    /// prefix. Empty when composition is off.
+    pub composed: &'a BTreeMap<String, Composing>,
     /// Each lens's track-record line, by lens id; a lens without one gets
     /// none.
     pub records: &'a BTreeMap<String, String>,
+}
+
+/// The policy a round runs, and one it only reports (#596 Phase A).
+pub struct Policies<'a> {
+    pub run: &'a mut dyn Policy,
+    pub shadow: Option<&'a mut dyn Policy>,
 }
 
 /// Why a round ended early. Nothing is recorded for the job it ended on.
@@ -99,6 +123,13 @@ pub struct Report {
     pub skipped: Vec<Skipped>,
     /// Blind review jobs that ended, for the track record (#599).
     pub reviews: Vec<Review>,
+    /// Each post that landed, with the class of the context its lens was
+    /// shown (#598 taint): the shell raises its taint table by these.
+    pub taints: Vec<(MsgId, DataClass)>,
+    /// Composed sections left out to fit a provider's window (#723).
+    pub trimmed: Vec<(JobKey, AgentId, Vec<String>)>,
+    /// The jobs the shadow policy would have run, in its order (#596).
+    pub shadow: Option<Vec<JobKey>>,
     pub halt: Option<Halt>,
 }
 
@@ -106,9 +137,15 @@ pub struct Report {
 pub type Ahead<'a> = &'a mut dyn FnMut(&Review) -> Result<(), String>;
 
 /// Run one round over `view`, updating `state` and the meter in `ctx`.
+/// `policies.run` picks which scheduled jobs run; `policies.shadow`'s pick
+/// is only reported.
+// Each argument is a distinct port or input; bundling them would only
+// rename the list.
+#[allow(clippy::too_many_arguments)]
 pub fn round(
     config: &LensConfig,
     view: &View<'_>,
+    policies: Policies<'_>,
     state: &mut State,
     ctx: Ctx<'_>,
     models: &mut dyn Models,
@@ -125,15 +162,30 @@ pub fn round(
     for s in &skipped {
         state.unservable(s);
     }
+    let shadow = policies.shadow.map(|p| {
+        keys(only_scheduled(
+            &jobs,
+            p.pick(view.cards, state, jobs.clone()),
+        ))
+    });
+    let jobs = only_scheduled(&jobs, policies.run.pick(view.cards, state, jobs.clone()));
     let by_id: BTreeMap<MsgId, &Card> = view.cards.iter().map(|c| (c.id, c)).collect();
-    let mut ran = Vec::new();
-    let mut reviews = Vec::new();
+    let mut out = Report {
+        ran: Vec::new(),
+        skipped,
+        reviews: Vec::new(),
+        taints: Vec::new(),
+        trimmed: Vec::new(),
+        shadow,
+        halt: None,
+    };
     for job in &jobs {
         let Some(card) = by_id.get(&job.key.claim) else {
             continue;
         };
-        let Some(prefix) = view.prefixes.get(&job.key.lens) else {
-            return report(ran, skipped, reviews, Halt::NoPrefix(job.key.lens.clone()));
+        let Some(prefix) = prefix_for(view, &job.key.lens, card) else {
+            out.halt = Some(Halt::NoPrefix(job.key.lens.clone()));
+            return out;
         };
         let lens = rusty_bbp::PrincipalId(job.key.lens.clone());
         let parts = Parts {
@@ -153,34 +205,65 @@ pub fn round(
             save: &mut *save,
         };
         let called = call(job, &parts, ctx, models);
-        let (row, halted) = settle(job, card, &called.end, state, board, &mut *ahead);
-        reviews.extend(row);
+        out.trimmed.extend(
+            called
+                .trimmed
+                .iter()
+                .map(|(id, d)| (job.key.clone(), *id, d.clone())),
+        );
+        let (row, halted, landed) = settle(job, card, &called.end, state, board, &mut *ahead);
+        let class = seen(&parts, &called.end, providers);
+        out.taints.extend(landed.into_iter().map(|id| (id, class)));
+        out.reviews.extend(row);
         let halt = halted.or_else(|| called.unsaved.clone().map(Halt::Unsaved));
-        ran.push((job.key.clone(), called.end));
-        if let Some(h) = halt {
-            return report(ran, skipped, reviews, h);
+        out.ran.push((job.key.clone(), called.end));
+        if halt.is_some() {
+            out.halt = halt;
+            return out;
         }
     }
-    Report {
-        ran,
-        skipped,
-        reviews,
-        halt: None,
-    }
+    out
 }
 
-fn report(
-    ran: Vec<(JobKey, End)>,
-    skipped: Vec<Skipped>,
-    reviews: Vec<Review>,
-    halt: Halt,
-) -> Report {
-    Report {
-        ran,
-        skipped,
-        reviews,
-        halt: Some(halt),
-    }
+/// The scheduler's own job for each picked key, in the policy's order and
+/// each once. Only the key of a pick is read, so a policy cannot make a
+/// job the rules did not, nor change one they did (its phase, providers,
+/// tools, allowed posts or suffix).
+fn only_scheduled(scheduled: &[Job], picked: Vec<Job>) -> Vec<Job> {
+    let mut by_key: BTreeMap<&JobKey, &Job> = scheduled.iter().map(|j| (&j.key, j)).collect();
+    picked
+        .iter()
+        .filter_map(|p| by_key.remove(&p.key))
+        .cloned()
+        .collect()
+}
+
+fn keys(jobs: Vec<Job>) -> Vec<JobKey> {
+    jobs.into_iter().map(|j| j.key).collect()
+}
+
+/// The prefix a job on `card` uses: composed for its domains, else flat.
+fn prefix_for<'v>(view: &View<'v>, lens: &str, card: &Card) -> Option<Prefix<'v>> {
+    let composed = view.composed.get(lens).and_then(|c| {
+        let plan = c.plans.get(&domain_set(&card.domains))?;
+        Some(Prefix::Composed {
+            frame: &c.frame,
+            plan,
+        })
+    });
+    composed.or_else(|| view.prefixes.get(lens).map(|p| Prefix::Flat(p)))
+}
+
+/// The highest class the answering provider could have been shown: the
+/// taint of everything it posted. A provider not in the config (never the
+/// case for an answer) is taken as cleared for everything, so the taint
+/// may overstate, never understate.
+fn seen(parts: &Parts<'_>, end: &End, providers: &BTreeMap<AgentId, Provider>) -> DataClass {
+    let clearance = match end {
+        End::Answered { provider, .. } => providers.get(provider).map(|p| p.max_class),
+        _ => None,
+    };
+    taint::of_context(parts, clearance.unwrap_or(DataClass::Sensitive))
 }
 
 /// The track-record row of a blind review job that ended with `items`
@@ -214,12 +297,12 @@ fn settle(
     state: &mut State,
     board: &mut dyn Board,
     ahead: Ahead<'_>,
-) -> (Option<Review>, Option<Halt>) {
+) -> (Option<Review>, Option<Halt>, Vec<MsgId>) {
     match end {
         End::Answered { provider, posts } => {
             if let Err(e) = write_ahead(job, ahead) {
                 state.abandon(job);
-                return (None, Some(Halt::Unsaved(e)));
+                return (None, Some(Halt::Unsaved(e)), Vec::new());
             }
             let ids = match post(board, &job.key.lens, posts) {
                 Ok(ids) => ids,
@@ -229,33 +312,33 @@ fn settle(
             if let (Slot::Review | Slot::LookHarder, Some(q)) = (job.key.slot, card.answers) {
                 state.attacked(q, card.id, card.epoch);
             }
-            (review(job, ids), None)
+            (review(job, ids.clone()), None, ids)
         }
         End::Failed { error, .. } => {
             state.failed(job);
             if !matches!(error, ClassifiedError::Permanent(_)) {
-                return (None, None);
+                return (None, None, Vec::new());
             }
             if let Err(e) = write_ahead(job, ahead) {
-                return (None, Some(Halt::Unsaved(e)));
+                return (None, Some(Halt::Unsaved(e)), Vec::new());
             }
-            (review(job, Vec::new()), None)
+            (review(job, Vec::new()), None, Vec::new())
         }
         End::Exhausted => {
             state.failed(job);
-            (None, None)
+            (None, None, Vec::new())
         }
         End::Stopped(Stop::Experiment) => {
             state.abandon(job);
-            (None, None)
+            (None, None, Vec::new())
         }
         End::Stopped(stop) => {
             state.abandon(job);
-            (None, Some(Halt::Task(*stop)))
+            (None, Some(Halt::Task(*stop)), Vec::new())
         }
         End::Unsaved(e) => {
             state.abandon(job);
-            (None, Some(Halt::Unsaved(e.clone())))
+            (None, Some(Halt::Unsaved(e.clone())), Vec::new())
         }
     }
 }
@@ -272,22 +355,23 @@ fn partial(
     posts: &[Post],
     e: PostError,
     state: &mut State,
-) -> (Option<Review>, Option<Halt>) {
+) -> (Option<Review>, Option<Halt>, Vec<MsgId>) {
     let halt = Some(Halt::Board(e.error));
     if e.posted.is_empty() && !e.unsure {
         state.abandon(job);
-        return (None, halt);
+        return (None, halt, Vec::new());
     }
     let landed = &posts[..e.posted.len().min(posts.len())];
     state.answered(job, provider, landed.len(), counters(landed));
     if let (Slot::Review | Slot::LookHarder, Some(q)) = (job.key.slot, card.answers) {
         state.attacked(q, card.id, card.epoch);
     }
-    let row = review(job, e.posted).map(|r| Review {
+    let landed = e.posted;
+    let row = review(job, landed.clone()).map(|r| Review {
         unsure: e.unsure,
         ..r
     });
-    (row, halt)
+    (row, halt, landed)
 }
 
 /// Save a blind review's row `pending` before anything else of the
@@ -338,6 +422,7 @@ mod tests {
     use crate::config::tests::STARTER;
     use crate::config::Tools;
     use crate::meter::{Ceilings, Meter};
+    use crate::policy::{EventDriven, ValueDriven};
     use crate::port::{Answer, Model, Question, Reply, Usage};
 
     const USD: u64 = 1_000_000;
@@ -454,16 +539,40 @@ mod tests {
     }
 
     fn go(cards: &[Card], state: State, task_calls: u32, echo: Echo, board: Posted) -> Out {
-        go_with(cards, state, task_calls, echo, board, &prefixes())
+        go_with(
+            cards,
+            state,
+            task_calls,
+            echo,
+            board,
+            &prefixes(),
+            &BTreeMap::new(),
+        )
     }
 
     fn go_with(
         cards: &[Card],
-        mut state: State,
+        state: State,
         task_calls: u32,
-        mut echo: Echo,
-        mut board: Posted,
+        echo: Echo,
+        board: Posted,
         prefixes: &BTreeMap<String, String>,
+        composed: &BTreeMap<String, Composing>,
+    ) -> Out {
+        let setup = (state, task_calls, echo, board);
+        let policies = Policies {
+            run: &mut EventDriven,
+            shadow: None,
+        };
+        go_policies(cards, setup, prefixes, composed, policies)
+    }
+
+    fn go_policies(
+        cards: &[Card],
+        (mut state, task_calls, mut echo, mut board): (State, u32, Echo, Posted),
+        prefixes: &BTreeMap<String, String>,
+        composed: &BTreeMap<String, Composing>,
+        policies: Policies<'_>,
     ) -> Out {
         let cfg = config();
         let ceilings = Ceilings {
@@ -477,6 +586,7 @@ mod tests {
             cards,
             lines: &[],
             prefixes,
+            composed,
             records: &records,
         };
         let ctx = Ctx {
@@ -497,6 +607,7 @@ mod tests {
         let report = round(
             &cfg,
             &view,
+            policies,
             &mut state,
             ctx,
             &mut echo,
@@ -515,6 +626,75 @@ mod tests {
 
     fn lenses_of<'a>(it: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
         it.collect()
+    }
+
+    #[test]
+    fn each_landed_post_is_tainted_by_what_its_provider_could_see() {
+        let cfg = config();
+        let mut meter = Meter::new(cfg.ceilings, 0);
+        let lines = [Line {
+            text: "real rows were read".to_owned(),
+            class: DataClass::Sensitive,
+        }];
+        let records = BTreeMap::new();
+        let prefixes = prefixes();
+        let view = View {
+            cards: &[plain(7)],
+            lines: &lines,
+            prefixes: &prefixes,
+            composed: &BTreeMap::new(),
+            records: &records,
+        };
+        let ctx = Ctx {
+            task: "task-1",
+            providers: &cfg.providers,
+            meter: &mut meter,
+            save: &mut |_| Ok(()),
+        };
+        let mut board = Posted::default();
+        let report = round(
+            &cfg,
+            &view,
+            Policies {
+                run: &mut EventDriven,
+                shadow: None,
+            },
+            &mut State::default(),
+            ctx,
+            &mut Echo::new(Ok(vec![counter(7)])),
+            &mut board,
+            &mut |_| Ok(()),
+        );
+        assert_eq!(report.halt, None);
+        // Posts land as 100, 101, ... in the board's order; operator's first
+        // provider is `local` (cleared for sensitive), the others are cloud.
+        let by_lens: BTreeMap<&str, DataClass> = board
+            .posts
+            .iter()
+            .zip(&report.taints)
+            .map(|((lens, _), (_, class))| (lens.as_str(), *class))
+            .collect();
+        assert_eq!(by_lens["operator"], DataClass::Sensitive);
+        assert_eq!(by_lens["adversary"], DataClass::Internal);
+        assert_eq!(by_lens["research"], DataClass::Internal);
+        let ids: Vec<u64> = report.taints.iter().map(|(m, _)| m.0).collect();
+        assert_eq!(ids, [100, 101, 102]);
+    }
+
+    #[test]
+    fn a_post_that_landed_before_a_refusal_is_tainted_too() {
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7), counter(7)])),
+            Posted {
+                refuse_after: Some(1),
+                ..Posted::default()
+            },
+        );
+        assert!(matches!(out.report.halt, Some(Halt::Board(_))));
+        assert_eq!(out.report.taints, [(MsgId(100), DataClass::Internal)]);
     }
 
     #[test]
@@ -772,6 +952,70 @@ mod tests {
     }
 
     #[test]
+    fn a_composed_prefix_replaces_the_flat_one_for_its_domains() {
+        let mut rust = plain(7);
+        rust.domains = vec!["rust".to_owned(), "cli".to_owned()];
+        let mut term = plain(8);
+        term.domains = vec!["terminal".to_owned()];
+        let (sel, _) = crate::compose::select(
+            &BTreeMap::from([(
+                "rust".to_owned(),
+                crate::compose::Packs {
+                    knowledge: vec!["k/rust.md".to_owned()],
+                    standards: vec![],
+                },
+            )]),
+            &["rust".to_owned()],
+        );
+        let texts = BTreeMap::from([(
+            "k/rust.md".to_owned(),
+            crate::compose::Text::Loaded("RUST PACK".to_owned()),
+        )]);
+        let composed: BTreeMap<String, Composing> = LENSES
+            .iter()
+            .map(|l| {
+                let domains = ["rust".to_owned(), "cli".to_owned(), "rust".to_owned()];
+                let plan = Plan::new(l, None, &sel, &texts, crate::compose::Limits::default())
+                    .expect("plans");
+                let composing = Composing {
+                    frame: Frame::new("intent", "rules"),
+                    plans: BTreeMap::from([(domain_set(&domains), plan)]),
+                };
+                ((*l).to_owned(), composing)
+            })
+            .collect();
+        let out = go_with(
+            &[rust, term],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![])),
+            Posted::default(),
+            &prefixes(),
+            &composed,
+        );
+        let asked = |claim: &str| {
+            out.echo
+                .asked
+                .iter()
+                .filter(|(_, _, q)| q.body.contains(claim))
+                .map(|(_, _, q)| q.prefix.contains("RUST PACK"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(out.echo.asked.len(), 6);
+        assert_eq!(asked("domains: rust").len(), 3);
+        assert_eq!(asked("domains: terminal").len(), 3);
+        assert!(
+            asked("domains: rust").iter().all(|r| *r),
+            "rust claim gets the pack"
+        );
+        assert!(
+            asked("domains: terminal").iter().all(|r| !*r),
+            "terminal claim stays flat"
+        );
+        assert!(out.report.trimmed.is_empty(), "everything fit");
+    }
+
+    #[test]
     fn a_lens_without_a_prefix_ends_the_round() {
         let out = go_with(
             &[plain(7)],
@@ -779,6 +1023,7 @@ mod tests {
             400,
             Echo::new(Ok(vec![])),
             Posted::default(),
+            &BTreeMap::new(),
             &BTreeMap::new(),
         );
         assert!(matches!(out.report.halt, Some(Halt::NoPrefix(_))));
@@ -811,5 +1056,129 @@ mod tests {
         let attacks = &out.state.questions[&MsgId(3)].attacks;
         assert!(attacks[&MsgId(10)].passes > 0);
         assert_eq!(attacks[&MsgId(10)], attacks[&MsgId(11)]);
+    }
+
+    #[test]
+    fn the_run_policy_picks_and_the_shadow_is_only_reported() {
+        let mut low = plain(7);
+        low.stakes = rusty_bbp::Stakes::Low;
+        let cards = [low, plain(8)];
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let policies = Policies {
+            run: &mut value,
+            shadow: Some(&mut EventDriven),
+        };
+        let out = go_policies(
+            &cards,
+            (
+                State::default(),
+                400,
+                Echo::new(Ok(vec![])),
+                Posted::default(),
+            ),
+            &prefixes(),
+            &BTreeMap::new(),
+            policies,
+        );
+        assert!(!out.report.ran.is_empty());
+        assert!(out.report.ran.iter().all(|(k, _)| k.claim == MsgId(8)));
+        let shadow = out.report.shadow.expect("a shadow pick");
+        assert!(shadow.iter().any(|k| k.claim == MsgId(7)));
+        assert!(shadow.len() > out.report.ran.len());
+    }
+
+    #[test]
+    fn no_shadow_reports_none() {
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![])),
+            Posted::default(),
+        );
+        assert_eq!(out.report.shadow, None);
+    }
+
+    /// Returns every job tampered with, reversed, with a duplicate and an
+    /// unknown key added.
+    struct Tamper;
+
+    impl Policy for Tamper {
+        fn pick(&mut self, _: &[Card], _: &State, jobs: Vec<Job>) -> Vec<Job> {
+            let mut out: Vec<Job> = jobs
+                .into_iter()
+                .rev()
+                .map(|mut j| {
+                    j.phase = crate::context::Phase::Informed;
+                    j.tools = Tools::ReadOnly;
+                    j.allowed = crate::post::Allowed {
+                        evidence: None,
+                        claims: None,
+                    };
+                    j.providers.clear();
+                    j.suffix = Some("tampered");
+                    j
+                })
+                .collect();
+            if let Some(first) = out.first().cloned() {
+                out.push(first.clone());
+                let mut unknown = first;
+                unknown.key.claim = MsgId(99);
+                out.push(unknown);
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_pick_keeps_only_the_schedulers_jobs() {
+        let cfg = config();
+        let cards = [plain(7)];
+        let scheduled = schedule(&cfg, &cards, &State::default()).0;
+        assert!(scheduled.len() > 1);
+        let picked = Tamper.pick(&cards, &State::default(), scheduled.clone());
+        let kept = only_scheduled(&scheduled, picked);
+        let mut want = scheduled.clone();
+        want.reverse();
+        assert_eq!(kept, want, "scheduler's jobs, policy's order, once each");
+    }
+
+    #[test]
+    fn a_tampering_policy_runs_and_shadows_only_scheduled_jobs() {
+        let cards = [plain(7)];
+        let scheduled = schedule(&config(), &cards, &State::default()).0;
+        let mut shadow = Tamper;
+        let policies = Policies {
+            run: &mut Tamper,
+            shadow: Some(&mut shadow),
+        };
+        let out = go_policies(
+            &cards,
+            (
+                State::default(),
+                400,
+                Echo::new(Ok(vec![])),
+                Posted::default(),
+            ),
+            &prefixes(),
+            &BTreeMap::new(),
+            policies,
+        );
+        let mut want: Vec<JobKey> = scheduled.iter().map(|j| j.key.clone()).collect();
+        want.reverse();
+        let ran: Vec<JobKey> = out.report.ran.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(ran, want);
+        assert_eq!(out.report.shadow, Some(want));
+        assert_eq!(out.echo.asked.len(), scheduled.len());
+        for (agent, tools, q) in &out.echo.asked {
+            assert!(!q.body.contains("tampered"));
+            let job = scheduled
+                .iter()
+                .find(|j| q.prefix.contains(&format!("\n{}\n", j.key.lens)))
+                .expect("a scheduled lens");
+            assert!(job.providers.contains(agent));
+            assert_eq!(*tools, job.tools);
+            assert_eq!(q.shape, crate::port::Shape::Posts(job.allowed.clone()));
+        }
     }
 }

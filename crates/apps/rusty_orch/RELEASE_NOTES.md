@@ -4,6 +4,236 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## seal core
+**2026-11-30**
+
+- The checks behind the coming `rusty_orch lens seal`: whether every
+  intent line has accepted tests, which diffs make up the seed commit,
+  and which collected test proves which claim. Nothing runs them yet.
+- Known limitations: no command yet; it waits on how orch reads a
+  task's protected paths (Q87).
+
+## lens intent
+**2026-11-30**
+
+- `rusty_orch lens intent` suggests which claims and domains a draft
+  intent revision affects and prints the `bbp human ... intent` command
+  for Nano to run or edit. It posts nothing.
+- Known limitations: the suggestion is not shown in the Mill Board inbox
+  (Q71); the Intent prompt ships in a later slice.
+
+---
+
+## Survey pass in lens run
+**2026-12-01**
+
+- With a `survey` entry in the lens config, `lens run` first seeds one
+  claim per intent line not seeded yet, asking only models that run with
+  no tools.
+- Known limitations: the claims on what the base code already does are
+  held, because cloud models may read only a filtered copy of the code and
+  that copy doesn't exist yet. `--baseline` is typed by the operator until
+  BBP can report it; the Survey prompt ships in a later slice.
+
+---
+
+## The jail can be limited to the gateway
+**2026-11-30**
+
+- `jail.json` can now name a gateway (`net`). The agent then gets a network
+  of its own whose only way out is one port that leads to the gateway.
+- orch doesn't use it yet: builders keep their internet access until the
+  model route through the gateway lands.
+
+---
+
+## Survey lens config and core
+**2026-11-30**
+
+- The lens config takes an optional `survey` entry, and `orch-lens` can
+  list a frozen intent's lines and turn a Survey reply into seed claims,
+  one per intent line plus a capped number about the base code.
+- Known limitations: `lens run` does not run the Survey pass yet; that is
+  the next slice.
+
+---
+
+## The jailed agent gets its own process tree
+**2026-11-30**
+
+- The agent now runs as PID 2 in its own PID namespace, under a small
+  init that cleans up after it. Its process IDs are its own, but `/proc`
+  is still the host's, so a jail that lists `/proc` as a root shows host
+  processes there.
+- `term`, Ctrl-C and hang-ups still reach the agent, and its exit status
+  comes back to the mux as before.
+
+---
+
+## The agent jail shows only its own roots
+**2026-11-30**
+
+- `lel-jail` now runs the agent in its own user, mount, IPC and UTS
+  namespaces. Inside, only the jail's roots exist: the mux socket, the
+  token file and orch's signing key are absent, not just refused.
+- A root swapped after its check refuses the launch.
+- The host must allow unprivileged user namespaces, or `lel-jail` refuses
+  to start (exit 125).
+
+---
+
+## Lessons from claims tasks
+**2026-11-30**
+
+- `rusty_orch lessons` writes a remind-me `learning` for each candidate the
+  drop line dropped on executed counter evidence, each candidate dropped by
+  a human `choose`, and each accepted claim whose merge was reverted within
+  14 days. Each lesson is written once, even across a crash.
+- Known limitations: remind-me must be reached over http on a loopback
+  address (no TLS yet, Q76). Running it against the live remind-me is a
+  separate step that waits on Nano. The research lens doesn't cite lessons
+  yet (Q75).
+
+---
+
+## Builder sessions revoke their token when they end
+**2026-11-28**
+
+- When a builder session ends, orch adds its token's `jti` and expiry to
+  `<state>/tokens/revoked.jsonl`. A gateway with `lelPolicy.revoked` pointed
+  at that file refuses the token from then on and closes its sessions.
+- Only the `jti` and expiry are written, never the token.
+
+---
+
+## Builder sessions carry a gateway token
+**2026-11-28**
+
+- `rusty_orch builder run` takes `--token-key`, `--token-kid` and
+  `--lens-policy` together. orch then signs a token scoped to the
+  session's board, claim and lens, and the jail hands it to the agent.
+  Without the flags, nothing changes.
+- The agent doesn't use the token yet: that needs the gateway route
+  (#1412) and revocation, which waits on Nano.
+
+---
+
+## Token mint for jailed agents
+**2026-11-28**
+
+- `orch-token` mints the short-lived token a jailed agent will carry to
+  the gateway: scoped to one project, claim and lens, signed ES256, and
+  checked by the gateway against a JWKS file. It also gives the public
+  key entry for that file.
+- Nothing uses it yet. Writing the token into the jail comes next;
+  revoking tokens early waits on Nano's approval of a gateway setting.
+
+---
+
+## Sandbox fs/shell server
+**2026-11-27**
+
+- `orch-fs-shell` gives a builder with no shell of its own (an API-only
+  model) files and commands in its session's worktree, over MCP: read,
+  list, stat, write and exec. A critic gets the same minus write.
+- It sandboxes nothing itself. A critic's commands still run with full
+  rights and can write files, so a read-only critic needs the jail around
+  it, and that isn't wired yet.
+- It refuses any path that leads outside the worktree, including through a
+  symlink, and caps each output at 1 MiB and each command at 10 minutes.
+- The gateway doesn't start it yet; that wiring needs one more setting.
+
+## Canary on the released ref
+**2026-11-27**
+
+- `rusty_orch watch` now re-runs each app's test profile on the commit it
+  shipped from. A red run becomes one claim on the app's maintenance task;
+  a newer red release replaces it. A green run posts nothing.
+- It calls no model, so it costs nothing.
+
+## `lens why`: which lens posted what
+**2026-11-27**
+
+- `rusty_orch lens why` prints one claim's history from `bbp why`, and marks
+  each evidence post a lens made with the job behind it: the lens, the
+  epoch, whether it was a look-harder pass, and whether its post is unsure.
+- It doesn't show the model or the cost yet: neither is stored per job
+  (open question Q67).
+
+## Owned BBP gates
+**2026-11-25**
+
+- A BBP config can set `gates: scratch` for a sandbox or evidence goal. Its
+  tasks then take plain gate answers, provided the operator has listed the
+  repo. Every other goal opens owned tasks, which need a signed approval
+  from Mill Board.
+
+## Builders tested end to end in CI
+**2026-11-25**
+
+- CI now runs a builder for real: a mux server, the jail and the BBP host,
+  with a scripted stand-in for the Claude agent, so no model is called.
+- It checks the jail holds (no way to the mux, nothing writable outside
+  the worktree), that a restarted mux aborts the session without charging
+  anything, and that a builder whose orch dies is still stopped on time.
+
+## One builder, end to end
+**2026-11-25**
+
+- `rusty_orch builder run` runs one Claude builder on one design claim:
+  it makes the worktree, opens the cgroup, takes a slot, launches the
+  jailed agent in a mux block, runs one turn, and stops it cleanly.
+- The builder's work is posted as a candidate only when it says it is
+  done (it writes `.lel/submit`) and the diff isn't empty. Otherwise
+  nothing is posted and nothing is charged.
+- If the mux goes away the session is recorded as aborted, not failed.
+
+## Builder text in acp.log can't pose as orch's
+**2026-11-25**
+
+- In `acp.log`, everything the builder writes is now indented, and orch's
+  own lines (tools, permissions, usage, stop) start at the left edge, so
+  text the builder writes can't start a line that looks like orch's.
+  Fields orch copies from the builder, such as a tool's title, are not
+  quoted yet, so they can still hold misleading text within orch's line.
+- Characters that reorder, hide or break text on screen are shown as
+  escapes.
+
+## Builder blocks in the mux
+**2026-11-25**
+
+- orch can now find (or make) a project's mux session and window, and
+  launch a builder there through its own `rusty-mux-ctl own` connection,
+  handing it the slot and the ACP socket, plus a read-only block that
+  shows `acp.log`.
+- If the mux goes away mid-launch, orch reports it as lost, so the builder
+  session is aborted rather than counted as failed.
+
+## Builder ACP client
+**2026-11-25**
+
+- orch can now hold one Agent Client Protocol conversation with a #600
+  builder: it starts the session in the builder's worktree, sends the
+  prompt, answers permission requests with "allow once", and reports why
+  the builder stopped and the tokens it used, if it said.
+- Everything the builder does is rendered into `acp.log`, a readable view
+  for the mux, never evidence. A dead or garbled builder ends the turn as
+  failed rather than hanging.
+
+## Cost breaker and taint in lens runs
+**2026-11-17**
+
+- `rusty_orch lens run` now runs the cost breaker. In `observe` mode (the
+  default) it logs a would-trip; in `enforce` mode it pauses the task in BBP.
+  A task ceiling also pauses the task now.
+- What a lens posts is marked with the most sensitive data it could have
+  seen, and those claims go only to models cleared for that data.
+- New `rusty_orch lens breaker`: a read-only report on a task's breaker
+  settings, calls and spend, taint counts, and whether it is paused.
+- A BBP config's `sensitive_paths` are hidden from every agent harness,
+  and new `rusty_orch dry-run` runs a program over its `real_data` roots
+  without letting the plan leave the host.
+
 ## Half-limit erosion cleanups
 **2026-11-06**
 

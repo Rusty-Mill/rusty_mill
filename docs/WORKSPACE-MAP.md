@@ -111,6 +111,9 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_fedora | rusty_fedora | Async client for rusty_fedora_agent's local HTTP API: system status, systemd services, journal reads, dnf updates/install/remove, and allowlisted config file read/write. |
 | libs | rusty_flatbuffers | rusty_flatbuffers | Dependency-free FlatBuffers runtime: a bounds-checked table/vector reader that returns errors instead of panicking, and a back-to-front builder. No code generation; schemas are hand-written on top. |
 | libs | rusty_font | rusty_font | A #![no_std] + alloc sovereign TrueType/OpenType font table parser and SIMD-accelerated glyph rasterizer |
+| libs | rusty_fuse | rusty_fuse | rusty_fuse port: the backend-agnostic Filesystem trait and its types. No I/O, no unsafe, no OS calls. |
+| libs | rusty_fuse | rusty_fuse_conformance | Test support for rusty_fuse: an in-memory memfs backend, a shared fixture tree and assertions every backend must pass. |
+| libs | rusty_fuse | rusty_fuse_passthrough | Read-only rusty_fuse reference backend that mirrors a plain host directory (NTFS, ext4, APFS) through the Filesystem port. |
 | libs | rusty_git | rusty_git | Pure Rust implementation of Git object model, index, refs, and CLI binary |
 | libs | rusty_gpu | rusty_gpu | A #![no_std] + alloc sovereign CPU software framebuffer presenter and SIMD vector rasterizer |
 | libs | rusty_gui | rusty_gui | A #![no_std] + alloc sovereign OS windowing, event loop, and clipboard manager crate |
@@ -279,11 +282,13 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_orch | orch-codex | Orchestrator adapter: Agent::Codex over the Codex CLI, read-only sandbox, prompt on stdin, one JSON object out. |
 | apps | rusty_orch | orch-core | Orchestrator domain: goals, task cards, blackboard. Pure, no I/O. |
 | apps | rusty_orch | orch-dispatch | Orchestrator dispatcher: routes task cards to agents and drives a Plan to completion. In-memory, synchronous. |
-| apps | rusty_orch | orch-jail | The jail spec (jail.json) and \`lel-jail\`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, then confines itself with rusty_sandbox and execs the agent. |
+| apps | rusty_orch | orch-fs-shell | The fs/shell MCP server for one agent session's root (Let Em Loose #1379): read, list, stat, write and exec over stdio. It confines nothing; running it inside lel-jail as a gateway target is future work. |
+| apps | rusty_orch | orch-jail | The jail spec (jail.json) and \`lel-jail\`, the launcher a mux block runs: it joins the session's cgroup, keeps only fds 0-4, enters its own namespaces with only its roots mounted, then confines itself with rusty_sandbox and execs the agent. |
 | apps | rusty_orch | orch-lens | Orchestrator lens runner core: critic lenses over a BBP claims board. Reply protocol, context assembly, tiering, data classes and the money meter. Pure, no I/O. |
 | apps | rusty_orch | orch-ollama | Orchestrator adapter: Agent::Local over the Ollama CLI. Prompt on stdin, one JSON object out. |
 | apps | rusty_orch | orch-openai | Orchestrator adapter: one OpenAI-compatible chat completion over plain HTTP/1.1, to loopback and private addresses only (llama-swap in v0). |
 | apps | rusty_orch | orch-store | Orchestrator persistence: one snapshot record per goal (plan, board, ledger) in the embedded rusty_multimodal_db engine, so a blocked run resumes in a later process. |
+| apps | rusty_orch | orch-token | Mints the short-lived ES256 token orch gives each jailed agent session (Let Em Loose #1382): scoped to one project, claim and lens, checked by the gateway against a file JWKS. Sans-IO: the caller passes the key, the clock and the random id. |
 | apps | rusty_orch | rusty_orch | Orchestrator command line: runs a JSON goal file through the dispatcher over the Codex, Claude, and Ollama adapters and prints the board. |
 | apps | rusty_provider | rp-cli |  |
 | apps | rusty_provider | rp-core |  |
@@ -315,6 +320,8 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_yirp | sessionmgr-protocol | Wire types shared by the sessionmgr daemon, its workers, and its clients. Serde only, no I/O. |
 | apps | rusty_yirp | sessionmgr-pty | PTY adapter for sessionmgr: hosts a session's process on a real terminal (ConPTY or our own console host on Windows) via rustils' platform Pty capability. |
 | apps | rusty_yirp | sessionmgr-tui | The sessionmgr TUI: a grid of session panes over the daemon's public socket. Depends on sessionmgr-protocol only -- never sessionmgr-proc or sessionmgr-agents -- so a UI that cannot name a process type cannot accidentally spawn one. |
+| tools | lel_e2e | lel_e2e | Let Em Loose #1382 slice 4: end-to-end tests that orch-minted tokens work, and only work, through the real gateway. Test-only; depends on both sides so neither imports the other (D102). |
+| tools | lel_treegen | lel_treegen | Seeded synthetic dedup test tree for Let Em Loose #1319: pure plan, manifest and digest |
 | tools | rusty_baseline | rusty_baseline | Per-product baseline: binary size, dependency closure, clean and incremental build, startup, idle and peak RSS |
 | tools | rusty_boot | rusty_boot | A #![no_std] + alloc sovereign bootstrapper demonstrating kernel-to-application execution without Rust std |
 | tools | rusty_erosion | rusty_erosion | Code erosion metric: CC concentration and normalized duplication, in basis points |

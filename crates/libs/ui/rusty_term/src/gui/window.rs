@@ -35,28 +35,43 @@ use std::time::{Duration, Instant};
 
 use crate::sync::Mutex;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, PhysicalKey};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, UserAttentionType, Window, WindowId};
 
 use super::blocks::{self, BodyState};
 use super::chrome::{Chrome, Marks};
-use super::confirm::{self, Answer, Confirm, ConfirmKey};
+use super::confirm::{self, Answer, Confirm, ConfirmKey, Subject};
+use super::explorer_view::ExplorerUi;
+use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::layout::{Dir, Layout, Rect};
+use super::lel_tab;
+use super::lel_ui::LelUi;
 use super::motion;
+use super::overview::{self, Card, Tile};
+use super::overview_view::OverviewUi;
 use super::pace::Pacer;
+use super::paint::Pixmap;
+use super::palette::{self, Cmd, Entry, Id, Out};
+use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, PaneFrame, Renderer, Scene, SearchColors, blend};
+use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors, blend};
 use super::ribbon;
 use super::settings::{Field, Settings, SetupBaseline, Widget};
-use super::source::{Act, Feed, PaneIo, Remote, Source, Tree};
+use super::source::{
+    Act, Downloaded, Explore, Explored, Feed, Float, FloatAt, Forwarded, Listed, PaneIo, Remote,
+    Show, Source, Tree, Uploaded,
+};
 use super::strip::{self, Spot, StripState};
+use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
-use crate::config::{ClipboardPolicy, Config, LaunchMode};
+use crate::config::{ClipboardPolicy, Config, FontWeight, LaunchMode};
 use crate::core::{AnsiParser, Cell, Grid, Selection, Theme, WIDE_TRAILER, char_width};
 use crate::gui::mouse::{MouseButtonKind, MouseEvent, MousePoint, SgrEncoder};
 use crate::keymap::{Action, Chord};
@@ -118,6 +133,58 @@ const DRAG_SCROLL_MARGIN: f64 = 24.0;
 /// Auto-scroll step cadence while the pointer is held past the edge.
 const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// The forwards a window asked its source for and has no answer to yet, by
+/// pane and port. An answer counts only for the latest ask of its pane and
+/// port, once: a newer ask, or an answer already taken, makes it stale.
+#[derive(Default)]
+struct ForwardAsks {
+    made: u64,
+    open: std::collections::HashMap<(u64, u16), u64>,
+}
+
+impl ForwardAsks {
+    /// Records an ask for `port` of pane `key` and returns its number.
+    fn ask(&mut self, key: u64, port: u16) -> u64 {
+        self.made += 1;
+        self.open.insert((key, port), self.made);
+        self.made
+    }
+
+    /// Whether the answer to ask `op` is the one awaited; takes it.
+    fn answer(&mut self, key: u64, port: u16, op: u64) -> bool {
+        self.open.get(&(key, port)) == Some(&op) && self.open.remove(&(key, port)).is_some()
+    }
+}
+
+#[cfg(test)]
+mod forward_ask_tests {
+    use super::ForwardAsks;
+
+    #[test]
+    fn an_answer_counts_once() {
+        let mut asks = ForwardAsks::default();
+        let op = asks.ask(1, 3000);
+        assert!(asks.answer(1, 3000, op));
+        assert!(!asks.answer(1, 3000, op), "a repeat is stale");
+    }
+
+    #[test]
+    fn a_newer_ask_makes_the_older_answer_stale() {
+        let mut asks = ForwardAsks::default();
+        let (old, new) = (asks.ask(1, 3000), asks.ask(1, 3000));
+        assert!(!asks.answer(1, 3000, old));
+        assert!(asks.answer(1, 3000, new));
+    }
+
+    #[test]
+    fn another_pane_or_port_is_its_own_ask() {
+        let mut asks = ForwardAsks::default();
+        let (a, b, c) = (asks.ask(1, 3000), asks.ask(2, 3000), asks.ask(1, 4000));
+        assert!(asks.answer(2, 3000, b) && asks.answer(1, 4000, c) && asks.answer(1, 3000, a));
+        assert!(!asks.answer(9, 3000, a), "an answer for a pane never asked");
+    }
+}
+
 /// Wakeups sent from per-tab PTY reader threads into the winit loop, tagged
 /// with the tab id they concern.
 pub(crate) enum UserEvent {
@@ -130,9 +197,11 @@ pub(crate) enum UserEvent {
     Accessibility(accesskit_winit::Event),
     /// The attached window's source laid its panes out anew; `None` when
     /// its window is gone ([`Remote::layout`]).
-    Layout(Option<Tree>),
+    Layout(Option<Tree>, Vec<Float>),
     /// The source moved the attached window's focus ([`Remote::focus`]).
     Focus(u64),
+    /// The source floats these panes over the layout ([`Remote::floats`]).
+    Floats(Vec<Float>),
     /// The source zoomed a pane, or unzoomed with `None` ([`Remote::zoom`]).
     Zoom(Option<u64>),
     /// The source's window shows no block: all are detached
@@ -143,6 +212,8 @@ pub(crate) enum UserEvent {
     /// What the source says of the shown blocks, for their headers
     /// ([`Remote::blocks`]).
     Blocks(Vec<(u64, super::source::BlockInfo)>),
+    /// What the explorer panel shows for a block ([`Remote::explorer`]).
+    Explorer(u64, super::explorer::Snapshot),
     /// How the source reaches its server ([`Remote::link`]).
     Link(super::source::Link),
     /// The shown session ended while the source was away
@@ -150,9 +221,43 @@ pub(crate) enum UserEvent {
     Ended(String),
     /// An info notice for the banner ([`Remote::notice`]).
     Notice(Option<super::source::Notice>),
+    /// Another window asked this one to show a session ([`Remote::shown`]).
+    Shown(u64, String),
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
+    /// A pane's program reads the clipboard, or with `true` the primary
+    /// selection, and its source asks this window to answer (C54).
+    ClipboardRead(u64, bool),
+    /// The server ended a forward of pane `id` with a reason: the port and
+    /// the reason ([`super::source::Feed::ForwardRefused`]).
+    ForwardRefused(u64, u16, String),
+    /// A folder listing the palette's browse asked for finished, under
+    /// the number the palette gave it (gui-design D78).
+    Listed(u64, Listed),
+    /// A port forward the source was asked for ([`Source::forward`]).
+    /// A forward's answer: the pane and ask it is for, the link and the result.
+    Forwarded(u64, u64, super::link_policy::Loopback, Forwarded),
+    /// A file dropped or pasted on a pane was sent to its host (C82): the
+    /// pane and the file's path there, or why not.
+    Uploaded(u64, Uploaded),
+    /// A file the palette's "Download file…" fetched from a pane's host
+    /// (C83): the pane, and where it was saved here or why not.
+    Downloaded(u64, Downloaded),
+    /// An upload for a pane went on: the banner text saying how far.
+    UploadProgress(u64, super::source::Notice),
+    DownloadProgress(super::source::Notice),
+    /// A host refused to re-run a pane's command (D101): why.
+    RerunRefused(String),
+}
+
+/// A painted page and its window px.
+type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
+
+/// The "let em loose" body to show: not while a settings page or shell
+/// menu is up (`no_overlay` false), which take the window.
+fn lel_page(lel: &LelUi, no_overlay: bool) -> Page<'_> {
+    lel.painted().filter(|_| no_overlay)
 }
 
 /// What an attached window draws besides its panes: the strip, the
@@ -162,15 +267,24 @@ fn attached_scene<'a>(
     body: &'a BodyState,
     popover: &'a Popover,
     confirm: Option<&'a Confirm>,
+    palette: &'a PaletteUi,
+    overview: &'a OverviewUi,
+    (explorer, page): (&'a ExplorerUi, Page<'a>),
 ) -> Scene<'a> {
     let body = body.painted();
     Scene {
         strip: strip.painted().map(|s| &s.pixmap),
         body: body.map(|b| &b.pixmap),
         over: body.map_or(&[], |b| &b.over),
+        floats: &[],
+        top: body.map_or(&[], |b| &b.top),
         pop: popover
             .painted()
-            .or_else(|| confirm.and_then(Confirm::painted)),
+            .or_else(|| confirm.and_then(Confirm::painted))
+            .or_else(|| palette.painted())
+            .or_else(|| overview.painted())
+            .or_else(|| explorer.painted()),
+        page,
     }
 }
 
@@ -206,6 +320,8 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
+    /// The client-local "let em loose" tab (gui-design D103).
+    Lel,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// A control on an attached window's blocks: a zoom button, "Exit
@@ -220,6 +336,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
+            Hit::Lel => Spot::Lel,
             Hit::Detached => Spot::Detached,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
@@ -243,6 +360,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
+            Spot::Lel => Hit::Lel,
             Spot::Detached => Hit::Detached,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
@@ -274,6 +392,10 @@ enum MenuKind {
     OpenUrl(String),
     /// Open the in-app settings page.
     Settings,
+    /// Open the command palette (gui-design D45 b).
+    Palette,
+    /// Show the session overview (gui-design D97).
+    Overview,
     /// Open the config file in the user's editor.
     EditConfig,
 }
@@ -294,6 +416,9 @@ struct Pane {
     /// Shared with the pane's reader thread; the loop takes it only on config reload.
     parser: Arc<Mutex<AnsiParser>>,
     writer: Box<dyn BackendHandle>,
+    /// Clipboard reads reach the writer as [`Feed::ClipboardRead`]; the
+    /// grid's own record of one is not answered ([`PaneIo::serves_clipboard`]).
+    serves_clipboard: bool,
     /// Raised by the reader thread when it sends a wakeup, lowered when the
     /// window handles it (see `reader_loop`).
     wake: WakeFlag,
@@ -302,6 +427,23 @@ struct Pane {
     shown: std::cell::RefCell<Option<crate::core::FrameView>>,
     /// When to compact the history next: once output has gone quiet.
     compactor: Compactor,
+}
+
+/// A float the pointer took hold of (gui-design D91): moved or resized in
+/// px as the pointer goes, and sent to the source only on release. After
+/// the release it stays where it was dropped until the source says where
+/// the float is, so a refused place snaps back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FloatDrag {
+    key: u64,
+    grab: Grab,
+    /// Where the float was and the pointer was when it was taken, window px.
+    from: Rect,
+    press: (f64, f64),
+    /// Where it is now.
+    now: Rect,
+    /// The button is still down.
+    live: bool,
 }
 
 /// A tab: one or more [`Pane`]s tiled by a [`Layout`], one of them focused.
@@ -341,6 +483,15 @@ fn frame_to_paint(
     }
 }
 
+/// Pins a closure that builds a pane's frame to one lifetime of its grid, which
+/// the compiler can't infer for a closure that returns what it borrows.
+fn frame_with<'a, F>(f: F) -> F
+where
+    F: Fn(&'a crate::core::FrameView, &Place, bool) -> PaneFrame<'a>,
+{
+    f
+}
+
 /// One synchronized-output tick: from the panes `before` held and the
 /// `(pane, timeout)` of each update `open` now, the panes now held, the
 /// earliest timeout to wake at, and whether any pane was released.
@@ -359,6 +510,31 @@ struct Place {
     x: usize,
     y: usize,
     block: Rect,
+    /// A float over the tiles (mux C42), not one of them.
+    float: bool,
+}
+
+impl Place {
+    /// Whether window pixel `(x, y)` is on the block's grid, not its
+    /// header, border or buttons (focus follows mouse, gui-design D67).
+    fn grid_contains(&self, (cell_w, cell_h): (usize, usize), x: usize, y: usize) -> bool {
+        x >= self.x
+            && y >= self.y
+            && x < self.x + self.cells.cols * cell_w
+            && y < self.y + self.cells.rows * cell_h
+    }
+}
+
+/// The block whose grid is under window pixel `(x, y)`: the frontmost block
+/// under it owns it, so the pointer on a float's header or border, which
+/// covers the tile under it, is on no grid (focus follows mouse, D67; C42).
+fn grid_under(places: &[(u64, Place)], cell: (usize, usize), x: usize, y: usize) -> Option<u64> {
+    places
+        .iter()
+        .rev()
+        .find(|(_, p)| p.block.contains(x, y))
+        .filter(|(_, p)| p.grid_contains(cell, x, y))
+        .map(|&(id, _)| id)
 }
 
 impl Tab {
@@ -421,10 +597,14 @@ fn launch<'a>(
     let args = crate::config::own_args(&all);
     let config_path = crate::config::Config::file_path(args);
     if let Some(path) = config_path.clone() {
-        let watch_proxy = proxy.clone();
-        crate::config::watch(path, move || {
-            let _ = watch_proxy.send_event(UserEvent::ConfigChanged);
-        });
+        // The themes dir too: a theme file edit reloads like a config save.
+        let themes = crate::config::theme_file::dir_of(&path);
+        for watched in std::iter::once(path).chain(themes) {
+            let watch_proxy = proxy.clone();
+            crate::config::watch(watched, move || {
+                let _ = watch_proxy.send_event(UserEvent::ConfigChanged);
+            });
+        }
     }
 
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
@@ -526,6 +706,18 @@ fn reader_loop(
             }
             continue;
         }
+        if let Feed::ClipboardRead { primary } = step {
+            if !send(UserEvent::ClipboardRead(id, primary)) {
+                break; // loop gone
+            }
+            continue;
+        }
+        if let Feed::ForwardRefused { port, reason } = step {
+            if !send(UserEvent::ForwardRefused(id, port, reason)) {
+                break; // loop gone
+            }
+            continue;
+        }
         let response = apply(step, &grid, &parser, &mut themed);
         if let Some(replies) = replies.as_mut().filter(|_| !response.is_empty()) {
             let _ = replies.write(&response);
@@ -590,7 +782,7 @@ fn apply(
             Vec::new()
         }
         // The reader loop tells the window instead.
-        Feed::Take(_) => Vec::new(),
+        Feed::Take(_) | Feed::ClipboardRead { .. } | Feed::ForwardRefused { .. } => Vec::new(),
     }
 }
 
@@ -604,9 +796,20 @@ struct WindowState<'a> {
     source: &'a dyn Source,
     /// The focus last told to `source` or told by it.
     told: Option<u64>,
+    /// The pinch gesture's summed magnification so far (C62).
+    pinch: f64,
     /// An attached window's prefix (Ctrl-]) is armed: the next key is a
     /// layout command (gui-design F2, D49).
     armed: bool,
+    /// The prefix is armed and `m` came: the next key moves the focused
+    /// float (the TUI's keys, mux D325).
+    moving: bool,
+    /// The floats the source told, back to front (mux C42). Their panes
+    /// are the tab's, beside the layout's.
+    floats: Vec<Float>,
+    /// A float being dragged, or dropped and waiting for the source to
+    /// tell where it is now (gui-design D91).
+    float_drag: Option<FloatDrag>,
     /// The window's top strip (gui-design D45).
     strip: StripState,
     /// The window's framed blocks under the strip (gui-design D47).
@@ -616,6 +819,34 @@ struct WindowState<'a> {
     popover: Popover,
     /// An attached window's open take-over confirm (gui-design F3, D64).
     confirm: Option<Confirm>,
+    /// What the open actions menu's rows do, and the session they are for
+    /// (C64, gui-design D93).
+    actions: (u64, Vec<popover::ShowAction>),
+    /// A session another window asked this one to show while a confirm or
+    /// the palette was open, and who asked (gui-design D96).
+    shown_wait: Option<(u64, String)>,
+    /// The command palette and its directory browse (gui-design D77, D78).
+    palette: PaletteUi,
+    /// The block that had the focus when the palette opened.
+    palette_origin: Option<u64>,
+    /// The workspace explorer panel's view state (gui-design D99).
+    explorer: ExplorerUi,
+    /// The session overview (gui-design D97).
+    overview: OverviewUi,
+    /// The client-local "let em loose" tab (gui-design D103).
+    lel: LelUi,
+    /// The trusted link origins (C63, D69-D72).
+    links: link_policy::Policy,
+    /// The (pane, remote port) forwards the user agreed to, for this
+    /// window's life (C81, D341).
+    /// Forwarded ports the user trusts, as [`link_trust::forward_entry`]
+    /// entries: the saved ones, and this window's own.
+    forward_trust: std::collections::HashSet<String>,
+    /// The forwards asked for and not yet answered.
+    forward_asks: ForwardAsks,
+    /// Files waiting to be sent to a pane's host, one at a time so their
+    /// paths are typed in the order they were dropped (C82).
+    uploads: UploadQueue,
     /// The effective config; refreshed on live reload so new tabs follow it.
     config: Config,
     /// The config file in effect, for the open shortcut + reload re-reads.
@@ -819,6 +1050,7 @@ impl WindowState<'_> {
             grid,
             parser,
             writer: io.writer,
+            serves_clipboard: io.serves_clipboard,
             wake,
             shown: std::cell::RefCell::new(None),
             compactor: Compactor::default(),
@@ -1032,24 +1264,48 @@ impl WindowState<'_> {
         )
     }
 
-    /// Where each pane of `layout` sits (only `focus`'s when `zoomed`).
-    /// Blocks tile pixels under the strip, each framed with its grid inside
-    /// (gui-design D47).
-    fn places_of(&self, layout: &Layout, zoomed: bool, focus: u64) -> Vec<(u64, Place)> {
+    /// Where each pane of `layout` sits (only `focus`'s when `zoomed`),
+    /// tiles first and then `floats` back to front. Blocks tile pixels
+    /// under the strip, each framed with its grid inside (gui-design D47);
+    /// a float sits over them at its percent of that area (D89), and a
+    /// zoom hides the floats (D91).
+    fn places_of(
+        &self,
+        layout: &Layout,
+        zoomed: bool,
+        focus: u64,
+        floats: &[Float],
+    ) -> Vec<(u64, Place)> {
         let (cw, ch) = (self.cell_w.max(1), self.cell_h.max(1));
         let oy = self.grid_oy();
         let scale = self.scale_factor as f32;
         let area = self.body_area();
-        let boxes = match zoomed {
+        let floating = |key: &u64| floats.iter().any(|f| f.key == *key);
+        let tiles = match zoomed {
             true => {
                 let others = layout.ids().len().saturating_sub(1);
                 vec![(focus, blocks::zoomed(area, others, scale).0)]
             }
-            false => layout.boxes(area, blocks::gap(scale)),
+            false => layout
+                .boxes(area, blocks::gap(scale))
+                .into_iter()
+                .filter(|(id, _)| !floating(id))
+                .collect(),
         };
-        boxes
-            .into_iter()
-            .map(|(id, b)| {
+        let held = self.float_drag.as_ref();
+        let over = floats
+            .iter()
+            .filter(|_| !zoomed)
+            .map(|f| match held {
+                Some(d) if d.key == f.key => (f.key, d.now),
+                _ => (f.key, floats::to_px(f.at, area)),
+            })
+            .collect::<Vec<_>>();
+        let tiles = tiles.into_iter().map(|b| (b, false));
+        let over = over.into_iter().map(|b| (b, true));
+        tiles
+            .chain(over)
+            .map(|((id, b), float)| {
                 let g = blocks::grid_area(b, scale);
                 // A block's cells count from the grid's corner only to
                 // order blocks by where they sit (focus moves by direction).
@@ -1064,6 +1320,7 @@ impl WindowState<'_> {
                     x: g.col,
                     y: g.row,
                     block: b,
+                    float,
                 };
                 (id, place)
             })
@@ -1073,7 +1330,7 @@ impl WindowState<'_> {
     /// Where each of tab `ti`'s panes sits.
     fn places(&self, ti: usize) -> Vec<(u64, Place)> {
         match self.tabs.get(ti) {
-            Some(t) => self.places_of(&t.layout, t.zoomed, t.focus),
+            Some(t) => self.places_of(&t.layout, t.zoomed, t.focus, &self.floats),
             None => Vec::new(),
         }
     }
@@ -1185,11 +1442,23 @@ impl WindowState<'_> {
         let places = self.places(self.active);
         self.repaint_body(&places);
         let scale = self.scale_factor as f32;
+        let view = self.window.as_ref().map_or((f32::MAX, f32::MAX), |w| {
+            let size = w.inner_size();
+            (size.width as f32, size.height as f32)
+        });
         let popover = &mut self.popover;
         popover.repaint(tokens, scale);
         if let Some(confirm) = &mut self.confirm {
-            confirm.repaint(tokens, scale);
+            confirm.repaint(tokens, scale, view);
         }
+        self.palette.repaint(tokens, scale, view);
+        self.overview.repaint(tokens, scale, view);
+        let band = (
+            strip::height(scale) as f32,
+            view.1 - ribbon::height(scale) as f32,
+        );
+        self.explorer.repaint(tokens, scale, view, band);
+        self.lel.repaint(tokens, scale, view);
         let oy = self.grid_oy();
         // The command dock renders as one more (synthetic, unfocused) pane
         // right of the pane area. Built before the renderer is borrowed and
@@ -1220,6 +1489,9 @@ impl WindowState<'_> {
                 &self.body,
                 &self.popover,
                 self.confirm.as_ref(),
+                &self.palette,
+                &self.overview,
+                (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
             );
             renderer.render(
                 &[],
@@ -1276,13 +1548,25 @@ impl WindowState<'_> {
         let focus = tab.focus;
         let mut snaps = Vec::new();
         let mut shown = Vec::new();
+        // The floats, apart: they draw over the tiles, back to front.
+        let mut float_snaps = Vec::new();
+        let mut float_shown = Vec::new();
         for &(id, place) in &places {
             if let Some(p) = tab.pane(id) {
                 // A pane larger than its place (an attached block another
                 // client sized) shows its top-left.
                 let r = place.cells;
-                snaps.push((p.frame_view().cropped(r.cols, r.rows), place, id == focus));
-                shown.push(p);
+                let snap = (p.frame_view().cropped(r.cols, r.rows), place, id == focus);
+                match place.float {
+                    false => {
+                        snaps.push(snap);
+                        shown.push(p);
+                    }
+                    true => {
+                        float_snaps.push((id, snap));
+                        float_shown.push(p);
+                    }
+                }
             }
         }
         // Cursor trail (G36): when the focused pane's cursor jumped since the
@@ -1328,36 +1612,45 @@ impl WindowState<'_> {
             crate::core::BlockMark::Running => marks.running,
         };
         let search = SearchColors::from_theme(&self.theme);
+        let hover_link = self.hover_link;
+        let pad = self.pad;
+        let frame_of =
+            frame_with(
+                |g: &crate::core::FrameView, place: &Place, foc: bool| PaneFrame {
+                    grid: g,
+                    // A block sits in pixels.
+                    col0: 0,
+                    row0: 0,
+                    px: (place.x.saturating_sub(pad), place.y.saturating_sub(oy)),
+                    focused: foc,
+                    cursor_on: blink,
+                    trail: Vec::new(),
+                    hover_link: if foc { hover_link } else { None },
+                    marks: if marks_on {
+                        g.block_marks()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(row, m)| {
+                                // A block's marks sit in its padding, on the
+                                // terminal background.
+                                m.map(|m| (row, mark_color(m)))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                    search,
+                },
+            );
         let mut frames: Vec<PaneFrame> = snaps
             .iter()
             .map(|(g, place, foc)| PaneFrame {
-                grid: g,
-                // A block sits in pixels.
-                col0: 0,
-                row0: 0,
-                px: (place.x.saturating_sub(self.pad), place.y.saturating_sub(oy)),
-                focused: *foc,
-                cursor_on: blink,
                 trail: if *foc {
                     std::mem::take(&mut ghosts)
                 } else {
                     Vec::new()
                 },
-                hover_link: if *foc { self.hover_link } else { None },
-                marks: if marks_on {
-                    g.block_marks()
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(row, m)| {
-                            // A block's marks sit in its padding, on the
-                            // terminal background.
-                            m.map(|m| (row, mark_color(m)))
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                },
-                search,
+                ..frame_of(g, place, *foc)
             })
             .collect();
         if let Some(dg) = &dock_grid {
@@ -1374,12 +1667,37 @@ impl WindowState<'_> {
                 search: SearchColors::default(),
             });
         }
-        let scene = attached_scene(
+        let mut scene = attached_scene(
             &self.strip,
             &self.body,
             &self.popover,
             self.confirm.as_ref(),
+            &self.palette,
+            &self.overview,
+            (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
         );
+        // Each float's frame, pane and veil, back to front (gui-design D89).
+        let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
+            .iter()
+            .map(|(id, (g, place, foc))| (*id, frame_of(g, place, *foc)))
+            .collect();
+        let layers: Vec<FloatLayer> = self
+            .body
+            .painted()
+            .map(|b| b.floats.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|f| FloatLayer {
+                chrome: &f.chrome,
+                at: f.at,
+                pane: float_frames
+                    .iter()
+                    .position(|(id, _)| *id == f.key)
+                    .map(|i| float_frames.swap_remove(i).1),
+                veil: f.veil.as_ref(),
+            })
+            .collect();
+        scene.floats = &layers;
         renderer.render(
             &frames,
             &chrome,
@@ -1394,8 +1712,13 @@ impl WindowState<'_> {
             tokens.frame,
             self.pad,
         );
-        drop(frames);
-        for ((view, _, _), p) in snaps.into_iter().zip(shown) {
+        drop((frames, layers, float_frames));
+        let held = float_snaps.into_iter().map(|(_, snap)| snap);
+        for ((view, _, _), p) in snaps
+            .into_iter()
+            .chain(held)
+            .zip(shown.into_iter().chain(float_shown))
+        {
             p.shown.replace(Some(view));
         }
     }
@@ -1566,6 +1889,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
+            lel_open: self.lel.is_open(),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -1596,6 +1920,10 @@ impl WindowState<'_> {
             pressed: self.pressed.and_then(Hit::block),
         };
         let armed = self.armed;
+        let fade_inactive = self
+            .config
+            .dim_inactive_panes
+            .unwrap_or(crate::config::DIM_INACTIVE_DEFAULT);
         let body = &mut self.body;
         // F2 numbers follow the layout's order, 1 to 9 (handoff D104).
         let number = |id: u64| {
@@ -1612,6 +1940,7 @@ impl WindowState<'_> {
                 rect: up(p.block),
                 focused: id == focus,
                 zoomed,
+                float: p.float,
                 header: body.header(id, read_git_branch),
                 badge: number(id).filter(|_| armed),
             })
@@ -1642,6 +1971,7 @@ impl WindowState<'_> {
             empty: None,
             banner: body.banner(),
             dim: body.offline(),
+            fade_inactive,
             ended: None,
         };
         let height = (size.height as usize).saturating_sub(top);
@@ -1775,11 +2105,20 @@ impl WindowState<'_> {
         if self.overlay.is_some() {
             return self.overlay_click(x, y);
         }
+        // The "let em loose" page is the client's own: a click on it reaches no block.
+        if self.lel_owns_body() {
+            return;
+        }
         if let Some(spot) = self.body_hit(x, y) {
             return self.on_body_click(spot);
         }
         // Dimmed blocks take no clicks (D62).
         if self.offline() {
+            return;
+        }
+        // A float's header or edge takes hold of it (gui-design D91); its
+        // grid is clicked as any block's, after it is focused and raised.
+        if self.begin_float_drag(x, y) {
             return;
         }
         // A click on the command dock jumps the focused pane's scrollback to
@@ -1883,12 +2222,121 @@ impl WindowState<'_> {
         }
     }
 
+    /// The float under window pixel `(x, y)`, the front one first, and what
+    /// a press there takes hold of (gui-design D91). None under a zoom,
+    /// which hides the floats.
+    fn float_grab(&self, x: f64, y: f64) -> Option<(u64, Grab)> {
+        let scale = self.scale_factor as f32;
+        let header = blocks::header_px(scale);
+        let places = self.places(self.active);
+        places
+            .iter()
+            .rev()
+            .filter(|(_, p)| p.float)
+            .find_map(|(id, p)| {
+                floats::grab_at(p.block, header, scale, x as f32, y as f32).map(|g| (*id, g))
+            })
+    }
+
+    /// The pointer cursor over a float's handles, or while one is held.
+    fn float_cursor(&self, x: f64, y: f64) -> Option<CursorIcon> {
+        let live = self.float_drag.filter(|d| d.live).map(|d| d.grab);
+        let grab = live.or_else(|| self.float_grab(x, y).map(|(_, g)| g))?;
+        match grab {
+            Grab::Body => None,
+            Grab::Move => Some(CursorIcon::Move),
+            Grab::Resize(e) => Some(match (e.left, e.right, e.top, e.bottom) {
+                (true, _, true, _) | (_, true, _, true) => CursorIcon::NwseResize,
+                (_, true, true, _) | (true, _, _, true) => CursorIcon::NeswResize,
+                (true, ..) | (_, true, ..) => CursorIcon::EwResize,
+                _ => CursorIcon::NsResize,
+            }),
+        }
+    }
+
+    /// Focus float `key` and raise it over the others, as a click on it
+    /// does (gui-design D91). The server is asked only when it isn't the
+    /// front one.
+    fn focus_and_raise(&mut self, key: u64) {
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.focus = key;
+        }
+        if self.floats.last().is_some_and(|f| f.key != key) {
+            self.source.act(Act::Stack { key, top: true });
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A left press on a float's header or edge: focus and raise it, and
+    /// hold it to move or resize. Whether it took the press.
+    fn begin_float_drag(&mut self, x: f64, y: f64) -> bool {
+        let Some((key, grab)) = self.float_grab(x, y) else {
+            return false;
+        };
+        self.focus_and_raise(key);
+        let Some(place) = self.place(key).filter(|_| grab != Grab::Body) else {
+            return false;
+        };
+        self.float_drag = Some(FloatDrag {
+            key,
+            grab,
+            from: place.block,
+            press: (x, y),
+            now: place.block,
+            live: true,
+        });
+        true
+    }
+
+    /// The pointer moved with a float held: draw it where the drag puts it.
+    /// Nothing goes to the source until the button comes up. Whether a float
+    /// is held.
+    fn drag_float_to(&mut self, x: f64, y: f64) -> bool {
+        let area = self.body_area();
+        let Some(drag) = self.float_drag.as_mut().filter(|d| d.live) else {
+            return false;
+        };
+        let delta = ((x - drag.press.0) as isize, (y - drag.press.1) as isize);
+        drag.now = floats::dragged(drag.from, drag.grab, delta, area);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        true
+    }
+
+    /// The button came up on a held float: ask the source to put it where it
+    /// was dropped, in whole percent, and show it there until the source
+    /// says where it is. Whether a float was held.
+    fn end_float_drag(&mut self) -> bool {
+        let area = self.body_area();
+        let Some(drag) = self.float_drag.as_mut().filter(|d| d.live) else {
+            return false;
+        };
+        drag.live = false;
+        let (key, at) = (drag.key, floats::to_percent(drag.now, area));
+        drag.now = floats::to_px(at, area);
+        let told = self.floats.iter().find(|f| f.key == key).map(|f| f.at);
+        match told {
+            Some(told) if told != at => self.source.act(Act::Place { key, at }),
+            // Dropped where it was: nothing to ask, nothing to wait for.
+            _ => self.float_drag = None,
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        true
+    }
+
     /// The pane under pixel `(px, py)` in the active tab's grid area, if any.
     fn pane_under(&self, px: f64, py: f64) -> Option<u64> {
         let (x, y) = (px.max(0.0) as usize, py.max(0.0) as usize);
-        // Anywhere on a block is that block (handoff D102).
+        // Anywhere on a block is that block (handoff D102); a float is over
+        // the tile under it, and the last float over the others.
         self.places(self.active)
             .into_iter()
+            .rev()
             .find(|(_, p)| p.block.contains(x, y))
             .map(|(id, _)| id)
     }
@@ -2025,11 +2473,20 @@ impl WindowState<'_> {
         match hit {
             Hit::Window(key) => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.select(key);
             }
             Hit::NewWindow => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.new_window();
+            }
+            Hit::Lel => {
+                self.close_overlay();
+                self.close_explorer();
+                self.overview.close();
+                self.end_terminal_modes();
+                self.lel.open();
             }
             Hit::Session => {
                 self.close_overlay();
@@ -2128,7 +2585,7 @@ impl WindowState<'_> {
     /// into `clipboard = "read-write"`.
     fn service_clipboard(&mut self, id: u64) {
         let policy = self.config.clipboard.unwrap_or_default();
-        let (set, set_primary, query, query_primary) = {
+        let (set, set_primary, query, query_primary, serves) = {
             let Some(p) = self.pane_by_id(id) else { return };
             let mut g = p.grid.lock();
             if g.clipboard_set.is_none()
@@ -2143,13 +2600,16 @@ impl WindowState<'_> {
                 g.clipboard_set_primary.take(),
                 std::mem::take(&mut g.clipboard_query),
                 std::mem::take(&mut g.clipboard_query_primary),
+                p.serves_clipboard,
             )
         };
         // Drain the pending request regardless of policy (above) so a denied
         // request doesn't re-fire on every subsequent poll; only actually
         // touch the clipboard when the policy allows it.
         let allow_write = policy != ClipboardPolicy::Off;
-        let allow_read = policy == ClipboardPolicy::ReadWrite;
+        // A source that serves reads asks this window itself (C54): the
+        // grid's record of one is not answered a second time.
+        let allow_read = grid_may_answer(policy, serves);
         if allow_write
             && let Some(text) = set
             && let Some(cb) = self.clipboard.as_mut()
@@ -2188,6 +2648,24 @@ impl WindowState<'_> {
             if let Some(p) = self.pane_by_id_mut(id) {
                 let _ = p.writer.write(&reply);
             }
+        }
+    }
+
+    /// Answers a block's program reading the clipboard (C54), as the source
+    /// asked: the text if the `clipboard` policy is `read-write`, else a
+    /// denial, so the program is never left waiting and never handed text
+    /// the user did not allow (handoff D309).
+    fn answer_clipboard_read(&mut self, id: u64, primary: bool) {
+        // Apply an OSC 52 set that came before the query first.
+        self.service_clipboard(id);
+        let allowed = reads_allowed(self.config.clipboard.unwrap_or_default());
+        let text = match (allowed, primary) {
+            (false, _) => None,
+            (true, true) => self.primary_text(),
+            (true, false) => self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()),
+        };
+        if let Some(p) = self.pane_by_id_mut(id) {
+            p.writer.clipboard_reply(primary, text);
         }
     }
 
@@ -2327,6 +2805,7 @@ impl WindowState<'_> {
             Action::OpenSetup => self.open_setup(),
             Action::Search => self.start_search(),
             Action::OpenLinks => self.open_links_menu(),
+            Action::CommandPalette => self.open_palette(),
             Action::SplitRight | Action::SplitDown => {
                 let dir = match action {
                     Action::SplitRight => Dir::Vertical,
@@ -2503,6 +2982,13 @@ impl WindowState<'_> {
     /// Tell the IME where the text cursor is, so its candidate/composition popup
     /// appears at the terminal cursor rather than the window origin.
     fn update_ime_area(&self) {
+        if let (Some(window), Some((x, y, h))) = (&self.window, self.palette.input_area()) {
+            window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x as i32, y as i32),
+                winit::dpi::PhysicalSize::new(self.cell_w as u32, h as u32),
+            );
+            return;
+        }
         let (Some(window), Some(p)) = (&self.window, self.pane()) else {
             return;
         };
@@ -2594,6 +3080,21 @@ impl WindowState<'_> {
     /// Paste the system clipboard into the active tab's child (Ctrl+Shift+V, and
     /// Ctrl+V on Windows).
     fn paste(&mut self) {
+        let uploads = self.focused().is_some_and(|k| self.source.uploads(k));
+        let Some(cb) = self.clipboard.as_mut() else {
+            return;
+        };
+        // Files copied in a file manager go as drops do, to a pane whose
+        // host is elsewhere (C82); a local pane keeps pasting text.
+        if uploads
+            && let Ok(files) = cb.get().file_list()
+            && !files.is_empty()
+        {
+            for file in files {
+                self.start_upload(file);
+            }
+            return;
+        }
         let Some(cb) = self.clipboard.as_mut() else {
             return;
         };
@@ -2634,7 +3135,8 @@ impl WindowState<'_> {
         id: Option<u64>,
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
-        if self.mods.shift_key() {
+        // The "let em loose" page hides the panes: they hear nothing (D103).
+        if self.mods.shift_key() || self.lel_owns_body() {
             return false;
         }
         let Some(id) = id else { return false };
@@ -2676,10 +3178,10 @@ impl WindowState<'_> {
         true
     }
 
-    /// If an OSC 8 hyperlink covers the cell under the pointer, open it with the
-    /// OS handler. Returns whether a link was opened, so a Ctrl+click can
+    /// If a link covers the cell under the pointer, follow it under the link
+    /// policy (C63). Returns whether a link was there, so a Ctrl+click can
     /// suppress the normal selection / mouse-report path.
-    fn open_link_under_pointer(&self) -> bool {
+    fn open_link_under_pointer(&mut self) -> bool {
         let Some(p) = self.pane() else { return false };
         let (col, row) = self.cell_in_focused(self.mouse_pos.0, self.mouse_pos.1);
         let url = {
@@ -2691,7 +3193,193 @@ impl WindowState<'_> {
                 .map(str::to_owned)
                 .or_else(|| g.url_at(col, row))
         };
-        url.is_some_and(|u| open_url(&u))
+        let Some(url) = url else { return false };
+        self.follow_link(&url);
+        true
+    }
+
+    /// Follow `url` under the link policy (C63): trusted web origins open,
+    /// other http(s) and other apps ask, everything else is refused with a
+    /// notice. The one way a link reaches [`open_link`].
+    fn follow_link(&mut self, url: &str) {
+        if let Some(key) = self.focused().filter(|k| self.source.forwards(*k))
+            && let Some(target) = link_policy::loopback(url)
+        {
+            return self.follow_forward(key, target);
+        }
+        let link = match link_policy::parse(url) {
+            Ok(link) => link,
+            Err(why) => return self.refuse_link(why),
+        };
+        match self.links.verdict(&link) {
+            link_policy::Verdict::Open => self.launch_link(&link),
+            link_policy::Verdict::Ask { can_trust } => self.ask_link(link, can_trust),
+        }
+    }
+
+    /// A loopback link in a remote pane (C81): forward its port, asking
+    /// the first time, then open the link at the local port.
+    fn follow_forward(&mut self, key: u64, target: link_policy::Loopback) {
+        if target.v6 {
+            return self.show_notice(Some(super::source::Notice {
+                title: "Port not forwarded".to_owned(),
+                detail: "Forwards reach IPv4 only. Use 127.0.0.1 or localhost in the link."
+                    .to_owned(),
+            }));
+        }
+        if self.forward_trusted(key, target.port) {
+            return self.start_forward(key, target);
+        }
+        let s = self.scale_factor as f32;
+        let width = self
+            .window
+            .as_ref()
+            .map_or(f32::MAX, |w| w.inner_size().width as f32);
+        let right = (self.mouse_pos.0 as f32 + confirm::LINK_WIDTH * s / 2.0)
+            .min(width)
+            .max(confirm::LINK_WIDTH * s);
+        let top = self.mouse_pos.1 as f32 + 12.0 * s;
+        self.confirm = Confirm::new(
+            Subject::Forward(key, target.clone()),
+            confirm::forward_copy(&target),
+            confirm::forward_buttons(),
+            (1, 0, confirm::LINK_WIDTH),
+            right,
+            top,
+            s,
+        );
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The trust entry for `port` of pane `key`'s host, and whether it may be
+    /// saved. A host with no usable name trusts the pane itself, for this
+    /// window only.
+    fn forward_entry(&self, key: u64, port: u16) -> Option<(String, bool)> {
+        self.source
+            .host_id(key)
+            .and_then(|host| link_trust::forward_entry(&host, port))
+            .map(|entry| (entry, true))
+            .or_else(|| {
+                // No name, or one that cannot be written down: this window only.
+                link_trust::forward_entry(&format!("pane {key}"), port).map(|e| (e, false))
+            })
+    }
+
+    fn forward_trusted(&self, key: u64, port: u16) -> bool {
+        self.forward_entry(key, port)
+            .is_some_and(|(entry, _)| self.forward_trust.contains(&entry))
+    }
+
+    /// Trust `port` of pane `key`'s host, and save it when the host has a
+    /// name. A failed save leaves the trust to this window, and says so.
+    fn trust_forward(&mut self, key: u64, port: u16) {
+        let Some((entry, saved)) = self.forward_entry(key, port) else {
+            return;
+        };
+        if saved && let Err(e) = save_forward_trust(&entry) {
+            eprintln!("rusty-term: saving a trusted forward: {e}");
+            self.show_notice(Some(super::source::Notice {
+                title: "Could not save trusted forwards".to_owned(),
+                detail: "This port is trusted until the window closes.".to_owned(),
+            }));
+        }
+        self.forward_trust.insert(entry);
+    }
+
+    /// Ask the source to forward `target`'s port; the answer comes back as
+    /// [`UserEvent::Forwarded`].
+    fn start_forward(&mut self, key: u64, target: link_policy::Loopback) {
+        let proxy = self.proxy.clone();
+        // The answer is for this ask only: a newer one for the same pane and
+        // port, or a pane that has gone, makes it stale (see `forwarded`).
+        let op = self.forward_asks.ask(key, target.port);
+        self.source.forward(
+            key,
+            target.port,
+            Box::new(move |forwarded| {
+                let _ = proxy.send_event(UserEvent::Forwarded(key, op, target, forwarded));
+            }),
+        );
+    }
+
+    /// A forward the source was asked for is up, or is not: open the link
+    /// at its local port, or say why not.
+    fn forwarded(
+        &mut self,
+        key: u64,
+        op: u64,
+        target: &link_policy::Loopback,
+        forwarded: Forwarded,
+    ) {
+        // Only the latest ask of a pane and port is answered, and only while
+        // the user's yes still stands, so a late answer opens nothing.
+        if !self.forward_asks.answer(key, target.port, op) {
+            return;
+        }
+        if !self.forward_trusted(key, target.port) {
+            return;
+        }
+        // The forward may have ended since it answered (the pane's connection
+        // was replaced): the link opens only on a forward that still runs.
+        let forwarded = forwarded.and_then(|bound| {
+            match self.source.forwarded_port(key, target.port) == Some(bound) {
+                true => Ok(bound.local),
+                false => Err("the forward ended; click the link again".to_owned()),
+            }
+        });
+        match forwarded {
+            Ok(local) => match link_policy::parse(&target.at(local)) {
+                Ok(link) => self.launch_link(&link),
+                Err(why) => self.refuse_link(why),
+            },
+            Err(why) => self.show_notice(Some(super::source::Notice {
+                title: "Port not forwarded".to_owned(),
+                detail: why,
+            })),
+        }
+    }
+
+    fn refuse_link(&mut self, why: link_policy::Deny) {
+        use link_policy::Deny;
+        let detail = match why {
+            Deny::Malformed => {
+                "The link is empty, too long, or holds spaces or control characters."
+            }
+            Deny::Scheme => "Only web, mail, ftp and file links open from here.",
+            Deny::Host => "The link's address is missing, disguised or not plain ASCII.",
+            Deny::File => "That file link points to another computer or to a program.",
+        };
+        self.show_notice(Some(super::source::Notice {
+            title: "Link not opened".to_owned(),
+            detail: detail.to_owned(),
+        }));
+    }
+
+    /// Open the link prompt under the pointer, Cancel focused (D70).
+    fn ask_link(&mut self, link: link_policy::Link, can_trust: bool) {
+        let s = self.scale_factor as f32;
+        let width = self
+            .window
+            .as_ref()
+            .map_or(f32::MAX, |w| w.inner_size().width as f32);
+        let right = (self.mouse_pos.0 as f32 + confirm::LINK_WIDTH * s / 2.0)
+            .min(width)
+            .max(confirm::LINK_WIDTH * s);
+        let top = self.mouse_pos.1 as f32 + 12.0 * s;
+        self.confirm = Confirm::new(
+            Subject::Link(link.clone()),
+            confirm::link_copy(&link),
+            confirm::link_buttons(can_trust),
+            (1, 0, confirm::LINK_WIDTH),
+            right,
+            top,
+            s,
+        );
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
     }
 
     /// Recompute `hover_link` for the pointer's current position: only set
@@ -2877,6 +3565,9 @@ impl WindowState<'_> {
         };
         let args = vec!["--config".to_string(), path.to_string_lossy().into_owned()];
         let (mut new, mut warnings) = crate::config::Config::load(&args);
+        // A theme key that no longer resolves keeps its old value (D73); a
+        // `--profile` theme still applies over it.
+        new.keep_failed_themes(&self.config, self.theme);
         if let Some(name) = &self.profile_override
             && let Some(w) = new.apply_profile(name)
         {
@@ -3285,9 +3976,12 @@ impl WindowState<'_> {
     fn menu_pick(&mut self, kind: MenuKind) {
         match kind {
             MenuKind::OpenUrl(url) => {
-                open_url(&url);
+                self.overlay = None;
+                self.follow_link(&url);
             }
             MenuKind::Settings => self.open_settings(),
+            MenuKind::Palette => self.open_palette(),
+            MenuKind::Overview => self.toggle_overview(),
             MenuKind::EditConfig => {
                 self.overlay = None;
                 self.open_config();
@@ -3398,6 +4092,8 @@ impl WindowState<'_> {
         let padding = s.padding();
         let status_bar = s.status_bar();
         let command_marks = s.command_marks();
+        let focus_follows_mouse = s.focus_follows_mouse();
+        let dim_inactive = s.dim_inactive();
         let opacity = s.opacity();
         let launch_mode = s.launch_mode_value();
         let cols = s.cols_value();
@@ -3467,6 +4163,8 @@ impl WindowState<'_> {
             }
             // Read live at draw time; updating the config is the whole apply.
             Field::CommandMarks => self.config.command_marks = Some(command_marks),
+            Field::FocusFollowsMouse => self.config.focus_follows_mouse = Some(focus_follows_mouse),
+            Field::DimInactive => self.config.dim_inactive_panes = Some(dim_inactive),
             Field::StatusBar => {
                 self.config.status_bar = Some(status_bar);
                 if let Some(size) = self.window.as_ref().map(|w| w.inner_size()) {
@@ -3589,7 +4287,9 @@ impl WindowState<'_> {
     /// whether it succeeded (a missing/unparseable font leaves state
     /// untouched).
     fn rescale_font_cache(&mut self, px: f32, ligatures: bool, scale_factor: f64) -> bool {
-        let Some(font) = load_font(&self.config, px, ligatures) else {
+        let Some(font) = load_font_set(&self.config)
+            .and_then(|set| terminal_font(set, &self.config, px, ligatures))
+        else {
             return false;
         };
         let (cw, ch) = font.cell_size();
@@ -4638,6 +5338,16 @@ impl WindowState<'_> {
         }
     }
 
+    /// Show the source's `tree` with `floats` over it: the floats are told
+    /// with the layout so a pane that moves between them never closes.
+    fn show_scene(&mut self, tree: Option<Tree>, floats: Vec<Float>) {
+        self.floats = floats;
+        if self.float_drag.is_some_and(|d| !d.live) {
+            self.float_drag = None;
+        }
+        self.show_tree(tree);
+    }
+
     /// Show the source's `tree` in the attached window's one tab: open the
     /// panes new to it, drop the ones it left out (which ends them at the
     /// source), keep the focus if it is still shown. `None` closes the
@@ -4652,7 +5362,7 @@ impl WindowState<'_> {
         let layout = Layout::from_tree(&tree);
         let first = layout.ids().first().copied().unwrap_or_default();
         let rects: Vec<(u64, Rect)> = self
-            .places_of(&layout, false, first)
+            .places_of(&layout, false, first, &self.floats)
             .into_iter()
             .map(|(id, p)| (id, p.cells))
             .collect();
@@ -4687,6 +5397,57 @@ impl WindowState<'_> {
         });
         self.active = 0;
         self.layout_panes(0);
+        self.retire_explorer_if_gone();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Show the source's `floats` over the layout (mux C42, gui-design
+    /// D89): open the panes of the floats new to it and drop the ones
+    /// neither it nor the layout holds, which ends them at the source. The
+    /// source says every float each time, so this also ends the wait of a
+    /// float dropped by the pointer: it shows where the source has it, which
+    /// is where it was if the source refused the place (D91).
+    fn show_floats(&mut self, floats: Vec<Float>) {
+        self.floats = floats;
+        if self.float_drag.is_some_and(|d| !d.live) {
+            self.float_drag = None;
+        }
+        let source = self.source;
+        let Some(tab) = self.tabs.get(self.active) else {
+            // The layout comes after, and opens them with its own.
+            return;
+        };
+        let rects: Vec<(u64, Rect)> = self
+            .places_of(&tab.layout, false, tab.focus, &self.floats)
+            .into_iter()
+            .map(|(id, p)| (id, p.cells))
+            .collect();
+        let mut panes = std::mem::take(&mut self.tabs[self.active].panes);
+        panes.retain(|p| rects.iter().any(|(id, _)| *id == p.id));
+        for &(key, r) in &rects {
+            if panes.iter().any(|p| p.id == key) {
+                continue;
+            }
+            let (cols, rows) = (r.cols.max(1) as u16, r.rows.max(1) as u16);
+            let opened = source
+                .open(key, cols, rows)
+                .and_then(|io| self.pane_from(key, io, cols, rows, None));
+            match opened {
+                Ok(pane) => panes.push(pane),
+                Err(e) => eprintln!("rusty_term: pane {key}: {e}"),
+            }
+        }
+        let tab = &mut self.tabs[self.active];
+        tab.panes = panes;
+        if !rects.iter().any(|(id, _)| *id == tab.focus)
+            && let Some(&(first, _)) = rects.first()
+        {
+            tab.focus = first;
+        }
+        self.layout_panes(self.active);
+        self.retire_explorer_if_gone();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4697,6 +5458,8 @@ impl WindowState<'_> {
     /// "Open switcher" until a layout comes again.
     fn show_ended(&mut self, name: String) {
         self.body.set_ended(Some(name));
+        self.floats.clear();
+        self.float_drag = None;
         self.tabs.clear();
         self.active = 0;
         if let Some(window) = &self.window {
@@ -4708,6 +5471,8 @@ impl WindowState<'_> {
     /// (gui-design D61). The body says so until a layout comes again.
     fn show_empty(&mut self) {
         self.body.set_ended(None);
+        self.floats.clear();
+        self.float_drag = None;
         self.tabs.clear();
         self.active = 0;
         if let Some(window) = &self.window {
@@ -4724,6 +5489,8 @@ impl WindowState<'_> {
         let offline = body.offline();
         if link == (super::source::Link::Back { kept: false }) {
             self.tabs.clear();
+            self.floats.clear();
+            self.float_drag = None;
             self.active = 0;
         }
         if offline && self.popover_kind() == Some(Kind::Detached) {
@@ -4731,6 +5498,7 @@ impl WindowState<'_> {
         }
         let session = self.strip.session().clone();
         self.refresh_popover(&session);
+        self.refresh_palette();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4765,6 +5533,112 @@ impl WindowState<'_> {
         self.body.set_session(session.local, &session.host);
         self.refresh_popover(&session);
         self.strip.show(session);
+        self.refresh_palette();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The explorer panel's newest snapshot arrived.
+    fn show_explorer(&mut self, key: u64, snapshot: super::explorer::Snapshot) {
+        if !self.explorer.set(key, snapshot) {
+            return;
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Close the explorer and retire its workspace, if open: what opening
+    /// the palette, a popover or the overview does first (D99).
+    fn close_explorer(&mut self) {
+        if let Some(key) = self.explorer.block() {
+            self.explorer.close();
+            self.source.explore(key, Explored::Close);
+        }
+    }
+
+    /// Close the explorer if the block it was opened on is gone from the
+    /// window: its connection ends with the pane. Changing focus leaves it.
+    fn retire_explorer_if_gone(&mut self) {
+        let Some(key) = self.explorer.block() else {
+            return;
+        };
+        if !self
+            .tabs
+            .iter()
+            .any(|t| t.panes.iter().any(|p| p.id == key))
+        {
+            self.close_explorer();
+        }
+    }
+
+    /// Open the workspace explorer on the focused block, or close it
+    /// (gui-design D99). Opening closes the other popovers.
+    fn toggle_explorer(&mut self) {
+        self.set_armed(false);
+        if self.explorer.is_open() {
+            self.close_explorer();
+        } else if let Some(key) = self
+            .focused()
+            .filter(|&k| self.source.explores(k) != Explore::No && !self.offline())
+        {
+            self.popover.close();
+            self.confirm = None;
+            self.palette.close();
+            self.overview.close();
+            self.explorer.open(key);
+            self.source.explore(key, Explored::Open);
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A key while the explorer is open: it owns the keyboard (D99).
+    fn explorer_key(&mut self, key: &Key) {
+        use super::explorer::Key as E;
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => E::Up,
+            Key::Named(NamedKey::ArrowDown) => E::Down,
+            Key::Named(NamedKey::ArrowLeft) => E::Left,
+            Key::Named(NamedKey::ArrowRight) => E::Right,
+            Key::Named(NamedKey::Enter) => E::Enter,
+            Key::Named(NamedKey::PageUp) => E::PageUp,
+            Key::Named(NamedKey::PageDown) => E::PageDown,
+            Key::Named(NamedKey::Escape) => E::Close,
+            Key::Character(c) if c.as_str() == "y" => E::Copy,
+            _ => return,
+        };
+        let out = self.explorer.key(mapped);
+        self.explorer_out(out);
+    }
+
+    /// A click on the explorer: whether it was on the panel (a click on a
+    /// block goes on to the block).
+    fn explorer_click(&mut self, x: f64, y: f64) -> bool {
+        let (out, on) = self.explorer.click(x, y);
+        self.explorer_out(out);
+        on
+    }
+
+    /// Carry out what the explorer panel asked for.
+    fn explorer_out(&mut self, out: Option<super::explorer::Out>) {
+        use super::explorer::Out;
+        let key = self.explorer.block();
+        match (out, key) {
+            (Some(Out::Ask(intent)), Some(key)) => self.source.explore(key, Explored::Do(intent)),
+            (Some(Out::Copy(path)), _) => {
+                if let Some(cb) = self.clipboard.as_mut()
+                    && let Err(e) = cb.set_text(path)
+                {
+                    eprintln!("rusty_term: copy path: {e}");
+                }
+            }
+            (Some(Out::Close), _) => self.toggle_explorer(),
+            _ => {}
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4776,6 +5650,7 @@ impl WindowState<'_> {
         body.show(blocks);
         let strip = &mut self.strip;
         strip.set_running(body.running());
+        self.refresh_palette();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4792,9 +5667,165 @@ impl WindowState<'_> {
         let rows = match self.popover_kind() {
             Some(Kind::Switcher) => self.switcher_rows(session),
             Some(Kind::Detached) => self.detached_rows(session),
+            // The actions don't change under it; a session that goes ends
+            // the menu with its switcher.
+            Some(Kind::Actions) => return,
             None => return,
         };
         self.popover.update(rows);
+    }
+
+    /// The session overview's cards as it shows them now (gui-design D97):
+    /// the source's, with each block's header state and the focus; `None`
+    /// when the source can't tell who works a block.
+    fn overview_cards(&self) -> Option<Vec<Card>> {
+        let focus = self.focused();
+        let cards = self.strip.session().overview.clone()?;
+        Some(
+            cards
+                .into_iter()
+                .map(|c| Card {
+                    card: c.card,
+                    tiles: c
+                        .tiles
+                        .into_iter()
+                        .map(|src| Tile {
+                            lead: self.body.lead(src.key),
+                            state: self.body.state(src.key),
+                            focused: focus == Some(src.key),
+                            src,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Show the session overview, or leave it (gui-design D97). Without
+    /// the server telling who works a block there is none to show.
+    fn toggle_overview(&mut self) {
+        self.set_armed(false);
+        if self.overview.is_open() {
+            self.overview.close();
+        } else if let Some(cards) = self.overview_cards() {
+            self.popover.close();
+            self.confirm = None;
+            self.palette.close();
+            self.close_explorer();
+            let online = !self.offline();
+            self.overview.open(cards, online);
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The overview's tiles now, while it is open (D60: updates live).
+    fn refresh_overview(&mut self) {
+        if !self.overview.is_open() {
+            return;
+        }
+        match self.overview_cards() {
+            Some(cards) => self.overview.update(cards, !self.offline()),
+            None => self.overview.close(),
+        }
+    }
+
+    /// A key while the overview is open: arrows move, Enter opens, Esc
+    /// closes; the chord's `o` toggles it, so does the palette's action.
+    fn overview_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => overview::Key::Up,
+            Key::Named(NamedKey::ArrowDown) => overview::Key::Down,
+            Key::Named(NamedKey::ArrowLeft) => overview::Key::Left,
+            Key::Named(NamedKey::ArrowRight) => overview::Key::Right,
+            Key::Named(NamedKey::Enter) => overview::Key::Enter,
+            Key::Named(NamedKey::Escape) => overview::Key::Esc,
+            _ => return,
+        };
+        let out = self.overview.key(mapped);
+        self.overview_out(out);
+    }
+
+    /// Whether a key down while the overview is open is one it lets through:
+    /// the prefix, `o` after it (which closes the view; any other key after
+    /// the prefix only ends it, so nothing acts on the hidden blocks), and
+    /// the palette's shortcut, which opens the palette in its place.
+    fn overview_passes(&mut self, event: &KeyEvent) -> bool {
+        let (key, physical) = (&event.logical_key, event.physical_key);
+        if self.chord_action(physical) == Some(Action::CommandPalette) {
+            self.open_palette();
+            return true;
+        }
+        if !self.armed {
+            if !prefix::is_prefix(key, physical, self.mods) {
+                return false;
+            }
+            self.set_armed(true);
+            return true;
+        }
+        match prefix::command(key, physical, self.mods) {
+            Command::Overview => self.toggle_overview(),
+            Command::Wait => {}
+            _ => self.set_armed(false),
+        }
+        true
+    }
+
+    /// Carry out what the overview asked for: a tile shows its window and
+    /// takes the focus when it is laid out there; a click off the view
+    /// closes it.
+    fn overview_out(&mut self, out: Option<overview::Out>) {
+        match out {
+            None | Some(overview::Out::Stay) => {}
+            Some(overview::Out::Close) => self.overview.close(),
+            Some(overview::Out::Open {
+                key,
+                window,
+                detached,
+            }) => {
+                self.overview.close();
+                let shown = self
+                    .strip
+                    .session()
+                    .windows
+                    .iter()
+                    .any(|w| w.key == window && w.shown);
+                if !shown {
+                    // The server focuses a block in any window, so the
+                    // window it shows next opens on it (D97).
+                    self.source.select(window);
+                    if !detached {
+                        self.told = Some(key);
+                        self.source.focus(key);
+                    }
+                } else if !detached
+                    && let Some(tab) = self.tabs.get_mut(self.active)
+                    && (tab.layout.ids().contains(&key) || self.floats.iter().any(|f| f.key == key))
+                {
+                    tab.focus = key;
+                    self.tell_focus();
+                }
+            }
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The palette's rows now, when it is open (D77: they update live).
+    fn refresh_palette(&mut self) {
+        // A browse belongs to the block it began on: a listing of one
+        // block's host must never be typed into another (D78).
+        if self.palette.browsing() && self.focused() != self.palette_origin {
+            self.palette.close();
+        }
+        if self.palette.is_open() {
+            let entries = self.palette_entries();
+            self.palette.update(entries);
+        }
+        self.refresh_overview();
     }
 
     /// The source moved the focus to `key`.
@@ -4803,8 +5834,9 @@ impl WindowState<'_> {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
-        if tab.layout.ids().contains(&key) {
+        if tab.layout.ids().contains(&key) || self.floats.iter().any(|f| f.key == key) {
             tab.focus = key;
+            self.refresh_palette();
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -4889,8 +5921,179 @@ impl WindowState<'_> {
             }
             // Dropping the panes detaches each block; the session runs on.
             Command::Detach => self.closed = true,
+            Command::Float => self.float_focused(),
+            Command::Stack { top } => self.stack_focused(top),
+            Command::Overview => self.toggle_overview(),
+            Command::Explorer => self.toggle_explorer(),
+            Command::Rerun => self.rerun_focused(),
+            Command::Next => self.focus_next_shown(),
+            Command::MoveMode => {
+                // Only a source that floats has a float to move.
+                self.moving = self.source.floating();
+                return self.moving;
+            }
+            Command::Move(dir) => self.step_focused(floats::moved, dir),
+            Command::Resize(dir) => self.step_focused(floats::resized, dir),
         }
         false
+    }
+
+    /// Ask the host to start the focused block's ended command again
+    /// (gui-design D101): a source that can't, or a refusal, says so in a
+    /// notice and the lease stays.
+    fn rerun_focused(&mut self) {
+        let Some(key) = self.focused().filter(|&k| self.source.reruns(k)) else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        self.source.rerun(
+            key,
+            Box::new(move |done| {
+                if let Err(why) = done {
+                    let _ = proxy.send_event(UserEvent::RerunRefused(why));
+                }
+            }),
+        );
+    }
+
+    /// Float the focused block, if it is a tile (mux C42): the source chooses
+    /// where.
+    fn float_focused(&self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let tile = !self.floats.iter().any(|f| f.key == tab.focus);
+        if tile && self.source.floating() {
+            self.source.act(Act::Float(tab.focus));
+        }
+    }
+
+    /// The focused float's place, if the focus is on a float.
+    fn float_at(&self) -> Option<(u64, FloatAt)> {
+        let focus = self.tabs.get(self.active)?.focus;
+        self.floats
+            .iter()
+            .find(|f| f.key == focus)
+            .map(|f| (f.key, f.at))
+    }
+
+    /// Raise or lower the focused float.
+    fn stack_focused(&self, top: bool) {
+        if let Some((key, _)) = self.float_at() {
+            self.source.act(Act::Stack { key, top });
+        }
+    }
+
+    /// Ask for the focused float one step on (`edit`): nothing when it is
+    /// no float or at its limit.
+    fn step_focused(&self, edit: fn(FloatAt, Dir4) -> Option<FloatAt>, dir: Dir4) {
+        let Some((key, at)) = self.float_at() else {
+            return;
+        };
+        if let Some(at) = edit(at, dir) {
+            self.source.act(Act::Place { key, at });
+        }
+    }
+
+    /// Focus the next block shown: the tiles in layout order, then the
+    /// floats back to front, wrapping (the TUI's `n`).
+    fn focus_next_shown(&mut self) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let mut shown: Vec<u64> = tab
+            .layout
+            .ids()
+            .into_iter()
+            .filter(|k| !self.floats.iter().any(|f| f.key == *k))
+            .collect();
+        shown.extend(self.floats.iter().map(|f| f.key));
+        if let Some(i) = shown.iter().position(|k| *k == tab.focus) {
+            tab.focus = shown[(i + 1) % shown.len()];
+        } else if let Some(&first) = shown.first() {
+            tab.focus = first;
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Focus follows mouse (C62): a pointer that enters another pane focuses
+    /// it, as a click does and through the same `tell_focus` request, so
+    /// the lease follows as for a click (handoff D102) and nothing is
+    /// taken from another client. Only on bare hover: not with a button
+    /// down, a drag, an open overlay or popover, an armed prefix, a down
+    /// link, a zoomed block, or on the chrome bar.
+    fn focus_under_pointer(&mut self, x: f64, y: f64) {
+        if !self.config.focus_follows_mouse.unwrap_or(false)
+            || self.mouse_button_down.is_some()
+            || self.drag.is_live()
+            || self.overlay.is_some()
+            || self.lel.is_open()
+            || self.popover_open()
+            || self.armed
+            || self.searching.is_some()
+            || self.composing()
+            || self.offline()
+            || self.in_chrome(y)
+        {
+            return;
+        }
+        let (px, py) = (x.max(0.0) as usize, y.max(0.0) as usize);
+        let cell = (self.cell_w, self.cell_h);
+        let Some(id) = grid_under(&self.places(self.active), cell, px, py) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        if tab.zoomed || tab.focus == id {
+            return;
+        }
+        tab.focus = id;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Whether the focused pane has an input-method composition under way.
+    fn composing(&self) -> bool {
+        self.pane()
+            .is_some_and(|p| !p.grid.lock().ime_preedit.is_empty())
+    }
+
+    /// Whether something other than the blocks owns the pointer and the
+    /// source takes no requests: an overlay, a popover or confirmation, a
+    /// down link or an ended session.
+    fn gesture_blocked(&self) -> bool {
+        self.overlay.is_some()
+            || self.popover_open()
+            || self.offline()
+            || self.body.ended().is_some()
+    }
+
+    /// A pinch (macOS): out zooms the focused block, in unzooms it, judged
+    /// when the gesture ends so one pinch is one request (C62).
+    fn on_pinch(&mut self, delta: f64, phase: TouchPhase) {
+        // Settings, a popover or confirmation, a down link or an ended
+        // session own the interaction: the gesture counts for nothing,
+        // and one that began before they opened is dropped (D68).
+        if self.gesture_blocked() {
+            self.pinch = 0.0;
+            return;
+        }
+        match phase {
+            TouchPhase::Started => self.pinch = 0.0,
+            TouchPhase::Moved => self.pinch += if delta.is_finite() { delta } else { 0.0 },
+            TouchPhase::Cancelled => self.pinch = 0.0,
+            TouchPhase::Ended => {
+                let sum = std::mem::take(&mut self.pinch);
+                let zoomed = self.tabs.get(self.active).is_some_and(|t| t.zoomed);
+                if pinch_toggles_zoom(sum, zoomed) {
+                    self.toggle_source_zoom();
+                }
+            }
+        }
     }
 
     /// Move an attached window's focus to the neighbour `(dx, dy)` of the
@@ -4914,6 +6117,7 @@ impl WindowState<'_> {
             return;
         }
         self.armed = armed;
+        self.moving &= armed;
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4932,6 +6136,7 @@ impl WindowState<'_> {
         let open = self.popover_kind();
         self.popover.close();
         if open != Some(kind) {
+            self.close_explorer();
             self.open_popover(kind);
         }
         if let Some(window) = &self.window {
@@ -4967,12 +6172,112 @@ impl WindowState<'_> {
                     x.round() as usize,
                 )
             }
+            Kind::Actions => return self.open_actions(self.actions.0),
         };
         if rows.is_empty() {
             return;
         }
         let menu = Menu { kind, header, rows };
         self.popover.open(menu, (x, top));
+    }
+
+    /// Open the actions menu for session `key` where the switcher was
+    /// (C64, gui-design D93).
+    fn open_actions(&mut self, key: u64) {
+        let session = self.strip.session();
+        let Some(choice) = session.sessions.iter().find(|s| s.key == key) else {
+            return;
+        };
+        let header = choice.name.clone();
+        let (acts, rows) = popover::actions(&session.sessions, &session.peers);
+        let s = self.scale_factor as f32;
+        let at = (
+            (popover::SWITCHER_X * s).round() as usize,
+            (popover::TOP * s).round() as usize,
+        );
+        self.actions = (key, acts);
+        self.popover.open(
+            Menu {
+                kind: Kind::Actions,
+                header,
+                rows,
+            },
+            at,
+        );
+    }
+
+    /// Carry out action `i` of the actions menu (C64): ask other windows,
+    /// or open a new one. Moving the session shown leaves this window on
+    /// the next session.
+    fn run_session_action(&mut self, i: usize) {
+        let (key, acts) = &self.actions;
+        let (key, Some(act)) = (*key, acts.get(i).copied()) else {
+            return;
+        };
+        let source = &self.source;
+        let asked = match act {
+            popover::ShowAction::OpenNew => source.open_window(key),
+            popover::ShowAction::All => source.show_in(key, Show::All),
+            popover::ShowAction::MoveTo(peer) => source.show_in(key, Show::Window(peer)),
+        };
+        if !asked {
+            return;
+        }
+        if let popover::ShowAction::MoveTo(_) = act {
+            let session = self.strip.session();
+            let current = session.sessions.iter().any(|s| s.key == key && s.current);
+            let next = session.sessions.iter().find(|s| s.key != key && s.can_show);
+            if let (true, Some(next)) = (current, next) {
+                self.source.switch(next.key);
+            }
+        }
+    }
+
+    /// Another window asked this one to show session `key` (C64, gui-design
+    /// D95, D96). It switches and says who asked; while a confirm or the
+    /// palette is open it waits, so a take-over decision is never cut off.
+    fn on_shown(&mut self, key: u64, by: String) {
+        if self.confirm.is_some() || self.palette.is_open() {
+            let name = self.session_name(key);
+            self.shown_wait = Some((key, by.clone()));
+            self.show_notice(Some(super::source::Notice {
+                title: format!("{by} wants to show {name}"),
+                detail: "It opens when this closes.".to_owned(),
+            }));
+            return;
+        }
+        self.show_shown(key, &by);
+    }
+
+    /// Switch to session `key` and say who asked.
+    fn show_shown(&mut self, key: u64, by: &str) {
+        let name = self.session_name(key);
+        self.popover.close();
+        self.source.switch(key);
+        self.show_notice(Some(super::source::Notice {
+            title: format!("{by} opened {name}"),
+            detail: String::new(),
+        }));
+    }
+
+    /// A session's name as the switcher lists it.
+    fn session_name(&self, key: u64) -> String {
+        self.strip
+            .session()
+            .sessions
+            .iter()
+            .find(|s| s.key == key)
+            .map_or_else(|| "a session".to_owned(), |s| s.name.clone())
+    }
+
+    /// Open what waited for a confirm or the palette to close (D96).
+    fn settle_shown(&mut self) {
+        if self.confirm.is_some() || self.palette.is_open() {
+            return;
+        }
+        if let Some((key, by)) = self.shown_wait.take() {
+            self.show_shown(key, &by);
+        }
     }
 
     /// The switcher's rows: the server's sessions, then the menu's items.
@@ -5013,13 +6318,32 @@ impl WindowState<'_> {
     /// The menu's items an attached window lists under its sessions: the
     /// `▾` menu's (D45 b).
     fn switcher_items(&self) -> Vec<MenuItem> {
-        menu_items()
+        let mut items = vec![MenuItem {
+            label: "Command palette".to_string(),
+            kind: MenuKind::Palette,
+        }];
+        if self.strip.session().overview.is_some() {
+            items.push(MenuItem {
+                label: "Session overview".to_string(),
+                kind: MenuKind::Overview,
+            });
+        }
+        items.extend(menu_items());
+        items
     }
 
     /// A key while a popover is open: Up/Down move, Enter picks, Esc
     /// closes; the rest are dropped.
     fn popover_key(&mut self, key: &Key) {
         use winit::keyboard::NamedKey;
+        if self.palette.is_open() {
+            self.palette_key(key);
+            return;
+        }
+        if self.overview.is_open() {
+            self.overview_key(key);
+            return;
+        }
         if self.confirm.is_some() {
             self.confirm_key(key);
             return;
@@ -5029,6 +6353,18 @@ impl WindowState<'_> {
             Key::Named(NamedKey::ArrowUp) => popover.step(false),
             Key::Named(NamedKey::ArrowDown) => popover.step(true),
             Key::Named(NamedKey::Escape) => popover.close(),
+            Key::Named(NamedKey::ArrowRight) | Key::Named(NamedKey::Tab)
+                if popover.kind() == Some(Kind::Switcher) =>
+            {
+                // The selected session's actions across windows (D93).
+                let Some(Pick::Session(key)) = popover.selected() else {
+                    return;
+                };
+                self.open_actions(key);
+            }
+            Key::Named(NamedKey::ArrowLeft) if popover.kind() == Some(Kind::Actions) => {
+                self.open_popover(Kind::Switcher);
+            }
             Key::Named(NamedKey::Enter) => {
                 let picked = popover.selected();
                 self.popover_pick(picked);
@@ -5064,6 +6400,7 @@ impl WindowState<'_> {
             Pick::Reattach(key) => {
                 self.source.act(Act::Reattach(key));
             }
+            Pick::Act(i) => self.run_session_action(i),
         }
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5084,15 +6421,10 @@ impl WindowState<'_> {
     /// Focus block `key` and open its take-over confirm, right-aligned
     /// with its button and 8 px under its header (D64 2).
     fn open_confirm(&mut self, key: u64) {
-        let spot = blocks::Spot::Take(key, blocks::TakeButton::TakeOver);
         let Some((program, owner)) = self.body.owned(key) else {
             return;
         };
-        let Some(button) = self
-            .body
-            .painted()
-            .and_then(|b| b.spots.iter().find(|(_, s)| *s == spot).map(|(r, _)| *r))
-        else {
+        let Some(button) = self.body.painted().and_then(|b| b.take_over_button(key)) else {
             return;
         };
         if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -5103,7 +6435,7 @@ impl WindowState<'_> {
         let s = self.scale_factor as f32;
         let header_bottom = button.y + button.h / 2.0 + blocks::HEADER_HALF * s;
         let top = self.chrome_h() as f32 + header_bottom + confirm::DROP * s;
-        self.confirm = Confirm::new(
+        self.confirm = Confirm::take_over(
             key,
             confirm::copy(&program, &owner),
             button.x + button.w,
@@ -5121,6 +6453,10 @@ impl WindowState<'_> {
             Key::Named(NamedKey::Tab) => ConfirmKey::Tab,
             Key::Named(NamedKey::Enter) => ConfirmKey::Enter,
             Key::Named(NamedKey::Escape) => ConfirmKey::Escape,
+            Key::Named(NamedKey::ArrowUp) => ConfirmKey::Up,
+            Key::Named(NamedKey::ArrowDown) => ConfirmKey::Down,
+            Key::Named(NamedKey::PageUp) => ConfirmKey::PageUp,
+            Key::Named(NamedKey::PageDown) => ConfirmKey::PageDown,
             _ => return,
         };
         let answer = match &mut self.confirm {
@@ -5130,41 +6466,119 @@ impl WindowState<'_> {
         self.confirm_answer(answer);
     }
 
-    /// Carry out the confirm's `answer`: take its block over, or close.
+    /// Carry out the confirm's `answer`: take its block over, open or trust
+    /// its link, or close.
     fn confirm_answer(&mut self, answer: Answer) {
-        let key = match answer {
-            Answer::Stay => None,
-            Answer::Cancel => {
-                self.confirm = None;
-                None
+        match answer {
+            Answer::Stay => {}
+            Answer::Cancel => self.confirm = None,
+            Answer::Pick(n) => {
+                if let Some(c) = self.confirm.take() {
+                    self.confirm_pick(c.subject, n);
+                }
             }
-            Answer::TakeOver => self.confirm.take().map(|c| c.key),
-        };
-        if let Some(key) = key {
-            self.source.act(Act::TakeOver(key));
         }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
+    fn confirm_pick(&mut self, subject: Subject, n: usize) {
+        match subject {
+            Subject::Block(key) => self.source.act(Act::TakeOver(key)),
+            Subject::Forward(key, target) => {
+                self.trust_forward(key, target.port);
+                self.start_forward(key, target);
+            }
+            Subject::Link(link) => {
+                // Button 2 is "Always trust": remember the origin, but only in
+                // memory once the file is saved, so what the notice says holds.
+                if n == confirm::ALWAYS && !link.origin.is_empty() {
+                    match save_trust(&link.origin) {
+                        Ok(()) => {
+                            self.links.trust(&link);
+                        }
+                        Err(_) => self.show_notice(Some(super::source::Notice {
+                            title: "Could not save trusted sites".to_owned(),
+                            detail: "This link opens once. The site will ask again.".to_owned(),
+                        })),
+                    }
+                }
+                self.launch_link(&link);
+            }
+        }
+    }
+
+    /// Open `link`, or say it could not be.
+    fn launch_link(&mut self, link: &link_policy::Link) {
+        if open_link(link) {
+            return;
+        }
+        self.show_notice(Some(super::source::Notice {
+            title: "Link not opened".to_owned(),
+            detail: "The system could not start a program for it.".to_owned(),
+        }));
+    }
+
     /// Note where taking pane `key`'s block over stands (D64).
     fn show_take(&mut self, key: u64, take: super::source::Take) {
         self.body.set_take(key, take);
+        self.refresh_palette();
         if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Leave search and copy mode, so the "let em loose" page owns the keys
+    /// outright and the prefix is never eaten by a mode behind it.
+    fn end_terminal_modes(&mut self) {
+        if self.searching.take().is_some() {
+            self.grid_clear_search();
+        }
+        if self.copy_mode.take().is_some()
+            && let Some(p) = self.pane()
+        {
+            p.grid.lock().selection = None;
+        }
+    }
+
+    /// Whether the "let em loose" page is what the window shows: open and
+    /// not under a settings page or shell menu.
+    fn lel_owns_body(&self) -> bool {
+        self.lel.is_open() && self.overlay.is_none()
+    }
+
+    /// A key while the "let em loose" tab is open: arrows move the inbox
+    /// selection; the rest is dropped (D105).
+    fn lel_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => lel_tab::Key::Up,
+            Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
+            _ => return,
+        };
+        if self.lel.key(mapped)
+            && let Some(window) = &self.window
+        {
             window.request_redraw();
         }
     }
 
     /// Whether a popover is open.
     fn popover_open(&self) -> bool {
-        self.popover_kind().is_some() || self.confirm.is_some()
+        self.popover_kind().is_some()
+            || self.confirm.is_some()
+            || self.palette.is_open()
+            || self.overview.is_open()
     }
 
     /// The pointer moved to `(x, y)`: light the row under it.
     fn popover_hover(&mut self, x: f64, y: f64) {
-        let changed =
-            self.popover.hover(x, y) || self.confirm.as_mut().is_some_and(|c| c.hover(x, y));
+        let changed = self.popover.hover(x, y)
+            || self.palette.hover(x, y)
+            || self.overview.hover(x, y)
+            || self.explorer.hover(x, y)
+            || self.confirm.as_mut().is_some_and(|c| c.hover(x, y));
         if let (true, Some(window)) = (changed, &self.window) {
             window.request_redraw();
         }
@@ -5174,6 +6588,15 @@ impl WindowState<'_> {
     /// the panel does nothing, and one off it closes it. A click on the
     /// open popover's own chip closes it too, through the chip.
     fn popover_click(&mut self, x: f64, y: f64) {
+        if self.palette.is_open() {
+            self.palette_click(x, y);
+            return;
+        }
+        if self.overview.is_open() {
+            let out = self.overview.click(x, y);
+            self.overview_out(out);
+            return;
+        }
         if let Some(confirm) = &self.confirm {
             let answer = confirm.click(x, y);
             self.confirm_answer(answer);
@@ -5191,6 +6614,415 @@ impl WindowState<'_> {
         }
     }
 
+    /// The focused block's pane key.
+    fn focused(&self) -> Option<u64> {
+        self.tabs.get(self.active).map(|t| t.focus)
+    }
+
+    /// Open the command palette, or close it if it is open (gui-design
+    /// D77); a popover or confirm gives way to it.
+    fn open_palette(&mut self) {
+        self.set_armed(false);
+        match self.palette.is_open() {
+            true => self.palette.close(),
+            false => {
+                self.popover.close();
+                self.confirm = None;
+                self.overview.close();
+                self.close_explorer();
+                let entries = self.palette_entries();
+                self.palette_origin = self.focused();
+                self.palette.open(entries);
+            }
+        }
+        self.update_ime_area();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// What the palette lists now (gui-design D77, D78): the curated
+    /// actions, the server's sessions and windows, and directory browse
+    /// where the source can list. Rows that go to the server are disabled
+    /// while the link is down; Settings and the rest stay live.
+    fn palette_entries(&self) -> Vec<Entry> {
+        let session = self.strip.session();
+        let online = !self.offline();
+        let focus = self.focused();
+        let zoomed = self.tabs.get(self.active).is_some_and(|t| t.zoomed);
+        let take = focus.and_then(|k| self.body.take_of(k));
+        let entry = |id, label: &str, enabled| Entry {
+            id,
+            label: label.to_owned(),
+            detail: String::new(),
+            enabled,
+            current: false,
+        };
+        let act = |cmd, label: &str, enabled| entry(Id::Cmd(cmd), label, enabled);
+        let has_block = focus.is_some();
+        let mut out = vec![
+            act(Cmd::SplitRight, "Split right", online && has_block),
+            act(Cmd::SplitDown, "Split down", online && has_block),
+            act(
+                Cmd::Zoom,
+                if zoomed { "Exit zoom" } else { "Zoom" },
+                online && has_block,
+            ),
+            act(Cmd::CloseBlock, "Close block", online && has_block),
+            act(Cmd::FocusLeft, "Move focus left", has_block),
+            act(Cmd::FocusRight, "Move focus right", has_block),
+            act(Cmd::FocusUp, "Move focus up", has_block),
+            act(Cmd::FocusDown, "Move focus down", has_block),
+            act(Cmd::NewWindow, "New window", online),
+            act(Cmd::Switcher, "Open switcher", true),
+            act(Cmd::Settings, "Settings", true),
+            act(
+                Cmd::ReloadConfig,
+                "Reload config",
+                self.config_path.is_some(),
+            ),
+        ];
+        // Opening the palette leaves the overview, so its row always opens
+        // it (gui-design D98).
+        if session.overview.is_some() {
+            let label = "Session overview";
+            let at = out
+                .iter()
+                .position(|e| e.id == Id::Cmd(Cmd::Switcher))
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, act(Cmd::Overview, label, true));
+        }
+        if focus.is_some_and(|k| self.source.explores(k) != Explore::No) {
+            let at = out
+                .iter()
+                .position(|e| e.id == Id::Cmd(Cmd::Overview))
+                .or_else(|| out.iter().position(|e| e.id == Id::Cmd(Cmd::Switcher)))
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, act(Cmd::Explorer, "Workspace explorer", online));
+        }
+        match take {
+            Some(super::source::Take::Held) => {
+                out.push(act(Cmd::GiveBack, "Give back", online));
+            }
+            Some(super::source::Take::Rest | super::source::Take::Ended) => {
+                out.push(act(Cmd::TakeOver, "Take over", online));
+            }
+            _ => {}
+        }
+        out.extend(session.sessions.iter().map(|s| Entry {
+            id: Id::Session(s.key),
+            label: s.name.clone(),
+            detail: match s.windows {
+                1 => "1 window".to_owned(),
+                n => format!("{n} windows"),
+            },
+            enabled: online && s.can_show,
+            current: s.current,
+        }));
+        out.extend(session.windows.iter().map(|w| Entry {
+            id: Id::Window(w.key),
+            label: w.name.clone(),
+            detail: String::new(),
+            enabled: online,
+            current: w.shown,
+        }));
+        if let Some(key) = focus.filter(|&k| self.source.lists(k)) {
+            let wait = matches!(
+                self.body.take_of(key),
+                Some(t) if t != super::source::Take::Held
+            );
+            let can = online && !wait;
+            let detail = if wait { "Take over first" } else { "" };
+            for (id, label) in [(Id::GoTo, "Go to directory"), (Id::Insert, "Insert path")] {
+                out.push(Entry {
+                    detail: detail.to_owned(),
+                    ..entry(id, label, can)
+                });
+            }
+            if self.source.downloads(key) {
+                out.push(Entry {
+                    detail: detail.to_owned(),
+                    ..entry(Id::Download, "Download file…", can)
+                });
+            }
+        }
+        out
+    }
+
+    /// A key while the palette is open (gui-design D77, D78). Ctrl+Shift+P
+    /// again closes it.
+    fn palette_key(&mut self, key: &Key) {
+        use palette::Key as P;
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => P::Up,
+            Key::Named(NamedKey::ArrowDown) => P::Down,
+            Key::Named(NamedKey::PageUp) => P::PageUp,
+            Key::Named(NamedKey::PageDown) => P::PageDown,
+            Key::Named(NamedKey::Enter) => P::Enter,
+            Key::Named(NamedKey::Tab) => P::Tab,
+            Key::Named(NamedKey::Backspace) => P::Backspace,
+            Key::Named(NamedKey::Escape) => P::Esc,
+            Key::Named(NamedKey::Space) => P::Char(" ".into()),
+            Key::Character(s) if self.mods.control_key() && s.eq_ignore_ascii_case("p") => P::Esc,
+            Key::Character(s) if !self.mods.control_key() && !self.mods.alt_key() => {
+                P::Char(s.to_string())
+            }
+            _ => return,
+        };
+        let out = self.palette.key(mapped);
+        self.palette_out(out);
+    }
+
+    /// A click while the palette is open: a row asks, a click off the
+    /// panel closes it.
+    fn palette_click(&mut self, x: f64, y: f64) {
+        let (out, on_panel) = self.palette.click(x, y);
+        match out {
+            Some(out) => self.palette_out(Some(out)),
+            None if !on_panel => self.palette_out(Some(Out::Close)),
+            None => {}
+        }
+    }
+
+    /// Carry out what the palette asked for.
+    fn palette_out(&mut self, out: Option<Out>) {
+        match out {
+            None | Some(Out::Stay) => {}
+            Some(Out::Close) => self.palette.close(),
+            Some(Out::Run(id)) => {
+                self.palette.close();
+                self.palette_run(id);
+            }
+            Some(Out::List { ask, path }) => self.palette_list(ask, path),
+            Some(Out::Type(text)) => {
+                self.palette.close();
+                self.type_text(&text);
+            }
+            Some(Out::Download(path)) => {
+                self.palette.close();
+                self.start_download(path);
+            }
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Run a palette row (gui-design D77).
+    fn palette_run(&mut self, id: Id) {
+        let focus = self.focused();
+        match id {
+            Id::Cmd(Cmd::SplitRight) => self.run_action(Action::SplitRight),
+            Id::Cmd(Cmd::SplitDown) => self.run_action(Action::SplitDown),
+            Id::Cmd(Cmd::Zoom) => self.toggle_source_zoom(),
+            Id::Cmd(Cmd::CloseBlock) => self.act_on_source(|key, _| Act::Close(key)),
+            Id::Cmd(Cmd::FocusLeft) => self.focus_block_dir(-1, 0),
+            Id::Cmd(Cmd::FocusRight) => self.focus_block_dir(1, 0),
+            Id::Cmd(Cmd::FocusUp) => self.focus_block_dir(0, -1),
+            Id::Cmd(Cmd::FocusDown) => self.focus_block_dir(0, 1),
+            Id::Cmd(Cmd::NewWindow) => self.source.new_window(),
+            Id::Cmd(Cmd::Switcher) => self.toggle_popover(Kind::Switcher),
+            Id::Cmd(Cmd::Overview) => self.toggle_overview(),
+            Id::Cmd(Cmd::Explorer) => self.toggle_explorer(),
+            Id::Cmd(Cmd::Settings) => self.open_settings(),
+            Id::Cmd(Cmd::ReloadConfig) => self.reload_config(),
+            Id::Cmd(Cmd::TakeOver) => {
+                if let Some(key) = focus {
+                    self.open_confirm(key);
+                }
+            }
+            Id::Cmd(Cmd::GiveBack) => self.act_on_source(|key, _| Act::GiveBack(key)),
+            Id::Session(key) => self.source.switch(key),
+            Id::Window(key) => self.source.select(key),
+            // Browse stays in the palette; it never runs.
+            Id::GoTo | Id::Insert | Id::Download => {}
+        }
+    }
+
+    /// Fetch `path` of the palette's block's host into the Downloads folder
+    /// (D100); the answer comes back as [`UserEvent::Downloaded`].
+    fn start_download(&mut self, path: String) {
+        let Some(key) = self.palette_origin else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        let tell = self.proxy.clone();
+        let name = file_label(std::path::Path::new(&path));
+        self.source.download_with_progress(
+            key,
+            path,
+            Box::new(move |got, total| {
+                let notice = progress_notice("Receiving file", &name, got, total);
+                let _ = tell.send_event(UserEvent::DownloadProgress(notice));
+            }),
+            Box::new(move |downloaded| {
+                let _ = proxy.send_event(UserEvent::Downloaded(key, downloaded));
+            }),
+        );
+    }
+
+    /// A download finished: the notice says where the file is, or why not.
+    fn downloaded(&mut self, downloaded: Downloaded) {
+        self.show_notice(Some(match downloaded {
+            Ok(path) => super::source::Notice {
+                title: "File saved".to_owned(),
+                detail: path,
+            },
+            Err(why) => super::source::Notice {
+                title: "File not sent".to_owned(),
+                detail: why,
+            },
+        }));
+    }
+
+    /// Read a folder for the palette's browse, on the focused block's
+    /// host (gui-design D78); the answer comes back as
+    /// [`UserEvent::Listed`].
+    fn palette_list(&mut self, ask: u64, path: Option<String>) {
+        let Some(key) = self.focused() else {
+            self.palette
+                .listed(ask, Err("no block has the focus".into()));
+            return;
+        };
+        // The browse belongs to the block it lists, not the one the
+        // palette opened on (focus may have moved since).
+        self.palette_origin = Some(key);
+        let proxy = self.proxy.clone();
+        self.source.list_dir(
+            key,
+            path,
+            Box::new(move |listed| {
+                let _ = proxy.send_event(UserEvent::Listed(ask, listed));
+            }),
+        );
+    }
+
+    /// A folder listing the palette asked for arrived.
+    fn palette_listed(&mut self, ask: u64, listed: Listed) {
+        self.palette.listed(ask, listed);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A file dropped on the window: typed as a path, or, on a pane whose
+    /// host is elsewhere, sent there first (C82).
+    fn drop_file(&mut self, path: std::path::PathBuf) {
+        // The explorer is read-only: a drop on it is discarded (D99).
+        if self.overview.is_open() || self.explorer.is_open() || self.lel_owns_body() {
+            return;
+        }
+        if self.start_upload(path.clone()) {
+            return;
+        }
+        let Some(p) = self.pane_mut() else {
+            return;
+        };
+        let bracketed = p.grid.lock().bracketed_paste;
+        let Some(bytes) = dropped_file_paste(&path.to_string_lossy(), bracketed, false) else {
+            return;
+        };
+        let _ = p.writer.write(&bytes);
+        self.snap_to_bottom();
+    }
+
+    /// Queues `path` to be sent to the focused pane's host, if that is
+    /// another machine: `false` when it is this one, so `path` is as good
+    /// there as here.
+    fn start_upload(&mut self, path: std::path::PathBuf) -> bool {
+        let Some(key) = self.focused().filter(|&k| self.source.uploads(k)) else {
+            return false;
+        };
+        self.uploads.push(key, path);
+        self.next_upload();
+        true
+    }
+
+    /// Sends the next queued file unless one is on its way; the answer comes
+    /// back as [`UserEvent::Uploaded`].
+    fn next_upload(&mut self) {
+        let open: std::collections::HashSet<u64> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.iter().map(|p| p.id))
+            .collect();
+        while let Some((key, path)) = self.uploads.next(|k| open.contains(&k)) {
+            let proxy = self.proxy.clone();
+            let name = file_label(&path);
+            let tell = self.proxy.clone();
+            self.source.upload(
+                key,
+                path,
+                Box::new(move |sent, total| {
+                    let notice = progress_notice("Sending file", &name, sent, total);
+                    let _ = tell.send_event(UserEvent::UploadProgress(key, notice));
+                }),
+                Box::new(move |uploaded| {
+                    let _ = proxy.send_event(UserEvent::Uploaded(key, uploaded));
+                }),
+            );
+        }
+    }
+
+    /// A file sent for pane `key` arrived: its path there is typed into the
+    /// pane as a drop of a local file would be, or the notice says why not.
+    fn uploaded(&mut self, key: u64, uploaded: Uploaded) {
+        self.uploads.finish(key);
+        let shown = std::mem::take(&mut self.uploads.shown);
+        match uploaded {
+            Ok(path) => {
+                if shown {
+                    self.show_notice(None);
+                }
+                self.type_remote_path(key, &path);
+            }
+            Err(why) => self.show_notice(Some(super::source::Notice {
+                title: "File not sent".to_owned(),
+                detail: why,
+            })),
+        }
+        self.next_upload();
+    }
+
+    /// An upload for pane `key` went on: its notice shows how far.
+    fn upload_progress(&mut self, notice: super::source::Notice) {
+        self.uploads.shown = true;
+        self.show_notice(Some(notice));
+    }
+
+    /// Types `path`, a file's place on pane `key`'s host, quoted for that
+    /// host's shell.
+    fn type_remote_path(&mut self, key: u64, path: &str) {
+        let Some(quoted) = quote_remote(path) else {
+            return self.show_notice(Some(super::source::Notice {
+                title: "File sent, path not typed".to_owned(),
+                detail: format!("{path} has characters a Windows shell would act on."),
+            }));
+        };
+        let Some(p) = self.pane_by_id_mut(key) else {
+            return;
+        };
+        let bracketed = p.grid.lock().bracketed_paste;
+        let _ = p
+            .writer
+            .write(&encode_paste(&format!("{quoted} "), bracketed));
+        if p.grid.lock().reset_view()
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+    }
+
+    /// Type `text` into the focused block as a paste, without Enter
+    /// (gui-design D78).
+    fn type_text(&mut self, text: &str) {
+        let bracketed = self.pane().is_some_and(|p| p.grid.lock().bracketed_paste);
+        let bytes = encode_paste(text, bracketed);
+        self.write_child(&bytes);
+        self.snap_to_bottom();
+    }
+
     /// An attached window's prefix keys (gui-design F2): Ctrl-] arms, and
     /// the next key runs. Returns whether the key was taken.
     fn prefix_key(&mut self, key: &Key, physical: PhysicalKey) -> bool {
@@ -5201,7 +7033,14 @@ impl WindowState<'_> {
             self.set_armed(true);
             return true;
         }
-        let stay = self.run_prefix(prefix::command(key, physical, self.mods));
+        let was_moving = std::mem::take(&mut self.moving);
+        let command = match was_moving {
+            true => prefix::move_command(key),
+            false => prefix::command(key, physical, self.mods),
+        };
+        let stay = self.run_prefix(command);
+        // A modifier alone leaves the mode waiting for the key it modifies.
+        self.moving |= was_moving && command == Command::Wait;
         self.set_armed(stay);
         true
     }
@@ -5239,6 +7078,15 @@ impl WindowState<'_> {
                 // A release that lands after focus moves away never reaches
                 // us, so drop the pressed look here rather than leave it stuck.
                 self.pressed = pressed_after_focus(self.pressed, focused);
+                let held = held_after_focus(
+                    Held {
+                        float_drag: self.float_drag,
+                        button: self.mouse_button_down,
+                    },
+                    focused,
+                );
+                self.float_drag = held.float_drag;
+                self.mouse_button_down = held.button;
                 if let Some(p) = self.pane_mut()
                     && p.grid.lock().focus_reporting
                 {
@@ -5248,17 +7096,7 @@ impl WindowState<'_> {
                     window.request_redraw();
                 }
             }
-            WindowEvent::DroppedFile(path) => {
-                // Paste the dropped file's shell-quoted path (plus a trailing
-                // space, so several drops land as separate arguments), same
-                // bracketed-paste handling as a clipboard paste.
-                let quoted = format!("{} ", shell_quote(&path.to_string_lossy()));
-                if let Some(p) = self.pane_mut() {
-                    let bracketed = p.grid.lock().bracketed_paste;
-                    let _ = p.writer.write(&encode_paste(&quoted, bracketed));
-                }
-                self.snap_to_bottom();
-            }
+            WindowEvent::DroppedFile(path) => self.drop_file(path),
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Resized(size) => {
                 self.apply_size(size.width, size.height);
@@ -5306,6 +7144,35 @@ impl WindowState<'_> {
                     {
                         self.write_child(&bytes);
                     }
+                    return;
+                }
+                // The overview still hears the chord that toggles it and the
+                // palette's shortcut, which leaves it (gui-design D97, D98).
+                if self.overview.is_open() && self.overview_passes(&event) {
+                    self.consumed_keys.consume(event.physical_key);
+                    return;
+                }
+                // The explorer owns the keys while open, but the prefix and
+                // its command (which toggle it) still reach their handler.
+                if self.explorer.owns_keys()
+                    && !self.popover_open()
+                    && !self.armed
+                    && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
+                {
+                    self.explorer_key(&event.logical_key);
+                    self.consumed_keys.consume(event.physical_key);
+                    return;
+                }
+                // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
+                // nothing); the prefix still reaches its handler.
+                if self.lel.is_open()
+                    && self.overlay.is_none()
+                    && !self.popover_open()
+                    && !self.armed
+                    && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
+                {
+                    self.lel_key(&event.logical_key);
+                    self.consumed_keys.consume(event.physical_key);
                     return;
                 }
                 // An open popover owns every key (gui-design D60, D61).
@@ -5469,6 +7336,13 @@ impl WindowState<'_> {
                 }
             }
             WindowEvent::Ime(ime) => match ime {
+                Ime::Preedit(text, _) if self.palette.is_open() => {
+                    // The palette field owns composition while it's open.
+                    self.palette.set_preedit(&text);
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
+                }
                 Ime::Preedit(text, _) => {
                     if let Some(p) = self.pane() {
                         p.grid.lock().ime_preedit = text;
@@ -5482,6 +7356,17 @@ impl WindowState<'_> {
                     if let Some(p) = self.pane() {
                         p.grid.lock().ime_preedit.clear();
                     }
+                    // The palette owns composed text while it's open, and a
+                    // popover or confirm drops it: neither reaches the shell.
+                    if self.palette.is_open() {
+                        self.palette.set_preedit("");
+                        let out = self.palette.key(palette::Key::Char(text.to_string()));
+                        self.palette_out(out);
+                        return;
+                    }
+                    if self.popover_open() || self.explorer.owns_keys() || self.lel.is_open() {
+                        return;
+                    }
                     // The find bar owns composed text while it's open — mirror
                     // `search_key`'s `Key::Character` arm above instead of
                     // leaking the committed IME text into the background
@@ -5491,7 +7376,7 @@ impl WindowState<'_> {
                     // reaching the child either.
                     match ime_commit_target(
                         self.searching.is_some(),
-                        self.overlay.is_some(),
+                        self.overlay.is_some() || self.overview.is_open(),
                         self.copy_mode.is_some(),
                     ) {
                         ImeCommitTarget::SearchBar => {
@@ -5524,6 +7409,11 @@ impl WindowState<'_> {
                 }
             },
             WindowEvent::CursorLeft { .. } => {
+                // A float held when the pointer leaves is dropped where it
+                // is: no release may follow to end it.
+                if self.end_float_drag() {
+                    self.mouse_button_down = None;
+                }
                 // Drop any chrome hover highlight when the pointer leaves.
                 if self.hover.take().is_some()
                     && let Some(window) = &self.window
@@ -5538,6 +7428,11 @@ impl WindowState<'_> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
+                // A float held follows the pointer and nothing else does: no
+                // hover, selection or mouse report for the drag (D91).
+                if self.drag_float_to(position.x, position.y) {
+                    return;
+                }
                 // Chrome-bar hover feedback: track the element under the
                 // pointer and repaint when it changes (drag-strip cells and
                 // anything below the bar count as no hover).
@@ -5554,6 +7449,7 @@ impl WindowState<'_> {
                     }
                 }
                 self.popover_hover(position.x, position.y);
+                self.focus_under_pointer(position.x, position.y);
                 // Settings-page hover: highlight the card under the pointer.
                 if let Some((col, grid_row)) = self.overlay_cell(position.x, position.y) {
                     let grid_rows = self.rows as usize;
@@ -5589,7 +7485,9 @@ impl WindowState<'_> {
                 // child's OSC 22 request wins if it made one, and plain grid
                 // text otherwise gets the usual I-beam (any other text area);
                 // everywhere else (the chrome bar itself) default.
+                let float_icon = self.float_cursor(position.x, position.y);
                 let icon = match self.resize_zone(position.x, position.y) {
+                    _ if float_icon.is_some() => float_icon.unwrap_or_default(),
                     Some(ResizeDirection::NorthWest | ResizeDirection::SouthEast) => {
                         CursorIcon::NwseResize
                     }
@@ -5658,6 +7556,10 @@ impl WindowState<'_> {
                 match state {
                     // An open popover takes the click: a row picks, any
                     // other place closes it (gui-design D60).
+                    ElementState::Pressed
+                        if !self.popover_open()
+                            && self.explorer.is_open()
+                            && self.explorer_click(self.mouse_pos.0, self.mouse_pos.1) => {}
                     ElementState::Pressed if self.popover_open() => {
                         self.popover_click(self.mouse_pos.0, self.mouse_pos.1);
                     }
@@ -5667,12 +7569,24 @@ impl WindowState<'_> {
                         // for that click. Left-button only: the resize/chrome/
                         // selection semantics in `on_left_press` are as well.
                         if kind == MouseButtonKind::Left {
-                            if self.mods.control_key() && self.open_link_under_pointer() {
+                            if self.mods.control_key()
+                                && !self.lel_owns_body()
+                                && self.open_link_under_pointer()
+                            {
                                 return;
                             }
                             self.on_left_press();
+                            // A float taken hold of is the pointer's alone: the focused
+                            // block hears nothing of the press.
+                            if self.float_drag.is_some_and(|d| d.live) {
+                                self.mouse_button_down = Some(kind);
+                                return;
+                            }
                         }
                         if kind == MouseButtonKind::Middle {
+                            if self.lel_owns_body() {
+                                return;
+                            }
                             if self.searching.is_some() {
                                 let text = self.primary_text();
                                 self.paste_into_search(text);
@@ -5702,6 +7616,10 @@ impl WindowState<'_> {
                     }
                     ElementState::Released => {
                         if kind == MouseButtonKind::Left {
+                            if self.end_float_drag() {
+                                self.mouse_button_down = None;
+                                return;
+                            }
                             if self.drag.release() {
                                 self.copy_selection_primary(); // copy-on-select
                             }
@@ -5728,9 +7646,13 @@ impl WindowState<'_> {
                     }
                 }
             }
+            WindowEvent::PinchGesture { delta, phase, .. } => self.on_pinch(delta, phase),
             // Wheel up browses into scrollback history, wheel down back toward
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.lel_owns_body() {
+                    return;
+                }
                 // Accumulate fractional delta across events instead of
                 // rounding each one independently — a high-resolution wheel
                 // or a slow trackpad flick emits many sub-line events, and
@@ -5743,6 +7665,41 @@ impl WindowState<'_> {
                 let (lines, remainder) = accumulate_scroll_lines(self.scroll_accum, raw_lines);
                 self.scroll_accum = remainder;
                 if lines == 0 {
+                    return;
+                }
+                // Over the explorer the wheel moves its cursor a row a
+                // line, and never reaches the panes under it (D99).
+                if self.explorer.over(self.mouse_pos.0, self.mouse_pos.1) {
+                    let step = if lines > 0 {
+                        super::explorer::Key::Up
+                    } else {
+                        super::explorer::Key::Down
+                    };
+                    for _ in 0..lines.unsigned_abs() {
+                        let out = self.explorer.key(step);
+                        self.explorer_out(out);
+                    }
+                    return;
+                }
+                // The overview covers the body: the wheel moves its
+                // selection a row, which scrolls the view, and never reaches
+                // the panes under it.
+                if self.overview.is_open() {
+                    let step = if lines > 0 {
+                        overview::Key::Up
+                    } else {
+                        overview::Key::Down
+                    };
+                    let out = self.overview.key(step);
+                    self.overview_out(out);
+                    return;
+                }
+                // An open confirm owns the wheel: it scrolls a long URL.
+                if let Some(confirm) = &mut self.confirm {
+                    confirm.scroll_by(-lines);
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                     return;
                 }
                 // The settings overlay owns the wheel while it's up: scroll
@@ -5844,28 +7801,34 @@ impl<'a> App<'a> {
     /// config copy so per-window settings changes stay per-window.
     fn new_window_state(&self) -> Result<WindowState<'a>, String> {
         let font_px = self.config.font_size.unwrap_or(FONT_PX);
-        let font_set = font::load_set(
-            self.config.font.as_deref(),
-            self.config.font_bold.as_deref(),
-            self.config.font_italic.as_deref(),
-            self.config.font_bold_italic.as_deref(),
-            self.config.font_fallback.as_deref(),
-        )
-        .ok_or("no monospace font found")?;
+        let font_set = load_font_set(&self.config).ok_or("no monospace font found")?;
         let ligatures = self.config.ligatures.unwrap_or(true);
         let ui_font = FontCache::new(font_set.clone(), UI_FONT_PX, ligatures)
             .ok_or("font failed to parse")?;
-        let font = FontCache::new(font_set, font_px, ligatures).ok_or("font failed to parse")?;
+        let font = terminal_font(font_set, &self.config, font_px, ligatures)
+            .ok_or("font failed to parse")?;
         let (cell_w, cell_h) = font.cell_size();
         let (bar_w, bar_h) = ui_font.cell_size();
         Ok(WindowState {
             source: self.source,
             told: None,
+            pinch: 0.0,
             armed: false,
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
             confirm: None,
+            actions: (0, Vec::new()),
+            shown_wait: None,
+            palette: PaletteUi::new().ok_or("the interface font failed to parse")?,
+            palette_origin: None,
+            explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
+            overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
+            lel: LelUi::new().ok_or("the interface font failed to parse")?,
+            links: load_trust(),
+            forward_trust: load_forward_trust(),
+            forward_asks: ForwardAsks::default(),
+            uploads: UploadQueue::default(),
             config: self.config.clone(),
             config_path: self.config_path.clone(),
             profile_override: self.profile_override.clone(),
@@ -5898,6 +7861,9 @@ impl<'a> App<'a> {
             copy_mode: None,
             last_grid_click: None,
             click_streak: 0,
+            moving: false,
+            floats: Vec::new(),
+            float_drag: None,
             mouse_button_down: None,
             consumed_keys: ConsumedKeys::default(),
             hits: Vec::new(),
@@ -5959,6 +7925,7 @@ impl ApplicationHandler<UserEvent> for App<'_> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
             w.on_window_event(event);
+            w.settle_shown();
         }
         self.reap_and_spawn(event_loop);
     }
@@ -5970,14 +7937,19 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.on_pane_output(id);
                 }
             }
-            UserEvent::Layout(tree) => {
+            UserEvent::Layout(tree, floats) => {
                 if let Some(w) = self.windows.first_mut() {
-                    w.show_tree(tree);
+                    w.show_scene(tree, floats);
                 }
             }
             UserEvent::Focus(key) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.focus_from_source(key);
+                }
+            }
+            UserEvent::Floats(floats) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_floats(floats);
                 }
             }
             UserEvent::Zoom(key) => {
@@ -6000,6 +7972,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_blocks(blocks);
                 }
             }
+            UserEvent::Explorer(key, snapshot) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_explorer(key, snapshot);
+                }
+            }
             UserEvent::Link(link) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.show_link(link);
@@ -6010,9 +7987,72 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_take(id, take);
                 }
             }
+            UserEvent::ClipboardRead(id, primary) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
+                    w.answer_clipboard_read(id, primary);
+                }
+            }
+            UserEvent::ForwardRefused(id, port, reason) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(id)) {
+                    w.show_notice(Some(super::source::Notice {
+                        title: "Port forward closed".to_owned(),
+                        detail: format!("Port {port}: {reason}."),
+                    }));
+                }
+            }
+            UserEvent::Forwarded(key, op, target, forwarded) => {
+                // Only the window that still holds the pane takes the answer.
+                if let Some(w) = self.windows.iter_mut().find(|w| w.has_pane(key)) {
+                    w.forwarded(key, op, &target, forwarded);
+                }
+            }
+            UserEvent::Uploaded(key, uploaded) => {
+                // The window that asked, even if its pane has gone since: the
+                // answer still frees its queue.
+                if let Some(w) = self.windows.iter_mut().find(|w| w.uploads.busy_with(key)) {
+                    w.uploaded(key, uploaded);
+                }
+            }
+            UserEvent::Downloaded(key, downloaded) => {
+                // The window that asked; the notice is for the person, so a
+                // pane that has gone since still gets one.
+                let at = self.windows.iter().position(|w| w.has_pane(key));
+                if let Some(w) = self.windows.get_mut(at.unwrap_or(0)) {
+                    w.downloaded(downloaded);
+                }
+            }
+            UserEvent::UploadProgress(key, notice) => {
+                // Only the window whose upload it is shows it.
+                if let Some(w) = self.windows.iter_mut().find(|w| w.uploads.busy_with(key)) {
+                    w.upload_progress(notice);
+                }
+            }
+            UserEvent::RerunRefused(why) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_notice(Some(super::source::Notice {
+                        title: "Not re-run".to_owned(),
+                        detail: why,
+                    }));
+                }
+            }
+            UserEvent::DownloadProgress(notice) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_notice(Some(notice));
+                }
+            }
+            UserEvent::Listed(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_listed(ask, listed);
+                }
+            }
             UserEvent::Ended(name) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.show_ended(name);
+                }
+            }
+            UserEvent::Shown(key, by) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.on_shown(key, by);
                 }
             }
             UserEvent::Notice(notice) => {
@@ -6307,9 +8347,10 @@ enum ImeCommitTarget {
     SearchBar,
     /// Nothing else owns the keyboard: forward to the focused pane's child.
     Pane,
-    /// An overlay (settings/shell menu) or copy mode owns the keyboard and
-    /// has no free-text field of its own — the committed text is dropped
-    /// rather than leaking into the background shell underneath it.
+    /// An overlay (settings/shell menu, the session overview) or copy mode
+    /// owns the keyboard and has no free-text field of its own — the
+    /// committed text is dropped rather than leaking into the background
+    /// shell underneath it.
     Dropped,
 }
 
@@ -6321,6 +8362,17 @@ fn ime_commit_target(searching: bool, overlay: bool, copy_mode: bool) -> ImeComm
     } else {
         ImeCommitTarget::Pane
     }
+}
+
+/// What a file dropped on the window writes to the focused pane: its
+/// shell-quoted path plus a space (so several drops land as separate
+/// arguments), with the same bracketed-paste handling as a clipboard paste.
+/// Nothing while the session overview covers the panes (gui-design D98).
+fn dropped_file_paste(path: &str, bracketed: bool, overview_open: bool) -> Option<Vec<u8>> {
+    if overview_open {
+        return None;
+    }
+    Some(encode_paste(&format!("{} ", shell_quote(path)), bracketed))
 }
 
 /// A Ctrl+=/Ctrl+-/Ctrl+0 font zoom.
@@ -6353,17 +8405,39 @@ fn physical_px(logical: f32, scale: f64) -> f32 {
     ((logical as f64) * scale) as f32
 }
 
-/// Load the configured font set and build a glyph cache at `px`, `None` when
-/// no usable font is found.
-fn load_font(config: &Config, px: f32, ligatures: bool) -> Option<FontCache> {
-    let set = font::load_set(
+/// Load the configured font set, `None` when no usable font is found.
+fn load_font_set(config: &Config) -> Option<font::FontSet> {
+    font::load_set(
         config.font.as_deref(),
         config.font_bold.as_deref(),
         config.font_italic.as_deref(),
         config.font_bold_italic.as_deref(),
-        config.font_fallback.as_deref(),
-    )?;
-    FontCache::new(set, px, ligatures)
+        &config.font_fallback,
+    )
+}
+
+/// Build the interface (bars) glyph cache at `px`: natural metrics, regular weight.
+fn load_font(config: &Config, px: f32, ligatures: bool) -> Option<FontCache> {
+    FontCache::new(load_font_set(config)?, px, ligatures)
+}
+
+/// Build the terminal-grid glyph cache at `px` with the configured weight,
+/// line height and letter spacing.
+fn terminal_font(
+    set: font::FontSet,
+    config: &Config,
+    px: f32,
+    ligatures: bool,
+) -> Option<FontCache> {
+    let set = match config.font_weight {
+        Some(FontWeight::Bold) => set.bold_base(),
+        _ => set,
+    };
+    let metrics = font::FontMetrics::new(
+        config.line_height.unwrap_or(1.0),
+        config.letter_spacing.unwrap_or(0),
+    );
+    Some(FontCache::new(set, px, ligatures)?.with_metrics(metrics))
 }
 
 /// The IME candidate-popup origin, in physical pixels, for a cursor at
@@ -6397,6 +8471,29 @@ fn ime_cursor_area_origin(
 /// land in another window and never reach this one.
 fn pressed_after_focus(pressed: Option<Hit>, focused: bool) -> Option<Hit> {
     if focused { pressed } else { None }
+}
+
+/// What a held float leaves of the pointer: the float, and the button that
+/// holds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Held {
+    float_drag: Option<FloatDrag>,
+    button: Option<MouseButtonKind>,
+}
+
+/// A float held when focus goes is let go where it was, and its button with
+/// it: the release that would end them may land in another window, and
+/// neither may follow the pointer back (the float into the next press, the
+/// button into hover focus and a mouse-tracking program's drag). One already
+/// dropped waits for the source.
+fn held_after_focus(held: Held, focused: bool) -> Held {
+    match held.float_drag {
+        Some(d) if d.live && !focused => Held {
+            float_drag: None,
+            button: held.button.filter(|b| *b != MouseButtonKind::Left),
+        },
+        _ => held,
+    }
 }
 
 /// Whether a drag-selection past a pane's `[top_px, bottom_px]` edge should
@@ -6442,17 +8539,99 @@ fn shell_quote(path: &str) -> String {
     }
 }
 
-/// Open `url` with the OS default handler when its scheme is one we allow
-/// (see [`is_openable_url`]). Ctrl+click on an OSC 8 hyperlink routes here.
-/// Returns whether a handler was launched.
-fn open_url(url: &str) -> bool {
-    if !is_openable_url(url) {
-        return false;
+/// Files to send to panes' hosts, one at a time.
+#[derive(Default)]
+struct UploadQueue {
+    waiting: std::collections::VecDeque<(u64, std::path::PathBuf)>,
+    /// The pane whose file is on its way.
+    active: Option<u64>,
+    /// Whether the banner shows an upload's progress, to be cleared after.
+    shown: bool,
+}
+
+impl UploadQueue {
+    fn push(&mut self, key: u64, path: std::path::PathBuf) {
+        self.waiting.push_back((key, path));
     }
+
+    /// The next file to send, if none is on its way; files of a pane that
+    /// is no longer `open` are dropped.
+    fn next(&mut self, open: impl Fn(u64) -> bool) -> Option<(u64, std::path::PathBuf)> {
+        if self.active.is_some() {
+            return None;
+        }
+        while let Some((key, path)) = self.waiting.pop_front() {
+            if open(key) {
+                self.active = Some(key);
+                return Some((key, path));
+            }
+        }
+        None
+    }
+
+    /// Whether the file on its way is `key`'s.
+    fn busy_with(&self, key: u64) -> bool {
+        self.active == Some(key)
+    }
+
+    /// The file on its way is answered, whether or not its pane remains.
+    fn finish(&mut self, key: u64) {
+        if self.busy_with(key) {
+            self.active = None;
+        }
+    }
+}
+
+/// A file's name for the banner, or its whole path when it has none.
+fn file_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The banner text of an upload `sent` bytes into `total`.
+fn progress_notice(title: &str, name: &str, sent: u64, total: u64) -> super::source::Notice {
+    let percent = (sent.min(total) * 100).checked_div(total).unwrap_or(100);
+    super::source::Notice {
+        title: title.to_owned(),
+        detail: format!("{name}: {percent}%"),
+    }
+}
+
+/// Quotes `path`, a file's place on a mux server's host, for that host's
+/// shell, which is not necessarily this machine's: a path from `/` is the
+/// server's POSIX one, single-quoted whatever it holds. Anything else is a
+/// Windows path, double-quoted only if cmd and PowerShell leave it alone
+/// inside quotes; with a `$`, backtick, `%`, `^`, `&` or the like, `None`.
+/// A Windows server's verbatim `\\?\C:\x` is typed as `C:\x`, which shells take.
+fn quote_remote(path: &str) -> Option<String> {
+    if path.starts_with('/') {
+        return Some(format!("'{}'", path.replace('\'', "'\\''")));
+    }
+    let path = super::palette::plain_path(path.to_owned());
+    let plain = |c: char| c.is_alphanumeric() || " _.-:\\/()[]".contains(c);
+    (!path.is_empty() && path.chars().all(plain)).then(|| format!("\"{path}\""))
+}
+
+/// Hand `link` to the OS default handler. Only a parsed [`link_policy::Link`]
+/// gets here, and only after [`WindowState::follow_link`] let it through (C63).
+/// No shell parses the URL: Windows goes through `rundll32`, not `cmd /C start`
+/// (whose `&` would run a second command).
+fn open_link(link: &link_policy::Link) -> bool {
+    let url = link.url.as_str();
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let spawned = std::process::Command::new(
+        std::env::var_os("SystemRoot")
+            .map(|r| {
+                std::path::PathBuf::from(r)
+                    .join("System32")
+                    .join("rundll32.exe")
+            })
+            .unwrap_or_else(|| "rundll32".into()),
+    )
+    .args(["url.dll,FileProtocolHandler", url])
+    .spawn();
     #[cfg(target_os = "macos")]
     let spawned = std::process::Command::new("open").arg(url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -6460,15 +8639,34 @@ fn open_url(url: &str) -> bool {
     spawned.is_ok()
 }
 
-/// Whether `url`'s scheme is one we're willing to hand to the OS opener.
-/// Restricting it keeps arbitrary or custom-scheme URIs from terminal output
-/// from reaching the shell's URL handler. The scheme match is case-insensitive.
-fn is_openable_url(url: &str) -> bool {
-    const ALLOWED: [&str; 5] = ["http://", "https://", "ftp://", "file://", "mailto:"];
-    let b = url.as_bytes();
-    ALLOWED
-        .iter()
-        .any(|p| b.len() > p.len() && b[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
+/// At start an unreadable directory trusts nothing: every site asks.
+fn load_trust() -> link_policy::Policy {
+    link_trust::default_dir()
+        .and_then(|d| link_trust::read(&d).ok())
+        .unwrap_or_default()
+}
+
+/// The forwards trusted on disk; none if the directory cannot be read.
+fn load_forward_trust() -> std::collections::HashSet<String> {
+    link_trust::forwards_dir()
+        .and_then(|d| link_trust::read_forwards(&d).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// Remember forward `entry` on disk (see [`link_trust::add_forward`]).
+fn save_forward_trust(entry: &str) -> std::io::Result<()> {
+    let dir =
+        link_trust::forwards_dir().ok_or_else(|| std::io::Error::other("no config directory"))?;
+    link_trust::add_forward(&dir, entry)
+}
+
+/// Remember `origin` on disk (see [`link_trust::add`]).
+fn save_trust(origin: &str) -> std::io::Result<()> {
+    let dir =
+        link_trust::default_dir().ok_or_else(|| std::io::Error::other("no config directory"))?;
+    link_trust::add(&dir, origin)
 }
 
 /// Map an OSC 22-requested pointer shape — a CSS `cursor` keyword, the
@@ -6629,17 +8827,148 @@ fn osc52_reply(sel: char, text: &str) -> Vec<u8> {
     out
 }
 
+/// The summed magnification a pinch needs before it counts.
+const PINCH_MIN: f64 = 0.25;
+
+/// Whether a finished pinch of `sum` flips the zoom: out zooms an unzoomed
+/// block, in unzooms a zoomed one (C62).
+fn pinch_toggles_zoom(sum: f64, zoomed: bool) -> bool {
+    match zoomed {
+        false => sum >= PINCH_MIN,
+        true => sum <= -PINCH_MIN,
+    }
+}
+
+/// Whether `policy` lets a program read the clipboard (handoff D309).
+fn reads_allowed(policy: ClipboardPolicy) -> bool {
+    policy == ClipboardPolicy::ReadWrite
+}
+
+/// Whether the pane's own grid may answer a read: only when the policy
+/// allows it and the source does not serve reads itself (D312).
+fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
+    reads_allowed(policy) && !serves
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_float_held_is_let_go_with_its_button_when_focus_goes() {
+        use super::{FloatDrag, Grab, Held, MouseButtonKind, Rect, held_after_focus};
+        let at = Rect::new(0, 0, 10, 10);
+        let drag = |live| FloatDrag {
+            key: 1,
+            grab: Grab::Move,
+            from: at,
+            press: (0.0, 0.0),
+            now: at,
+            live,
+        };
+        let held = |live| Held {
+            float_drag: Some(drag(live)),
+            button: Some(MouseButtonKind::Left),
+        };
+        // Back from Alt-Tab: no float follows, no button is down, so hover
+        // focus is open again and a program sees no phantom drag.
+        let after = held_after_focus(held(true), false);
+        assert_eq!(after.float_drag, None);
+        assert_eq!(after.button, None);
+        assert_eq!(held_after_focus(held(true), true), held(true));
+        assert_eq!(
+            held_after_focus(held(false), false),
+            held(false),
+            "dropped, waiting for the source"
+        );
+        let other = Held {
+            float_drag: None,
+            button: Some(MouseButtonKind::Middle),
+        };
+        assert_eq!(held_after_focus(other, false), other, "no float, no change");
+    }
+
+    #[test]
+    fn hover_over_a_floats_header_or_border_focuses_no_tile_under_it() {
+        use super::{Place, Rect, grid_under};
+        let cell = (10, 20);
+        // A tile over 0..400 x 0..200; a float's box over its right part,
+        // header 20 px tall and a 2 px border round a 10 x 5 cell grid.
+        let tile = Place {
+            cells: Rect::new(0, 0, 40, 10),
+            x: 0,
+            y: 0,
+            block: Rect::new(0, 0, 400, 200),
+            float: false,
+        };
+        let float = Place {
+            cells: Rect::new(20, 2, 10, 5),
+            x: 202,
+            y: 22,
+            block: Rect::new(200, 0, 104, 124),
+            float: true,
+        };
+        let places = [(1, tile), (2, float)];
+        assert_eq!(grid_under(&places, cell, 50, 50), Some(1), "the tile");
+        assert_eq!(grid_under(&places, cell, 250, 60), Some(2), "the float");
+        assert_eq!(grid_under(&places, cell, 250, 10), None, "float header");
+        assert_eq!(grid_under(&places, cell, 200, 60), None, "float border");
+        assert_eq!(grid_under(&places, cell, 350, 150), Some(1), "past it");
+    }
+
+    #[test]
+    fn clipboard_reads_are_denied_unless_read_write() {
+        use crate::config::ClipboardPolicy::*;
+        assert!(!super::reads_allowed(super::ClipboardPolicy::default()));
+        assert!(!super::reads_allowed(Off));
+        assert!(!super::reads_allowed(WriteOnly));
+        assert!(super::reads_allowed(ReadWrite));
+    }
+
+    #[test]
+    fn the_grid_stays_silent_when_the_source_serves_reads() {
+        use crate::config::ClipboardPolicy::*;
+        assert!(super::grid_may_answer(ReadWrite, false));
+        assert!(!super::grid_may_answer(ReadWrite, true));
+        assert!(!super::grid_may_answer(WriteOnly, false));
+    }
+
+    #[test]
+    fn hover_focus_hits_the_grid_and_not_the_header_or_border() {
+        let place = super::Place {
+            cells: super::Rect::new(0, 0, 10, 4),
+            x: 100,
+            y: 140,
+            block: super::Rect::new(0, 0, 0, 0),
+            float: false,
+        };
+        let cell = (8, 16);
+        assert!(place.grid_contains(cell, 100, 140), "grid's top-left");
+        assert!(place.grid_contains(cell, 179, 203), "grid's last pixel");
+        assert!(!place.grid_contains(cell, 120, 120), "the header above");
+        assert!(!place.grid_contains(cell, 99, 150), "the border left");
+        assert!(!place.grid_contains(cell, 180, 150) && !place.grid_contains(cell, 150, 204));
+    }
+
+    #[test]
+    fn a_pinch_zooms_out_to_zoom_and_in_to_unzoom_past_a_threshold() {
+        use super::pinch_toggles_zoom as flips;
+        assert!(flips(0.4, false) && !flips(-0.4, false), "out zooms");
+        assert!(flips(-0.4, true) && !flips(0.4, true), "in unzooms");
+        assert!(
+            !flips(0.1, false) && !flips(-0.1, true),
+            "a twitch is nothing"
+        );
+        assert!(!flips(f64::NAN, false));
+    }
+
     #[cfg(not(windows))]
     use super::shell_quote;
     use super::{
         ConsumedKeys, Copied, Hit, ImeCommitTarget, KeyRelease, MenuKind, SETTINGS_CARDS_TOP,
         SETTINGS_FOOTER_H, SETTINGS_ROW_H, SETTINGS_SEARCH_W, SETTINGS_SIDEBAR_W, SelectionDrag,
         SettingsHit, UI_FONT_PX, Widget, Zoom, accumulate_scroll_lines, arrow_presses, copy_text,
-        drag_scroll_direction, encode_paste, fmt_runtime, ime_commit_target,
-        ime_cursor_area_origin, is_openable_url, menu_items, osc52_reply, pane_pixel_point,
-        physical_px, pressed_after_focus, put_text, read_git_branch, release_input, route_key_down,
+        drag_scroll_direction, dropped_file_paste, encode_paste, fmt_runtime, ime_commit_target,
+        ime_cursor_area_origin, menu_items, osc52_reply, pane_pixel_point, physical_px,
+        pressed_after_focus, put_text, read_git_branch, release_input, route_key_down,
         settings_hit, settings_value_end, settings_visible, widget_text, zoom_px,
     };
     use crate::core::Cell;
@@ -7242,18 +9571,6 @@ mod tests {
     }
 
     #[test]
-    fn only_known_url_schemes_are_openable() {
-        assert!(is_openable_url("https://example.com"));
-        assert!(is_openable_url("HTTP://Example.COM")); // scheme is case-insensitive
-        assert!(is_openable_url("mailto:a@b.com"));
-        assert!(is_openable_url("file:///etc/hosts"));
-        assert!(!is_openable_url("javascript:alert(1)"));
-        assert!(!is_openable_url("data:text/html,x"));
-        assert!(!is_openable_url("https://")); // nothing after the scheme
-        assert!(!is_openable_url("notaurl"));
-    }
-
-    #[test]
     fn osc52_reply_wraps_base64() {
         // "hi" -> base64 "aGk=", framed as an OSC 52 clipboard reply (BEL).
         assert_eq!(osc52_reply('c', "hi"), b"\x1b]52;c;aGk=\x07");
@@ -7430,6 +9747,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_file_writes_nothing_while_the_overview_is_open() {
+        assert_eq!(dropped_file_paste("/tmp/a b", false, true), None);
+        assert_eq!(dropped_file_paste("/tmp/a b", true, true), None);
+    }
+
+    #[test]
+    fn a_dropped_file_pastes_its_quoted_path_otherwise() {
+        let quoted = format!("{} ", super::shell_quote("/tmp/a b"));
+        assert_eq!(
+            dropped_file_paste("/tmp/a b", false, false),
+            Some(encode_paste(&quoted, false))
+        );
+        assert_eq!(
+            dropped_file_paste("/tmp/a b", true, false),
+            Some(encode_paste(&quoted, true))
+        );
+    }
+
+    #[test]
     fn ime_commit_reaches_the_pane_only_when_nothing_else_owns_the_keyboard() {
         assert_eq!(
             ime_commit_target(false, false, false),
@@ -7468,6 +9804,88 @@ mod tests {
         assert_eq!(shell_quote("/tmp/plain"), "'/tmp/plain'");
         assert_eq!(shell_quote("/tmp/with space"), "'/tmp/with space'");
         assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+    }
+
+    #[test]
+    fn an_upload_answered_after_its_pane_closed_frees_the_queue() {
+        let mut q = super::UploadQueue::default();
+        q.push(1, "a".into());
+        q.push(1, "b".into());
+        q.push(2, "c".into());
+        assert_eq!(q.next(|_| true), Some((1, "a".into())));
+        assert_eq!(q.next(|_| true), None, "one at a time");
+        assert!(q.busy_with(1) && !q.busy_with(2));
+        // Pane 1 is closed before its answer arrives: the answer still
+        // finishes the file, and what waits for pane 1 is dropped.
+        q.finish(1);
+        assert_eq!(q.next(|k| k != 1), Some((2, "c".into())));
+        q.finish(9);
+        assert!(q.busy_with(2), "an answer for another pane frees nothing");
+        q.finish(2);
+        assert_eq!(q.next(|_| true), None);
+    }
+
+    #[test]
+    fn an_upload_notice_names_the_file_and_how_far_it_is() {
+        let notice = super::progress_notice("Sending file", "a.png", 1, 4);
+        assert_eq!(notice.detail, "a.png: 25%");
+        assert_eq!(
+            super::progress_notice("Sending file", "a", 9, 4).detail,
+            "a: 100%",
+            "capped"
+        );
+        assert_eq!(
+            super::progress_notice("Sending file", "e", 0, 0).detail,
+            "e: 100%",
+            "empty"
+        );
+        let path = std::path::Path::new("/tmp/dir/b.txt");
+        assert_eq!(super::file_label(path), "b.txt");
+    }
+
+    #[test]
+    fn a_remote_path_is_quoted_for_the_servers_shell_not_ours() {
+        // POSIX server: every byte stays inside the quotes.
+        assert_eq!(super::quote_remote("/up/a b").as_deref(), Some("'/up/a b'"));
+        assert_eq!(
+            super::quote_remote("/up/x;reboot").as_deref(),
+            Some("'/up/x;reboot'")
+        );
+        assert_eq!(
+            super::quote_remote("/up/$(rm -rf ~) a.txt").as_deref(),
+            Some("'/up/$(rm -rf ~) a.txt'")
+        );
+        assert_eq!(
+            super::quote_remote("/up/it's").as_deref(),
+            Some("'/up/it'\\''s'")
+        );
+        // Windows server: quoted, or not typed at all.
+        assert_eq!(
+            super::quote_remote("C:\\up\\a b.txt").as_deref(),
+            Some("\"C:\\up\\a b.txt\"")
+        );
+        // The server answers with a verbatim path (`\\?\`): typed without it.
+        assert_eq!(
+            super::quote_remote("\\\\?\\C:\\up\\a b.txt").as_deref(),
+            Some("\"C:\\up\\a b.txt\"")
+        );
+        assert_eq!(
+            super::quote_remote("\\\\?\\UNC\\h\\s\\a.txt").as_deref(),
+            Some("\"\\\\h\\s\\a.txt\"")
+        );
+        for hostile in [
+            "\\\\?\\C:\\up\\a&b",
+            "C:\\up\\a&b",
+            "C:\\up\\$(x)",
+            "C:\\up\\%PATH%",
+            "C:\\up\\a`b",
+            "C:\\up\\a^b",
+            "C:\\up\\a;b",
+            "C:\\up\\a'b",
+            "",
+        ] {
+            assert_eq!(super::quote_remote(hostile), None, "{hostile}");
+        }
     }
 
     #[test]

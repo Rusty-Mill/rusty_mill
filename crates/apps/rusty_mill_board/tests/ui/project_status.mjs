@@ -1,5 +1,5 @@
 // Browser check of project statuses: the board shows active projects by default, the status picker
-// shows the others, and Settings > Repositories sets a project's status at once, a repository's own project included.
+// shows the others, and Settings > Projects sets a project's status at once, a repository's own project included.
 //
 //   D=$(mktemp -d); printf '%s' '{"repos": {"default": {"rl": ["crates/apps/rocket_league"], "orch": ["crates/apps/rusty_orch"], "lab": ["lab"]}, "meshed": {}}}' > $D/projects.json
 //   rusty_mill_board --settings-dir $D --http 127.0.0.1:8799 2>$D/log &
@@ -27,20 +27,20 @@ page.on("pageerror", (e) => errors.push(String(e)));
 await page.goto(`${BASE}/#token=${TOKEN}`);
 await page.waitForSelector(".card");
 const titles = async () => (await page.locator(".card b").allInnerTexts()).sort();
-const chips = async () => (await page.locator("#nav1 .item .name").allInnerTexts()).map((t) => t.trim());
+const chips = async () => (await page.locator("#project option").allInnerTexts()).map((t) => t.split(" · ")[0].trim());
 
 check((await titles()).join() === "lab card,rl card", `active projects only by default (${await titles()})`);
-check(!(await chips()).includes("orch"), "a paused project has no chip by default");
+check(!(await chips()).includes("orch"), "a paused project is not in the picker by default");
 await page.selectOption("#pstatus", "paused");
 check((await titles()).join() === "orch card", `the picker shows paused projects (${await titles()})`);
 await page.selectOption("#pstatus", "");
 check((await titles()).length === 3, "All projects shows every card");
 
-// Settings > Repositories: make `lab` an experiment; it leaves the active view at once.
+// Settings > Projects: make `lab` an experiment; it leaves the active view at once.
 await page.selectOption("#pstatus", "active");
 await page.click("#gear");
 await page.waitForSelector("#settings[open]");
-await page.locator("#settings button", { hasText: /^Repositories/ }).first().click();
+await page.locator("#settings button", { hasText: /^Projects/ }).first().click();
 await page.selectOption('#settings select[aria-label="lab status"]', "experiment");
 await page.waitForFunction(() => !document.querySelector("#settings .err")?.textContent);
 check((await api("board_projects")).status.lab === "experiment", "the status is saved");
@@ -51,7 +51,7 @@ check((await titles()).join() === "rl card", `an experiment leaves the default v
 // A repository's own project (`meshed`) has a status control too; the Inbox (`default`) has none.
 await page.click("#gear");
 await page.waitForSelector("#settings[open]");
-await page.locator("#settings button", { hasText: /^Repositories/ }).first().click();
+await page.locator("#settings button", { hasText: /^Projects/ }).first().click();
 check((await page.locator('#settings select[aria-label="default status"]').count()) === 0, "the Inbox has no status control");
 await page.selectOption('#settings select[aria-label="meshed status"]', "paused");
 await page.waitForFunction(() => !document.querySelector("#settings .err")?.textContent);

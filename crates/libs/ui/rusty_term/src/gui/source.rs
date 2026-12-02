@@ -33,6 +33,15 @@ pub enum Feed {
     /// Where this window's taking over of an owner-only block stands
     /// (gui-design D64, handoff D153); first sent once the source can ask.
     Take(Take),
+    /// The pane's program reads a selection (OSC 52 `?`) and this window
+    /// holds the block's input lease, so it is asked (C54, handoff D309,
+    /// D310). The window answers by its `clipboard` policy through
+    /// [`BackendHandle::clipboard_reply`]; only a pane whose
+    /// [`PaneIo::serves_clipboard`] is set gets these.
+    ClipboardRead { primary: bool },
+    /// The server ended a forward of the pane with a reason, such as a dial
+    /// nothing answered (C81): shown as a notice.
+    ForwardRefused { port: u16, reason: String },
 }
 
 /// Where this window stands on typing into an owner-only block, whose
@@ -71,6 +80,11 @@ pub struct PaneIo {
     /// Whether the window answers the program's queries (DA, DSR). A mux
     /// server's own terminal already does, so its blocks say `false`.
     pub answers_queries: bool,
+    /// The source delivers the program's clipboard reads as
+    /// [`Feed::ClipboardRead`] and takes the answer, so the window does not
+    /// answer one from the pane's own grid as well: it would be answered
+    /// twice, once unasked (C54, handoff D312).
+    pub serves_clipboard: bool,
 }
 
 /// A window's panes as a source lays them out: leaves are the source's pane
@@ -85,6 +99,26 @@ pub enum Tree {
         a: Box<Tree>,
         b: Box<Tree>,
     },
+}
+
+/// Where a float sits, in whole percent of the body from its top left
+/// (mux C42; gui-design D89). A source may refuse a place it can't keep;
+/// the window never asks for one under 10% wide or tall or outside the
+/// body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloatAt {
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
+}
+
+/// A pane that floats over the tiled layout, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Float {
+    /// Its pane key.
+    pub key: u64,
+    pub at: FloatAt,
 }
 
 /// What an attached window's top strip shows of its source's session
@@ -107,6 +141,60 @@ pub struct Session {
     /// The shown window's detached blocks (gui-design F6, D61), newest
     /// first; empty when the source can't put one back.
     pub detached: Vec<Detached>,
+    /// The account's other windows that can be asked to show a session
+    /// (C64, gui-design D94), in the order they are numbered; empty when
+    /// the source can't ask.
+    pub peers: Vec<Peer>,
+    /// The session's blocks by the card their agent works (D336, gui-design
+    /// D97); `None` when the source can't tell who works a block, which
+    /// hides the session overview.
+    pub overview: Option<Vec<OverviewCard>>,
+}
+
+/// One card of the session overview: the blocks worked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverviewCard {
+    /// The card's id; `None` for the blocks with no card.
+    pub card: Option<String>,
+    pub tiles: Vec<OverviewTile>,
+}
+
+/// A block as the session overview's tile shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverviewTile {
+    /// Its pane key.
+    pub key: u64,
+    /// The source's key for the window it is in.
+    pub window: u64,
+    /// The agent's name, else the block's name or title; empty for neither.
+    pub name: String,
+    /// The agent's role; empty for a block no agent works.
+    pub role: String,
+    /// The program has ended and the block is held.
+    pub exited: bool,
+    /// The block is out of its window's layout.
+    pub detached: bool,
+    /// The client holding its input, when that isn't this window.
+    pub holder: Option<String>,
+}
+
+/// Another window of the account (C64).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// The source's key for the window.
+    pub key: u64,
+    /// "Window {n}", with the client's name when it has one (gui-design
+    /// D94).
+    pub label: String,
+}
+
+/// Whom to ask to show a session (C64).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// One other window, by [`Peer::key`].
+    Window(u64),
+    /// Every other window of the account.
+    All,
 }
 
 /// A block taken out of the shown window's layout, still running.
@@ -219,6 +307,16 @@ pub trait Source {
     fn switch(&self, key: u64);
     /// The user asked for a new window in the session.
     fn new_window(&self);
+    /// The user asked other windows to show session `key` (C64, gui-design
+    /// D93); `false` for a source that can't.
+    fn show_in(&self, _key: u64, _to: Show) -> bool {
+        false
+    }
+    /// The user asked for session `key` in a new window of its own (C64,
+    /// gui-design D93); `false` for a source that can't.
+    fn open_window(&self, _key: u64) -> bool {
+        false
+    }
     /// The user asked to change the layout (gui-design F2, F7; handoff
     /// D104). The source sends it on; the window shows the result when the
     /// source lays it out.
@@ -229,7 +327,184 @@ pub trait Source {
     /// The user asked to stop trying ("Stop trying"); the source says
     /// [`Link::Down`].
     fn stop(&self);
+    /// Whether the source floats panes (mux C42): the window then draws
+    /// the floats it is told and offers the float keys and mouse. A source
+    /// that doesn't is never told of any.
+    fn floating(&self) -> bool {
+        false
+    }
+    /// Whether the source can list a folder on pane `key`'s host for the
+    /// command palette's directory browse (gui-design D78). A source that
+    /// can't hides the rows.
+    fn lists(&self, _key: u64) -> bool {
+        false
+    }
+    /// Lists `path` (the pane's folder when `None`) on pane `key`'s host,
+    /// and calls `done` once, from any thread, with the listing text
+    /// ([`super::palette::Listing::parse`]) or why it failed. Not called
+    /// when [`Source::lists`] is `false`.
+    fn list_dir(&self, _key: u64, _path: Option<String>, done: ListDone) {
+        done(Err("this source lists no folders".into()));
+    }
+    /// What the source can show of pane `key`'s workspace tree in the
+    /// explorer panel (gui-design D99, card #1573). A source that can't
+    /// hides the panel's entry points.
+    fn explores(&self, _key: u64) -> Explore {
+        Explore::No
+    }
+    /// The user opened, used or closed the explorer on pane `key`. The
+    /// source owns the tree and answers with [`Remote::explorer`]. Not
+    /// called when [`Source::explores`] is [`Explore::No`].
+    fn explore(&self, _key: u64, _ask: Explored) {}
+    /// Whether the source can tunnel a loopback port of pane `key`'s host
+    /// to this machine (mux C81), so a `localhost` link in that pane opens
+    /// here. A source that can't leaves such links to the ordinary link
+    /// policy.
+    fn forwards(&self, _key: u64) -> bool {
+        false
+    }
+    /// Listens on this machine for connections to `port` of pane `key`'s
+    /// host and calls `done` once, from any thread, with the local port or
+    /// why not. A port already forwarded answers with its listener. Not
+    /// called when [`Source::forwards`] is `false`.
+    fn forward(&self, _key: u64, _port: u16, done: ForwardDone) {
+        done(Err("this source forwards no ports".into()));
+    }
+    /// The local port pane `key` forwards `port` on right now, if its
+    /// forward is still the one running: how a late answer is told from a
+    /// live one.
+    fn forwarded_port(&self, _key: u64, _port: u16) -> Option<Bound> {
+        None
+    }
+    /// A stable, opaque name for pane `key`'s host, one line, the same on
+    /// every connection to it (such as the server's socket): what a saved
+    /// forward trust is kept under. `None` keeps trust for the window only.
+    fn host_id(&self, _key: u64) -> Option<String> {
+        None
+    }
+    /// Whether the source can send a file to pane `key`'s host (mux C82),
+    /// so a file dropped or pasted on that pane is uploaded and its path
+    /// there typed. A source that can't leaves the file's own path to be
+    /// typed, as a local pane's host is this machine.
+    fn uploads(&self, _key: u64) -> bool {
+        false
+    }
+    /// Sends the file at `path` to pane `key`'s host and calls `done` once,
+    /// from any thread, with its path there or why not. `progress` is called
+    /// with the bytes sent and the file's size as chunks are answered, from
+    /// any thread, before `done`. Not called when [`Source::uploads`] is
+    /// `false`.
+    fn upload(
+        &self,
+        _key: u64,
+        _path: std::path::PathBuf,
+        _progress: UploadProgress,
+        done: UploadDone,
+    ) {
+        done(Err("this source uploads no files".into()));
+    }
+    /// Whether the source can fetch a file of pane `key`'s host (mux C83).
+    fn downloads(&self, _key: u64) -> bool {
+        false
+    }
+    /// Fetches the file at `path` (absolute, or relative to the pane's
+    /// folder) of pane `key`'s host into this machine's Downloads folder and
+    /// calls `done` once, from any thread, with where it was saved or why
+    /// not. Not called when [`Source::downloads`] is `false`.
+    fn download(&self, _key: u64, _path: String, done: DownloadDone) {
+        done(Err("this source downloads no files".into()));
+    }
+    /// [`Source::download`] that also calls `progress` with the bytes
+    /// received and the file's size as chunks arrive, from any thread, before
+    /// `done`. A source that can't report progress keeps this default, which
+    /// downloads without it.
+    fn download_with_progress(
+        &self,
+        key: u64,
+        path: String,
+        _progress: DownloadProgress,
+        done: DownloadDone,
+    ) {
+        self.download(key, path, done);
+    }
+    /// Whether the source can start again the command of pane `key`'s ended
+    /// block (mux C45, D338).
+    fn reruns(&self, _key: u64) -> bool {
+        false
+    }
+    /// Asks pane `key`'s host to start its ended command again and calls
+    /// `done` once, from any thread, with why not when the host refuses (the
+    /// program still runs, say). Not called when [`Source::reruns`] is
+    /// `false`.
+    fn rerun(&self, _key: u64, done: RerunDone) {
+        done(Err("this source re-runs no commands".into()));
+    }
 }
+
+/// How much of a block's workspace the source can show (gui-design D99).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Explore {
+    /// Nothing: the server has no workspace call, or the block is not open.
+    #[default]
+    No,
+    /// The tree and copy path.
+    Tree,
+    /// The tree, and the change marks and size/age footer too.
+    Marked,
+}
+
+/// What the panel asks of the source's tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Explored {
+    /// The panel opened: read the workspace root.
+    Open,
+    /// The panel closed: drop the tree.
+    Close,
+    /// A key or click in the panel.
+    Do(super::explorer::Intent),
+}
+
+/// A forward that listens: the local port, and which run of the pane's
+/// forwards holds it, so an answer from a run that has since been replaced
+/// is never taken for the new one's, whatever port it listened on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub local: u16,
+    pub run: u64,
+}
+
+/// The forward that listens, or why there is none.
+pub type Forwarded = Result<Bound, String>;
+
+/// What a source calls once with a forward's local port.
+pub type ForwardDone = Box<dyn FnOnce(Forwarded) + Send>;
+
+/// A file's path on the pane's host, or why it was not sent.
+pub type Uploaded = Result<String, String>;
+
+/// What a source calls once with an upload's outcome.
+pub type UploadDone = Box<dyn FnOnce(Uploaded) + Send>;
+
+/// Where a downloaded file was saved, or why it was not.
+pub type Downloaded = Result<String, String>;
+
+/// What a source calls once with a download's outcome.
+pub type DownloadDone = Box<dyn FnOnce(Downloaded) + Send>;
+
+/// What a source calls once with a re-run's outcome: why the host refused.
+pub type RerunDone = Box<dyn FnOnce(Result<(), String>) + Send>;
+
+/// What a source calls with a download's bytes received and the file's size.
+pub type DownloadProgress = Box<dyn Fn(u64, u64) + Send>;
+
+/// What a source calls with an upload's bytes sent and the file's size.
+pub type UploadProgress = Box<dyn Fn(u64, u64) + Send>;
+
+/// A folder listing's text, or why the host refused it.
+pub type Listed = Result<String, String>;
+
+/// What a source calls once with a folder listing.
+pub type ListDone = Box<dyn FnOnce(Listed) + Send>;
 
 /// How an attached window's source reaches its server (gui-design D62,
 /// handoff D110).
@@ -272,6 +547,15 @@ pub enum Act {
     CancelAsk(u64),
     /// Give pane `key`'s input back; the grant stays the owner's to end.
     GiveBack(u64),
+    /// Float pane `key` over the layout, where the source first puts a
+    /// float (mux C42, gui-design D91).
+    Float(u64),
+    /// Move and resize float `key` to `at`, sent when a drag ends or a
+    /// key steps it. The window shows the place the source tells next, so
+    /// one it refuses snaps back.
+    Place { key: u64, at: FloatAt },
+    /// Raise float `key` over the others (`top`) or lower it under them.
+    Stack { key: u64, top: bool },
 }
 
 /// The source's way into a running window, from any thread. Each call is
@@ -288,9 +572,20 @@ pub struct Notice {
 }
 
 impl Remote {
-    /// Show `tree`; `None` closes the window (the source's window is gone).
-    pub fn layout(&self, tree: Option<Tree>) -> bool {
-        self.0.send_event(UserEvent::Layout(tree)).is_ok()
+    /// Show `tree` with `floats` over it, back to front (mux C42); `None`
+    /// closes the window (the source's window is gone). A float is a pane
+    /// `tree` doesn't hold: told with the layout, a block that goes from
+    /// one to the other keeps its pane.
+    pub fn layout(&self, tree: Option<Tree>, floats: Vec<Float>) -> bool {
+        self.0.send_event(UserEvent::Layout(tree, floats)).is_ok()
+    }
+
+    /// Show these floats, back to front, over the layout (mux C42): every
+    /// float of the window, each time, when only they changed. A float is a
+    /// pane the layout doesn't hold: its pane opens here, and closes when a
+    /// later [`Remote::layout`] or this leaves it out.
+    pub fn floats(&self, floats: Vec<Float>) -> bool {
+        self.0.send_event(UserEvent::Floats(floats)).is_ok()
     }
 
     /// Move the focus to pane `key`, as another client did.
@@ -331,6 +626,13 @@ impl Remote {
         self.0.send_event(UserEvent::Notice(notice)).is_ok()
     }
 
+    /// Another window, `by`, asks this one to show session `key` (C64,
+    /// gui-design D95, D96): the window switches and says so, or waits
+    /// while a confirm, the palette or a link prompt is open.
+    pub fn shown(&self, key: u64, by: String) -> bool {
+        self.0.send_event(UserEvent::Shown(key, by)).is_ok()
+    }
+
     /// Show `session` on the top strip.
     pub fn session(&self, session: Session) -> bool {
         self.0.send_event(UserEvent::Session(session)).is_ok()
@@ -341,5 +643,13 @@ impl Remote {
     /// header.
     pub fn blocks(&self, blocks: Vec<(u64, BlockInfo)>) -> bool {
         self.0.send_event(UserEvent::Blocks(blocks)).is_ok()
+    }
+
+    /// What the explorer panel shows now for pane `key`'s tree (gui-design
+    /// D99); one for a pane the panel is not open on is dropped.
+    pub fn explorer(&self, key: u64, snapshot: super::explorer::Snapshot) -> bool {
+        self.0
+            .send_event(UserEvent::Explorer(key, snapshot))
+            .is_ok()
     }
 }

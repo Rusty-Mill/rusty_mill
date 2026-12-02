@@ -42,10 +42,12 @@ use crate::{
     gate::{Authorization, GateError},
     guardrails::{Annotations, CallContext, Guardrails, GuardrailsError, Outcome},
     header_override::HeaderOverride,
+    lens_policy::LensPolicies,
     naming::{Resolution, ToolNamer},
     rules::{Call, RuleError, RuleSet, Subject},
+    skills::{SKILL_SCHEME, SkillEntry},
     span,
-    target::{Override, Target, TargetError},
+    target::{Override, SessionKey, Target, TargetError},
     transform::{Transform, TransformError},
 };
 
@@ -57,6 +59,9 @@ const PROMPTS_GET: &str = "prompts/get";
 const RESOURCES_LIST: &str = "resources/list";
 const RESOURCES_TEMPLATES_LIST: &str = "resources/templates/list";
 const RESOURCES_READ: &str = "resources/read";
+
+/// The target name guardrails see for a skill read, which no upstream serves.
+const SKILLS: &str = "skills";
 
 /// The verified token's claims, carried on the HTTP request.
 ///
@@ -115,6 +120,8 @@ struct Inner {
     namer: ToolNamer,
     authorization: Authorization,
     rules: RuleSet,
+    /// The route's lens policies, when it has `lelPolicy`.
+    lens: Option<LensPolicies>,
     guardrails: Guardrails,
     /// The route's `requestHeaderModifier`, applied to upstream calls.
     transform: Transform,
@@ -180,6 +187,7 @@ impl Federation {
         request_headers: Option<&HeaderModifier>,
         overrides: Vec<Override>,
         backend_timeout: Option<Duration>,
+        lens: Option<LensPolicies>,
         at: &str,
     ) -> Result<Self, FederationError> {
         let transform = match request_headers {
@@ -257,6 +265,7 @@ impl Federation {
                 namer,
                 authorization,
                 rules,
+                lens,
                 guardrails,
                 transform,
                 backend_timeout,
@@ -297,7 +306,7 @@ impl Federation {
         if self.inner.targets.iter().any(Target::serves_prompts) {
             builder = builder.prompt_source(self.clone());
         }
-        if self.inner.targets.iter().any(Target::serves_resources) {
+        if self.inner.targets.iter().any(Target::serves_resources) || self.skills().is_some() {
             builder = builder.resource_source(self.clone());
         }
         Ok(builder.build()?)
@@ -398,6 +407,8 @@ fn error(code: ErrorCode, message: impl Into<String>) -> ErrorData {
 struct Who {
     headers: http::HeaderMap,
     claims: Option<serde_json::Value>,
+    /// The classic session the MCP server validated; `None` when stateless.
+    session: Option<rusty_mcp_server::ClassicSession>,
 }
 
 impl Who {
@@ -417,11 +428,22 @@ impl Who {
             .principal
             .as_ref()
             .and_then(|p| serde_json::from_str(&p.to_json_string()).ok());
-        Who { headers, claims }
+        Who {
+            headers,
+            claims,
+            session: ctx.session().cloned(),
+        }
     }
 
     fn claims(&self) -> Option<&serde_json::Value> {
         self.claims.as_ref()
+    }
+
+    /// Who a keyed upstream operation is for: the downstream session and the
+    /// token's principal. Session binding (#1375) keeps a session to the
+    /// principal that opened it, so the pair can't be borrowed.
+    fn key(&self) -> SessionKey {
+        SessionKey::new(self.session.as_ref(), self.claims())
     }
 }
 
@@ -539,11 +561,14 @@ impl ToolSource for Federation {
                 // in it -- `call_tool` re-checks every gate.
                 index.insert(federated.clone(), target.name.clone());
 
-                if !self.inner.rules.permits(Call {
-                    target: &target.name,
-                    subject: Subject::Tool(&tool.name),
-                    claims,
-                }) {
+                if !self.permits(
+                    Call {
+                        target: &target.name,
+                        subject: Subject::Tool(&tool.name),
+                        claims,
+                    },
+                    &federated,
+                ) {
                     continue;
                 }
 
@@ -571,6 +596,16 @@ impl ToolSource for Federation {
         request: &CallToolParams,
     ) -> Option<Result<CallToolResult, ErrorData>> {
         Some(self.call_tool(ctx, request))
+    }
+
+    /// Close every `per_session` upstream the ended session held.
+    fn session_ended(&self, session: &str) {
+        for target in &self.inner.targets {
+            let closed = target.end_session(session);
+            if closed > 0 {
+                rusty_log::debug!(target = %target.name, closed, "closed per-session upstreams");
+            }
+        }
     }
 }
 
@@ -605,11 +640,14 @@ impl Federation {
         // they are written against the tool's own name and its target -- see
         // the module docs on `rules`. Like every other gate this runs on the
         // call, not only on the listing.
-        if !self.inner.rules.permits(Call {
-            target: &target.name,
-            subject: Subject::Tool(&tool),
-            claims: who.claims(),
-        }) {
+        if !self.permits(
+            Call {
+                target: &target.name,
+                subject: Subject::Tool(&tool),
+                claims: who.claims(),
+            },
+            &federated,
+        ) {
             return Err(error(
                 ErrorCode::INVALID_REQUEST,
                 format!("tool `{federated}` is not permitted on this route"),
@@ -680,7 +718,20 @@ impl Federation {
         // An upstream failure skips the response phase. There is no result to
         // inspect, and asking a guardrail to approve a failure is not a
         // question it can answer.
-        let result = match target.call(&params, &upstream_headers) {
+        // Identity is stamped last, after every rewrite, so the upstream sees
+        // whom the token names and never what the call or a processor said.
+        // A call that can't be stamped is refused, not sent anonymous.
+        // `strip` matches the final upstream name, so a processor that
+        // redirects the call to another tool can't dodge that tool's rule.
+        if let Err(err) = target
+            .identity
+            .apply(&mut params, &mut upstream_headers, who.claims())
+        {
+            rusty_log::warn!(target = %target.name, tool = %federated, %err, "identity refused the call");
+            return Err(error(ErrorCode::INVALID_REQUEST, err.to_string()));
+        }
+
+        let result = match target.call(&params, &upstream_headers, &who.key()) {
             Ok(result) => result,
             Err(ClientError::Timeout) => {
                 rusty_log::warn!(
@@ -759,11 +810,14 @@ impl PromptSource for Federation {
                 // routing another caller needs.
                 index.insert(federated.clone(), target.name.clone());
 
-                if !self.inner.rules.permits(Call {
-                    target: &target.name,
-                    subject: Subject::Prompt(&prompt.name),
-                    claims,
-                }) {
+                if !self.permits(
+                    Call {
+                        target: &target.name,
+                        subject: Subject::Prompt(&prompt.name),
+                        claims,
+                    },
+                    &federated,
+                ) {
                     continue;
                 }
 
@@ -833,7 +887,7 @@ impl Federation {
 
         let result = self
             .upstream(target, "prompts/get", || {
-                target.get_prompt(&params, &headers)
+                target.get_prompt(&params, &headers, &who.key())
             })
             .ok_or_else(|| {
                 error(
@@ -883,11 +937,14 @@ impl ResourceSource for Federation {
                 let federated = self.inner.namer.qualify_uri(&target.name, &resource.uri);
                 index.insert(federated.clone(), target.name.clone());
 
-                if !self.inner.rules.permits(Call {
-                    target: &target.name,
-                    subject: Subject::Resource(&resource.uri),
-                    claims,
-                }) {
+                if !self.permits(
+                    Call {
+                        target: &target.name,
+                        subject: Subject::Resource(&resource.uri),
+                        claims,
+                    },
+                    &federated,
+                ) {
                     continue;
                 }
 
@@ -897,6 +954,7 @@ impl ResourceSource for Federation {
         }
 
         *write(&self.inner.resource_index) = index;
+        resources.extend(self.skill_resources(claims));
 
         let listing = ListResourcesResult {
             resources,
@@ -937,11 +995,14 @@ impl ResourceSource for Federation {
                 // upstream matches too -- a rule that permits a template
                 // permits the shape, and each concrete read is gated again on
                 // its own URI when it arrives.
-                if !self.inner.rules.permits(Call {
-                    target: &target.name,
-                    subject: Subject::Resource(&template.uri_template),
-                    claims,
-                }) {
+                if !self.permits(
+                    Call {
+                        target: &target.name,
+                        subject: Subject::Resource(&template.uri_template),
+                        claims,
+                    },
+                    &template.uri_template,
+                ) {
                     continue;
                 }
 
@@ -976,6 +1037,9 @@ impl Federation {
         ctx: &Call_,
         request: &ReadResourceParams,
     ) -> Result<ReadResourceResult, ErrorData> {
+        if let Some(read) = self.read_skill(ctx, request) {
+            return read;
+        }
         let federated = request.uri.clone();
         let span = span::request(RESOURCES_READ, ctx);
         let who = Who::of(ctx);
@@ -1013,7 +1077,7 @@ impl Federation {
 
         let mut result = self
             .upstream(target, "resources/read", || {
-                target.read_resource(&params, &headers)
+                target.read_resource(&params, &headers, &who.key())
             })
             .ok_or_else(|| {
                 error(
@@ -1036,6 +1100,114 @@ impl Federation {
             Some((Subject::Resource(&read), &target.name)),
             &who,
         )
+    }
+}
+
+/// Skill packs (#1381): served by the gateway itself, never upstream, and
+/// visible only through the token's verified lens policy.
+impl Federation {
+    /// The route's lens policies, when they carry a non-empty skill catalog.
+    fn skills(&self) -> Option<&LensPolicies> {
+        self.inner
+            .lens
+            .as_ref()
+            .filter(|lens| !lens.skills().is_empty())
+    }
+
+    /// The skills the holder of `claims` may read, as resources.
+    fn skill_resources(&self, claims: Option<&serde_json::Value>) -> Vec<Resource> {
+        let Some(lens) = self.skills() else {
+            return Vec::new();
+        };
+        lens.skills()
+            .list(lens.skill_packs(claims))
+            .into_iter()
+            .map(skill_resource)
+            .collect()
+    }
+
+    /// A `resources/read` of a `skill://` URI, answered here. `None` when the
+    /// route serves no skills or the URI is not a skill's: then it routes like
+    /// any other URI, and the lens policy refuses it.
+    fn read_skill(
+        &self,
+        ctx: &Call_,
+        request: &ReadResourceParams,
+    ) -> Option<Result<ReadResourceResult, ErrorData>> {
+        let lens = self.skills()?;
+        request
+            .uri
+            .starts_with(SKILL_SCHEME)
+            .then(|| self.serve_skill(lens, ctx, request))
+    }
+
+    fn serve_skill(
+        &self,
+        lens: &LensPolicies,
+        ctx: &Call_,
+        request: &ReadResourceParams,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        let span = span::request(RESOURCES_READ, ctx);
+        let who = Who::of(ctx);
+        let guarded = self.guard_request_json(
+            RESOURCES_READ,
+            &[],
+            request,
+            Some((Subject::Resource(&request.uri), SKILLS)),
+            &who,
+        )?;
+        span::annotate(&span, &guarded.annotations);
+        // A guardrail may rewrite the URI; the catalog checks whatever it
+        // became, so a rewrite can't reach a pack the lens lacks.
+        let uri = guarded.body.map_or_else(|| request.uri.clone(), |p| p.uri);
+        // Outside the lens reads exactly like a file that does not exist.
+        let text = lens
+            .skills()
+            .read(&uri, lens.skill_packs(who.claims()))
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("unknown resource `{uri}`"),
+                )
+            })?;
+        let result = ReadResourceResult {
+            contents: vec![ResourceContents::Text {
+                uri: uri.clone(),
+                mime_type: Some(mime_type(&uri).to_owned()),
+                text: text.to_owned(),
+                meta: None,
+            }],
+            ..Default::default()
+        };
+        self.guard_response(
+            RESOURCES_READ,
+            &[],
+            &result,
+            Some((Subject::Resource(&uri), SKILLS)),
+            &who,
+        )
+    }
+}
+
+/// A skill file as a resource listing shows it: its pack and the pack's
+/// digest in `_meta`, so a session can report exactly what it was given.
+fn skill_resource(entry: SkillEntry<'_>) -> Resource {
+    let mut resource = Resource::new(entry.uri, format!("{}/{}", entry.pack, entry.path));
+    resource.mime_type = Some(mime_type(entry.path).to_owned());
+    resource.size = u64::try_from(entry.size).ok();
+    let mut meta = Value::object();
+    meta.insert("lel.pack", entry.pack);
+    meta.insert("lel.pack_digest", entry.digest);
+    resource.meta = Some(meta);
+    resource
+}
+
+/// Knowledge and standards are Markdown; anything else is plain text.
+fn mime_type(path: &str) -> &'static str {
+    if path.ends_with(".md") {
+        "text/markdown"
+    } else {
+        "text/plain"
     }
 }
 
@@ -1095,6 +1267,17 @@ impl Federation {
     }
 
     /// Apply the route's rules to one subject, or produce the refusal.
+    /// The caller-dependent gates on one subject: the route's `rules`, then
+    /// its lens policy, which sees the `federated` name the client uses.
+    fn permits(&self, call: Call<'_>, federated: &str) -> bool {
+        self.inner.rules.permits(call)
+            && self
+                .inner
+                .lens
+                .as_ref()
+                .is_none_or(|lens| lens.permits(call.subject, federated, call.claims))
+    }
+
     fn permit(
         &self,
         target: &str,
@@ -1102,11 +1285,14 @@ impl Federation {
         federated: &str,
         who: &Who,
     ) -> Result<(), ErrorData> {
-        if self.inner.rules.permits(Call {
-            target,
-            subject,
-            claims: who.claims(),
-        }) {
+        if self.permits(
+            Call {
+                target,
+                subject,
+                claims: who.claims(),
+            },
+            federated,
+        ) {
             return Ok(());
         }
         Err(error(

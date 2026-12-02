@@ -33,6 +33,7 @@ fn blob(tag: &str) -> BlobRef {
 
 fn open_task(mode: Mode, claims: Option<ClaimsConfig>, roster: Vec<Role>) -> OpenTask {
     OpenTask {
+        gates: None,
         task: TaskId::from("t"),
         roster,
         repo: "repo".into(),
@@ -4221,6 +4222,61 @@ mod replay {
         let before = Rev(posted_at.0 - 1);
         assert!(claim_history(&TaskId::from("t"), &cx.log, c, Some(before)).is_none());
         assert!(claim_history(&TaskId::from("t"), &cx.log, MsgId(999), None).is_none());
+    }
+
+    #[test]
+    fn action_marks_and_their_results_are_steps_of_their_own_claim_only() {
+        let mut cx = Cx::new();
+        let a = cx.low();
+        let b = cx.low();
+        accept(&mut cx, a);
+        accept(&mut cx, b);
+        let m = cx.mark(a, "abc123");
+        let other = cx.mark(b, "def456");
+        ok(cx.host(HostAction::ActionResult {
+            mark: other,
+            outcome: MarkOutcome::Aborted,
+        }));
+        ok(cx.host(HostAction::ActionResult {
+            mark: m,
+            outcome: MarkOutcome::Done,
+        }));
+        let actions = |c: MsgId| -> Vec<Change> {
+            history(&cx, c)
+                .steps
+                .into_iter()
+                .map(|s| s.change)
+                .filter(|c| matches!(c, Change::Acting { .. } | Change::ActionResult { .. }))
+                .collect()
+        };
+        assert_eq!(
+            actions(a),
+            [
+                Change::Acting {
+                    mark: m,
+                    reference: "abc123".into()
+                },
+                Change::ActionResult {
+                    mark: m,
+                    outcome: MarkOutcome::Done
+                },
+            ]
+        );
+        assert_eq!(
+            actions(b),
+            [
+                Change::Acting {
+                    mark: other,
+                    reference: "def456".into()
+                },
+                Change::ActionResult {
+                    mark: other,
+                    outcome: MarkOutcome::Aborted
+                },
+            ]
+        );
+        let last = history(&cx, a).steps.pop().expect("a step");
+        assert_eq!(last.status, ClaimStatus::Accepted);
     }
 }
 

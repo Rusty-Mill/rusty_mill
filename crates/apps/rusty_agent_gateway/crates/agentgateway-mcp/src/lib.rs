@@ -12,10 +12,15 @@
 
 mod federation;
 mod gate;
+mod glob;
 mod guardrails;
 mod header_override;
+mod identity;
+mod launch;
+mod lens_policy;
 mod naming;
 mod rules;
+mod skills;
 mod span;
 mod target;
 mod transform;
@@ -28,6 +33,13 @@ pub use guardrails::{
     authorization_error, request_result, response_result, to_proto_value,
 };
 pub use header_override::HeaderOverride;
+pub use identity::{Identity, IdentityError};
+pub use lens_policy::{LensPolicies, LensPolicyError, policy_digest};
 pub use naming::{Resolution, ToolNamer};
 pub use rules::{Call, RuleError, RuleSet, Subject};
-pub use target::{Override, Target, TargetError};
+pub use skills::{
+    DomainMapError, MAX_DOMAIN_MAP_BYTES, MAX_SKILL_CATALOG_BYTES, MAX_SKILL_FILE_BYTES,
+    MAX_SKILL_FILES, SKILL_SCHEME, SkillCatalog, SkillEntry, SkillError, check_location,
+    domain_files,
+};
+pub use target::{Override, SESSION_IDLE, SessionKey, Target, TargetError};

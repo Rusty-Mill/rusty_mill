@@ -30,7 +30,7 @@
 [hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--ui);font-feature-settings:"tnum" 1;
-  display:grid;grid-template-rows:auto auto auto minmax(0,1fr);-webkit-font-smoothing:antialiased}
+  display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
 ::selection{background:var(--cyan-wash);color:var(--ink)}
 :focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 *{scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
@@ -58,6 +58,8 @@ header.top{display:flex;align-items:center;gap:6px;padding:0 14px;min-height:52p
 .badge{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--mag);color:#fff;font:700 12px/1 var(--num);letter-spacing:.02em}
 .badge:empty{display:none}
 .quick{display:flex;gap:6px;margin-left:auto;align-items:center}
+.more{position:relative}.more summary{cursor:pointer;color:var(--mute);font-size:13px;padding:0 4px}
+.morebox{position:absolute;right:0;top:calc(100% + 6px);z-index:6;display:grid;gap:6px;width:min(340px,92vw);padding:10px;background:var(--card);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 30px -10px rgb(0 0 0 / .35)}
 .top input,.top select{background:#262b31;border-color:var(--rail-line);color:var(--rail-ink)}
 .top input::placeholder{color:var(--rail-mute)}
 .top #title{width:min(24vw,260px)}
@@ -73,10 +75,12 @@ header.top{display:flex;align-items:center;gap:6px;padding:0 14px;min-height:52p
 /* The scope bar: repository, its projects, and the agents holding claims. Each only narrows the board. */
 #nav1{display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap;white-space:nowrap}
 #nav1:empty{display:none}
+.datef{display:flex;align-items:center;gap:6px;padding:6px 14px;background:var(--card);border-bottom:1px solid var(--line);font-size:13px;color:var(--mute)}
+.datef select,.datef input{padding:3px 7px;font-size:13px}
+.datef .chip{border-radius:14px;padding:3px 10px;background:var(--ink);border-color:var(--ink);color:var(--card);font-size:13px}
 #nav1 .lbl{font-size:12px;font-weight:600;color:var(--mute);margin:0 2px 0 8px}
-#nav1 .lbl:first-child{margin-left:0}
 #nav1 .sep{width:1px;align-self:stretch;background:var(--line);margin:2px 6px}
-#repo{font-weight:600;padding:5px 8px;max-width:260px}
+#project{font-weight:600;padding:5px 8px;max-width:260px}
 #nav1 .item{border-radius:14px;padding:4px 10px;gap:7px;background:var(--card);border-color:var(--line);font-size:13px}
 #nav1 .item .n{font:700 14px/1 var(--num);color:var(--mute)}
 #nav1 .item.on{background:var(--ink);border-color:var(--ink);color:var(--card)}
@@ -106,9 +110,11 @@ header.top{display:flex;align-items:center;gap:6px;padding:0 14px;min-height:52p
 [data-kind=work][data-late]{--ink-fill:var(--cyan-wash);--ink-on:var(--ink);--sw:#7fcbec}
 [data-kind=done]{--ink-fill:var(--done);--ink-on:var(--ink);--sw:var(--done)}
 [data-kind=blocked]{--ink-fill:var(--red-fill);--ink-on:#fff;--sw:var(--red-fill)}
+[data-kind=parked]{--ink-fill:var(--done);--ink-on:var(--ink);--sw:var(--done)}
 
 /* The board. Columns scroll on their own; an empty one folds to a spine. */
-main{overflow:auto;padding:10px 14px 14px;min-height:0}
+body>header,body>nav,body>form{flex:none}
+main{overflow:auto;padding:10px 14px 14px;min-height:0;flex:1 1 0}
 main.board{display:flex;align-items:stretch;gap:0}
 .board>.col{flex:1 1 220px;min-width:210px;max-width:360px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line);padding:0 10px}
 .board>.col:first-child{padding-left:0}.board>.col:last-child{border-right:0;padding-right:0}
@@ -299,6 +305,15 @@ dialog h2{margin:0;font-size:18px}
 #settings button.danger{color:var(--red)}
 #settings .err{color:var(--red);min-height:1.2em;margin:6px 0}
 #settings .note{color:var(--mute);margin:10px 0;font-size:13px;max-width:75ch}
+#settings .slots{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+#settings .slots span{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:3px 10px;font-size:13px}
+#settings .slots span.full{border-color:var(--red);color:var(--red);background:var(--red-wash)}
+#settings .status{border-radius:10px;padding:2px 8px;font-size:12px;font-weight:600}
+#settings .status.active{background:var(--cyan-wash);color:var(--cyan)}
+#settings .status.stale{background:var(--yellow-wash);color:var(--mute)}
+#settings tr.stale td{color:var(--mute)}
+#settings .preview{border:1px solid var(--line2);background:var(--card);border-radius:5px;padding:0 12px;margin:10px 0}
+#settings .preview:empty{display:none}
 #settings .secret{border:1px solid var(--mag);background:var(--mag-wash);border-radius:5px;padding:12px;margin:0 0 14px;overflow-wrap:anywhere}
 #settings code{font-family:ui-monospace,monospace;font-size:12.5px}
 #settings fieldset{border:1px solid var(--line);border-radius:5px;background:var(--card);margin:0 0 10px;padding:12px 14px;display:flow-root}
@@ -323,6 +338,9 @@ dialog h2{margin:0;font-size:18px}
   .board>.col.spine{flex:none;align-items:stretch}.spine h2{writing-mode:horizontal-tb;transform:none;flex-direction:row}
   .strip{flex-wrap:wrap}
 }
+.evid{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.evid input{flex:1;min-width:12ch}.evid .evidence{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
+.sum{font-size:13px;color:var(--mute);margin:2px 0 4px;overflow-wrap:anywhere}
+.tf{display:grid;gap:2px}.tf>input,.tf>textarea{font:inherit}.tf summary{cursor:pointer;color:var(--mute)}.cnt.over{color:#b00020;font-weight:600}
 .prompt{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center}.prompt textarea{grid-column:1/-1;font-family:ui-monospace,monospace}
 </style>
 </head>
@@ -332,12 +350,17 @@ dialog h2{margin:0;font-size:18px}
   <nav class="views" aria-label="views">
     <button id="boardv" type="button" aria-pressed="true">Board</button>
     <button id="view" type="button" aria-pressed="false" title="The chosen project's roadmap">Roadmap</button>
-    <button id="metrics" type="button" aria-pressed="false" title="Metrics for the chosen repository or project, or the whole board">Metrics</button>
+    <button id="metrics" type="button" aria-pressed="false" title="Metrics for the chosen project, or the whole board">Metrics</button>
     <button id="archive" type="button" aria-pressed="false" title="Done cards set aside: archived, or done more than 14 days ago">Archive</button>
     <button id="decide" type="button" aria-pressed="false" hidden title="Decisions waiting for you: open BBP escalations">Decisions <span id="decide-n" class="badge"></span></button>
   </nav>
   <div class="quick">
     <input id="title" placeholder="New card title" aria-label="new card title">
+    <details id="more" class="more"><summary>Details</summary><div class="morebox">
+      <textarea id="nbody" rows="4" placeholder="Description" aria-label="new card description"></textarea>
+      <input id="ntags" placeholder="tags, comma separated" aria-label="new card tags">
+      <input id="nparent" placeholder="#parent (the card it is split from)" aria-label="new card parent">
+    </div></details>
     <button id="add" type="button" class="primary"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>Add card</button>
   </div>
   <div class="who">
@@ -348,7 +371,12 @@ dialog h2{margin:0;font-size:18px}
   <button id="gear" type="button" class="icon" title="Settings" aria-label="settings"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   <button id="signout" type="button" class="icon" hidden title="Sign out" aria-label="sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
 </header>
-<nav id="nav1" aria-label="repositories, projects and agents"></nav>
+<nav id="nav1" aria-label="projects and agents"></nav>
+<form id="datef" class="datef" aria-label="date filter">
+  <select id="df-field" aria-label="date field"><option value="">Any date</option><option value="created">Created</option><option value="updated">Updated</option><option value="moved">Moved</option></select>
+  <input id="df-from" type="date" aria-label="from date"><span aria-hidden="true">to</span><input id="df-to" type="date" aria-label="to date">
+  <button id="df-clear" type="button" class="chip" hidden title="Clear the date filter" aria-label="clear date filter"></button>
+</form>
 <nav id="strip" class="strip" aria-label="columns" hidden></nav>
 <main id="board"></main>
 <dialog id="dlg"></dialog>
@@ -365,23 +393,66 @@ dialog h2{margin:0;font-size:18px}
    Until read, the original seven, so the board draws at once. */
 let FLOW={columns:[["backlog","Backlog","backlog"],["ready","Ready","queue"],["building","Building","work"],["qa","QA","work"],
   ["review","Review","work"],["done","Done","done"],["blocked","Blocked","blocked"]].map(([id,label,kind])=>({id,label,kind})),transitions:[]};
+let ROLES={};
 const colLabel=id=>FLOW.columns.find(c=>c.id===id)?.label??id;
 const working=()=>FLOW.columns.filter(c=>c.kind==="work").map(c=>c.id);
 let tok=null;
 const $=id=>document.getElementById(id);
 // `loaded`: the board has been read once. The cursor cannot say so: it is null on a board with no events yet.
-let cards=[],cursor=null,loaded=false,dlg=null,repos={},sel={repo:"",project:"",agent:""};
+let cards=[],cursor=null,loaded=false,dlg=null,repos={},sel={project:"",agent:""};
 /* Project statuses (board_projects' `status`, unlisted = active) and which the board shows: active by default,
    "" for every status. A chosen project is shown whatever its status. */
 const STATUSES=["active","experiment","paused","archived"];
 let pstatus={},statusSel="active";
 const statusOf=p=>Object.hasOwn(pstatus,p)?pstatus[p]:"active";
-const projects=()=>Object.values(repos).flat();
+const projects=()=>[...new Set(Object.values(repos).flat())];
 /* `default` is the Inbox: where a card that names no project lands (rusty_tick's Inbox list). Shown by that name only. */
 const INBOX="default",label=p=>p===INBOX?"Inbox":p;
-const repoOf=p=>Object.keys(repos).find(r=>repos[r].includes(p))||"";
 const statusShown=p=>p===sel.project||!statusSel||statusOf(p)===statusSel;
-const shown=k=>(!sel.repo||repoOf(k.project)===sel.repo)&&(!sel.project||k.project===sel.project)&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent);
+const shown=k=>(!sel.project||k.project===sel.project)&&(!dateIds||dateIds.has(k.id))&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent);
+/* The date filter: a field (created, updated or moved) and a day range, kept in the address (?date=updated&from=2026-11-01&to=2026-11-25)
+   so a reload restores it. The server decides (board_list's created_*, updated_*, moved_*: `moved` lives in its event log, not on the
+   card), and only which cards match comes back; the board keeps reading every card once. `to` is the whole day, local time. */
+const DATE_FIELDS=["created","updated","moved"];
+let dateSel={field:"",from:"",to:""},dateIds=null,dateSeq=0;
+const dayMs=(d,plus=0)=>{const[y,m,x]=d.split("-").map(Number);return new Date(y,m-1,x+plus).getTime()};
+const validDay=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&!Number.isNaN(dayMs(d));
+const dateOn=()=>dateSel.field&&(dateSel.from||dateSel.to);
+function dateFromUrl(){
+  const q=new URLSearchParams(location.search),f=q.get("date")||"",from=q.get("from")||"",to=q.get("to")||"";
+  if(DATE_FIELDS.includes(f))dateSel={field:f,from:validDay(from)?from:"",to:validDay(to)?to:""};
+}
+function dateToUrl(){
+  const q=new URLSearchParams(location.search);
+  for(const k of["date","from","to"])q.delete(k);
+  if(dateOn()){q.set("date",dateSel.field);if(dateSel.from)q.set("from",dateSel.from);if(dateSel.to)q.set("to",dateSel.to)}
+  const s=q.toString();
+  try{history.replaceState(null,"",location.pathname+(s?"?"+s:""))}catch{}
+}
+async function loadDateIds(){
+  if(!dateOn()){dateSeq++;dateIds=null;return}
+  const f=dateSel.field,a={archived:"include",project_status:STATUSES};
+  if(dateSel.from)a[f+"_from"]=dayMs(dateSel.from);
+  if(dateSel.to)a[f+"_to"]=dayMs(dateSel.to,1);
+  const seq=++dateSeq;
+  let ids;
+  try{ids=new Set((await api("board_list",a)).cards.map(k=>k.id))}
+  catch(e){if(seq===dateSeq)throw e;return}   // an older request's failure must not undo a newer answer
+  if(seq===dateSeq)dateIds=ids;   // nor may its slower, older answer overwrite it
+}
+function renderDateFilter(){
+  const on=dateOn(),c=$("df-clear");
+  if(document.activeElement!==$("df-field"))$("df-field").value=dateSel.field;
+  if(document.activeElement!==$("df-from"))$("df-from").value=dateSel.from;
+  if(document.activeElement!==$("df-to"))$("df-to").value=dateSel.to;
+  c.hidden=!on;
+  if(on)c.textContent=dateSel.field+" "+(dateSel.from||"…")+" – "+(dateSel.to||"…")+" ×";
+}
+async function setDates(next){
+  dateSel=next;dateToUrl();
+  try{await loadDateIds()}catch(e){toast(e.message);dateIds=null}
+  render();
+}
 const count=f=>cards.filter(f).length;
 /* A Done card is shelved, off the board and in the Archive view, once archived or 14 days after it
    was done (closed without shipping: after its last change) or last restored. The server's
@@ -453,7 +524,7 @@ async function act(op,args,failed,done){
 }
 function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
 // A card's heading: its board number in the corner, if it has one, then its title.
-const heading=k=>{const top=el("div",null,"top");if(k.number)top.append(el("span","#"+k.number,"num"));top.append(...priorityTag(k));return [top,el("b",k.title)]};
+const heading=k=>{const top=el("div",null,"top");if(k.number)top.append(el("span","#"+k.number,"num"));top.append(...priorityTag(k));return [top,el("b",k.title),...(k.summary?[el("div",k.summary,"sum")]:[])]};
 // rusty_tick's priority scale; 0 (none) shows no badge.
 const PRIORITY={5:"High",3:"Medium",1:"Low",0:"None"};
 const priorityTag=k=>k.priority?[el("span",PRIORITY[k.priority],"tag p"+k.priority)]:[];
@@ -501,7 +572,7 @@ function ticket(k){
   const d=el("div",null,"card");
   d.append(...heading(k));
   const m=el("div",null,"meta");
-  if(projects().length>1&&!sel.project){const t=el("span",label(k.project),"tag proj");t.title=repoOf(k.project);m.append(t)}
+  if(projects().length>1&&!sel.project){const t=el("span",label(k.project),"tag proj");m.append(t)}
   if(k.claim){
     d.classList.add("claimed");d.style.setProperty("--ag",agentColor(k.claim));
     const t=el("span",null,"tag agent"+(working().includes(k.column)?" running":""));t.append(el("i",null,"dot"),nick(k.claim));t.title=k.claim;m.append(t);
@@ -511,6 +582,7 @@ function ticket(k){
   else if(work||k.claim)m.append(el("span",ago(k.updated_ms)));
   m.append(...rollTag(k),...tagChips(k));
   if(k.issue)m.append(el("span","issue #"+k.issue));
+  if(k.evidence?.length)m.append(el("span","evidence "+k.evidence.length));
   if(k.comments.length)m.append(el("span",k.comments.length+(k.comments.length===1?" comment":" comments")));
   d.append(m);
   // What waits on you: a decision on this card, or a gate it stands at.
@@ -552,6 +624,7 @@ function renderStrip(){
 }
 
 function render(){
+  renderDateFilter();
   renderStrip();
   if(view==="decisions"){renderDecisions();return}
   if(view==="roadmap"){renderRoadmap();return}
@@ -581,7 +654,7 @@ function render(){
 let view=location.pathname==="/inbox"?"decisions":["roadmap","metrics","archive"].includes(pref("view"))?pref("view"):"board",mapSeq=0;
 // Each lane's columns, from the workflow's kinds (the server's Lane::of).
 const LANE_KIND={now:"work",next:"queue",later:"backlog",blocked:"blocked",shipped:"done"};
-const laneHint=l=>FLOW.columns.filter(c=>c.kind===LANE_KIND[l]).map(c=>c.label).join(", ")+(l==="shipped"?", last 30 days":"");
+const laneHint=l=>FLOW.columns.filter(c=>c.kind===LANE_KIND[l]||(l==="later"&&c.kind==="parked")).map(c=>c.label).join(", ")+(l==="shipped"?", last 30 days":"");
 const pressed=()=>{$("boardv").setAttribute("aria-pressed",view==="board");$("view").setAttribute("aria-pressed",view==="roadmap");$("metrics").setAttribute("aria-pressed",view==="metrics");$("decide").setAttribute("aria-pressed",view==="decisions");$("archive").setAttribute("aria-pressed",view==="archive")};
 function setView(v){view=v;pref("view",v);pressed();render()}
 /* Roadmap: a timeline of the last ten weeks, the progress and recent activity under it, then the lanes.
@@ -607,8 +680,8 @@ function windowOf(scoped,stones){
 // The project the lanes are for: the chosen one, else the only one in scope, else none.
 function focusProject(){
   if(sel.project)return sel.project;
-  const scope=projects().filter(p=>!sel.repo||repoOf(p)===sel.repo);
-  return scope.length===1?scope[0]:"";
+  const all=projects();
+  return all.length===1?all[0]:"";
 }
 const planned=k=>["work","queue","blocked"].includes(kindOf(k.column));
 const overdue=k=>!isDone(k)&&k.target_ms!=null&&k.target_ms<dayStart(Date.now());
@@ -673,7 +746,7 @@ function projectRows(scoped,t0,stones){
     const sub=[[n("work"),"in progress"],[n("queue"),"next"],[n("blocked"),"blocked"]].filter(([v])=>v).map(([v,w])=>v+" "+w).join(" · ")||"all shipped";
     const late=t.open.filter(overdue).length;
     t.flag=[n("blocked")&&n("blocked")+" blocked",late&&late+" overdue"].filter(Boolean).join(" · ");
-    out.push({...t,label:label(p),sub,text:t.shipped.length+" shipped",right:t.pct+"%",title:label(p)+": "+t.pct+"% of planned work shipped",open:()=>pick(repoOf(p),p),rank:n("work")*3+n("blocked")*2+n("queue")});
+    out.push({...t,label:label(p),sub,text:t.shipped.length+" shipped",right:t.pct+"%",title:label(p)+": "+t.pct+"% of planned work shipped",open:()=>pick(p),rank:n("work")*3+n("blocked")*2+n("queue")});
   }
   return out.sort((a,z)=>z.rank-a.rank||a.label.localeCompare(z.label));
 }
@@ -734,7 +807,7 @@ function editStone(m,project){
 }
 /* Milestones change without card events (another session may add one), so while the roadmap is open
    the poll re-reads them every ten seconds and redraws when they differ from what is shown. */
-const stoneArgs=focus=>focus?{project:focus}:sel.repo?{repo:sel.repo}:{};
+const stoneArgs=focus=>focus?{project:focus}:{};
 let stonesSeen="",stonesAt=0;
 async function stonesChanged(){
   if(view!=="roadmap"||Date.now()-stonesAt<10000)return false;
@@ -753,7 +826,7 @@ async function renderRoadmap(){
   b.classList.remove("board","metrics","decisions","archive");b.classList.add("roadmap");
   const scoped=cards.filter(k=>shown(k)&&(!focus||k.project===focus));
   const w=windowOf(scoped,stones),top=el("div",null,"rm-top");top.append(insights(scoped,w.t0),activity(scoped));
-  const h=el("div",null,"rm-head");h.append(el("h3","Roadmap · "+(focus?label(focus):sel.repo||"all projects")));
+  const h=el("div",null,"rm-head");h.append(el("h3","Roadmap · "+(focus?label(focus):"all projects")));
   if(focus){const add=el("button","Add milestone");add.type="button";add.onclick=()=>editStone(null,focus);h.append(add)}
   b.replaceChildren(h,timeline(scoped,focus,w,stones),top);
   if(!map){renderSide();syncDialog();return}
@@ -793,7 +866,7 @@ function rows(list,max=Math.max(1,...list.map(r=>r.n))){
 }
 async function renderMetrics(){
   const seq=++mapSeq,b=$("board"),stale=()=>seq!==mapSeq||view!=="metrics";
-  const args=sel.project?{project:sel.project}:sel.repo?{repo:sel.repo}:{};
+  const args=sel.project?{project:sel.project}:{};
   let m;
   try{m=await api("board_metrics",args)}
   catch(e){if(!stale()){b.classList.remove("board","roadmap","metrics","decisions","archive");b.replaceChildren(el("p",e.message,"meta"));renderSide()}return}
@@ -805,7 +878,7 @@ async function renderMetrics(){
     const k=el("div",null,"kpi");k.append(el("b",String(v)),l);if(t)k.title=t;kpis.append(k);
   }
   b.classList.remove("board","roadmap","decisions","archive");b.classList.add("metrics");
-  const scope=sel.project?label(sel.project):sel.repo||"all projects";
+  const scope=sel.project?label(sel.project):"all projects";
   // Flow: cards added and shipped each week, side by side, the current week last.
   const wmax=Math.max(1,...m.weeks.flatMap(w=>[w.added,w.done,w.prototype]));
   const flow=panel("Flow","w8","cards created, shipped and done as prototypes per week, the current week last");
@@ -846,12 +919,9 @@ async function renderMetrics(){
   renderSide();syncDialog();
 }
 
-/* The scope bar: the repository, its projects as chips, then the agents holding claims.
+/* The scope bar: the project picker, then the agents holding claims.
    Everything here only narrows what the board shows. */
 function renderSide(){
-  // Every repository is offered, an empty one too (you may be about to add its first card), except the
-  // `default` repository when the Inbox is all it holds: the Inbox chip is it.
-  const names=Object.keys(repos).filter(r=>r!==INBOX||repos[r].length>1);
   const item=(text,n,on,fn,agent)=>{
     const b=el("button",null,"item"+(on?" on":""));b.type="button";b.setAttribute("aria-pressed",String(on));
     const name=el("span",null,"name");
@@ -859,29 +929,19 @@ function renderSide(){
     name.append(text);b.append(name,el("span",String(n),"n"));b.onclick=fn;return b};
   const n1=$("nav1");n1.replaceChildren();
   if(projects().length>1){
-    const r=el("select");r.id="repo";r.setAttribute("aria-label","repository");
-    r.append(new Option("All repositories · "+listed(()=>true),""));
-    for(const x of names)r.append(new Option(x+" · "+listed(k=>repoOf(k.project)===x),x));
-    r.value=sel.repo;r.onchange=()=>pick(r.value,"");
+    // Projects only, the Inbox among them: repositories are not a way to sort or filter the board.
+    const r=el("select");r.id="project";r.setAttribute("aria-label","project");
+    r.append(new Option("All projects · "+listed(()=>true),""));
+    for(const p of projects().filter(statusShown).sort((x,y)=>label(x).localeCompare(label(y))))r.append(new Option(label(p)+" · "+listed(k=>k.project===p),p));
+    r.value=sel.project;r.onchange=()=>pick(r.value);
     n1.append(r);
     // Which project statuses are on the board: committed (active) work unless asked.
     const st=el("select");st.id="pstatus";st.setAttribute("aria-label","project status");
     st.append(...STATUSES.map(x=>new Option(x[0].toUpperCase()+x.slice(1)+" projects",x)),new Option("All projects",""));
     st.value=statusSel;st.onchange=()=>{statusSel=st.value;pref("pstatus",statusSel);render()};
     n1.append(st);
-    // The Inbox is a project, not a repository: it shows and counts only cards with no other project.
-    // Listed only when this credential may see it, like every other entry here.
-    const chips=[];
-    if(projects().includes(INBOX))chips.push(item("Inbox",listed(k=>k.project===INBOX),sel.project===INBOX,()=>pick(repoOf(INBOX),INBOX)));
-    // The projects of the chosen repository, or of every repository, so one project's cards are a click
-    // away. A repository whose only project is its own is left out: it is the repository, chosen above.
-    // (A credential limited to some projects may see a repository with one other project: that one stays.)
-    const named=Object.entries(repos).filter(([x])=>!sel.repo||x===sel.repo)
-      .flatMap(([x,ps])=>ps.length===1&&ps[0]===x?[]:ps).filter(p=>p!==INBOX&&statusShown(p)).sort();
-    for(const p of named)chips.push(item(p,listed(k=>k.project===p),sel.project===p,()=>sel.project===p?pick(sel.repo,""):pick(repoOf(p),p)));
-    if(chips.length)n1.append(el("i",null,"sep"),el("span","Projects","lbl"),...chips);
   }
-  // Agents: whoever holds a claim, with how many cards. A second filter, independent of the repository.
+  // Agents: whoever holds a claim, with how many cards. A second filter, independent of the project.
   const claims={};cards.forEach(k=>{if(k.claim)claims[k.claim]=(claims[k.claim]||0)+1});
   const agents=Object.keys(claims).sort();
   if(agents.length){
@@ -935,21 +995,29 @@ function renderArchive(){
   renderSide();syncDialog();
 }
 
-function pick(repo,project){sel={...sel,repo,project};pref("repo",repo);pref("project",project);render()}
+function pick(project){sel={...sel,project};pref("project",project);render()}
 function pickAgent(agent){sel={...sel,agent};render()}
 
 /* The card dialog is built once and then kept in step with the board without ever
    touching what the person is typing. `dlg.base` is the card as they last saw it. */
-const snap=k=>({rev:k.rev,title:k.title,body:k.body,prompt:k.prompt??"",tags:k.tags.join(", ")});
-const typed=()=>({title:dlg.f.t.value,body:dlg.f.b.value,prompt:dlg.f.q.value,tags:dlg.f.g.value});
-const sameText=(a,b)=>a.title===b.title&&a.body===b.body&&a.prompt===b.prompt&&a.tags===b.tags;
+// The typed fields (#1568) and their byte caps, as the MCP enforces them. Why sits in a collapsed section.
+const TYPED=[["summary","Summary",320],["acceptance","Acceptance",1200],["scope","Scope",800],["why","Why",600]];
+// What the boxes hold once the browser has had its way: an input drops line breaks, a textarea turns CRLF into LF.
+// Stored text is read through this, so an untouched field compares equal and is not sent back rewritten.
+const norm=(n,v)=>n==="summary"?v.replace(/[\r\n]/g,""):v.replace(/\r\n?/g,"\n");
+const bytes=v=>new TextEncoder().encode(v).length;
+const snap=k=>({rev:k.rev,title:k.title,body:k.body,prompt:k.prompt??"",tags:k.tags.join(", "),...Object.fromEntries(TYPED.map(([n])=>[n,norm(n,k[n]??"")]))});
+const typed=()=>({title:dlg.f.t.value,body:dlg.f.b.value,prompt:dlg.f.q.value,tags:dlg.f.g.value,...Object.fromEntries(TYPED.map(([n])=>[n,dlg.f.x[n].value]))});
+const sameText=(a,b)=>a.title===b.title&&a.body===b.body&&a.prompt===b.prompt&&a.tags===b.tags&&TYPED.every(([n])=>a[n]===b[n]);
+const editedTyped=(t,b)=>TYPED.filter(([n])=>t[n]!==b[n]);
+const overCap=(t,b)=>editedTyped(t,b).filter(([n,,cap])=>bytes(t[n])>cap).map(([,l,cap])=>l+" is over "+cap+" bytes");
 const isoDay=ms=>{const d=new Date(ms);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
-function setFields(s){dlg.f.t.value=s.title;dlg.f.b.value=s.body;dlg.f.q.value=s.prompt;dlg.f.g.value=s.tags}
+function setFields(s){dlg.f.t.value=s.title;dlg.f.b.value=s.body;dlg.f.q.value=s.prompt;dlg.f.g.value=s.tags;for(const[n]of TYPED){dlg.f.x[n].value=s[n];dlg.f.x[n].oninput()}}
 
 function show(id){
   const k=cards.find(c=>c.id===id);if(!k)return;
-  const f={t:el("input"),b:el("textarea"),q:el("textarea"),g:el("input"),banner:el("div",null,"banner"),meta:el("div",null,"meta"),cm:el("div"),ci:el("input"),p:el("select"),pr:el("select"),due:el("input"),tr:el("div",null,"trace"),ex:el("div",null,"refs"),up:el("input","","up"),ms:el("select")};
-  for(const r of Object.keys(repos)){const g=el("optgroup");g.label=r;repos[r].forEach(p=>g.append(new Option(label(p),p)));f.p.append(g)}
+  const f={t:el("input"),b:el("textarea"),q:el("textarea"),g:el("input"),banner:el("div",null,"banner"),meta:el("div",null,"meta"),cm:el("div"),ci:el("input"),p:el("select"),pr:el("select"),due:el("input"),tr:el("div",null,"trace"),ex:el("div",null,"refs"),ev:el("div",null,"evidence"),ap:el("div",null,"approvals"),ei:el("input"),dp:el("input"),rl:el("input"),sb:el("input"),mv:el("select"),up:el("input","","up"),ms:el("select"),x:{}};
+  projects().forEach(p=>f.p.append(new Option(label(p),p)));
   f.p.setAttribute("aria-label","project");
   f.p.onchange=()=>act("card_assign",{id,project:f.p.value});
   [5,3,1,0].forEach(v=>f.pr.append(new Option("Priority: "+PRIORITY[v],v)));
@@ -963,10 +1031,35 @@ function show(id){
   f.up.onchange=()=>act("card_plan",{id,parent:f.up.value.trim()||null});
   f.ms.setAttribute("aria-label","milestone");f.ms.title="The milestone this card counts towards";
   f.ms.onchange=()=>act("card_plan",{id,milestone:f.ms.value||null});
+  // Card lists (card_plan): by number, comma separated; each field replaces its list, empty clears it.
+  for(const [x,key,name,tip]of[[f.dp,"deps","Waits on","Cards that must be Done before this one is taken"],[f.rl,"related","Related","Cards worth reading alongside this one"],[f.sb,"superseded_by","Superseded by","Newer cards that replace this one; it is never handed out"]]){
+    x.placeholder="#1, #2";x.setAttribute("aria-label",name.toLowerCase());x.title=tip;
+    x.onchange=()=>act("card_plan",{id,[key]:cardList(x.value)});
+  }
+  // Move to (card_move): the same op a drag calls; the board refuses a move the role may not make, with its reason.
+  f.mv.setAttribute("aria-label","move to");
+  f.mv.onchange=()=>{const to=f.mv.value;f.mv.value="";if(to)act("card_move",{id,to})};
   loadStones(f,k.project);
   f.b.rows=6;f.g.placeholder="tags, comma separated";f.ci.placeholder="Comment, then Enter";
   // The prompt: instructions for whoever takes the card, kept apart from the description.
   f.q.rows=4;f.q.placeholder="Prompt for whoever takes this card";f.q.setAttribute("aria-label","prompt");
+  // Evidence (card_evidence): links showing the work shipped; a Done card counts as shipped only with one.
+  f.ei.placeholder="https://github.com/…/pull/N";f.ei.setAttribute("aria-label","evidence link");
+  const addEv=el("button","Add evidence");addEv.type="button";
+  // One request at a time; the box is cleared only if it still holds what was sent, so a link typed meanwhile is kept.
+  addEv.onclick=async()=>{const v=f.ei.value.trim();if(!v||addEv.disabled)return;addEv.disabled=true;
+    try{if(await act("card_evidence",{id,links:[v]})&&f.ei.value.trim()===v)f.ei.value=""}finally{addEv.disabled=false}};
+  f.ei.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();addEv.click()}};
+  const evRow=el("div",null,"evid");evRow.append(el("label","Evidence "),f.ei,addEv,f.ev);
+  // Typed fields: a labelled box with a live byte counter that turns red past the cap.
+  const typedRows=TYPED.map(([n,label,cap])=>{
+    const x=f.x[n]=el(n==="summary"?"input":"textarea");x.setAttribute("aria-label",n);if(n!=="summary")x.rows=3;
+    const c=el("span",null,"meta cnt");
+    x.oninput=()=>{const b=bytes(x.value);c.textContent=b+" / "+cap+" B";c.classList.toggle("over",b>cap);x.setAttribute("aria-invalid",b>cap)};
+    const w=el(n==="why"?"details":"div",null,"tf");
+    if(n==="why"){w.append(el("summary",label));w.append(x,c)}else w.append(el("label",label+" "),c,x);
+    return w;
+  });
   const copy=el("button","Copy prompt");copy.type="button";
   copy.onclick=async()=>{try{await navigator.clipboard.writeText(f.q.value);toast("Prompt copied")}catch{toast("Copy failed")}};
   const promptRow=el("div","","prompt");promptRow.append(el("label","Prompt "),copy,f.q);
@@ -976,14 +1069,33 @@ function show(id){
   btn("Save",save).classList.add("primary");btn("Claim",()=>act("card_claim",{id}));btn("Release",()=>act("card_release",{id}));
   // Archive or Restore, for a Done card; syncDialog keeps the label in step with the board.
   f.ar=el("button");f.ar.type="button";f.ar.onclick=()=>{const c=cards.find(x=>x.id===id);if(c)act(shelved(c)?"card_restore":"card_archive",{id})};row.append(f.ar);
-  btn("Close",()=>$("dlg").close());
+  // Close card = card_close (an unstarted card, dropped with a reason); Dismiss only hides this dialog.
+  f.cr=el("select");f.cr.setAttribute("aria-label","close reason");
+  [["wont_do","Won't do"],["duplicate","Duplicate"],["superseded","Superseded"]].forEach(([v,t])=>f.cr.append(new Option(t,v)));
+  f.cc=btn("Close card",()=>closeCard(id));f.cc.title="Close this unstarted card without shipping it (needs triage)";
+  f.cw=el("span",null,"meta");row.append(f.cr,f.cw);
+  btn("Dismiss",()=>$("dlg").close());
   f.ci.onkeydown=async e=>{if(e.key==="Enter"&&f.ci.value.trim()){e.preventDefault();if(await act("card_comment",{id,text:f.ci.value}))f.ci.value=""}};
   const form=el("form");form.method="dialog";const head=el("div",null,"dhead");if(k.number)head.append(el("span","#"+k.number,"num"));head.append(f.meta);
   const plan=el("div",null,"plan");plan.append(f.pr,el("span","Target","meta"),f.due);
   const links=el("div",null,"plan");links.append(el("span","Parent","meta"),f.up,el("span","Milestone","meta"),f.ms);
-  form.append(head,f.tr,f.banner,f.t,f.b,promptRow,f.g,plan,links,...(projects().length>1?[f.p]:[]),row,f.ex,f.cm,f.ci);
+  const lists=el("div",null,"plan");lists.append(el("span","Waits on","meta"),f.dp,el("span","Related","meta"),f.rl,el("span","Superseded by","meta"),f.sb);
+  form.append(head,f.tr,f.banner,f.t,...typedRows.slice(0,1),f.b,...typedRows.slice(1),promptRow,f.g,plan,links,lists,evRow,f.ap,f.mv,...(projects().length>1?[f.p]:[]),row,f.ex,f.cm,f.ci);
   $("dlg").replaceChildren(form);if(!$("dlg").open)$("dlg").showModal();
   syncDialog();
+}
+// Close card: shown to a role holding triage on a card in backlog or a queue; a started or blocked
+// card says why it cannot be closed instead. Confirmed once, then card_close (the MCP's) does it.
+function closeState(k,f){
+  const can=(ROLES[$("role").value]??[]).includes("triage"),open=["backlog","queue"].includes(kindOf(k.column));
+  const why=isDone(k)?"":open?"":"Cannot be closed: it is "+(kindOf(k.column)==="blocked"?"blocked":"started")+". Started work ships or is blocked; only unstarted cards can be closed.";
+  f.cc.hidden=f.cr.hidden=isDone(k)||!open||!can;f.cw.textContent=why;
+}
+async function closeCard(id){
+  const k=byId(id),f=dlg?.f;if(!k||!f)return;
+  const r=f.cr.value,t=f.cr.selectedOptions[0].text;
+  if(!confirm("Close "+cardName(k)+" as \""+t+"\"? It goes to Done as dropped work, not shipped."))return;
+  await act("card_close",{id,reason:r},null,c=>toast("Closed: "+cardName(k)+" is now in "+colLabel(c.card.column)));
 }
 // The milestone picker: the project's open milestones, and the linked one even once reached.
 async function loadStones(f,project){
@@ -994,6 +1106,9 @@ async function loadStones(f,project){
   syncDialog();
 }
 // The chain up to the root (each a link) and the children's progress, kept in step with the board.
+// Card ids as "#12, #15" for a field, and back: numbers or ids are accepted by the op.
+const numList=ids=>(ids??[]).map(i=>{const c=byId(i);return c?.number?"#"+c.number:i}).join(", ");
+const cardList=v=>v.split(/[\s,]+/).filter(Boolean);
 function traceLine(k){
   const up=chain(k),list=kids(k),out=[];
   const go=c=>{const b=el("button",cardName(c));b.type="button";b.onclick=()=>show(c.id);return b};
@@ -1015,10 +1130,11 @@ function refLines(k){
   });
 }
 async function save(){
-  const d=dlg,t=typed();
+  const d=dlg,t=typed(),bad=overCap(t,d.base);
+  if(bad.length){d.f.banner.replaceChildren(el("div","Not saved: "+bad.join("; ")+"."));return}
   d.partial=null;d.note=false;
   // Partly saved (the task's fields, not the prompt): the refresh below must not read that as someone else's edit.
-  await act("card_update",{id:d.id,rev:d.base.rev,title:t.title,body:t.body,prompt:t.prompt,tags:t.tags.split(",").map(s=>s.trim()).filter(Boolean)},
+  await act("card_update",{id:d.id,rev:d.base.rev,title:t.title,body:t.body,prompt:t.prompt,...Object.fromEntries(editedTyped(t,d.base).map(([n])=>[n,t[n]])),tags:t.tags.split(",").map(s=>s.trim()).filter(Boolean)},
     e=>{if(e.savedRev!=null)d.partial=e.savedRev},
     r=>{if(dlg===d)d.base=snap(r.card)});   // before the refresh, so our own save is not read as theirs; the dialog may have moved on meanwhile
 }
@@ -1029,13 +1145,31 @@ function syncDialog(){
   // Display-only parts follow the board; the inputs are never rebuilt.
   f.meta.textContent=colLabel(k.column)+(k.archived_ms!=null?" · archived":"")+(k.claim?" · claimed by "+k.claim:"")+" · rev "+k.rev;
   f.ar.hidden=!isDone(k);f.ar.textContent=shelved(k)?"Restore":"Archive";
+  closeState(k,f);
   if(f.p.value!==k.project&&document.activeElement!==f.p)f.p.value=k.project;
   f.cm.replaceChildren(...k.comments.map(c=>{const d=el("div");d.append(el("b",nick(c.by)+": "),el("span",c.text));return d}));
   f.ex.replaceChildren(...refLines(k));
+  if(f.mv.dataset.col!==k.column){
+    f.mv.dataset.col=k.column;
+    const to=[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];
+    f.mv.replaceChildren(new Option("Move to…",""),...to.map(([c,g])=>new Option(colLabel(c)+(g?" (approval)":""),c)));
+    f.mv.hidden=to.length===0;
+  }
+  f.ev.replaceChildren(...(k.evidence??[]).map(l=>{const d=el("div"),a=el("a",l);a.href=l;a.target="_blank";a.rel="noopener noreferrer";d.append(a);return d}));
+  // Gate approvals the proxy filed for the owner to confirm (#447): a merge or an unblock waits for this tap.
+  f.ap.replaceChildren(...(k.duties??[]).filter(d=>d.duty==="approval"&&d.pending&&!d.expired&&d.from===k.column).map(d=>{
+    const r=el("div",null,"pending"),b=el("button","Confirm");b.type="button";
+    r.append(el("span","Approval waiting: "+colLabel(d.from)+" → "+colLabel(d.to)+(d.pr_head?" at "+d.pr_head:"")+", filed by "+d.actor+". "),el("q",d.verbatim)," ",b);
+    b.onclick=async()=>{b.disabled=true;try{const g=await api("card_get",{id:k.id});
+      const res=await act("card_approve",{id:k.id,to:d.to,digest:g.text_digest,verbatim:"Confirmed in the board by tap.",source:"board-ui",...(d.pr_head&&{pr_head:d.pr_head})});
+      if(res?.outcome==="expired")toast("The text changed since it was filed: nothing was approved. Read it back and approve again.")}
+      catch(e){toast(e.message)}finally{b.disabled=false}};
+    return r}));
   const theirs=snap(k);
   if(+f.pr.value!==k.priority&&document.activeElement!==f.pr)f.pr.value=k.priority;
   if(document.activeElement!==f.due)f.due.value=k.target_ms?isoDay(k.target_ms):"";
   f.tr.replaceChildren(...traceLine(k));
+  for(const [x,key]of[[f.dp,"deps"],[f.rl,"related"],[f.sb,"superseded_by"]])if(document.activeElement!==x)x.value=numList(k[key]);
   if(document.activeElement!==f.up){const p=k.parent&&byId(k.parent);f.up.value=p?.number?"#"+p.number:k.parent??""}
   if(f.ms.dataset.project&&f.ms.dataset.project!==k.project)loadStones(f,k.project);
   else if(document.activeElement!==f.ms)f.ms.value=k.milestone??"";
@@ -1101,7 +1235,10 @@ async function catchUp(){
   cursor=r.cursor;cards=byPriority([...kept,...read.filter(c=>c&&!known.has(c.id))]);
   return true;
 }
-async function refresh(){await catchUp();await loadPending();render()}
+/* The date filter's matches are the server's answer, so any change to the board (here, or in another session) asks again.
+   A failed read keeps the last answer: stale beats a board that suddenly shows everything or nothing. */
+async function reloadDates(){try{await loadDateIds()}catch{}}
+async function refresh(){await catchUp();await loadPending();await reloadDates();render()}
 
 /* Decisions (#595): the open BBP escalations of the tasks linked from cards, read through inbox_list
    (admin only; Mill Board stores none of it). `pending` is null when this credential or board has no
@@ -1196,7 +1333,9 @@ async function poll(){
     let redraw=await pollColumns();
     redraw||=await stonesChanged();
     if(Date.now()-pendingAt>30000){const n=JSON.stringify([pending,pendingErr]);await loadPending();redraw||=n!==JSON.stringify([pending,pendingErr])}
-    redraw=await catchUp()||redraw;
+    const changed=await catchUp();
+    if(changed&&dateOn())await reloadDates();
+    redraw=changed||redraw;
     if(redraw)render();
   }catch(e){}
   setTimeout(poll,1500);
@@ -1208,17 +1347,19 @@ async function setting(op,args){return api(op,{...who(),...args})}
 async function openSettings(){
   try{cfg=await setting("settings_get")}
   catch(e){toast(e.status===403?"Settings need the admin capability.":e.message);return}
-  secret=null;reposDraft=reposGithub=null;flowDraft=null;tab="agents";drawSettings();if(!$("settings").open)$("settings").showModal();
+  secret=null;flowDraft=null;tab="agents";drawSettings();if(!$("settings").open)$("settings").showModal();
 }
 /* Settings fill the page: sections down the left, the chosen one on the right with what it is for. */
 const SECTIONS=[
   ["agents","Agents","Who may use the board. Each agent signs in with its own token and acts with one role, in all projects or a chosen few. Agents on a shared connector register themselves and are listed below."],
-  ["repos","Repositories","The repositories this board serves and their projects. A project owns the repository paths listed under it; each repository's own project owns the rest. Give a project the same name under two repositories to make it span both."],
+  ["repos","Repositories","The repositories this board serves, with an optional GitHub slug. Each repository's own project owns the paths no other project of it claims. Link projects to repositories under Projects."],
+  ["projects","Projects","Each project, its status, and the repositories it is linked to with the paths it owns there. Link a project to a second repository to make it span both."],
   ["roles","Roles","A role is a set of capabilities. Tick what each role may do; hover a capability for what it allows."],
   ["columns","Columns","The board's columns, their order and kind, and the moves between them with the capability each needs."],
   ["rules","Rules","Whether card moves follow the Columns moves and each role's capabilities."],
   ["github","GitHub","Mirror a repository's issues onto the board."],
   ["apps","Apps","Apps signed in through OAuth, such as a claude.ai connector."],
+  ["history","History","What each settings change altered: when, who, and the old and new value. The newest 5000 are kept, within 2 MiB; a change too large to keep whole is kept without its values. Secrets are never recorded."],
   ["server","Server","How this board was started. Read-only; it changes with the server's flags and a restart."]];
 function drawSettings(){
   const d=$("settings"),box=el("div",null,"sheet");
@@ -1226,13 +1367,13 @@ function drawSettings(){
   tabs.append(el("div","Settings","stitle"));
   for(const [id,label] of SECTIONS){
     const b=el("button",label,tab===id?"on":"");b.type="button";b.setAttribute("aria-current",tab===id?"page":"false");
-    b.onclick=()=>{tab=id;secret=null;reposDraft=reposGithub=null;flowDraft=null;drawSettings()};tabs.append(b)}
+    b.onclick=()=>{tab=id;secret=null;flowDraft=null;drawSettings()};tabs.append(b)}
   const close=el("button","Close","close");close.type="button";close.onclick=()=>d.close();tabs.append(close);
   const [,title,about]=SECTIONS.find(([id])=>id===tab),pane=el("div",null,"pane");
-  pane.append(el("h2",title),el("p",about,"lead"),{agents:agentsTab,repos:reposTab,roles:rolesTab,columns:columnsTab,rules:rulesTab,github:githubTab,apps:appsTab,server:serverTab}[tab]());
+  pane.append(el("h2",title),el("p",about,"lead"),{agents:agentsTab,repos:reposTab,projects:projectsTab,roles:rolesTab,columns:columnsTab,rules:rulesTab,github:githubTab,apps:appsTab,history:historyTab,server:serverTab}[tab]());
   // Destructive actions read as such wherever a section puts them.
   pane.querySelectorAll("button").forEach(b=>{if(/^(Remove|Revoke|Turn sync off)/.test(b.textContent))b.classList.add("danger");
-    else if(/^(Save (roles|columns|repositories|and)|Add (agent|role|column)$)/.test(b.textContent))b.classList.add("primary")});
+    else if(/^(Save (roles|columns)|Add (agent|role|column)$)/.test(b.textContent))b.classList.add("primary")});
   box.append(tabs,pane);
   d.replaceChildren(box);
 }
@@ -1286,84 +1427,122 @@ function agentsTab(){
   return t;
 }
 
-/* Agents registered on a shared connector (agent_register): one row each; Revoke stops its key at once. */
+/* Agents registered on a shared connector (agent_register): one row each; Revoke stops its key at once and
+   frees its claims. Each connector holds at most cfg.registered_agent_slots; a row is stale by the same rule
+   revoke-stale uses (cfg.registered_agents_stale). "Revoke stale…" is shown even with no agents: its preview
+   also offers claims left by agents revoked earlier, and confirming sends exactly what it showed. */
 function registeredAgents(){
-  const box=el("div"),err=el("div",null,"err"),list=cfg.registered_agents||[];
+  const box=el("div"),err=el("div",null,"err"),list=cfg.registered_agents||[],slots=cfg.registered_agent_slots,hours=cfg.registered_agent_stale_hours;
+  const stale=new Set(cfg.registered_agents_stale||[]),nick=id=>list.find(a=>a.id===id)?.nickname;
   box.append(el("h3","Registered agents"));
-  if(!list.length){box.append(el("p","None yet. A session on a shared connector (such as claude-cloud) calls agent_register once, then passes its agent_id and agent_key on every write.","note"));return box}
-  const tbl=el("table"),head=el("tr");["Agent","Nickname","Connector","Role","Projects","Last used",""].forEach(h=>head.append(el("th",h)));tbl.append(head);
-  for(const a of list){
-    const tr=el("tr"),role=roleSelect(a.role),pick=projectPicker(a.projects),acts=el("td"),nk=field("input",{value:a.nickname||"",placeholder:"nickname",size:14,maxlength:40});
-    role.insertBefore(new Option("connector's role",""),role.firstChild);role.value=a.role||"";
-    const save=el("button","Save"),rv=el("button","Revoke");[save,rv].forEach(b=>{b.type="button"});
-    save.onclick=guard(err,()=>setting("settings_registered_agent_set",{id:a.id,agent_role:role.value||null,agent_projects:pick.value(),nickname:nk.value.trim()||null}));
-    rv.onclick=guard(err,async()=>{if(!confirm("Revoke "+a.id+"? Its key stops working; it can register again."))return;await setting("settings_registered_agent_revoke",{id:a.id})});
-    acts.append(save," ",rv);
-    const r=el("td"),p=el("td");r.append(role);p.append(pick);
-    const nm=el("td");nm.append(nk);tr.append(el("td",a.id),nm,el("td",a.connector),r,p,el("td",new Date(a.seen_ms).toLocaleString()),acts);tbl.append(tr);
+  if(!list.length)box.append(el("p","None yet. A session on a shared connector (such as claude-cloud) calls agent_register once, then passes its agent_id and agent_key on every write.","note"));
+  else{
+    const used={};for(const a of list)used[a.connector]=(used[a.connector]||0)+1;
+    const counts=el("p",null,"slots");
+    for(const [c,n] of Object.entries(used))counts.append(el("span",c+": "+n+" of "+slots+" slots used",n>=slots?"full":""));
+    const nStale=list.filter(a=>stale.has(a.id)).length;
+    counts.append(el("span",(list.length-nStale)+" active, "+nStale+" stale (unused over "+hours+"h)"));
+    const tbl=el("table"),head=el("tr");["Agent","Nickname","Connector","Role","Projects","Last used","Status",""].forEach(h=>head.append(el("th",h)));tbl.append(head);
+    for(const a of list){
+      const old=stale.has(a.id),tr=el("tr",null,old?"stale":""),role=roleSelect(a.role),pick=projectPicker(a.projects),acts=el("td"),nk=field("input",{value:a.nickname||"",placeholder:"nickname",size:14,maxlength:40});
+      role.insertBefore(new Option("connector's role",""),role.firstChild);role.value=a.role||"";
+      const save=el("button","Save"),rv=el("button","Revoke");[save,rv].forEach(b=>{b.type="button"});
+      save.onclick=guard(err,()=>setting("settings_registered_agent_set",{id:a.id,agent_role:role.value||null,agent_projects:pick.value(),nickname:nk.value.trim()||null}));
+      rv.onclick=guard(err,async()=>{if(!confirm("Revoke "+a.id+"? Its key stops working and its card claims are released; it can register again."))return;await setting("settings_registered_agent_revoke",{id:a.id})});
+      acts.append(save," ",rv);
+      const r=el("td"),p=el("td"),st=el("td");r.append(role);p.append(pick);st.append(el("span",old?"stale":"active","status "+(old?"stale":"active")));
+      const nm=el("td");nm.append(nk);tr.append(el("td",a.id),nm,el("td",a.connector),r,p,el("td",new Date(a.seen_ms).toLocaleString()),st,acts);tbl.append(tr);
+    }
+    box.append(counts,tbl);
   }
-  box.append(tbl,err,el("p","Left at the connector's role, and all projects, an agent acts as its connector. Any role chosen here is applied at once, even a wider one.","note"));
+  const preview=el("div",null,"preview"),all=el("button","Revoke stale…");all.type="button";
+  /* The dry run fills the preview without redrawing the sheet; only the confirm button changes anything, and it
+     sends the previewed ids and claims, so nothing that appeared after the preview is touched. */
+  all.onclick=async()=>{err.textContent="";preview.replaceChildren();
+    try{
+      const d=await setting("settings_registered_agent_revoke_stale",{});
+      if(!d.count&&!d.claims.length&&!d.unsaved){preview.append(el("p","No registered agent is unused for over "+d.older_than_hours+" hours, and no revoked agent still holds a claim.","note"));return}
+      if(d.unsaved)preview.append(el("p","An earlier revocation was not saved; confirming saves it.","note"));
+      if(d.count){const ul=el("ul");for(const id of d.ids){const n=nick(id);ul.append(el("li",n?id+" ("+n+")":id))}
+        preview.append(el("p",d.count+" agent(s) unused for over "+d.older_than_hours+" hours would be revoked. Their keys stop working; they can register again."),ul)}
+      if(d.claims.length){const cl=el("ul");for(const c of d.claims)cl.append(el("li",(c.number?"#"+c.number+" ":"")+c.title+", held by "+c.holder));
+        preview.append(el("p",d.claims.length+" card claim(s) of revoked agents would be released, each with a comment:"),cl)}
+      const what=[d.count?"revoke "+d.count+" agent(s)":"",d.claims.length?"release "+d.claims.length+" claim(s)":"",!d.count&&!d.claims.length?"save":""].filter(Boolean).join(" and ");
+      const go=el("button","Confirm: "+what),no=el("button","Cancel");[go,no].forEach(b=>{b.type="button"});go.classList.add("danger");
+      go.onclick=guard(err,async()=>{const r=await setting("settings_registered_agent_revoke_stale",{revoke:true,ids:d.ids,claims:d.claims.map(c=>({card:c.card,holder:c.holder}))});
+        if(r.not_released?.length)toast(r.not_released.length+" claim(s) could not be released: "+r.not_released.map(f=>(f.number?"#"+f.number:f.card)+" ("+f.reason+")").join(", "))});
+      no.onclick=()=>preview.replaceChildren();
+      preview.append(go," ",no);
+    }catch(e){err.textContent=e.message}};
+  box.append(all,preview,err,el("p","Left at the connector's role, and all projects, an agent acts as its connector. Any role chosen here is applied at once, even a wider one. Revoking an agent releases every card claim it holds.","note"));
   return box;
 }
 
-/* The draft of the repositories tab survives redraws made while restructuring (add or remove a row)
-   and is dropped once saved or when leaving the tab. */
-let reposDraft=null,reposGithub=null;
+/* Repositories and Projects are two tabs over one registry (cfg.registry, the version 2 form). Each button
+   sends one change at once; the server validates the whole registry. */
+const registryWith=edit=>{const r=JSON.parse(JSON.stringify(cfg.registry));edit(r);return setting("settings_projects_set",{registry:r})};
 function reposTab(){
   const t=el("div"),err=el("div",null,"err");
   if(!cfg.files.projects)t.append(unwritable("--projects FILE"));
-  // repo -> [{name, paths}], without each repository's own project (it is implied).
-  reposDraft=reposDraft||Object.fromEntries(Object.entries(cfg.repos).map(([r,ps])=>[r,Object.entries(ps).filter(([n])=>n!==r).map(([n,paths])=>({name:n,paths:paths.join("\n")}))]));
-  // repo -> its GitHub slug ("" for none), kept like the draft until saved.
-  reposGithub=reposGithub||Object.fromEntries(Object.keys(cfg.repos).map(r=>[r,(cfg.registry.repos[r]||{}).github||""]));
-  const draft=reposDraft,gh=reposGithub,inputs=[];
+  for(const [r,info] of Object.entries(cfg.registry.repos)){
+    const fs=el("fieldset");fs.append(el("legend",r));
+    const slug=field("input",{value:info.github||"",size:26,placeholder:"owner/name on GitHub (optional)"}),
+          save=el("button","Save"),rm=el("button","Remove repository");
+    slug.setAttribute("aria-label",r+" GitHub repository");save.type=rm.type="button";
+    const linked=Object.entries(cfg.registry.projects).filter(([,p])=>r in p.repos).map(([n])=>n);
+    save.onclick=guard(err,()=>registryWith(x=>{const g=slug.value.trim();if(g)x.repos[r].github=g;else delete x.repos[r].github}));
+    rm.onclick=guard(err,()=>registryWith(x=>{delete x.repos[r]}));
+    const row=el("div",null,"row");row.append(slug,save);if(r!=="default")row.append(" ",rm);
+    fs.append(row,el("p",linked.length?"Linked projects: "+linked.join(", "):"No linked projects.","note"));t.append(fs);
+  }
+  const newr=field("input",{placeholder:"new repository name",size:22}),addr=el("button","+ repository");addr.type="button";
+  addr.onclick=guard(err,()=>registryWith(x=>{const n=newr.value.trim();if(n&&!(n in x.repos))x.repos[n]={}}));
+  const row=el("div",null,"row");row.append(newr,addr);t.append(row,err);
+  return t;
+}
+function projectsTab(){
+  const t=el("div"),err=el("div",null,"err"),repos=Object.keys(cfg.registry.repos);
+  if(!cfg.files.projects)t.append(unwritable("--projects FILE"));
   const statusSelect=name=>{
     const st=field("select",{});st.setAttribute("aria-label",name+" status");st.disabled=!cfg.files.project_status;
     st.append(...STATUSES.map(x=>new Option(x,x)));const ps=cfg.project_status||{};st.value=Object.hasOwn(ps,name)?ps[name]:"active";
     st.onchange=guard(err,()=>setting("settings_project_status_set",{project:name,status:st.value}));
     return st;
   };
-  // The same project name under several repositories is one project spanning them; its default
-  // repository is the one it had, else the first it appears under.
-  const collect=()=>{
-    const repos=Object.fromEntries(Object.keys(draft).map(r=>[r,gh[r]?{github:gh[r]}:{}])),projects={};
-    for(const [r,ps] of Object.entries(draft))for(const p of ps){
-      const paths=p.paths.split("\n").map(x=>x.trim()).filter(Boolean),e=projects[p.name]||=({repos:{}});e.repos[r]=paths}
-    for(const [n,e] of Object.entries(projects)){
-      const keys=Object.keys(e.repos);if(keys.length<2)continue;
-      const was=(cfg.registry.projects[n]||{}).default_repo;e.default_repo=keys.includes(was)?was:keys[0]}
-    return {version:2,repos,projects}};
-  const restructure=fn=>()=>{inputs.forEach(f=>f());fn();drawSettings()};   // keep what was typed, change the shape, redraw
-  for(const r of Object.keys(draft)){
-    const fs=el("fieldset");fs.append(el("legend",r));
-    const slug=field("input",{value:gh[r]||"",size:26,placeholder:"owner/name on GitHub (optional)"});
-    slug.setAttribute("aria-label",r+" GitHub repository");inputs.push(()=>{gh[r]=slug.value.trim()});
-    const ghrow=el("div",null,"row");ghrow.append(slug);fs.append(ghrow);
-    // A repository's own project is implied, so it is not in the draft; its status is set here (not the Inbox's).
-    if(r!==INBOX&&cfg.repos[r]&&Object.hasOwn(cfg.repos[r],r)){
-      const own=el("div",null,"row");own.append(el("span",r+" (repository project)"),statusSelect(r));fs.append(own);
-    }
-    for(const p of draft[r]){
-      const row=el("div",null,"row"),nm=field("input",{value:p.name,size:18,placeholder:"project name"}),
-            paths=field("textarea",{value:p.paths,placeholder:"one repository path per line, e.g. crates/apps/rocket_league"});
-      inputs.push(()=>{p.name=nm.value.trim();p.paths=paths.value});
-      const rm=el("button","Remove");rm.type="button";rm.onclick=restructure(()=>{draft[r]=draft[r].filter(x=>x!==p)});
-      row.append(nm,rm);
-      // A saved project's status applies at once, apart from the paths below.
-      if(cfg.repos[r]&&Object.hasOwn(cfg.repos[r],p.name))row.append(statusSelect(p.name));
-      fs.append(row,paths);
-    }
-    const addp=el("button","+ project"),rmr=el("button","Remove repository");addp.type=rmr.type="button";
-    addp.onclick=restructure(()=>draft[r].push({name:"",paths:""}));
-    rmr.onclick=restructure(()=>{delete draft[r]});
-    fs.append(addp);if(r!=="default")fs.append(" ",rmr);t.append(fs);   // `default` always exists
+  const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
+  // A repository's own project is implied: it has a status, and no links to edit (not the Inbox's).
+  for(const r of repos)if(r!==INBOX&&!(r in cfg.registry.projects)){
+    const row=el("div",null,"row");row.append(el("span",r+" (repository project)"),statusSelect(r));t.append(row);
   }
-  const newr=field("input",{placeholder:"new repository name",size:22}),addr=el("button","+ repository"),save=el("button","Save repositories and projects");
-  addr.type=save.type="button";
-  addr.onclick=restructure(()=>{const n=newr.value.trim();if(n&&!(n in draft))draft[n]=[]});
-  save.onclick=guard(err,async()=>{inputs.forEach(f=>f());await setting("settings_projects_set",{registry:collect()});reposDraft=reposGithub=null});
-  const row=el("div",null,"row");row.append(newr,addr);
-  t.append(row,save,err);
+  for(const [name,p] of Object.entries(cfg.registry.projects)){
+    const fs=el("fieldset"),head=el("div",null,"row");fs.append(el("legend",name));head.append(statusSelect(name));
+    const rm=el("button","Remove project");rm.type="button";
+    rm.onclick=guard(err,()=>registryWith(x=>{delete x.projects[name]}));head.append(rm);fs.append(head);
+    const links=Object.keys(p.repos);
+    for(const r of links){
+      const row=el("div",null,"row"),paths=field("textarea",{value:p.repos[r].join("\n"),placeholder:"one repository path per line"});
+      paths.setAttribute("aria-label",name+" paths in "+r);
+      const save=el("button","Save paths"),un=el("button","Unlink");save.type=un.type="button";un.disabled=links.length<2;
+      un.title=links.length<2?"A project keeps at least one repository":"";
+      save.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,paths:lines(paths.value)}));
+      un.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,unlink:true}));
+      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",un);fs.append(row,paths);
+    }
+    const free=repos.filter(r=>!links.includes(r));
+    if(free.length){
+      const pick=field("select",{}),paths=field("textarea",{placeholder:"paths there, one per line (none: what no other project claims)"}),
+            link=el("button","Link repository");pick.setAttribute("aria-label",name+" repository to link");link.type="button";
+      pick.append(...free.map(r=>new Option(r,r)));
+      link.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:pick.value,paths:lines(paths.value)}));
+      const row=el("div",null,"row");row.append(pick,link);fs.append(row,paths);
+    }
+    t.append(fs);
+  }
+  const nm=field("input",{placeholder:"new project name",size:22}),pick=field("select",{}),
+        paths=field("textarea",{placeholder:"paths in that repository, one per line"}),add=el("button","+ project");
+  pick.setAttribute("aria-label","repository of the new project");add.type="button";pick.append(...repos.map(r=>new Option(r,r)));
+  add.onclick=guard(err,()=>registryWith(x=>{const n=nm.value.trim();if(n&&!(n in x.projects))x.projects[n]={repos:{[pick.value]:lines(paths.value)}}}));
+  const row=el("div",null,"row");row.append(nm,pick,add);t.append(row,paths,err);
   return t;
 }
 function rolesTab(){
@@ -1392,9 +1571,9 @@ function rolesTab(){
 }
 
 /* Columns and the moves between them. Edited as a draft and saved whole: the server checks it
-   (Backlog, Done and Blocked stay; a column that still holds cards cannot be removed). */
+   (Backlog, Done and Blocked stay, Parked is optional; a column that still holds cards cannot be removed). */
 let flowDraft=null;
-const KINDS={queue:"Queue: waits to be taken",work:"Work: claimed; leaving needs the claim",backlog:"Backlog",done:"Done",blocked:"Blocked"};
+const KINDS={queue:"Queue: waits to be taken",work:"Work: claimed; leaving needs the claim",backlog:"Backlog",done:"Done",blocked:"Blocked",parked:"Parked: outside active work"};
 function columnsTab(){
   const t=el("div"),err=el("div",null,"err"),ro=!cfg.files.workflow;
   if(ro)t.append(unwritable("--settings-dir DIR"));
@@ -1403,10 +1582,10 @@ function columnsTab(){
   const held=id=>count(k=>k.column===id);
   const cols=el("table"),ch=el("tr");["Column","Label","Kind","Cards",""].forEach(h=>ch.append(el("th",h)));cols.append(ch);
   d.columns.forEach((c,i)=>{
-    const tr=el("tr"),anchor=["backlog","done","blocked"].includes(c.kind);
+    const tr=el("tr"),fixed=["backlog","done","blocked","parked"].includes(c.kind),anchor=fixed&&c.kind!=="parked";   // Parked has a fixed kind but may be removed
     const lb=field("input",{value:c.label,size:18,disabled:ro});lb.setAttribute("aria-label","label of "+c.id);lb.oninput=()=>{c.label=lb.value};
-    const kind=anchor?el("span",KINDS[c.kind]):field("select",{disabled:ro});
-    if(!anchor){for(const k of ["queue","work"])kind.append(new Option(KINDS[k],k));kind.value=c.kind;kind.onchange=()=>{c.kind=kind.value}}
+    const kind=fixed?el("span",KINDS[c.kind]):field("select",{disabled:ro});
+    if(!fixed){for(const k of ["queue","work"])kind.append(new Option(KINDS[k],k));kind.value=c.kind;kind.onchange=()=>{c.kind=kind.value}}
     const ops=el("td");
     ops.append(btn("↑",()=>{if(i)[d.columns[i-1],d.columns[i]]=[d.columns[i],d.columns[i-1]]},"move left"),
       btn("↓",()=>{if(i<d.columns.length-1)[d.columns[i+1],d.columns[i]]=[d.columns[i],d.columns[i+1]]},"move right"));
@@ -1416,8 +1595,8 @@ function columnsTab(){
     tr.append(el("td",c.id),(()=>{const td=el("td");td.append(lb);return td})(),k,el("td",String(held(c.id))),ops);cols.append(tr);
   });
   const id=field("input",{placeholder:"new column id, e.g. design",size:20,disabled:ro}),nl=field("input",{placeholder:"label",size:14,disabled:ro});
-  const nk=field("select",{disabled:ro});for(const k of ["queue","work"])nk.append(new Option(KINDS[k],k));nk.value="work";
-  const add=btn("Add column",()=>{const v=id.value.trim();if(!v)return;
+  const nk=field("select",{disabled:ro});for(const k of ["queue","work","parked"])nk.append(new Option(KINDS[k],k));nk.value="work";
+  const add=btn("Add column",()=>{const v=nk.value==="parked"?"parked":id.value.trim();if(!v||d.columns.some(c=>c.id===v))return;
     const at=d.columns.findIndex(c=>c.kind==="done");d.columns.splice(at<0?d.columns.length:at,0,{id:v,label:nl.value.trim()||v,kind:nk.value})});
   const addRow=el("div",null,"row");addRow.append(id,nl,nk,add);
   const ids=d.columns.map(c=>c.id),caps=cfg.capabilities;
@@ -1483,6 +1662,21 @@ function appsTab(){
 }
 
 /* How the server was started. Changed with its flags or board.env, then a restart. */
+function historyTab(){
+  const t=el("div"),body=el("div");t.append(body);
+  setting("settings_history",{limit:200}).then(r=>{
+    const es=(r.entries||[]).slice().reverse();
+    if(!es.length){body.append(el("p","No settings change has been recorded yet.","note"));return}
+    const tbl=el("table"),head=el("tr");["When","Who","Section","Old","New"].forEach(h=>head.append(el("th",h)));tbl.append(head);
+    const val=v=>{const c=el("code",v==null?"(none)":v.omitted_bytes!=null?"(too large to keep: "+v.omitted_bytes+" bytes)":JSON.stringify(v));c.style.whiteSpace="pre-wrap";c.style.wordBreak="break-all";return c};
+    for(const e of es){const tr=el("tr"),o=el("td"),n=el("td");o.append(val(e.old));n.append(val(e.new));
+      tr.append(el("td",new Date(e.at_ms).toLocaleString()),el("td",e.actor+(e.via_connector?" (connector)":"")),el("td",e.section+" · "+e.op),o,n);tbl.append(tr)}
+    body.append(tbl);
+    if(r.truncated)body.append(el("p","Older entries are not shown: the response was cut at its size limit. Ask for a section or a smaller limit with settings_history to see them.","note"));
+  }).catch(e=>body.append(el("p","Could not read the history: "+e.message,"err")));
+  return t;
+}
+
 function serverTab(){
   const t=el("div"),s=cfg.server||{},p=cfg.paths||{},tbl=el("table");
   const row=(k,v)=>{const tr=el("tr");tr.append(el("td",k),el("td",v));tbl.append(tr)};
@@ -1515,7 +1709,9 @@ function githubTab(){
 // Board metadata: on failure carry on with a fallback, but say why, so a refusal is not an empty panel.
 const meta=(op,fallback)=>api(op).catch(e=>{toast(op+" failed: "+e.message);return fallback});
 async function loadMeta(){
-  const roles=Object.keys((await meta("board_roles",{roles:{human:1}})).roles);
+  const got=(await meta("board_roles",{roles:{human:1}})).roles;const roles=Object.keys(got);
+  // Capabilities as arrays: the fallback above names roles only, and then nobody may close (fail closed).
+  ROLES=Object.fromEntries(roles.map(r=>[r,Array.isArray(got[r])?got[r]:[]]));
   const cur=$("role").value;$("role").replaceChildren(...roles.map(r=>new Option(r,r)));
   $("role").value=roles.includes(cur)?cur:(pref("role")&&roles.includes(pref("role"))?pref("role"):(roles.includes("human")?"human":roles[0]));
   FLOW=await meta("board_columns",FLOW);
@@ -1527,26 +1723,46 @@ async function loadMeta(){
   // repo -> its projects. A credential limited to some projects hears only of those.
   const pj=await meta("board_projects",{repos:{}}),listed=pj.repos;pstatus=pj.status||{};
   repos=Object.fromEntries(Object.entries(listed).map(([r,p])=>[r,Object.keys(p)]));
-  if(sel.repo&&!(sel.repo in repos))sel={repo:"",project:"",agent:sel.agent};
   if(sel.project&&!projects().includes(sel.project))sel={...sel,project:""};
 }
 (async()=>{
   $("actor").value=pref("actor")||"";
-  await loadMeta();
-  const r=pref("repo"),p=pref("project"),ps=pref("pstatus");
-  if(ps!==null&&(ps===""||STATUSES.includes(ps)))statusSel=ps;
-  if(r in repos&&(!p||repos[r].includes(p)))sel={repo:r,project:p||"",agent:""};
+  // Wire the controls first: loadMeta sets the actor field, and a click after that must not hit a dead button.
   $("actor").onchange=()=>pref("actor",$("actor").value);$("role").onchange=()=>pref("role",$("role").value);
   $("gear").onclick=openSettings;
+  dateFromUrl();
+  $("datef").onsubmit=e=>e.preventDefault();
+  const dateEdit=()=>{const f=$("df-field").value;
+    // Picking days with no field means "created": the likeliest meaning.
+    setDates({field:f||($("df-from").value||$("df-to").value?"created":""),from:$("df-from").value,to:$("df-to").value})};
+  for(const id of["df-field","df-from","df-to"])$(id).onchange=dateEdit;
+  $("df-clear").onclick=()=>setDates({field:"",from:"",to:""});
   $("view").onclick=()=>setView(view==="roadmap"?"board":"roadmap");
   $("metrics").onclick=()=>setView(view==="metrics"?"board":"metrics");pressed();
   $("decide").onclick=()=>setView(view==="decisions"?"board":"decisions");
   $("archive").onclick=()=>setView(view==="archive"?"board":"archive");
   $("signout").onclick=()=>{try{localStorage.removeItem("token")}catch{}location.reload()};
   $("boardv").onclick=()=>setView("board");
-  // New cards go to the chosen project, else to the chosen repository's own project.
-  $("add").onclick=()=>{const t=$("title").value.trim();const project=sel.project||sel.repo;if(!t){$("title").focus();return}$("title").value="";act("card_add",{title:t,...(project&&{project})})};
+  // New cards go to the chosen project, else to the Inbox.
+  // One add at a time (a double click or a repeated Enter would make two cards); a field is cleared only if it
+  // still holds what was sent, so a draft started while the request ran is kept.
+  $("add").onclick=async()=>{const b=$("add"),t=$("title").value.trim(),project=sel.project;
+    if(b.disabled)return;if(!t){$("title").focus();return}
+    const snap={nbody:$("nbody").value,ntags:$("ntags").value,nparent:$("nparent").value},
+      body=snap.nbody.trim(),tags=snap.ntags.split(",").map(x=>x.trim()).filter(Boolean),parent=snap.nparent.trim();
+    b.disabled=true;
+    try{
+      const r=await act("card_add",{title:t,...(project&&{project}),...(body&&{body}),...(tags.length&&{tags}),...(parent&&{parent})});
+      if(!r)return;
+      if($("title").value.trim()===t)$("title").value="";
+      for(const k in snap)if($(k).value===snap[k])$(k).value="";
+      if(!["title","nbody","ntags","nparent"].some(k=>$(k).value))$("more").open=false;
+    }finally{b.disabled=false}};
   $("title").onkeydown=e=>{if(e.key==="Enter")$("add").click()};
+  await loadMeta();
+  const p=pref("project"),ps=pref("pstatus");
+  if(ps!==null&&(ps===""||STATUSES.includes(ps)))statusSel=ps;
+  if(p&&projects().includes(p))sel={project:p,agent:""};
   try{await refresh()}catch(e){toast(e.message)}
   poll();
 })();

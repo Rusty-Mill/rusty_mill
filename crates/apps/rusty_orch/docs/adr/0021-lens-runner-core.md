@@ -37,6 +37,13 @@ providers and posts.
   intent gives it.
 - The reply protocol is one JSON object `{"posts": [...]}` with the fields
   of the host's `post` tool, strictly checked.
+- **Policies (#596, D36).** A round's jobs pass through a run `Policy`
+  after the rules above: `EventDriven` runs them all in schedule order,
+  `ValueDriven` runs only the jobs of the top N claims by the integer
+  value score (`orch_lens::value`), aged by rounds waited so none
+  starves, and never a claim worth 0. `round` drops any picked job that
+  was not scheduled, so a policy cannot bypass a rule. An optional shadow
+  policy's pick is reported, not run.
 
 ## Consequences
 
@@ -44,3 +51,17 @@ providers and posts.
 - Persisting runner state and reservations, the breaker (observe-only,
   #598 Q4), lessons (#599) and the `task_paused` host write wait for the
   shell and the #598 host changes.
+- The value score reads only the card and the runner's in-flight jobs; a
+  claim counts as unbuilt while `Card::current` is `None`, which is also
+  what a lens that cannot read the candidate sees. The in-flight term is 0
+  while `round` runs one job at a time. The shadow report carries job
+  keys only; per-claim values for weight tuning come with the shadow
+  records.
+- `lens run --policy`/`--shadow` take `event` or `value:<N>` (lel:596:policy-flags); one
+  instance of each lives for the run, so a value policy's aging is shared
+  by every lens and forgotten at exit, like the breaker's window. With a
+  shadow, each round saves a `ShadowRecord::v1` row (lel:596:shadow-record: what ran, what
+  the shadow picked, every card's value) before the lens state, and a
+  failed save ends the run. `lens shadow` reads them back as one JSON line
+  of divergence counts and value percentiles (lel:596:lens-shadow-report). Question records
+  come with "the board asks" (lel:596:question-records-slice-2).

@@ -23,6 +23,28 @@ fn main() -> ExitCode {
         Some("maintain") => return maintain(argv),
         Some("lens") => return lens(argv),
         Some("watch") => return watch(argv),
+        Some("builder") => {
+            use rusty_orch::builder;
+            let argv: Vec<String> = argv.collect();
+            if argv.first().map(String::as_str) == Some("sessions") {
+                return lens_command(
+                    builder::SESSIONS_USAGE,
+                    builder::sessions_options(argv),
+                    builder::sessions,
+                );
+            }
+            return lens_command(builder::USAGE, builder::options(argv), builder::run);
+        }
+        Some("lessons") => {
+            use rusty_orch::lens::lessons;
+            let argv = std::iter::once("lessons".to_owned()).chain(argv);
+            return lens_command(lessons::USAGE, lessons::options(argv), lessons::run);
+        }
+        Some("dry-run") => {
+            use rusty_orch::dry_run;
+            let argv = std::iter::once("dry-run".to_owned()).chain(argv);
+            return lens_command(dry_run::USAGE, dry_run::options(argv), dry_run::run);
+        }
         Some("consolidate") => {
             use rusty_orch::consolidate;
             return lens_command(
@@ -154,7 +176,7 @@ fn maintain(argv: impl IntoIterator<Item = String>) -> ExitCode {
 }
 
 fn lens(argv: impl IntoIterator<Item = String>) -> ExitCode {
-    use rusty_orch::lens::{alien, check, record, run};
+    use rusty_orch::lens::{alien, breaker, check, intent, record, run, shadow, untested, why};
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(error) => {
@@ -167,6 +189,11 @@ fn lens(argv: impl IntoIterator<Item = String>) -> ExitCode {
         Some("run") => lens_command(run::USAGE, run::options(argv, cwd), run::run),
         Some("alien") => lens_command(alien::USAGE, alien::options(argv), alien::run),
         Some("record") => lens_command(record::USAGE, record::options(argv), record::run),
+        Some("breaker") => lens_command(breaker::USAGE, breaker::options(argv), breaker::run),
+        Some("untested") => lens_command(untested::USAGE, untested::options(argv), untested::run),
+        Some("why") => lens_command(why::USAGE, why::options(argv), why::run),
+        Some("intent") => lens_command(intent::USAGE, intent::options(argv, cwd), intent::run),
+        Some("shadow") => lens_command(shadow::USAGE, shadow::options(argv), shadow::run),
         _ => lens_command(check::USAGE, check::options(argv, cwd), check::run),
     }
 }
@@ -180,7 +207,7 @@ fn lens_command<O>(
     let options = match parsed {
         Ok(options) => options,
         Err(ArgsError::Help) => {
-            println!("{usage}");
+            emit(&format!("{usage}\n"));
             return ExitCode::SUCCESS;
         }
         Err(ArgsError::Usage(message)) => {
@@ -190,13 +217,29 @@ fn lens_command<O>(
     };
     match run(&options) {
         Ok(report) => {
-            print!("{report}");
+            emit(&report);
             ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("rusty_orch: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// Write a command's output to stdout. If stdout is closed (the terminal or
+/// the pipe it fed is gone), `print!` would panic and the whole report of a
+/// long run would be lost with it; the same text goes to stderr instead and
+/// the exit code is unchanged, since the work itself succeeded.
+fn emit(text: &str) {
+    use std::io::Write;
+    let mut out = io::stdout().lock();
+    if out
+        .write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        let _ = io::stderr().write_all(text.as_bytes());
     }
 }
 

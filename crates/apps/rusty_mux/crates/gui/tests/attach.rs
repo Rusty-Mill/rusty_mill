@@ -12,6 +12,7 @@
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusty_mux_client::Conn;
@@ -20,7 +21,7 @@ use rusty_mux_core::{BlockId, InputMode, Side, Size};
 use rusty_mux_gui::source::{Out, attach};
 use rusty_mux_proto::{Entry, Features, Launch, Message};
 use rusty_mux_server::{Config, ConsoleHost, serve};
-use rusty_term::gui::source::{Act, Dir, Feed, Link, PaneIo, Source, Take, Tree};
+use rusty_term::gui::source::{Act, Dir, Feed, Link, PaneIo, Show, Source, Take, Tree};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
 
@@ -28,6 +29,11 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Starts a server running `/bin/sh` on a fresh socket.
 fn start_server() -> PathBuf {
+    start_server_in(None)
+}
+
+/// [`start_server`] keeping its state (and uploads) in `state_dir`.
+fn start_server_in(state_dir: Option<PathBuf>) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -37,7 +43,9 @@ fn start_server() -> PathBuf {
         args: Vec::new(),
         cwd: "/".into(),
         console_host: ConsoleHost::default(),
-        state_dir: None,
+        state_dir,
+        protected: Default::default(),
+        git_bases: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     };
@@ -136,7 +144,7 @@ fn a_block_shows_its_screen_takes_typing_and_follows_the_layout() {
     let block = attached.block;
     std::thread::spawn(move || {
         events.run(|out| match out {
-            Out::Layout(t) => layouts_tx.send(t).is_ok(),
+            Out::Layout(t, _) => layouts_tx.send(t).is_ok(),
             _ => true,
         })
     });
@@ -258,7 +266,7 @@ fn an_owner_only_block_is_taken_over_once_its_owner_grants_and_given_back() {
     let events = attached.events;
     std::thread::spawn(move || {
         events.run(|out| match out {
-            Out::Layout(t) => layouts_tx.send(t).is_ok(),
+            Out::Layout(t, _) => layouts_tx.send(t).is_ok(),
             _ => true,
         })
     });
@@ -388,7 +396,7 @@ fn the_strip_shows_the_session_and_a_new_window_is_shown_when_made() {
     let deadline = Instant::now() + PATIENCE;
     let shown = loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if let Out::Layout(Some(t)) = outs.recv_timeout(left).expect("the new window") {
+        if let Out::Layout(Some(t), _) = outs.recv_timeout(left).expect("the new window") {
             break t;
         }
     };
@@ -487,8 +495,8 @@ fn a_split_and_a_zoom_asked_by_the_window_come_back() {
         key,
         dir: Dir::Vertical,
     });
-    let Out::Layout(Some(Tree::Split { dir, a, .. })) =
-        next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. }))))
+    let Out::Layout(Some(Tree::Split { dir, a, .. }), _) =
+        next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. }), _)))
     else {
         unreachable!("matched above");
     };
@@ -549,7 +557,7 @@ fn a_session_picked_in_the_switcher_is_shown_on_the_same_connection() {
     let deadline = Instant::now() + PATIENCE;
     let shown = loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        if let Out::Layout(Some(t)) = outs.recv_timeout(left).expect("its layout") {
+        if let Out::Layout(Some(t), _) = outs.recv_timeout(left).expect("its layout") {
             break t;
         }
     };
@@ -569,10 +577,15 @@ fn a_session_picked_in_the_switcher_is_shown_on_the_same_connection() {
 
 /// A control client of its own on `socket`, welcomed.
 fn control(socket: &std::path::Path) -> Conn<UnixStream> {
+    control_with(socket, CONTROL)
+}
+
+/// [`control`] with `features`.
+fn control_with(socket: &std::path::Path, features: Features) -> Conn<UnixStream> {
     let mut conn = Conn::new(UnixStream::connect(socket).expect("connect"));
     conn.send(&Message::Hello {
         version: None,
-        features: CONTROL,
+        features,
         resume: None,
         takeover: None,
     })
@@ -601,8 +614,8 @@ fn a_detached_block_is_listed_and_reattach_puts_it_back() {
         key,
         dir: Dir::Vertical,
     });
-    let Out::Layout(Some(Tree::Split { b, .. })) =
-        next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. }))))
+    let Out::Layout(Some(Tree::Split { b, .. }), _) =
+        next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. }), _)))
     else {
         unreachable!("matched above");
     };
@@ -672,8 +685,8 @@ fn a_detached_block_is_listed_and_reattach_puts_it_back() {
     attached.source.act(Act::Reattach(new));
     assert!(
         matches!(
-            next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. })))),
-            Out::Layout(Some(_))
+            next(&|o| matches!(o, Out::Layout(Some(Tree::Split { .. }), _))),
+            Out::Layout(Some(_), _)
         ),
         "two blocks again"
     );
@@ -703,8 +716,8 @@ fn a_detached_block_is_listed_and_reattach_puts_it_back() {
     }
     attached.source.act(Act::Reattach(new));
     assert_eq!(
-        next(&|o| matches!(o, Out::Layout(_))),
-        Out::Layout(Some(Tree::Pane(new))),
+        next(&|o| matches!(o, Out::Layout(..))),
+        Out::Layout(Some(Tree::Pane(new)), Vec::new()),
         "it fills the empty window"
     );
 }
@@ -811,8 +824,8 @@ fn a_lost_link_is_taken_over_and_the_open_block_goes_on() {
     });
     assert_eq!(back, Out::Link(Link::Back { kept: true }));
     assert_eq!(
-        next_out(&outs, |o| matches!(o, Out::Layout(_))),
-        Out::Layout(Some(Tree::Pane(key)))
+        next_out(&outs, |o| matches!(o, Out::Layout(..))),
+        Out::Layout(Some(Tree::Pane(key)), Vec::new())
     );
     // The same pane: its screen read again, its lease kept or taken back.
     next_screen(&feed);
@@ -884,8 +897,8 @@ fn a_client_the_server_let_go_waits_for_retry_and_attaches_anew() {
     );
     assert_eq!(next_out(&outs, link), Out::Link(Link::Back { kept: false }));
     assert_eq!(
-        next_out(&outs, |o| matches!(o, Out::Layout(_))),
-        Out::Layout(Some(Tree::Pane(key)))
+        next_out(&outs, |o| matches!(o, Out::Layout(..))),
+        Out::Layout(Some(Tree::Pane(key)), Vec::new())
     );
     // The window opens its block again, as a new client.
     drop((writer, feed));
@@ -922,7 +935,7 @@ fn a_session_gone_after_a_reconnect_is_said_and_another_can_be_shown() {
     let link = |o: &Out| matches!(o, Out::Link(Link::Down { trying: false }));
     next_out(&outs, link);
     attached.source.retry();
-    let ended = next_out(&outs, |o| matches!(o, Out::Ended(_) | Out::Layout(_)));
+    let ended = next_out(&outs, |o| matches!(o, Out::Ended(_) | Out::Layout(..)));
     let Out::Ended(name) = ended else {
         panic!("the session ended: {ended:?}");
     };
@@ -940,7 +953,664 @@ fn a_session_gone_after_a_reconnect_is_said_and_another_can_be_shown() {
 
     attached.source.switch(pick.key);
     assert!(matches!(
-        next_out(&outs, |o| matches!(o, Out::Layout(_))),
-        Out::Layout(Some(Tree::Pane(_)))
+        next_out(&outs, |o| matches!(o, Out::Layout(..))),
+        Out::Layout(Some(Tree::Pane(_)), _)
     ));
+}
+
+#[test]
+fn a_folder_is_listed_over_the_blocks_connection_once_it_holds_the_lease() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (mut writer, feed) = feed_of(attached.source.open(key, 80, 24).expect("opened"));
+    assert!(attached.source.lists(key), "the server lists folders");
+    assert!(!attached.source.lists(key + 99), "no such pane");
+    // Listing needs the lease, as typing does.
+    type_until_echoed(writer.as_mut(), &feed, 1);
+
+    let ask = |path: Option<&str>| {
+        let (tx, rx) = channel();
+        attached.source.list_dir(
+            key,
+            path.map(str::to_owned),
+            Box::new(move |r| drop(tx.send(r))),
+        );
+        rx.recv_timeout(PATIENCE).expect("an answer")
+    };
+    let here = ask(None).expect("the block's folder");
+    assert_eq!(here.lines().next(), Some("/"), "{here}");
+    let tmp = std::env::temp_dir().join(format!("rusty-mux-gui-list-{}", std::process::id()));
+    std::fs::create_dir_all(tmp.join("sub")).expect("mkdir");
+    std::fs::write(tmp.join("a.txt"), b"x").expect("write");
+    let listed = ask(tmp.to_str()).expect("a folder");
+    let kinds: Vec<_> = listed.lines().skip(1).collect();
+    assert_eq!(kinds, ["d\tsub", "f\ta.txt"], "{listed}");
+    let refused = ask(Some("/no/such/folder/here")).expect_err("no such folder");
+    assert!(refused.contains("terminal.list-dir"), "{refused}");
+    std::fs::remove_dir_all(&tmp).expect("cleanup");
+}
+
+#[test]
+fn a_forward_to_a_port_nothing_listens_on_tells_the_window_why() {
+    use std::io::Read;
+    use std::net::TcpStream;
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (mut writer, feed) = feed_of(attached.source.open(key, 80, 24).expect("opened"));
+    assert!(attached.source.forwards(key), "the server tunnels ports");
+    assert_eq!(
+        attached.source.host_id(key).as_deref(),
+        socket.canonicalize().expect("canonical").to_str(),
+        "the server's socket names its host"
+    );
+    assert_eq!(attached.source.host_id(key + 99), None, "no such pane");
+    type_until_echoed(writer.as_mut(), &feed, 1);
+    // The client listens on the remote port's number when it is free, and the
+    // server dials this machine too: hold the number while the forward
+    // listens elsewhere, then let it go so nothing answers the dial.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let dead = held.local_addr().expect("addr").port();
+    let (tx, rx) = channel();
+    attached
+        .source
+        .forward(key, dead, Box::new(move |r| drop(tx.send(r))));
+    let bound = rx
+        .recv_timeout(PATIENCE)
+        .expect("an answer")
+        .expect("listening");
+    assert_ne!(bound.local, dead);
+    drop(held);
+    let mut local = TcpStream::connect(("127.0.0.1", bound.local)).expect("the local port");
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if let Ok(Feed::ForwardRefused { port, reason }) =
+            feed.recv_timeout(Duration::from_millis(50))
+        {
+            assert_eq!(port, dead);
+            assert!(!reason.is_empty());
+            // The browser's connection is closed too.
+            assert_eq!(local.read(&mut [0u8; 1]).unwrap_or(0), 0);
+            return;
+        }
+    }
+    panic!("no refusal reached the window");
+}
+
+/// Reads `feed` until a clipboard read arrives, its selection (C54).
+fn next_clipboard_read(feed: &Receiver<Feed>) -> bool {
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline {
+        if let Ok(Feed::ClipboardRead { primary }) = feed.recv_timeout(Duration::from_millis(50)) {
+            return primary;
+        }
+    }
+    panic!("no clipboard read");
+}
+
+/// Reads `feed` until its output holds `needle`.
+fn bytes_until(feed: &Receiver<Feed>, needle: &str) {
+    let deadline = Instant::now() + PATIENCE;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        if let Ok(Feed::Bytes(b)) = feed.recv_timeout(Duration::from_millis(50)) {
+            seen.extend_from_slice(&b);
+        }
+        if String::from_utf8_lossy(&seen).contains(needle) {
+            return;
+        }
+    }
+    panic!("no {needle:?} in {seen:?}");
+}
+
+#[test]
+fn a_clipboard_read_reaches_the_window_and_its_answer_reaches_the_program() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let io = attached.source.open(key, 80, 24).expect("opened");
+    assert!(
+        io.serves_clipboard,
+        "the window answers reads, not the grid"
+    );
+    let (mut writer, feed) = feed_of(io);
+    type_until_echoed(writer.as_mut(), &feed, 1);
+
+    writer
+        .write(b"printf '\\033]52;c;?\\007'; read x\r")
+        .expect("typed");
+    assert!(!next_clipboard_read(&feed), "the clipboard, not primary");
+    writer.clipboard_reply(false, Some("hi".into()));
+    // The program's terminal echoes what it was sent: "hi" in base64.
+    bytes_until(&feed, "52;c;aGk=");
+
+    // A denial is an empty answer, so the program is not left waiting.
+    writer
+        .write(b"\rprintf '\\033]52;p;?\\007'; read y\r")
+        .expect("typed");
+    assert!(next_clipboard_read(&feed), "primary this time");
+    writer.clipboard_reply(true, None);
+    bytes_until(&feed, "52;p;^G");
+}
+
+/// Splits the window of `attached` and returns the pane keys `(first, new)`,
+/// with the events of the run on `outs`.
+fn split_window(
+    attached: rusty_mux_gui::source::Attached,
+) -> (u64, u64, Receiver<Out>, rusty_mux_gui::source::MuxSource) {
+    let Tree::Pane(first) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (tx, outs) = channel();
+    let events = attached.events;
+    std::thread::spawn(move || events.run(|out| tx.send(out).is_ok()));
+    attached.source.act(Act::Split {
+        key: first,
+        dir: Dir::Vertical,
+    });
+    let Out::Layout(Some(Tree::Split { b, .. }), _) = next_out(&outs, |o| {
+        matches!(o, Out::Layout(Some(Tree::Split { .. }), _))
+    }) else {
+        unreachable!("matched above");
+    };
+    let Tree::Pane(new) = *b else {
+        panic!("a block on the right: {b:?}");
+    };
+    (first, new, outs, attached.source)
+}
+
+#[test]
+fn a_window_of_floats_alone_stays_open_and_shows_them() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (tx, outs) = channel();
+    let events = attached.events;
+    std::thread::spawn(move || events.run(|out| tx.send(out).is_ok()));
+
+    // The only block floats: no tile is left, and the window is not closed.
+    attached.source.act(Act::Float(key));
+    let deadline = Instant::now() + PATIENCE;
+    let (tree, floats) = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match outs.recv_timeout(left).expect("a layout with the float") {
+            Out::Layout(None, _) => panic!("a window of floats alone was closed"),
+            Out::Layout(Some(tree), floats) if !floats.is_empty() => break (tree, floats),
+            _ => {}
+        }
+    };
+    assert_eq!(floats.len(), 1);
+    assert_eq!(floats[0].key, key);
+    assert_eq!(tree, Tree::Pane(key), "the float stands for the tile");
+}
+
+#[test]
+fn a_block_moving_between_detached_and_floating_tells_the_strip() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let (_, _, outs, source) = split_window(attached);
+
+    // Another client detaches one block: the strip lists it, the other stays
+    // tiled.
+    let mut conn = control(&socket);
+    let mut req = Requests {
+        conn: &mut conn,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    let listed = req.call(|req| Message::List { req }).expect("a list");
+    let block = listed
+        .iter()
+        .find_map(|m| match m {
+            Message::Entry {
+                entry: rusty_mux_proto::Entry::Block { block, .. },
+                ..
+            } => Some(*block),
+            _ => None,
+        })
+        .expect("a block");
+    req.call(|req| Message::DetachBlock { req, block })
+        .expect("detached");
+    let out = loop {
+        if let Some(d) = next_session(&outs).detached.first() {
+            break d.key;
+        }
+    };
+    // It floats: the window is told the float, and the strip that it is no
+    // longer on the detached list, though no layout changed.
+    source.act(Act::Float(out));
+    next_out(&outs, |o| matches!(o, Out::Floats(f) if !f.is_empty()));
+    loop {
+        if next_session(&outs).detached.is_empty() {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_place_the_server_refuses_snaps_the_float_back() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let (first, new, outs, source) = split_window(attached);
+
+    // Another client closes a block the window still has a key for: the
+    // server refuses to place it, however fast it answers.
+    let mut conn = control(&socket);
+    let mut req = Requests {
+        conn: &mut conn,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    let listed = req.call(|req| Message::List { req }).expect("a list");
+    let blocks: Vec<_> = listed
+        .iter()
+        .filter_map(|m| match m {
+            Message::Entry {
+                entry: rusty_mux_proto::Entry::Block { block, .. },
+                ..
+            } => Some(*block),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocks.len(), 2);
+    // One of the two goes; the window is left with the other.
+    req.call(|req| Message::CloseBlock {
+        req,
+        block: blocks[0],
+    })
+    .expect("closed");
+    let Out::Layout(Some(Tree::Pane(left)), _) =
+        next_out(&outs, |o| matches!(o, Out::Layout(Some(Tree::Pane(_)), _)))
+    else {
+        unreachable!("matched above");
+    };
+    let gone = if left == first { new } else { first };
+    source.act(Act::Place {
+        key: gone,
+        at: rusty_term::gui::source::FloatAt {
+            x: 10,
+            y: 10,
+            w: 50,
+            h: 50,
+        },
+    });
+    assert_eq!(
+        next_out(&outs, |o| matches!(o, Out::Floats(_))),
+        Out::Floats(Vec::new()),
+        "told where it is"
+    );
+}
+
+#[test]
+fn a_block_is_reattached_to_a_window_of_floats_alone() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let (first, new, outs, source) = split_window(attached);
+
+    // One block is detached; the other floats and has the focus: nothing is
+    // tiled, and a float is no block to place beside.
+    let mut conn = control(&socket);
+    let mut req = Requests {
+        conn: &mut conn,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    let listed = req.call(|req| Message::List { req }).expect("a list");
+    let block = listed
+        .iter()
+        .find_map(|m| match m {
+            Message::Entry {
+                entry: rusty_mux_proto::Entry::Block { block, .. },
+                ..
+            } => Some(*block),
+            _ => None,
+        })
+        .expect("a block");
+    req.call(|req| Message::DetachBlock { req, block })
+        .expect("detached");
+    let detached = loop {
+        if let Some(d) = next_session(&outs).detached.first() {
+            break d.key;
+        }
+    };
+    let floated = if detached == first { new } else { first };
+    source.act(Act::Float(floated));
+    next_out(&outs, |o| matches!(o, Out::Layout(_, f) if !f.is_empty()));
+
+    source.act(Act::Reattach(detached));
+    let Out::Layout(Some(tree), floats) = next_out(
+        &outs,
+        |o| matches!(o, Out::Layout(Some(Tree::Pane(k)), f) if *k == detached && !f.is_empty()),
+    ) else {
+        unreachable!("matched above");
+    };
+    assert_eq!(tree, Tree::Pane(detached), "tiled again, the float stays");
+    assert_eq!(floats[0].key, floated);
+}
+
+#[test]
+fn a_gui_attached_to_a_float_reattaches_beside_no_float() {
+    let socket = start_server();
+    // A first window with its block, made by a GUI kept open aside.
+    let _seed = attach(&socket, None).expect("seeded");
+    // A window of one float and one detached block, before the GUI is there.
+    let mut conn = control_with(&socket, rusty_mux_client::attach::FLOATING);
+    let mut req = Requests {
+        conn: &mut conn,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    let block_of = |m: &Message| match m {
+        Message::Entry {
+            entry: rusty_mux_proto::Entry::Block { block, .. },
+            ..
+        } => Some(*block),
+        _ => None,
+    };
+    let first = req
+        .call(|req| Message::List { req })
+        .expect("a list")
+        .iter()
+        .find_map(block_of)
+        .expect("a block");
+    req.call(|req| Message::Split {
+        req,
+        block: first,
+        side: Side::Right,
+        launch: Launch::default(),
+    })
+    .expect("split");
+    let both: Vec<BlockId> = req
+        .call(|req| Message::List { req })
+        .expect("a list")
+        .iter()
+        .filter_map(block_of)
+        .collect();
+    assert_eq!(both.len(), 2);
+    let (float, away) = (both[0], both[1]);
+    let at = rusty_mux_core::FloatRect::new(20, 20, 60, 60).expect("a float");
+    req.call(|req| Message::PlaceFloat {
+        req,
+        block: float,
+        at,
+    })
+    .expect("floated");
+    req.call(|req| Message::DetachBlock { req, block: away })
+        .expect("detached");
+
+    // The GUI attaches straight to the float.
+    let attached = attach(&socket, Some(float)).expect("attached");
+    let (tx, outs) = channel();
+    let events = attached.events;
+    std::thread::spawn(move || events.run(|out| tx.send(out).is_ok()));
+    let detached = loop {
+        if let Some(d) = next_session(&outs).detached.first() {
+            break d.key;
+        }
+    };
+    attached.source.act(Act::Reattach(detached));
+    next_out(
+        &outs,
+        |o| matches!(o, Out::Layout(Some(Tree::Pane(k)), f) if *k == detached && !f.is_empty()),
+    );
+}
+
+#[test]
+fn a_place_that_changes_nothing_or_goes_nowhere_still_tells_the_floats() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let (_, new, outs, source) = split_window(attached);
+    source.act(Act::Float(new));
+    let Out::Floats(floats) = next_out(&outs, |o| matches!(o, Out::Floats(f) if !f.is_empty()))
+    else {
+        unreachable!("matched above");
+    };
+    let at = floats[0].at;
+
+    // Dropped where it is: the server says Done and changes nothing.
+    source.act(Act::Place { key: new, at });
+    assert_eq!(
+        next_out(&outs, |o| matches!(o, Out::Floats(_))),
+        Out::Floats(floats),
+        "told where it is, so it does not wait"
+    );
+
+    // Dropped under the least size: nothing is sent, and it still snaps back.
+    let tiny = rusty_term::gui::source::FloatAt {
+        x: 0,
+        y: 0,
+        w: 5,
+        h: 5,
+    };
+    source.act(Act::Place { key: new, at: tiny });
+    let Out::Floats(told) = next_out(&outs, |o| matches!(o, Out::Floats(_))) else {
+        unreachable!("matched above");
+    };
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].at, at);
+}
+
+#[test]
+fn a_window_asks_another_to_show_a_session_and_the_asked_hears_who() {
+    let socket = start_server();
+    let a = attach(&socket, None).expect("a");
+    let (a_tx, a_outs) = channel();
+    let a_events = a.events;
+    std::thread::spawn(move || a_events.run(|out| a_tx.send(out).is_ok()));
+    // A second session for the first window to hand over.
+    let mut other = control(&socket);
+    let mut req = Requests {
+        conn: &mut other,
+        next: 1,
+        by: Some(Instant::now() + PATIENCE),
+        cancel: &std::sync::atomic::AtomicBool::new(false),
+    };
+    req.welcome().expect("welcome");
+    req.create(Size::new(80, 24).expect("a size"), "other")
+        .expect("a second session");
+    let b = attach(&socket, None).expect("b");
+    let (b_tx, b_outs) = channel();
+    let b_events = b.events;
+    std::thread::spawn(move || b_events.run(|out| b_tx.send(out).is_ok()));
+
+    // Each sees the other as a window, and the session to hand over.
+    let (peer, session) = loop {
+        let s = next_session(&a_outs);
+        let session = s.sessions.iter().find(|c| c.name == "other");
+        if let (Some(p), Some(c)) = (s.peers.first(), session) {
+            break (p.clone(), c.key);
+        }
+    };
+    assert!(peer.label.starts_with("Window "), "{}", peer.label);
+
+    assert!(a.source.show_in(session, Show::Window(peer.key)));
+    let Out::Shown(_, by) = next_out(&b_outs, |o| matches!(o, Out::Shown(..))) else {
+        unreachable!()
+    };
+    assert!(by.starts_with("Window "), "{by}");
+
+    assert!(a.source.show_in(session, Show::All));
+    next_out(&b_outs, |o| matches!(o, Out::Shown(..)));
+}
+
+#[test]
+fn a_file_is_sent_to_the_blocks_host_once_the_pane_holds_the_lease() {
+    let state = std::env::temp_dir().join(format!("rusty-mux-gui-up-{}", std::process::id()));
+    std::fs::create_dir_all(&state).expect("mkdir");
+    let socket = start_server_in(Some(state.clone()));
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (mut writer, feed) = feed_of(attached.source.open(key, 80, 24).expect("opened"));
+    assert!(attached.source.uploads(key), "the server takes files");
+    assert!(!attached.source.uploads(key + 99), "no such pane");
+    type_until_echoed(writer.as_mut(), &feed, 1);
+
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ask = |path: &std::path::Path| {
+        let (tx, rx) = channel();
+        let log = std::sync::Arc::clone(&seen);
+        attached.source.upload(
+            key,
+            path.to_owned(),
+            Box::new(move |sent, total| log.lock().expect("log").push((sent, total))),
+            Box::new(move |r| drop(tx.send(r))),
+        );
+        rx.recv_timeout(PATIENCE).expect("an answer")
+    };
+    let local = state.join("local.bin");
+    let body: Vec<u8> = (0..(3 << 20) + 5).map(|i| i as u8).collect();
+    std::fs::write(&local, &body).expect("write");
+    let sent = ask(&local).expect("sent");
+    assert!(sent.ends_with("local.bin"), "{sent}");
+    assert_eq!(std::fs::read(&sent).expect("on the server"), body);
+    {
+        let seen = seen.lock().expect("log");
+        let total = body.len() as u64;
+        assert_eq!(seen.last(), Some(&(total, total)), "ends at the whole file");
+        assert!(
+            seen.len() > 2 && seen.len() <= 101,
+            "per percent: {}",
+            seen.len()
+        );
+        assert!(seen.iter().all(|&(_, t)| t == total));
+        assert!(seen.windows(2).all(|w| w[0].0 < w[1].0), "moves forward");
+    }
+
+    let missing = ask(&state.join("nope")).expect_err("no such file");
+    assert!(missing.contains("nope"), "{missing}");
+    let folder = ask(&state).expect_err("a folder is not a file");
+    assert!(folder.contains("not a file"), "{folder}");
+    // A FIFO would block the open for ever: refused before it is opened.
+    let fifo = state.join("fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if made.is_ok_and(|s| s.success()) {
+        let refused = ask(&fifo).expect_err("a FIFO is not a file");
+        assert!(refused.contains("not a file"), "{refused}");
+    }
+    std::fs::remove_dir_all(&state).expect("cleanup");
+}
+
+#[test]
+fn a_re_run_is_asked_of_the_host_and_its_refusal_is_told() {
+    let socket = start_server();
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (mut writer, feed) = feed_of(attached.source.open(key, 80, 24).expect("opened"));
+    assert!(attached.source.reruns(key), "the server re-runs commands");
+    assert!(!attached.source.reruns(key + 99), "no such pane");
+    type_until_echoed(writer.as_mut(), &feed, 1);
+
+    // The shell still runs: the server refuses, and the answer says why.
+    let (tx, rx) = channel();
+    attached
+        .source
+        .rerun(key, Box::new(move |r| drop(tx.send(r))));
+    let refused = rx
+        .recv_timeout(PATIENCE)
+        .expect("an answer")
+        .expect_err("a running block is not re-run");
+    assert!(refused.contains("still running"), "{refused}");
+    // The lease stays: the block still takes input.
+    type_until_echoed(writer.as_mut(), &feed, 1);
+}
+
+#[test]
+fn a_file_of_the_blocks_host_is_saved_in_the_downloads_folder() {
+    let state = std::env::temp_dir().join(format!("rusty-mux-gui-down-{}", std::process::id()));
+    std::fs::create_dir_all(&state).expect("mkdir");
+    let socket = start_server_in(Some(state.join("state")));
+    let attached = attach(&socket, None).expect("attached");
+    let Tree::Pane(key) = attached.first else {
+        panic!("one block first: {:?}", attached.first);
+    };
+    let (mut writer, feed) = feed_of(attached.source.open(key, 80, 24).expect("opened"));
+    assert!(attached.source.downloads(key), "the server gives files");
+    assert!(!attached.source.downloads(key + 99), "no such pane");
+    type_until_echoed(writer.as_mut(), &feed, 1);
+
+    // The Downloads folder is the user's own: made only if missing, and the
+    // file this test saves is removed again.
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+    let downloads = home.join("Downloads");
+    let made = !downloads.exists();
+    std::fs::create_dir_all(&downloads).expect("Downloads");
+    let name = format!("rusty-mux-gui-down-{}.bin", std::process::id());
+    let remote = state.join(&name);
+    let body: Vec<u8> = (0..(400 << 10) + 7).map(|i| i as u8).collect();
+    std::fs::write(&remote, &body).expect("write");
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let ask = |path: &std::path::Path| {
+        let (tx, rx) = channel();
+        let log = Arc::clone(&seen);
+        attached.source.download_with_progress(
+            key,
+            path.to_string_lossy().into_owned(),
+            Box::new(move |got, total| log.lock().expect("log").push((got, total))),
+            Box::new(move |r| drop(tx.send(r))),
+        );
+        rx.recv_timeout(PATIENCE).expect("an answer")
+    };
+    let saved = ask(&remote).expect("saved");
+    {
+        let seen = seen.lock().expect("log");
+        let total = body.len() as u64;
+        assert_eq!(seen.last(), Some(&(total, total)), "ends at the size");
+        assert!(seen.windows(2).all(|w| w[0].0 < w[1].0), "only forwards");
+    }
+    assert_eq!(std::fs::read(&saved).expect("saved file"), body);
+    // A second download of the same name keeps the first.
+    let again = ask(&remote).expect("saved again");
+    assert_ne!(again, saved);
+    assert_eq!(std::fs::read(&again).expect("second file"), body);
+    // The plain call still works, with no progress.
+    let (tx, rx) = channel();
+    attached.source.download(
+        key,
+        remote.to_string_lossy().into_owned(),
+        Box::new(move |r| drop(tx.send(r))),
+    );
+    let plain = rx
+        .recv_timeout(PATIENCE)
+        .expect("an answer")
+        .expect("saved plain");
+    assert_eq!(std::fs::read(&plain).expect("plain file"), body);
+    std::fs::remove_file(&plain).expect("cleanup plain");
+
+    let missing = ask(&state.join("nope")).expect_err("no such file");
+    assert!(missing.contains("nope"), "{missing}");
+    assert!(
+        !downloads.join("nope").exists(),
+        "a refused download leaves no file"
+    );
+    let folder = ask(std::path::Path::new("/")).expect_err("not a file");
+    assert!(folder.contains("not a file"), "{folder}");
+
+    std::fs::remove_file(&saved).expect("cleanup");
+    std::fs::remove_file(&again).expect("cleanup");
+    if made {
+        std::fs::remove_dir(&downloads).expect("cleanup Downloads");
+    }
+    std::fs::remove_dir_all(&state).expect("cleanup");
 }

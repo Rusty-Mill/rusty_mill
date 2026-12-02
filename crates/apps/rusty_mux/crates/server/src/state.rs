@@ -6,18 +6,21 @@ use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use rusty_mux_core::TailscaleState;
 use rusty_mux_core::{
-    BlockId, ClientId, EntityId, Error, Event, ExitStatus, InputMode, Mux, Principal, Side, Size,
-    Transport, WindowId,
+    BlockId, ClientId, EntityId, Error, Event, ExitStatus, InputMode, Mux, Principal, Selection,
+    Side, Size, Transport, WindowId,
 };
+use rusty_mux_proto::MAX_CLIPBOARD;
 use rusty_mux_proto::schema::{self, CallError, Value};
 use rusty_mux_proto::theme::ThemeChange;
 use rusty_mux_proto::{
-    Code, Cursor, DatagramKey, Echo, Entry, Features, Launch, Message, Ownership, Takeover, encode,
+    AgentMeta, Code, Cursor, DatagramKey, Echo, Entry, Features, Launch, Message, Ownership,
+    Program, ShowTo, Takeover, encode,
 };
 use rusty_mux_status::{Parts, Status};
 use rusty_term_core::{AnsiParser, Grid};
@@ -26,18 +29,25 @@ use rusty_tokio::task::JoinHandle;
 use rusty_uuid::Uuid;
 
 use crate::Config;
+use crate::archive;
+use crate::attribution;
 use crate::checkpoint::validate_size;
 use crate::datagram::Registry;
+use crate::download;
 use crate::echo::Waiting;
+use crate::forward::{self, Forwards};
 use crate::history::History;
 use crate::keys;
+use crate::listing;
 use crate::outbox::Outbox;
 use crate::passed::{Fd, Passed};
+use crate::ports;
 use crate::process;
 use crate::pty::{self, Process, Pty};
-use crate::spool::Spool;
+use crate::spool::{self, Spool};
 use crate::store::{Started, Store};
 use crate::terminal;
+use crate::upload;
 
 mod persist;
 pub(crate) use persist::save_periodically;
@@ -54,9 +64,24 @@ const CHUNK: usize = 16 << 10;
 /// The largest reply to a block call or `list`, in encoded bytes: half a
 /// client's output budget, so a reply alone never gets a client dropped.
 const REPLY_MAX: usize = crate::outbox::BUDGET / 2;
+/// What a `Text` reply adds to its text: tags, request id and length prefix.
+const REPLY_FRAME: usize = 64;
+/// An archive record, header (under 2 KiB) and transcript, is read back in one
+/// `Text` reply (`archive-show`), so the largest one must fit in it.
+const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX);
+
+/// The program a replay block's [`Started`] names (C84 slice 2): never run,
+/// it tells a restore to drop the block (the archive is not loaded at a
+/// start, D339).
+pub(crate) const REPLAY_PROGRAM: &str = "rusty-mux:archive-replay";
 
 /// Events kept for clients that reconnect.
 const HISTORY: usize = 4096;
+
+/// Every this many [`PROCESS_POLL`]s the listening ports of every block are
+/// read, and only while some client can be told of a change: a read walks
+/// `/proc`.
+const PORTS_EVERY: u8 = 4;
 
 /// How often every block's foreground process group and echo mode are
 /// checked, to see a job start or echo turned off that writes nothing;
@@ -104,13 +129,46 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::AGENT_LAUNCH)
     .union(Features::HOLD)
     .union(Features::SHARING)
+    .union(Features::DIR_LISTING)
+    .union(Features::CLIPBOARD)
+    .union(Features::SHOW_SESSION)
+    .union(Features::FLOATS)
+    .union(Features::TERMINAL_FIND)
+    .union(Features::AGENT_META)
+    .union(Features::UPLOAD)
+    .union(Features::PORT_FORWARD)
+    .union(Features::ARCHIVE)
+    .union(Features::ARCHIVE_REPLAY)
     .union(UNIX_ONLY);
+
+/// What a float edit needs: floating takes a block out of the layout, as a
+/// detach does.
+const FLOATS_EDIT: Features = Features::FLOATS.union(Features::LAYOUT_EDIT);
+
+/// How long a clipboard read waits for its answer before the next one is
+/// asked: a late answer would land as typed input in whatever runs next.
+const CLIPBOARD_WAIT: Duration = Duration::from_secs(30);
+
+/// The most `ShowSession` requests one client may make in [`SHOW_PERIOD`]
+/// (C64): a client can't flood the windows of its account.
+const SHOW_LIMIT: usize = 4;
+const SHOW_PERIOD: Duration = Duration::from_secs(1);
 
 /// Offered on Linux only: signal and release (C76) act on a Unix process
 /// group, and orch, their one client, runs there; the tailscale status
-/// event (C27) comes from a `tailscaled` this server asks on Linux.
+/// event (C27) comes from a `tailscaled` this server asks on Linux, and
+/// `terminal.ports` (C80) reads the sockets from `/proc`; the workspace
+/// call (D337) confines its walk with `openat`, which only Linux has here.
 #[cfg(target_os = "linux")]
-const UNIX_ONLY: Features = Features::SIGNAL_RELEASE.union(Features::TAILSCALE_STATUS);
+const UNIX_ONLY: Features = Features::SIGNAL_RELEASE
+    .union(Features::TAILSCALE_STATUS)
+    .union(Features::PORTS)
+    // Downloads are read through the kernel's own account of the opened file.
+    .union(Features::DOWNLOAD)
+    .union(Features::WORKSPACE)
+    .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION)
+    .union(Features::LAUNCH_IN_WORKSPACE);
 #[cfg(not(target_os = "linux"))]
 const UNIX_ONLY: Features = Features::NONE;
 
@@ -205,6 +263,8 @@ struct BlockRt {
     foreground: Option<process::Foreground>,
     /// Who echoes typing, as last announced.
     echo: Echo,
+    /// The listening ports last announced, as `terminal.ports` replies.
+    ports: String,
     /// Keys awaiting their echo ack.
     waiting: Waiting,
     /// How the program was started: for `terminal.shell` and the store.
@@ -219,9 +279,30 @@ struct BlockRt {
     /// Launched with `hold` (C78): the block stays, read-only, once its
     /// program exits.
     hold: bool,
+    /// Its launch passed an environment, descriptors or ownership (C75, C46),
+    /// as an agent's jailed block is launched. Not known for a restored block.
+    custom: bool,
+    /// Who works it, as its launcher named them (D336). Stored and echoed,
+    /// never acted on; not kept across a restart.
+    agent: Option<AgentMeta>,
     /// Its PTY was released (C76): read-only, with its program, if still
     /// running, left to its owner.
     released: bool,
+    /// Its program was started by this server run, so what it was started
+    /// as is known (not a block restored from disk, whose record cannot say
+    /// who launched it).
+    launched: bool,
+    /// Its program has ended and been reaped, and the exit was announced:
+    /// nothing of the last run is still to be heard of.
+    finished: bool,
+    /// How its program ended, if it did while this server watched.
+    exit: Option<ExitStatus>,
+    /// Its output ended and its program is being reaped: still running as
+    /// far as its outcome goes, until [`State::exited`] records it.
+    reaping: bool,
+    /// The archive record it replays (C84 slice 2): it never had a program,
+    /// is not archived again and is not kept across a restart.
+    replay: Option<String>,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -266,6 +347,14 @@ struct Unscreened {
 impl Unscreened {
     /// The block, reading its PTY into `grid` from now on.
     fn screened(self, shared: &Shared, grid: Grid, parser: AnsiParser) -> BlockRt {
+        let mut rt = BlockRt::read_only(grid, parser, self.started.clone());
+        self.revive(shared, &mut rt);
+        rt
+    }
+
+    /// Gives `rt`, a block with no program, this one: its reader starts and
+    /// the screen it has stays (C45, D338).
+    fn revive(self, shared: &Shared, rt: &mut BlockRt) {
         let wake = Rc::new(Notify::new());
         let reader = rusty_tokio::task::spawn_local(pump(
             shared.clone(),
@@ -273,19 +362,20 @@ impl Unscreened {
             self.pty.clone(),
             wake.clone(),
         ));
-        let live = Live {
+        rt.live = Some(Live {
             pty: self.pty,
             revoke: Rc::default(),
             process: self.process,
             wake,
             reader,
-        };
-        BlockRt {
-            foreground: self.foreground,
-            echo: self.echo,
-            ..BlockRt::read_only(grid, parser, self.started)
-        }
-        .with(live)
+        });
+        rt.foreground = self.foreground;
+        rt.echo = self.echo;
+        rt.started = self.started;
+        rt.unsaved = true;
+        rt.finished = false;
+        rt.exit = None;
+        rt.reaping = false;
     }
 }
 
@@ -301,21 +391,48 @@ impl BlockRt {
             seen: terminal::Seen::default(),
             foreground: None,
             echo: Echo::Unknown,
+            ports: String::new(),
             waiting: Waiting::default(),
             started,
             unsaved: true,
             spool: None,
             input_seq: 0,
             hold: false,
+            custom: false,
+            agent: None,
             released: false,
+            launched: false,
+            finished: false,
+            exit: None,
+            reaping: false,
+            replay: None,
         }
     }
 
-    fn with(self, live: Live) -> Self {
-        Self {
-            live: Some(live),
-            ..self
+    /// Refuses `method` on an agent's block, until there is a jail-aware
+    /// design (Nano, 2026-11-24, "Refuse on agent blocks"). It judges by the
+    /// launch facts, not by the optional `AGENT_META`: a launch with an
+    /// environment, descriptors or ownership, or the `lel-jail` program,
+    /// which is all a restored block still shows (and a block with no
+    /// program is refused outright).
+    fn refuse_agent(&self, method: &str) -> Result<(), Refusal> {
+        // A block with no program is one restored read-only, whose launch
+        // facts were not kept (D72), or one that has exited: it cannot be
+        // told from an agent's, so it fails closed. A restored shell is
+        // started afresh with the default launch, so it is known not to be.
+        if self.live.is_none() {
+            return Err(format!(
+                "{method}: the block has no running program, so it is unknown whether it is an agent's"
+            )
+            .into());
         }
+        let jail = std::path::Path::new(&self.started.program)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("lel-jail"));
+        if self.custom || self.agent.is_some() || jail {
+            return Err(format!("{method}: refused on an agent's block").into());
+        }
+        Ok(())
     }
 
     /// The program, or a refusal saying the block is read-only.
@@ -405,6 +522,17 @@ pub(crate) struct State {
     blocks: HashMap<BlockId, BlockRt>,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
+    /// Polls since the listening ports were last read, below [`PORTS_EVERY`].
+    ports_tick: u8,
+    /// The open port forwards (C81).
+    forwards: Forwards,
+    /// The one clipboard read asked of a block's lease holder per selection
+    /// (`true` for primary), until it is answered or [`CLIPBOARD_WAIT`] ends
+    /// (C54). A reply that matches none is refused.
+    reads: HashMap<(BlockId, bool), (ClientId, Instant)>,
+    /// When each client last asked a window to show a session, within
+    /// [`SHOW_PERIOD`] (C64).
+    shows: HashMap<ClientId, Vec<Instant>>,
     /// Each `TAKEOVER` client's tokens.
     tokens: HashMap<ClientId, Tokens>,
     /// Clients whose connection ended within [`ORPHAN_GRACE`], each with
@@ -431,8 +559,13 @@ pub(crate) struct State {
     /// A reload is reading the file; one at a time, so a stalled
     /// filesystem holds one thread at most.
     reloading: bool,
+    /// What `terminal.list-dir` reads a directory with.
+    pub(crate) lister: listing::Lister,
+    listings: listing::Gate,
     /// Where sessions are saved across restarts, with `Config::state_dir`.
     store: Option<Store>,
+    /// Each block's upload authority (C82), made at its first upload.
+    uploads: RefCell<HashMap<BlockId, Arc<upload::Slot>>>,
     /// The event number the store last saved the model at.
     saved_at: Option<u64>,
     /// Numbers each save, newest highest.
@@ -440,6 +573,9 @@ pub(crate) struct State {
     /// The server's own account, set by [`State::serve_as`]: unrestricted
     /// on a server other principals share (D164).
     account: Option<Principal>,
+    /// The account [`State::share_leases`] made this a shared server for,
+    /// applied again to a mux restored from the store.
+    shared: Option<Principal>,
     /// Set by [`State::stop_on_request`]: the stop the server's own
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
@@ -470,6 +606,9 @@ pub(crate) enum Kept {
 
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
+        if let Some(file) = &config.config_file {
+            config.protected.path(file.clone());
+        }
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -478,6 +617,10 @@ impl State {
             blocks: HashMap::new(),
             clients: HashMap::new(),
             features: HashMap::new(),
+            ports_tick: 0,
+            forwards: Forwards::default(),
+            reads: HashMap::new(),
+            shows: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
             history: History::new(Uuid::new_v4(), HISTORY),
@@ -493,10 +636,14 @@ impl State {
             stopping: false,
             loader: crate::settings::reloader(),
             reloading: false,
+            lister: listing::lister(),
+            listings: listing::Gate::default(),
             store: None,
+            uploads: RefCell::default(),
             saved_at: None,
             generation: 0,
             account: None,
+            shared: None,
             shutdown: None,
         }))
     }
@@ -548,6 +695,77 @@ impl State {
         Ok(Outcome::Later(finished))
     }
 
+    /// `terminal.list-dir` and `terminal.download`: runs `work` on the
+    /// blocking pool under [`listing::DEADLINE`], in a task of its own, and
+    /// answers once done ([`Self::listed`]). The connection waits for it
+    /// before its next request; no other client, PTY or task waits.
+    fn run_blocking(
+        &mut self,
+        shared: &Shared,
+        client: ClientId,
+        req: u64,
+        method: &'static str,
+        work: Blocking,
+    ) -> Result<oneshot::Receiver<()>, String> {
+        let cancel = self
+            .clients
+            .get(&client)
+            .map(|out| out.cancel().clone())
+            .ok_or("no such client")?;
+        let slot = self.listings.take().map_err(|e| format!("{method}: {e}"))?;
+        let work = rusty_tokio::spawn_blocking(move || {
+            // Held until the thread ends, not until the deadline.
+            let _slot = slot;
+            work()
+        });
+        let (done, finished) = oneshot::channel();
+        let weak = Rc::downgrade(shared);
+        rusty_tokio::task::spawn_local(async move {
+            let answer = match rusty_tokio::time::timeout(listing::DEADLINE, work).await {
+                Ok(Ok(listed)) => listed,
+                Ok(Err(e)) => Err(format!("the read failed: {e}")),
+                Err(_) if method == "terminal.upload" => {
+                    Err("the chunk timed out and may still be written, a last one \
+                     as the finished file: check what arrived before sending it again"
+                        .into())
+                }
+                Err(_) => Err("the read timed out".into()),
+            };
+            if let Some(shared) = weak.upgrade() {
+                shared
+                    .borrow_mut()
+                    .listed(client, &cancel, req, method, answer);
+            }
+            // The connection may have gone; nothing waits then.
+            let _ = done.send(());
+        });
+        Ok(finished)
+    }
+
+    /// A listing read `answer`; it goes to the connection that asked,
+    /// unless another took its client over, where `req` means nothing.
+    fn listed(
+        &mut self,
+        client: ClientId,
+        cancel: &Rc<Notify>,
+        req: u64,
+        method: &str,
+        answer: Result<String, String>,
+    ) {
+        let message = match answer {
+            Ok(text) => Message::Text { req, text },
+            Err(reason) => Message::Failed {
+                req,
+                reason: format!("{method}: {reason}"),
+                code: None,
+            },
+        };
+        if self.served_by(client, cancel) {
+            self.send(client, &message);
+        }
+        self.flush();
+    }
+
     /// A reload read `result`: a good config replaces the last and is
     /// announced, a bad one changes nothing. The answer goes to the
     /// connection that asked, unless another took its client over, where
@@ -593,6 +811,7 @@ impl State {
     /// Makes this a shared server (C26, D232): input leases go by the
     /// principal that created a block's session; see [`Mux::share_leases`].
     pub(crate) fn share_leases(&mut self, account: Principal) {
+        self.shared = Some(account.clone());
         self.mux.share_leases(account);
     }
 
@@ -777,6 +996,26 @@ impl State {
         client
     }
 
+    /// Whether `event` moves focus onto a floating block (C42) for a
+    /// client without [`Features::FLOATS`]: it knows only tiles, so it is
+    /// never told, and keeps the focus it has.
+    fn focus_unseen(&self, features: Features, event: &Event) -> bool {
+        let Event::FocusChanged {
+            window,
+            block: Some(block),
+        } = event
+        else {
+            return false;
+        };
+        !features.contains(Features::FLOATS) && self.floats_on(*window, *block)
+    }
+
+    fn floats_on(&self, window: WindowId, block: BlockId) -> bool {
+        self.mux
+            .window(window)
+            .is_some_and(|w| w.floats().iter().any(|f| f.block == block))
+    }
+
     /// Where a client's stream starts, and the events it missed: from
     /// `resume` when possible, else from now with nothing to replay. Only
     /// events its `features` let it receive are replayed.
@@ -792,6 +1031,7 @@ impl State {
         };
         let messages = events
             .filter(|(_, event)| receives(features, principal, event))
+            .filter(|(_, event)| !self.focus_unseen(features, event))
             .map(|(seq, event)| Message::Event {
                 seq: Some(*seq),
                 event: event.clone(),
@@ -989,7 +1229,9 @@ impl State {
             return;
         }
         self.features.remove(&client);
+        self.forwards.close_client(client);
         self.tokens.remove(&client);
+        self.shows.remove(&client);
         self.forget_keys(client);
         if let Err(err) = self.mux.disconnect(client) {
             eprintln!("rusty-mux-server: model out of step on disconnect: {err}");
@@ -1019,6 +1261,14 @@ impl State {
         }
         // Grants end on time before anything relies on them (C77).
         this.mux.expire_grants(now_ms());
+        if matches!(
+            message,
+            Message::ForwardData { .. } | Message::ForwardAck { .. } | Message::CloseForward { .. }
+        ) {
+            this.forward_frame(client, message);
+            this.flush();
+            return None;
+        }
         let (req, outcome) = this.apply(shared, client, message, passed);
         let write = match outcome {
             Ok(Outcome::Done(created)) => {
@@ -1039,6 +1289,22 @@ impl State {
             }
             Ok(Outcome::Write(write)) => Some(Pending::Write(write)),
             Ok(Outcome::Later(done)) => Some(Pending::Reload(done)),
+            Ok(Outcome::Blocking { method, work }) => {
+                match this.run_blocking(shared, client, req, method, work) {
+                    Ok(done) => Some(Pending::Reload(done)),
+                    Err(reason) => {
+                        this.send(
+                            client,
+                            &Message::Failed {
+                                req,
+                                reason,
+                                code: None,
+                            },
+                        );
+                        None
+                    }
+                }
+            }
             Err(Refusal { reason, code }) => {
                 this.send(client, &Message::Failed { req, reason, code });
                 None
@@ -1169,6 +1435,22 @@ impl State {
                     self.edit(client, "detach-block", |mux| mux.detach_block(block))
                 }),
             ),
+            M::PlaceFloat { req, block, at } => (
+                req,
+                self.owns(client, [block]).and_then(|()| {
+                    self.edit_needing(FLOATS_EDIT, client, "place-float", |mux| {
+                        mux.place_float(block, at)
+                    })
+                }),
+            ),
+            M::StackFloat { req, block, top } => (
+                req,
+                self.owns(client, [block]).and_then(|()| {
+                    self.edit_needing(FLOATS_EDIT, client, "stack-float", |mux| {
+                        mux.stack_float(block, top)
+                    })
+                }),
+            ),
             M::MoveWindow { req, window, index } => (
                 req,
                 self.edit(client, "move-window", |mux| mux.move_window(window, index)),
@@ -1186,6 +1468,37 @@ impl State {
                 req,
                 self.require(client, Features::FOCUS, "move-focus")
                     .and_then(|()| done(self.mux.move_focus(window, toward))),
+            ),
+            M::ArchiveBlock {
+                req,
+                block,
+                card,
+                label,
+                why,
+            } => (
+                req,
+                self.require(client, Features::ARCHIVE, "archive-block")
+                    .and_then(|()| self.archive_block(client, block, card, label, why)),
+            ),
+            M::ArchiveList { req, card, before } => (
+                req,
+                self.require(client, Features::ARCHIVE, "archive-list")
+                    .and_then(|()| self.archive_list(client, req, card, before)),
+            ),
+            M::ArchiveShow { req, id } => (
+                req,
+                self.require(client, Features::ARCHIVE, "archive-show")
+                    .and_then(|()| self.archive_show(client, req, id)),
+            ),
+            M::ArchiveReplay {
+                req,
+                window,
+                size,
+                id,
+            } => (
+                req,
+                self.require(client, Features::ARCHIVE_REPLAY, "archive-replay")
+                    .and_then(|()| self.archive_replay(client, window, size, &id)),
             ),
             M::ReloadConfig { req } => (
                 req,
@@ -1231,6 +1544,20 @@ impl State {
                 ),
             ),
             M::Sync { req } => (req, Ok(Outcome::Done(None))),
+            // It starts a program, which a call has no runtime for: here.
+            M::BlockCall {
+                req,
+                block,
+                method,
+                args,
+            } if method == "terminal.rerun" => (
+                req,
+                self.require(client, Features::BLOCK_CALL.union(Features::HOLD), &method)
+                    .and_then(|()| match args.is_empty() {
+                        true => self.rerun(shared, client, block),
+                        false => Err(String::from("terminal.rerun takes no arguments").into()),
+                    }),
+            ),
             M::BlockCall {
                 req,
                 block,
@@ -1348,12 +1675,266 @@ impl State {
                 req,
                 Err("signal and release are supported on Linux only".into()),
             ),
+            M::ClipboardReply {
+                req,
+                block,
+                selection,
+                data,
+            } => (
+                req,
+                self.require(client, Features::CLIPBOARD, "a clipboard reply")
+                    .and_then(|()| self.clipboard_reply(client, req, block, selection, data)),
+            ),
+            M::OpenForward {
+                req,
+                block,
+                port,
+                id,
+            } => (
+                req,
+                self.require(client, Features::PORT_FORWARD, "a port forward")
+                    .and_then(|()| self.open_forward(shared, client, block, port, id)),
+            ),
+            M::ShowSession { req, session, to } => (
+                req,
+                self.require(client, Features::SHOW_SESSION, "show-session")
+                    .and_then(|()| self.show_session(client, session, to)),
+            ),
             M::OpenDatagram { req } => (
                 req,
                 self.require(client, Features::DATAGRAM, "a datagram association")
                     .and_then(|()| self.open_datagram(client, req)),
             ),
             other => (0, Err(format!("not a client request: {other:?}").into())),
+        }
+    }
+
+    /// Opens forward `id` to `127.0.0.1:port` for the holder of `block`'s
+    /// input lease (C81). Done once it is accepted; the dial follows, and
+    /// its failure closes the forward.
+    fn open_forward(
+        &mut self,
+        shared: &Shared,
+        client: ClientId,
+        block: BlockId,
+        port: u16,
+        id: u64,
+    ) -> Result<Outcome, Refusal> {
+        self.mux
+            .authorize_input(client, block)
+            .map_err(Refusal::from)?;
+        if port == 0 {
+            return Err("port 0 is no port".into());
+        }
+        let ends = self.forwards.open(client, id, block)?;
+        rusty_tokio::task::spawn_local(forward::run(Rc::downgrade(shared), port, ends));
+        Ok(Outcome::Done(None))
+    }
+
+    /// A forward's data, credit or close from `client`, none of which is
+    /// answered: a violation closes the forward instead.
+    fn forward_frame(&mut self, client: ClientId, message: Message) {
+        if !self.has(client, Features::PORT_FORWARD) {
+            return;
+        }
+        let (id, broken) = match message {
+            Message::ForwardData { id, data } => (id, self.forwards.data(client, id, data)),
+            Message::ForwardAck { id, n } => (id, self.forwards.ack(client, id, n)),
+            Message::CloseForward { id, .. } => {
+                self.forwards.close(client, id);
+                return;
+            }
+            _ => return,
+        };
+        if let Err(why) = broken {
+            self.end_forward(client, id, Some(why));
+        }
+    }
+
+    /// Closes forward `id` and tells its client, if it was still open.
+    fn end_forward(&mut self, client: ClientId, id: u64, reason: Option<String>) {
+        if self.forwards.close(client, id) {
+            self.send(client, &Message::CloseForward { id, reason });
+        }
+    }
+
+    /// The task of forward `tag` is done, because the target closed, failed,
+    /// or never answered. A forward that is no longer this instance has
+    /// nothing to say.
+    pub(crate) fn forward_ended(&mut self, tag: forward::Tag, reason: Option<String>) {
+        if self.forwards.close_tag(tag) {
+            let id = tag.id;
+            self.send(tag.client, &Message::CloseForward { id, reason });
+        }
+    }
+
+    /// The target got a chunk of `n` bytes of the client's data: the client
+    /// may send that many more.
+    pub(crate) fn forward_wrote(&mut self, tag: forward::Tag, n: usize) {
+        if self.forwards.wrote(tag, n) {
+            let n = u32::try_from(n).unwrap_or(u32::MAX);
+            self.send(tag.client, &Message::ForwardAck { id: tag.id, n });
+        }
+    }
+
+    /// How many bytes the target's side may send to the client now.
+    pub(crate) fn forward_credit(&mut self, tag: forward::Tag) -> usize {
+        self.forwards.credit(tag)
+    }
+
+    /// Sends the client what the target wrote.
+    pub(crate) fn forward_sent(&mut self, tag: forward::Tag, data: Vec<u8>) {
+        if self.forwards.sent(tag, data.len()) {
+            self.send(tag.client, &Message::ForwardData { id: tag.id, data });
+        }
+    }
+
+    /// Closes the forwards whose client went, left the block, or lost an
+    /// owner-only block's lease, and those of a block that closed.
+    fn check_forwards(&mut self) {
+        let (mux, clients) = (&self.mux, &self.clients);
+        let ended = self.forwards.retain(|client, block| {
+            let attached = mux.client(client).and_then(|c| c.attached()) == Some(block);
+            let allowed = mux
+                .block(block)
+                .is_some_and(|b| b.input() != InputMode::OwnerOnly || b.lease() == Some(client));
+            clients.contains_key(&client) && attached && allowed
+        });
+        for (client, id) in ended {
+            let reason = Some("the opener left the block or lost it".to_owned());
+            self.send(client, &Message::CloseForward { id, reason });
+        }
+    }
+
+    /// Asks the other clients of `client`'s account to show `session`
+    /// (C64). Nothing changes here: each target hears
+    /// [`Message::SessionShown`], outside the event history so a reconnect
+    /// never repeats it, and attaches or not as it chooses. A target behind
+    /// on its output is skipped, as a clipboard read is.
+    fn show_session(
+        &mut self,
+        client: ClientId,
+        session: rusty_mux_core::SessionId,
+        to: ShowTo,
+    ) -> Result<Outcome, Refusal> {
+        let me = self
+            .mux
+            .client(client)
+            .ok_or(Error::UnknownClient(client))?
+            .principal()
+            .clone();
+        if self.mux.session(session).is_none() {
+            return Err(Error::UnknownSession(session).into());
+        }
+        let asked = self.shows.entry(client).or_default();
+        asked.retain(|at| at.elapsed() < SHOW_PERIOD);
+        if asked.len() >= SHOW_LIMIT {
+            return Err(format!("at most {SHOW_LIMIT} show-session requests a second").into());
+        }
+        asked.push(Instant::now());
+        let same = |this: &Self, id: ClientId| {
+            id != client
+                && this.has(id, Features::SHOW_SESSION)
+                && this.mux.client(id).is_some_and(|c| *c.principal() == me)
+        };
+        let targets: Vec<ClientId> = match to {
+            ShowTo::Client(target) if same(self, target) => vec![target],
+            ShowTo::Client(_) => {
+                return Err("that client can't be asked: it is another account's, \
+                            this one, or can't show sessions"
+                    .into());
+            }
+            ShowTo::Others => {
+                let all: Vec<ClientId> = self.mux.clients().map(|c| c.id()).collect();
+                all.into_iter().filter(|id| same(self, *id)).collect()
+            }
+        };
+        for target in targets {
+            let ready = self
+                .clients
+                .get(&target)
+                .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT);
+            if ready {
+                self.send(
+                    target,
+                    &Message::SessionShown {
+                        session,
+                        by: client,
+                    },
+                );
+            }
+        }
+        Ok(Outcome::Done(None))
+    }
+
+    /// A lease holder's answer to a clipboard read (C54): the OSC 52 reply
+    /// the program asked for, written as the holder's input, so the lease
+    /// rule and the owner's report apply. A denial is an empty answer.
+    fn clipboard_reply(
+        &mut self,
+        client: ClientId,
+        req: u64,
+        block: BlockId,
+        selection: Selection,
+        data: Option<Vec<u8>>,
+    ) -> Result<Outcome, Refusal> {
+        let data = data.unwrap_or_default();
+        if data.len() > MAX_CLIPBOARD {
+            return Err(format!("a clipboard answer is at most {MAX_CLIPBOARD} bytes").into());
+        }
+        self.mux
+            .authorize_input(client, block)
+            .map_err(Refusal::from)?;
+        let key = (block, selection == Selection::Primary);
+        let waiting = self
+            .reads
+            .get(&key)
+            .is_some_and(|(asked, at)| *asked == client && at.elapsed() < CLIPBOARD_WAIT);
+        if !waiting {
+            return Err(format!("no {} read of block {block} is waiting", selection.name()).into());
+        }
+        self.reads.remove(&key);
+        let target = match selection {
+            Selection::Clipboard => 'c',
+            Selection::Primary => 'p',
+        };
+        let reply = format!(
+            "\x1b]52;{target};{}\x07",
+            rusty_base64::encode_standard(&data)
+        );
+        self.input(client, req, block, reply.into_bytes())
+    }
+
+    /// Asks `block`'s lease holder for each clipboard `reads` (C54), when
+    /// it can answer and is not behind on its output; otherwise the read
+    /// goes unanswered. The server never answers one itself.
+    fn ask_clipboard(&mut self, block: BlockId, reads: Vec<Selection>) {
+        let Some(holder) = self.mux.block(block).and_then(|b| b.lease()) else {
+            return;
+        };
+        let ready = self.has(holder, Features::CLIPBOARD)
+            && self
+                .clients
+                .get(&holder)
+                .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT);
+        if !ready {
+            return;
+        }
+        // One read per selection at a time: a program looping on the query
+        // can't flood the holder, and its answer can't arrive late.
+        self.reads
+            .retain(|_, (_, at)| at.elapsed() < CLIPBOARD_WAIT);
+        for selection in reads {
+            let key = (block, selection == Selection::Primary);
+            if self
+                .reads
+                .get(&key)
+                .is_some_and(|(asked, _)| *asked == holder)
+            {
+                continue;
+            }
+            self.reads.insert(key, (holder, Instant::now()));
+            self.send(holder, &Message::ClipboardRead { block, selection });
         }
     }
 
@@ -1390,12 +1971,22 @@ impl State {
         what: &str,
         edit: impl FnOnce(&mut Mux) -> Result<(), rusty_mux_core::Error>,
     ) -> Result<Outcome, Refusal> {
-        self.require(client, Features::LAYOUT_EDIT, what)
-            .and_then(|()| {
-                edit(&mut self.mux)
-                    .map(|()| Outcome::Done(None))
-                    .map_err(Refusal::from)
-            })
+        self.edit_needing(Features::LAYOUT_EDIT, client, what, edit)
+    }
+
+    /// A layout change for a client that negotiated `feature`.
+    fn edit_needing(
+        &mut self,
+        feature: Features,
+        client: ClientId,
+        what: &str,
+        edit: impl FnOnce(&mut Mux) -> Result<(), rusty_mux_core::Error>,
+    ) -> Result<Outcome, Refusal> {
+        self.require(client, feature, what).and_then(|()| {
+            edit(&mut self.mux)
+                .map(|()| Outcome::Done(None))
+                .map_err(Refusal::from)
+        })
     }
 
     /// Sends `signal` to `block`'s program group, for its owner (C76).
@@ -1530,6 +2121,22 @@ impl State {
         if launch.hold {
             self.require(client, Features::HOLD, "a held launch")?;
         }
+        if launch.agent.is_some() {
+            self.require(client, Features::AGENT_META, "a launch naming an agent")?;
+        }
+        if launch.workspace_of.is_some() {
+            self.require(
+                client,
+                Features::LAUNCH_IN_WORKSPACE,
+                "a launch in a block's workspace",
+            )?;
+            if launch.cwd.is_some() {
+                return Err(
+                    "bad_launch(workspace_of): a launch names a cwd or a workspace, not both"
+                        .into(),
+                );
+            }
+        }
         if launch.input == InputMode::OwnerOnly {
             self.require(client, Features::INPUT_GATE, "an owner-only launch")?;
             if !launch.own {
@@ -1537,6 +2144,20 @@ impl State {
             }
         }
         Ok(fds)
+    }
+
+    /// A client's entry in a listing: with its principal, transport and
+    /// whether it can be asked to show a session, which a client without
+    /// [`Features::IDENTITY`] skips.
+    fn client_entry(&self, client: &rusty_mux_core::Client) -> Entry {
+        Entry::Client {
+            client: client.id(),
+            name: client.name().to_owned(),
+            attached: client.attached(),
+            principal: Some(client.principal().clone()),
+            transport: Some(client.transport()),
+            showable: Some(self.has(client.id(), Features::SHOW_SESSION)),
+        }
     }
 
     /// Whether `client` negotiated `feature`.
@@ -1598,6 +2219,28 @@ impl State {
             "terminal.format" => terminal::format(&rt.grid, capture(&named), REPLY_MAX)
                 .ok_or_else(|| format!("{method} reply exceeds {REPLY_MAX} bytes"))?,
             "terminal.history" => history(rt.spool.as_ref(), &rt.grid, &named)?,
+            "terminal.prompts" => terminal::prompts(&rt.grid),
+            "terminal.find" => {
+                let query = match named.iter().find(|(name, _)| *name == "query") {
+                    Some((_, Value::Text(query))) => query,
+                    _ => return Err(format!("{method}: missing query").into()),
+                };
+                let limit = named
+                    .iter()
+                    .find_map(|(name, value)| match value {
+                        Value::Lines(n) if *name == "limit" => Some(*n),
+                        _ => None,
+                    })
+                    .unwrap_or(terminal::FIND_DEFAULT);
+                if query.chars().count() > terminal::FIND_QUERY_MAX {
+                    return Err(format!(
+                        "{method}: query is over {} characters",
+                        terminal::FIND_QUERY_MAX
+                    )
+                    .into());
+                }
+                terminal::find(&rt.grid, query, limit, REPLY_MAX - REPLY_FRAME)
+            }
             "terminal.send-keys" => {
                 self.mux
                     .authorize_input(client, block)
@@ -1621,12 +2264,148 @@ impl State {
             }
             "terminal.pwd" => terminal::pwd(&rt.grid, rt.pid())
                 .ok_or("the program's working directory is unknown")?,
+            "terminal.workspace-list" => {
+                // The same lease rule as `terminal.list-dir` (D316); the
+                // root is the directory the program was launched in, not
+                // where it has since moved (D337).
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let root = rt
+                    .started
+                    .workspace()
+                    .ok_or("the workspace root is unknown after a server restart")?
+                    .clone();
+                let path = named.iter().find_map(|(n, v)| match (*n, v) {
+                    ("path", Value::Text(p)) => Some(p.as_str()),
+                    _ => None,
+                });
+                let path = path.map(str::to_owned);
+                let lister = self.lister.clone();
+                return Ok(Outcome::Blocking {
+                    method: "terminal.workspace-list",
+                    work: Box::new(move || lister(None, path.as_deref(), Some(&root))),
+                });
+            }
+            "terminal.workspace-stat" | "terminal.workspace-touched" => {
+                // `git status` runs the repository's own filters as the
+                // server's account, and an agent's jail does not hold the
+                // server: refused on agent blocks, as upload and download.
+                if found.name == "terminal.workspace-touched" {
+                    rt.refuse_agent("terminal.workspace-touched")?;
+                }
+                // As `terminal.workspace-list`: the lease, and the held
+                // launch directory as the root (D337).
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let root = rt
+                    .started
+                    .workspace()
+                    .ok_or("the workspace root is unknown after a server restart")?
+                    .clone();
+                let path = named.iter().find_map(|(n, v)| match (*n, v) {
+                    ("path", Value::Text(p)) => Some(p.clone()),
+                    _ => None,
+                });
+                let name = found.name;
+                return Ok(Outcome::Blocking {
+                    method: name,
+                    work: Box::new(move || match name {
+                        "terminal.workspace-stat" => {
+                            listing::stat(&root, path.as_deref().unwrap_or(""))
+                        }
+                        _ => listing::touched(&root),
+                    }),
+                });
+            }
+            "terminal.workspace-touched-by" => {
+                // No `git` runs and nothing the agent wrote is executed, so
+                // an agent's block is answered (D381); the lease and the held
+                // launch directory are as for the other workspace calls.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let root = rt
+                    .started
+                    .workspace()
+                    .ok_or("the workspace root is unknown after a server restart")?
+                    .clone();
+                let bases = self.config.git_bases.clone();
+                return Ok(Outcome::Blocking {
+                    method: "terminal.workspace-touched-by",
+                    work: Box::new(move || attribution::touched_by(&root, &bases)),
+                });
+            }
+            "terminal.list-dir" => {
+                // It shows the host's files as the server's account, so it
+                // takes what typing into the block takes: the lease, which
+                // a watch-only grant (C14) never holds.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let base = terminal::pwd(&rt.grid, rt.pid());
+                let path = named.iter().find_map(|(n, v)| match (*n, v) {
+                    ("path", Value::Text(p)) => Some(p.as_str()),
+                    _ => None,
+                });
+                let path = path.map(str::to_owned);
+                let lister = self.lister.clone();
+                return Ok(Outcome::Blocking {
+                    method: "terminal.list-dir",
+                    work: Box::new(move || lister(base.as_deref(), path.as_deref(), None)),
+                });
+            }
+            "terminal.download" => {
+                rt.refuse_agent("terminal.download")?;
+                // It reads any file the server's account can, as list-dir
+                // lists any directory: the lease, which a watch-only grant
+                // (C14) never holds.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let base = terminal::pwd(&rt.grid, rt.pid());
+                let path = named.iter().find_map(|(n, v)| match (*n, v) {
+                    ("path", Value::Text(p)) => Some(p.clone()),
+                    _ => None,
+                });
+                let offset = lines(&named, "offset");
+                // The configured directory, not the opened store's: a store that failed
+                // to open still leaves its directory out of reach.
+                let private = self.config.state_dir.clone();
+                // The config file, the TLS key, the tokens and the allowlist
+                // are as secret as the state directory.
+                let keep = self.config.protected.clone();
+                let path = path.ok_or("terminal.download: missing path")?;
+                return Ok(Outcome::Blocking {
+                    method: "terminal.download",
+                    work: Box::new(move || {
+                        download::read(base.as_deref(), &path, offset, private.as_deref(), &keep)
+                    }),
+                });
+            }
+            "terminal.upload" => {
+                rt.refuse_agent("terminal.upload")?;
+                // It writes to the server's disk, so it takes the lease.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                return Ok(Outcome::Blocking {
+                    method: "terminal.upload",
+                    work: self.upload(block, &named)?,
+                });
+            }
             "terminal.title" => rt.grid.title.clone(),
             "terminal.status" => rt.status.shown().bodies().join("\n"),
             "terminal.process" => {
                 let live = rt.live()?;
                 let pid = live.process.pid().ok_or("the program has exited")?;
                 process::text(&live.pty.processes(pid))
+            }
+            "terminal.ports" => {
+                let live = rt.live()?;
+                let pid = live.process.pid().ok_or("the program has exited")?;
+                ports::text(&ports::listening(pid))
             }
             "terminal.size" => format!("{}x{}", rt.grid.cols, rt.grid.rows),
             "terminal.reset" => {
@@ -1777,8 +2556,20 @@ impl State {
                     name: window.name().to_owned(),
                     layout: window.layout().cloned(),
                     zoomed: window.zoomed(),
-                    focused: window.focused(),
+                    // A client without floats is told of a tile only.
+                    focused: window
+                        .focused()
+                        .filter(|b| {
+                            self.has(client, Features::FLOATS) || !self.floats_on(window.id(), *b)
+                        })
+                        .or_else(|| window.layout().and_then(|l| l.blocks().first().copied())),
                 });
+                if !window.floats().is_empty() && self.has(client, Features::FLOATS) {
+                    entries.push(Entry::Floats {
+                        window: window.id(),
+                        floats: window.floats().to_vec(),
+                    });
+                }
                 for block in window.blocks().iter().filter_map(|b| self.mux.block(*b)) {
                     entries.push(Entry::Block {
                         block: block.id(),
@@ -1801,6 +2592,14 @@ impl State {
                             .get(&block.id())
                             .is_some_and(|rt| rt.live.is_none()),
                     });
+                    if let Some(meta) = self.blocks.get(&block.id()).and_then(|rt| rt.agent.clone())
+                        && self.has(client, Features::AGENT_META)
+                    {
+                        entries.push(Entry::Agent {
+                            block: block.id(),
+                            meta,
+                        });
+                    }
                 }
             }
         }
@@ -1809,7 +2608,7 @@ impl State {
             .get(&client)
             .is_some_and(|f| f.contains(Features::LABELS))
         {
-            entries.extend(self.mux.clients().map(client_entry));
+            entries.extend(self.mux.clients().map(|c| self.client_entry(c)));
         }
         let mut messages: Vec<Message> = entries
             .into_iter()
@@ -1828,7 +2627,7 @@ impl State {
         let messages = [
             Message::Entry {
                 req,
-                entry: client_entry(me),
+                entry: self.client_entry(me),
             },
             Message::Done { req, created: None },
         ];
@@ -1888,6 +2687,32 @@ impl State {
             .session();
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
+        // The program starts in the very directory the workspace holds: the
+        // spawn changes into the held descriptor, not the configured path, so
+        // the two cannot name different directories. Where it can't be held,
+        // the program starts at the path and the workspace stays unknown.
+        let mut spawn = config.clone();
+        let (workspace, cwd) = match launch.workspace_of {
+            // Another block's held directory, by handle (D378): never the
+            // configured path, so where it can't be entered the launch is
+            // refused, not started somewhere else.
+            Some(source) => {
+                let (workspace, cwd) = self.workspace_of(client, source)?;
+                spawn.cwd = workspace
+                    .spawn_cwd()
+                    .ok_or("the workspace cannot be entered here")?
+                    .into();
+                (workspace, cwd)
+            }
+            None => {
+                let mut workspace = listing::Workspace::open(std::path::Path::new(&config.cwd));
+                match workspace.spawn_cwd() {
+                    Some(held) => spawn.cwd = held.into(),
+                    None => workspace = listing::Workspace::default(),
+                }
+                (workspace, config.cwd.to_string_lossy().into_owned())
+            }
+        };
         let started = Started {
             shell: launch.program.is_none(),
             read_only: false,
@@ -1897,14 +2722,15 @@ impl State {
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect(),
-            cwd: config.cwd.to_string_lossy().into_owned(),
+            cwd,
+            workspace,
         };
         let rt = self.start(Start {
             block,
             session,
             window,
             size,
-            config: &config,
+            config: &spawn,
             started,
             owned: launch.own,
             env: launch.env.as_deref(),
@@ -1923,8 +2749,35 @@ impl State {
         );
         let mut rt = rt.screened(shared, grid, parser);
         rt.hold = launch.hold;
+        rt.launched = true;
+        rt.custom = launch.env.is_some() || launch.fds > 0 || launch.own;
+        rt.agent = launch.agent.clone();
         self.adopt(block, rt);
         Ok(Outcome::Done(Some(block.uuid())))
+    }
+
+    /// The held workspace of `source` and its last known directory, for a
+    /// launch that starts there (D378). As `terminal.workspace-list`: the
+    /// input lease on `source`, and a root that is known. Refused on an
+    /// agent's block, whose jail does not hold the server (D372).
+    fn workspace_of(
+        &self,
+        client: ClientId,
+        source: BlockId,
+    ) -> Result<(listing::Workspace, String), Refusal> {
+        self.mux
+            .authorize_input(client, source)
+            .map_err(Refusal::from)?;
+        let rt = self
+            .blocks
+            .get(&source)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(source))?;
+        rt.refuse_agent("a launch in a block's workspace")?;
+        let workspace = rt
+            .started
+            .workspace()
+            .ok_or("the workspace root is unknown after a server restart")?;
+        Ok((workspace.clone(), rt.started.cwd.clone()))
     }
 
     /// Holds `rt` as `block`'s, spooling the history its grid evicts
@@ -1975,6 +2828,302 @@ impl State {
             echo,
             started,
         })
+    }
+
+    /// `terminal.rerun` (D338): starts again the command a held block (not yet
+    /// a restored one) was started with, in the block, under the lease. The screen
+    /// stays and a line says when. Never done on its own (D72), and not for
+    /// a block launched with its own environment, descriptors or owner.
+    fn rerun(
+        &mut self,
+        shared: &Shared,
+        client: ClientId,
+        block: BlockId,
+    ) -> Result<Outcome, Refusal> {
+        const METHOD: &str = "terminal.rerun";
+        if self.stopping {
+            return Err(String::from("the server is stopping").into());
+        }
+        self.mux
+            .authorize_input(client, block)
+            .map_err(Refusal::from)?;
+        let rt = self
+            .blocks
+            .get(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        if rt.released {
+            return Err(format!("{METHOD}: the block's program was released to its owner").into());
+        }
+        if rt.live.is_some() {
+            return Err(format!("{METHOD}: the block's program is still running").into());
+        }
+        if let Some(id) = &rt.replay {
+            return Err(format!(
+                "{METHOD}: the block replays archive record {id} and has no program to run again"
+            )
+            .into());
+        }
+        // A restored block does not say who launched it, so an agent's
+        // cannot be told from a command's: refused until provenance is kept.
+        if !rt.launched {
+            return Err(format!(
+                "{METHOD}: the block was restored after a restart, and what launched it \
+                 is not known"
+            )
+            .into());
+        }
+        // Not the last run's reaping, nor its exit still to be announced:
+        // a late one would read as the new run's.
+        if !rt.finished {
+            return Err(format!("{METHOD}: the block's last run has not finished ending").into());
+        }
+        // Not on the launcher's word: what the launch passed is what decides.
+        if rt.custom || rt.agent.is_some() {
+            return Err(format!(
+                "{METHOD}: a block launched with its own environment, descriptors or \
+                 owner (an agent's, say) is re-run through its launcher"
+            )
+            .into());
+        }
+        let target = self
+            .mux
+            .block(block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        let (window, size, owned) = (target.window(), target.size(), target.owner().is_some());
+        let session = self
+            .mux
+            .window(window)
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
+            .session();
+        // What it was started as, even a default shell: a config reloaded
+        // since would otherwise start something else. It starts where its
+        // shell last reported being (OSC 7, D375) while that is still a
+        // local directory; else in the directory it was launched in, the
+        // one the workspace explorer shows (D337): the held descriptor when
+        // there is one, which survives a rename of the path, else the
+        // launch path, which must still be a directory.
+        let reported = terminal::reported_dir(&rt.grid);
+        let held = rt
+            .started
+            .workspace
+            .spawn_cwd()
+            .filter(|_| reported.is_none());
+        let launch = Launch {
+            program: Some(Program {
+                command: rt.started.program.clone(),
+                args: rt.started.args.clone(),
+            }),
+            cwd: reported
+                .map(|d| d.to_string_lossy().into_owned())
+                .or_else(|| {
+                    Some(rt.started.cwd.clone()).filter(|d| held.is_none() && !d.is_empty())
+                }),
+            ..Launch::default()
+        };
+        let mut config = launched(&self.config, &launch)?;
+        if let Some(held) = held {
+            config.cwd = held.into();
+        }
+        let started = Started {
+            read_only: false,
+            ..rt.started.clone()
+        };
+        let program = self.start(Start {
+            block,
+            session,
+            window,
+            size,
+            config: &config,
+            started,
+            owned,
+            env: None,
+            fds: Vec::new(),
+        })?;
+        // CAN first, so a sequence the old program left unfinished ends.
+        let mark = format!("\x18\r\n\x1b[2m-- re-run at {} --\x1b[0m\r\n", utc_clock());
+        self.inject(block, mark.as_bytes());
+        if let Some(rt) = self.blocks.get_mut(&block) {
+            program.revive(shared, rt);
+        }
+        Ok(Outcome::Done(None))
+    }
+
+    /// `archive-block` (C84): saves a block whose program is gone, then
+    /// closes it, for whoever may close it. The record is written first, so
+    /// a failed write leaves the block as it was.
+    fn archive_block(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        card: Option<String>,
+        label: Option<String>,
+        why: Option<String>,
+    ) -> Result<Outcome, Refusal> {
+        let (card, label, why) = (
+            card.unwrap_or_default(),
+            label.unwrap_or_default(),
+            why.unwrap_or_default(),
+        );
+        for (name, text) in [("card", &card), ("label", &label), ("why", &why)] {
+            archive::check_text(name, text).map_err(|e| format!("archive-block: {e}"))?;
+        }
+        let state = self
+            .store
+            .as_ref()
+            .map(|store| store.dir().to_path_buf())
+            .ok_or("archive-block: this server keeps no state directory")?;
+        self.mux
+            .authorize_close(client, block)
+            .map_err(Refusal::from)?;
+        let rt = self
+            .blocks
+            .get(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        if rt.live.is_some() || rt.released || rt.reaping {
+            return Err("archive-block: the block's program is still running".into());
+        }
+        if let Some(id) = &rt.replay {
+            return Err(
+                format!("archive-block: the block replays record {id}, already archived").into(),
+            );
+        }
+        let transcript = transcript(rt)?;
+        let by = self
+            .mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_owned());
+        let when = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let id = format!(
+            "{when:012}-{}",
+            block.to_string().get(..8).unwrap_or_default()
+        );
+        let exit = match rt.exit {
+            Some(ExitStatus::Code(n)) => format!("code:{n}"),
+            Some(ExitStatus::Signal(n)) => format!("signal:{n}"),
+            None => "unknown".to_owned(),
+        };
+        let record = archive::Record {
+            id: &id,
+            when,
+            exit: &exit,
+            card: &card,
+            label: &label,
+            why: &why,
+            by: &by,
+            block: &block.to_string(),
+            program: &one_line(&rt.started.program)
+                .chars()
+                .take(256)
+                .collect::<String>(),
+            sensitive: archive::sensitive(&transcript),
+        };
+        archive::write(&state, &record, &transcript)
+            .map_err(|e| format!("archive-block: writing the record: {e}"))?;
+        self.mux.close_block(block).map_err(Refusal::from)?;
+        Ok(Outcome::Done(None))
+    }
+
+    /// The state directory, for a client that may read the archive: the
+    /// server's own account, or any client of a server one account uses.
+    fn archive_dir(&self, client: ClientId, what: &str) -> Result<PathBuf, Refusal> {
+        let asker = self.mux.client(client).ok_or("unknown client")?.principal();
+        if self.account.as_ref().is_some_and(|a| a.id() != asker.id()) {
+            return Err(
+                format!("{what}: only the server's own account may read the archive").into(),
+            );
+        }
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| format!("{what}: this server keeps no state directory"))?;
+        Ok(store.dir().to_path_buf())
+    }
+
+    fn archive_list(
+        &self,
+        client: ClientId,
+        req: u64,
+        card: Option<String>,
+        before: Option<String>,
+    ) -> Result<Outcome, Refusal> {
+        let dir = self.archive_dir(client, "archive-list")?;
+        let text = archive::list(&dir, card.as_deref(), before.as_deref())
+            .map_err(|e| format!("archive-list: reading the archive: {e}"))?;
+        reply("archive-list", &[Message::Text { req, text }])
+    }
+
+    fn archive_show(&self, client: ClientId, req: u64, id: String) -> Result<Outcome, Refusal> {
+        let dir = self.archive_dir(client, "archive-show")?;
+        let text = archive::show(&dir, &id).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("archive-show: no record {id}"),
+            _ => format!("archive-show: reading the record: {e}"),
+        })?;
+        reply("archive-show", &[Message::Text { req, text }])
+    }
+
+    /// `archive-replay` (C84 slice 2): record `id` reopened as a new held
+    /// block of `window` with no program, its transcript as screen and
+    /// scrollback. No spool: the record is its history. A `sensitive`
+    /// record is refused on a server other accounts share, whose guests a
+    /// share could show the block to, now or later (Nano, D391).
+    fn archive_replay(
+        &mut self,
+        client: ClientId,
+        window: WindowId,
+        size: Size,
+        id: &str,
+    ) -> Result<Outcome, Refusal> {
+        const WHAT: &str = "archive-replay";
+        if self.stopping {
+            return Err(String::from("the server is stopping").into());
+        }
+        validate_size(size)?;
+        let dir = self.archive_dir(client, WHAT)?;
+        self.mux
+            .window(window)
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?;
+        let record = archive::show(&dir, id).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
+            _ => format!("{WHAT}: reading the record: {e}"),
+        })?;
+        let (header, transcript) =
+            archive::split(&record).ok_or_else(|| format!("{WHAT}: record {id} is damaged"))?;
+        if archive::is_sensitive(header) && self.mux.is_shared() {
+            return Err(format!(
+                "{WHAT}: record {id} is marked sensitive and this server is shared with other accounts"
+            )
+            .into());
+        }
+        let (grid, parser) = fresh_screen(
+            crate::checkpoint::grid(size),
+            self.config.grapheme_clustering,
+        );
+        let started = Started {
+            shell: false,
+            read_only: true,
+            program: REPLAY_PROGRAM.to_owned(),
+            args: vec![id.to_owned()],
+            cwd: String::new(),
+            workspace: listing::Workspace::default(),
+        };
+        let mut rt = BlockRt::read_only(grid, parser, started);
+        rt.parser
+            .advance(&mut rt.grid, &archive::screen_bytes(transcript));
+        drop(rt.parser.take_responses());
+        rt.stop_history();
+        rt.hold = true;
+        rt.replay = Some(id.to_owned());
+        let block = BlockId::from_uuid(Uuid::new_v4());
+        self.mux.add_block(block, window, size)?;
+        self.blocks.insert(block, rt);
+        in_step(
+            "replay name",
+            self.mux
+                .rename(EntityId::Block(block), format!("replay {id}")),
+        );
+        Ok(Outcome::Done(Some(block.uuid())))
     }
 
     /// Where a block's program is, for `rusty-mux-ctl` run inside it.
@@ -2368,6 +3517,7 @@ impl State {
         for selection in terminal::take_clipboard(&mut rt.grid) {
             in_step("clipboard", self.mux.note_clipboard(block, selection));
         }
+        let reads = terminal::take_clipboard_reads(&mut rt.grid);
         // What a terminal host would relay, such as the bell; clients
         // already have the raw output.
         rt.grid.take_host_out();
@@ -2382,6 +3532,11 @@ impl State {
                 .into_iter()
                 .for_each(|c| self.send_frame(c, frame.clone())),
             Err(err) => eprintln!("rusty-mux-server: encoding output of block {block}: {err}"),
+        }
+        // After the output, so a holder has the bytes (an OSC 52 set before
+        // the query) before it is asked.
+        if !reads.is_empty() {
+            self.ask_clipboard(block, reads);
         }
         self.flush();
         replies
@@ -2425,11 +3580,40 @@ impl State {
     fn check_processes(&mut self) {
         self.mux.expire_grants(now_ms());
         let blocks: Vec<BlockId> = self.blocks.keys().copied().collect();
+        let ports = self.ports_due();
+        self.check_forwards();
         for block in blocks {
             self.check_process(block, true);
             self.check_echo(block);
+            if ports {
+                self.check_ports(block);
+            }
         }
         self.flush();
+    }
+
+    /// Whether this poll reads the listening ports: every [`PORTS_EVERY`]th
+    /// one, and only when a client could be told of a change.
+    fn ports_due(&mut self) -> bool {
+        self.ports_tick = (self.ports_tick + 1) % PORTS_EVERY;
+        self.ports_tick == 0 && self.features.values().any(|f| f.contains(Features::PORTS))
+    }
+
+    /// Announces the block's listening ports if they differ from the last
+    /// announcement.
+    fn check_ports(&mut self, block: BlockId) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        let Some(pid) = rt.live.as_ref().and_then(|l| l.process.pid()) else {
+            return;
+        };
+        let now = ports::text(&ports::listening(pid));
+        if now == rt.ports {
+            return;
+        }
+        rt.ports = now;
+        in_step("ports", self.mux.note_ports(block));
     }
 
     /// The block's output ended: stop serving its PTY, without aborting the
@@ -2445,6 +3629,7 @@ impl State {
             rt.started.read_only = true;
             rt.unsaved = true;
             live.pty.release();
+            rt.reaping = true;
             return Some(live.process);
         }
         self.blocks.remove(&block).and_then(|rt| rt.release(false))
@@ -2454,10 +3639,17 @@ impl State {
     /// block, unless a client closed it while the program was reaped or it
     /// is held (C78).
     fn exited(&mut self, block: BlockId, status: Option<ExitStatus>) {
+        if let Some(rt) = self.blocks.get_mut(&block) {
+            rt.finished = true;
+        }
         if let Some(status) = status
             && self.mux.note_exit(block, status).is_err()
         {
             return;
+        }
+        if let Some(rt) = self.blocks.get_mut(&block) {
+            rt.exit = status;
+            rt.reaping = false;
         }
         let held = self.blocks.get(&block).is_some_and(|rt| rt.hold);
         if held {
@@ -2532,11 +3724,65 @@ impl State {
         self.flush();
     }
 
+    /// `terminal.upload`: one chunk of a file into `block`'s upload folder.
+    fn upload(&self, block: BlockId, named: &[(&str, Value)]) -> Result<Blocking, Refusal> {
+        let text = |param| {
+            named.iter().find_map(|(n, v)| match v {
+                Value::Text(t) if *n == param => Some(t.clone()),
+                _ => None,
+            })
+        };
+        let data = named.iter().find_map(|(n, v)| match v {
+            Value::Bytes(b) if *n == "data" => Some(b.as_slice()),
+            _ => None,
+        });
+        // Before a copy is made or a shared slot is taken.
+        if data.is_some_and(|d| d.len() > upload::CHUNK_MAX) {
+            return Err(format!(
+                "terminal.upload: a chunk is at most {} bytes",
+                upload::CHUNK_MAX
+            )
+            .into());
+        }
+        let data = data.map(<[u8]>::to_vec);
+        let done = named
+            .iter()
+            .any(|(n, v)| *n == "done" && matches!(v, Value::Flag(true)));
+        let (Some(name), Some(data)) = (text("name"), data) else {
+            return Err("terminal.upload: missing name or data".to_owned().into());
+        };
+        let offset = u64::from(lines(named, "offset"));
+        let store = self.store.clone().ok_or(
+            "terminal.upload: the server keeps no state directory to put files in".to_owned(),
+        )?;
+        let slot = Arc::clone(self.uploads.borrow_mut().entry(block).or_default());
+        let deadline = Instant::now() + listing::DEADLINE;
+        // The disk work runs off the event loop, like a listing, and one
+        // block's transfers take turns.
+        Ok(Box::new(move || {
+            let dir = store.upload_path(block);
+            slot.run(&dir, deadline, || {
+                let dir = store.upload_dir(block).map_err(|e| e.to_string())?;
+                Ok(match upload::receive(&dir, &name, offset, &data, done)? {
+                    upload::Received::Partial(n) => n.to_string(),
+                    upload::Received::Done(path) => path.display().to_string(),
+                })
+            })
+        }))
+    }
+
     /// Deletes closed `block`'s spool by its path, whether or not a handle
     /// to it is left. A stopping server closes no block, so keeps them all.
     fn forget_history(&self, block: BlockId) {
         if let Some(Err(e)) = self.store.as_ref().map(|s| s.remove_spool(block)) {
             eprintln!("rusty-mux-server: removing block {block}'s history: {e}");
+        }
+        let slot = self.uploads.borrow_mut().remove(&block);
+        match (slot, self.store.as_ref()) {
+            // Transfers in flight end first; the slot clears the folder.
+            (Some(slot), Some(store)) => slot.close(store.upload_path(block)),
+            (None, Some(store)) => upload::discard(store.upload_path(block)),
+            _ => {}
         }
     }
 
@@ -2569,6 +3815,7 @@ impl State {
                         self.mux
                             .client(**c)
                             .is_some_and(|client| receives(**f, client.principal(), &event))
+                            && !self.focus_unseen(**f, &event)
                     })
                     .map(|(c, f)| (*c, f.contains(Features::EVENT_SEQ)))
                     .collect();
@@ -2631,6 +3878,20 @@ fn passed_fds(want: u8, passed: Passed) -> Result<Vec<Fd>, Refusal> {
     Ok(fds)
 }
 
+/// The time of day in UTC, as `HH:MM:SS UTC`, for a line shown in a block.
+fn utc_clock() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let day = secs % 86_400;
+    format!(
+        "{:02}:{:02}:{:02} UTC",
+        day / 3600,
+        day % 3600 / 60,
+        day % 60
+    )
+}
+
 /// The server's `config` with what `launch` asks for instead. A relative
 /// working directory would depend on where the server started, so it is
 /// refused, as is one that is not a directory.
@@ -2666,11 +3927,13 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         | Event::ProgressChanged { .. }
         | Event::Notification { .. } => Features::PROGRAM_EVENTS,
         Event::ProcessChanged { .. } => Features::PROCESS,
+        Event::PortsChanged { .. } => Features::PORTS,
         Event::SessionRenamed { .. }
         | Event::WindowRenamed { .. }
         | Event::BlockRenamed { .. }
         | Event::ClientRenamed { .. } => Features::LABELS,
         Event::LayoutChanged { .. } => Features::LAYOUT,
+        Event::FloatsChanged { .. } => Features::FLOATS,
         Event::ClientConnectionChanged { .. } => Features::IDENTITY,
         Event::ClipboardWritten { .. } | Event::StatusRemoved { .. } => {
             Features::MORE_PROGRAM_EVENTS
@@ -2711,18 +3974,6 @@ pub(crate) fn fresh_screen(mut grid: Grid, clustering: bool) -> (Grid, AnsiParse
 #[cfg(test)]
 pub(crate) fn test_owner() -> Principal {
     Principal::unix(1000, Some("tester".into())).expect("valid")
-}
-
-/// A client's entry in a listing: with its principal and transport, which
-/// a client without [`Features::IDENTITY`] skips.
-fn client_entry(client: &rusty_mux_core::Client) -> Entry {
-    Entry::Client {
-        client: client.id(),
-        name: client.name().to_owned(),
-        attached: client.attached(),
-        principal: Some(client.principal().clone()),
-        transport: Some(client.transport()),
-    }
 }
 
 /// Reports a model call that fails only if the server's state and the
@@ -2810,7 +4061,16 @@ enum Outcome {
     /// Answered later, by the task the request started; resolves once it
     /// has.
     Later(oneshot::Receiver<()>),
+    /// A read of the host's files (`terminal.list-dir`,
+    /// `terminal.download`), to run off this thread; its text is the reply.
+    Blocking {
+        method: &'static str,
+        work: Blocking,
+    },
 }
+
+/// What a [`Outcome::Blocking`] runs.
+type Blocking = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
 /// The line count `param` holds, 0 when left out.
 fn lines(named: &[(&str, Value)], param: &str) -> u32 {
@@ -2842,6 +4102,59 @@ fn capture(named: &[(&str, Value)]) -> terminal::Capture {
 
 /// `terminal.history`: the spooled lines `named` asks for, as
 /// `terminal.format` would show them in `grid`, the block's.
+/// `rt`'s history past its scrollback and its screen, as one text, or why
+/// it is too long to archive.
+fn transcript(rt: &BlockRt) -> Result<String, Refusal> {
+    let capture = terminal::Capture {
+        history: u32::MAX,
+        trim: true,
+        unwrap: false,
+        vt: false,
+    };
+    let past = match &rt.spool {
+        Some(spool) => {
+            // One read gives at most READ_MAX lines; a longer history
+            // would be archived short, and the block deleted with the rest.
+            if spool.lines() > spool::READ_MAX {
+                return Err(format!(
+                    "archive-block: the history is over {} lines, more than one archive record keeps",
+                    spool::READ_MAX
+                )
+                .into());
+            }
+            let read = spool
+                .read(0, spool.lines())
+                .map_err(|e| format!("archive-block: reading the history: {e}"))?;
+            format_history(&read, &rt.grid, capture, archive::MAX_TRANSCRIPT)
+                .map_err(|_| "archive-block: the transcript is too long to archive")?
+        }
+        // Spooling stopped (a write failed): what it kept is still on disk,
+        // and closing the block would delete it unarchived.
+        None => {
+            return Err(
+                "archive-block: the block's history is not being kept, so it cannot be archived whole"
+                    .into(),
+            );
+        }
+    };
+    let screen = terminal::format(&rt.grid, capture, archive::MAX_TRANSCRIPT)
+        .ok_or("archive-block: the transcript is too long to archive")?;
+    if past.is_empty() {
+        return Ok(screen);
+    }
+    if past.len() + screen.len() >= archive::MAX_TRANSCRIPT {
+        return Err("archive-block: the transcript is too long to archive".into());
+    }
+    Ok(format!("{past}\n{screen}"))
+}
+
+/// `text` with anything that would break a header line made a space.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 fn history(spool: Option<&Spool>, grid: &Grid, named: &[(&str, Value)]) -> Result<String, Refusal> {
     let spool = spool.ok_or(
         "no history is kept past this block's scrollback: the server keeps no state, \
@@ -3036,6 +4349,8 @@ mod regression {
                     cwd: "/".into(),
                     console_host: ConsoleHost::default(),
                     state_dir: None,
+                    protected: Default::default(),
+                    git_bases: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -3066,6 +4381,8 @@ mod regression {
                 cwd: "/".into(),
                 console_host: ConsoleHost::default(),
                 state_dir: None,
+                protected: Default::default(),
+                git_bases: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -3223,6 +4540,131 @@ mod regression {
         });
     }
 
+    /// A window is never asked by a client of another account (C64): not
+    /// by name, and not as one of "every other window".
+    #[test]
+    fn show_session_never_reaches_another_principal() {
+        runtime().block_on(async {
+            let (shared, asker, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let session = state.mux.create_session("t").unwrap();
+            let features = Features::CHECKPOINT_V6.union(Features::SHOW_SESSION);
+            state.features.insert(asker, features);
+            let stranger = Principal::unix(1001, Some("other".into())).unwrap();
+            let (out, _theirs_inbox, _) = outbox();
+            let theirs = state.connect(out, stranger, Transport::Socket, features, None, None);
+            let (out, _mine_inbox, _) = outbox();
+            let mine = state.connect(out, test_owner(), Transport::Socket, features, None, None);
+
+            let queued = |state: &State, id: ClientId| state.clients[&id].queued();
+            let (theirs_before, mine_before) = (queued(&state, theirs), queued(&state, mine));
+            // By name: refused, and nothing is sent.
+            let named = state.show_session(asker, session, ShowTo::Client(theirs));
+            assert!(named.is_err());
+            assert_eq!(queued(&state, theirs), theirs_before);
+            // To every other window: done, and only the same account hears.
+            assert!(state.show_session(asker, session, ShowTo::Others).is_ok());
+            assert_eq!(
+                queued(&state, theirs),
+                theirs_before,
+                "the stranger heard it"
+            );
+            assert!(
+                queued(&state, mine) > mine_before,
+                "the same account did not"
+            );
+        });
+    }
+
+    /// A shared server restored from its store is still shared: the
+    /// restored mux keeps the lease and attach rules (C26) and refuses a
+    /// sensitive replay (D391).
+    #[test]
+    fn a_shared_server_stays_shared_after_a_restore() {
+        runtime().block_on(async {
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-mux-shared-restore-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let config = || Config {
+                program: "/bin/sh".into(),
+                args: vec![],
+                cwd: "/".into(),
+                console_host: ConsoleHost::default(),
+                state_dir: Some(dir.clone()),
+                protected: Default::default(),
+                git_bases: Default::default(),
+                grapheme_clustering: false,
+                config_file: None,
+            };
+            let first = State::shared(config(), None);
+            first.borrow_mut().restore(&first);
+            {
+                let mut state = first.borrow_mut();
+                let session = state.mux.create_session("s").unwrap();
+                state.mux.create_window(session, "w").unwrap();
+                state.save_now();
+            }
+            drop(first);
+            let second = State::shared(config(), None);
+            second.borrow_mut().share_leases(test_owner());
+            second.borrow_mut().restore(&second);
+            {
+                let state = second.borrow();
+                assert_eq!(state.mux.sessions().count(), 1, "restored");
+                assert!(state.mux.is_shared(), "still shared after a restore");
+            }
+            drop(second);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A record marked sensitive is not replayed on a server other
+    /// accounts share (Nano, D391); an unmarked one is.
+    #[test]
+    fn a_sensitive_record_is_not_replayed_on_a_shared_server() {
+        runtime().block_on(async {
+            let (shared, account, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-mux-replay-shared-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            state.store = Some(Store::open(dir.clone()).expect("store"));
+            for (id, sensitive) in [
+                ("000000000001-aaaaaaaa", true),
+                ("000000000002-bbbbbbbb", false),
+            ] {
+                let record = archive::Record {
+                    id,
+                    when: 1,
+                    exit: "code:0",
+                    card: "",
+                    label: "",
+                    why: "",
+                    by: "",
+                    block: "",
+                    program: "sh",
+                    sensitive,
+                };
+                archive::write(&dir, &record, "REPLAYED").expect("record");
+            }
+            state.share_leases(test_owner());
+            let window = state.mux.block(block).expect("block").window();
+            let size = Size::new(80, 24).expect("size");
+            let refused = state
+                .archive_replay(account, window, size, "000000000001-aaaaaaaa")
+                .err()
+                .map(|r| r.reason);
+            assert!(
+                refused.as_deref().is_some_and(|r| r.contains("sensitive")),
+                "{refused:?}"
+            );
+            let replayed = state.archive_replay(account, window, size, "000000000002-bbbbbbbb");
+            assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
     /// An open block of a shared server whose creator is not connected has
     /// no one to ask: that is unreachable, not "takes input from anyone".
     #[test]
@@ -3335,16 +4777,85 @@ mod regression {
         });
     }
 
+    /// A listing reads off the server's thread (C08): while the filesystem
+    /// stalls, another client is answered, and the stalled one is answered
+    /// once the read returns. One more than the gate allows is refused.
+    #[test]
+    fn a_stalled_listing_holds_up_no_other_client() {
+        runtime().block_on(async {
+            let (shared, _account, block, _inbox) = fixture();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let wait = std::sync::Mutex::new(wait);
+            shared.borrow_mut().lister = std::sync::Arc::new(move |_, _, _| {
+                wait.lock()
+                    .map_err(|e| e.to_string())?
+                    .recv()
+                    .map_err(|e| e.to_string())?;
+                Ok("/stalled\nd\tsub".into())
+            });
+            let features = Features::EVENT_SEQ
+                .union(Features::CHECKPOINT_V6)
+                .union(Features::BLOCK_CALL)
+                .union(Features::DIR_LISTING);
+            let (out, mut inbox, _) = outbox();
+            let client = shared.borrow_mut().connect(
+                out,
+                test_owner(),
+                Transport::Socket,
+                features,
+                None,
+                None,
+            );
+            {
+                let mut state = shared.borrow_mut();
+                state.mux.attach(client, block).unwrap();
+                state.mux.acquire_lease(client, block).unwrap();
+            }
+            let (other, mut others) = reload_client(&shared);
+            let call = |req| Message::BlockCall {
+                req,
+                block,
+                method: "terminal.list-dir".into(),
+                args: vec![("path".into(), Value::Text("/".into()))],
+            };
+            let Some(Pending::Reload(done)) = State::request(&shared, client, call(1)) else {
+                panic!("the connection must wait for the listing");
+            };
+            State::request(&shared, other, Message::Sync { req: 2 });
+            assert!(matches!(
+                reply_to(&mut others, 2).await,
+                Message::Done { .. }
+            ));
+            go.send(()).unwrap();
+            let answer = loop {
+                let frame = inbox.next().await.expect("a reply");
+                let message = rusty_mux_proto::decode(&frame).unwrap().unwrap().0;
+                if matches!(
+                    message,
+                    Message::Text { req: 1, .. } | Message::Failed { req: 1, .. }
+                ) {
+                    break message;
+                }
+            };
+            assert!(
+                matches!(&answer, Message::Text { text, .. } if text.starts_with("/stalled")),
+                "{answer:?}"
+            );
+            done.await.expect("finished");
+        });
+    }
+
     /// A watch-only client may read a block but not write its status (C14).
     #[test]
-    fn a_watcher_may_not_report_status() {
+    fn a_watcher_may_not_report_status_or_list_a_directory() {
         runtime().block_on(async {
             let (shared, account, block, _inbox) = fixture();
             let mut state = shared.borrow_mut();
             state.share_leases(test_owner());
             let features = Features::CHECKPOINT_V6
                 .union(Features::BLOCK_CALL)
-                .union(Features::AGENT_STATUS);
+                .union(Features::AGENT_STATUS)
+                .union(Features::DIR_LISTING);
             let guest_principal = Principal::unix(1001, Some("other".into())).unwrap();
             let (out, _guest_inbox, _) = outbox();
             let guest = state.connect(
@@ -3375,6 +4886,16 @@ mod regression {
                 refused.as_deref().is_some_and(|r| r.contains("lease")),
                 "{refused:?}"
             );
+            // Nor may it list the host's directories.
+            state.mux.attach(guest, block).unwrap();
+            let refused = state
+                .block_call(guest, 2, block, "terminal.list-dir", Vec::new())
+                .err()
+                .map(|r| r.reason);
+            assert!(
+                refused.as_deref().is_some_and(|r| r.contains("lease")),
+                "{refused:?}"
+            );
         });
     }
 
@@ -3399,7 +4920,13 @@ mod regression {
                 None,
                 None,
             );
-            for method in ["terminal.format", "terminal.history", "terminal.title"] {
+            for method in [
+                "terminal.format",
+                "terminal.history",
+                "terminal.title",
+                "terminal.prompts",
+                "terminal.find",
+            ] {
                 let refused = state
                     .block_call(guest, 1, block, method, Vec::new())
                     .err()
@@ -3711,6 +5238,8 @@ mod regression {
             cwd: "/".into(),
             console_host: ConsoleHost::default(),
             state_dir: None,
+            protected: Default::default(),
+            git_bases: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -4054,6 +5583,8 @@ mod regression {
                     cwd: "/".into(),
                     console_host: ConsoleHost::default(),
                     state_dir: None,
+                    protected: Default::default(),
+                    git_bases: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4131,6 +5662,7 @@ mod regression {
             program: "sh".into(),
             args: vec![],
             cwd: "/".into(),
+            workspace: Default::default(),
         };
         BlockRt::read_only(grid, AnsiParser::new(), started)
     }

@@ -484,6 +484,8 @@ dependencies = [
  "cel",
  "http",
  "regex",
+ "rusty_codec",
+ "rusty_hex",
  "rusty_hyper",
  "rusty_json",
  "rusty_log",
@@ -491,6 +493,7 @@ dependencies = [
  "rusty_mcp_middleware",
  "rusty_mcp_server",
  "rusty_prost",
+ "rusty_rsa",
  "rusty_serve",
  "rusty_tokio",
  "rusty_tonic",
@@ -2175,9 +2178,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -2725,9 +2728,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -3400,7 +3403,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "sha2 0.11.0",
  "subtle",
@@ -3852,9 +3855,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -5527,21 +5530,6 @@ dependencies = [
 
 [[package]]
 name = "jsonwebtoken"
-version = "9.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
-dependencies = [
- "base64 0.22.1",
- "js-sys",
- "pem",
- "ring",
- "serde",
- "serde_json",
- "simple_asn1",
-]
-
-[[package]]
-name = "jsonwebtoken"
 version = "10.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eba32bfb4ffdeaca3e34431072faf01745c9b26d25504aa7a6cf5684334fc4fc"
@@ -5646,6 +5634,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 dependencies = [
  "spin",
+]
+
+[[package]]
+name = "lel_e2e"
+version = "0.1.0"
+dependencies = [
+ "agentgateway",
+ "agentgateway-config",
+ "anyhow",
+ "fs4 0.13.1",
+ "orch-token",
+ "rusty_axum",
+ "rusty_hyper",
+ "rusty_mcp_client_native",
+ "rusty_mcp_middleware",
+ "rusty_mcp_server",
+ "rusty_orch",
+ "rusty_request",
+ "rusty_tokio",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "lel_treegen"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
 ]
 
 [[package]]
@@ -7137,8 +7156,12 @@ dependencies = [
  "orch-cli",
  "orch-core",
  "orch-dispatch",
+ "orch-lens",
+ "platform",
+ "platform-linux",
  "rusty_atomic_file",
  "rusty_bbp",
+ "rusty_json",
  "rusty_serde",
 ]
 
@@ -7188,6 +7211,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "orch-fs-shell"
+version = "0.1.0"
+dependencies = [
+ "rusty_mcp_server",
+]
+
+[[package]]
 name = "orch-jail"
 version = "0.1.0"
 dependencies = [
@@ -7233,8 +7263,19 @@ dependencies = [
  "orch-core",
  "orch-dispatch",
  "orch-lens",
+ "rusty_bbp",
  "rusty_multimodal_db_engine",
  "serde",
+]
+
+[[package]]
+name = "orch-token"
+version = "0.1.0"
+dependencies = [
+ "jsonwebtoken 11.0.0",
+ "rusty_hex",
+ "rusty_rsa",
+ "serde_json",
 ]
 
 [[package]]
@@ -7740,7 +7781,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "thiserror 1.0.69",
 ]
@@ -7774,7 +7815,7 @@ dependencies = [
 
 [[package]]
 name = "platform-bsd"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "libc",
  "platform",
@@ -7784,7 +7825,7 @@ dependencies = [
 
 [[package]]
 name = "platform-linux"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "libc",
  "platform",
@@ -7797,7 +7838,7 @@ dependencies = [
 
 [[package]]
 name = "platform-mock"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "platform",
  "platform-parity",
@@ -7805,14 +7846,14 @@ dependencies = [
 
 [[package]]
 name = "platform-parity"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "platform",
 ]
 
 [[package]]
 name = "platform-windows"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "platform",
  "platform-mock",
@@ -9444,7 +9485,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures-util",
- "jsonwebtoken 9.3.1",
+ "jsonwebtoken 11.0.0",
  "reqwest 0.13.4",
  "ring",
  "rmcp",
@@ -10389,6 +10430,7 @@ dependencies = [
  "proptest",
  "rusty_atomic_file",
  "rusty_base64",
+ "rusty_crdt",
  "rusty_diff",
  "rusty_rsa",
  "rusty_serde",
@@ -10402,6 +10444,7 @@ dependencies = [
  "rusty_bbp",
  "rusty_codec",
  "rusty_libc",
+ "rusty_pk",
  "rusty_rand",
  "rusty_sandbox",
  "rusty_serde",
@@ -10523,6 +10566,7 @@ name = "rusty_erosion"
 version = "0.1.0"
 dependencies = [
  "tree-sitter",
+ "tree-sitter-python",
  "tree-sitter-rust",
 ]
 
@@ -10607,6 +10651,25 @@ version = "0.1.0"
 [[package]]
 name = "rusty_font"
 version = "0.1.0"
+
+[[package]]
+name = "rusty_fuse"
+version = "0.1.0"
+
+[[package]]
+name = "rusty_fuse_conformance"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse",
+]
+
+[[package]]
+name = "rusty_fuse_passthrough"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse",
+ "rusty_fuse_conformance",
+]
 
 [[package]]
 name = "rusty_git"
@@ -10882,9 +10945,11 @@ dependencies = [
  "rusty_mcp_server",
  "rusty_oauth",
  "rusty_oauth_server",
+ "rusty_pk",
  "rusty_rand",
  "rusty_request",
  "rusty_serve",
+ "rusty_sqlite",
  "rusty_tokio",
  "schemars 1.2.2",
  "serde",
@@ -11039,6 +11104,7 @@ dependencies = [
  "rusty_base64",
  "rusty_conhost",
  "rusty_crypto_key",
+ "rusty_git",
  "rusty_http",
  "rusty_libc",
  "rusty_multimodal_db_engine",
@@ -11052,6 +11118,7 @@ dependencies = [
  "rusty_tls",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_win32",
  "serde",
  "serde_json",
  "ts-hub",
@@ -11112,10 +11179,9 @@ dependencies = [
  "rusty_http",
  "rusty_json",
  "rusty_oauth",
+ "rusty_percent",
  "rusty_rand",
  "rusty_serve",
- "rusty_url",
- "serde",
  "tempfile",
 ]
 
@@ -11140,14 +11206,22 @@ dependencies = [
  "orch-codex",
  "orch-core",
  "orch-dispatch",
+ "orch-jail",
  "orch-lens",
  "orch-ollama",
  "orch-openai",
  "orch-store",
+ "orch-token",
+ "platform",
+ "platform-linux",
  "rusty_atomic_file",
+ "rusty_base64",
  "rusty_bbp",
+ "rusty_codec",
+ "rusty_confined_fs",
  "rusty_http",
  "rusty_json",
+ "rusty_libc",
  "rusty_rand",
  "rusty_sandbox",
  "rusty_serde",
@@ -11373,6 +11447,7 @@ dependencies = [
  "rusty_font",
  "rusty_gpu",
  "rusty_gui",
+ "rusty_json",
  "rusty_regx",
  "rusty_sha1",
  "rusty_term_core",
@@ -14330,6 +14405,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 
 [[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14875,9 +14960,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

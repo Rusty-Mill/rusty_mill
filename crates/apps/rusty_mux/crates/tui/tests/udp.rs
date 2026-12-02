@@ -54,6 +54,8 @@ fn udp_server() -> (PathBuf, SocketAddr) {
                 cwd: "/".into(),
                 console_host: ConsoleHost::default(),
                 state_dir: None,
+                protected: Default::default(),
+                git_bases: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
             };

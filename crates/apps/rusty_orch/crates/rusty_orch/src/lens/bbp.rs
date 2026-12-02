@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use orch_lens::card::Card;
 use orch_lens::context::{Line, MAX_LINES};
 use orch_lens::round::{Board, PostError};
+use orch_lens::taint::Taints;
 use orch_lens::{LensConfig, Post};
 use rusty_bbp::{
     ArtId, ArtifactKind, ArtifactPayload, ArtifactRecord, Body, ClaimBody, ClaimStatus, ClaimView,
@@ -241,6 +242,23 @@ pub struct Session<R> {
     /// This run's id: with `posted`, it names each logical post.
     run: String,
     posted: u64,
+    /// What lenses' posts were tainted to (#598), applied to every card
+    /// and line this session builds: the run's table, plus `sensitive`
+    /// for every lens post it has no entry for (D139).
+    taints: Taints,
+    /// The run's taint table as last given.
+    given: Taints,
+    /// Every message read, by who posted it.
+    authors: BTreeMap<MsgId, String>,
+    /// Each claim's refs, as posted (#1456: Survey's line and base refs).
+    refs: BTreeMap<MsgId, Vec<Ref>>,
+    /// The lens principals: the configured ones (lens ids and the
+    /// alien's) as of the last read, and those the run's state has jobs for.
+    lenses: BTreeSet<String>,
+    history: BTreeSet<String>,
+    /// Follow every domain, for a seat that is not a configured lens (the
+    /// #1318 builder).
+    every: bool,
 }
 
 /// A fresh run id, so a later run's posts never replay an earlier run's.
@@ -262,7 +280,59 @@ impl<R: Rpc> Session<R> {
             views: BTreeMap::new(),
             rev: Rev(0),
             brief: None,
+            taints: Taints::default(),
+            given: Taints::default(),
+            authors: BTreeMap::new(),
+            refs: BTreeMap::new(),
+            lenses: BTreeSet::new(),
+            history: BTreeSet::new(),
+            every: false,
         }
+    }
+
+    /// Follow every domain whatever the config's lenses say: the builder's
+    /// seat is not a lens, yet must see the claim it builds.
+    pub fn follow_every_domain(mut self) -> Self {
+        self.every = true;
+        self
+    }
+
+    /// Use `taints` for the cards and lines built from now on. A tainted
+    /// post raises its card, and the card's line, to at least its class.
+    pub fn taint(&mut self, taints: &Taints, lenses: &BTreeSet<String>) {
+        self.given = taints.clone();
+        self.history = lenses.clone();
+        self.fail_closed();
+    }
+
+    /// The given table, with every lens post it has no entry for read as
+    /// `sensitive` (D139): a post whose answer was lost, or that landed
+    /// just before a crash, has an unknown id and so no entry. Never saved,
+    /// so a post whose entry lands later reads at its real class. A lens
+    /// principal is a configured one, or any author of a post the table
+    /// has an entry for, or one the run's state has jobs for, so a lens
+    /// since removed or renamed still counts.
+    fn fail_closed(&mut self) {
+        let tainted = self
+            .authors
+            .iter()
+            .filter(|(id, _)| self.given.of(**id).is_some())
+            .map(|(_, who)| who);
+        let lenses: BTreeSet<&String> = self
+            .lenses
+            .iter()
+            .chain(&self.history)
+            .chain(tainted)
+            .collect();
+        let mut taints = self.given.clone();
+        let unknown = self
+            .authors
+            .iter()
+            .filter(|(id, who)| lenses.contains(who) && self.given.of(**id).is_none());
+        for (id, _) in unknown {
+            taints.raise(*id, orch_lens::DataClass::Sensitive);
+        }
+        self.taints = taints;
     }
 
     fn ask(&mut self, tool: &str, args: Value) -> Result<Response, String> {
@@ -275,7 +345,7 @@ impl<R: Rpc> Session<R> {
     /// next time rather than missed.
     pub fn refresh(&mut self, config: &LensConfig) -> Result<(), String> {
         let rev = self.refresh_card()?;
-        self.read_new()?;
+        self.read_new(config)?;
         let domains = self.domains(config);
         if domains.is_empty() {
             self.rev = rev;
@@ -290,7 +360,24 @@ impl<R: Rpc> Session<R> {
         ]);
         match self.ask("claims_delta", args)? {
             Response::Claims(views) => {
+                // A candidate that answers a question does not mark the
+                // question changed, so the delta leaves the question's view
+                // with the candidates it had; and `attack_ready` needs two.
+                // Re-read each question the seat already follows (D148).
+                let stale: BTreeSet<MsgId> = views
+                    .iter()
+                    .filter_map(|v| self.claims.get(&v.id).and_then(|b| b.answers))
+                    .filter(|q| self.views.contains_key(q) && views.iter().all(|v| v.id != *q))
+                    .collect();
                 self.views.extend(views.into_iter().map(|v| (v.id, v)));
+                for q in stale {
+                    match self.ask("claim_card", map(vec![("claim", q.0.into())]))? {
+                        Response::Claims(fresh) => {
+                            self.views.extend(fresh.into_iter().map(|v| (v.id, v)));
+                        }
+                        other => return Err(format!("claim_card answered {other:?}")),
+                    }
+                }
             }
             other => return Err(format!("claims_delta answered {other:?}")),
         }
@@ -299,7 +386,14 @@ impl<R: Rpc> Session<R> {
     }
 
     /// Read every message after the cursor, a page at a time.
-    fn read_new(&mut self) -> Result<(), String> {
+    fn read_new(&mut self, config: &LensConfig) -> Result<(), String> {
+        self.lenses = config
+            .lenses
+            .iter()
+            .map(|l| l.id.clone())
+            .chain(config.alien.iter().map(|a| a.id.clone()))
+            .chain(config.survey.iter().map(|s| s.id.clone()))
+            .collect();
         loop {
             let mut args = vec![("limit", PAGE.into())];
             if let Some(c) = self.cursor {
@@ -314,12 +408,15 @@ impl<R: Rpc> Session<R> {
                 return Err("read answered something else".to_owned());
             };
             for m in messages {
+                self.authors.insert(m.id, m.from.0.clone());
                 if let Body::Claim(b) = m.draft.body {
                     self.claims.insert(m.id, b);
+                    self.refs.insert(m.id, m.draft.refs);
                 }
             }
             self.cursor = next.or(self.cursor);
             if !more {
+                self.fail_closed();
                 return Ok(());
             }
         }
@@ -330,6 +427,7 @@ impl<R: Rpc> Session<R> {
     fn domains(&self, config: &LensConfig) -> BTreeSet<String> {
         let every = ["*".to_owned()];
         let follows: &[String] = match config.lens(&self.lens) {
+            _ if self.every => &every,
             Some(lens) => &lens.domains,
             None if config.alien.as_ref().is_some_and(|a| a.id == self.lens) => &every,
             None => return BTreeSet::new(),
@@ -348,14 +446,69 @@ impl<R: Rpc> Session<R> {
             .values()
             .filter_map(|v| {
                 let body = self.claims.get(&v.id)?;
-                Some(Card::from_view(v, body, config))
+                let mut card = Card::from_view(v, body, config);
+                self.taints.apply(&mut card);
+                Some(card)
             })
             .collect()
+    }
+
+    /// The refs of every claim `author` posted, as of the last refresh.
+    pub fn claim_refs_by(&self, author: &str) -> Vec<&Ref> {
+        self.refs
+            .iter()
+            .filter(|(id, _)| self.authors.get(*id).is_some_and(|a| a == author))
+            .flat_map(|(_, refs)| refs)
+            .collect()
+    }
+
+    /// The task revision this session's view is current to.
+    pub fn rev(&self) -> u64 {
+        self.rev.0
     }
 
     /// The task's brief as of the last refresh.
     pub fn brief_id(&self) -> Option<ArtId> {
         self.brief
+    }
+
+    /// Store `diff` and a candidate on `base` for `claim` (#1318 S5, D188):
+    /// a diff artifact, then the candidate naming it, which submits a run
+    /// and debits the claim. Each call's op id is `op` with `-diff` or
+    /// `-candidate`, so a call whose answer was lost is sent once more and
+    /// BBP replays it if the first one landed.
+    pub fn put_candidate(
+        &mut self,
+        op: &str,
+        base: &str,
+        diff: &str,
+        claim: MsgId,
+    ) -> Result<ArtId, String> {
+        let diff = self.store(map(vec![
+            ("op", format!("{op}-diff").into()),
+            ("kind", "diff".into()),
+            ("body", diff.into()),
+        ]))?;
+        self.store(map(vec![
+            ("op", format!("{op}-candidate").into()),
+            ("kind", "candidate".into()),
+            ("base", base.into()),
+            ("diffs", Value::Seq(vec![diff.0.into()])),
+            ("claim", claim.0.into()),
+        ]))
+    }
+
+    /// One `put_artifact`, retried once on a lost answer.
+    fn store(&mut self, args: Value) -> Result<ArtId, String> {
+        const TOOL: &str = "put_artifact";
+        let reply = match self.rpc.call(TOOL, args.clone()) {
+            Err(CallError::Lost(_)) => self.rpc.call(TOOL, args),
+            first => first,
+        };
+        match answer(reply, TOOL)? {
+            Response::Stored(id) => Ok(id),
+            other => Err(format!("{TOOL} answered {other:?}")),
+        }
     }
 
     /// The task brief's text: the intent every lens prefix starts with.
@@ -468,10 +621,25 @@ impl<R: Rpc> Session<R> {
                 .iter()
                 .map(|d| config.domain_class(d))
                 .max()
-                .unwrap_or(orch_lens::DataClass::Internal);
+                .unwrap_or(orch_lens::DataClass::Internal)
+                .max(self.tainted(id, config));
             out.extend(line.map(|text| Line { text, class }));
         }
         Ok(out)
+    }
+}
+
+impl<R: Rpc> Session<R> {
+    /// The class claim `id`'s taint lifts its line to: its card's, taints
+    /// applied, or the claim's own taint when its body is not read.
+    fn tainted(&self, id: MsgId, config: &LensConfig) -> orch_lens::DataClass {
+        let card = self.views.get(&id).zip(self.claims.get(&id)).map(|(v, b)| {
+            let mut card = Card::from_view(v, b, config);
+            self.taints.apply(&mut card);
+            card.class
+        });
+        card.or_else(|| self.taints.of(id))
+            .unwrap_or(orch_lens::DataClass::Public)
     }
 }
 
@@ -907,6 +1075,24 @@ mod tests {
     }
 
     #[test]
+    fn the_builder_seat_follows_every_domain() {
+        let fake = Fake::default()
+            .on("task_card", task_card(5))
+            .on("read", read(vec![claim(7)], false))
+            .on(
+                "claims_delta",
+                Response::Claims(vec![view(7, ClaimStatus::Open, &[])]),
+            );
+        let mut s = Session::new("claude-builder", fake, "r1").follow_every_domain();
+        s.refresh(&config()).expect("refresh");
+        assert_eq!(
+            word(s.rpc.args("claims_delta")[0], "domains"),
+            r#"["dedup"]"#
+        );
+        assert_eq!(s.cards(&config()).len(), 1);
+    }
+
+    #[test]
     fn refresh_reads_new_pages_then_the_delta_and_builds_cards() {
         let fake = Fake::default()
             .on("task_card", task_card(5))
@@ -943,6 +1129,76 @@ mod tests {
             r#"["dedup"]"#,
             "* is every domain seen"
         );
+    }
+
+    /// A candidate that answers a question does not mark the question changed,
+    /// so the delta omits it and its cached view keeps no candidates; the seat
+    /// must re-read the question, or `attack_ready` never sees two candidates.
+    #[test]
+    fn a_new_candidate_makes_the_seat_re_read_its_question() {
+        fn question(id: u64) -> Message {
+            msg(
+                id,
+                MessageKind::Claim,
+                Body::Claim(ClaimBody {
+                    text: "How should sweep decide?".to_owned(),
+                    domains: vec!["dedup".to_owned()],
+                    deps: vec![],
+                    answers: None,
+                    supersedes: None,
+                    stakes: Stakes::Low,
+                    reversible: true,
+                }),
+            )
+        }
+        fn candidate(id: u64, answers: u64) -> Message {
+            msg(
+                id,
+                MessageKind::Claim,
+                Body::Claim(ClaimBody {
+                    text: format!("candidate {id}"),
+                    domains: vec!["dedup".to_owned()],
+                    deps: vec![],
+                    answers: Some(MsgId(answers)),
+                    supersedes: None,
+                    stakes: Stakes::Low,
+                    reversible: true,
+                }),
+            )
+        }
+        let with = |ids: &[u64]| {
+            let mut v = view(1, ClaimStatus::Open, &[]);
+            v.candidates = ids.iter().map(|i| MsgId(*i)).collect();
+            v
+        };
+        let fake = Fake::default()
+            .on("task_card", task_card(5))
+            .on("read", read(vec![question(1)], false))
+            .on("claims_delta", Response::Claims(vec![with(&[])]))
+            .on("task_card", task_card(9))
+            .on("read", read(vec![candidate(2, 1), candidate(3, 1)], false))
+            // The delta carries the two candidates and not the question.
+            .on(
+                "claims_delta",
+                Response::Claims(vec![
+                    view(2, ClaimStatus::Open, &[]),
+                    view(3, ClaimStatus::Open, &[]),
+                ]),
+            )
+            .on("claim_card", Response::Claims(vec![with(&[2, 3])]));
+        let cfg = config();
+        let mut s = Session::new("adversary", fake, "r1");
+        s.refresh(&cfg).expect("first");
+        s.refresh(&cfg).expect("second");
+        let asked = s.rpc.args("claim_card");
+        assert_eq!(asked.len(), 1, "one re-read, for the question only");
+        assert_eq!(word(asked[0], "claim"), "1");
+        let cards = s.cards(&cfg);
+        let q = cards
+            .iter()
+            .find(|c| c.id == MsgId(1))
+            .expect("question card");
+        assert_eq!(q.candidates, [MsgId(2), MsgId(3)]);
     }
 
     #[test]
@@ -1002,6 +1258,106 @@ mod tests {
         let mut s = Session::new("adversary", Fake::default().on("task_card", rej), "r1");
         let err = s.refresh(&config()).expect_err("rejected");
         assert!(err.contains("reassigned"), "{err}");
+    }
+
+    #[test]
+    fn tainted_claims_raise_their_cards_and_lines() {
+        // Only lens posts are tainted: 7 is the adversary's, 8 a human's.
+        let by_lens = Message {
+            from: PrincipalId("adversary".to_owned()),
+            ..claim(7)
+        };
+        let fake = Fake::default()
+            .on("task_card", task_card(5))
+            .on("read", read(vec![by_lens, claim(8)], false))
+            .on(
+                "claims_delta",
+                Response::Claims(vec![
+                    view(7, ClaimStatus::Accepted, &[]),
+                    view(8, ClaimStatus::Accepted, &[]),
+                ]),
+            )
+            .on("claim_line", Response::Line(Some("msg:8".to_owned())))
+            .on("claim_line", Response::Line(Some("msg:7".to_owned())));
+        let cfg = config();
+        let mut s = Session::new("adversary", fake, "r1");
+        s.refresh(&cfg).expect("refresh");
+        s.taint(
+            &Taints::from_entries([(7, orch_lens::DataClass::Sensitive)]),
+            &BTreeSet::new(),
+        );
+        let classes: Vec<_> = s.cards(&cfg).iter().map(|c| (c.id.0, c.class)).collect();
+        assert_eq!(classes[0], (7, orch_lens::DataClass::Sensitive));
+        assert!(classes[1].1 < orch_lens::DataClass::Sensitive);
+        let lines = s.lines(&cfg).expect("lines");
+        let by_text: Vec<_> = lines.iter().map(|l| (l.text.as_str(), l.class)).collect();
+        assert_eq!(by_text[1], ("msg:7", orch_lens::DataClass::Sensitive));
+        assert!(by_text[0].1 < orch_lens::DataClass::Sensitive);
+    }
+
+    /// D139: a lens's post with no taint entry, such as one whose answer
+    /// was lost, reads as sensitive, in this session and in any later one.
+    /// A post with an entry keeps its class; a human's post is unaffected.
+    #[test]
+    fn a_lens_post_without_a_taint_entry_reads_as_sensitive() {
+        let from = |id: u64, who: &str| Message {
+            from: PrincipalId(who.to_owned()),
+            ..claim(id)
+        };
+        let cfg = config();
+        let session = || {
+            let fake = Fake::default()
+                .on("task_card", task_card(5))
+                .on(
+                    "read",
+                    read(
+                        vec![
+                            from(7, "adversary"),
+                            from(8, "adversary"),
+                            from(9, "nano"),
+                            from(10, "retired"),
+                            from(11, "retired"),
+                            from(12, "gone"),
+                        ],
+                        false,
+                    ),
+                )
+                .on(
+                    "claims_delta",
+                    Response::Claims(vec![
+                        view(7, ClaimStatus::Open, &[]),
+                        view(8, ClaimStatus::Open, &[]),
+                        view(9, ClaimStatus::Open, &[]),
+                        view(10, ClaimStatus::Open, &[]),
+                        view(11, ClaimStatus::Open, &[]),
+                        view(12, ClaimStatus::Open, &[]),
+                    ]),
+                );
+            let mut s = Session::new("adversary", fake, "r1");
+            s.refresh(&cfg).expect("refresh");
+            s
+        };
+        let class = |s: &Session<Fake>| -> Vec<_> {
+            s.cards(&cfg).iter().map(|c| (c.id.0, c.class)).collect()
+        };
+        let internal = orch_lens::DataClass::Internal;
+        let sensitive = orch_lens::DataClass::Sensitive;
+        // Before any table is given, and after a reload with only 8's entry.
+        assert_eq!(class(&session())[..2], [(7, sensitive), (8, sensitive)]);
+        let mut s = session();
+        let history = BTreeSet::from(["gone".to_owned()]);
+        s.taint(
+            &Taints::from_entries([(8, internal), (10, internal)]),
+            &history,
+        );
+        let got = class(&s);
+        assert_eq!(got[..2], [(7, sensitive), (8, internal)], "{got:?}");
+        assert!(got[2].1 < sensitive, "a human's post: {got:?}");
+        // "retired" is no longer configured, but its tainted post 10 marks
+        // it as a lens, so its entry-less post 11 still reads sensitive.
+        assert_eq!(got[3..5], [(10, internal), (11, sensitive)], "{got:?}");
+        // "gone" posted nothing tainted, but the run's state has its jobs.
+        assert_eq!(got[5], (12, sensitive), "{got:?}");
     }
 
     #[test]
@@ -1183,7 +1539,10 @@ mod tests {
             .save_lens_review("b", &job(lost.posted.clone(), lost.unsure))
             .expect("save");
         // Restart: the abandoned job reruns and its new post is answered.
-        let mut store = orch_store::Store::open(&d).expect("reopen");
+        let mut store = crate::test_lock::retry_locked(|| {
+            orch_store::Store::open(&d).map_err(|e| e.to_string())
+        })
+        .expect("reopen");
         store
             .save_lens_review("b", &job(vec![MsgId(43)], false))
             .expect("rerun");
@@ -1638,5 +1997,37 @@ done
             Some(r#""lens-r1-1""#)
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_candidate_is_its_diff_then_the_candidate_with_stable_ops() {
+        let rpc = Fake::default()
+            .on("put_artifact", Response::Stored(ArtId(40)))
+            .fail("put_artifact", "timeout")
+            .on("put_artifact", Response::Stored(ArtId(41)));
+        let mut s = Session::new("claude-builder", rpc, "r");
+        let got = s.put_candidate("builder-7-1", &"a".repeat(40), "--- a\n+++ b\n", MsgId(7));
+        assert_eq!(got, Ok(ArtId(41)));
+        let calls = s.rpc.args("put_artifact");
+        assert_eq!(calls.len(), 3, "the lost candidate is sent once more");
+        assert_eq!(calls[0]["op"], Value::from("builder-7-1-diff"));
+        assert_eq!(calls[0]["kind"], Value::from("diff"));
+        assert_eq!(calls[1], calls[2]);
+        assert_eq!(calls[1]["op"], Value::from("builder-7-1-candidate"));
+        assert_eq!(calls[1]["diffs"], Value::Seq(vec![40u64.into()]));
+        assert_eq!(calls[1]["claim"], Value::from(7u64));
+
+        let rpc = Fake::default().refuse(
+            "put_artifact",
+            rusty_bbp::Rejection::new(Code::ProtectedPath, "tests/x.rs"),
+        );
+        let mut s = Session::new("claude-builder", rpc, "r");
+        let err = s.put_candidate("op", "b", "d", MsgId(7)).unwrap_err();
+        assert!(err.contains("ProtectedPath"), "{err}");
+        assert_eq!(
+            s.rpc.args("put_artifact").len(),
+            1,
+            "a refusal is not retried"
+        );
     }
 }

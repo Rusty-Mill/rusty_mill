@@ -59,9 +59,15 @@ ts-types = { workspace = true }
 ts-hub = { workspace = true, optional = true }
 platform-linux = { workspace = true }
 rusty_libc = { workspace = true }
+# `terminal.workspace-touched-by` (D381, D382): `HEAD`'s tree, the index and
+# object ids read as data, so no `git` runs on an agent's tree.
+rusty_git = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 platform-windows = { workspace = true }
+# `terminal.download`: the opened handle's final path and file index (the one
+# `unsafe` of the download path, in src/download_win.rs; owner-approved, #1586).
+rusty_win32 = { workspace = true }
 # `RUSTY_CONSOLE_HOST=own`: our own console host instead of ConPTY. Links
 # rusty_term_core without `l13`, as the line above for the server's grids.
 rusty_conhost = { workspace = true }

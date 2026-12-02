@@ -249,7 +249,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertEqual(outputs["ci_only"], "false")
         self.assertEqual(outputs["packages"], "")
         self.assertEqual(outputs["shards"], "[1,2,3]")
-        self.assertEqual(json.loads(outputs["components"]), [{"component": "workspace", "packages": ""}])
+        self.assertEqual(json.loads(outputs["components"]), [{"component": "workspace", "packages": "", "native": "true"}])
         self.assertTrue(all(outputs[key] == "true" for key in SPECIALIZED_KEYS))
 
     def test_event_entrypoint_handles_manual_and_unusable_bases(self) -> None:
@@ -784,7 +784,7 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         self.assertNotIn("    if:", deny)
         self.assertNotIn("    concurrency:", deny)
         self.assertNotIn("continue-on-error", deny)
-        self.assertIn("cargo deny --workspace check", deny)
+        self.assertIn("cargo deny --locked --workspace check", deny)
         self.assertTrue((REPO / "deny.toml").is_file())
 
     def test_cargo_shear_runs_every_event_and_is_non_blocking(self) -> None:

@@ -5,8 +5,10 @@
 use std::fmt::Write as _;
 
 use rusty_mux_client::style::Style;
-use rusty_mux_core::{BlockId, Rect, Size};
-use rusty_term_core::{ATTR_UNDERLINE, AnsiParser, Cell, Grid, WIDE_TRAILER};
+use rusty_mux_core::{BlockId, FloatRect, Rect, Size};
+use rusty_term_core::{
+    ATTR_REVERSE, ATTR_UNDERLINE, AnsiParser, Cell, Grid, WIDE_TRAILER, char_width,
+};
 
 use crate::keys::Dir;
 use crate::predict::Overlay;
@@ -60,6 +62,116 @@ pub struct View<'a> {
     pub rect: Rect,
     pub grid: Option<&'a Grid>,
     pub overlay: Option<Overlay>,
+    /// A float, drawn over the tiles in a border with its header row.
+    pub float: bool,
+}
+
+/// The least a float's box is, border included: a header row, a grid row
+/// and the bottom border (D90).
+const FLOAT_MIN: (u16, u16) = (12, 4);
+
+/// Where a float at `at` shows its block's grid on a screen of `area`: its
+/// box (see [`FloatRect::cells`], at least [`FLOAT_MIN`] and inside the
+/// screen) less the one-cell border. `None` when the screen is too small
+/// for a float.
+pub fn float_inner(at: FloatRect, area: Size) -> Option<Rect> {
+    if area.cols() < FLOAT_MIN.0 || area.rows() < FLOAT_MIN.1 {
+        return None;
+    }
+    let outer = at.cells(area);
+    let (cols, rows) = (
+        outer.size.cols().max(FLOAT_MIN.0),
+        outer.size.rows().max(FLOAT_MIN.1),
+    );
+    let x = outer.x.min(area.cols() - cols);
+    let y = outer.y.min(area.rows() - rows);
+    let size = Size::new(cols - 2, rows - 2).ok()?;
+    Some(Rect {
+        x: x + 1,
+        y: y + 1,
+        size,
+    })
+}
+
+/// Whether `(x, y)` is in `inner` or its border ring.
+fn ringed(inner: Rect, x: u16, y: u16) -> bool {
+    let (x, y) = (u32::from(x), u32::from(y));
+    let (left, top) = (u32::from(inner.x), u32::from(inner.y));
+    let (right, bottom) = (
+        left + u32::from(inner.size.cols()),
+        top + u32::from(inner.size.rows()),
+    );
+    x + 1 >= left && x <= right && y + 1 >= top && y <= bottom
+}
+
+/// The float glyph and word its header row shows, so a float is never told
+/// by colour alone (D89).
+const FLOAT_TITLE: &str = " ◇ float ";
+
+/// Blanks `rect`, so a float is opaque over what it covers where its grid
+/// is smaller or has not arrived.
+fn clear(frame: &mut Frame, rect: Rect) {
+    for y in rect.y..rect.y + rect.size.rows() {
+        for x in rect.x..rect.x + rect.size.cols() {
+            let i = frame.index(x, y);
+            frame.cells[i] = Glyph::blank();
+        }
+    }
+}
+
+/// Draws the border ring around `inner`: rounded, the header row on top
+/// (D90), in [`FOCUS`] when `focused`. The ring is marked covered so no
+/// divider is drawn over it.
+fn border(frame: &mut Frame, covered: &mut [bool], inner: Rect, focused: bool) {
+    let (right, bottom) = (inner.x + inner.size.cols(), inner.y + inner.size.rows());
+    // The ring needs a cell on every side: a rect from a layout that is not
+    // a float's own (see `float_inner`) is left unbordered.
+    if inner.x == 0 || inner.y == 0 || right >= frame.area.cols() || bottom >= frame.area.rows() {
+        return;
+    }
+    let (left, top) = (inner.x - 1, inner.y - 1);
+    // A wide glyph the ring cuts leaves a half cell outside it: blanked.
+    for y in top..=bottom {
+        let trailer = |x: u16| x < frame.area.cols() && frame.cells[frame.index(x, y)].trailer;
+        let mut blank = Vec::new();
+        if left > 0 && trailer(left) {
+            blank.push(left - 1);
+        }
+        if trailer(right + 1) {
+            blank.push(right + 1);
+        }
+        for x in blank {
+            let i = frame.index(x, y);
+            frame.cells[i] = Glyph::blank();
+        }
+    }
+    let plain = Style::of(&Cell::blank());
+    let style = match focused {
+        true => Style { fg: FOCUS, ..plain },
+        false => plain,
+    };
+    let mut title = FLOAT_TITLE.chars();
+    for y in top..=bottom {
+        for x in left..=right {
+            let edge_x = x == left || x == right;
+            let edge_y = y == top || y == bottom;
+            if !edge_x && !edge_y {
+                continue;
+            }
+            let ch = match (edge_x, edge_y, y == top, x == left) {
+                (true, true, true, true) => '╭',
+                (true, true, true, false) => '╮',
+                (true, true, false, true) => '╰',
+                (true, true, false, false) => '╯',
+                (true, false, ..) => '│',
+                (false, true, true, _) if x > left && x < right => title.next().unwrap_or('─'),
+                _ => '─',
+            };
+            let i = frame.index(x, y);
+            frame.cells[i] = Glyph::plain(ch, style);
+            covered[i] = true;
+        }
+    }
 }
 
 impl Frame {
@@ -70,6 +182,79 @@ impl Frame {
     fn row(&self, y: u16) -> &[Glyph] {
         let start = self.index(0, y);
         &self.cells[start..start + usize::from(self.area.cols())]
+    }
+
+    /// Marks `len` cells of `rect`'s row `y` from column `x` as a find
+    /// match: reversed, and underlined too when it is the active one.
+    pub fn mark(&mut self, rect: Rect, (x, y): (usize, usize), len: usize, active: bool) {
+        let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
+        if y >= rows {
+            return;
+        }
+        for dx in x..(x + len).min(cols) {
+            // Both fit in u16: they are below the rect's size.
+            let i = self.index(rect.x + dx as u16, rect.y + y as u16);
+            let attrs = &mut self.cells[i].style.attrs;
+            *attrs |= ATTR_REVERSE | if active { ATTR_UNDERLINE } else { 0 };
+        }
+    }
+
+    /// Covers `rect` with `lines`, one per row from the top, the first
+    /// reversed as a title; rows past the lines are blank. A wide character
+    /// takes a leader and a trailer cell, and one that would not fit in the
+    /// row's last cell leaves a blank; zero-width ones are left out. The
+    /// cursor goes to the top left.
+    pub fn panel(&mut self, rect: Rect, lines: &[String]) {
+        let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
+        for dy in 0..rows {
+            let mut style = Style::of(&Cell::blank());
+            if dy == 0 {
+                style.attrs |= ATTR_REVERSE;
+            }
+            let mut chars = lines.get(dy).map(|l| l.chars()).into_iter().flatten();
+            let mut dx = 0;
+            while dx < cols {
+                let ch = chars.next().unwrap_or(' ');
+                let (glyph, wide) = match char_width(ch) {
+                    0 => continue,
+                    2 if dx + 1 < cols => (Glyph::plain(ch, style), true),
+                    2 => (Glyph::plain(' ', style), false),
+                    _ => (Glyph::plain(ch, style), false),
+                };
+                // Both fit in u16: they are below the rect's size.
+                let i = self.index(rect.x + dx as u16, rect.y + dy as u16);
+                self.cells[i] = glyph;
+                dx += 1;
+                if wide {
+                    let mut trailer = Glyph::plain(' ', style);
+                    trailer.trailer = true;
+                    self.cells[i + 1] = trailer;
+                    dx += 1;
+                }
+            }
+        }
+        self.cursor = Some((rect.x, rect.y));
+    }
+
+    /// Draws `text` reversed over the last row of `rect`, which the block
+    /// shows beneath it; the cursor goes there.
+    pub fn bar(&mut self, rect: Rect, text: &str) {
+        let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
+        if rows == 0 {
+            return;
+        }
+        let y = rect.y + (rows - 1) as u16;
+        let mut chars = text.chars();
+        for dx in 0..cols {
+            let ch = chars.next().unwrap_or(' ');
+            let mut glyph = Glyph::plain(ch, Style::of(&Cell::blank()));
+            glyph.style.attrs |= ATTR_REVERSE;
+            // Both fit in u16: they are below the rect's size.
+            let i = self.index(rect.x + dx as u16, y);
+            self.cells[i] = glyph;
+        }
+        let end = text.chars().count().min(cols.saturating_sub(1));
+        self.cursor = Some((rect.x + end as u16, y));
     }
 
     /// The cursor colour this frame gave the terminal, if any.
@@ -111,16 +296,29 @@ pub fn compose(area: Size, views: &[View<'_>], focused: BlockId) -> Frame {
                 covered[frame.index(x + dx, y + dy)] = true;
             }
         }
+        if view.float {
+            border(&mut frame, &mut covered, view.rect, view.block == focused);
+            clear(&mut frame, view.rect);
+        }
         if let Some(grid) = view.grid {
             draw(&mut frame, view.rect, grid);
-            let ahead =
-                (view.overlay.as_ref()).and_then(|o| predict(&mut frame, view.rect, grid, o));
+            // A prediction sits at the live cursor: never over history.
+            let overlay = view.overlay.as_ref().filter(|_| grid.view_offset == 0);
+            let ahead = overlay.and_then(|o| predict(&mut frame, view.rect, grid, o));
             if view.block == focused {
                 // Shown only where the grid shows it, after the predictions.
                 let shown = cursor(view.rect, grid);
                 frame.cursor = shown.and(ahead).or(shown);
                 frame.cursor_colour = chosen_cursor(grid);
             }
+        }
+    }
+    // A float drawn over the focused tile hides its cursor.
+    if let Some((cx, cy)) = frame.cursor {
+        let mut above = views.iter().skip_while(|v| v.block != focused).skip(1);
+        let under = above.any(|v| v.float && ringed(v.rect, cx, cy));
+        if under {
+            frame.cursor = None;
         }
     }
     // A window showing no block is blank, not one big divider.
@@ -136,14 +334,16 @@ pub fn compose(area: Size, views: &[View<'_>], focused: BlockId) -> Frame {
 fn draw(frame: &mut Frame, rect: Rect, grid: &Grid) {
     let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
     for y in 0..rows.min(grid.rows) {
-        let cells: Vec<Cell> = grid.row_cells(y).take(cols).collect();
+        // Scrolled into history, the viewport shows it above the live rows.
+        let all: Vec<Cell> = match grid.view_offset {
+            0 => grid.row_cells(y).collect(),
+            _ => (0..grid.cols).map(|x| grid.viewport_cell(x, y)).collect(),
+        };
+        let cells = &all[..all.len().min(cols)];
         for (x, cell) in cells.iter().enumerate() {
             let wide_cut = x + 1 == cols
                 && cells.len() == cols
-                && grid
-                    .row_cells(y)
-                    .nth(cols)
-                    .is_some_and(|c| c.flags & WIDE_TRAILER != 0);
+                && all.get(cols).is_some_and(|c| c.flags & WIDE_TRAILER != 0);
             let glyph = match wide_cut {
                 true => Glyph::plain(' ', Style::of(cell)),
                 false => Glyph {
@@ -201,7 +401,8 @@ fn cursor(rect: Rect, grid: &Grid) -> Option<(u16, u16)> {
     let (cx, cy) = grid.cursor;
     let inside = cx < usize::from(rect.size.cols()) && cy < usize::from(rect.size.rows());
     // Both fit in u16: they are below the rect's size.
-    (grid.cursor_visible && inside).then(|| (rect.x + cx as u16, rect.y + cy as u16))
+    (grid.cursor_visible && grid.view_offset == 0 && inside)
+        .then(|| (rect.x + cx as u16, rect.y + cy as u16))
 }
 
 /// Box-drawing lines over every cell no view covers, joined where they
@@ -490,6 +691,7 @@ mod tests {
                 rect,
                 grid: Some(grid),
                 overlay: None,
+                float: false,
             })
             .collect();
         let frame = compose(size(9, 5), &views, id(2));
@@ -505,6 +707,87 @@ mod tests {
     }
 
     #[test]
+    fn a_block_scrolled_to_a_prompt_shows_its_history_and_no_cursor() {
+        let mut g = Grid::new(4, 2);
+        let input = "\x1b]133;A\x07one\r\n\x1b]133;A\x07two\r\n\x1b]133;A\x07tri";
+        AnsiParser::new().advance(&mut g, input.as_bytes());
+        assert!(g.scroll_to_prev_prompt());
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            size: size(4, 2),
+        };
+        let views = [View {
+            float: false,
+            block: id(1),
+            rect,
+            grid: Some(&g),
+            overlay: None,
+        }];
+        let frame = compose(size(4, 2), &views, id(1));
+        assert_eq!(text(&frame, 0), "one ");
+        assert_eq!(text(&frame, 1), "two ");
+        assert_eq!(frame.cursor, None);
+    }
+
+    #[test]
+    fn no_prediction_is_drawn_over_history() {
+        let mut g = Grid::new(4, 2);
+        let input = "\x1b]133;A\x07one\r\n\x1b]133;A\x07two\r\n\x1b]133;A\x07tri";
+        AnsiParser::new().advance(&mut g, input.as_bytes());
+        let drawn = |g: &Grid| {
+            let views = [View {
+                float: false,
+                block: id(1),
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    size: size(4, 2),
+                },
+                grid: Some(g),
+                overlay: Some(Overlay {
+                    row: 0,
+                    cells: vec![(1, Some('X')), (2, Some('Y'))],
+                    cursor: 3,
+                }),
+            }];
+            compose(size(4, 2), &views, id(1))
+        };
+        assert!(g.scroll_to_prev_prompt());
+        let frame = drawn(&g);
+        assert_eq!(text(&frame, 0), "one ");
+        assert_eq!(frame.cursor, None);
+        // Back on the live screen the same overlay draws again.
+        g.reset_view();
+        assert_eq!(text(&drawn(&g), 0), "tXY ");
+    }
+
+    #[test]
+    fn a_find_bar_and_marks_are_drawn_over_the_block() {
+        let g = grid(6, 3, "one\r\ntwo\r\nsix");
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            size: size(6, 3),
+        };
+        let views = [View {
+            float: false,
+            block: id(1),
+            rect,
+            grid: Some(&g),
+            overlay: None,
+        }];
+        let mut frame = compose(size(6, 3), &views, id(1));
+        frame.mark(rect, (1, 0), 2, true);
+        frame.bar(rect, "/n  1/1");
+        let reversed = |x: usize, y: u16| frame.row(y)[x].style.attrs & ATTR_REVERSE != 0;
+        assert!(!reversed(0, 0) && reversed(1, 0) && reversed(2, 0) && !reversed(3, 0));
+        assert_eq!(text(&frame, 2), "/n  1/");
+        assert!(reversed(0, 2));
+        assert_eq!(frame.cursor, Some((5, 2)));
+    }
+
+    #[test]
     fn a_wide_glyph_cut_by_the_edge_is_blank() {
         let wide = grid(4, 1, "a日");
         let rect = Rect {
@@ -513,6 +796,7 @@ mod tests {
             size: size(2, 1),
         };
         let views = [View {
+            float: false,
             block: id(1),
             rect,
             grid: Some(&wide),
@@ -524,6 +808,7 @@ mod tests {
             ..rect
         };
         let views = [View {
+            float: false,
             block: id(1),
             rect: whole,
             grid: Some(&wide),
@@ -545,6 +830,7 @@ mod tests {
             compose(
                 size(4, 2),
                 &[View {
+                    float: false,
                     block: id(1),
                     rect,
                     grid: Some(g),
@@ -577,6 +863,7 @@ mod tests {
         };
         let frame = |g, focused| {
             let views = [View {
+                float: false,
                 block: id(1),
                 rect,
                 grid: Some(g),
@@ -615,6 +902,7 @@ mod tests {
         };
         let screen = |a: &Grid, focused| {
             let views = [(1, &plain, 0), (2, a, 5), (3, &blue, 10)].map(|(n, g, x)| View {
+                float: false,
                 block: id(n),
                 rect: rect(x),
                 grid: Some(g),
@@ -646,6 +934,7 @@ mod tests {
             size: size(4, 2),
         };
         let views = [View {
+            float: false,
             block: id(1),
             rect,
             grid: Some(&typed),
@@ -681,6 +970,7 @@ mod tests {
             size: size(3, 1),
         };
         let views = [View {
+            float: false,
             block: id(1),
             rect,
             grid: Some(&wide),
@@ -797,5 +1087,214 @@ mod tests {
         assert_eq!(neighbor(&rects, id(3), Dir::Left), Some(id(1)));
         assert_eq!(neighbor(&rects, id(1), Dir::Left), None);
         assert_eq!(neighbor(&rects, id(9), Dir::Left), None);
+    }
+
+    fn float_over_tile(focused: BlockId) -> Frame {
+        let tile = grid(14, 4, "xx");
+        let float = grid(10, 2, "hi");
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            size: size(14, 4),
+        };
+        let inner = Rect {
+            x: 2,
+            y: 1,
+            size: size(10, 2),
+        };
+        let views = [
+            View {
+                float: false,
+                block: id(1),
+                rect: whole,
+                grid: Some(&tile),
+                overlay: None,
+            },
+            View {
+                float: true,
+                block: id(2),
+                rect: inner,
+                grid: Some(&float),
+                overlay: None,
+            },
+        ];
+        compose(size(14, 4), &views, focused)
+    }
+
+    #[test]
+    fn a_float_is_drawn_over_the_tile_in_a_titled_border() {
+        let frame = float_over_tile(id(2));
+        assert_eq!(text(&frame, 0), "x╭ ◇ float ─╮ ");
+        assert_eq!(text(&frame, 1), " │hi        │ ");
+        assert_eq!(text(&frame, 2), " │          │ ");
+        assert_eq!(text(&frame, 3), " ╰──────────╯ ");
+    }
+
+    #[test]
+    fn the_cursor_is_the_focused_blocks_and_a_float_hides_the_one_under_it() {
+        // The tile's cursor, at (2, 0), lies under the float's border.
+        assert_eq!(float_over_tile(id(1)).cursor, None);
+        assert_eq!(float_over_tile(id(2)).cursor, Some((4, 1)));
+    }
+
+    #[test]
+    fn a_float_keeps_to_its_least_size_and_the_screen() {
+        let at = |x, y, w, h| FloatRect::new(x, y, w, h).unwrap();
+        let inner = |at, cols, rows| float_inner(at, size(cols, rows)).map(|r| (r.x, r.y, r.size));
+        // 25% of 40x10 is (10, 2), 50% is 20x5: border off, 18x3.
+        assert_eq!(
+            inner(at(25, 25, 50, 50), 40, 10),
+            Some((11, 3, size(18, 3)))
+        );
+        // Too small for the least size: grown, and moved off the edge.
+        assert_eq!(inner(at(0, 0, 10, 10), 40, 10), Some((1, 1, size(10, 2))));
+        assert_eq!(
+            inner(at(90, 90, 10, 10), 40, 10),
+            Some((29, 7, size(10, 2)))
+        );
+        // No room for a header and a row.
+        assert_eq!(inner(at(0, 0, 100, 100), 12, 4), Some((1, 1, size(10, 2))));
+        assert_eq!(inner(at(0, 0, 100, 100), 11, 10), None);
+        assert_eq!(inner(at(0, 0, 100, 100), 40, 3), None);
+    }
+
+    #[test]
+    fn a_cursor_shows_through_floats_behind_it_and_a_float_is_opaque() {
+        let tile = grid(14, 4, "");
+        let (back, front) = (grid(10, 2, "bbbbbbbbbb"), grid(4, 1, "f"));
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            size: size(14, 4),
+        };
+        let inner = Rect {
+            x: 2,
+            y: 1,
+            size: size(10, 2),
+        };
+        let views = [
+            View {
+                float: false,
+                block: id(1),
+                rect: whole,
+                grid: Some(&tile),
+                overlay: None,
+            },
+            View {
+                float: true,
+                block: id(2),
+                rect: inner,
+                grid: Some(&back),
+                overlay: None,
+            },
+            View {
+                float: true,
+                block: id(3),
+                rect: inner,
+                grid: Some(&front),
+                overlay: None,
+            },
+        ];
+        let frame = compose(size(14, 4), &views, id(3));
+        assert_eq!(frame.cursor, Some((3, 1)), "the front float's own cursor");
+        // The front grid is 4 wide: the rest of its interior is blank, not
+        // the float behind it.
+        assert_eq!(text(&frame, 1), " │f         │ ");
+    }
+
+    #[test]
+    fn a_float_at_the_screen_edge_gets_no_border_and_no_panic() {
+        let g = grid(4, 2, "ab");
+        let at_edge = Rect {
+            x: 0,
+            y: 0,
+            size: size(4, 2),
+        };
+        let views = [View {
+            float: true,
+            block: id(1),
+            rect: at_edge,
+            grid: Some(&g),
+            overlay: None,
+        }];
+        let frame = compose(size(14, 4), &views, id(1));
+        assert_eq!(text(&frame, 0).get(..2), Some("ab"));
+    }
+
+    #[test]
+    fn a_float_edge_cutting_a_wide_glyph_leaves_no_half_cell() {
+        // Wide glyphs at columns 0-1 and 11-12 of a 14-wide row: the ring
+        // (columns 1 to 12) cuts both.
+        let tile = grid(14, 4, "漢          漢");
+        let inner = Rect {
+            x: 2,
+            y: 1,
+            size: size(10, 2),
+        };
+        let g = grid(10, 2, "");
+        let views = [
+            View {
+                float: false,
+                block: id(1),
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    size: size(14, 4),
+                },
+                grid: Some(&tile),
+                overlay: None,
+            },
+            View {
+                float: true,
+                block: id(2),
+                rect: inner,
+                grid: Some(&g),
+                overlay: None,
+            },
+        ];
+        let frame = compose(size(14, 4), &views, id(2));
+        let row = frame.row(0);
+        assert_eq!((row[0].ch, row[0].trailer), (' ', false), "the cut leader");
+        assert_eq!(
+            (row[13].ch, row[13].trailer),
+            (' ', false),
+            "the orphan trailer"
+        );
+    }
+
+    /// A wide filename in the panel keeps its leader and trailer cells, so an
+    /// incremental redraw leaves the pane beside it where it was.
+    #[test]
+    fn a_panel_paints_wide_glyphs_as_two_cells() {
+        let layout: Layout = format!("cols50({},{})", id(1), id(2)).parse().unwrap();
+        let rects = layout.rects(size(9, 3));
+        let (a, b) = (grid(4, 3, "abcd"), grid(4, 3, "\r\nwxyz"));
+        let views: Vec<View<'_>> = rects
+            .iter()
+            .zip([&a, &b])
+            .map(|((block, rect), grid)| View {
+                block: *block,
+                rect: *rect,
+                grid: Some(grid),
+                overlay: None,
+                float: false,
+            })
+            .collect();
+        let before = compose(size(9, 3), &views, id(1));
+        let mut after = before.clone();
+        let lines = ["title".to_string(), "\u{754c}x\u{754c}".to_string()];
+        after.panel(rects[0].1, &lines);
+        let row = after.row(1);
+        // Leader, trailer, `x`, then a wide glyph with room for one cell
+        // only (4 columns) is blanked instead of split.
+        assert_eq!((row[0].ch, row[0].trailer), ('\u{754c}', false));
+        assert!(row[1].trailer);
+        assert_eq!((row[2].ch, row[3].ch), ('x', ' '));
+        assert!(!row[3].trailer);
+        assert_eq!(text(&after, 1), "\u{754c}x \u{2502}wxyz");
+        // The redraw writes the pane beside it from its own column.
+        let out = String::from_utf8(render(Some(&before), &after)).unwrap();
+        assert!(out.contains("\u{754c}x "), "{out:?}");
+        assert!(out.contains("wxyz"), "{out:?}");
     }
 }

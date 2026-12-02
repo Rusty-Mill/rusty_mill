@@ -1,10 +1,12 @@
 //! Command-line parsing, with no I/O. Every request subcommand and its flags
 //! come from [`schema::CATALOG`].
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
+use rusty_mux_client::forward::Spec;
 use rusty_mux_proto::Cursor;
 use rusty_mux_proto::schema::{self, CallError, Entity, Method, Presence, Ty, Value};
 use rusty_mux_script::hosts::Address;
@@ -32,7 +34,10 @@ pub enum Command {
     Calls(Vec<Call>),
     /// The events after `after` (or from now), then the cursor to resume
     /// from; with `follow`, every later event until the server goes away.
-    Events { after: Option<Cursor>, follow: bool },
+    Events {
+        after: Option<Cursor>,
+        follow: bool,
+    },
     /// Runs a configured action with its arguments.
     Do {
         action: String,
@@ -53,7 +58,9 @@ pub enum Command {
     Terminfo(Terminfo),
     /// Follows events from `after` (or from now) and runs the config's
     /// rules for each, until the server goes away.
-    Watch { after: Option<Cursor> },
+    Watch {
+        after: Option<Cursor>,
+    },
     /// Waits for a block's program to end, or for an event.
     Wait(Wait),
     /// Starts a program in a new block, and with `wait` waits for it.
@@ -66,10 +73,19 @@ pub enum Command {
     /// Holds one connection that owns the blocks it launches, driven by
     /// JSON lines on stdin (C46).
     Own,
+    /// Tunnels loopback ports to the server's host (C81).
+    Forward(Forward),
+    /// Sends a file of this machine to the server's host (C82).
+    Upload(Upload),
+    /// Fetches a file of the server's host (C83).
+    Download(Download),
+    Copy(Copy),
     /// Prints a completion script for a shell.
     Completion(Shell),
     /// Stops the server cleanly and waits until it has (C36b).
     ServerStop,
+    /// Blocks grouped by the card their agent works on (D336).
+    Overview,
 }
 
 /// `agent`: each verb but `hook` and `skill` acts on the chosen agents in
@@ -202,8 +218,14 @@ pub struct Run {
 pub enum ConfigCommand {
     /// Checks a config, the given file or the usual one, without running it.
     Check(Option<PathBuf>),
-    /// Lists the configured actions, bindings and rules.
+    /// Lists the configured actions, bindings and rules, then the overlay's keys.
     List,
+    /// Prints the overlay (C59): the keys a client changed over the file.
+    Overlay,
+    /// Sets a dotted `key` to a JSON `value` in the overlay.
+    Set { key: String, value: String },
+    /// Drops `key` from the overlay, or every key: back to the file.
+    Reset(Option<String>),
 }
 
 /// `terminfo VERB DEST`: our terminfo entry on the SSH host `dest`.
@@ -314,6 +336,9 @@ impl Call {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arg {
     Value(Value),
+    /// Bytes read from stdin once the whole line has parsed: see
+    /// [`fill_stdin`].
+    Stdin,
     /// A name, position or id suffix; see [`crate::target`].
     Target {
         entity: Entity,
@@ -410,10 +435,16 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "wait" => wait(rest).map(Command::Wait),
         "run" => run(rest, defaults).map(Command::Run),
         "agent" => agent(rest).map(Command::Agent),
+        "forward" => forward(rest, defaults).map(Command::Forward),
+        "upload" => upload(rest, defaults).map(Command::Upload),
+        "download" => download(rest, defaults).map(Command::Download),
+        "copy" => copy(rest).map(Command::Copy),
         "bridge" if rest.is_empty() => Ok(Command::Bridge),
         "bridge" => Err("bridge takes no arguments".into()),
         "own" if rest.is_empty() => Ok(Command::Own),
         "own" => Err("own takes no arguments".into()),
+        "overview" if rest.is_empty() => Ok(Command::Overview),
+        "overview" => Err("overview takes no arguments".into()),
         "server" => match rest {
             [verb] if verb == "stop" => Ok(Command::ServerStop),
             _ => Err("usage: server stop".into()),
@@ -427,6 +458,223 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             .map(|args| call(args, defaults))
             .collect::<Result<_, _>>()
             .map(Command::Calls),
+    }
+}
+
+/// `forward`: the ports to listen on, and the requests that attach to the
+/// block and take its input lease first, which the server asks of the
+/// opener of a forward.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Forward {
+    pub prepare: Vec<Call>,
+    pub ports: Vec<Spec>,
+}
+
+fn forward(args: &[String], defaults: &Defaults) -> Result<Forward, String> {
+    let usage = "usage: forward [--block BLOCK] [LOCAL:]REMOTE...";
+    let mut block: Vec<String> = Vec::new();
+    let mut ports = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--block" => {
+                let value = rest.next().ok_or("forward: --block needs a value")?;
+                block = vec!["--block".into(), value.clone()];
+            }
+            flag if flag.starts_with('-') => return Err(format!("forward: unknown flag {flag}")),
+            port => ports.push(port_spec(port)?),
+        }
+    }
+    if ports.is_empty() {
+        return Err(usage.into());
+    }
+    let prepare = lease_calls(&block, defaults)?;
+    Ok(Forward { prepare, ports })
+}
+
+/// The requests that attach to a block and take its input lease, which a
+/// forward, an upload and a download need first.
+fn lease_calls(block: &[String], defaults: &Defaults) -> Result<Vec<Call>, String> {
+    ["attach", "acquire-lease"]
+        .into_iter()
+        .map(|method| {
+            let words: Vec<String> = std::iter::once(method.to_owned())
+                .chain(block.iter().cloned())
+                .collect();
+            call(&words, defaults)
+        })
+        .collect()
+}
+
+/// `upload`: the local file to send, and the name it gets on the server.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Upload {
+    pub prepare: Vec<Call>,
+    pub file: PathBuf,
+    pub name: String,
+}
+
+/// `download`: the server's file to fetch, and where it goes (stdout when
+/// `out` is none).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Download {
+    pub prepare: Vec<Call>,
+    pub path: String,
+    pub out: Option<PathBuf>,
+}
+
+/// `copy`: a file of one saved host's server, sent to another's.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub from_host: String,
+    pub path: String,
+    pub from_prepare: Vec<Call>,
+    pub to_host: String,
+    pub to_prepare: Vec<Call>,
+    pub name: String,
+}
+
+/// What `upload` and `download` take: one operand, `--block`, and the flag
+/// each names its other value with.
+struct Operands {
+    block: Vec<String>,
+    operand: String,
+    other: Option<String>,
+}
+
+fn operands(verb: &str, other: &str, args: &[String]) -> Result<Operands, String> {
+    let usage = format!("usage: {verb} [--block BLOCK] [{other} VALUE] OPERAND");
+    let (mut block, mut found, mut operand) = (Vec::new(), None, None);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--block" => {
+                let value = rest
+                    .next()
+                    .ok_or(format!("{verb}: --block needs a value"))?;
+                block = vec!["--block".into(), value.clone()];
+            }
+            flag if flag == other => {
+                let value = rest
+                    .next()
+                    .ok_or(format!("{verb}: {other} needs a value"))?;
+                found = Some(value.clone());
+            }
+            // After `--` the next word is the operand, even if it starts with `-`.
+            "--" if operand.is_none() => {
+                operand = Some(rest.next().ok_or(usage.clone())?.clone());
+            }
+            flag if flag.starts_with('-') => return Err(format!("{verb}: unknown flag {flag}")),
+            value if operand.is_none() => operand = Some(value.to_owned()),
+            _ => return Err(usage),
+        }
+    }
+    let operand = operand.ok_or(usage)?;
+    Ok(Operands {
+        block,
+        operand,
+        other: found,
+    })
+}
+
+fn upload(args: &[String], defaults: &Defaults) -> Result<Upload, String> {
+    let Operands {
+        block,
+        operand,
+        other,
+    } = operands("upload", "--name", args)?;
+    let file = PathBuf::from(&operand);
+    let name = match other {
+        Some(name) => name,
+        None => file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("upload: {operand:?} has no file name; give --name"))?,
+    };
+    Ok(Upload {
+        prepare: lease_calls(&block, defaults)?,
+        file,
+        name,
+    })
+}
+
+fn download(args: &[String], defaults: &Defaults) -> Result<Download, String> {
+    let Operands {
+        block,
+        operand,
+        other,
+    } = operands("download", "--out", args)?;
+    Ok(Download {
+        prepare: lease_calls(&block, defaults)?,
+        path: operand,
+        out: other.map(PathBuf::from),
+    })
+}
+
+/// `copy [--block B] [--to-block B] [--name N] HOST:PATH HOST`. A block of
+/// this machine means nothing on another host, so neither side has a default.
+fn copy(args: &[String]) -> Result<Copy, String> {
+    const USAGE: &str = "usage: copy --block BLOCK --to-block BLOCK [--name NAME] HOST:PATH HOST";
+    let (mut from, mut to, mut name, mut operands) = (None, None, None, Vec::new());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let slot = match arg.as_str() {
+            "--block" => &mut from,
+            "--to-block" => &mut to,
+            "--name" => &mut name,
+            flag if flag.starts_with('-') => return Err(format!("copy: unknown flag {flag}")),
+            operand => {
+                operands.push(operand.to_owned());
+                continue;
+            }
+        };
+        *slot = Some(
+            rest.next()
+                .ok_or(format!("copy: {arg} needs a value"))?
+                .clone(),
+        );
+    }
+    let [source, to_host] = operands.as_slice() else {
+        return Err(USAGE.into());
+    };
+    let (from_host, path) = source
+        .split_once(':')
+        .filter(|(host, path)| !host.is_empty() && !path.is_empty())
+        .ok_or_else(|| format!("copy: {source:?} is not HOST:PATH"))?;
+    let name = name
+        .or_else(|| path.rsplit(['/', '\\']).next().map(str::to_owned))
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| format!("copy: {path:?} has no file name; give --name"))?;
+    let (from, to) = from.zip(to).ok_or(USAGE)?;
+    let no_defaults = Defaults::default();
+    Ok(Copy {
+        from_host: from_host.to_owned(),
+        path: path.to_owned(),
+        from_prepare: lease_calls(&["--block".into(), from], &no_defaults)?,
+        to_host: to_host.clone(),
+        to_prepare: lease_calls(&["--block".into(), to], &no_defaults)?,
+        name,
+    })
+}
+
+/// `REMOTE` or `LOCAL:REMOTE`, each a port from 1 to 65535.
+fn port_spec(text: &str) -> Result<Spec, String> {
+    let port = |s: &str| {
+        s.parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| format!("forward: {text:?} is not [LOCAL:]REMOTE, ports 1 to 65535"))
+    };
+    match text.split_once(':') {
+        Some((local, remote)) => Ok(Spec {
+            local: Some(port(local)?),
+            remote: port(remote)?,
+        }),
+        None => Ok(Spec {
+            local: None,
+            remote: port(text)?,
+        }),
     }
 }
 
@@ -468,7 +716,16 @@ fn config(args: &[String]) -> Result<Command, String> {
             Ok(Command::Config(ConfigCommand::Check(Some(path.into()))))
         }
         [verb] if verb == "list" => Ok(Command::Config(ConfigCommand::List)),
-        _ => Err("usage: config check [PATH] | config list".into()),
+        [verb] if verb == "overlay" => Ok(Command::Config(ConfigCommand::Overlay)),
+        [verb, key, value] if verb == "set" => Ok(Command::Config(ConfigCommand::Set {
+            key: key.clone(),
+            value: value.clone(),
+        })),
+        [verb] if verb == "reset" => Ok(Command::Config(ConfigCommand::Reset(None))),
+        [verb, key] if verb == "reset" => {
+            Ok(Command::Config(ConfigCommand::Reset(Some(key.clone()))))
+        }
+        _ => Err("usage: config check [PATH] | list | overlay | set KEY JSON | reset [KEY]".into()),
     }
 }
 
@@ -1029,6 +1286,47 @@ fn known(name: &str) -> Result<&'static Method, String> {
     schema::method(name).ok_or_else(|| format!("unknown command `{name}`; try `help`"))
 }
 
+/// A `bytes` parameter's `--NAME-stdin` form, for a payload too large for
+/// the command line (about 32 KB on Windows): the parameter's name.
+fn stdin_param(method: &Method, flag: &str) -> Option<&'static str> {
+    let name = flag.strip_suffix("-stdin")?;
+    let param = method.params.iter().find(|p| p.name == name)?;
+    (param.ty == Ty::Bytes).then_some(param.name)
+}
+
+/// The most stdin one request carries: a frame less room for its fields.
+pub const MAX_STDIN: usize = rusty_mux_proto::MAX_FRAME as usize - 4096;
+
+/// Fills the one `--NAME-stdin` of `calls` from `stdin`, once the whole
+/// line has parsed. `None` is a caller with no stdin of its own (the
+/// library's `run`), which refuses the flag.
+pub fn fill_stdin(calls: &mut [Call], stdin: Option<&mut dyn Read>) -> Result<(), String> {
+    let mut slots: Vec<&mut (&'static str, Arg)> = calls
+        .iter_mut()
+        .flat_map(|call| call.args.iter_mut())
+        .filter(|(_, arg)| matches!(arg, Arg::Stdin))
+        .collect();
+    let slot = match slots.as_mut_slice() {
+        [] => return Ok(()),
+        [slot] => slot,
+        _ => return Err("only one --NAME-stdin flag per command line".into()),
+    };
+    let name = slot.0;
+    let stdin = stdin.ok_or_else(|| format!("--{name}-stdin needs the program's own stdin"))?;
+    let mut bytes = Vec::new();
+    stdin
+        .take(MAX_STDIN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("--{name}-stdin: reading stdin: {e}"))?;
+    if bytes.len() > MAX_STDIN {
+        return Err(format!(
+            "--{name}-stdin: stdin is over {MAX_STDIN} bytes, the most one request carries"
+        ));
+    }
+    slot.1 = Arg::Value(Value::Bytes(bytes));
+    Ok(())
+}
+
 fn call(args: &[String], defaults: &Defaults) -> Result<Call, String> {
     let Some((name, rest)) = args.split_first() else {
         return Err("empty request between `+`".into());
@@ -1036,12 +1334,24 @@ fn call(args: &[String], defaults: &Defaults) -> Result<Call, String> {
     let method = known(name)?;
     let mut values: Vec<(&'static str, Arg)> = Vec::new();
     let bare = |key: &str| {
-        method
-            .params
-            .iter()
-            .any(|p| p.name == key && p.ty == Ty::Flag)
+        stdin_param(method, key).is_some()
+            || method
+                .params
+                .iter()
+                .any(|p| p.name == key && p.ty == Ty::Flag)
     };
     for (key, text) in flags(name, rest, bare)? {
+        if let Some(param) = stdin_param(method, key) {
+            // A bare flag: `--data-stdin=false` is not a way to leave it off.
+            if text != "true" {
+                return Err(format!("{name}: --{key} takes no value"));
+            }
+            if values.iter().any(|(n, _)| *n == param) {
+                return Err(format!("{name}: --{param} is given twice"));
+            }
+            values.push((param, Arg::Stdin));
+            continue;
+        }
         let param = method
             .params
             .iter()
@@ -1073,6 +1383,7 @@ fn call(args: &[String], defaults: &Defaults) -> Result<Call, String> {
         .map(|(n, a)| match a {
             Arg::Value(v) => (*n, v.clone()),
             Arg::Target { .. } => (*n, Value::Id(Uuid::nil())),
+            Arg::Stdin => (*n, Value::Bytes(Vec::new())),
         })
         .collect();
     method.request(0, &checked).map_err(|e| reason(name, &e))?;
@@ -1135,7 +1446,9 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("do", "Run a configured action: do ACTION [--ARG VALUE]..."),
     (
         "config",
-        "Check or list the config: config check [PATH] | config list",
+        "Check or list the config, or change its overlay (the file is never\n\
+         \x20                  written): config check [PATH] | config list | config overlay |\n\
+         \x20                  config set KEY JSON | config reset [KEY]",
     ),
     (
         "hosts",
@@ -1166,6 +1479,36 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Check, install or remove rusty_term's terminfo entry in ~/.terminfo\n\
          \x20                  on an SSH host: terminfo check DEST |\n\
          \x20                  terminfo setup|remove DEST [--dry-run]",
+    ),
+    (
+        "forward",
+        "Tunnel loopback ports of the server's host to this machine, until\n\
+         \x20                  the block closes or you stop it: forward [--block BLOCK]\n\
+         \x20                  [LOCAL:]REMOTE...; attaches to the block and takes its input\n\
+         \x20                  lease, so it fails while another client holds it; prints\n\
+         \x20                  LOCAL and REMOTE for each port; not for use with +",
+    ),
+    (
+        "upload",
+        "Send a file of this machine to the server's host and print its\n\
+         \x20                  path there: upload [--block BLOCK] [--name NAME] FILE; takes\n\
+         \x20                  the block's input lease; refused on an agent's block; not for\n\
+         \x20                  use with +",
+    ),
+    (
+        "download",
+        "Copy a file of the server's host (absolute, or relative to the\n\
+         \x20                  block's directory) to stdout or --out FILE: download\n\
+         \x20                  [--block BLOCK] [--out FILE] PATH; takes the block's input\n\
+         \x20                  lease; refused on an agent's block; not for use with +",
+    ),
+    (
+        "copy",
+        "Copy a file from one saved host's server to another's and print its\n\
+         \x20                  path there, through this machine: copy --block BLOCK\n\
+         \x20                  --to-block BLOCK [--name NAME] HOST:PATH HOST; takes the input\n\
+         \x20                  lease of both blocks; refused on an agent's block; not for use\n\
+         \x20                  with + or --host",
     ),
     (
         "watch",
@@ -1210,6 +1553,13 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Hold one connection that owns every block it launches: JSON\n\
          \x20                  requests on stdin (launch, close), one JSON answer or\n\
          \x20                  owner event per line on stdout; ends at the end of stdin",
+    ),
+    (
+        "overview",
+        "List blocks by the card their agent works on, agents underneath:\n\
+         \x20                  overview, for the session it runs in, or every session\n\
+         \x20                  outside one (a server without agent metadata lists every\n\
+         \x20                  block under no card)",
     ),
     (
         "server",

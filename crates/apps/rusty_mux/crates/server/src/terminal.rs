@@ -1,6 +1,6 @@
 //! The methods of the terminal block type, `terminal.*`, over a block's grid.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rusty_mux_core::{Progress, Selection};
@@ -131,6 +131,61 @@ pub(crate) fn shell(grid: &Grid, program: &str, activity: &str) -> String {
     .map(|(name, value)| format!("{name}\t{value}"))
     .collect::<Vec<_>>()
     .join("\n")
+}
+
+/// The most matches `terminal.find` gives, and how many when `limit` is left out.
+pub(crate) const FIND_MAX: u32 = 10_000;
+pub(crate) const FIND_DEFAULT: u32 = 100;
+/// The longest `terminal.find` query, in characters: the search costs about
+/// the grid's size times the query's, on the loop every client shares.
+pub(crate) const FIND_QUERY_MAX: usize = 1024;
+
+/// The row `abs` as `terminal.prompts` and `terminal.find` count it: from
+/// the top of the screen, so the scrollback is negative.
+fn row_of(grid: &Grid, abs: usize) -> i64 {
+    abs as i64 - grid.scrollback_len() as i64
+}
+
+/// Row `abs`'s text for a `NAME<TAB>...` line: one line, no tabs or other
+/// control characters, which would add a field or a line.
+fn row_text(grid: &Grid, abs: usize) -> String {
+    let text = grid.line_text(abs).unwrap_or_default();
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// `terminal.prompts`: a `ROW<TAB>TEXT` line for each prompt the shell marked.
+pub(crate) fn prompts(grid: &Grid) -> String {
+    grid.prompt_marks()
+        .iter()
+        .map(|&abs| format!("{}\t{}", row_of(grid, abs), row_text(grid, abs)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `terminal.find`: a `ROW<TAB>COL<TAB>TEXT` line for each of the first
+/// `limit` matches of `query`, cut short before the reply passes `max` bytes
+/// (each line repeats its row, so wide rows fill it first).
+pub(crate) fn find(grid: &Grid, query: &str, limit: u32, max: usize) -> String {
+    let limit = limit.min(FIND_MAX) as usize;
+    let mut out = String::new();
+    for hit in grid.find_text(query, limit) {
+        let line = format!(
+            "{}\t{}\t{}",
+            row_of(grid, hit.abs),
+            hit.col,
+            row_text(grid, hit.abs)
+        );
+        if out.len() + line.len() + 1 > max {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    out
 }
 
 /// What `terminal.format` reads, and how.
@@ -325,6 +380,14 @@ pub(crate) fn take_clipboard(grid: &mut Grid) -> Vec<Selection> {
     clipboard.into_iter().chain(primary).collect()
 }
 
+/// The selections the block's program asked to read (OSC 52 `?`) since the
+/// last call, clipboard first.
+pub(crate) fn take_clipboard_reads(grid: &mut Grid) -> Vec<Selection> {
+    let clipboard = std::mem::take(&mut grid.clipboard_query).then_some(Selection::Clipboard);
+    let primary = std::mem::take(&mut grid.clipboard_query_primary).then_some(Selection::Primary);
+    clipboard.into_iter().chain(primary).collect()
+}
+
 /// The working directory URI (OSC 7) and title a block last announced, to
 /// tell when either changes.
 #[derive(Debug, Default)]
@@ -368,6 +431,43 @@ fn update(seen: &mut String, now: &str) -> bool {
     }
     now.clone_into(seen);
     true
+}
+
+/// The directory the program last reported with OSC 7 (D375), if it names
+/// this machine and is a directory now. A report for another host, a path
+/// that is gone and a file all give `None`.
+pub(crate) fn reported_dir(grid: &Grid) -> Option<PathBuf> {
+    let rest = grid.cwd.strip_prefix("file://")?;
+    let host = &rest[..rest.find('/')?];
+    if !(host.is_empty() || host == "localhost" || is_local_host(host)) {
+        return None;
+    }
+    let path = reported_path(&grid.cwd)?;
+    // `file:///C:/work` carries `/C:/work`; Windows wants `C:/work`.
+    let path = if cfg!(windows) {
+        drive_path(&path).unwrap_or(&path)
+    } else {
+        &path
+    };
+    let dir = PathBuf::from(path);
+    dir.is_dir().then_some(dir)
+}
+
+/// `/C:/work` as `C:/work`: a URI path that starts with a drive letter.
+fn drive_path(path: &str) -> Option<&str> {
+    let b = path.as_bytes();
+    (b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':').then(|| &path[1..])
+}
+
+/// Whether `host` names this machine: the kernel's hostname on Linux, the
+/// computer name on Windows (compared without case).
+fn is_local_host(host: &str) -> bool {
+    let own = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+    };
+    own.is_some_and(|own| own.trim().eq_ignore_ascii_case(host))
 }
 
 /// The path of an OSC 7 `file://HOST/PATH` URI, percent-decoded.
@@ -525,6 +625,38 @@ mod tests {
     }
 
     #[test]
+    fn prompts_and_find_count_rows_from_the_top_of_the_screen() {
+        let mut grid = Grid::new(10, 2);
+        AnsiParser::new().advance(
+            &mut grid,
+            b"\x1b]133;A\x07one\r\n\x1b]133;A\x07two\r\n\x1b]133;A\x07tri",
+        );
+        // `one` scrolled one row above the screen, `two` and `tri` are on it.
+        assert_eq!(prompts(&grid), "-1\tone\n0\ttwo\n1\ttri");
+        let all = usize::MAX;
+        assert_eq!(find(&grid, "T", 10, all), "0\t0\ttwo\n1\t0\ttri");
+        assert_eq!(find(&grid, "T", 1, all), "0\t0\ttwo");
+        assert_eq!(find(&grid, "T", 0, all), "");
+        assert_eq!(find(&grid, "T", u32::MAX, all), "0\t0\ttwo\n1\t0\ttri");
+        assert_eq!(find(&grid, "none", 10, all), "");
+        assert_eq!(find(&grid, "", 10, all), "");
+        // A byte budget stops at the last line that fits.
+        assert_eq!(find(&grid, "T", 10, 10), "0\t0\ttwo");
+        assert_eq!(find(&grid, "T", 10, 5), "");
+        assert_eq!(prompts(&Grid::new(10, 2)), "");
+    }
+
+    #[test]
+    fn find_folds_non_ascii_case() {
+        let mut grid = Grid::new(10, 2);
+        AnsiParser::new().advance(&mut grid, "ÉCOLE\r\nécole".as_bytes());
+        assert_eq!(
+            find(&grid, "école", 10, usize::MAX),
+            "0\t0\tÉCOLE\n1\t0\técole"
+        );
+    }
+
+    #[test]
     fn shell_reports_unknown_marks_until_the_shell_sends_one() {
         let grid = Grid::new(20, 3);
         let text = shell(&grid, "/bin/sh", "idle");
@@ -576,6 +708,37 @@ mod tests {
         assert!(grid.bracketed_paste);
         assert_eq!(grid.title, "kept");
         assert!(parser.take_responses().is_empty());
+    }
+
+    #[test]
+    fn a_drive_letter_path_loses_its_leading_slash() {
+        assert_eq!(drive_path("/C:/work/sub"), Some("C:/work/sub"));
+        assert_eq!(drive_path("/c:"), Some("c:"));
+        assert_eq!(drive_path("/tmp/x"), None);
+        assert_eq!(drive_path("/1:/x"), None);
+        assert_eq!(drive_path("C:/x"), None);
+    }
+
+    #[test]
+    fn a_reported_directory_must_be_local_and_exist() {
+        let mut grid = Grid::new(10, 2);
+        // As an OSC 7 report writes it: `/tmp`, or `/C:/Users/x` on Windows.
+        let here = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+        let here = if here.starts_with('/') {
+            here
+        } else {
+            format!("/{here}")
+        };
+        for (uri, ok) in [
+            (format!("file://{here}"), true),
+            (format!("file://localhost{here}"), true),
+            (format!("file://elsewhere.invalid{here}"), false),
+            ("file:///no/such/dir".to_owned(), false),
+            (String::new(), false),
+        ] {
+            grid.cwd = uri.clone();
+            assert_eq!(reported_dir(&grid).is_some(), ok, "{uri}");
+        }
     }
 
     #[test]

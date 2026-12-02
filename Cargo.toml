@@ -151,6 +151,9 @@ members = [
     "crates/foundation/rusty_retry",
     "crates/foundation/rusty_rsa",
     "crates/libs/storage/rusty_sqlite",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
     "crates/foundation/rusty_time",
     "crates/foundation/rusty_uuid",
     "crates/libs/rusty_wiremock",
@@ -190,6 +193,8 @@ members = [
     "crates/tools/rusty_boot",
     "crates/tools/rusty_baseline",
     "crates/tools/rusty_erosion",
+    "crates/tools/lel_treegen",
+    "crates/tools/lel_e2e",
     "crates/libs/ai/rusty_whisper",
     "crates/libs/net/rusty_rdp",
     "crates/apps/rusty_voice",
@@ -234,6 +239,8 @@ members = [
     "crates/apps/rusty_orch/crates/orch-openai",
     "crates/apps/rusty_orch/crates/orch-store",
     "crates/apps/rusty_orch/crates/orch-jail",
+    "crates/apps/rusty_orch/crates/orch-fs-shell",
+    "crates/apps/rusty_orch/crates/orch-token",
     "crates/apps/rusty_orch/crates/rusty_orch",
     "crates/apps/rusty_key/crates/config",
     "crates/apps/rusty_key/crates/observe",
@@ -323,6 +330,8 @@ exclude = [
     "crates/apps/rush/fuzz",
     "crates/libs/ui/rusty_lines/bench",
     "crates/foundation/rusty_libc/bench",
+    # rusty_fuse Phase 0 spikes: throwaway, standalone, not built by workspace CI (D17).
+    "crates/libs/storage/rusty_fuse/spikes/fuse_hello",
     "crates/libs/net/rusty_tls/fuzz",
     "crates/libs/protocol/rusty_lsp/fuzz",
     "crates/platform/rustils/fuzz",
@@ -484,6 +493,7 @@ rusty_percent = { path = "crates/foundation/rusty_percent" }
 rusty_codec = { path = "crates/foundation/rusty_codec" }
 rusty_compress = { path = "crates/foundation/rusty_compress" }
 rusty_diff = { path = "crates/foundation/rusty_diff" }
+rusty_crdt = { path = "crates/foundation/rusty_crdt" }
 rusty_err = { path = "crates/foundation/rusty_err" }
 rusty_fedora = { path = "crates/libs/homelab/rusty_fedora" }
 rusty_font = { path = "crates/libs/ui/rusty_font" }
@@ -838,7 +848,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ring = "0.17"
 regex = "1"
-jsonwebtoken = "9"
+jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
 eventsource-stream = "0.2"
 
 # Hoisted from rusty_yirp's own former `[workspace.dependencies]`. Its

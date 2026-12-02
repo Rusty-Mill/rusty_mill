@@ -28,8 +28,10 @@
 
 pub mod agents;
 pub mod args;
+pub mod builder;
 pub mod cli;
 pub mod consolidate;
+pub mod dry_run;
 pub mod input;
 pub mod inspect;
 pub mod lens;
@@ -38,3 +40,6 @@ pub mod millboard;
 pub mod report;
 pub mod run;
 pub mod watch;
+
+#[cfg(test)]
+pub(crate) mod test_lock;

@@ -18,36 +18,51 @@
 //! its round, and each pass starts by reading every lens's record into the
 //! line its context shows. A record that can't be read is logged and shown
 //! to nobody: it is informational and never holds a run up.
+//!
+//! The #598 guards ([`Guard`]): every post is tainted with the class of the
+//! context its provider was shown, the table is saved after each round and
+//! applied to every card and line, so a tainted claim goes only to
+//! providers cleared for it. The cost breaker judges each lens's fresh
+//! cards against the window it opened; its window lives in memory and
+//! starts again with each run (PLAN S8: no breaker table). An enforced
+//! trip, and a task ceiling, ask BBP to pause the task (`bbp pause`).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use orch_core::AgentId;
-use orch_lens::call::{Ctx, Models};
+use orch_lens::breaker::{judge, Breaker, Mark, Outcome};
+use orch_lens::call::{Ctx, End, Models};
 use orch_lens::card::Card;
+use orch_lens::compose::{domain_set, Limits};
 use orch_lens::config::Tools;
-use orch_lens::context::{prefix, Line};
-use orch_lens::meter::Meter;
+use orch_lens::context::{Frame, Line};
+use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
-use orch_lens::round::{round, Board, Halt, View};
-use orch_lens::schedule::State;
-use orch_lens::{LensConfig, Model};
+use orch_lens::round::{round, Board, Composing, Halt, Policies, View};
+use orch_lens::schedule::{JobKey, State};
+use orch_lens::shadow::ShadowRow;
+use orch_lens::taint::Taints;
+use orch_lens::value::values;
+use orch_lens::{LensConfig, Model, Policy, PolicySpec};
 use orch_store::Store;
-use rusty_bbp::ArtId;
+use rusty_bbp::{ArtId, MsgId};
 
 use super::assertions::{self, Grants};
 use super::bbp::{run_id, Child, Diffs, Rpc, Session};
+use super::catalog::Catalog;
 use super::check::DEFAULT_ASSERTIONS;
 use super::hunts::{Kit, Ordinary};
 use super::registry::Registry;
+use super::survey::{Base as SurveyBase, BaseTree, Kit as SurveyKit, Surveying, Tainting};
 use crate::args::ArgsError;
 
 /// Passes when none is named.
 pub const DEFAULT_MAX_PASSES: u32 = 20;
 
-pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.";
+pub const USAGE: &str = "usage: rusty_orch lens run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --state <orch state dir> --experiment <name> [--rules <file>] [--assertions <file>]\n           [--repo <dir>] [--max-passes <n>] [--alien] [--baseline <commit>]\n           [--policy event|value:<N>] [--shadow event|value:<N>]\n\nRun the configured lenses on one BBP claims task until a pass starts no job. Each lens\nreads and posts through its own `bbp mcp` session. Calls the configured models: their\nadmission follows the operator's assertions, as `lens check` reports.\n\n--alien  then run the config's alien lens (#708): one hunt per eligible claim not hunted\n         yet, with each probe built and run sandboxed, offline and with no network, in a\n         scratch tree of --repo under --state. Posts nothing; `lens alien report` reads\n         the rows. Needs `rustc` and the dependencies in the cargo home already.\n\n--policy which scheduled jobs each round runs (#596): `event` runs them all (the\n         default), `value:<N>` only those of the N highest-value claims.\n--shadow a second policy whose pick is saved beside the run's, never run (Phase A);\n         `lens shadow` reports the rows. Must differ from --policy.\n\nWith a `survey` entry in the config, one Survey pass (#1456) runs first: one claim for\neach intent line with none yet, then, with --baseline and no base claim yet, up to\nmax_claims claims on what the base code does, read by CLI providers in a detached\nworktree of that commit under --state. That call is held for now: a cloud provider\nreads only a filtered view, which the worktree is not, so with no local CLI provider it is\nskipped and logged.\n\n--baseline  the task's pinned baseline commit (full id), as stated by the operator.";
 
 /// What to run.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,6 +79,12 @@ pub struct Options {
     pub max_passes: u32,
     /// Run the alien lens's pass after the ordinary passes (#708).
     pub alien: bool,
+    /// The task's pinned baseline, for the Survey base call (#1456). A
+    /// stopgap stated by the operator until BBP can be asked.
+    pub baseline: Option<String>,
+    /// The policy that picks each round's jobs, and one only reported (#596).
+    pub policy: PolicySpec,
+    pub shadow: Option<PolicySpec>,
 }
 
 /// Parse `run <config> --bbp … --dir … --task … --state … --experiment …`.
@@ -77,7 +98,9 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
     let mut config = None;
     let mut alien = false;
     let mut flags: BTreeMap<&'static str, String> = BTreeMap::new();
-    const FLAGS: [&str; 9] = [
+    const FLAGS: [&str; 12] = [
+        "--policy",
+        "--shadow",
         "--bbp",
         "--dir",
         "--task",
@@ -87,6 +110,7 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         "--assertions",
         "--repo",
         "--max-passes",
+        "--baseline",
     ];
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
@@ -123,6 +147,14 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
             ArgsError::Usage(format!("--max-passes {n:?} is not a positive number"))
         })?,
     };
+    let spec = |v: String| PolicySpec::parse(&v).map_err(ArgsError::Usage);
+    let policy = take("--policy").map_or(Ok(PolicySpec::Event), spec)?;
+    let shadow = take("--shadow").map(spec).transpose()?;
+    if shadow == Some(policy) {
+        return Err(ArgsError::Usage(format!(
+            "--shadow {policy} is the run policy: a shadow must differ"
+        )));
+    }
     Ok(Options {
         config: config.ok_or_else(|| ArgsError::Usage("a lens config is required".into()))?,
         bbp: required(take("--bbp"), "--bbp")?.into(),
@@ -137,6 +169,9 @@ pub fn options(argv: impl IntoIterator<Item = String>, cwd: PathBuf) -> Result<O
         repo: take("--repo").map(PathBuf::from).unwrap_or(cwd),
         max_passes,
         alien,
+        baseline: take("--baseline"),
+        policy,
+        shadow,
     })
 }
 
@@ -148,6 +183,13 @@ pub trait Seat {
     fn brief_id(&self) -> Option<ArtId>;
     /// The current brief's text.
     fn brief(&mut self) -> Result<String, String>;
+    /// Use `taints` for every card and line built from now on. `lenses`
+    /// are the lens ids the run's state has jobs for, so a lens since
+    /// removed from the config still counts as one (D139).
+    fn taint(&mut self, taints: &Taints, lenses: &BTreeSet<String>);
+    /// The task revision this seat's view is current to: of two views of
+    /// one claim, the higher revision's is the newer.
+    fn rev(&self) -> u64;
     fn cards(&self, config: &LensConfig) -> Vec<Card>;
     fn lines(&mut self, config: &LensConfig) -> Result<Vec<Line>, String>;
     fn board(&mut self) -> &mut dyn Board;
@@ -165,6 +207,12 @@ impl<R: Rpc> Seat for Session<R> {
     }
     fn brief(&mut self) -> Result<String, String> {
         Session::brief(self)
+    }
+    fn taint(&mut self, taints: &Taints, lenses: &BTreeSet<String>) {
+        Session::taint(self, taints, lenses);
+    }
+    fn rev(&self) -> u64 {
+        Session::rev(self)
     }
     fn cards(&self, config: &LensConfig) -> Vec<Card> {
         Session::cards(self, config)
@@ -202,6 +250,77 @@ pub enum Ended {
     MaxPasses,
     /// A round halted.
     Halted(Halt),
+    /// The enforced cost breaker tripped and the task was paused.
+    Paused(String),
+}
+
+/// A pause the runner asks BBP for (`bbp pause`, #598 C-R12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pause {
+    /// `breaker`, `spend_ceiling` or `call_ceiling`.
+    pub reason: &'static str,
+    pub detail: String,
+    /// The same op replays; a new run's ops are new, so a resumed task
+    /// still over its ceiling is paused again.
+    pub op: String,
+}
+
+/// The #598 guards: the cost breaker, the pause it and the task ceilings
+/// ask for, and the taint table with where it is saved.
+pub struct Guard<'a> {
+    pub breaker: Breaker,
+    /// This run's id, which names each pause op.
+    pub run: &'a str,
+    pub pause: &'a mut dyn FnMut(&Pause) -> Result<(), String>,
+    pub taints: &'a mut Taints,
+    pub save_taints: &'a mut dyn FnMut(&Taints) -> Result<(), String>,
+}
+
+impl Pause {
+    /// The pause for `reason` in run `run` at `calls` calls.
+    fn new(run: &str, reason: &'static str, detail: String, calls: u32) -> Self {
+        let op = format!("orch-{run}-{reason}-{calls}");
+        Self { reason, detail, op }
+    }
+}
+
+impl Guard<'_> {
+    fn pause(&mut self, reason: &'static str, detail: String, calls: u32) -> Result<(), String> {
+        (self.pause)(&Pause::new(self.run, reason, detail, calls))
+            .map_err(|e| format!("task not paused ({reason}): {e}"))
+    }
+
+    /// Raise the table by a round's posts and save it when it grew.
+    fn raise(&mut self, posted: &[(rusty_bbp::MsgId, orch_lens::DataClass)]) -> Result<(), String> {
+        if posted.is_empty() {
+            return Ok(());
+        }
+        for (id, class) in posted {
+            self.taints.raise(*id, *class);
+        }
+        (self.save_taints)(self.taints).map_err(|e| format!("taint table not saved: {e}"))
+    }
+}
+
+/// The BBP pause reason for a task ceiling.
+fn ceiling_reason(stop: Stop) -> Option<&'static str> {
+    match stop {
+        Stop::TaskSpend => Some("spend_ceiling"),
+        Stop::TaskCalls => Some("call_ceiling"),
+        Stop::Experiment => None,
+    }
+}
+
+/// The #596 policies a run picks its jobs with (lel:596:policy-flags), and where a
+/// shadowed round's row goes (lel:596:shadow-record).
+pub struct Scheduling<'a> {
+    pub policy: PolicySpec,
+    /// Picks reported beside the run's, never run.
+    pub shadow: Option<PolicySpec>,
+    /// The board identity and the run id each row is keyed by.
+    pub board: &'a str,
+    pub run: &'a str,
+    pub save: &'a mut dyn FnMut(&ShadowRow) -> Result<(), String>,
 }
 
 /// Where blind review jobs go and each lens's track record comes from.
@@ -223,6 +342,8 @@ pub struct Prompts {
     pub rules: String,
     /// Each lens's own prompt, by lens id.
     pub lens: BTreeMap<String, String>,
+    /// #723: the Factory catalog when the config turns composition on.
+    pub catalog: Option<Catalog>,
 }
 
 /// Each lens's prefix, rebuilt whenever its seat sees a new brief (#598):
@@ -231,6 +352,9 @@ pub struct Prompts {
 struct Prefixes {
     text: BTreeMap<String, String>,
     built_on: BTreeMap<String, Option<ArtId>>,
+    /// Each lens's frame on the brief its prefix was built on, for
+    /// composed prefixes.
+    frame: BTreeMap<String, Frame>,
 }
 
 impl Prefixes {
@@ -242,12 +366,103 @@ impl Prefixes {
         if self.built_on.get(lens) == Some(&id) {
             return Ok(());
         }
-        let intent = seat.brief()?;
-        self.text
-            .insert(lens.to_owned(), prefix(&intent, &prompts.rules, prompt));
+        let frame = Frame::new(&seat.brief()?, &prompts.rules);
+        self.text.insert(lens.to_owned(), frame.wrap(prompt));
         self.built_on.insert(lens.to_owned(), id);
+        self.frame.insert(lens.to_owned(), frame);
         Ok(())
     }
+
+    /// #723: `lens`'s frame and a plan per distinct domain set among
+    /// `cards`, built on the same brief as the flat prefix. Each job then
+    /// renders only the prefix that fits its provider. Empty when
+    /// composition is off. Files left out by the catalog's own limits are
+    /// logged here; the round reports what a provider's window left out.
+    fn composed(
+        &self,
+        lens: &str,
+        cards: &[Card],
+        prompts: &Prompts,
+        log: &mut String,
+    ) -> Result<BTreeMap<String, Composing>, String> {
+        let (Some(catalog), Some(prompt), Some(frame)) = (
+            prompts.catalog.as_ref(),
+            prompts.lens.get(lens),
+            self.frame.get(lens),
+        ) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut plans = BTreeMap::new();
+        for card in cards {
+            let set = domain_set(&card.domains);
+            if plans.contains_key(&set) {
+                continue;
+            }
+            let plan = catalog.plan(prompt, &set)?;
+            for d in plan.dropped() {
+                let _ = writeln!(log, "{lens} [{}]: {d} left out to fit", set.join(", "));
+            }
+            plans.insert(set, plan);
+        }
+        let composing = Composing {
+            frame: frame.clone(),
+            plans,
+        };
+        Ok(BTreeMap::from([(lens.to_owned(), composing)]))
+    }
+}
+
+/// The directory holding `config`, `.` for a bare file name, so a root
+/// opened by descriptor (the #723 catalog) is never the empty path.
+fn config_dir(config: &Path) -> PathBuf {
+    match config.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// The task-wide claim set the breaker marks: every seat's cards merged
+/// by claim id, the newest revision's view of each claim winning. Lenses
+/// follow different domains, so one lens's view alone would count claims
+/// new to it as progress, and a stale seat's older score as a move.
+fn task_cards(seats: &BTreeMap<String, Box<dyn Seat>>, config: &LensConfig) -> Vec<Card> {
+    let mut by_rev: Vec<&dyn Seat> = seats.values().map(|s| s.as_ref()).collect();
+    by_rev.sort_by_key(|s| s.rev());
+    let mut all: BTreeMap<_, Card> = BTreeMap::new();
+    for seat in by_rev {
+        all.extend(seat.cards(config).into_iter().map(|c| (c.id, c)));
+    }
+    all.into_values().collect()
+}
+
+/// The row of one shadowed round: what ran, what the shadow picked, and
+/// every card's value as the round began.
+fn shadow_row(
+    s: &Scheduling<'_>,
+    pass: u32,
+    lens: &str,
+    ran: &[(JobKey, End)],
+    picked: &[JobKey],
+    worth: BTreeMap<MsgId, u64>,
+) -> ShadowRow {
+    ShadowRow {
+        task: s.board.to_owned(),
+        run: s.run.to_owned(),
+        pass,
+        lens: lens.to_owned(),
+        policy: s.policy.to_string(),
+        shadow_policy: s.shadow.map_or_else(String::new, |p| p.to_string()),
+        ran: ran.iter().map(|(k, _)| (k.claim.0, k.slot)).collect(),
+        shadow: picked.iter().map(|k| (k.claim.0, k.slot)).collect(),
+        values: worth.into_iter().map(|(c, v)| (c.0, v)).collect(),
+    }
+}
+
+/// Every lens id the run's state has a job for, kept or in flight.
+pub(super) fn lens_history(state: &State) -> BTreeSet<String> {
+    let kept = state.progress.keys().map(|(lens, _)| lens);
+    let running = state.in_flight.iter().map(|k| &k.lens);
+    kept.chain(running).cloned().collect()
 }
 
 /// Run up to `max` passes over every lens until one starts no job. A lens
@@ -255,6 +470,11 @@ impl Prefixes {
 /// `state` goes to `keep` after every lens's round, so a restart resumes
 /// from it; a failed keep is an error. The round's review rows are saved
 /// first, so no job is kept as done without its row.
+///
+/// The cost breaker is judged before each lens's round, never inside one:
+/// a round over many claims can run past `window_calls` before the next
+/// judgement, and the run's last round is not judged after it ends. The
+/// meter's task ceilings, checked before every call, are the only hard cap.
 #[allow(clippy::too_many_arguments)]
 pub fn passes(
     lenses: Lenses<'_>,
@@ -262,7 +482,9 @@ pub fn passes(
     keep: &mut dyn FnMut(&State) -> Result<(), String>,
     records: Records<'_>,
     metering: Metering<'_>,
+    mut guard: Guard<'_>,
     models: &mut dyn Models,
+    scheduling: Scheduling<'_>,
     max: u32,
     log: &mut String,
 ) -> Result<Ended, String> {
@@ -271,7 +493,17 @@ pub fn passes(
         seats,
         prompts,
     } = lenses;
+    // One of each for the whole run: a value policy's aging lives as long
+    // as the run, like the breaker's window (lel:596:policy-flags).
+    let mut policy = scheduling.policy.build();
+    let mut shadow = scheduling.shadow.map(PolicySpec::build);
     let mut prefixes = Prefixes::default();
+    let mut window: Option<Mark> = None;
+    // Every view filled before the breaker's first mark, so no lens's
+    // claims first appear mid-window as progress.
+    for (id, seat) in seats.iter_mut() {
+        seat.refresh(config).map_err(|e| format!("{id}: {e}"))?;
+    }
     for pass in 1..=max {
         let tracks: BTreeMap<String, String> = match (records.read)() {
             Ok(t) => t.iter().map(|(l, t)| (l.clone(), t.line())).collect(),
@@ -287,10 +519,34 @@ pub fn passes(
                 .ok_or_else(|| format!("no BBP session for lens {}", lens.id))?;
             seat.refresh(config)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
+            seat.taint(guard.taints, &lens_history(state));
             prefixes
                 .update(&lens.id, seat.as_mut(), prompts)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
             let cards = seat.cards(config);
+            let composed = prefixes
+                .composed(&lens.id, &cards, prompts, log)
+                .map_err(|e| format!("{}: {e}", lens.id))?;
+            let calls = metering.meter.calls(metering.task);
+            let seen = task_cards(seats, config);
+            let now = Mark::of(calls, metering.meter.task_spent(metering.task), &seen);
+            let start = window.get_or_insert_with(|| now.clone());
+            match judge(&guard.breaker, start, &now) {
+                Outcome::Open => {}
+                Outcome::Healthy => window = Some(now),
+                Outcome::WouldTrip(detail) => {
+                    let _ = writeln!(log, "pass {pass} breaker would trip: {detail}");
+                    window = Some(now);
+                }
+                Outcome::Pause(detail) => {
+                    guard.pause("breaker", detail.clone(), calls)?;
+                    let _ = writeln!(log, "pass {pass} paused: {detail}");
+                    return Ok(Ended::Paused(detail));
+                }
+            }
+            let seat = seats
+                .get_mut(&lens.id)
+                .ok_or_else(|| format!("no BBP session for lens {}", lens.id))?;
             let lines = seat
                 .lines(config)
                 .map_err(|e| format!("{}: {e}", lens.id))?;
@@ -302,6 +558,7 @@ pub fn passes(
                 cards: &cards,
                 lines: &lines,
                 prefixes: &prefixes.text,
+                composed: &composed,
                 records: &tracks,
             };
             let ctx = Ctx {
@@ -310,9 +567,14 @@ pub fn passes(
                 meter: &mut *metering.meter,
                 save: &mut *metering.save,
             };
+            let worth = shadow.is_some().then(|| values(&cards, state));
             let report = round(
                 &one,
                 &view,
+                Policies {
+                    run: &mut *policy,
+                    shadow: shadow.as_mut().map(|p| &mut **p as &mut dyn Policy),
+                },
                 state,
                 ctx,
                 models,
@@ -324,8 +586,24 @@ pub fn passes(
             for r in &report.reviews {
                 (records.save)(r).map_err(|e| format!("track record not saved: {e}"))?;
             }
+            // Taints before state too: a job kept as done has tainted its posts.
+            guard.raise(&report.taints)?;
+            if let (Some(picked), Some(worth)) = (&report.shadow, worth) {
+                let row = shadow_row(&scheduling, pass, &lens.id, &report.ran, picked, worth);
+                (scheduling.save)(&row).map_err(|e| format!("shadow row not saved: {e}"))?;
+            }
             keep(state).map_err(|e| format!("lens state not saved: {e}"))?;
             started += report.ran.len();
+            for (key, provider, dropped) in &report.trimmed {
+                let _ = writeln!(
+                    log,
+                    "pass {pass} {} {} {:?} {provider}: left out {} to fit its window",
+                    key.lens,
+                    key.claim,
+                    key.slot,
+                    dropped.join(", ")
+                );
+            }
             for (key, end) in &report.ran {
                 let _ = writeln!(
                     log,
@@ -341,6 +619,12 @@ pub fn passes(
                 );
             }
             if let Some(h) = report.halt {
+                if let Halt::Task(stop) = &h {
+                    if let Some(reason) = ceiling_reason(*stop) {
+                        let calls = metering.meter.calls(metering.task);
+                        guard.pause(reason, stop.to_string(), calls)?;
+                    }
+                }
                 return Ok(Ended::Halted(h));
             }
         }
@@ -351,15 +635,18 @@ pub fn passes(
     Ok(Ended::MaxPasses)
 }
 
-/// The command's result: the log on a clean end (quiet, the pass cap, or a
-/// task ceiling, which pauses the task by design), an error carrying the
+/// The command's result: the log on a clean end (quiet, the pass cap, a
+/// task ceiling or an enforced breaker trip, which pause the task by
+/// design), an error carrying the
 /// log when the runner itself failed (an unsaved meter, a refused post, a
 /// lens with no prefix).
 pub fn outcome(ended: &Ended, mut log: String) -> Result<String, String> {
     let _ = writeln!(log, "ended: {ended:?}");
     match ended {
         Ended::Halted(Halt::Unsaved(_) | Halt::Board(_) | Halt::NoPrefix(_)) => Err(log),
-        Ended::Quiet | Ended::MaxPasses | Ended::Halted(Halt::Task(_)) => Ok(log),
+        Ended::Quiet | Ended::MaxPasses | Ended::Halted(Halt::Task(_)) | Ended::Paused(_) => {
+            Ok(log)
+        }
     }
 }
 
@@ -383,7 +670,7 @@ pub fn board(dir: &Path, task: &str) -> Result<String, String> {
 }
 
 /// The scheduler's memory saved for `board`, or a fresh one.
-fn load_state(store: &Store, board: &str) -> Result<State, String> {
+pub(super) fn load_state(store: &Store, board: &str) -> Result<State, String> {
     match store.load_lens_state(board).map_err(|e| e.to_string())? {
         Some(saved) => State::restore(&saved).map_err(|e| format!("lens state: {e}")),
         None => Ok(State::default()),
@@ -397,7 +684,7 @@ pub fn run(o: &Options) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    let base = o.config.parent().map(PathBuf::from).unwrap_or_default();
+    let base = config_dir(&o.config);
     let rules = match &o.rules {
         Some(p) => {
             std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?
@@ -425,9 +712,15 @@ pub fn run(o: &Options) -> Result<String, String> {
         None => Meter::new(config.ceilings, 0),
     };
     let mut seats: BTreeMap<String, Box<dyn Seat>> = BTreeMap::new();
+    let catalog = if config.compose {
+        Some(Catalog::open(&base, &o.repo, Limits::default())?)
+    } else {
+        None
+    };
     let mut prompts = Prompts {
         rules,
         lens: BTreeMap::new(),
+        catalog,
     };
     let run = run_id()?;
     let _ = writeln!(log, "run {run}");
@@ -466,6 +759,67 @@ pub fn run(o: &Options) -> Result<String, String> {
             .save_lens_review(&board, r)
             .map_err(|e| e.to_string())
     };
+    let mut taints = store
+        .borrow()
+        .load_taints(&board)
+        .map_err(|e| format!("taint table: {e}"))?;
+    let mut save_taints = |t: &Taints| {
+        store
+            .borrow_mut()
+            .save_taints(&board, t)
+            .map_err(|e| e.to_string())
+    };
+    if let Some(s) = &config.survey {
+        let mut metering = Metering {
+            task: &o.task,
+            meter: &mut meter,
+            save: &mut save,
+        };
+        let mut tainting = Tainting {
+            taints: &mut taints,
+            save: &mut save_taints,
+        };
+        let surveyed = survey_pass(
+            &config,
+            s,
+            o,
+            (&base, &run, &prompts.rules),
+            &mut metering,
+            &mut registry,
+            &mut tainting,
+            &grants,
+            &mut log,
+        );
+        let stop = match surveyed {
+            Ok(stop) => stop,
+            Err(e) => {
+                let _ = writeln!(log, "{e}");
+                return Err(log);
+            }
+        };
+        if let Some((stop, reason)) = stop.and_then(|s| Some((s, ceiling_reason(s)?))) {
+            let p = Pause::new(
+                &run,
+                reason,
+                format!("survey: {stop}"),
+                meter.calls(&o.task),
+            );
+            if let Err(e) = pause_task(&o.bbp, &o.dir, &o.task, &p) {
+                let _ = writeln!(log, "survey: task not paused ({reason}): {e}");
+                return Err(log);
+            }
+            let _ = writeln!(log, "survey: paused: {}", p.detail);
+            return outcome(&Ended::Paused(p.detail), log);
+        }
+    }
+    let mut pause = |p: &Pause| pause_task(&o.bbp, &o.dir, &o.task, p);
+    let guard = Guard {
+        breaker: config.breaker,
+        run: &run,
+        pause: &mut pause,
+        taints: &mut taints,
+        save_taints: &mut save_taints,
+    };
     let mut read_records = || {
         let rows = store
             .borrow()
@@ -487,13 +841,27 @@ pub fn run(o: &Options) -> Result<String, String> {
         seats: &mut seats,
         prompts: &prompts,
     };
+    let mut save_shadow =
+        |r: &ShadowRow| store.borrow_mut().save_shadow(r).map_err(|e| e.to_string());
+    let scheduling = Scheduling {
+        policy: o.policy,
+        shadow: o.shadow,
+        board: &board,
+        run: &run,
+        save: &mut save_shadow,
+    };
+    if let Some(s) = o.shadow {
+        let _ = writeln!(log, "policy {}, shadow {s}", o.policy);
+    }
     let ended = passes(
         lenses,
         &mut state,
         &mut keep,
         records,
         metering,
+        guard,
         &mut registry,
+        scheduling,
         o.max_passes,
         &mut log,
     )?;
@@ -506,18 +874,118 @@ pub fn run(o: &Options) -> Result<String, String> {
             config: &config,
             state: &state,
             rules: &prompts.rules,
+            taints: &taints,
         };
         let metering = Metering {
             task: &o.task,
             meter: &mut meter,
             save: &mut save,
         };
-        if let Err(e) = kit.sweep(ordinary, &store, metering, &mut registry, &mut log) {
-            let _ = writeln!(log, "alien: {e}");
-            return Err(log);
+        let stopped = match kit.sweep(ordinary, &store, metering, &mut registry, &mut log) {
+            Ok(stopped) => stopped,
+            Err(e) => {
+                let _ = writeln!(log, "alien: {e}");
+                return Err(log);
+            }
+        };
+        // A task ceiling pauses the task, as it does in `passes`.
+        let ceiling = stopped.and_then(|s| Some((s, ceiling_reason(s)?)));
+        if let Some((stop, reason)) = ceiling {
+            let p = Pause::new(&run, reason, format!("alien: {stop}"), meter.calls(&o.task));
+            if let Err(e) = pause_task(&o.bbp, &o.dir, &o.task, &p) {
+                let _ = writeln!(log, "alien: task not paused ({reason}): {e}");
+                return Err(log);
+            }
+            let _ = writeln!(log, "alien: paused: {}", p.detail);
         }
     }
     outcome(&ended, log)
+}
+
+/// Open the Survey lens and run its pass (#1456). The base call gets a
+/// detached worktree of `--baseline` and adapters working in it; a base
+/// that can't be read skips that call only. That worktree is not the
+/// filtered view a cloud provider may read, so with no local CLI provider
+/// the base call is held and no worktree is made
+/// (D330).
+#[allow(clippy::too_many_arguments)]
+fn survey_pass(
+    config: &LensConfig,
+    s: &orch_lens::config::Survey,
+    o: &Options,
+    (base, run, rules): (&Path, &str, &str),
+    metering: &mut Metering<'_>,
+    registry: &mut Registry,
+    tainting: &mut Tainting<'_>,
+    grants: &Grants,
+    log: &mut String,
+) -> Result<Option<orch_lens::meter::Stop>, String> {
+    let mut kit = SurveyKit::open(s, &o.bbp, &o.dir, &o.task, base, run)?;
+    let lens = Surveying {
+        config,
+        survey: &kit.survey,
+        prompt: &kit.prompt,
+        rules,
+    };
+    let held = super::survey::base_providers(&lens, false).is_empty();
+    let tree = o
+        .baseline
+        .as_deref()
+        .filter(|_| !held)
+        .map(|c| BaseTree::open(&o.repo, &o.state, c));
+    let mut base_models = match &tree {
+        Some(Ok(t)) => Some(Registry::build(config, t.dir(), grants)?),
+        _ => None,
+    };
+    let exists = |p: &str| match &tree {
+        Some(Ok(t)) => t.exists(p),
+        _ => false,
+    };
+    let base_tree = match (&tree, base_models.as_mut()) {
+        (None, _) if held && o.baseline.is_some() => {
+            SurveyBase::Unready(super::survey::held_reason(false).to_owned())
+        }
+        (None, _) => SurveyBase::None,
+        (Some(Err(e)), _) => SurveyBase::Unready(e.clone()),
+        (Some(Ok(t)), Some(models)) => SurveyBase::Ready {
+            commit: &t.commit,
+            filtered: false,
+            exists: &exists,
+            models,
+        },
+        (Some(Ok(_)), None) => SurveyBase::Unready("no adapters for the base tree".to_owned()),
+    };
+    let metering = Metering {
+        task: metering.task,
+        meter: &mut *metering.meter,
+        save: &mut *metering.save,
+    };
+    super::survey::pass(
+        &lens,
+        &mut kit.seat,
+        base_tree,
+        metering,
+        registry,
+        tainting,
+        log,
+    )
+}
+
+/// `bbp pause` for `p`. BBP answers a refusal (a task no longer open) as
+/// JSON on a zero exit, which is fine: the run ends either way.
+fn pause_task(bbp: &Path, dir: &Path, task: &str, p: &Pause) -> Result<(), String> {
+    let out = std::process::Command::new(bbp)
+        .arg("pause")
+        .arg("--dir")
+        .arg(dir)
+        .args(["--task", task, "--reason", p.reason, "--op", &p.op])
+        .args(["--detail", &p.detail])
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bbp.display()))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -600,6 +1068,7 @@ mod tests {
         /// cards reopened) to the second one.
         briefs: [(Option<ArtId>, &'static str); 2],
         revise_at: Option<u32>,
+        taints: Taints,
     }
 
     impl FakeSeat {
@@ -612,6 +1081,7 @@ mod tests {
                 refresh_error: None,
                 briefs: [(Some(ArtId(1)), "intent"), (Some(ArtId(9)), "intent v2")],
                 revise_at: None,
+                taints: Taints::default(),
             }
         }
     }
@@ -647,12 +1117,22 @@ mod tests {
         fn brief(&mut self) -> Result<String, String> {
             Ok(self.current().1.to_owned())
         }
+        fn taint(&mut self, taints: &Taints, _: &BTreeSet<String>) {
+            self.taints = taints.clone();
+        }
+        fn rev(&self) -> u64 {
+            u64::from(self.refreshes)
+        }
         fn cards(&self, config: &LensConfig) -> Vec<Card> {
             let built = self
                 .views
                 .iter()
                 .map(|(v, b)| Card::from_view(v, b, config));
-            self.cards.iter().cloned().chain(built).collect()
+            let mut cards: Vec<Card> = self.cards.iter().cloned().chain(built).collect();
+            for c in &mut cards {
+                self.taints.apply(c);
+            }
+            cards
         }
         fn lines(&mut self, _: &LensConfig) -> Result<Vec<Line>, String> {
             Ok(vec![])
@@ -756,6 +1236,57 @@ mod tests {
         task_calls: u32,
         max: u32,
     ) -> (Result<Ended, String>, String) {
+        let mut pause = |_: &Pause| Ok(());
+        let mut taints = Taints::default();
+        let mut save_taints = |_: &Taints| Ok(());
+        let guard = Guard {
+            breaker: orch_lens::breaker::Breaker::default(),
+            run: "r",
+            pause: &mut pause,
+            taints: &mut taints,
+            save_taints: &mut save_taints,
+        };
+        go_guarded(state, keep, records, seats, echo, task_calls, max, guard)
+    }
+
+    /// [`go_with`] under `guard`.
+    #[allow(clippy::too_many_arguments)]
+    fn go_guarded(
+        state: &mut State,
+        keep: &mut dyn FnMut(&State) -> Result<(), String>,
+        records: Records<'_>,
+        seats: Vec<(&str, FakeSeat)>,
+        echo: &mut Echo,
+        task_calls: u32,
+        max: u32,
+        guard: Guard<'_>,
+    ) -> (Result<Ended, String>, String) {
+        let mut save = |_: &ShadowRow| Ok(());
+        let scheduling = Scheduling {
+            policy: PolicySpec::Event,
+            shadow: None,
+            board: "b",
+            run: "r",
+            save: &mut save,
+        };
+        go_scheduled(
+            state, keep, records, seats, echo, task_calls, max, guard, scheduling,
+        )
+    }
+
+    /// [`go_guarded`] under `scheduling`.
+    #[allow(clippy::too_many_arguments)]
+    fn go_scheduled(
+        state: &mut State,
+        keep: &mut dyn FnMut(&State) -> Result<(), String>,
+        records: Records<'_>,
+        seats: Vec<(&str, FakeSeat)>,
+        echo: &mut Echo,
+        task_calls: u32,
+        max: u32,
+        guard: Guard<'_>,
+        scheduling: Scheduling<'_>,
+    ) -> (Result<Ended, String>, String) {
         let cfg = config();
         let mut boxed: BTreeMap<String, Box<dyn Seat>> = seats
             .into_iter()
@@ -768,6 +1299,7 @@ mod tests {
                 .iter()
                 .map(|l| (l.id.clone(), l.id.clone()))
                 .collect(),
+            catalog: None,
         };
         let mut ceilings = cfg.ceilings;
         ceilings.task_calls = task_calls;
@@ -784,8 +1316,234 @@ mod tests {
             prompts: &prompts,
         };
         let mut log = String::new();
-        let ended = passes(lenses, state, keep, records, metering, echo, max, &mut log);
+        let ended = passes(
+            lenses, state, keep, records, metering, guard, echo, scheduling, max, &mut log,
+        );
         (ended, log)
+    }
+
+    /// What a guarded run asked for and saved.
+    #[derive(Default)]
+    struct Guarded {
+        pauses: Vec<Pause>,
+        taints: Taints,
+        saves: u32,
+    }
+
+    /// Run `seats` under `breaker`, from `taints`, recording into a
+    /// [`Guarded`].
+    fn guarded(
+        seats: Vec<(&str, FakeSeat)>,
+        echo: &mut Echo,
+        task_calls: u32,
+        max: u32,
+        breaker: orch_lens::breaker::Breaker,
+        taints: Taints,
+    ) -> (Result<Ended, String>, String, Guarded) {
+        let mut g = Guarded {
+            taints,
+            ..Guarded::default()
+        };
+        let mut pauses = Vec::new();
+        let mut saves = 0;
+        let mut pause = |p: &Pause| {
+            pauses.push(p.clone());
+            Ok(())
+        };
+        let mut save_taints = |_: &Taints| {
+            saves += 1;
+            Ok(())
+        };
+        let guard = Guard {
+            breaker,
+            run: "r",
+            pause: &mut pause,
+            taints: &mut g.taints,
+            save_taints: &mut save_taints,
+        };
+        let mut save_review = |_: &Review| Ok(());
+        let mut read_records = || Ok(BTreeMap::new());
+        let records = Records {
+            save: &mut save_review,
+            read: &mut read_records,
+        };
+        let (ended, log) = go_guarded(
+            &mut State::default(),
+            &mut |_| Ok(()),
+            records,
+            seats,
+            echo,
+            task_calls,
+            max,
+            guard,
+        );
+        g.pauses = pauses;
+        g.saves = saves;
+        (ended, log, g)
+    }
+
+    fn enforcing(window_calls: u32) -> orch_lens::breaker::Breaker {
+        orch_lens::breaker::Breaker {
+            window_calls,
+            mode: orch_lens::breaker::Mode::Enforce,
+            ..orch_lens::breaker::Breaker::default()
+        }
+    }
+
+    #[test]
+    fn an_enforced_breaker_pauses_a_task_whose_claims_do_not_move() {
+        let mut e = echo(Ok(vec![counter()]));
+        let (ended, log, g) = guarded(two_seats(), &mut e, 10, 5, enforcing(2), Taints::default());
+        let Ok(Ended::Paused(detail)) = ended else {
+            panic!("paused: {ended:?}\n{log}")
+        };
+        assert!(detail.contains("no claim settled"), "{detail}");
+        assert_eq!(g.pauses.len(), 1);
+        let p = &g.pauses[0];
+        assert_eq!(p.reason, "breaker");
+        assert_eq!(p.detail, detail);
+        assert!(p.op.starts_with("orch-r-breaker-"), "{}", p.op);
+        assert!(outcome(&Ended::Paused(detail), log).is_ok());
+    }
+
+    /// Lenses that follow different domains see different claims. The
+    /// breaker marks every seat's claims together, so one lens's claims are
+    /// not progress when the next lens's turn comes (#758 review).
+    #[test]
+    fn lenses_with_disjoint_views_share_one_breaker_mark() {
+        let scored = |id: u64| Card {
+            score: 4,
+            ..card(id)
+        };
+        let seats = vec![
+            ("adversary", FakeSeat::new(vec![scored(7)])),
+            ("operator", FakeSeat::new(vec![scored(8)])),
+        ];
+        let mut e = echo(Ok(vec![counter()]));
+        // The window closes as the second lens starts: the first lens's
+        // claim must not read as moved from zero then.
+        let (ended, log, g) = guarded(seats, &mut e, 10, 5, enforcing(1), Taints::default());
+        assert!(matches!(ended, Ok(Ended::Paused(_))), "{ended:?}\n{log}");
+        assert_eq!(g.pauses.len(), 1);
+    }
+
+    /// Of two seats' views of one claim, the newer revision's wins, so a
+    /// seat that has not refreshed yet can't put back an older score.
+    #[test]
+    fn the_breaker_takes_each_claims_newest_view() {
+        let at = |score: i64, refreshes: u32| {
+            let mut seat = FakeSeat::new(vec![Card { score, ..card(7) }]);
+            seat.refreshes = refreshes;
+            Box::new(seat) as Box<dyn Seat>
+        };
+        let cfg = config();
+        for (fresh, stale) in [("a", "c"), ("c", "a")] {
+            let seats: BTreeMap<String, Box<dyn Seat>> =
+                BTreeMap::from([(fresh.to_owned(), at(0, 2)), (stale.to_owned(), at(4, 1))]);
+            let merged = task_cards(&seats, &cfg);
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].score, 0, "{fresh} is newer");
+        }
+    }
+
+    #[test]
+    fn an_observing_breaker_logs_and_the_run_goes_on() {
+        let observe = orch_lens::breaker::Breaker {
+            window_calls: 2,
+            ..orch_lens::breaker::Breaker::default()
+        };
+        let mut e = echo(Ok(vec![counter()]));
+        let (ended, log, g) = guarded(two_seats(), &mut e, 10, 5, observe, Taints::default());
+        assert!(matches!(ended, Ok(Ended::Quiet)), "{ended:?}\n{log}");
+        assert!(log.contains("breaker would trip"), "{log}");
+        assert!(g.pauses.is_empty());
+    }
+
+    #[test]
+    fn a_task_ceiling_pauses_the_task() {
+        let mut e = echo(Ok(vec![counter()]));
+        let (ended, _, g) = guarded(
+            two_seats(),
+            &mut e,
+            1,
+            5,
+            orch_lens::breaker::Breaker::default(),
+            Taints::default(),
+        );
+        assert!(matches!(
+            ended,
+            Ok(Ended::Halted(Halt::Task(Stop::TaskCalls)))
+        ));
+        assert_eq!(g.pauses.len(), 1);
+        assert_eq!(g.pauses[0].reason, "call_ceiling");
+    }
+
+    #[test]
+    fn a_failed_pause_is_an_error() {
+        let mut pause = |_: &Pause| Err("bbp gone".to_owned());
+        let mut taints = Taints::default();
+        let mut save_taints = |_: &Taints| Ok(());
+        let guard = Guard {
+            breaker: enforcing(1),
+            run: "r",
+            pause: &mut pause,
+            taints: &mut taints,
+            save_taints: &mut save_taints,
+        };
+        let mut save_review = |_: &Review| Ok(());
+        let mut read_records = || Ok(BTreeMap::new());
+        let records = Records {
+            save: &mut save_review,
+            read: &mut read_records,
+        };
+        let mut e = echo(Ok(vec![counter()]));
+        let (ended, _) = go_guarded(
+            &mut State::default(),
+            &mut |_| Ok(()),
+            records,
+            two_seats(),
+            &mut e,
+            10,
+            5,
+            guard,
+        );
+        let err = ended.expect_err("a pause that failed stops the run");
+        assert!(err.contains("bbp gone"), "{err}");
+    }
+
+    #[test]
+    fn posts_are_tainted_and_the_table_is_saved() {
+        let mut e = echo(Ok(vec![counter()]));
+        let (ended, log, g) = guarded(
+            two_seats(),
+            &mut e,
+            10,
+            5,
+            orch_lens::breaker::Breaker::default(),
+            Taints::default(),
+        );
+        assert!(matches!(ended, Ok(Ended::Quiet)), "{ended:?}\n{log}");
+        assert!(g.saves > 0);
+        assert_eq!(
+            g.taints.of(MsgId(100)),
+            Some(orch_lens::DataClass::Internal)
+        );
+    }
+
+    #[test]
+    fn a_tainted_claim_goes_to_no_provider_below_its_class() {
+        let mut e = echo(Ok(vec![counter()]));
+        let tainted = Taints::from_entries([(7, orch_lens::DataClass::Sensitive)]);
+        let (_, log, _) = guarded(
+            two_seats(),
+            &mut e,
+            10,
+            5,
+            orch_lens::breaker::Breaker::default(),
+            tainted,
+        );
+        assert_eq!(e.1, 0, "no cloud provider is asked: {log}");
+        assert!(log.contains("skipped"), "{log}");
     }
 
     #[test]
@@ -1301,10 +2059,11 @@ mod tests {
     #[test]
     fn a_revised_intent_rebuilds_the_prefix_before_the_next_call() {
         let mut echo = echo(Ok(vec![counter()]));
-        // Revised (and the claim reopened) at the second pass's refresh.
+        // Revised (and the claim reopened) at the second pass's refresh,
+        // the third: the run refreshes every seat once before pass 1.
         let seats = ["adversary", "operator"].map(|lens| {
             let mut seat = FakeSeat::new(vec![card(7)]);
-            seat.revise_at = Some(2);
+            seat.revise_at = Some(3);
             (lens, seat)
         });
         let (ended, log) = go(seats.into(), &mut echo, 10, 20);
@@ -1496,6 +2255,123 @@ mod tests {
         assert_eq!(echo.1, 6, "two lenses, three passes");
     }
 
+    /// Run `seats` under `policy` with `shadow`, collecting the rows saved,
+    /// or failing every save when `fail`.
+    fn shadowed(
+        seats: Vec<(&str, FakeSeat)>,
+        policy: PolicySpec,
+        shadow: Option<PolicySpec>,
+        fail: bool,
+    ) -> (Result<Ended, String>, Vec<ShadowRow>, u32) {
+        let mut echo = echo(Ok(vec![]));
+        let mut rows = Vec::new();
+        let mut save = |r: &ShadowRow| {
+            if fail {
+                return Err("disk full".to_owned());
+            }
+            rows.push(r.clone());
+            Ok(())
+        };
+        let scheduling = Scheduling {
+            policy,
+            shadow,
+            board: "b",
+            run: "r",
+            save: &mut save,
+        };
+        let mut save_review = |_: &Review| Ok(());
+        let mut read_records = || Ok(BTreeMap::new());
+        let records = Records {
+            save: &mut save_review,
+            read: &mut read_records,
+        };
+        let mut pause = |_: &Pause| Ok(());
+        let mut taints = Taints::default();
+        let mut save_taints = |_: &Taints| Ok(());
+        let guard = Guard {
+            breaker: orch_lens::breaker::Breaker::default(),
+            run: "r",
+            pause: &mut pause,
+            taints: &mut taints,
+            save_taints: &mut save_taints,
+        };
+        let (ended, _) = go_scheduled(
+            &mut State::default(),
+            &mut |_| Ok(()),
+            records,
+            seats,
+            &mut echo,
+            100,
+            1,
+            guard,
+            scheduling,
+        );
+        (ended, rows, echo.1)
+    }
+
+    fn staked(id: u64, stakes: Stakes) -> Card {
+        let mut c = card(id);
+        c.stakes = stakes;
+        c
+    }
+
+    #[test]
+    fn a_shadowed_run_saves_one_row_per_round_and_runs_only_its_policy() {
+        let one = std::num::NonZeroUsize::MIN;
+        let seats = || {
+            vec![
+                // 8 outranks 7 by 4 to 1, so a round's aging (one shared
+                // policy for every lens) does not hand the next lens 7.
+                (
+                    "adversary",
+                    FakeSeat::new(vec![staked(7, Stakes::Low), staked(8, Stakes::High)]),
+                ),
+                (
+                    "operator",
+                    FakeSeat::new(vec![staked(7, Stakes::Low), staked(8, Stakes::High)]),
+                ),
+            ]
+        };
+        let (_, rows, calls) = shadowed(seats(), PolicySpec::Event, None, false);
+        assert!(rows.is_empty(), "no shadow, no rows");
+        let all = calls;
+        let (ended, rows, calls) = shadowed(
+            seats(),
+            PolicySpec::Value(one),
+            Some(PolicySpec::Event),
+            false,
+        );
+        assert_eq!(ended, Ok(Ended::MaxPasses));
+        assert!(calls < all, "the value policy runs fewer jobs");
+        let lenses: Vec<(&str, u32)> = rows.iter().map(|r| (r.lens.as_str(), r.pass)).collect();
+        assert_eq!(lenses, [("adversary", 1), ("operator", 1)]);
+        for r in &rows {
+            assert_eq!((r.task.as_str(), r.run.as_str()), ("b", "r"));
+            assert_eq!(
+                (r.policy.as_str(), r.shadow_policy.as_str()),
+                ("value:1", "event")
+            );
+            assert!(
+                r.ran.iter().all(|(c, _)| *c == 8),
+                "only the higher-value claim ran"
+            );
+            assert!(
+                r.shadow.iter().any(|(c, _)| *c == 7),
+                "the shadow would have run both"
+            );
+            let values: BTreeMap<u64, u64> = r.values.iter().copied().collect();
+            assert!(values[&8] > values[&7]);
+        }
+    }
+
+    #[test]
+    fn a_shadow_row_that_cannot_be_saved_ends_the_run() {
+        let seats = vec![("adversary", FakeSeat::new(vec![card(7)]))];
+        let one = std::num::NonZeroUsize::MIN;
+        let (ended, _, _) = shadowed(seats, PolicySpec::Event, Some(PolicySpec::Value(one)), true);
+        assert!(matches!(ended, Err(m) if m.contains("shadow row not saved: disk full")));
+    }
+
     #[test]
     fn a_halted_round_ends_the_run() {
         let mut echo = echo(Ok(vec![]));
@@ -1634,12 +2510,32 @@ mod tests {
         assert_eq!(o.repo, PathBuf::from("/cwd"));
         assert_eq!(o.rules, None);
         assert!(!o.alien, "the alien lens is off by default");
+        assert_eq!((o.policy, o.shadow), (PolicySpec::Event, None));
+        assert_eq!(o.baseline, None);
+        let based = options(
+            argv("run c.json --bbp /b --dir /d --task t1 --state /s --experiment e --baseline abc"),
+            PathBuf::new(),
+        )
+        .expect("options");
+        assert_eq!(based.baseline.as_deref(), Some("abc"));
         let on = options(
             argv("run c.json --alien --bbp /b --dir /d --task t1 --state /s --experiment e"),
             PathBuf::new(),
         )
         .expect("options");
         assert!(on.alien);
+        let base = "run c.json --bbp /b --dir /d --task t1 --state /s --experiment e";
+        let set = options(
+            argv(&format!("{base} --policy value:3 --shadow event")),
+            PathBuf::new(),
+        )
+        .expect("policies");
+        let three = PolicySpec::parse("value:3").expect("value:3");
+        assert_eq!((set.policy, set.shadow), (three, Some(PolicySpec::Event)));
+        let same = options(argv(&format!("{base} --shadow event")), PathBuf::new());
+        assert!(matches!(same, Err(ArgsError::Usage(m)) if m.contains("must differ")));
+        let bad = options(argv(&format!("{base} --policy value:0")), PathBuf::new());
+        assert!(matches!(bad, Err(ArgsError::Usage(m)) if m.contains("value:0")));
         let twice = options(argv("run c.json --alien --alien"), PathBuf::new());
         assert!(matches!(twice, Err(ArgsError::Usage(m)) if m.contains("duplicate --alien")));
         let missing = options(
@@ -1658,5 +2554,110 @@ mod tests {
             options(argv("check c.json"), PathBuf::new()),
             Err(ArgsError::Usage(_))
         ));
+    }
+
+    #[test]
+    fn policy_shadow_and_baseline_parse_together() {
+        let all = options(
+            argv(
+                "run c.json --bbp /b --dir /d --task t1 --state /s --experiment e \
+                 --baseline abc --policy value:2 --shadow event --alien",
+            ),
+            PathBuf::new(),
+        )
+        .expect("options");
+        let two = PolicySpec::parse("value:2").expect("value:2");
+        assert_eq!(all.baseline.as_deref(), Some("abc"));
+        assert_eq!((all.policy, all.shadow), (two, Some(PolicySpec::Event)));
+        assert!(all.alien);
+        for flag in ["--policy", "--shadow", "--baseline"] {
+            let dup = options(
+                argv(&format!("run c.json {flag} event {flag} event")),
+                PathBuf::new(),
+            );
+            assert!(
+                matches!(&dup, Err(ArgsError::Usage(m)) if m.contains("duplicate")),
+                "{flag}: {dup:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_config_name_lives_in_the_current_directory() {
+        assert_eq!(config_dir(Path::new("lenses.json")), PathBuf::from("."));
+        assert_eq!(config_dir(Path::new("./lenses.json")), PathBuf::from("."));
+        assert_eq!(
+            config_dir(Path::new("cfg/lenses.json")),
+            PathBuf::from("cfg")
+        );
+        assert_eq!(config_dir(Path::new("/")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn composed_prefixes_differ_by_claim_domain_from_one_catalog() {
+        let root = std::env::temp_dir().join(format!("orch-run-compose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (factory, repo) = (root.join("factory"), root.join("repo"));
+        for (dir, rel, text) in [
+            (
+                &factory,
+                "domains.json",
+                r#"{"rust": {"knowledge": ["k/rust.md"]}, "tty": {"knowledge": ["k/tty.md"]}}"#,
+            ),
+            (&factory, "k/rust.md", "Ownership first."),
+            (&factory, "k/tty.md", "VT is a state machine."),
+            (&repo, "DOMAIN.md", "Dedup 20 TB."),
+        ] {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, text).expect("write");
+        }
+        let prompts = Prompts {
+            rules: "rules".to_owned(),
+            lens: BTreeMap::from([("adversary".to_owned(), "find faults".to_owned())]),
+            catalog: Some(Catalog::open(&factory, &repo, Limits::default()).expect("opens")),
+        };
+        let mut prefixes = Prefixes::default();
+        prefixes
+            .frame
+            .insert("adversary".to_owned(), Frame::new("the brief", "rules"));
+        let on = |id: u64, domains: &[&str]| Card {
+            domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            ..card(id)
+        };
+        let cards = [on(1, &["rust"]), on(2, &["tty"]), on(3, &["rust"])];
+        let mut log = String::new();
+        let got = prefixes
+            .composed("adversary", &cards, &prompts, &mut log)
+            .expect("composes");
+        let plans = &got["adversary"].plans;
+        assert_eq!(plans.len(), 2, "one plan per domain set");
+        let frame = &got["adversary"].frame;
+        let (rust, tty) = (
+            &plans[&vec!["rust".to_owned()]],
+            &plans[&vec!["tty".to_owned()]],
+        );
+        let (rust_full, tty_full) = (frame.wrap(&rust.render(0)), frame.wrap(&tty.render(0)));
+        assert_ne!(rust_full, tty_full);
+        let base = orch_lens::context::prefix("the brief", "rules", "find faults");
+        assert_eq!(frame.wrap(&rust.render(rust.steps())), base);
+        assert_eq!(
+            rust.left_out(rust.steps()),
+            vec!["k/rust.md".to_owned(), "DOMAIN.md".to_owned()]
+        );
+        assert!(rust.dropped().is_empty());
+        assert!(
+            rust_full.contains("Ownership first.") && rust_full.contains("# Project\nDedup 20 TB.")
+        );
+        assert!(rust_full.starts_with("# Intent\nthe brief\n"));
+        assert!(tty_full.contains("VT is a state machine.") && !tty_full.contains("Ownership"));
+        let off = Prompts {
+            catalog: None,
+            ..prompts
+        };
+        assert!(prefixes
+            .composed("adversary", &cards, &off, &mut log)
+            .expect("ok")
+            .is_empty());
     }
 }

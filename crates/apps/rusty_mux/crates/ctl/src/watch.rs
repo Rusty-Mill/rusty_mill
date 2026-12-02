@@ -140,10 +140,12 @@ pub(crate) fn needs(kind: &str) -> Features {
         "pwd-changed" | "title-changed" => Features::TERMINAL_EVENTS,
         "program-exited" | "bell" | "progress-changed" | "notification" => Features::PROGRAM_EVENTS,
         "process-changed" => Features::PROCESS,
+        "ports-changed" => Features::PORTS,
         "session-renamed" | "window-renamed" | "block-renamed" | "client-renamed" => {
             Features::LABELS
         }
         "layout-changed" => Features::LAYOUT,
+        "floats-changed" => Features::FLOATS,
         "client-connection-changed" => Features::IDENTITY,
         "clipboard-written" | "status-removed" => Features::MORE_PROGRAM_EVENTS,
         "active-window-changed" => Features::ACTIVE_WINDOW,

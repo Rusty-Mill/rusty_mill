@@ -351,16 +351,23 @@ pub(crate) mod icons {
     pub(crate) const MAXIMIZE: &str = "M3.5 3.5h9v9h-9z";
     pub(crate) const CLOSE: &str = "M4 4l8 8M12 4l-8 8";
     /// Block headers (gui-design D47, D48).
+    pub(crate) const FILE: &str = "M4.5 2.5h5l3 3v8h-8zM9.5 2.5v3h3";
     pub(crate) const FOLDER: &str = "M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z";
     pub(crate) const BRANCH: &str =
         "M5 3v10M5 13a1.8 1.8 0 1 0 0 .1M11 3a1.8 1.8 0 1 0 0 .1M11 4.8c0 4-6 3-6 6.2";
     pub(crate) const EYE: &str = "M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z";
+    /// The palette's search box and a folder row's way in (gui-design D77,
+    /// D78).
+    pub(crate) const SEARCH: &str = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M10 10l3.5 3.5";
+    pub(crate) const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
     pub(crate) const CHECK: &str = "M3.5 8.5l3 3 6-7";
     pub(crate) const ALERT: &str = "M8 2.5l6 10.5H2zM8 7v3M8 11.5h.1";
     pub(crate) const CROSS: &str = "M4.5 4.5l7 7M11.5 4.5l-7 7";
     pub(crate) const PAUSE: &str = "M6 4v8M10 4v8";
     /// A header's zoom button (gui-design D49).
     pub(crate) const ZOOM: &str = "M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3";
+    /// A float's tag (gui-design D89): a window over another.
+    pub(crate) const FLOAT: &str = "M6.5 6.5h6.5v6.5H6.5zM3 9.5V3h6.5v2";
     /// The spinner (`gui_lib.py` `spinner`): a ring in `line`, and the
     /// quarter arc on it in the accent.
     pub(crate) const SPINNER_RING: &str = "M3 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0";

@@ -11,11 +11,6 @@ use crate::api::{CallError, Identity, Shared, ops};
 use crate::drain::InFlight;
 use crate::settings::{Settings, tools};
 
-fn wire(v: &serde_json::Value) -> Result<WireValue, ErrorData> {
-    WireValue::from_json_str(&v.to_string())
-        .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string()))
-}
-
 /// Build the MCP server over `board`.
 ///
 /// # Errors
@@ -46,8 +41,12 @@ pub fn server_with(
          Working loop: card_take (your next card, claimed for you; null means nothing is \
          waiting), do the work, card_comment what you did and anything the next person needs, then \
          card_move it to the next column (leaving a work column needs your claim). board_columns lists \
-         the columns, their kinds and the moves between them with the capability each needs; a move \
-         marked `gate` is a human approval. A card whose PR already merged on the forge may be moved \
+         the columns, their kinds and the moves between them with the capability each needs, and says \
+         whether movement rules are on or off (off: the transition list is not enforced, but role, \
+         project scope, claims, gates and card state still apply); a move marked `gate` is a human \
+         approval. Listing is not authorization: attempt card_move only on a card you are already \
+         authorized to move, and if refused report the reason verbatim. Say whether a limit is the \
+         board's or a written rule you were given. A card whose PR already merged on the forge may be moved \
          straight to done by a role holding `close`, where the workflow allows it: record the merged \
          PR with card_evidence first (a Done card counts as shipped only with evidence). \
          Merged work with no card: card_add with done: true and evidence: [the PR link]. A missing project: project_add. If a move is refused, the reason says which capability is \
@@ -60,7 +59,14 @@ pub fn server_with(
         let mut tool = Tool::new(op.name, input);
         tool.description = Some(op.description.to_owned());
         let board = Arc::clone(&board);
-        builder = add(builder, tool, &flight, move |i, a| op.call(&board, i, a));
+        let refusals = settings.clone();
+        builder = add(builder, tool, &flight, move |i, a| {
+            let out = op.call(&board, i, a.clone());
+            if let (Err(e), Some(settings)) = (&out, &refusals) {
+                settings.audit_refusal(i, op.name, &a, e);
+            }
+            out
+        });
     }
     if let Some(settings) = &settings {
         for t in tools() {
@@ -108,9 +114,10 @@ fn add(
             |a| serde_json::from_str(&a.to_json_string()).unwrap_or_default(),
         );
         match call(identity.as_ref(), args) {
+            // The JSON goes out once, as text. Tools declare no `outputSchema`, so
+            // `structuredContent` would only repeat it and double every result.
             Ok(out) => Ok(CallToolResult {
                 content: vec![ContentBlock::text(out.to_string())],
-                structured_content: Some(wire(&out)?),
                 ..CallToolResult::default()
             }),
             Err(CallError::BadArgs(why)) => Err(ErrorData::new(
