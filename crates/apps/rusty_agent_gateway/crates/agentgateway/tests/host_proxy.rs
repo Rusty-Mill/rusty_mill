@@ -989,3 +989,33 @@ async fn request_headers_reach_the_upstream_as_the_client_sent_them() {
     );
     shutdown.cancel();
 }
+
+#[rusty_tokio::test]
+async fn a_host_route_refuses_a_key_file() {
+    // `keyFile` is read per request only by `ai` backends; a `host` route
+    // naming one would otherwise send no credential at all.
+    let yaml = format!(
+        r#"
+binds:
+  - port: {}
+    listeners:
+      - routes:
+          - name: echo
+            policies:
+              backendAuth:
+                keyFile:
+                  path: /etc/hostname
+            backends:
+              - host: "127.0.0.1:1""#,
+        free_port()
+    );
+    let config = Config::from_yaml(&yaml).expect("config should parse");
+    let error = match common::build(&config, None).await {
+        Ok(_) => panic!("a host route with a keyFile must not build"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("`keyFile` is for `ai` backends only"),
+        "{error}"
+    );
+}

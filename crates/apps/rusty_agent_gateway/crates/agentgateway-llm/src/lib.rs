@@ -24,6 +24,7 @@
 //! answer into a long silence followed by a wall of text.
 
 pub mod guard;
+mod keyfile;
 mod provider;
 mod shape;
 pub mod stream;
@@ -92,6 +93,9 @@ pub enum LlmError {
         /// The endpoint that would have been dialled.
         endpoint: String,
     },
+    /// A route's `backendAuth.keyFile` gives no key.
+    #[error(transparent)]
+    KeyFile(#[from] keyfile::KeyFileError),
     /// The environment's proxy settings name a proxy this gateway cannot
     /// use. Failing here keeps traffic that must go through a proxy from
     /// silently going direct.
@@ -108,7 +112,7 @@ pub struct LlmBackend {
     /// Model forced by configuration, overriding whatever the caller asked for.
     model: Option<String>,
     /// Credential presented to the provider.
-    key: Option<String>,
+    key: Option<Key>,
     /// The route's `requestHeaderModifier`, applied to the provider request.
     ///
     /// The request that leaves here is built by this crate rather than
@@ -192,8 +196,9 @@ impl LlmBackend {
         // caller's bearer token, and forwarding one as the other would send a
         // user's credential to OpenAI.
         let key = match policies.backend_auth.as_ref() {
-            Some(BackendAuth::Key(key)) => Some(key.clone()),
-            _ => None,
+            Some(BackendAuth::Key(key)) => Some(Key::Fixed(key.clone())),
+            Some(BackendAuth::KeyFile(file)) => Some(Key::File(keyfile::FileKey::load(file, at)?)),
+            Some(BackendAuth::Passthrough(_)) | None => None,
         };
         if key.is_none() {
             rusty_log::warn!(
@@ -238,7 +243,11 @@ impl LlmBackend {
                 .as_deref()
                 .map(|endpoint| guard::moderation::Borrowable {
                     endpoint,
-                    key: key.as_deref(),
+                    key: match &key {
+                        Some(Key::Fixed(key)) => guard::moderation::Lent::Key(key),
+                        Some(Key::File(_)) => guard::moderation::Lent::KeyFile,
+                        None => guard::moderation::Lent::Nothing,
+                    },
                 });
 
         let guard = Guard::new(
@@ -499,7 +508,8 @@ impl LlmBackend {
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         );
-        for (name, value) in self.provider.auth_headers(self.key.as_deref()) {
+        let key = self.key.as_ref().map(Key::current);
+        for (name, value) in self.provider.auth_headers(key.as_deref()) {
             if let (Ok(name), Ok(value)) = (
                 HeaderName::try_from(name),
                 HeaderValue::try_from(value.as_str()),
@@ -829,6 +839,33 @@ impl LlmBackend {
             .header(header::CACHE_CONTROL, "no-cache")
             .body(body)
             .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, ""))
+    }
+}
+
+/// An `ai` backend's provider credential.
+enum Key {
+    /// `backendAuth.key`, fixed for the gateway's life.
+    Fixed(String),
+    /// `backendAuth.keyFile`, read again whenever its file changes.
+    File(keyfile::FileKey),
+}
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Key::Fixed(_) => f.write_str("Fixed([redacted])"),
+            Key::File(file) => f.debug_tuple("File").field(file).finish(),
+        }
+    }
+}
+
+impl Key {
+    /// The key to send now.
+    fn current(&self) -> String {
+        match self {
+            Key::Fixed(key) => key.clone(),
+            Key::File(file) => file.current(),
+        }
     }
 }
 
