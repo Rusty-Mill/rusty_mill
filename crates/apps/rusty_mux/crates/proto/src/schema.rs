@@ -1378,6 +1378,32 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "archive-replay",
+        doc: "Reopen an archived block, read-only, as a new held block of a window: its \
+              transcript is the screen and history, its name `replay <id>`. Closing it \
+              leaves the record.",
+        params: &[
+            required(
+                "window",
+                Ty::Id(Entity::Window),
+                "The window to add the block to.",
+            ),
+            COLS,
+            ROWS,
+            required("id", Ty::Text, "The record's id, from `archive-list`."),
+        ],
+        needs: Features::ARCHIVE_REPLAY,
+        returns: Returns::Created(Entity::Block),
+        build: |req, a| {
+            Ok(Message::ArchiveReplay {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+                size: a.size()?,
+                id: a.text("id")?,
+            })
+        },
+    },
+    Method {
         name: "reload-config",
         doc: "Have the server read its config file again: the `server` section's \
               defaults for new blocks. A file with problems is refused, naming each, and \
