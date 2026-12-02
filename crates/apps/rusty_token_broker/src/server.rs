@@ -92,9 +92,15 @@ pub fn bind(broker: Arc<Broker>, addr: SocketAddr) -> io::Result<Server> {
     }))
 }
 
+/// Total time a TLS handshake may take. The idle timeout bounds each read, so
+/// this also stops a client that drips a byte at a time from holding a slot.
+pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Like [`bind`], but every connection is TLS: the handshake runs on the
-/// connection's thread under the idle timeout, so a stalled or failing one
-/// is closed without an HTTP answer and holds no connection slot.
+/// connection's thread under the idle timeout and a
+/// [`TLS_HANDSHAKE_TIMEOUT`] total, so a stalled, dripping or failing one
+/// is closed without an HTTP answer and holds no connection slot. The
+/// connection is dropped without a TLS `close_notify`.
 ///
 /// # Errors
 /// The bind error.
@@ -103,10 +109,12 @@ pub fn bind_tls(
     addr: SocketAddr,
     acceptor: TlsAcceptor,
 ) -> io::Result<Server> {
-    Ok(bind(broker, addr)?.with_accept_wrapper(move |stream| {
-        let other = |e: rusty_tls::Error| io::Error::other(e.to_string());
-        let mut tls = acceptor.accept(stream).map_err(other)?;
-        tls.complete_handshake().map_err(other)?;
-        Ok(Box::new(tls) as Box<dyn Conn>)
-    }))
+    Ok(bind(broker, addr)?
+        .with_handshake_timeout(TLS_HANDSHAKE_TIMEOUT)
+        .with_accept_wrapper(move |stream| {
+            let other = |e: rusty_tls::Error| io::Error::other(e.to_string());
+            let mut tls = acceptor.accept(stream).map_err(other)?;
+            tls.complete_handshake().map_err(other)?;
+            Ok(Box::new(tls) as Box<dyn Conn>)
+        }))
 }

@@ -264,7 +264,23 @@ fn serves_a_mint_over_tls_on_a_non_loopback_listen_and_closes_bad_handshakes() {
         let mut raw = fx.tcp();
         raw.write_all(&junk).unwrap();
         let mut got = Vec::new();
-        let _ = raw.read_to_end(&mut got);
+        let started = std::time::Instant::now();
+        let read = raw.read_to_end(&mut got);
+        // EOF (Ok) or a reset, and promptly: not the 10 s read timeout.
+        if let Err(e) = &read {
+            assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ),
+                "expected EOF or reset, got {e:?}"
+            );
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "closed late: {:?}",
+            started.elapsed()
+        );
         assert!(
             !got.starts_with(b"HTTP/"),
             "plain HTTP answer on a TLS port: {:?}",

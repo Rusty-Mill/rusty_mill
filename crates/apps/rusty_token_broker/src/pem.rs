@@ -20,6 +20,7 @@ pub enum KeyFormat {
 /// A message (never the key material) when no supported block is found or
 /// its base64 is malformed.
 pub fn private_key_der(pem: &str) -> Result<(KeyFormat, Vec<u8>), String> {
+    reject_encrypted(pem)?;
     for (label, format) in [
         ("PRIVATE KEY", KeyFormat::Pkcs8),
         ("RSA PRIVATE KEY", KeyFormat::Pkcs1),
@@ -41,6 +42,15 @@ pub fn private_key_der(pem: &str) -> Result<(KeyFormat, Vec<u8>), String> {
         return Ok((format, der));
     }
     Err("no private key PEM block found".to_string())
+}
+
+/// Encrypted keys (PKCS#8 `ENCRYPTED PRIVATE KEY`, or the legacy
+/// `Proc-Type: 4,ENCRYPTED` header) are refused with a fixed message.
+fn reject_encrypted(pem: &str) -> Result<(), String> {
+    if pem.contains("BEGIN ENCRYPTED PRIVATE KEY") || pem.contains("Proc-Type: 4,ENCRYPTED") {
+        return Err("encrypted private keys are not supported; decrypt the key first".to_string());
+    }
+    Ok(())
 }
 
 /// The DER of every `-----BEGIN {label}-----` block in `pem`, in order.
@@ -84,10 +94,41 @@ pub fn certificate_chain_der(pem: &str) -> Result<Vec<Vec<u8>>, String> {
 /// A message (never key material) when no such block is found or it is
 /// malformed.
 pub fn tls_private_key_der(pem: &str) -> Result<Vec<u8>, String> {
+    reject_encrypted(pem)?;
     for label in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
         if let Some(der) = blocks(pem, label)?.into_iter().next() {
             return Ok(der);
         }
     }
     Err("no private key PEM block found".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(label: &str, inner: &str) -> String {
+        format!("-----BEGIN {label}-----\n{inner}\n-----END {label}-----\n")
+    }
+
+    #[test]
+    fn encrypted_keys_are_refused_with_a_fixed_message() {
+        let pkcs8 = block("ENCRYPTED PRIVATE KEY", "example_body");
+        let legacy = block(
+            "RSA PRIVATE KEY",
+            "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nexample_body",
+        );
+        for pem in [pkcs8, legacy] {
+            for err in [
+                private_key_der(&pem).unwrap_err(),
+                tls_private_key_der(&pem).unwrap_err(),
+            ] {
+                assert!(
+                    err.contains("encrypted private keys are not supported"),
+                    "{err}"
+                );
+                assert!(!err.contains("example_body"), "{err}");
+            }
+        }
+    }
 }

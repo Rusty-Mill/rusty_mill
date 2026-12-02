@@ -300,6 +300,7 @@ pub struct Server<H = ()> {
     busy: Arc<AtomicUsize>,
     limits: Limits,
     wrapper: Option<AcceptWrapper>,
+    handshake_timeout: Option<Duration>,
     handler: PhantomData<fn() -> H>,
 }
 
@@ -385,6 +386,7 @@ impl<H> Server<H> {
             busy: Arc::new(AtomicUsize::new(0)),
             limits: Limits::default(),
             wrapper: None,
+            handshake_timeout: None,
             handler: PhantomData,
         })
     }
@@ -443,6 +445,20 @@ impl<H> Server<H> {
         self
     }
 
+    /// Bound the whole accept wrapper (a TLS handshake, say) to `timeout`
+    /// in total. [`Limits::idle_timeout`] bounds each single read, so a
+    /// client dripping a byte at a time could otherwise hold a connection
+    /// slot indefinitely. A watchdog shuts the socket down at the deadline,
+    /// which fails the wrapper's blocked read or write; the connection is
+    /// then closed and its slot freed. Applies only with
+    /// [`Server::with_accept_wrapper`]; unset by default (no total bound).
+    /// Once the wrapper returns, the deadline no longer applies.
+    #[must_use]
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = Some(timeout);
+        self
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
@@ -471,10 +487,18 @@ impl<H> Server<H> {
             let (app, active, limits) = (Arc::clone(&self.app), Arc::clone(&active), self.limits);
             let (busy, stop) = (Arc::clone(&self.busy), Arc::clone(&self.stop));
             let wrapper = self.wrapper.clone();
+            let handshake_timeout = self.handshake_timeout;
             std::thread::spawn(move || {
                 // Frees the slot however the thread ends, a panic included.
                 let _slot = Slot(&active);
-                let _ = serve_stream(stream, wrapper.as_ref(), &app, limits, &busy, &stop);
+                let _ = serve_stream(
+                    stream,
+                    wrapper.as_ref().map(|w| (w, handshake_timeout)),
+                    &app,
+                    limits,
+                    &busy,
+                    &stop,
+                );
             });
         }
         Ok(())
@@ -494,7 +518,7 @@ impl Drop for Slot<'_> {
 /// The timeouts come first so they also bound a wrapper's handshake.
 fn serve_stream(
     stream: TcpStream,
-    wrapper: Option<&AcceptWrapper>,
+    wrapper: Option<(&AcceptWrapper, Option<Duration>)>,
     app: &App,
     limits: Limits,
     busy: &AtomicUsize,
@@ -504,7 +528,39 @@ fn serve_stream(
     stream.set_write_timeout(Some(limits.idle_timeout))?;
     match wrapper {
         None => serve_connection(stream, app, limits, busy, stop),
-        Some(wrap) => serve_connection(wrap(stream)?, app, limits, busy, stop),
+        Some((wrap, deadline)) => {
+            let conn = wrap_within(wrap, stream, deadline)?;
+            serve_connection(conn, app, limits, busy, stop)
+        }
+    }
+}
+
+/// Run `wrap`, shutting the socket down if it takes longer than `deadline`
+/// in total. The watchdog is told to stand down when `wrap` returns or
+/// panics, so it never fires on an established connection.
+fn wrap_within(
+    wrap: &AcceptWrapper,
+    stream: TcpStream,
+    deadline: Option<Duration>,
+) -> io::Result<Box<dyn Conn>> {
+    let Some(deadline) = deadline else {
+        return wrap(stream);
+    };
+    let watched = stream.try_clone()?;
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        // Nothing is ever sent: a dropped `done` is a disconnect (stand
+        // down), and only a timeout fires.
+        if wait.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let _ = watched.shutdown(std::net::Shutdown::Both);
+        }
+    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrap(stream)));
+    drop(done);
+    let _ = watchdog.join();
+    match result {
+        Ok(r) => r,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -1501,6 +1557,98 @@ mod tests {
         // Say nothing: the wrapper's read must time out and close the socket.
         assert!(read_all(&mut stream).unwrap().is_empty());
         assert!(started.elapsed() < Duration::from_secs(3));
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_dripping_handshake_is_cut_off_at_the_total_deadline_and_frees_its_slot() {
+        // Per-read idle time is long, so only the total deadline can cut this.
+        let limits = Limits {
+            max_connections: 1,
+            idle_timeout: Duration::from_secs(30),
+            ..Limits::default()
+        };
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(limits)
+        .with_handshake_timeout(Duration::from_millis(500))
+        .with_accept_wrapper(|mut stream: TcpStream| {
+            // A "handshake" needing 20 bytes, each read well inside idle time.
+            let mut hello = [0u8; 20];
+            stream.read_exact(&mut hello)?;
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let started = Instant::now();
+        let mut closed = false;
+        // Drip one byte per ~100 ms (20 bytes would take 2 s) until cut off.
+        for _ in 0..50 {
+            if stream.write_all(&[0]).is_err() {
+                closed = true;
+                break;
+            }
+            let mut b = [0u8; 1];
+            match stream.read(&mut b) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+                    closed = true;
+                    break;
+                }
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let elapsed = started.elapsed();
+        assert!(closed, "the dripping client was never cut off");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1800),
+            "cut at the 500 ms deadline, not earlier or at 20 drips: {elapsed:?}"
+        );
+        // The single slot is free again: a normal client is served.
+        let mut good = TcpStream::connect(addr).unwrap();
+        let mut wire = vec![0u8; 20];
+        wire.extend_from_slice(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+        good.write_all(&wire).unwrap();
+        let text = String::from_utf8(read_all(&mut good).unwrap()).unwrap();
+        assert_eq!(status(&text), 200, "{text}");
+        stop.shutdown();
+    }
+
+    fn handshake_ok(stream: TcpStream) -> io::Result<Box<dyn Conn>> {
+        Ok(Box::new(stream))
+    }
+
+    #[test]
+    fn a_wrapper_that_finishes_in_time_is_unaffected_by_the_deadline() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::from_millis(200))
+        .with_accept_wrapper(handshake_ok);
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        // Idle well past the deadline after the wrapper returned.
+        let mut stream = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        stream
+            .write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let text = String::from_utf8(read_all(&mut stream).unwrap()).unwrap();
+        assert_eq!(status(&text), 200, "{text}");
         stop.shutdown();
     }
 
