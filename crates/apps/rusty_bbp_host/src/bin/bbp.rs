@@ -9,6 +9,7 @@
 //! bbp open    --mode claims --dir D --task T --repo R --brief FILE --roster FILE --profiles FILE [--claims FILE] [--human ID] [--confine sandbox|none]
 //!                                          claims mode: the profile set names test_paths and an erosion profile or "erosion":"off"; a host that cannot sandbox refuses (bad_claims_config)
 //!                                          [--base REF --repo-path PATH --work DIR] brownfield (#598): runs the suite on REF sandboxed first; red refuses (baseline_red), green pins REF as the baseline
+//!                                          [--baseline-skip P1,P2*] with --base (#1456): leave these profiles (a trailing * is a name prefix) out of the base run; each must run only protected test paths; the baseline report lists them
 //!                                          [--holdout-profiles FILE --holdout-root DIR] freezes a holdout suite (#597): holdout:/golden: profiles over the files under DIR
 //!                                          [--golden DIR] adds a signed golden set (MANIFEST + SIGNOFF, else bad_golden) as a golden: profile; inside the holdout root, or alone as the whole suite
 //! bbp holdout --dir D --task T --holdout-profiles FILE --holdout-root DIR [--golden DIR]   adopt a new holdout suite version: pure additions are written as holdout_extended, anything else needs `bbp human holdout-updated DIGEST`
@@ -320,6 +321,9 @@ fn run() -> Result<String, String> {
                     None | Some("sandbox") => runner::probe_host(),
                     Some(other) => Err(format!("--confine {other}")),
                 };
+                if a.flags.contains_key("baseline-skip") && !a.flags.contains_key("base") {
+                    return Err("--baseline-skip needs --base".into());
+                }
                 return with_holdout(&a, |holdout| {
                     // #598: `--base REF --repo-path PATH --work DIR` runs the
                     // build suite on REF, sandboxed, before anything is
@@ -331,17 +335,21 @@ fn run() -> Result<String, String> {
                             let repo = PathBuf::from(a.flag("repo-path")?);
                             let work = PathBuf::from(a.flag("work")?);
                             let base = baseline::resolve(&repo, r)?;
+                            let (run, skipped) = match a.flags.get("baseline-skip") {
+                                Some(p) => baseline::skip(&set, p)?,
+                                None => (set.clone(), vec![]),
+                            };
                             let exec = runner::sandboxed(&dir.join("sandbox-state"))?;
                             let checked = runner::isolated_baseline(
                                 &exec,
-                                &set,
+                                &run,
                                 holdout.as_ref(),
                                 &repo,
                                 &work,
                                 &base,
                             );
                             match checked {
-                                Ok(b) => Some(b),
+                                Ok(b) => Some(baseline::Baseline { skipped, ..b }),
                                 Err(refused) => {
                                     return Ok(response_json(&Response::Rejected(refused)))
                                 }
