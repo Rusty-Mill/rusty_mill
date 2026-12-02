@@ -1121,12 +1121,9 @@ mod client {
     /// On unless `RUSTY_MUX_ATTRIBUTION=off`: Nano's go lifted the Q111 gate
     /// once the builder-layout check passed (#2017).
     fn attribution_on() -> bool {
-        attribution_from(std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref())
-    }
-
-    /// [`attribution_on`] for a given variable value, so it tests without the environment.
-    fn attribution_from(value: Option<&std::ffi::OsStr>) -> bool {
-        value.is_none_or(|v| v != "off")
+        rusty_mux_client::workspace::attribution_from(
+            std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref(),
+        )
     }
 
     /// Whether to try UDP: unless `RUSTY_MUX_UDP=off`.
@@ -5561,15 +5558,6 @@ mod client {
                 !screen.iter().any(|l| l.contains("refused")),
                 "no note: {screen:?}"
             );
-        }
-
-        #[test]
-        fn attribution_is_on_unless_the_variable_says_off() {
-            use std::ffi::OsStr;
-            assert!(attribution_from(None));
-            assert!(attribution_from(Some(OsStr::new("on"))));
-            assert!(attribution_from(Some(OsStr::new(""))));
-            assert!(!attribution_from(Some(OsStr::new("off"))));
         }
 
         #[cfg(unix)]
