@@ -308,7 +308,7 @@ Precise contracts used by this guide:
 | D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
 | D336 | #1397 calibration design defaults: horizon stamp, outcome rules, proposal rule, rule-file location | [default] 2026-11-30 (1397) |
 | D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
-| D~lel:1456:seal-output-and-admission | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
+| D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3200,7 +3200,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Key.** lel:1397:design-approved
 **Source.** Nano, PR #2020 comment 7289717587 (2026-11-30T19:38:36Z), "approve design, Q77 a, Q78 a" (asked as Q77 and Q78; renumbered Q80 and Q81 because PRs #2022 and #2019 use Q77 and Q79); confirmed as his own by his tap of "Yes, that's mine, build" on decision card cmsg_014AqbZs58L565hMV2pFkCX5UeS5tNnokVmZcaGCjLxQhr (thread cmsg_014AqbZs58L565hMV2pFkCX5FWhQJyuoYx1spNLfnkbQx9), 2026-11-30T19:39:20Z. Closes OPEN_QUESTIONS Q80 and Q81.
 
-## D~lel:1456:seal-output-and-admission. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
+## D338. #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder`
 
 **Decision.** Build detail inside D304 to D306.
 1. `lens seal` prints the seal report and manifest as JSON and stores nothing in orch-store or BBP. The seed commit carries the seed task id as a trailer (D306). Every later check (design-builder admission, a re-seed's parent) recomputes the seal from that task's BBP log.
