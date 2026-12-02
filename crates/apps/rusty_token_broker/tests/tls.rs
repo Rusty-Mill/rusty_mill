@@ -17,6 +17,12 @@ use std::time::Duration;
 const BEARER: &str = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe";
 const FAKE_TOKEN: &str = "ghs_tlstestfaketoken";
 
+/// A path as a TOML-safe string: forward slashes work on every platform and
+/// keep Windows backslashes from being read as TOML escapes.
+fn toml_path(p: &std::path::Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 fn write_0600(path: &Path, text: &[u8]) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -146,7 +152,7 @@ impl Fixture {
     }
 
     fn config(&self, listen: &str, extra: &str) -> std::path::PathBuf {
-        let dir = self.dir.path().display();
+        let dir = toml_path(self.dir.path());
         let text = format!(
             r#"
 listen = "{listen}:{port}"
@@ -177,7 +183,7 @@ valid_to = "2099-01-01T00:00:00Z"
     }
 
     fn tls_lines(&self) -> String {
-        let dir = self.dir.path().display();
+        let dir = toml_path(self.dir.path());
         format!("tls_cert_path = \"{dir}/tls.crt\"\ntls_key_path = \"{dir}/tls.pem\"")
     }
 
@@ -312,7 +318,7 @@ fn serves_a_mint_over_tls_on_a_non_loopback_listen_and_closes_bad_handshakes() {
 #[test]
 fn binary_refuses_half_configured_tls_and_tls_with_the_terminator_flag() {
     let fx = Fixture::new();
-    let dir = fx.dir.path().display();
+    let dir = toml_path(fx.dir.path());
     for (extra, expect) in [
         (format!("tls_cert_path = \"{dir}/tls.crt\""), "together"),
         (format!("tls_key_path = \"{dir}/tls.pem\""), "together"),

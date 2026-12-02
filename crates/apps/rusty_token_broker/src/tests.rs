@@ -308,6 +308,12 @@ fn default_bearers() -> Vec<BearerSpec> {
     }]
 }
 
+/// A path as a TOML-safe string: forward slashes work on every platform and
+/// keep Windows backslashes from being read as TOML escapes.
+fn toml_path(p: &std::path::Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 fn config_text(github_api: &str, dir: &Path, key: &Path, bearers: &[BearerSpec]) -> String {
     let mut text = format!(
         r#"
@@ -323,9 +329,9 @@ key_path = "{key}"
 permissions = {{ contents = "write", pull_requests = "write", checks = "read", metadata = "read" }}
 repos = ["Rusty-Mill/rusty_mill"]
 "#,
-        kill = dir.join("disabled").display(),
-        audit = dir.join("audit.jsonl").display(),
-        key = key.display(),
+        kill = toml_path(&dir.join("disabled")),
+        audit = toml_path(&dir.join("audit.jsonl")),
+        key = toml_path(key),
     );
     for b in bearers {
         text.push_str(&format!(
@@ -1503,7 +1509,7 @@ impl Startup {
     /// A config with the given extra top-level lines (`{dir}` is the
     /// startup directory); the TLS files are not written.
     fn with_lines(&self, lines: &str) -> PathBuf {
-        let lines = lines.replace("{dir}", &self.dir.path().display().to_string());
+        let lines = lines.replace("{dir}", &toml_path(self.dir.path()));
         self.config(|t| format!("{lines}\n{t}"))
     }
 }

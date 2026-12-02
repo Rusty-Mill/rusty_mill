@@ -16,6 +16,12 @@ const BEARER: &str = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafeca
 const GITHUB_DETAIL: &str = "detail-that-must-not-leak";
 const FAKE_TOKEN: &str = "ghs_binarytestfaketoken";
 
+/// A path as a TOML-safe string: forward slashes work on every platform and
+/// keep Windows backslashes from being read as TOML escapes.
+fn toml_path(p: &std::path::Path) -> String {
+    p.display().to_string().replace('\\', "/")
+}
+
 fn fake_github(fail: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -150,9 +156,9 @@ family = "claude"
 valid_from = "2020-01-01T00:00:00Z"
 valid_to = "2099-01-01T00:00:00Z"
 "#,
-        dir = dir.path().display(),
+        dir = toml_path(dir.path()),
         github = fake_github(github_fails),
-        key = key.display(),
+        key = toml_path(&key),
         hash = sha256_hex(BEARER),
     );
     write_0600(&config, text.as_bytes());
