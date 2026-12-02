@@ -452,10 +452,14 @@ impl<H> Server<H> {
     /// which fails the wrapper's blocked read or write; the connection is
     /// then closed and its slot freed. Applies only with
     /// [`Server::with_accept_wrapper`]; unset by default (no total bound).
-    /// Once the wrapper returns, the deadline no longer applies.
+    /// A wrapper that returns `Ok` after the deadline has fired is treated
+    /// as timed out and the connection is closed, so the outcome does not
+    /// depend on which side won the race. Once the wrapper has returned in
+    /// time, the deadline no longer applies. A `timeout` under 1 ms is
+    /// raised to 1 ms, so a zero timeout cannot be set.
     #[must_use]
     pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
-        self.handshake_timeout = Some(timeout);
+        self.handshake_timeout = Some(timeout.max(Duration::from_millis(1)));
         self
     }
 
@@ -537,7 +541,8 @@ fn serve_stream(
 
 /// Run `wrap`, shutting the socket down if it takes longer than `deadline`
 /// in total. The watchdog is told to stand down when `wrap` returns or
-/// panics, so it never fires on an established connection.
+/// panics. If it had already fired, the result is a timeout error even when
+/// `wrap` returned `Ok`, because the socket is already shut down.
 fn wrap_within(
     wrap: &AcceptWrapper,
     stream: TcpStream,
@@ -548,17 +553,26 @@ fn wrap_within(
     };
     let watched = stream.try_clone()?;
     let (done, wait) = std::sync::mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        // Nothing is ever sent: a dropped `done` is a disconnect (stand
-        // down), and only a timeout fires.
-        if wait.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-            let _ = watched.shutdown(std::net::Shutdown::Both);
-        }
-    });
+    let watchdog = std::thread::Builder::new()
+        .name("rusty_serve-handshake-watchdog".into())
+        .spawn(move || {
+            // Nothing is ever sent: a dropped `done` is a disconnect (stand
+            // down), and only a timeout fires.
+            if wait.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = watched.shutdown(std::net::Shutdown::Both);
+                true
+            } else {
+                false
+            }
+        })?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrap(stream)));
     drop(done);
-    let _ = watchdog.join();
+    let fired = watchdog.join().unwrap_or(false);
     match result {
+        Ok(Ok(_)) if fired => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "handshake deadline passed",
+        )),
         Ok(r) => r,
         Err(panic) => std::panic::resume_unwind(panic),
     }
@@ -1617,13 +1631,53 @@ mod tests {
             "cut at the 500 ms deadline, not earlier or at 20 drips: {elapsed:?}"
         );
         // The single slot is free again: a normal client is served.
-        let mut good = TcpStream::connect(addr).unwrap();
-        let mut wire = vec![0u8; 20];
-        wire.extend_from_slice(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
-        good.write_all(&wire).unwrap();
-        let text = String::from_utf8(read_all(&mut good).unwrap()).unwrap();
-        assert_eq!(status(&text), 200, "{text}");
+        // The cut thread may still be unwinding, so poll for up to 2 s.
+        let polling = Instant::now();
+        let last = loop {
+            let mut good = TcpStream::connect(addr).unwrap();
+            let mut wire = vec![0u8; 20];
+            wire.extend_from_slice(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+            good.write_all(&wire).unwrap();
+            let text = String::from_utf8(read_all(&mut good).unwrap_or_default()).unwrap();
+            if text.starts_with("HTTP/1.1 200") || polling.elapsed() > Duration::from_secs(2) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status(&last), 200, "{last}");
         stop.shutdown();
+    }
+
+    #[test]
+    fn a_wrapper_that_returns_ok_after_the_deadline_is_closed_deterministically() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::from_millis(100))
+        .with_accept_wrapper(|stream| {
+            // Ignores the shutdown and finishes late, successfully.
+            std::thread::sleep(Duration::from_millis(500));
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let _ = stream.write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+        let raw = read_all(&mut stream).unwrap_or_default();
+        assert!(raw.is_empty(), "late wrapper must not serve: {raw:?}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_zero_handshake_timeout_is_raised_to_one_millisecond() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |_: &Request<'_>| {
+            Response::json(StatusCode::OK, Vec::new())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::ZERO);
+        assert_eq!(server.handshake_timeout, Some(Duration::from_millis(1)));
     }
 
     fn handshake_ok(stream: TcpStream) -> io::Result<Box<dyn Conn>> {
