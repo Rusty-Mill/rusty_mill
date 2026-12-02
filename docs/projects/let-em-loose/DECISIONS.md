@@ -298,6 +298,7 @@ Precise contracts used by this guide:
 | D325 | #596 slice 1b: orch-store `ShadowRecord::v1` in `shadows.mmap`, one row per round when a shadow is set | [default] 2026-11-30 (#596) |
 | D326 | #596 slice 1b: `rusty_orch lens shadow` is a read-only divergence and value-percentile report | [default] 2026-11-30 (#596) |
 | D327 | #596: the orch-store question records are built in slice 2 ("the board asks") | [default] 2026-11-30 (#596) |
+| D332 | #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean | [stated] 2026-11-30 (1635) |
 | D328 | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D329 | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
 | D330 | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
@@ -3062,6 +3063,19 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Key.** lel:596:question-records-slice-2
 **Source.** Coordinator's slice 1b proposal for PR #2022, 2026-11-30, answered by the expert; D309 approved the item but its exact shape was in the lost design file. D309; card #596 design v0 comment (2026-11-02).
 
+## D332. #1635: re-running an ended agent block asks each time: resume the saved conversation or start clean
+
+**Decision.** Asked whether re-running an ended agent block should resume its saved conversation or start clean, Nano chose option C, "Ask on each re-run". The re-run key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone and says why. The choice is one `resume: bool` field on the re-run request to orch, not a stored setting. The re-run itself is rusty_term handoff D338 (`docs/projects/rusty_term/handoff/DECISIONS.md`; agent blocks re-run through orch and the profile, never by argv replay). This is not approval of the design or of any paid run.
+
+**Why.** Whether the agent remembers its conversation is something Nano sees, and the right answer depends on the run; a per-request field keeps it reversible.
+
+**Rejected.** Always resume; always clean.
+
+**Tag.** [stated] · remind-me: mem_f230e1bab258417b90c1b03fa0e7fdd0
+
+**Key.** lel:1635:rerun-ask-resume-or-clean
+
+**Source.** Nano, tap on option C of the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" in the Mill_Board project thread, decision message `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, 2026-11-30T18:24Z, relayed by the coordinator; rusty_term handoff D338; `1635-agent-block-rerun-design.md` § 5 (PR #2015, draft). First numbered D290 on the branch; main took D290 for #1412 S1, so this entry now carries its pending id and is stamped before queueing.
 ## D328. #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout
 
 **Decision.** Build detail inside D300 and D313. The Survey base-behaviour call reads the base tree from a temporary detached worktree of `baseline` in `--repo` (`git worktree add --detach`, under the orch state dir, removed afterwards), the way the alien pass builds its trees (D99). `baseline` must be a full lowercase commit id present in `--repo`; otherwise the base call is skipped and logged, and the intent-line call is unaffected. A file named in the reply must be a blob at `baseline` (`git cat-file -t <baseline>:<path>` is `blob`), or it is dropped (D311 item 4).
