@@ -508,7 +508,7 @@ impl<R: Rpc> Session<R> {
     }
 
     /// Artifact `id` as the seal reads it (#1456,
-    /// D~lel:1456:seal-shell-reads item 2). Each first read is charged
+    /// D343 item 2). Each first read is charged
     /// once to the role (R11).
     ///
     /// # Errors

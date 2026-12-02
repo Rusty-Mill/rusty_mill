@@ -313,7 +313,7 @@ Precise contracts used by this guide:
 | D340 | #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h | [stated] 2026-12-02 (1412) |
 | D341 | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
-| D~lel:1456:seal-shell-reads | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
+| D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 
 ## D1. Lenses, not stages
 
@@ -3265,7 +3265,7 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Key.** lel:1412:anthropic-beta-merge
 **Source.** let-em-loose-expert's earlier answer to the #1412 gateway slice, 2026-12-02, recorded as built in PR #2068 (commit 017518e6b); D321, the spike-result entry (D335).
 
-## D~lel:1456:seal-shell-reads. #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit
+## D343. #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit
 **Decision.** Build detail inside D304 to D306 and D338.
 1. **Human drops.** A human drop is the human channel's `ClaimDecision { Drop }`, which writes `ClaimDecided`, not a message. For each Survey claim, orch reads the existing host read `bbp why --task T --claim N` (`rusty_bbp` `history.rs` `claim_history`), which `rusty_orch lens why` already uses (D216). A dropped line claim counts as dropped by the human only if its last `Status` step has rule `Rule::Human { accept: false }` and no `Evidence` step follows it. `DropLine`, `Void`, `Choose` or any other rule is not the human's, and the seal blocks (C-R8). The seal report lists every line the human dropped. The human channel is an attestation (D119).
 2. **Own diffs.** A diff's owner is the lowest-ArtId candidate artifact whose `diffs` list it. orch finds candidates by `get_artifact` on every ArtId from 1 up to the highest current-candidate ArtId among the accepted claims; an earlier owner can't have a higher id. It reads them with the seal's own role session after the claims settle, and accepts the R11 read charges. Ids that do not resolve are skipped; a forbidden read fails the seal closed.
