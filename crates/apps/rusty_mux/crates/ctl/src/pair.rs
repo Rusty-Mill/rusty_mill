@@ -130,7 +130,11 @@ pub(crate) fn parse(args: &[String], paired: bool) -> Result<PairCommand, String
                 address: at.to_owned(),
                 ttl: get("ttl").map_or(Ok(pairing::DEFAULT_TTL), ttl)?,
                 fingerprint,
-                yes: get("yes").is_some(),
+                yes: match get("yes") {
+                    None => false,
+                    Some("true") => true,
+                    Some(v) => return Err(format!("pair: --yes takes no value, not `{v}`")),
+                },
             }
         }
     };
@@ -203,15 +207,12 @@ fn run_at(
             let expires = state
                 .add(name, &bytes, principal, now, *ttl)
                 .map_err(failed)?;
+            // Render before saving: a link that cannot be drawn must not
+            // leave a token behind.
+            let link = link(address, &shown, fingerprint.as_deref());
+            let text = render(json, name, principal, expires, &link)?;
             save(file, &state).map_err(|e| failed(format!("{}: {e}", command.file)))?;
-            return show(
-                out,
-                json,
-                name,
-                principal,
-                expires,
-                &link(address, &shown, fingerprint.as_deref()),
-            );
+            return writeln!(out, "{text}").map_err(|e| failed(e.to_string()));
         }
     };
     save(file, &state).map_err(|e| failed(format!("{}: {e}", command.file)))?;
@@ -240,16 +241,15 @@ fn link(address: &str, token: &str, fingerprint: Option<&str>) -> String {
     link
 }
 
-fn show(
-    out: &mut dyn Write,
+fn render(
     json: bool,
     name: &str,
     principal: &str,
     expires: u64,
     link: &str,
-) -> Result<(), (Exit, String)> {
+) -> Result<String, (Exit, String)> {
     let failed = |e: String| (Exit::Failed, e);
-    let text = if json {
+    Ok(if json {
         format!(
             r#"{{"name":"{name}","principal":"{principal}","expires":{expires},"link":"{link}"}}"#
         )
@@ -259,8 +259,7 @@ fn show(
             "{}{link}\nvalid until {expires}, once, for {principal}",
             code.half_blocks()
         )
-    };
-    writeln!(out, "{text}").map_err(|e| failed(e.to_string()))
+    })
 }
 
 /// Writes the state whole, as the token file is.
@@ -382,12 +381,33 @@ mod tests {
                 false,
             ),
             ("phone --for ts:a --address h:1 --file f --pin x", false),
+            ("phone --for ts:a --address h:1 --file f --yes=false", false),
+            ("phone --for ts:a --address h:1 --file f --yes=", false),
             ("revoke --file f", false),
             ("revoke --file f", true),
             ("phone --file f", true),
         ] {
             assert!(parse(&words(line), paired).is_err(), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_link_too_long_for_a_qr_code_leaves_no_token_behind() {
+        let file = dir().join("pairing-long");
+        let _ = std::fs::remove_file(&file);
+        let verb = PairVerb::Make {
+            name: "phone".into(),
+            principal: ME.into(),
+            address: format!("{}:7700", "h".repeat(300)),
+            ttl: 300,
+            fingerprint: None,
+            yes: true,
+        };
+        let (exit, why) = run_in(&file, verb, 100).expect_err("too long");
+        assert_eq!(exit.code(), Exit::Failed.code());
+        assert!(why.contains("QR"), "{why}");
+        assert!(!file.exists());
+        make(&file, true, 100).expect("the name is still free");
     }
 
     #[test]
