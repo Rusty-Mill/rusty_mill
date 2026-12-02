@@ -87,7 +87,7 @@ message naming the tool, posted as a card comment. Nothing starts half-equipped.
 **Credentials go in the exact `env` of the `Launch`, never in `argv`.** The mux persists `argv` (C45
 `Started`, unencrypted state dir D74) but never `env` (AGENT-HOSTING §C75). A descriptor-to-env shim
 would end with the same variables in the same process, so it adds a binary and buys nothing. If an agent
-echoes a token, the archive's transcript scan marks the record sensitive (D~lel:1412:gateway-key-from-file).
+echoes a token, the archive's transcript scan marks the record sensitive (D340).
 
 **Not in the jail.** Under `jail` the agent gets only D101's one token scoped to its lens and claim, in the
 existing `jail.json` `token` slot; board, push and PR go through the gateway. Putting service credentials

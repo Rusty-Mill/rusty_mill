@@ -1,5 +1,5 @@
 //! `backendAuth.keyFile`: a provider key read from a file, and read again
-//! whenever the file changes (#1412, D339).
+//! whenever the file changes (#1412, D340).
 //!
 //! The case it exists for is a subscription login that another program keeps
 //! fresh, such as the Claude CLI's `~/.claude/.credentials.json`, whose
