@@ -3128,7 +3128,8 @@ impl WindowState<'_> {
         id: Option<u64>,
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
-        if self.mods.shift_key() {
+        // The "let em loose" page hides the panes: they hear nothing (D103).
+        if self.mods.shift_key() || self.lel_owns_body() {
             return false;
         }
         let Some(id) = id else { return false };
@@ -6021,6 +6022,7 @@ impl WindowState<'_> {
             || self.mouse_button_down.is_some()
             || self.drag.is_live()
             || self.overlay.is_some()
+            || self.lel.is_open()
             || self.popover_open()
             || self.armed
             || self.searching.is_some()
@@ -6518,6 +6520,12 @@ impl WindowState<'_> {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// Whether the "let em loose" page is what the window shows: open and
+    /// not under a settings page or shell menu.
+    fn lel_owns_body(&self) -> bool {
+        self.lel.is_open() && self.overlay.is_none()
     }
 
     /// A key while the "let em loose" tab is open: arrows move the inbox
@@ -7623,6 +7631,9 @@ impl WindowState<'_> {
             // Wheel up browses into scrollback history, wheel down back toward
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.lel_owns_body() {
+                    return;
+                }
                 // Accumulate fractional delta across events instead of
                 // rounding each one independently — a high-resolution wheel
                 // or a slow trackpad flick emits many sub-line events, and
