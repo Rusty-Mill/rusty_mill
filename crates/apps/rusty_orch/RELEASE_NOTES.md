@@ -17,6 +17,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Survey reads the pinned baseline
+**2026-11-30**
+
+- `lens run` now asks BBP for the task's pinned baseline (`bbp profile-set`)
+  before Survey's base-behaviour call; the `--baseline` flag is gone.
+
 ## seal core
 **2026-11-30**
 
