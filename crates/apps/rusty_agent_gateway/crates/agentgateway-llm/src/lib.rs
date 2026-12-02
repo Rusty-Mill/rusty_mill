@@ -396,6 +396,9 @@ impl LlmBackend {
         // moment the caller's headers and the claims `jwtAuth` verified both
         // still exist. A `promptGuard` webhook's header expressions read them.
         let context = self.guard_context(&request);
+        // The only client header that can reach the provider, and only on a
+        // route that sets it itself: see [`merge_anthropic_beta`].
+        let client_beta = anthropic_beta(request.headers());
 
         let collected =
             match http_body_util::Limited::new(request.into_body(), MAX_REQUEST_BYTES as usize)
@@ -514,6 +517,7 @@ impl LlmBackend {
         if let Some(modifier) = &self.request_headers {
             modifier.apply(&mut headers);
         }
+        merge_anthropic_beta(&mut headers, client_beta.as_deref());
 
         // Checked here rather than before dispatch, because what it counts is
         // a number only this backend ever sees. Nothing is charged yet: the
@@ -829,6 +833,49 @@ impl LlmBackend {
             .header(header::CACHE_CONTROL, "no-cache")
             .body(body)
             .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, ""))
+    }
+}
+
+/// The `anthropic-beta` header Anthropic's API reads its feature opt-ins from.
+const ANTHROPIC_BETA: &str = "anthropic-beta";
+
+/// The caller's `anthropic-beta` values, joined as one comma list.
+fn anthropic_beta(headers: &HeaderMap) -> Option<String> {
+    let values: Vec<&str> = headers
+        .get_all(ANTHROPIC_BETA)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    (!values.is_empty()).then(|| values.join(","))
+}
+
+/// Adds the caller's `anthropic-beta` features to the ones the route sets.
+///
+/// An `ai` request is built here, not forwarded, so no caller header reaches
+/// the provider. A route that sets `anthropic-beta` (an Anthropic login
+/// needs `oauth-2025-04-20`) would otherwise replace the Claude CLI's own
+/// features, and the API then refuses the fields that need them. So when,
+/// and only when, the route sets the header, the caller's comma-separated
+/// features are appended after the route's, each once. The route's are
+/// always kept. No other caller header passes, and a route that doesn't set
+/// `anthropic-beta` sends none of the caller's.
+fn merge_anthropic_beta(headers: &mut HeaderMap, client: Option<&str>) {
+    let Some(client) = client else {
+        return;
+    };
+    let Some(route) = headers.get(ANTHROPIC_BETA).and_then(|v| v.to_str().ok()) else {
+        return;
+    };
+    let mut features: Vec<&str> = Vec::new();
+    for feature in route.split(',').chain(client.split(',')) {
+        let feature = feature.trim();
+        if !feature.is_empty() && !features.contains(&feature) {
+            features.push(feature);
+        }
+    }
+    let merged = features.join(",");
+    if let Ok(value) = HeaderValue::try_from(merged) {
+        headers.insert(ANTHROPIC_BETA, value);
     }
 }
 
@@ -1207,6 +1254,43 @@ async fn read_capped(mut response: Upstream, cap: u64) -> Result<Bytes, Response
 
 #[cfg(test)]
 mod tests {
+    mod anthropic_beta_merge {
+        use super::super::{ANTHROPIC_BETA, merge_anthropic_beta};
+        use http::{HeaderMap, HeaderValue};
+
+        fn route(value: Option<&'static str>) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            if let Some(value) = value {
+                headers.insert(ANTHROPIC_BETA, HeaderValue::from_static(value));
+            }
+            headers
+        }
+
+        fn beta(headers: &HeaderMap) -> Option<&str> {
+            headers.get(ANTHROPIC_BETA).and_then(|v| v.to_str().ok())
+        }
+
+        #[test]
+        fn the_callers_features_follow_the_routes_once_each() {
+            let mut headers = route(Some("oauth-2025-04-20"));
+            merge_anthropic_beta(&mut headers, Some(" a-1 ,oauth-2025-04-20,,b-2,a-1"));
+            assert_eq!(beta(&headers), Some("oauth-2025-04-20,a-1,b-2"));
+        }
+
+        #[test]
+        fn a_route_without_the_header_gets_none_of_the_callers() {
+            let mut headers = route(None);
+            merge_anthropic_beta(&mut headers, Some("a-1"));
+            assert_eq!(beta(&headers), None);
+        }
+
+        #[test]
+        fn no_caller_header_leaves_the_route_value_alone() {
+            let mut headers = route(Some("oauth-2025-04-20"));
+            merge_anthropic_beta(&mut headers, None);
+            assert_eq!(beta(&headers), Some("oauth-2025-04-20"));
+        }
+    }
 
     /// The proxy environment is process-wide, so the check runs in a child
     /// of this test binary, with the variables set only there: a usable
