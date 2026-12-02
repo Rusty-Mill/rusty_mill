@@ -40,7 +40,7 @@ No change to restore (rusty_term handoff D72), no store or schema change, no arg
 
 ## 5. Resume or clean (Nano, 2026-11-30)
 
-Nano chose **ask on each re-run** on the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" (thread decision `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, option C), recorded as D~lel:1635:rerun-ask-resume-or-clean.
+Nano chose **ask on each re-run** on the decision card "Should re-running an ended agent block resume its saved conversation or start clean?" (thread decision `cmsg_017MoLbtrGAAcyE1PVPZXuN65s8Jux7FWET9JyXH8zrw8S`, option C), recorded as D332.
 
 So the key prompts every time: **resume** (offered only when a provider session id was captured, as in `432-codex-session-resume-design.md` and `600-builder-session-design.md`) or **clean** (profile only). With no captured id the prompt offers clean alone, with the reason. The choice is one more field on the re-run request to orch (`resume: bool`), not a stored setting.
 
