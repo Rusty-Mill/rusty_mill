@@ -8,8 +8,10 @@
 //! `survey.collect`; [`listing`] checks each run's output. [`collect`]
 //! binds the ids to files and claims (3.4) and returns the [`Seal`], whose
 //! [`Seal::digest`] is the manifest digest. Every check fails closed and
-//! names every failure, not only the first. Re-seed inheritance (D306)
-//! is a later slice: here every listed id must be fresh evidence.
+//! names every failure, not only the first. Ids already listed at the
+//! baseline are the first seed's `pre_existing` tests: evidence for no
+//! claim, but they must stay listed. Re-seed inheritance (D306) is a later
+//! slice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -289,6 +291,10 @@ pub struct Seal {
     pub files: Vec<(String, Sha256)>,
     /// `(file, test id)`, sorted.
     pub full: Vec<(String, String)>,
+    /// `(file, test id)` already listed at the baseline, sorted: the
+    /// project's own frozen tests, evidence for no claim (design, "Pre-existing
+    /// tests are not orphans").
+    pub pre_existing: Vec<(String, String)>,
     pub evidence: Vec<Evidence>,
 }
 
@@ -298,12 +304,14 @@ pub struct Seal {
 ///
 /// Every failure: a changed file owned by no candidate or by two, an id
 /// under two files, the whole listing and the per-file listings differing
-/// as sets, an accepted claim with no new id, an orphan id.
+/// as sets, an accepted claim with no new id, an orphan id, a pre-existing
+/// id no longer listed.
 pub fn collect(plan: Plan, brief: Sha256, got: Listings) -> Result<Seal, Failures> {
     let mut fail = Failures::new();
     let map = file_map(&plan, &got.changed, &mut fail);
     let full = full_listing(&got, &mut fail);
     let files = protected_files(got.files, &mut fail);
+    let pre_existing = pre_existing(&got.base, &full, &mut fail);
     let mut evidence = Vec::new();
     for (file, claim) in &map {
         let before: BTreeSet<&String> = got.base.get(file).into_iter().flatten().collect();
@@ -330,8 +338,13 @@ pub fn collect(plan: Plan, brief: Sha256, got: Listings) -> Result<Seal, Failure
         .filter(|e| plan.live.contains(&e.claim))
         .map(|e| (e.file.as_str(), e.id.as_str()))
         .collect();
+    let kept: BTreeSet<(&str, &str)> = pre_existing
+        .iter()
+        .map(|(f, id)| (f.as_str(), id.as_str()))
+        .collect();
     for (f, id) in &full {
-        if !proven.contains(&(f.as_str(), id.as_str())) {
+        let pair = (f.as_str(), id.as_str());
+        if !proven.contains(&pair) && !kept.contains(&pair) {
             fail.push(format!("orphan test {id:?} in {f:?}"));
         }
     }
@@ -341,10 +354,32 @@ pub fn collect(plan: Plan, brief: Sha256, got: Listings) -> Result<Seal, Failure
             brief,
             files,
             full,
+            pre_existing,
             evidence,
         }),
         false => Err(fail),
     }
+}
+
+/// Every `(file, id)` listed at the baseline, sorted; one missing from the
+/// seal's full listing fails closed.
+fn pre_existing(
+    base: &BTreeMap<String, Vec<String>>,
+    full: &[(String, String)],
+    fail: &mut Failures,
+) -> Vec<(String, String)> {
+    let mut pre: Vec<(String, String)> = base
+        .iter()
+        .flat_map(|(f, ids)| ids.iter().map(move |id| (f.clone(), id.clone())))
+        .collect();
+    pre.sort();
+    pre.dedup();
+    for (f, id) in pre.iter().filter(|p| full.binary_search(p).is_err()) {
+        fail.push(format!(
+            "pre-existing test {id:?} in {f:?} is no longer listed"
+        ));
+    }
+    pre
 }
 
 /// The protected files sorted by path, so the digest doesn't depend on the
@@ -429,6 +464,9 @@ impl Seal {
         }
         for (f, id) in &self.full {
             let _ = writeln!(t, "list {f:?} {id:?}");
+        }
+        for (f, id) in &self.pre_existing {
+            let _ = writeln!(t, "pre {f:?} {id:?}");
         }
         for e in &self.evidence {
             let _ = writeln!(t, "evidence {} {:?} {:?}", e.claim.0, e.file, e.id);
@@ -661,13 +699,29 @@ mod tests {
         let mut g = got();
         g.base.insert(A.to_owned(), vec!["a::copies".to_owned()]);
         let e = seal(&board(), g).unwrap_err();
-        assert!(
-            e.contains(&"accepted claim 10 has no new test id".to_owned()),
-            "{e:?}"
-        );
-        assert!(
-            e.contains(&"orphan test \"a::copies\" in \"tests/frozen/a.rs\"".to_owned()),
-            "{e:?}"
+        assert_eq!(e, ["accepted claim 10 has no new test id"]);
+    }
+
+    #[test]
+    fn baseline_tests_are_pre_existing_not_orphans() {
+        let mut g = got();
+        g.seal.get_mut(A).unwrap().push("a::old".to_owned());
+        g.whole.push("a::old".to_owned());
+        g.base.insert(A.to_owned(), vec!["a::old".to_owned()]);
+        let s = seal(&board(), g).unwrap();
+        assert_eq!(s.pre_existing, [(A.to_owned(), "a::old".to_owned())]);
+        assert!(s.evidence.iter().all(|e| e.id != "a::old"));
+        assert_ne!(s.digest(), seal(&board(), got()).unwrap().digest());
+    }
+
+    #[test]
+    fn a_pre_existing_test_that_disappears_fails_closed() {
+        let mut g = got();
+        g.base.insert(A.to_owned(), vec!["a::old".to_owned()]);
+        let e = seal(&board(), g).unwrap_err();
+        assert_eq!(
+            e,
+            ["pre-existing test \"a::old\" in \"tests/frozen/a.rs\" is no longer listed"]
         );
     }
 
