@@ -19,7 +19,8 @@ const CONTROL: Features = Features::CHECKPOINT_V6
     .union(Features::TERMINAL_SHELL)
     .union(Features::DIR_LISTING)
     .union(Features::WORKSPACE)
-    .union(Features::WORKSPACE_STATUS);
+    .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION);
 
 /// What a clear feeds the terminal.
 const CLEAR: &str = "\x1b[H\x1b[2J\x1b[3J";
@@ -163,6 +164,15 @@ fn workspace_stat_and_touched_stay_in_the_launch_directory() {
     // or a refusal that names no path.
     match client
         .answer(call(block, "terminal.workspace-touched", &[]))
+        .as_slice()
+    {
+        [Message::Text { text, .. }] => assert_eq!(text.lines().next(), Some(".")),
+        [Message::Failed { reason, .. }] => assert!(!reason.contains('/'), "{reason}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    // The data-only form: the same, and a refusal names no path either.
+    match client
+        .answer(call(block, "terminal.workspace-touched-by", &[]))
         .as_slice()
     {
         [Message::Text { text, .. }] => assert_eq!(text.lines().next(), Some(".")),
@@ -440,6 +450,7 @@ fn changes_need_the_lease_and_reads_do_not() {
                 &[("path", Value::Text(".".into()))][..],
             ),
             ("terminal.workspace-touched", &[][..]),
+            ("terminal.workspace-touched-by", &[][..]),
         ] {
             let reason = refusal(&mut other, block, method, args);
             assert!(
@@ -468,6 +479,7 @@ fn a_client_without_the_feature_is_refused() {
         "terminal.workspace-list",
         "terminal.workspace-stat",
         "terminal.workspace-touched",
+        "terminal.workspace-touched-by",
     ] {
         let args = [("path", Value::Text(".".into()))];
         let reason = refusal(

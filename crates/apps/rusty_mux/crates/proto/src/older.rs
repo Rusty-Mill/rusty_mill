@@ -7,12 +7,13 @@ use crate::Features;
 /// Features a current server grants only when started a certain way, so
 /// their absence says nothing about its version: UDP needs `--udp`, and the
 /// tailscale status event (C27), listening ports (C80) and the workspace
-/// call (D337) are offered on Linux only.
+/// call (D337) and the attribution call (D381) are offered on Linux only.
 const CONDITIONAL: Features = Features::DATAGRAM
     .union(Features::TAILSCALE_STATUS)
     .union(Features::PORTS)
     .union(Features::WORKSPACE)
     .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION)
     .union(Features::LAUNCH_IN_WORKSPACE)
     .union(Features::DOWNLOAD);
 
@@ -114,6 +115,13 @@ mod tests {
     fn listening_ports_missing_says_nothing_about_age() {
         // Only a Linux server reads them; a Windows one is not older.
         let asked = Features::LAYOUT.union(Features::PORTS);
+        assert_eq!(Older::check(asked, Features::LAYOUT, Some("0.1.0")), None);
+    }
+
+    #[test]
+    fn workspace_attribution_missing_says_nothing_about_age() {
+        // Only a Linux server reads a workspace; a Windows one is not older.
+        let asked = Features::LAYOUT.union(Features::WORKSPACE_ATTRIBUTION);
         assert_eq!(Older::check(asked, Features::LAYOUT, Some("0.1.0")), None);
     }
 

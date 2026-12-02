@@ -21,6 +21,7 @@ fn config(program: &str, args: &[&str]) -> Config {
         console_host: ConsoleHost::default(),
         state_dir: None,
         protected: Default::default(),
+        git_bases: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     }

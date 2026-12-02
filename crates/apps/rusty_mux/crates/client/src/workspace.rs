@@ -224,6 +224,9 @@ pub struct Touched {
     within: HashSet<String>,
     /// Paths git named that are not UTF-8.
     pub unreadable: usize,
+    /// Read from `-touched-by`: the block's own changes. Kept with the marks
+    /// so a replaced or cleared set can never keep the label.
+    by: bool,
 }
 
 /// One letter for git's two status letters (a space shown as `.`): `?` for
@@ -622,6 +625,10 @@ fn cut_line(cut: Cut) -> String {
 pub enum Call {
     /// `terminal.workspace-touched`, for the change marks.
     Touched,
+    /// `terminal.workspace-touched-by`: the marks for an agent's block, where
+    /// `-touched` is refused (D381). Asked only once [`Explorer::attribute`]
+    /// is on.
+    TouchedBy,
     /// `terminal.workspace-stat` of this path (`.` for the workspace).
     Stat(String),
 }
@@ -636,6 +643,11 @@ pub struct Explorer {
     /// Whether the server answers [`Call`]s.
     status: bool,
     touched_asked: bool,
+    /// Whether this client may ask `-touched-by` (a setting, off by default).
+    attribute: bool,
+    /// `-touched` was refused: ask `-touched-by` once.
+    by_wanted: bool,
+    by_asked: bool,
     /// The path whose stat is in flight.
     stat_wait: Option<String>,
     /// Each stat read, or `None` for one refused: asked once.
@@ -681,6 +693,10 @@ impl Explorer {
             self.touched_asked = true;
             return Some(Call::Touched);
         }
+        if self.by_wanted && !self.by_asked {
+            self.by_asked = true;
+            return Some(Call::TouchedBy);
+        }
         if self.stat_wait.is_some() {
             return None;
         }
@@ -695,20 +711,76 @@ impl Explorer {
         Some(Call::Stat(path))
     }
 
+    /// [`Self::attribute`] when `on`.
+    #[must_use]
+    pub fn attributing(mut self, on: bool) -> Self {
+        self.attribute = on;
+        self
+    }
+
+    /// Lets the explorer ask for per-block attribution (D381). Off until the
+    /// builder-layout check has passed (Q111).
+    pub fn attribute(&mut self) {
+        self.attribute = true;
+    }
+
+    /// The marks came from a refusal of `-touched`: the call was refused, so
+    /// with [`Self::attribute`] on, `-touched-by` is asked once.
+    pub fn touched_refused(&mut self) {
+        self.by_wanted = self.attribute && !self.by_asked;
+        self.drop_attributed();
+    }
+
+    /// Whether the marks shown are the block's own changes (`-touched-by`).
+    #[must_use]
+    pub fn attributed(&self) -> bool {
+        self.tree.as_ref().is_some_and(|t| t.touched.by)
+    }
+
+    /// Unmarks the tree if its marks are attributed ones: they are stale once
+    /// a request is made again or refused.
+    fn drop_attributed(&mut self) {
+        if let Some(tree) = self.tree.as_mut().filter(|t| t.touched.by) {
+            tree.set_touched(Touched::default());
+        }
+    }
+
+    /// Takes the `-touched-by` marks; same reply shape as `-touched`.
+    pub fn load_touched_by(&mut self, reply: &str) {
+        if let Some(touched) = self.read_touched(reply) {
+            self.mark(touched, true);
+        }
+    }
+
     /// Takes the change marks. A bad reply leaves the tree unmarked.
     pub fn load_touched(&mut self, reply: &str) {
-        match (parse_touched(reply), self.tree.as_mut()) {
-            (Ok(touched), Some(tree)) => {
-                if touched.unreadable > 0 {
-                    self.note = Some(format!(
-                        "{} changed paths are not UTF-8",
-                        touched.unreadable
-                    ));
-                }
-                tree.set_touched(touched);
+        if let Some(touched) = self.read_touched(reply) {
+            self.mark(touched, false);
+        }
+    }
+
+    /// The reply read, or `None` with a note for one that cannot be.
+    fn read_touched(&mut self, reply: &str) -> Option<Touched> {
+        match parse_touched(reply) {
+            Ok(touched) => Some(touched),
+            Err(e) => {
+                self.note = Some(e.to_string());
+                None
             }
-            (Err(e), _) => self.note = Some(e.to_string()),
-            _ => {}
+        }
+    }
+
+    /// Replaces the marks, with where they came from.
+    fn mark(&mut self, mut touched: Touched, by: bool) {
+        touched.by = by;
+        if touched.unreadable > 0 {
+            self.note = Some(format!(
+                "{} changed paths are not UTF-8",
+                touched.unreadable
+            ));
+        }
+        if let Some(tree) = self.tree.as_mut() {
+            tree.set_touched(touched);
         }
     }
 
@@ -727,6 +799,9 @@ impl Explorer {
     /// the connection or the lease.
     pub fn retry_status(&mut self) {
         self.touched_asked = false;
+        self.drop_attributed();
+        self.by_wanted = false;
+        self.by_asked = false;
         self.stat_wait = None;
         self.stats.retain(|_, stat| stat.is_some());
     }
@@ -908,6 +983,71 @@ mod tests {
         ex.retry_status();
         assert_eq!(ex.wants(), Some(Call::Touched));
         assert_eq!(ex.wants(), None, "a stat that was read stays read");
+    }
+
+    #[test]
+    fn a_refused_touched_asks_touched_by_once_and_only_when_allowed() {
+        let mut ex = Explorer::opened(true);
+        ex.load(".\nf\ta\n");
+        assert_eq!(ex.wants(), Some(Call::Touched));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::Stat(".".into())), "off by default");
+        ex.load_stat(None);
+        let mut ex = Explorer::opened(true);
+        ex.attribute();
+        ex.load(".\nf\ta\n");
+        assert_eq!(ex.wants(), Some(Call::Touched));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::TouchedBy));
+        ex.touched_refused();
+        assert_eq!(ex.wants(), Some(Call::Stat(".".into())), "asked once");
+        assert!(!ex.attributed());
+        ex.load_touched_by(".\n.M\ta\n");
+        assert!(ex.attributed());
+        ex.retry_status();
+        assert_eq!(ex.wants(), Some(Call::Touched), "a retry starts over");
+    }
+
+    #[test]
+    fn attribution_never_outlives_the_marks_it_came_with() {
+        let attributed = |ex: &mut Explorer| {
+            ex.attribute();
+            ex.load(".\nf\ta\n");
+            ex.load_touched_by(".\n.M\ta\n");
+            assert!(ex.attributed());
+        };
+        // An ordinary reply replaces the marks and the label.
+        let mut ex = Explorer::opened(true);
+        attributed(&mut ex);
+        ex.load_touched(".\n.M\ta\n");
+        assert!(!ex.attributed());
+        // A retry drops attributed marks before asking again.
+        let mut ex = Explorer::opened(true);
+        attributed(&mut ex);
+        ex.retry_status();
+        assert!(!ex.attributed());
+        assert_eq!(
+            ex.tree()
+                .unwrap()
+                .rows()
+                .iter()
+                .filter(|r| r.mark.is_some())
+                .count(),
+            0
+        );
+        // So does a refusal that follows.
+        let mut ex = Explorer::opened(true);
+        attributed(&mut ex);
+        ex.touched_refused();
+        assert!(!ex.attributed());
+    }
+
+    #[test]
+    fn a_touched_by_reply_that_cannot_be_read_is_no_attribution() {
+        let mut ex = Explorer::opened(true);
+        ex.load(".\nf\ta\n");
+        ex.load_touched_by("junk");
+        assert!(!ex.attributed());
     }
 
     #[test]

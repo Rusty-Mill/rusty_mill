@@ -4,8 +4,11 @@
 //! slot lock (fd 3) and the ACP socket (fd 4), join the session's cgroup,
 //! close every other descriptor, pin every root, the cwd and the token with
 //! an `O_PATH` descriptor and check the token is out of reach on what those
-//! descriptors are, read the token through its descriptor, then hand off
-//! to rusty_sandbox's helper with `/proc/self/fd/N` for each path. The
+//! descriptors are, read the token through its descriptor, enter the
+//! namespaces whose root holds only those pinned objects ([`crate::ns`],
+//! #1412), split into the launcher, the PID namespace's init and the agent
+//! ([`crate::init`]), then, in the agent, hand off to rusty_sandbox's helper with `/proc/self/fd/N`
+//! for each root and the status file. The
 //! helper's Landlock rules then land on the pinned objects, which no later
 //! rename or symlink, by a confined peer or anyone else, can redirect. It
 //! sets rlimits, Landlock and seccomp and execs. Any failure stops before
@@ -36,8 +39,8 @@ pub fn launch(path: &Path) -> String {
 }
 
 /// [`launch`], calling `before_handoff` once every path is pinned and
-/// checked and just before the helper installs its rules: the seam the
-/// swap tests pause in.
+/// checked and just before the namespaces are entered: the seam the swap
+/// tests pause in.
 #[doc(hidden)]
 #[must_use]
 pub fn launch_with(path: &Path, before_handoff: impl FnOnce()) -> String {
@@ -45,17 +48,24 @@ pub fn launch_with(path: &Path, before_handoff: impl FnOnce()) -> String {
         Ok(spec) => spec,
         Err(error) => return error,
     };
-    match prepare(&spec) {
+    let status = match guard_fds(&spec).and_then(|()| pin_status(spec.status())) {
+        Ok(status) => status,
+        Err(error) => return report(spec.status(), error),
+    };
+    match prepare(&spec, before_handoff) {
         Ok((spec, token)) => {
-            before_handoff();
-            rusty_sandbox::run_helper(&spec.helper_request(token).encode()).to_string()
+            let request = spec.with_status(status).helper_request(token);
+            rusty_sandbox::run_helper(&request.encode()).to_string()
         }
-        Err(error) => {
-            if let Err(write) = std::fs::write(spec.status(), &error) {
-                return format!("{error} (and the status file: {write})");
-            }
-            error
-        }
+        Err(error) => report(&status, error),
+    }
+}
+
+/// Writes `error` to the status file and hands it back.
+fn report(status: &Path, error: String) -> String {
+    match std::fs::write(status, &error) {
+        Ok(()) => error,
+        Err(write) => format!("{error} (and the status file: {write})"),
     }
 }
 
@@ -65,15 +75,54 @@ fn read_spec(path: &Path) -> Result<JailSpec, String> {
     JailSpec::parse(&json)
 }
 
-/// Every step before the helper; returns the resolved spec, which is what
-/// the helper is given, and the token's value.
-fn prepare(spec: &JailSpec) -> Result<(JailSpec, Option<String>), String> {
+/// The fd rule and the cgroup, before anything else is opened.
+fn guard_fds(spec: &JailSpec) -> Result<(), String> {
     keep_inherited(SLOT_FD, "slot lock")?;
     keep_inherited(ACP_FD, "ACP socket")?;
     join_cgroup(spec.cgroup())?;
-    close_others()?;
-    let spec = spec.resolve(pin)?;
+    close_others()
+}
+
+/// Opens the status file once, so its handle reaches it after the
+/// namespace hides its path. Close-on-exec: gone when the agent starts.
+fn pin_status(status: &Path) -> Result<PathBuf, String> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(status)
+        .map_err(|e| format!("opening the status file {}: {e}", status.display()))?;
+    Ok(PathBuf::from(format!(
+        "/proc/self/fd/{}",
+        file.into_raw_fd()
+    )))
+}
+
+/// Every step after the fd rule and before the helper; returns the
+/// resolved spec, which is what the helper is given, and the token's value.
+/// The checks run on the host, where owners read true; the namespaces
+/// come last.
+fn prepare(
+    spec: &JailSpec,
+    before_handoff: impl FnOnce(),
+) -> Result<(JailSpec, Option<String>), String> {
+    let resolver = resolver_dir();
+    let spec = spec.resolve_roots(pin, |p: &Path| pin_read(p, resolver.as_deref()))?;
     let token = spec.token().map(|t| read_token(&t.file)).transpose()?;
+    before_handoff();
+    // Before any namespace: the forwarder keeps the host's network.
+    let net = spec
+        .net()
+        .map(|net| crate::net::spawn(net).map(|end| (net, end)))
+        .transpose()?;
+    crate::ns::isolate(spec.binds())?;
+    let spec = match spec.cwd_pin() {
+        Some(cwd) => {
+            let handle = crate::ns::enter_cwd(cwd)?;
+            spec.with_cwd(handle)
+        }
+        None => spec,
+    };
+    // Only the agent comes back: the launcher and the jail's init wait.
+    crate::init::split(net)?;
     Ok((spec, token))
 }
 
@@ -85,6 +134,26 @@ fn prepare(spec: &JailSpec) -> Result<(JailSpec, Option<String>), String> {
 /// a part of its path, and no directory above it is writable by anyone else
 /// unless sticky.
 fn pin(path: &Path) -> Result<Resolved, String> {
+    let pinned = pin_path(path)?;
+    owned_path(path, &pinned.real, None)?;
+    Ok(pinned)
+}
+
+/// [`pin`] for a read root. The one difference (LEL
+/// `lel:1318:jail-reads-resolver-config`): when the root resolves to exactly
+/// `resolver`, the directory of the resolver config,
+/// that directory alone may belong to a system account (see [`part_ok`]).
+/// systemd-resolved owns its runtime directory, and without it the agent
+/// can't resolve its model's host.
+fn pin_read(path: &Path, resolver: Option<&Path>) -> Result<Resolved, String> {
+    let pinned = pin_path(path)?;
+    let exempt = resolver.filter(|r| *r == pinned.real.as_path());
+    owned_path(path, &pinned.real, exempt)?;
+    Ok(pinned)
+}
+
+/// The `O_PATH` pin and its `/proc/self/fd` link, before any owner check.
+fn pin_path(path: &Path) -> Result<Resolved, String> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_PATH)
@@ -96,17 +165,27 @@ fn pin(path: &Path) -> Result<Resolved, String> {
     if !real.is_absolute() {
         return Err(format!("{} resolves to {}", path.display(), real.display()));
     }
-    owned_path(path, &real)?;
     Ok(Resolved { real, handle })
 }
 
-fn owned_path(path: &Path, real: &Path) -> Result<(), String> {
+/// The directory of `/etc/resolv.conf`'s real path, worked out here rather
+/// than taken from the spec, so no spec can name another exempt path.
+fn resolver_dir() -> Option<PathBuf> {
+    let real = std::fs::canonicalize("/etc/resolv.conf").ok()?;
+    real.parent().map(Path::to_path_buf)
+}
+
+fn owned_path(path: &Path, real: &Path, exempt: Option<&Path>) -> Result<(), String> {
     let me = rusty_libc::process::geteuid();
     for part in real.ancestors() {
         let meta = std::fs::symlink_metadata(part)
             .map_err(|e| format!("checking {}: {e}", part.display()))?;
-        let swappable = part != real && meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
-        if meta.file_type().is_symlink() || ![0, me].contains(&meta.uid()) || swappable {
+        let seen = Part {
+            symlink: meta.file_type().is_symlink(),
+            uid: meta.uid(),
+            mode: meta.mode(),
+        };
+        if !part_ok(part, real, seen, me, exempt) {
             return Err(format!(
                 "{} resolves through {}, which another user could replace",
                 path.display(),
@@ -115,6 +194,36 @@ fn owned_path(path: &Path, real: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The highest uid taken as a system account (the usual `SYS_UID_MAX`).
+const SYS_UID_MAX: u32 = 999;
+
+/// What [`part_ok`] needs of one part of a resolved path.
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    symlink: bool,
+    uid: u32,
+    mode: u32,
+}
+
+/// Whether `part` of the resolved path `real` is safe: no symlink, owned
+/// by root or `me`, and, above `real`, writable by no one else unless
+/// sticky (ADR-0022). The one exception (LEL
+/// `lel:1318:jail-reads-resolver-config`) is `real` itself when it is `exempt`,
+/// the resolver directory of a read root: it may belong to a
+/// system account (uid 1 to [`SYS_UID_MAX`]) if no group or other can write
+/// it. Its ancestors keep the full rule.
+fn part_ok(part: &Path, real: &Path, seen: Part, me: u32, exempt: Option<&Path>) -> bool {
+    if seen.symlink {
+        return false;
+    }
+    if part == real && exempt == Some(real) {
+        let owner_ok = seen.uid == 0 || seen.uid == me || (1..=SYS_UID_MAX).contains(&seen.uid);
+        return owner_ok && seen.mode & 0o022 == 0;
+    }
+    let swappable = part != real && seen.mode & 0o022 != 0 && seen.mode & 0o1000 == 0;
+    [0, me].contains(&seen.uid) && !swappable
 }
 
 /// Fails closed when `fd` is missing, and clears close-on-exec so the agent
@@ -154,4 +263,86 @@ fn read_token(file: &Path) -> Result<String, String> {
         return Err(format!("the token {} is empty", file.display()));
     }
     Ok(token.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: u32 = 1000;
+    const RESOLVE: &str = "/run/systemd/resolve";
+
+    fn part(uid: u32, mode: u32) -> Part {
+        Part {
+            symlink: false,
+            uid,
+            mode,
+        }
+    }
+
+    #[test]
+    fn only_the_resolver_dir_of_a_read_root_may_belong_to_a_system_account() {
+        let real = Path::new(RESOLVE);
+        let resolved = part(193, 0o40755); // systemd-resolve, drwxr-xr-x
+        assert!(
+            part_ok(real, real, resolved, ME, Some(real)),
+            "the exception"
+        );
+        // Not exempt: a write root, the cwd, the token, or any other read root.
+        assert!(!part_ok(real, real, resolved, ME, None));
+        let other = Path::new("/run/other");
+        assert!(
+            !part_ok(other, other, resolved, ME, Some(real)),
+            "another path"
+        );
+        // A login user, or a dir its group or others can write, is refused.
+        assert!(!part_ok(real, real, part(1001, 0o40755), ME, Some(real)));
+        assert!(!part_ok(real, real, part(193, 0o40775), ME, Some(real)));
+        assert!(!part_ok(real, real, part(193, 0o40757), ME, Some(real)));
+        let link = Part {
+            symlink: true,
+            ..resolved
+        };
+        assert!(!part_ok(real, real, link, ME, Some(real)), "a symlink");
+    }
+
+    #[test]
+    fn the_resolver_dir_s_ancestors_keep_the_full_rule() {
+        let real = Path::new(RESOLVE);
+        let above = Path::new("/run/systemd");
+        assert!(part_ok(above, real, part(0, 0o40755), ME, Some(real)));
+        assert!(
+            !part_ok(above, real, part(193, 0o40755), ME, Some(real)),
+            "system-owned"
+        );
+        assert!(
+            !part_ok(above, real, part(0, 0o40777), ME, Some(real)),
+            "world-writable"
+        );
+        assert!(
+            part_ok(Path::new("/tmp"), real, part(0, 0o41777), ME, Some(real)),
+            "sticky"
+        );
+    }
+
+    #[test]
+    fn the_rule_without_the_exception_is_unchanged() {
+        let real = Path::new("/srv/wt");
+        assert!(part_ok(real, real, part(ME, 0o40755), ME, None));
+        assert!(
+            part_ok(real, real, part(0, 0o40777), ME, None),
+            "the root itself may be writable"
+        );
+        assert!(
+            !part_ok(real, real, part(193, 0o40755), ME, None),
+            "system account"
+        );
+        assert!(!part_ok(
+            Path::new("/srv"),
+            real,
+            part(0, 0o40775),
+            ME,
+            None
+        ));
+    }
 }

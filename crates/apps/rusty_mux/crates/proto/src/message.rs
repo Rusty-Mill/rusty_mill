@@ -320,6 +320,20 @@ impl Features {
     /// names. A server that grants it grants [`Features::WORKSPACE`] too.
     pub const LAUNCH_IN_WORKSPACE: Self = Self(1 << 58);
 
+    /// The block method `terminal.workspace-touched-by` (card #1573, D381):
+    /// what differs in the block's own workspace from its `HEAD`, read as
+    /// data, with no `git` run on the tree, so it answers for an agent's
+    /// block too. It travels as [`Message::BlockCall`], so the bit only says
+    /// the server knows it. A server that grants it grants
+    /// [`Features::WORKSPACE_STATUS`] and [`Features::WORKSPACE`] too.
+    pub const WORKSPACE_ATTRIBUTION: Self = Self(1 << 59);
+
+    /// [`Message::ArchiveReplay`] (C84 slice 2, card #1570): an archived
+    /// record reopened, read-only, as a held block of a window. Its own bit,
+    /// not [`Features::ARCHIVE`]'s, since servers granting that one predate
+    /// the message.
+    pub const ARCHIVE_REPLAY: Self = Self(1 << 60);
+
     /// The block methods `terminal.prompts` and `terminal.find` (C55): the
     /// rows where the shell's prompts started (OSC 133/633 `A`) and the rows
     /// holding a text, over the block's scrollback and screen. They travel as
@@ -438,6 +452,11 @@ const NAMES: &[(Features, &str)] = &[
         Features::LAUNCH_IN_WORKSPACE,
         "launch in a block's workspace",
     ),
+    (
+        Features::WORKSPACE_ATTRIBUTION,
+        "which block changed a workspace file",
+    ),
+    (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -1105,6 +1124,18 @@ pub enum Message {
         req: u64,
         id: String,
     },
+    /// Reopens archived record `id` as a new block of `window`, read-only
+    /// and held, as a block whose program has exited (C84 slice 2): its
+    /// transcript is the screen and history, its name `replay <id>`. Done
+    /// carries the new block's id. Only for a client that may read the
+    /// archive ([`Message::ArchiveShow`]). Closing the block leaves the
+    /// record. Negotiated with [`Features::ARCHIVE_REPLAY`].
+    ArchiveReplay {
+        req: u64,
+        window: WindowId,
+        size: Size,
+        id: String,
+    },
     // Server to client.
     /// With [`Features::EVENT_SEQ`], `cursor` is where this client's event
     /// stream starts: events after it follow, the replayed ones first. It
@@ -1420,6 +1451,7 @@ mod ty {
     pub const ARCHIVE_BLOCK: u8 = 0x31;
     pub const ARCHIVE_LIST: u8 = 0x32;
     pub const ARCHIVE_SHOW: u8 = 0x33;
+    pub const ARCHIVE_REPLAY: u8 = 0x34;
     pub const PLACE_FLOAT: u8 = 0x2e;
     pub const STACK_FLOAT: u8 = 0x2f;
     pub const WELCOME: u8 = 0x81;
@@ -1630,6 +1662,17 @@ impl Message {
             M::ArchiveShow { req, id } => {
                 out.varint(REQ, *req).bytes(ARCHIVE, id.as_bytes());
                 ty::ARCHIVE_SHOW
+            }
+            M::ArchiveReplay {
+                req,
+                window,
+                size,
+                id,
+            } => {
+                let out = out.varint(REQ, *req).uuid(WINDOW, window.uuid());
+                put_size(out, *size);
+                out.bytes(ARCHIVE, id.as_bytes());
+                ty::ARCHIVE_REPLAY
             }
             M::ShowSession { req, session, to } => {
                 out.varint(REQ, *req).uuid(SESSION, session.uuid());
@@ -2045,6 +2088,12 @@ impl Message {
             },
             ty::ARCHIVE_SHOW => M::ArchiveShow {
                 req: f.varint(REQ)?,
+                id: f.string(ARCHIVE)?,
+            },
+            ty::ARCHIVE_REPLAY => M::ArchiveReplay {
+                req: f.varint(REQ)?,
+                window: window(&f, WINDOW)?,
+                size: get_size(&f)?,
                 id: f.string(ARCHIVE)?,
             },
             ty::SHOW_SESSION => M::ShowSession {

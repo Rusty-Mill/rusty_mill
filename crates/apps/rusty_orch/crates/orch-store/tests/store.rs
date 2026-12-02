@@ -1066,3 +1066,169 @@ mod lens_records {
         }
     }
 }
+
+mod lessons {
+    use super::*;
+    use orch_lens::lesson::{Sent, Trigger, Written};
+
+    fn row(claim: u64, trigger: Trigger, memory_id: Option<&str>) -> Written {
+        let sent = memory_id.map_or(Sent::Pending, |id| Sent::Written(id.to_owned()));
+        Written {
+            claim,
+            trigger,
+            rev: 9,
+            sent,
+        }
+    }
+
+    #[test]
+    fn a_pending_lesson_survives_reopening_and_is_confirmed_once() {
+        let d = dir("lessons_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.lesson("b1", 4, Trigger::Choose).expect("read"), None);
+            s.save_lesson("b1", &row(4, Trigger::Choose, None))
+                .expect("pending");
+            s.save_lesson("b1", &row(4, Trigger::Revert, Some("mem_r")))
+                .expect("written");
+            s.save_lesson("b2", &row(4, Trigger::Choose, Some("mem_b2")))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        let pending = s.lesson("b1", 4, Trigger::Choose).expect("read");
+        assert_eq!(pending, Some(row(4, Trigger::Choose, None)));
+        assert!(pending.is_some_and(|w| w.sent == Sent::Pending));
+        let unsent = Written {
+            sent: Sent::Unsent,
+            ..row(5, Trigger::Choose, None)
+        };
+        s.save_lesson("b1", &unsent).expect("unsent");
+        assert_eq!(
+            s.lesson("b1", 5, Trigger::Choose).expect("read"),
+            Some(unsent)
+        );
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("confirm");
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+        assert_eq!(
+            s.lesson("b2", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_b2")))
+        );
+        assert_eq!(s.lesson("b1", 4, Trigger::DropLine).expect("read"), None);
+    }
+
+    #[test]
+    fn a_written_lesson_never_changes() {
+        let d = dir("lessons_no_unwrite");
+        let mut s = Store::open(&d).expect("open");
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("written");
+        for other in [
+            row(4, Trigger::Choose, None),
+            row(4, Trigger::Choose, Some("mem_other")),
+        ] {
+            assert!(matches!(
+                s.save_lesson("b1", &other),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+        s.save_lesson("b1", &row(4, Trigger::Choose, Some("mem_c")))
+            .expect("the same written row again");
+        assert_eq!(
+            s.lesson("b1", 4, Trigger::Choose).expect("read"),
+            Some(row(4, Trigger::Choose, Some("mem_c")))
+        );
+    }
+}
+
+mod shadows {
+    use orch_lens::schedule::Slot;
+    use orch_lens::shadow::ShadowRow;
+    use orch_store::{Store, StoreError};
+
+    use super::dir;
+
+    fn row(task: &str, run: &str, pass: u32, lens: &str) -> ShadowRow {
+        ShadowRow {
+            task: task.to_owned(),
+            run: run.to_owned(),
+            pass,
+            lens: lens.to_owned(),
+            policy: "event".to_owned(),
+            shadow_policy: "value:2".to_owned(),
+            ran: vec![(7, Slot::Review), (8, Slot::Propose(0))],
+            shadow: vec![(8, Slot::Propose(0))],
+            values: vec![(7, 100), (8, 400)],
+        }
+    }
+
+    #[test]
+    fn shadow_rows_survive_reopening_per_task_in_order() {
+        let d = dir("shadow_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            s.save_shadow(&row("t", "r2", 1, "adversary"))
+                .expect("save");
+            s.save_shadow(&row("t", "r1", 2, "operator")).expect("save");
+            s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+            s.save_shadow(&row("u", "r1", 1, "operator"))
+                .expect("other task");
+            s.save_shadow(&row("t", "r1", 1, "operator"))
+                .expect("save again");
+        }
+        let rows = Store::read_shadows(&d, "t").expect("read");
+        let keys: Vec<(&str, u32, &str)> = rows
+            .iter()
+            .map(|r| (r.run.as_str(), r.pass, r.lens.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("r1", 1, "operator"),
+                ("r1", 2, "operator"),
+                ("r2", 1, "adversary")
+            ],
+            "one row per round, sorted, other tasks left out"
+        );
+        assert_eq!(rows[0], row("t", "r1", 1, "operator"));
+    }
+
+    #[test]
+    fn reading_without_a_store_is_missing_and_an_empty_store_has_none() {
+        let d = dir("shadow_missing");
+        assert!(matches!(
+            Store::read_shadows(&d.join("nowhere"), "t"),
+            Err(StoreError::Missing(_))
+        ));
+        drop(Store::open(&d).expect("open"));
+        assert_eq!(Store::read_shadows(&d, "t").expect("read"), vec![]);
+    }
+
+    #[test]
+    fn a_plain_open_leaves_no_shadow_file_until_the_first_save() {
+        let d = dir("shadow_lazy");
+        let file = d.join("shadows.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(!file.exists(), "an unshadowed run writes no shadow table");
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_shadow(&row("t", "r1", 1, "operator")).expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        assert_eq!(
+            Store::read_shadows(&d, "t").expect("read"),
+            vec![row("t", "r1", 1, "operator")]
+        );
+    }
+
+    #[test]
+    fn a_bad_shadow_file_fails_only_its_reader() {
+        let d = dir("shadow_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("shadows.mmap"), b"not a table").expect("write");
+        drop(Store::open(&d).expect("an unshadowed open never reads it"));
+        assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
+    }
+}

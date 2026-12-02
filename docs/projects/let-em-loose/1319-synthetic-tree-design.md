@@ -106,8 +106,8 @@ says.
 
 | Scale | Tree | Delta | Free space needed | Write time at 500 MB/s |
 |---|---|---|---|---|
-| 0.1 | 50 GB | 5 GB | ~60 GB | ~2 min |
-| 1.0 | 500 GB | 50 GB | ~560 GB | ~19 min |
+| 0.1 | 50 GB | 5 GB | ~61 GB | ~2 min |
+| 1.0 | 500 GB | 50 GB | ~605 GB | ~19 min |
 
 ## 4. Reference hardware: decided (D246)
 
@@ -150,9 +150,9 @@ One PR each, stacked, each building and testing alone; review requested from dot
    never share a group.
 2. **Writer:** `write`, `delta`, `verify`, PNG and DC-only JPEG writers. Tests on a tiny scale in a
    temp dir: files decode, same-pixels groups share pixel bytes, `verify` catches a flipped byte.
-3. **Generation:** a paste-ready Claude Code prompt in project files for BaileyAi that builds the
-   tool, generates the tree and records hardware facts and `manifest.sha256`; the digest goes on #600
-   and the protocol stays in this file.
+3. **Generation:** `1319-generate-tree.sh` and its prompt `1319-generate-tree.md`. It builds the tool on
+   BaileyAi, generates the tree from seed 1319 (a `[default]`, used for both scales) and records the
+   hardware facts and `manifest.sha256`. The digest goes on #600, and the protocol stays in this file.
 
 ## 7. For Nano
 

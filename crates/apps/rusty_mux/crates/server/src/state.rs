@@ -30,6 +30,7 @@ use rusty_uuid::Uuid;
 
 use crate::Config;
 use crate::archive;
+use crate::attribution;
 use crate::checkpoint::validate_size;
 use crate::datagram::Registry;
 use crate::download;
@@ -68,6 +69,11 @@ const REPLY_FRAME: usize = 64;
 /// An archive record, header (under 2 KiB) and transcript, is read back in one
 /// `Text` reply (`archive-show`), so the largest one must fit in it.
 const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX);
+
+/// The program a replay block's [`Started`] names (C84 slice 2): never run,
+/// it tells a restore to drop the block (the archive is not loaded at a
+/// start, D339).
+pub(crate) const REPLAY_PROGRAM: &str = "rusty-mux:archive-replay";
 
 /// Events kept for clients that reconnect.
 const HISTORY: usize = 4096;
@@ -132,6 +138,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::UPLOAD)
     .union(Features::PORT_FORWARD)
     .union(Features::ARCHIVE)
+    .union(Features::ARCHIVE_REPLAY)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -160,6 +167,7 @@ const UNIX_ONLY: Features = Features::SIGNAL_RELEASE
     .union(Features::DOWNLOAD)
     .union(Features::WORKSPACE)
     .union(Features::WORKSPACE_STATUS)
+    .union(Features::WORKSPACE_ATTRIBUTION)
     .union(Features::LAUNCH_IN_WORKSPACE);
 #[cfg(not(target_os = "linux"))]
 const UNIX_ONLY: Features = Features::NONE;
@@ -292,6 +300,9 @@ struct BlockRt {
     /// Its output ended and its program is being reaped: still running as
     /// far as its outcome goes, until [`State::exited`] records it.
     reaping: bool,
+    /// The archive record it replays (C84 slice 2): it never had a program,
+    /// is not archived again and is not kept across a restart.
+    replay: Option<String>,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -394,6 +405,7 @@ impl BlockRt {
             finished: false,
             exit: None,
             reaping: false,
+            replay: None,
         }
     }
 
@@ -561,6 +573,9 @@ pub(crate) struct State {
     /// The server's own account, set by [`State::serve_as`]: unrestricted
     /// on a server other principals share (D164).
     account: Option<Principal>,
+    /// The account [`State::share_leases`] made this a shared server for,
+    /// applied again to a mux restored from the store.
+    shared: Option<Principal>,
     /// Set by [`State::stop_on_request`]: the stop the server's own
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
@@ -628,6 +643,7 @@ impl State {
             saved_at: None,
             generation: 0,
             account: None,
+            shared: None,
             shutdown: None,
         }))
     }
@@ -795,6 +811,7 @@ impl State {
     /// Makes this a shared server (C26, D232): input leases go by the
     /// principal that created a block's session; see [`Mux::share_leases`].
     pub(crate) fn share_leases(&mut self, account: Principal) {
+        self.shared = Some(account.clone());
         self.mux.share_leases(account);
     }
 
@@ -1472,6 +1489,16 @@ impl State {
                 req,
                 self.require(client, Features::ARCHIVE, "archive-show")
                     .and_then(|()| self.archive_show(client, req, id)),
+            ),
+            M::ArchiveReplay {
+                req,
+                window,
+                size,
+                id,
+            } => (
+                req,
+                self.require(client, Features::ARCHIVE_REPLAY, "archive-replay")
+                    .and_then(|()| self.archive_replay(client, window, size, &id)),
             ),
             M::ReloadConfig { req } => (
                 req,
@@ -2292,6 +2319,24 @@ impl State {
                     }),
                 });
             }
+            "terminal.workspace-touched-by" => {
+                // No `git` runs and nothing the agent wrote is executed, so
+                // an agent's block is answered (D381); the lease and the held
+                // launch directory are as for the other workspace calls.
+                self.mux
+                    .authorize_input(client, block)
+                    .map_err(Refusal::from)?;
+                let root = rt
+                    .started
+                    .workspace()
+                    .ok_or("the workspace root is unknown after a server restart")?
+                    .clone();
+                let bases = self.config.git_bases.clone();
+                return Ok(Outcome::Blocking {
+                    method: "terminal.workspace-touched-by",
+                    work: Box::new(move || attribution::touched_by(&root, &bases)),
+                });
+            }
             "terminal.list-dir" => {
                 // It shows the host's files as the server's account, so it
                 // takes what typing into the block takes: the lease, which
@@ -2812,6 +2857,12 @@ impl State {
         if rt.live.is_some() {
             return Err(format!("{METHOD}: the block's program is still running").into());
         }
+        if let Some(id) = &rt.replay {
+            return Err(format!(
+                "{METHOD}: the block replays archive record {id} and has no program to run again"
+            )
+            .into());
+        }
         // A restored block does not say who launched it, so an agent's
         // cannot be told from a command's: refused until provenance is kept.
         if !rt.launched {
@@ -2931,6 +2982,11 @@ impl State {
         if rt.live.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
+        if let Some(id) = &rt.replay {
+            return Err(
+                format!("archive-block: the block replays record {id}, already archived").into(),
+            );
+        }
         let transcript = transcript(rt)?;
         let by = self
             .mux
@@ -3005,6 +3061,69 @@ impl State {
             _ => format!("archive-show: reading the record: {e}"),
         })?;
         reply("archive-show", &[Message::Text { req, text }])
+    }
+
+    /// `archive-replay` (C84 slice 2): record `id` reopened as a new held
+    /// block of `window` with no program, its transcript as screen and
+    /// scrollback. No spool: the record is its history. A `sensitive`
+    /// record is refused on a server other accounts share, whose guests a
+    /// share could show the block to, now or later (Nano, D391).
+    fn archive_replay(
+        &mut self,
+        client: ClientId,
+        window: WindowId,
+        size: Size,
+        id: &str,
+    ) -> Result<Outcome, Refusal> {
+        const WHAT: &str = "archive-replay";
+        if self.stopping {
+            return Err(String::from("the server is stopping").into());
+        }
+        validate_size(size)?;
+        let dir = self.archive_dir(client, WHAT)?;
+        self.mux
+            .window(window)
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?;
+        let record = archive::show(&dir, id).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
+            _ => format!("{WHAT}: reading the record: {e}"),
+        })?;
+        let (header, transcript) =
+            archive::split(&record).ok_or_else(|| format!("{WHAT}: record {id} is damaged"))?;
+        if archive::is_sensitive(header) && self.mux.is_shared() {
+            return Err(format!(
+                "{WHAT}: record {id} is marked sensitive and this server is shared with other accounts"
+            )
+            .into());
+        }
+        let (grid, parser) = fresh_screen(
+            crate::checkpoint::grid(size),
+            self.config.grapheme_clustering,
+        );
+        let started = Started {
+            shell: false,
+            read_only: true,
+            program: REPLAY_PROGRAM.to_owned(),
+            args: vec![id.to_owned()],
+            cwd: String::new(),
+            workspace: listing::Workspace::default(),
+        };
+        let mut rt = BlockRt::read_only(grid, parser, started);
+        rt.parser
+            .advance(&mut rt.grid, &archive::screen_bytes(transcript));
+        drop(rt.parser.take_responses());
+        rt.stop_history();
+        rt.hold = true;
+        rt.replay = Some(id.to_owned());
+        let block = BlockId::from_uuid(Uuid::new_v4());
+        self.mux.add_block(block, window, size)?;
+        self.blocks.insert(block, rt);
+        in_step(
+            "replay name",
+            self.mux
+                .rename(EntityId::Block(block), format!("replay {id}")),
+        );
+        Ok(Outcome::Done(Some(block.uuid())))
     }
 
     /// Where a block's program is, for `rusty-mux-ctl` run inside it.
@@ -4231,6 +4350,7 @@ mod regression {
                     console_host: ConsoleHost::default(),
                     state_dir: None,
                     protected: Default::default(),
+                    git_bases: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4262,6 +4382,7 @@ mod regression {
                 console_host: ConsoleHost::default(),
                 state_dir: None,
                 protected: Default::default(),
+                git_bases: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -4452,6 +4573,95 @@ mod regression {
                 queued(&state, mine) > mine_before,
                 "the same account did not"
             );
+        });
+    }
+
+    /// A shared server restored from its store is still shared: the
+    /// restored mux keeps the lease and attach rules (C26) and refuses a
+    /// sensitive replay (D391).
+    #[test]
+    fn a_shared_server_stays_shared_after_a_restore() {
+        runtime().block_on(async {
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-mux-shared-restore-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let config = || Config {
+                program: "/bin/sh".into(),
+                args: vec![],
+                cwd: "/".into(),
+                console_host: ConsoleHost::default(),
+                state_dir: Some(dir.clone()),
+                protected: Default::default(),
+                git_bases: Default::default(),
+                grapheme_clustering: false,
+                config_file: None,
+            };
+            let first = State::shared(config(), None);
+            first.borrow_mut().restore(&first);
+            {
+                let mut state = first.borrow_mut();
+                let session = state.mux.create_session("s").unwrap();
+                state.mux.create_window(session, "w").unwrap();
+                state.save_now();
+            }
+            drop(first);
+            let second = State::shared(config(), None);
+            second.borrow_mut().share_leases(test_owner());
+            second.borrow_mut().restore(&second);
+            {
+                let state = second.borrow();
+                assert_eq!(state.mux.sessions().count(), 1, "restored");
+                assert!(state.mux.is_shared(), "still shared after a restore");
+            }
+            drop(second);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A record marked sensitive is not replayed on a server other
+    /// accounts share (Nano, D391); an unmarked one is.
+    #[test]
+    fn a_sensitive_record_is_not_replayed_on_a_shared_server() {
+        runtime().block_on(async {
+            let (shared, account, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let dir = std::env::temp_dir()
+                .join(format!("rusty-mux-replay-shared-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            state.store = Some(Store::open(dir.clone()).expect("store"));
+            for (id, sensitive) in [
+                ("000000000001-aaaaaaaa", true),
+                ("000000000002-bbbbbbbb", false),
+            ] {
+                let record = archive::Record {
+                    id,
+                    when: 1,
+                    exit: "code:0",
+                    card: "",
+                    label: "",
+                    why: "",
+                    by: "",
+                    block: "",
+                    program: "sh",
+                    sensitive,
+                };
+                archive::write(&dir, &record, "REPLAYED").expect("record");
+            }
+            state.share_leases(test_owner());
+            let window = state.mux.block(block).expect("block").window();
+            let size = Size::new(80, 24).expect("size");
+            let refused = state
+                .archive_replay(account, window, size, "000000000001-aaaaaaaa")
+                .err()
+                .map(|r| r.reason);
+            assert!(
+                refused.as_deref().is_some_and(|r| r.contains("sensitive")),
+                "{refused:?}"
+            );
+            let replayed = state.archive_replay(account, window, size, "000000000002-bbbbbbbb");
+            assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 
@@ -5029,6 +5239,7 @@ mod regression {
             console_host: ConsoleHost::default(),
             state_dir: None,
             protected: Default::default(),
+            git_bases: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -5373,6 +5584,7 @@ mod regression {
                     console_host: ConsoleHost::default(),
                     state_dir: None,
                     protected: Default::default(),
+                    git_bases: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

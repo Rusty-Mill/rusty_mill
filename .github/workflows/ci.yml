@@ -179,14 +179,34 @@ jobs:
       # committed run reproducing the published tables.
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/calibrate -p 'test_*.py' -v
       - run: python3 -I -m unittest discover -s crates/tools/rusty_erosion/scb -p 'test_*.py' -v
+      # Let Em Loose decision ids: no duplicates; pending `D~key` ids are stamped before queueing.
+      - name: Decision ids (pull request)
+        if: github.event_name != 'merge_group'
+        run: python3 .github/scripts/lel_decisions.py check
+      # The queue entry must hold stamped ids that keep main's number-to-key assignments, so
+      # the base-aware check needs the log as it is on the queue's base commit.
+      - name: Decision ids (merge queue)
+        if: github.event_name == 'merge_group'
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$BASE_SHA"
+          python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
       # The #1092 inbox board deploy script's checks and fixture flow, against in-memory fakes:
       # no sudo, no bbp, no board (bash and jq only).
       - run: bash docs/projects/let-em-loose/1092-board-lib.test.sh
+      # The #1645 Funnel helpers (path list, issuer, ts.net name) against fixtures (bash and jq only).
+      - run: bash docs/projects/let-em-loose/1645-funnel-lib.test.sh
+      # The #1646 end-to-end read-back checks against fixture JSON (bash and jq only).
+      - run: bash docs/projects/let-em-loose/1646-e2e-lib.test.sh
       # The #1318 toy-run launch verdict against fixture rows (bash and jq only).
       - run: bash docs/projects/let-em-loose/1318-toy-verdict.test.sh
       # The #1319 drive-stats script on temporary synthetic fixtures only: no real drive or NAS
       # (pwsh is preinstalled on GitHub-hosted Ubuntu; Windows path forms are tested as strings).
       - run: pwsh -NoProfile -File docs/projects/let-em-loose/1319-drive-stats.test.ps1
+      # The #1319 tree generation script's read-only pre-flight refusals (bash only: no build or tree).
+      - run: bash docs/projects/let-em-loose/1319-generate-tree.test.sh
 
   claude-hooks:
     # The remind-me cloud capture hook (.claude/hooks) is stdlib-only Python and its
@@ -280,7 +300,12 @@ jobs:
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
           tool: cargo-deny
-      - run: cargo deny --workspace check
+      # The RUSTSEC-2026-0620 ignore is per advisory: allow only curve25519-dalek 4.1.3
+      # and stable >= 5.1.0 in the committed lock, read before anything can resolve
+      # (fixtures and this ordering: test_check_dalek_lock.py).
+      - run: python3 .github/scripts/check_dalek_lock.py Cargo.lock
+      # --locked: check the committed graph; fail rather than rewrite Cargo.lock.
+      - run: cargo deny --locked --workspace check
 
   cargo-shear:
     # Unused dependencies (ADR-0009). Source-scan based, so it can be wrong
@@ -1998,6 +2023,7 @@ jobs:
           cargo build --locked -p rusty_mux_server -p rusty_mux_ctl -p orch-jail
           cargo test --locked -p orch-bbp --lib --no-run
           cargo test --locked -p rusty_orch --lib --no-run
+          cargo test --locked -p orch-jail --test jail --no-run
           cargo test --locked -p rusty_bbp_host --test moderator_e2e --test rust_lld_profile --test claims_host --no-run
           cargo test --locked -p rusty_mill_board --test inbox_real_bbp --no-run
       - name: Confined execution, lifecycle and durable pause/adoption recovery
@@ -2017,7 +2043,18 @@ jobs:
           sudo mkdir -p /sys/fs/cgroup/lel-ci/runner
           sudo chown -R "$(id -u):$(id -g)" /sys/fs/cgroup/lel-ci
           echo $$ | sudo tee /sys/fs/cgroup/lel-ci/runner/cgroup.procs > /dev/null
+          # D274: orch caps each builder with its cgroup's memory.max, so
+          # lel-ci hands the memory controller down to the board's scopes.
+          echo +memory | sudo tee /sys/fs/cgroup/lel-ci/cgroup.subtree_control > /dev/null
           export LEL_TEST_CGROUP=/sys/fs/cgroup/lel-ci
+          # #1412: lel-jail enters its own user and mount namespaces, which
+          # Ubuntu's AppArmor default refuses to unprivileged processes.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          # #1412: lel-jail's own suite under lel-ci. With LEL_TEST_CGROUP set
+          # a missing prerequisite fails a test instead of skipping it.
+          cargo test --locked -p orch-jail --test jail
           python3 .github/scripts/orch_bbp_acceptance.py --output acceptance-results
       - name: Publish each mode's result
         if: always()

@@ -71,7 +71,7 @@ loopback_check "$HTTP" || die "listener"
 unit_check "$UNIT" "$STATE" || die "mill-board.service is not this inbox board's"
 # What systemd would actually run, every drop-in directory included. A failed inspection stops the script.
 EXPECTED=$(unit_expected "$UNIT" "$STATE" "$BIN" "$LIBEXEC" "$D")
-unit_show() { systemctl show -p "$(tr -s ' \n' ',' <<<"$UNIT_PROPS" | sed 's/,$//')" mill-board; }
+unit_show() { systemctl show -p "$(tr -s ' \n' ',' <<<"$UNIT_SHOW_PROPS" | sed 's/,$//')" mill-board; }
 SHOW=$(unit_show) || die "cannot inspect mill-board.service"
 unit_effective_check "$EXPECTED" 0 <<<"$SHOW" || die "mill-board.service is not the approved unit; nothing changed"
 SVC=$(systemctl show -p ActiveState,User,MainPID mill-board) || die "cannot inspect mill-board.service"
@@ -156,6 +156,12 @@ for a in "$@"; do   # walks the args the way bbp's parser does: every --key take
 done
 exec /opt/lel/current/bin/bbp "$verb" --dir /srv/lel/bbp "$@"
 EOF
+# LEL_GUARD_VERIFY=0 installs the guard without `verify` (#1551): its host change needs Nano's own
+# authorisation (D213, D224), which the #1645 Funnel go-ahead does not give (D268).
+if [ "${LEL_GUARD_VERIFY:-1}" = 0 ]; then
+  sed -i 's/^case "${1-}" in inbox|human|claims|verify) ;;/case "${1-}" in inbox|human|claims) ;;/' "$TMP/guard"
+  grep -q '^case "${1-}" in inbox|human|claims) ;;' "$TMP/guard" || die "could not drop verify from the guard"
+fi
 printf '#!/bin/sh\nexec sudo -n -u orch-runner %s/mill-board-bbp-guard "$@"\n' "$LIBEXEC" >"$TMP/wrapper"
 printf 'mill-board ALL=(orch-runner) NOPASSWD: %s/mill-board-bbp-guard\n' "$LIBEXEC" >"$TMP/sudoers"
 sudo visudo -cf "$TMP/sudoers"
