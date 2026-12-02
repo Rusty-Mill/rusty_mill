@@ -218,8 +218,14 @@ pub struct Run {
 pub enum ConfigCommand {
     /// Checks a config, the given file or the usual one, without running it.
     Check(Option<PathBuf>),
-    /// Lists the configured actions, bindings and rules.
+    /// Lists the configured actions, bindings and rules, then the overlay's keys.
     List,
+    /// Prints the overlay (C59): the keys a client changed over the file.
+    Overlay,
+    /// Sets a dotted `key` to a JSON `value` in the overlay.
+    Set { key: String, value: String },
+    /// Drops `key` from the overlay, or every key: back to the file.
+    Reset(Option<String>),
 }
 
 /// `terminfo VERB DEST`: our terminfo entry on the SSH host `dest`.
@@ -710,7 +716,16 @@ fn config(args: &[String]) -> Result<Command, String> {
             Ok(Command::Config(ConfigCommand::Check(Some(path.into()))))
         }
         [verb] if verb == "list" => Ok(Command::Config(ConfigCommand::List)),
-        _ => Err("usage: config check [PATH] | config list".into()),
+        [verb] if verb == "overlay" => Ok(Command::Config(ConfigCommand::Overlay)),
+        [verb, key, value] if verb == "set" => Ok(Command::Config(ConfigCommand::Set {
+            key: key.clone(),
+            value: value.clone(),
+        })),
+        [verb] if verb == "reset" => Ok(Command::Config(ConfigCommand::Reset(None))),
+        [verb, key] if verb == "reset" => {
+            Ok(Command::Config(ConfigCommand::Reset(Some(key.clone()))))
+        }
+        _ => Err("usage: config check [PATH] | list | overlay | set KEY JSON | reset [KEY]".into()),
     }
 }
 
@@ -1431,7 +1446,9 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("do", "Run a configured action: do ACTION [--ARG VALUE]..."),
     (
         "config",
-        "Check or list the config: config check [PATH] | config list",
+        "Check or list the config, or change its overlay (the file is never\n\
+         \x20                  written): config check [PATH] | config list | config overlay |\n\
+         \x20                  config set KEY JSON | config reset [KEY]",
     ),
     (
         "hosts",

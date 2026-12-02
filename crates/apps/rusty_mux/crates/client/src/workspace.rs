@@ -633,6 +633,19 @@ pub enum Call {
     Stat(String),
 }
 
+/// Said beside attributed marks (`-touched-by`, D381): they are the
+/// block's changes, and its launcher label proves nothing (D379).
+pub const ATTRIBUTED_NOTE: &str =
+    "marks: this block's changes since HEAD (launcher label, unverified)";
+
+/// Whether a client's tree may ask which block changed what (D381), from
+/// the value of `RUSTY_MUX_ATTRIBUTION`: on unless it is `off` (Nano's go,
+/// after the Q111 builder-layout check in #2017).
+#[must_use]
+pub fn attribution_from(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v != "off")
+}
+
 /// The overlay's state: the tree once the root listing arrives, one listing
 /// in flight at most, the stats read, and the last refusal.
 #[derive(Debug, Default)]
@@ -875,6 +888,15 @@ impl Explorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribution_is_on_unless_the_variable_says_off() {
+        use std::ffi::OsStr;
+        assert!(attribution_from(None));
+        assert!(attribution_from(Some(OsStr::new("on"))));
+        assert!(attribution_from(Some(OsStr::new(""))));
+        assert!(!attribution_from(Some(OsStr::new("off"))));
+    }
 
     fn tree(l: &Listing) -> Tree {
         Tree::new(l).unwrap()

@@ -157,7 +157,7 @@ class InstallationTests(unittest.TestCase):
     def test_cold_and_warm_still_update_and_install_but_reuse_only_verified_downloads(self) -> None:
         for warm in (False, True):
             calls, log, output = self.simulate(warm=warm)
-            self.assertEqual(calls[0], ["apt-get", "update"])
+            self.assertEqual(calls[0], [*MODULE.APT_GET, "update"])
             self.assertIn("install", calls[-1])
             self.assertNotIn("--print-uris", calls[-1])
             self.assertIn("APT::Keep-Downloaded-Packages=true", calls[-1])
@@ -184,11 +184,11 @@ class InstallationTests(unittest.TestCase):
         self.simulate(fail=True)
 
     def test_failed_authenticated_update_stops_before_cache_verification_or_install(self) -> None:
-        with patch.object(MODULE.subprocess, "run", side_effect=subprocess.CalledProcessError(100, ["apt-get", "update"])) as run, \
+        with patch.object(MODULE.subprocess, "run", side_effect=subprocess.CalledProcessError(100, [*MODULE.APT_GET, "update"])) as run, \
              patch.object(MODULE, "trusted_index") as verify, patch.object(MODULE, "copy_verified") as copy:
             with self.assertRaises(subprocess.CalledProcessError):
                 MODULE.install(["example"], Path("unused-restored-cache"), Path("unused-output"))
-            run.assert_called_once_with(["apt-get", "update"], check=True)
+            run.assert_called_once_with([*MODULE.APT_GET, "update"], check=True)
             verify.assert_not_called()
             copy.assert_not_called()
 
@@ -202,7 +202,16 @@ class InstallationTests(unittest.TestCase):
         with patch.object(MODULE.subprocess, "run") as run:
             MODULE.install(["example"], None, Path("unused"))
             self.assertEqual([call.args[0] for call in run.call_args_list],
-                             [["apt-get", "update"], ["apt-get", "install", "-y", "example"]])
+                             [[*MODULE.APT_GET, "update"], [*MODULE.APT_GET, "install", "-y", "example"]])
+
+    def test_every_apt_call_bounds_stalled_mirrors_and_retries(self) -> None:
+        for warm in (False, True):
+            calls, _, _ = self.simulate(warm=warm)
+            for command in calls:
+                self.assertEqual(command[:len(MODULE.APT_GET)], MODULE.APT_GET)
+                self.assertIn("Acquire::http::Timeout=20", command)
+                self.assertIn("Acquire::https::Timeout=20", command)
+                self.assertIn("Acquire::Retries=3", command)
 
     def test_export_contains_only_verified_archives_not_lock_partial_or_system_state(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

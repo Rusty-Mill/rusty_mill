@@ -70,7 +70,7 @@ impl From<CallError> for String {
 }
 
 /// The task's frozen profile set, from `bbp profile-set` (#1456,
-/// D~lel:1456:profile-set-read): digest-checked by the host, env values
+/// D339): digest-checked by the host, env values
 /// never printed. Inherited BBP, API and push credentials are removed.
 ///
 /// # Errors

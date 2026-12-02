@@ -261,7 +261,7 @@ pub struct ProfileArgs {
     pub args: Vec<String>,
 }
 
-/// The frozen profile set's fields orch reads (D~lel:1456:profile-set-read):
+/// The frozen profile set's fields orch reads (D339):
 /// `baseline`, `protected`, `test_paths` and each profile's name and args.
 /// Env values, programs, read roots, limits, tree and erosion are left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

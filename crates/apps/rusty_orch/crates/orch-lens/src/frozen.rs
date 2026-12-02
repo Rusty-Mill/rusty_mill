@@ -1,5 +1,5 @@
 //! A task's frozen profile set as `bbp profile-set` prints it (#1456,
-//! D~lel:1456:profile-set-read): the digest-checked `baseline` and
+//! D339): the digest-checked `baseline` and
 //! `protected` globs that Survey's base call, the seal and admission read.
 //! Parsed strictly; `protected` is matched with the host's own grammar
 //! ([`rusty_bbp::paths::path_matches`]).

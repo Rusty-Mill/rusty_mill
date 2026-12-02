@@ -90,7 +90,16 @@ impl ExplorerUi {
     }
 
     /// The source's newest snapshot; whether it was for the open block.
-    pub(crate) fn set(&mut self, key: u64, snapshot: Snapshot) -> bool {
+    /// Its note becomes leading lines that scroll with the rows (D108).
+    pub(crate) fn set(&mut self, key: u64, mut snapshot: Snapshot) -> bool {
+        if let Some(note) = snapshot.note.take() {
+            let room = WIDTH - 2.0 * (BORDER + PAD);
+            let lines = wrap(&self.text, &note, room);
+            snapshot.cursor += lines.len();
+            snapshot
+                .rows
+                .splice(0..0, lines.into_iter().map(Row::note_line));
+        }
         let kept = self.panel.set(key, snapshot);
         if kept {
             self.painted = None;
@@ -321,12 +330,12 @@ fn paint_rows(
             ..body
         };
         let at = panel.top() + n;
-        let (lit, selected) = (hover == Some(n) && !row.summary, at == snap.cursor);
+        let (lit, selected) = (hover == Some(n) && !row.inert(), at == snap.cursor);
         if lit {
             out.fill(r, 0.0, c.hover);
         }
         paint_row(out, row, r, (c, s), font);
-        if selected && !row.summary {
+        if selected && !row.inert() {
             out.border(r, 0.0, RING * s, c.accent);
         }
         boxes.push(r);
@@ -336,6 +345,15 @@ fn paint_rows(
 
 fn paint_row(out: &mut Pixmap, row: &Row, r: Rect, (c, s): (&Chrome, f32), font: &mut UiText) {
     let mid = r.y + r.h / 2.0;
+    if row.note {
+        // The state style (D99, D108): slate, 12 px regular, padded 0 12.
+        let px = SMALL_PX * s;
+        let base = mid + font.centre_drop(px);
+        let x = r.x + PAD * s;
+        let text = font.fit(&row.name, Weight::Regular, px, r.x + r.w - PAD * s - x);
+        out.text(font, &text, Weight::Regular, px, x, base, c.muted);
+        return;
+    }
     let icon_y = mid - ICON * s / 2.0;
     let mut x = r.x + (PAD + f32::from(row.depth) * INDENT) * s;
     let mut right = r.x + r.w - PAD * s;
@@ -378,6 +396,31 @@ fn paint_row(out: &mut Pixmap, row: &Row, r: Rect, (c, s): (&Chrome, f32), font:
     let text = font.fit(&name, Weight::Regular, px, (right - x).max(0.0));
     let base = mid + font.centre_drop(px);
     out.text(font, &text, Weight::Regular, px, x, base, ink);
+}
+
+/// `text` broken at spaces into lines of at most `room` logical px at the
+/// state size; a word longer than a line stands alone (and is cut when
+/// drawn). The ratio of width to size holds at every scale.
+fn wrap(font: &UiText, text: &str, room: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let wider = format!("{line} {word}");
+        let candidate = if line.is_empty() {
+            word
+        } else {
+            wider.as_str()
+        };
+        if line.is_empty() || font.width(candidate, Weight::Regular, SMALL_PX) <= room {
+            line = candidate.to_owned();
+        } else {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// Files and directories are bone; only a summary is slate.
@@ -440,6 +483,7 @@ mod tests {
             open,
             mark,
             summary: false,
+            note: false,
         }
     }
 
@@ -460,6 +504,7 @@ mod tests {
             cursor: 2,
             path: "src/main.rs".into(),
             footer: Some("4.2 KiB, 3 h ago".into()),
+            note: None,
         }
     }
 
@@ -516,6 +561,38 @@ mod tests {
         let at = ui.painted().map(|(_, a)| a).expect("painted");
         let (x, y) = (at.0 as f64 + 100.0, at.1 as f64 + 39.0 + 4.0 * 28.0 + 5.0);
         assert_eq!(ui.click(x, y), (None, true));
+    }
+
+    #[test]
+    fn a_note_wraps_above_the_rows_and_is_never_selected() {
+        let note = "marks: this block's changes since HEAD (launcher label, unverified)";
+        let mut ui = open(
+            Snapshot {
+                note: Some(note.into()),
+                ..tree()
+            },
+            1.0,
+            &Theme::default(),
+        );
+        let rows = &ui.panel.snapshot().rows;
+        let lines = rows.iter().take_while(|r| r.note).count();
+        assert!(lines >= 2, "the sentence does not fit one 360 px line");
+        let words: Vec<&str> = rows[..lines].iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(words.join(" "), note, "wrapped at spaces, nothing lost");
+        assert_eq!(
+            ui.panel.snapshot().cursor,
+            2 + lines,
+            "the cursor follows its row"
+        );
+        let at = ui.painted().map(|(_, a)| a).expect("painted");
+        let row_y = |n: usize| at.1 as f64 + 39.0 + n as f64 * 28.0 + 5.0;
+        let x = at.0 as f64 + 100.0;
+        assert_eq!(ui.click(x, row_y(0)), (None, true), "a note line");
+        // The tree's second row, under the note: asked by the source's count.
+        assert_eq!(
+            ui.click(x, row_y(lines + 1)),
+            (Some(Out::Ask(Intent::Select(1))), true)
+        );
     }
 
     #[test]

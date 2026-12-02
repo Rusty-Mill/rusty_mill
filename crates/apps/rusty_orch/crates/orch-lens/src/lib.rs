@@ -32,6 +32,7 @@
 //! - [`untested`]: #600's open-time check for Windows-only intent lines.
 //! - [`value`] and [`policy`]: the #596 value score, and the policies that
 //!   pick a round's jobs (event-driven baseline, value-driven).
+//! - [`shadow`]: #596 Phase A's shadow rows and their summary.
 
 #![cfg_attr(
     not(test),
@@ -60,6 +61,7 @@ pub mod round;
 pub mod saved;
 pub mod schedule;
 pub mod seal;
+pub mod shadow;
 pub mod survey;
 pub mod taint;
 pub mod tier;
@@ -68,6 +70,6 @@ pub mod value;
 
 pub use class::DataClass;
 pub use config::LensConfig;
-pub use policy::{EventDriven, Policy, ValueDriven};
+pub use policy::{EventDriven, Policy, PolicySpec, ValueDriven};
 pub use port::{Answer, Model, Question, Reply, Shape, Usage};
 pub use post::{check, parse, Allowed, Post};
