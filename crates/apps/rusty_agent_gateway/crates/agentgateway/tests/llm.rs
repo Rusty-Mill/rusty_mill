@@ -2966,7 +2966,7 @@ binds:
             policies:
               backendAuth:
                 keyFile:
-                  path: "{path}"
+                  path: '{path}'
                   jsonPointer: /claudeAiOauth/accessToken
             backends:
               - ai:
@@ -3011,6 +3011,10 @@ binds:
 #[rusty_tokio::test]
 async fn a_key_file_that_gives_no_key_stops_the_gateway_building() {
     let port = free_port();
+    // Absolute on every platform; single quotes keep Windows backslashes literal.
+    let path = std::env::temp_dir()
+        .join(format!("agentgateway-no-such-dir-{}", std::process::id()))
+        .join("credentials.json");
     let yaml = format!(
         r#"
 binds:
@@ -3021,13 +3025,14 @@ binds:
             policies:
               backendAuth:
                 keyFile:
-                  path: /nonexistent/agentgateway/credentials.json
+                  path: '{path}'
                   jsonPointer: /claudeAiOauth/accessToken
             backends:
               - ai:
                   provider:
                     openAI: {{}}
-"#
+"#,
+        path = path.display()
     );
     let config = Config::from_yaml(&yaml).expect("config should parse");
     config.validate().expect("config should validate");

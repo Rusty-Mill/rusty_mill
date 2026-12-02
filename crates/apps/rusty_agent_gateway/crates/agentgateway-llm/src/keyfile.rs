@@ -211,7 +211,7 @@ impl FileKey {
 /// request, and an unbounded read could exhaust memory.
 fn read(path: &Path, pointer: Option<&str>) -> Result<(Stamp, String), Failure> {
     let unreadable = |e: std::io::Error| Failure::Unreadable(e.kind());
-    let file = open(path).map_err(unreadable)?;
+    let file = open(path)?;
     let metadata = file.metadata().map_err(unreadable)?;
     if !metadata.is_file() {
         return Err(Failure::NotAFile);
@@ -234,17 +234,24 @@ fn read(path: &Path, pointer: Option<&str>) -> Result<(Stamp, String), Failure> 
 /// once and is then refused as not a regular file. On a regular file
 /// `O_NONBLOCK` changes nothing.
 #[cfg(unix)]
-fn open(path: &Path) -> std::io::Result<File> {
+fn open(path: &Path) -> Result<File, Failure> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
+        .map_err(|e| Failure::Unreadable(e.kind()))
 }
 
+/// Opens a file for reading. Windows can't open a directory as a file, so
+/// one is refused by its metadata first, as on Unix, not as unreadable.
 #[cfg(not(unix))]
-fn open(path: &Path) -> std::io::Result<File> {
-    File::open(path)
+fn open(path: &Path) -> Result<File, Failure> {
+    let unreadable = |e: std::io::Error| Failure::Unreadable(e.kind());
+    if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+        return Err(Failure::NotAFile);
+    }
+    File::open(path).map_err(unreadable)
 }
 
 /// The key in a file's text: the whole text, or the string at `pointer`.
