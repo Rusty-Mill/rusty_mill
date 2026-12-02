@@ -301,6 +301,7 @@ Precise contracts used by this guide:
 | D328 | #1456: Survey's base call reads a detached worktree of `baseline`, not the operator's checkout | [default] 2026-11-30 (#1456) |
 | D329 | #1456: Survey's intent-line call uses only adapters that enforce a tool-less call | [default] 2026-11-30 (#1456) |
 | D330 | #1456: Survey's base-behaviour call goes to no cloud provider until the filtered view exists | [default] 2026-12-01 (#1456) |
+| D~lel:1412:gateway-oauth-spike-result | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -3087,3 +3088,23 @@ This amends D290 item 8: the network namespace, forwarder and `net` ship before 
 **Tag.** [default] · remind-me: mem_166ce91990d7483d8be62a2c47f7297a
 **Key.** lel:1456:survey-base-call-held
 **Source.** let-em-loose-expert, 2026-12-01, PR #2024 review blocker (shared `baileyrd` login, treated as a reviewer). Design § Survey Input; D59, D138, D302, D313, D328.
+
+## D~lel:1412:gateway-oauth-spike-result. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
+
+**Decision.** The one live-token spike D321 approved (prompt and rules in `1412-gateway-oauth-spike.md`) ran on BaileyAi on 2026-12-02 and **passed**. Result as reported by the session that ran it:
+1. **Build and CLI.** `rusty_agent_gateway` from origin/main c3ee4612d; Claude CLI 2.1.332 with a scratch `CLAUDE_CONFIG_DIR` holding no credentials, `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder `ANTHROPIC_AUTH_TOKEN` (replaced by the gateway). `claude -p "say ok"` printed "ok", exit 0. The token appeared in no line of output or logs.
+2. **Route.** An `ai` backend, provider `openAI` (sends the body unchanged and streams the reply through), `hostOverride: https://api.anthropic.com`, on an exact route path `/v1/messages`, with policies `urlRewrite.path.full: /v1/messages`, `backendAuth.key` = the OAuth access token, and `requestHeaderModifier.set` of `anthropic-version: 2023-06-01` and `anthropic-beta: oauth-2025-04-20,claude-code-20250219`.
+3. **Upstream auth.** `Authorization: Bearer <access token>`, `anthropic-version`, and `anthropic-beta` including `oauth-2025-04-20`.
+4. **Refresh (untested).** The login is `~/.claude/.credentials.json` `claudeAiOauth.{accessToken, refreshToken, expiresAt (epoch ms), refreshTokenExpiresAt, scopes, subscriptionType, rateLimitTier}`; the access token lasts about 4 hours. The gateway reads `backendAuth.key` once at startup, with no file or env source and no reload, so an expired token gives 401 until restart.
+5. **Gateway gaps.** (1) The `host` backend builds only `http://` upstream URLs, so no TLS pass-through. (2) The `ai` backend forwards no client headers, and `set` replaces the client's `anthropic-beta` instead of merging it: 2 of the CLI's 3 calls got 400 (`output_config`, `context_management`) and the CLI retried without those features. (3) The `anthropic` provider translates from the OpenAI format and sends `x-api-key`, not a Bearer token. (4) Token usage is parsed only in the OpenAI format, so 0 tokens were logged. (5) The key is inline YAML only. (6) Only `/v1/messages` was routed; the CLI's other calls (such as the metrics opt-out check) failed harmlessly.
+6. **Cleanup.** Gateway stopped, `/tmp/lel-1412-spike` deleted, nothing committed.
+
+**Sequencing (S4).** A pass on this config is not enough for S4 to switch over. S4's orch-side `net` writing and CLI wiring may be built and tested behind the current path, but orch does not point builders at the gateway, and D166's read-only `~/.claude` root (as delivered by D251) is not removed, until a gateway slice has merged that closes gap 2 (merge the client's `anthropic-beta` with the required `oauth-2025-04-20` instead of replacing it), gap 5 (a key source the gateway re-reads without a restart) and token refresh, and a run longer than one token lifetime has passed. Gaps 1, 3, 4 and 6 do not block S4: the `openAI` pass-through route works, and usage parsing for Anthropic's format is a follow-up (needed before gateway token counts feed spend, D321 does not rely on them). Ask-first items in that slice (726-sandbox-design §11), each needing Nano's yes before it is built or done: a new gateway config field for a file- or env-sourced, reloadable key (public API); the refresh mechanism, since it decides how the gateway stores and refreshes Nano's login (credentials) and may write `~/.claude/.credentials.json` on BaileyAi (host write); any further live-token run, since D321 approved one; and the gateway service or systemd unit on BaileyAi (host write, deployment). The beta-header merge is gateway behaviour inside the approved route and is not ask-first by itself.
+
+**Why.** D322 item 7 and the spike doc require the result here before S4 relies on it. With a ~4 h token read once at startup, every builder run longer than the token's remaining life would fail with 401 mid-run, while D166's path works today; removing it first would trade a working login for a broken one. Replacing `anthropic-beta` silently disables CLI features on every call. Building S4 behind the current path keeps the work moving and is reversible.
+
+**Rejected.** a) Start S4 now on this config, removing D166's root: breaks long builder runs at token expiry and drops CLI beta features. b) Restart the gateway on a timer to re-read the key: still needs an inline-key rewrite (a host write of the token) and drops in-flight streams.
+
+**Tag.** [default] · remind-me: mem_2568cfb4ca43487bb6940e62a0bd3cc2. The result is agent-reported, not Nano's words.
+**Key.** lel:1412:gateway-oauth-spike-result
+**Source.** Remote Control session on BaileyAi ("ai"), run on Nano's request "can you connect and run it", thread message `cmsg_014AqbZs58L565hMV2pFkCX5DkakrXSvjVMfCwQG481ppS` (author `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-02T00:22:29Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; its report relayed by the caller and recorded by let-em-loose-expert. `1412-gateway-oauth-spike.md` § After the run; D321, D322 item 7, D166, D251, D101; 726-sandbox-design §9.5, §11.
