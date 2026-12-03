@@ -64,5 +64,5 @@ Added to `handoff/OPEN_QUESTIONS.md`. Each has an interim choice, so no slice wa
 
 - **Q92 (security):** who may read image bytes, and does an owner-only block hide its images? Recommended: follow screen visibility.
 - **Q93 (wire), answered:** Nano chose descriptors on the stream and bytes by `blob_read` (card tap, 2026-11-17T14:13:26Z).
-- **Q94 (budgets):** keep the core caps per block (8 images, 16 Mi pixels), add a 256 MiB server-wide cap with oldest-block eviction, and cap a `blob_read` reply at 16 MiB with paging.
+- **Q94 (budgets):** keep the core caps per block (8 images, 16 Mi pixels), add a 256 MiB server-wide cap with oldest-block eviction, and cap a `blob_read` reply at 16 MiB with paging. (The reply limit was later set to 3,000,000 raw image bytes by D449, because 16 MiB cannot fit the 4 MiB reply budget; the server-wide cap still waits for S2b.)
 - **Look (gui-design, non-blocking):** when an image cannot be shown, show nothing (default D100), a small placeholder line, or a placeholder plus a header badge? Recommended: nothing.
