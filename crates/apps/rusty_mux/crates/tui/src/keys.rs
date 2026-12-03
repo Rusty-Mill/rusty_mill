@@ -179,6 +179,17 @@ impl Keys {
         self.run(&[], true)
     }
 
+    /// Ends the input: settles what is held and types a sequence waiting in
+    /// the root table as it came, so no byte is lost at end of input.
+    pub fn finish(&mut self) -> Vec<Action> {
+        let mut actions = self.settle();
+        let held = self.matcher.flush();
+        if !held.is_empty() {
+            actions.push(Action::Input(held));
+        }
+        actions
+    }
+
     fn run(&mut self, bytes: &[u8], settled: bool) -> Vec<Action> {
         let mut out = Out::default();
         if self.map.is_empty() {
@@ -610,5 +621,20 @@ mod tests {
             keys.feed(b"\x1b[A"),
             vec![Action::Input(b"\x02\x1b[A".to_vec())]
         );
+    }
+
+    #[test]
+    fn the_end_of_input_types_what_is_held() {
+        let mut keys = custom();
+        // A lone ESC and half a binding, both held for more.
+        assert_eq!(keys.feed(b"\x02"), vec![]);
+        assert_eq!(keys.finish(), vec![Action::Input(b"\x02".to_vec())]);
+        assert_eq!(keys.feed(b"a\x1b["), vec![Action::Input(b"a".to_vec())]);
+        assert_eq!(keys.finish(), vec![Action::Input(b"\x1b[".to_vec())]);
+        // Nothing held, nothing typed; a mode holds nothing to type.
+        assert_eq!(keys.finish(), vec![]);
+        keys.feed(b"\x12");
+        assert_eq!(keys.finish(), vec![]);
+        assert_eq!(keys.hint(), None);
     }
 }

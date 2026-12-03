@@ -1853,7 +1853,14 @@ mod client {
 
         fn take(&mut self, input: Input) {
             match input {
-                Input::Keys(bytes) if bytes.is_empty() => self.end(Ended::Detached),
+                // The keyboard ended: what is held for more keys is typed
+                // before the client goes.
+                Input::Keys(bytes) if bytes.is_empty() => {
+                    for action in self.keys.finish() {
+                        self.typed(action);
+                    }
+                    self.end(Ended::Detached)
+                }
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
                 Input::Keys(bytes) => {

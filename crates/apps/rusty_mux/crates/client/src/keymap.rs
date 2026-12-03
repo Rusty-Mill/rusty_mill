@@ -340,6 +340,17 @@ impl Matcher {
         self.table != ROOT || !self.pending.is_empty()
     }
 
+    /// Ends the input: the bytes of a sequence held back in the root table,
+    /// which no key will complete, and the matcher reset.
+    pub fn flush(&mut self) -> Vec<u8> {
+        let held = match self.table == ROOT {
+            true => self.pending.iter().flat_map(|(_, r)| r.clone()).collect(),
+            false => Vec::new(),
+        };
+        *self = Matcher::default();
+        held
+    }
+
     /// Takes one key typed as `raw`.
     pub fn feed(&mut self, map: &Keymap, key: Key, raw: &[u8]) -> Step {
         let cancel = key.name() == "esc" && self.is_active();
@@ -428,6 +439,22 @@ mod tests {
         assert_eq!((key.name(), len), ("", 2));
         assert_eq!(first(b"\xc3", false), None);
         assert_eq!(first(b"\xc3", true).map(|(_, n)| n), Some(1));
+    }
+
+    #[test]
+    fn flush_gives_back_the_held_root_sequence_only() {
+        let map = map();
+        let mut m = Matcher::default();
+        let (key, len) = first(b"\x02", true).expect("key");
+        assert!(matches!(m.feed(&map, key, &b"\x02"[..len]), Step::Pending));
+        assert_eq!(m.flush(), b"\x02");
+        assert!(!m.is_active());
+        // A mode holds nothing to type.
+        let (key, len) = first(b"\x12", true).expect("key");
+        m.feed(&map, key, &b"\x12"[..len]);
+        assert!(m.is_active());
+        assert_eq!(m.flush(), b"");
+        assert!(!m.is_active());
     }
 
     fn map() -> Keymap {
