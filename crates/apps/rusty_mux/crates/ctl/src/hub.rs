@@ -266,18 +266,24 @@ mod tests {
 
     #[test]
     fn an_answer_already_in_is_kept_when_the_caller_stops() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        // The stop trips on its third look, after the collector was kept
-        // waiting long enough for the fast worker to answer.
-        let looks = std::sync::Arc::new(AtomicUsize::new(0));
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        // The stop trips only once the fast worker has finished, so the
+        // answer is queued (or about to be) whatever the scheduler does.
+        let done = Arc::new(AtomicBool::new(false));
+        let (seen, mark) = (done.clone(), done.clone());
         let stop = Stop::default().or_when(move || {
-            let tripped = looks.fetch_add(1, Ordering::SeqCst) >= 2;
+            let tripped = seen.load(Ordering::SeqCst);
             if tripped {
                 std::thread::sleep(Duration::from_millis(150));
             }
             tripped
         });
-        let got = collect(&names(), &stop, Duration::from_secs(10), worker);
+        let got = collect(&names(), &stop, Duration::from_secs(10), move |name| {
+            let a = worker(name);
+            mark.store(true, Ordering::SeqCst);
+            a
+        });
         assert_eq!(got[0].exit, Exit::Ok, "{:?}", got[0].lines);
         assert_eq!(got[1].exit, Exit::Unreachable);
     }
