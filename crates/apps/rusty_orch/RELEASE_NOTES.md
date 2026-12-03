@@ -4,6 +4,22 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Design builders need a sealed baseline
+**2026-11-30**
+
+- With Survey configured, `rusty_orch builder` admits a design builder only
+  on a sealed seed commit whose intent still matches the task's brief. Keep
+  seed tasks open: a closed one can't be re-checked.
+
+## lens seal
+**2026-11-30**
+
+- `rusty_orch lens seal` checks a seed task's coverage, builds and lists its
+  frozen tests in the sandbox, and writes the `seed/<task>` branch. Nothing
+  checks real tasks against it yet.
+
+---
+
 ## Calibration report
 **2026-11-30**
 

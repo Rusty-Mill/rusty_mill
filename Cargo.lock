@@ -10926,6 +10926,7 @@ dependencies = [
  "rusty_mcp_proto",
  "rusty_oauth",
  "rusty_rand",
+ "rusty_rsa",
  "rusty_serve",
  "rusty_time",
  "rusty_tokio",
@@ -11537,6 +11538,26 @@ dependencies = [
  "rusty_sha2",
  "rusty_tokio",
  "time",
+]
+
+[[package]]
+name = "rusty_token_broker"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "ring",
+ "rustls",
+ "rusty_base64",
+ "rusty_hex",
+ "rusty_http",
+ "rusty_serve",
+ "rusty_time",
+ "rusty_tls",
+ "rusty_token_broker",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.2",
 ]
 
 [[package]]
