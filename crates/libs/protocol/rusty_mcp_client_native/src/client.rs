@@ -10,14 +10,17 @@ use crate::error::ClientError;
 use crate::session::{ClientConfig, ClientSession, Incoming};
 use crate::transport::{HeaderOverride, Recv, Transport};
 use rusty_json::Value;
+use rusty_mcp_proto::skill;
 use rusty_mcp_proto::task::{method as task_method, TaskPayload};
 use rusty_mcp_proto::{
-    CallToolResponse, CallToolResult, CompleteParams, CompleteResult, ElicitAction, ElicitParams,
-    ElicitResult, ErrorCode, ErrorData, GetPromptParams, GetPromptResult, InputRequest,
-    ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Message,
+    header_params, CallToolResponse, CallToolResult, CompleteParams, CompleteResult, ElicitAction,
+    ElicitParams, ElicitResult, ErrorCode, ErrorData, GetPromptParams, GetPromptResult,
+    GetSkillParams, GetSkillResult, HeaderParam, HeaderParamError, InputRequest, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult, Message,
     PaginatedParams, Prompt, ReadResourceParams, ReadResourceResult, Resource, ResourceTemplate,
-    Tool, Wire,
+    Skill, Tool, Wire,
 };
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Most times one call may be sent back for input.
@@ -63,6 +66,34 @@ pub struct Client<T: Transport, H: Handler = NoHandler> {
     transport: T,
     handler: H,
     timeout: Duration,
+    /// The `x-mcp-header` annotations of each tool last listed.
+    header_params: HashMap<String, Vec<HeaderParam>>,
+    /// Tools the last listing dropped for invalid annotations, and why.
+    rejected_tools: Vec<(String, HeaderParamError)>,
+}
+
+/// The `Mcp-Param-*` headers for a call with `arguments` to a tool annotated
+/// with `params`. Encoding needs the `http` feature; without it there is no
+/// transport that sends them. A proxy that forwards raw `tools/call`
+/// requests uses this to mirror the arguments as the client would.
+pub fn param_headers(params: &[HeaderParam], arguments: Option<&Value>) -> HeaderOverride {
+    #[cfg(feature = "http")]
+    let set = params
+        .iter()
+        .filter_map(|p| {
+            let value = p.value_in(arguments)?;
+            Some((p.header_name(), crate::http::header_safe(&value)))
+        })
+        .collect();
+    #[cfg(not(feature = "http"))]
+    let set = {
+        let _ = (params, arguments);
+        Vec::new()
+    };
+    HeaderOverride {
+        set,
+        remove: Vec::new(),
+    }
 }
 
 fn rpc(e: ErrorData) -> ClientError {
@@ -89,6 +120,8 @@ impl<T: Transport, H: Handler> Client<T, H> {
             transport,
             handler,
             timeout,
+            header_params: HashMap::new(),
+            rejected_tools: Vec::new(),
         };
         client.handshake()?;
         client.timeout = client.session.call_timeout();
@@ -297,6 +330,46 @@ impl<T: Transport, H: Handler> Client<T, H> {
         Ok(R::from_value(&result)?)
     }
 
+    /// Whether `x-mcp-header` applies: a transport that mirrors arguments
+    /// into headers, at a revision that defines them.
+    fn mirrors_params(&self) -> bool {
+        self.transport.mirrors_tool_params() && self.session.is_stateless()
+    }
+
+    /// `tools/call` with `params`, its `Mcp-Param-*` headers derived from the
+    /// tool's annotations. A server that answers `HeaderMismatch` may have
+    /// changed the tool since it was listed: list again and retry once.
+    fn call_tool_raw(
+        &mut self,
+        params: &rusty_mcp_proto::tool::CallToolParams,
+    ) -> Result<CallToolResponse, ClientError> {
+        let send = |c: &mut Self| {
+            let annotated = c
+                .header_params
+                .get(&params.name)
+                .map_or(&[][..], Vec::as_slice);
+            let headers = param_headers(annotated, params.arguments.as_ref());
+            c.call_with("tools/call", Some(params.to_value()), &headers)
+        };
+        let result = match send(self) {
+            Err(ClientError::Rpc(e))
+                if e.code == ErrorCode::HEADER_MISMATCH && self.mirrors_params() =>
+            {
+                self.list_tools()?;
+                send(self)?
+            }
+            other => other?,
+        };
+        Ok(CallToolResponse::from_value(&result)?)
+    }
+
+    /// Tools the last [`Client::list_tools`] left out because their
+    /// `x-mcp-header` annotations break the spec's constraints, each with the
+    /// reason. Only over a transport that mirrors them (HTTP), at 2026-07-28.
+    pub fn rejected_tools(&self) -> &[(String, HeaderParamError)] {
+        &self.rejected_tools
+    }
+
     fn pages<P, R>(
         &mut self,
         method: &str,
@@ -326,10 +399,31 @@ impl<T: Transport, H: Handler> Client<T, H> {
     ///
     /// # Errors
     /// As [`Client::call`].
+    /// Over HTTP at 2026-07-28 a tool with invalid `x-mcp-header`
+    /// annotations is left out, as the spec requires; see
+    /// [`Client::rejected_tools`].
     pub fn list_tools(&mut self) -> Result<Vec<Tool>, ClientError> {
-        self.pages("tools/list", |r: ListToolsResult| {
+        let tools = self.pages("tools/list", |r: ListToolsResult| {
             (r.tools, r.paging.next_cursor)
-        })
+        })?;
+        self.header_params.clear();
+        self.rejected_tools.clear();
+        if !self.mirrors_params() {
+            return Ok(tools);
+        }
+        let mut kept = Vec::with_capacity(tools.len());
+        for tool in tools {
+            match header_params(&tool.input_schema) {
+                Ok(params) => {
+                    if !params.is_empty() {
+                        self.header_params.insert(tool.name.clone(), params);
+                    }
+                    kept.push(tool);
+                }
+                Err(why) => self.rejected_tools.push((tool.name, why)),
+            }
+        }
+        Ok(kept)
     }
 
     /// Every prompt.
@@ -361,6 +455,29 @@ impl<T: Transport, H: Handler> Client<T, H> {
             "resources/templates/list",
             |r: ListResourceTemplatesResult| (r.resource_templates, r.paging.next_cursor),
         )
+    }
+
+    /// Every skill (extension `io.modelcontextprotocol/skills`), following
+    /// the pages. Call it only when the server declares the extension; a
+    /// listing may be partial, and [`Client::get_skill`] still answers for a
+    /// skill it leaves out.
+    ///
+    /// # Errors
+    /// As [`Client::call`].
+    pub fn list_skills(&mut self) -> Result<Vec<Skill>, ClientError> {
+        self.pages(skill::method::LIST, |r: ListSkillsResult| {
+            (r.skills, r.paging.next_cursor)
+        })
+    }
+
+    /// `skills/get`: the entry for the skill whose `SKILL.md` is at `uri`.
+    ///
+    /// # Errors
+    /// As [`Client::call`]; the server answers `-32602` when `uri` names no
+    /// skill it serves.
+    pub fn get_skill(&mut self, uri: &str) -> Result<Skill, ClientError> {
+        let got: GetSkillResult = self.typed(skill::method::GET, &GetSkillParams::new(uri))?;
+        Ok(got.skill)
     }
 
     /// `prompts/get`.
@@ -405,7 +522,7 @@ impl<T: Transport, H: Handler> Client<T, H> {
     ) -> Result<CallToolResponse, ClientError> {
         let mut params = rusty_mcp_proto::tool::CallToolParams::new(name);
         params.arguments = arguments;
-        self.typed("tools/call", &params)
+        self.call_tool_raw(&params)
     }
 
     /// `tools/call` driven to its end: questions are put to the handler and
@@ -427,7 +544,7 @@ impl<T: Transport, H: Handler> Client<T, H> {
             params.arguments = arguments.clone();
             params.input_responses = responses.take();
             params.request_state = state.take();
-            match self.typed::<CallToolResponse>("tools/call", &params)? {
+            match self.call_tool_raw(&params)? {
                 CallToolResponse::Complete(result) => return Ok(result),
                 CallToolResponse::Task(created) => {
                     return self.finish_task(&created.task.task_id, created.task.poll_interval_ms)

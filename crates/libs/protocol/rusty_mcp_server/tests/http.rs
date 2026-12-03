@@ -19,6 +19,17 @@ fn schema() -> Value {
     s
 }
 
+/// A tool whose `region` and `shard` arguments are mirrored into headers.
+fn routed_schema() -> Value {
+    Value::from_json_str(
+        r#"{"type":"object","properties":{
+            "region":{"type":"string","x-mcp-header":"Region"},
+            "shard":{"type":"integer","x-mcp-header":"Shard"},
+            "query":{"type":"string"}}}"#,
+    )
+    .unwrap()
+}
+
 fn text(s: &str) -> CallToolResult {
     CallToolResult {
         content: vec![ContentBlock::text(s)],
@@ -59,6 +70,9 @@ fn start(config: HttpConfig) -> Fixture {
                     ctx.progress(f64::from(i), Some(3.0), None);
                 }
                 Ok(text("finished"))
+            })
+            .tool(Tool::new("route", routed_schema()), |_c, _p| {
+                Ok(text("routed"))
             })
             .task_tool(Tool::new("job", schema()), |_c, _p| Ok(text("job done")))
             .tool(Tool::new("slow", schema()), |_c, _p| {
@@ -263,7 +277,7 @@ fn a_classic_client_works_with_or_without_echoing_its_session() {
             .as_array()
             .unwrap()
             .len(),
-        5
+        6
     );
     assert!(
         listed.json().get("result").unwrap().get("ttlMs").is_none(),
@@ -378,6 +392,86 @@ fn standard_headers_must_agree_with_the_body() {
         &call,
     );
     assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[test]
+fn mirrored_parameters_must_agree_with_the_body() {
+    let f = start(fast());
+    let call = |args: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"route","arguments":{args},{META}}}}}"#
+        )
+    };
+    let with = |extra: &[(&'static str, &'static str)]| {
+        let mut h = modern_headers("tools/call", "route");
+        h.extend_from_slice(extra);
+        h
+    };
+    let both = call(r#"{"region":"us-west1","shard":7,"query":"q"}"#);
+    let ok = [
+        (
+            with(&[("Mcp-Param-Region", "us-west1"), ("Mcp-Param-Shard", "7")]),
+            both.clone(),
+            "plain",
+        ),
+        (
+            with(&[("mcp-param-region", "us-west1"), ("Mcp-Param-Shard", "7.0")]),
+            both.clone(),
+            "any case, numeric compare",
+        ),
+        (
+            with(&[
+                ("Mcp-Param-Region", "=?base64?dXMtd2VzdDE=?="),
+                ("Mcp-Param-Shard", "7"),
+            ]),
+            both.clone(),
+            "base64",
+        ),
+        (
+            with(&[]),
+            call(r#"{"query":"q"}"#),
+            "absent arguments need no header",
+        ),
+        (
+            with(&[]),
+            call(r#"{"region":null}"#),
+            "null needs no header",
+        ),
+        (
+            with(&[("Mcp-Param-Region", "eu")]),
+            call("{}"),
+            "a header without its argument is ignored",
+        ),
+    ];
+    for (headers, body, what) in ok {
+        let r = post(f.addr, &headers, &body);
+        assert_eq!(r.status, 200, "{what}: {}", r.body);
+    }
+    let bad = [
+        (
+            with(&[("Mcp-Param-Shard", "7")]),
+            "missing Mcp-Param-Region",
+        ),
+        (
+            with(&[("Mcp-Param-Region", "us-east1"), ("Mcp-Param-Shard", "7")]),
+            "wrong region",
+        ),
+        (
+            with(&[("Mcp-Param-Region", "us-west1"), ("Mcp-Param-Shard", "8")]),
+            "wrong shard",
+        ),
+        (
+            with(&[
+                ("Mcp-Param-Region", "=?base64?!!!?="),
+                ("Mcp-Param-Shard", "7"),
+            ]),
+            "bad base64",
+        ),
+    ];
+    for (headers, what) in bad {
+        let r = post(f.addr, &headers, &both);
+        assert_eq!((r.status, code(&r)), (400, -32020), "{what}: {}", r.body);
+    }
 }
 
 #[test]

@@ -132,7 +132,7 @@ fn save_question(claim: MsgId, q: &Proposals) -> SavedQuestion {
                 let n = match slot {
                     Slot::Propose(n) => Some(*n),
                     Slot::Rebel => None,
-                    Slot::Review | Slot::LookHarder => return None,
+                    Slot::Review | Slot::LookHarder | Slot::Ask(_) => return None,
                 };
                 Some((n, ids(who)))
             })

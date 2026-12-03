@@ -146,3 +146,20 @@ fn protocol_versions_order_by_date() {
     assert_eq!(odd.as_str(), "draft");
     assert!(ProtocolVersion::from_json("5").is_err());
 }
+
+#[test]
+fn resource_not_found_code_follows_the_revision() {
+    let code = |v: &str| ErrorCode::resource_not_found(&ProtocolVersion::new(v));
+    assert_eq!(
+        code(ProtocolVersion::V_2026_07_28),
+        ErrorCode::INVALID_PARAMS
+    );
+    assert_eq!(
+        code(ProtocolVersion::V_2025_11_25),
+        ErrorCode::RESOURCE_NOT_FOUND
+    );
+    assert_eq!(
+        code(ProtocolVersion::V_2024_11_05),
+        ErrorCode::RESOURCE_NOT_FOUND
+    );
+}

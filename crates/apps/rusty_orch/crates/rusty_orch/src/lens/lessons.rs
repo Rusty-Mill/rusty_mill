@@ -120,7 +120,7 @@ pub fn run_with(
     let instance = lesson::instance(&board);
     let mut lines = Vec::new();
     let mut found = Vec::new();
-    for id in claim_ids(cmd, o)? {
+    for id in claim_ids(cmd, &o.bbp, &o.dir, &o.task)? {
         let json = super::record::why_with(cmd, &o.bbp, &o.dir, &o.task, MsgId(id), None)?;
         let claim = claim(id, &json).map_err(|e| format!("bbp why --claim {id}: {e}"))?;
         let key = |t| lesson::key(&o.task, &instance, id, t);
@@ -310,15 +310,20 @@ fn fire(
 /// How long one `bbp claims` or `git` call may run.
 const DEADLINE: Duration = Duration::from_secs(60);
 
-/// The task's claim ids, from `bbp claims`.
-fn claim_ids(cmd: &dyn CommandRunner, o: &Options) -> Result<Vec<u64>, String> {
+/// `task`'s claim ids, from `bbp claims`.
+pub(super) fn claim_ids(
+    cmd: &dyn CommandRunner,
+    bbp: &Path,
+    dir: &Path,
+    task: &str,
+) -> Result<Vec<u64>, String> {
     let argv = [
-        o.bbp.to_string_lossy().into_owned(),
+        bbp.to_string_lossy().into_owned(),
         "claims".to_owned(),
         "--dir".to_owned(),
-        o.dir.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
         "--task".to_owned(),
-        o.task.clone(),
+        task.to_owned(),
     ];
     let out = output(cmd, &argv, "bbp claims")?;
     let v: Value = rusty_serde::json::from_str(&out).map_err(|e| format!("bbp claims: {e}"))?;

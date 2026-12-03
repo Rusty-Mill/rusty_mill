@@ -43,7 +43,8 @@ does the generic part for you:
   `resources/list`) and carry `ttlMs`/`cacheScope` on 2026-07-28.
 - `prompts/get` refuses a call missing an argument the prompt declares required.
 - `resources/read` tries the exact URI first, then templates in registration
-  order, and answers `-32002` with the URI in `data` when nothing matches.
+  order, and answers with the URI in `data` when nothing matches: `-32602`
+  on 2026-07-28 (SEP-2164), `-32002` on earlier revisions.
   Templates support `{name}` (one path segment) and `{+name}` (anything, with
   slashes); the handler receives the matched variables, still percent-encoded.
   Any other operator is refused at `build` rather than half-supported.
@@ -182,6 +183,35 @@ a task; the handler runs on a thread of its own and the client polls
 - Status changes are polled; `notifications/tasks` is not sent. Tasks are not
   advertised per tool (no `execution` metadata).
 
+## Skills
+
+Serve an [Agent Skill](https://agentskills.io/specification) with `skill`
+(extension `io.modelcontextprotocol/skills`, SEP-2640). Each file becomes a
+resource at `skill://<skill-path>/<file-path>`, read with `resources/read`
+(text when UTF-8, otherwise Base64), and the server declares the extension and
+answers `skills/list` and `skills/get`.
+
+```rust,ignore
+let skill = ServedSkill::new(
+    "acme/billing/refunds",                      // ends in the skill's name
+    json!({"name": "refunds", "description": "Process refund requests"}),
+    vec![SkillFile::new("SKILL.md", skill_md), SkillFile::new("examples/email.md", email)],
+)?;
+Server::builder("s", "1").skill(skill)
+```
+
+- `ServedSkill::new` checks the rules the extension sets (`SKILL.md` present,
+  name valid and equal to the path's last segment, clean relative file paths,
+  at most 512 files and 16 MiB) and computes each file's `sha256:` digest and
+  size once. The entry lists every file.
+- **The frontmatter is given as JSON, not parsed from `SKILL.md`**: the crate
+  has no YAML parser. The extension requires the two to agree field for
+  field, and hosts check it, so pass exactly what the file's frontmatter says.
+- `skills/get` for a URI that names no served skill is `-32602`. A file URI
+  that is already a registered resource fails `build` with `DuplicateResource`.
+- Not done: `resources/directory/read` (`directoryRead` is not declared) and
+  dynamic skills (`"resources": "dynamic"`).
+
 ## Acceptance: `rusty-mcp-demo`
 
 `crates/libs/protocol/rusty_mcp/crates/rusty-mcp-demo` is built on this crate
@@ -204,7 +234,11 @@ its `_meta` (2026-07-28), else the `MCP-Protocol-Version` header, else
 - 2026-07-28 requests must carry `Mcp-Method` (and `Mcp-Name` for
   `tools/call`, `prompts/get`, `resources/*`, `tasks/*`, base64-wrapped when
   needed) agreeing with the body, and a version header agreeing with `_meta`;
-  otherwise `400` with `-32020`. Modern errors map to HTTP statuses (`-32602`
+  otherwise `400` with `-32020`. A `tools/call` to a registered tool whose
+  `inputSchema` marks arguments with `x-mcp-header` must also carry each
+  present, non-null one as `Mcp-Param-{Name}` with the same value (Base64
+  sentinel decoded, numbers compared numerically), or it gets the same `400`.
+  Tools from a `ToolSource` are not checked. Modern errors map to HTTP statuses (`-32602`
   400, `-32601` 404); classic ones stay `200`.
 - `Host` must be loopback unless `allowed_hosts` says otherwise; a request with
   an `Origin` not in `allowed_origins` (default none) is refused `403`, which
