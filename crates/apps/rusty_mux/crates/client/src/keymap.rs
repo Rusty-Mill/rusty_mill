@@ -31,7 +31,7 @@ impl Key {
 
 /// The keys in `bytes`, each with the bytes it came from, and how many
 /// bytes at the end are the start of a key still to come (`ESC [`): keep
-/// them and prepend them to the next read. A lone ESC at the end is Esc.
+/// them and prepend them to the next read. A lone ESC at the end is Esc (a settled read, see [`first`]).
 pub fn decode(bytes: &[u8]) -> (Vec<(Key, Vec<u8>)>, usize) {
     let mut keys = Vec::new();
     let mut at = 0;
@@ -48,8 +48,19 @@ pub fn decode(bytes: &[u8]) -> (Vec<(Key, Vec<u8>)>, usize) {
 
 /// The first key of `rest` and the bytes it took, or `None` if more bytes
 /// are needed to tell (`rest` is not empty).
-pub fn first(rest: &[u8]) -> Option<(Key, usize)> {
-    one(rest).map(|(name, len)| (Key(name), len))
+///
+/// A read is not a key boundary: an ESC at the end may start an arrow or
+/// an Alt key whose rest is in the next read, so it is held (`None`) until
+/// `settled`, when the input has stayed quiet and it is Esc. A settled
+/// read also takes an unfinished sequence as one unnamed key, which no
+/// binding matches and which is typed to the block as it came.
+pub fn first(rest: &[u8], settled: bool) -> Option<(Key, usize)> {
+    match one(rest) {
+        Some(_) if rest == [0x1b] && !settled => None,
+        Some((name, len)) => Some((Key(name), len)),
+        None if settled => Some((Key(String::new()), rest.len())),
+        None => None,
+    }
 }
 
 fn one(rest: &[u8]) -> Option<(String, usize)> {
@@ -390,6 +401,33 @@ mod tests {
             action: action.to_owned(),
             args: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_lone_esc_is_held_until_the_input_settles() {
+        assert_eq!(first(b"\x1b", false), None);
+        assert_eq!(
+            first(b"\x1b", true).map(|(k, n)| (k.name().to_owned(), n)),
+            Some(("esc".into(), 1))
+        );
+        // Unsplit, it is already an arrow or an Alt key.
+        assert_eq!(
+            first(b"\x1b[A", false).map(|(k, n)| (k.name().to_owned(), n)),
+            Some(("up".into(), 3))
+        );
+        assert_eq!(
+            first(b"\x1bx", false).map(|(k, n)| (k.name().to_owned(), n)),
+            Some(("alt+x".into(), 2))
+        );
+    }
+
+    #[test]
+    fn an_unfinished_sequence_settles_as_one_unnamed_key() {
+        assert_eq!(first(b"\x1b[", false), None);
+        let (key, len) = first(b"\x1b[", true).expect("settled");
+        assert_eq!((key.name(), len), ("", 2));
+        assert_eq!(first(b"\xc3", false), None);
+        assert_eq!(first(b"\xc3", true).map(|(_, n)| n), Some(1));
     }
 
     fn map() -> Keymap {

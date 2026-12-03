@@ -1826,6 +1826,11 @@ mod client {
                 while let Ok(input) = inbox.try_recv() {
                     self.take(input);
                 }
+                if self.keys.stale(Instant::now()) {
+                    for action in self.keys.settle() {
+                        self.typed(action);
+                    }
+                }
                 let area = window_size(term, self.area);
                 if area != self.area {
                     self.area = area;

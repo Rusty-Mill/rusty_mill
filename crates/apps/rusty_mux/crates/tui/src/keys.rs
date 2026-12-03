@@ -19,6 +19,8 @@
 //!
 //! Any other key is dropped.
 
+use std::time::{Duration, Instant};
+
 use rusty_mux_client::keymap::{self, Keymap, Matcher, Step, Target};
 
 /// Ctrl-].
@@ -122,7 +124,13 @@ pub struct Keys {
     matcher: Matcher,
     /// The start of a key whose end is in the next read.
     tail: Vec<u8>,
+    /// When `tail` was last held; see [`Keys::stale`].
+    held: Option<Instant>,
 }
+
+/// How long input must stay quiet before a held ESC is Esc. A key's bytes
+/// come together; a read is not a key boundary.
+const SETTLE: Duration = Duration::from_millis(50);
 
 impl Keys {
     /// Keys that also run the bindings of `map`.
@@ -156,6 +164,22 @@ impl Keys {
     /// The actions in `bytes`, in order; typed runs are merged into one
     /// [`Action::Input`].
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Action> {
+        self.run(bytes, false)
+    }
+
+    /// Whether a key's start has waited for its end long enough that
+    /// [`Keys::settle`] should decide it.
+    pub fn stale(&self, now: Instant) -> bool {
+        self.held.is_some_and(|at| now.duration_since(at) >= SETTLE)
+    }
+
+    /// Decides the key held for more bytes: a lone ESC is Esc, an
+    /// unfinished sequence is typed as it came.
+    pub fn settle(&mut self) -> Vec<Action> {
+        self.run(&[], true)
+    }
+
+    fn run(&mut self, bytes: &[u8], settled: bool) -> Vec<Action> {
         let mut out = Out::default();
         if self.map.is_empty() {
             for &b in bytes {
@@ -164,6 +188,9 @@ impl Keys {
             return out.done();
         }
         let mut data = std::mem::take(&mut self.tail);
+        if !bytes.is_empty() || settled {
+            self.held = None;
+        }
         data.extend_from_slice(bytes);
         let mut at = 0;
         while at < data.len() {
@@ -173,8 +200,9 @@ impl Keys {
                 at += 1;
                 continue;
             }
-            let Some((key, len)) = keymap::first(&data[at..]) else {
+            let Some((key, len)) = keymap::first(&data[at..], settled) else {
                 self.tail = data[at..].to_vec();
+                self.held = Some(self.held.unwrap_or_else(Instant::now));
                 break;
             };
             let raw = &data[at..at + len];
@@ -456,6 +484,7 @@ mod tests {
               {"keys": "ctrl+b>d", "action": "client:detach"},
               {"keys": "ctrl+r", "action": "table:resize"},
               {"keys": "h", "table": "resize", "keep": true, "action": "client:focus-left"},
+              {"keys": "up", "table": "resize", "keep": true, "action": "client:focus-up"},
               {"keys": "esc", "table": "resize", "action": "table:"},
               {"keys": "ctrl+g", "action": "list"}
             ]}"#,
@@ -525,6 +554,61 @@ mod tests {
         assert_eq!(
             custom().feed(b"\x1bOP"),
             vec![Action::Input(b"\x1bOP".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_split_arrow_does_not_leave_a_mode() {
+        let mut keys = custom();
+        keys.feed(b"\x12");
+        // The read ends between ESC and the rest of the arrow.
+        assert_eq!(keys.feed(b"\x1b"), vec![]);
+        assert_eq!(keys.hint().map(|h| h.table), Some("resize".to_owned()));
+        assert_eq!(keys.feed(b"[A"), vec![Action::Focus(Dir::Up)]);
+        // The same arrow in one read is the same.
+        assert_eq!(keys.feed(b"\x1b[A"), vec![Action::Focus(Dir::Up)]);
+        assert_eq!(keys.hint().map(|h| h.table), Some("resize".to_owned()));
+    }
+
+    #[test]
+    fn a_standalone_esc_leaves_the_mode_once_the_input_settles() {
+        let mut keys = custom();
+        keys.feed(b"\x12");
+        assert_eq!(keys.feed(b"\x1b"), vec![]);
+        let at = Instant::now();
+        assert!(!keys.stale(at), "not yet");
+        assert!(keys.stale(at + SETTLE));
+        assert_eq!(keys.settle(), vec![]);
+        assert_eq!(keys.hint(), None, "Esc left the mode");
+        assert!(!keys.stale(at + SETTLE * 2), "nothing is held");
+    }
+
+    #[test]
+    fn a_held_esc_that_gets_its_rest_is_one_key() {
+        let mut keys = custom();
+        keys.feed(b"\x12");
+        keys.feed(b"\x1b");
+        assert_eq!(keys.feed(b"["), vec![]);
+        assert_eq!(keys.feed(b"A"), vec![Action::Focus(Dir::Up)]);
+    }
+
+    #[test]
+    fn an_unfinished_sequence_is_typed_as_it_came_when_it_settles() {
+        let mut keys = custom();
+        assert_eq!(keys.feed(b"\x1b["), vec![]);
+        assert_eq!(keys.settle(), vec![Action::Input(b"\x1b[".to_vec())]);
+        // A lone ESC outside a mode is typed too, once settled.
+        assert_eq!(keys.feed(b"\x1b"), vec![]);
+        assert_eq!(keys.settle(), vec![Action::Input(b"\x1b".to_vec())]);
+    }
+
+    #[test]
+    fn a_miss_keeps_the_raw_bytes_of_every_key() {
+        let mut keys = custom();
+        assert_eq!(keys.feed(b"\x02"), vec![]);
+        assert_eq!(
+            keys.feed(b"\x1b[A"),
+            vec![Action::Input(b"\x02\x1b[A".to_vec())]
         );
     }
 }
