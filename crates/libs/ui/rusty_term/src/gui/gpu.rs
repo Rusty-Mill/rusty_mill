@@ -1592,6 +1592,9 @@ impl GpuCore {
     /// Append what goes over everything: `scene`'s `top` pixmaps and its
     /// popover.
     fn append_top(&mut self, frame: &mut FrameLists, scene: Scene, top: usize) {
+        if let Some((pixmap, at)) = scene.page {
+            self.append_pixmap(frame, pixmap, at);
+        }
         for (pixmap, (x, y)) in scene.top {
             self.append_pixmap(frame, pixmap, (*x, top + y));
         }

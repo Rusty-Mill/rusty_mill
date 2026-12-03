@@ -32,6 +32,7 @@ use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
+use crate::spec::Net;
 use rusty_libc::arch::Errno;
 use rusty_libc::fd::{poll, PollFd, POLLIN};
 use rusty_libc::signal::{
@@ -52,12 +53,16 @@ const LAUNCHER_IGNORES: [i32; 4] = [SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 /// hang-up to its session leader; `kill` gives `SI_USER` (0) instead.
 const SI_KERNEL: i32 = 0x80;
 
+/// With `net` (and the forwarder's socketpair end, from
+/// [`crate::net::spawn`]), the init moves into the jail's network namespace
+/// first and hands its listener to the forwarder.
+///
 /// Returns in the agent only. The launcher and the init exit here with the
 /// agent's status: its exit code, or 128 plus the signal that killed it.
 ///
 /// # Errors
 /// A fork, or a signal setting, failed before the agent was started.
-pub fn split() -> Result<(), String> {
+pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     // Blocked before the fork so the launcher can't miss the init's exit or
     // a hang-up; the init restores the mask, so the agent inherits none of
     // this. A hang-up before this point ends the launcher, and the jail with
@@ -73,7 +78,7 @@ pub fn split() -> Result<(), String> {
     let init = fork("the jail's init")?;
     if init != 0 {
         // `launcher` stays open until this process exits.
-        drop(init_end);
+        drop((init_end, net));
         std::process::exit(supervise(init, &signals, &launcher));
     }
     drop(signals);
@@ -81,6 +86,9 @@ pub fn split() -> Result<(), String> {
     sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
     tie_to_launcher(&init_end)?;
+    if let Some((net, to_forwarder)) = net {
+        crate::net::enter(net.listen, &to_forwarder)?;
+    }
     let agent = fork("the agent")?;
     if agent != 0 {
         drop(init_end);
@@ -254,6 +262,15 @@ fn launcher_alive(ours: &UnixStream) -> Result<(), String> {
         Err(e) => Err(format!("checking the launcher: {e}")),
         Ok(_) => Err("the launcher is gone".to_owned()),
     }
+}
+
+/// Makes the calling process ignore the block's group signals, as the
+/// init does.
+///
+/// # Errors
+/// A signal setting failed.
+pub fn ignore_group_signals() -> Result<(), String> {
+    set_group(SIG_IGN)
 }
 
 /// Sets every [`GROUP`] signal's handler to `handler`.

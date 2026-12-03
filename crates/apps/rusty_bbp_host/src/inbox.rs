@@ -168,6 +168,23 @@ pub const MAX_LOG: u64 = 64 << 20;
 /// [`claims`] with an explicit log-size ceiling, enforced while copying so a
 /// log that grows during the copy is still cut off.
 pub fn claims_within(dir: &Path, task: &TaskId, max: u64) -> Result<Vec<ClaimView>, String> {
+    let state = replay(dir, task, max)?;
+    if state.mode != Mode::Claims {
+        return Err(format!("{} is not a claims task", task.0));
+    }
+    Ok(state
+        .claims
+        .claims
+        .values()
+        .map(|r| card(&state, r, &Sight::all()))
+        .collect())
+}
+
+/// The task's state replayed from a private copy of its log, at most
+/// `max` bytes: read-only, so the store's torn-tail repair (which
+/// truncates) can only touch the copy. It appends no events, takes no
+/// session credential and never reads the master secret.
+pub fn replay(dir: &Path, task: &TaskId, max: u64) -> Result<TaskState, String> {
     let log = crate::log_path_for(dir, task);
     if !log.exists() {
         return Err(format!("no such task: {}", task.0));
@@ -185,15 +202,7 @@ pub fn claims_within(dir: &Path, task: &TaskId, max: u64) -> Result<Vec<ClaimVie
     let store = FsStore::open(&scratch.0).map_err(|e| e.to_string())?;
     let mut d = Driver::new(store, task.clone());
     d.reload().map_err(|e| format!("{e:?}"))?;
-    if d.state.mode != Mode::Claims {
-        return Err(format!("{} is not a claims task", task.0));
-    }
-    Ok(d.state
-        .claims
-        .claims
-        .values()
-        .map(|r| card(&d.state, r, &Sight::all()))
-        .collect())
+    Ok(d.state)
 }
 
 /// A private scratch directory under the system temp dir, removed on drop.

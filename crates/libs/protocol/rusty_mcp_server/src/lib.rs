@@ -54,6 +54,7 @@ mod push;
 #[cfg(feature = "http")]
 mod replay;
 pub mod server;
+pub mod skills;
 #[cfg(feature = "request-state")]
 mod state;
 pub mod stdio;
@@ -82,6 +83,7 @@ pub use server::{
     BuildError, CompletionHandler, PromptHandler, PromptSource, ResourceHandler, ResourceSource,
     Server, ServerBuilder, TemplateHandler, ToolHandler, ToolSource,
 };
+pub use skills::{ServedSkill, SkillError, SkillFile};
 pub use stdio::{
     serve_lines, serve_stdio, StdioConfig, DEFAULT_DRAIN_TIMEOUT, DEFAULT_MAX_LINE_BYTES,
 };

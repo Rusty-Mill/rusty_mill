@@ -31,6 +31,7 @@ use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::{prompt, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
+use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 const STEP_WAIT: Duration = Duration::from_secs(120);
@@ -46,6 +47,8 @@ const VERDICT_WAIT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(500);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
+/// The resolver config glibc reads; on systemd hosts a link into `/run`.
+const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// The builder's memory cap, its cgroup's `memory.max` (D274).
 const MEMORY_MAX: u64 = 16 << 30;
 /// lel-jail's RLIMIT_AS: only a backstop (D274). V8 reserves far more
@@ -79,6 +82,13 @@ pub fn run(o: &Options) -> Result<String, String> {
                 o.claim
             )
         })?;
+    if seal::gated(&config, &card.domains) {
+        // The recompute's scratch lives under the state dir, which a fresh
+        // `--state` has not created yet (#2049 review).
+        std::fs::create_dir_all(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
+        let brief = seat.brief()?;
+        seal::admission(&seal_options(o), &config, &base, &brief)?;
+    }
     let limits = config.builders;
     let now = now_ms()?;
     let session = with_store(&o.state, |store| {
@@ -98,6 +108,18 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
+}
+
+/// The seal's view of the builder's flags: `task` is the real task.
+fn seal_options(o: &Options) -> seal::Options {
+    seal::Options {
+        bbp: o.bbp.clone(),
+        dir: o.dir.clone(),
+        task: o.task.clone(),
+        config: o.config.clone(),
+        repo: o.repo.clone(),
+        state: o.state.clone(),
+    }
 }
 
 /// Where one session's files live.
@@ -611,7 +633,9 @@ pub struct JailInputs<'a> {
 /// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
 /// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
-/// fd 4 so the agent's tools can't reach it. Its RLIMIT_AS is only a backstop:
+/// fd 4 so the agent's tools can't reach it. The resolver config's directory is
+/// read too when no root covers it (LEL `lel:1318:jail-reads-resolver-config`,
+/// [`resolver_root`]). Its RLIMIT_AS is only a backstop:
 /// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
@@ -621,6 +645,8 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         .collect();
     read.push(i.home.join(".claude").display().to_string());
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
+    let resolv = std::fs::canonicalize(RESOLV_CONF).ok();
+    read.extend(resolver_root(resolv.as_deref(), &read));
     let worktree = i.worktree.display().to_string();
     let config = i.config.display().to_string();
     let mut env = i.env.clone();
@@ -640,6 +666,9 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         },
         env,
         token: i.token.clone(),
+        // Gateway-only egress waits for the model route (#1412 S4):
+        // without it the CLI couldn't reach its model.
+        net: None,
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
@@ -707,6 +736,20 @@ impl Drop for ClaudeConfig {
             );
         }
     }
+}
+
+/// The read root name resolution needs (LEL
+/// `lel:1318:jail-reads-resolver-config`): the directory of the resolver
+/// config's real path `resolv` when no root in `read` covers it,
+/// else none. The directory, not the file: systemd-resolved replaces its
+/// stub by rename, and a Landlock rule on a file keeps the old inode.
+/// Without it the CLI can't resolve the API's host (`EAI_AGAIN`).
+pub fn resolver_root(resolv: Option<&Path>, read: &[String]) -> Option<String> {
+    let resolv = resolv?;
+    if read.iter().any(|r| resolv.starts_with(r)) {
+        return None;
+    }
+    resolv.parent().map(|d| d.display().to_string())
 }
 
 /// Cap `cgroup`'s real memory at `bytes` (D274): enable the memory
@@ -1282,6 +1325,26 @@ mod tests {
             "kept"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_resolver_dir_is_read_only_when_no_root_covers_it() {
+        let read = vec!["/usr".to_owned(), "/etc".to_owned()];
+        let stub = Path::new("/run/systemd/resolve/stub-resolv.conf");
+        assert_eq!(
+            resolver_root(Some(stub), &read),
+            Some("/run/systemd/resolve".to_owned()),
+            "the systemd stub's directory, not all of /run"
+        );
+        let plain = Path::new("/etc/resolv.conf");
+        assert_eq!(resolver_root(Some(plain), &read), None, "/etc already read");
+        // A path that only shares a prefix string is not covered.
+        let near = Path::new("/etcetera/resolv.conf");
+        assert_eq!(
+            resolver_root(Some(near), &read),
+            Some("/etcetera".to_owned())
+        );
+        assert_eq!(resolver_root(None, &read), None, "no resolv.conf: nothing");
     }
 
     #[test]

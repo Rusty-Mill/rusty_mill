@@ -127,7 +127,7 @@ echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below
 
 # ---- 4. No-cost handshake: claude-code-acp starts in the jail and answers initialize and session/new.
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
-echo "=== 4. jailed handshake (no prompt)"
+echo "=== 4. jailed DNS check and handshake (no request, no prompt)"
 if ! systemd-run --user --quiet --scope -p Delegate=yes \
   python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$T/acp-check" "${ROOTS[@]}" \
   | tee "$OUT/handshake.txt"; then
@@ -248,7 +248,7 @@ for l in "$SLOTS"/agent-*.lock; do
   [ -e "$l" ] && ! flock -n -x "$l" true && { echo "FAIL: $l is still held"; fail=1; }
 done
 systemctl --user stop "$UNIT" || true
-echo "acp.logs: $OUT/builders/$CLAIM/*/acp.log; candidate (if any): jq .current $OUT/card-after.json"
+echo "acp.logs: $OUT/builders/$CLAIM/*/acp.log; candidates: the claim's steps in $OUT/why-claim.json (bbp why --claim; the task card has no claim candidate)"
 cat <<EOF
 
 === Done. Send Claude $OUT (rows, sessions.jsonl, builder-*.err, builders/*/acp.log, card/why/verify,
