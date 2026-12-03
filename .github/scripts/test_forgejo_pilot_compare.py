@@ -101,6 +101,29 @@ class MarksTest(unittest.TestCase):
         self.assertEqual((mark.eligible, mark.used), (N, 0))
         self.assertFalse(mark.passed)
 
+    def test_delayed_shadow_enqueue_counts_against_end_to_end_wait(self) -> None:
+        gh = cohort(wait=300)
+        late = "2026-12-03T10:08:00+00:00"
+        fj = entries(*(raw(f"a{i}", i + 1, wait=None) | {
+            "enqueued_at": late, "started_at": "2026-12-03T10:09:00+00:00"} for i in range(N)))
+        pairs = fpc.pair(gh, fj).pairs
+        native = fpc.diagnostics(pairs)[0]
+        self.assertEqual((native.github, native.forgejo), (300.0, 60.0))
+        wait = fpc.marks(pairs)[0]
+        self.assertEqual((wait.github, wait.forgejo), (300.0, 540.0))
+        self.assertTrue(wait.covered)
+        self.assertFalse(wait.passed)
+        text, passed = fpc.report(gh, fj)
+        self.assertFalse(passed, text)
+        self.assertIn("not judged", text)
+
+    def test_shadow_start_before_github_enqueue_is_unmeasured(self) -> None:
+        gh = entries(raw("a1") | {"enqueued_at": "2026-12-03T10:05:00+00:00",
+                                  "started_at": "2026-12-03T10:06:00+00:00"})
+        fj = entries(raw("a1"))
+        wait = fpc.marks(fpc.pair(gh, fj).pairs)[0]
+        self.assertEqual((wait.eligible, wait.used), (1, 0))
+
     def test_check_time_over_limit_fails(self) -> None:
         names = {m.name: m for m in fpc.marks(fpc.pair(cohort(check=1000), cohort(check=800)).pairs)}
         mark = names["Linux check time median (s)"]

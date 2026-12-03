@@ -171,13 +171,16 @@ reached a final outcome on both sides.
 
 | Measure (matched Linux, paired attempts) | Pass |
 |---|---|
-| Queue wait (enqueue to merge-test start), p90 | ≤ 50% of GitHub's |
+| End-to-end queue wait (GitHub enqueue to first merge test on each forge), p90 | ≤ 50% of GitHub's |
 | Gate check time, median | ≤ 70% of GitHub's |
 | Linux-caused conflict and flake ejections per entry | ≤ GitHub's |
 | BaileyAi impact | No Let Em Loose or benchmark run delayed; slice limits never hit OOM |
 | Operations | Under 1 hour a week of upkeep; one Forgejo 15.0.x patch upgrade done |
 
-If check time passes but queue wait does not, the speed comes from the host, not the forge.
+Queue wait is measured from the shared GitHub enqueue, so the bridge's delay in copying an
+attempt counts against Forgejo. Each forge's wait from its own enqueue is reported as a
+diagnostic only. The pilot does not isolate host, runner and workflow differences: a
+check-time gain shows the shadow setup as a whole is faster, not which part made it so.
 
 **Stop gates.** The runner is stopped at once, and the pilot paused for Nano, if a Let Em
 Loose or benchmark run is delayed, a slice hits OOM, the cache directory passes 200 GB, or

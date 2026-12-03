@@ -15,6 +15,10 @@ MIN_COVERAGE of the eligible ones, so entries that never started or never
 finished cannot quietly leave a timing gate. Ejections are judged only on
 pairs that reached a final outcome on both sides.
 
+Queue wait is judged end to end, from the shared GitHub enqueue to each
+forge's first merge test, so a late shadow enqueue counts against Forgejo.
+Each forge's wait from its own enqueue is printed as a diagnostic only.
+
 The shadow runs Linux only, so GitHub is judged on Linux too: Linux check
 time and Linux-caused ejections. GitHub's all-platform figures are printed
 beside them for context and never feed a pass mark.
@@ -265,21 +269,43 @@ def median(values: list[float]) -> float | None:
     return statistics.median(values) if values else None
 
 
-def ratio_mark(
-    name: str,
-    pairs: list[Pair],
-    value: Callable[[Entry], float | None],
-    stat: Callable[[list[float]], float | None],
-    ratio: float,
-) -> Mark:
+Measure = Callable[[Pair], tuple[float | None, float | None]]
+
+
+def ratio_mark(name: str, pairs: list[Pair], measure: Measure,
+               stat: Callable[[list[float]], float | None], ratio: float) -> Mark:
     """Compare stat(forgejo) with ratio * stat(github) over pairs measured on both sides."""
-    used = [(a, b) for p in pairs if (a := value(p.github)) is not None and (b := value(p.forgejo)) is not None]
+    used = [(a, b) for p in pairs for a, b in [measure(p)] if a is not None and b is not None]
     github = stat([a for a, _ in used])
     forgejo = stat([b for _, b in used])
     if github is None or forgejo is None:
         return Mark(name, len(pairs), len(used), github, forgejo, None, met=False)
     limit = github * ratio
     return Mark(name, len(pairs), len(used), github, forgejo, limit, met=forgejo <= limit)
+
+
+def end_to_end_wait(p: Pair) -> tuple[float | None, float | None]:
+    """Wait the user sees: from the shared GitHub enqueue to each forge's first merge test.
+
+    The bridge enqueues the shadow copy after GitHub does, so measuring Forgejo
+    from its own enqueue would hide that delay. A shadow start before the
+    GitHub enqueue is impossible evidence and leaves the pair unmeasured.
+    """
+    origin = p.github.enqueued_at
+    github = p.github.wait_seconds
+    if p.forgejo.started_at is None:
+        return github, None
+    forgejo = (p.forgejo.started_at - origin).total_seconds()
+    return github, forgejo if forgejo >= 0 else None
+
+
+def native_wait(p: Pair) -> tuple[float | None, float | None]:
+    """Each forge's wait from its own enqueue: a diagnostic, never a pass mark."""
+    return p.github.wait_seconds, p.forgejo.wait_seconds
+
+
+def check_time(p: Pair) -> tuple[float | None, float | None]:
+    return p.github.linux_check_seconds, p.forgejo.linux_check_seconds
 
 
 def ejection_mark(pairs: list[Pair]) -> Mark:
@@ -296,11 +322,15 @@ def ejection_mark(pairs: list[Pair]) -> Mark:
 def marks(pairs: list[Pair]) -> list[Mark]:
     """The three forge pass marks over matched Linux, paired attempts."""
     return [
-        ratio_mark("queue wait p90 (s)", pairs, lambda e: e.wait_seconds, p90, QUEUE_WAIT_RATIO),
-        ratio_mark("Linux check time median (s)", pairs, lambda e: e.linux_check_seconds,
-                   median, CHECK_TIME_RATIO),
+        ratio_mark("end-to-end queue wait p90 (s)", pairs, end_to_end_wait, p90, QUEUE_WAIT_RATIO),
+        ratio_mark("Linux check time median (s)", pairs, check_time, median, CHECK_TIME_RATIO),
         ejection_mark(pairs),
     ]
+
+
+def diagnostics(pairs: list[Pair]) -> list[Mark]:
+    """Figures printed for understanding, never part of the verdict."""
+    return [ratio_mark("native queue wait p90 (s)", pairs, native_wait, p90, QUEUE_WAIT_RATIO)]
 
 
 def context(github: list[Entry]) -> dict[str, float | None]:
@@ -339,6 +369,12 @@ def report(github: list[Entry], forgejo: list[Entry]) -> tuple[str, bool]:
             f"{verdict(mark):8} {mark.name}: used {mark.used}/{mark.eligible}, "
             f"GitHub {fmt(mark.github)}, Forgejo {fmt(mark.forgejo)}, limit {fmt(mark.limit)}"
         )
+    lines.append("")
+    lines.append("Diagnostics (each forge from its own enqueue; not judged):")
+    lines.extend(
+        f"  {d.name}: used {d.used}/{d.eligible}, GitHub {fmt(d.github)}, Forgejo {fmt(d.forgejo)}"
+        for d in diagnostics(pairing.pairs)
+    )
     lines.append("")
     lines.append("GitHub, all platforms (context only):")
     lines.extend(f"  {name}: {fmt(value)}" for name, value in context(github).items())
