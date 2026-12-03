@@ -65,3 +65,15 @@ providers and posts.
   failed save ends the run. `lens shadow` reads them back as one JSON line
   of divergence counts and value percentiles (lel:596:lens-shadow-report). Question records
   come with "the board asks" (lel:596:question-records-slice-2).
+- The board asks (#596 slice 2). `orch_lens::ask::gap` reads one gap per open
+  claim from current-epoch scoring evidence, checked in a fixed order, first match
+  wins (lel:596:gap-detection). `asks` routes it to a lens that lists the gap,
+  follows the domain, did not author the claim, has done its blind pass and is not
+  busy on it, rotating gaps per lens and moving providers that already answered
+  that gap last (lel:596:gap-routing). An ask is an informed job in `Slot::Ask`,
+  offered only to a policy whose `asks()` is true, and `round` still drops any job
+  outside the offered set (lel:596:ask-slot). Each finished ask is saved as a
+  `QuestionRecord::v1` row in `questions.mmap` after the round, and a failed save
+  ends the run (lel:596:question-record). An ask is never repeated for the same
+  claim, epoch, gap and lens (lel:596:asks-scope). The rotation needs every lens,
+  so `View` carries the whole config beside the round's one-lens config.

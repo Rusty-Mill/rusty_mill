@@ -112,6 +112,7 @@ fn a_bad_command_line_is_a_usage_error() {
 fn the_prompt_names_the_claim_and_the_submit_marker() {
     let card = Card {
         id: MsgId(7),
+        author: rusty_bbp::PrincipalId("architect".to_owned()),
         text: "Hash by size first".to_owned(),
         domains: vec!["dedup".to_owned()],
         status: ClaimStatus::Open,

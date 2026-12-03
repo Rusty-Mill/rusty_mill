@@ -305,6 +305,11 @@ Precise contracts used by this guide:
 | D331 | #1456: how `bbp open --baseline-skip` matches and checks profiles | [default] 2026-11-30 (#1456) |
 | D333 | #1354: orch-store segments plan defaults: all tables, legacy fold first, per-directory cutover, readers read-only for records, G4 from phase M | [default] 2026-11-30 (1354) |
 | D334 | #1354: Nano approves the orch-store segments plan, the two `rusty_orch store` commands (E1) and the legacy fold if Q79 finds the file (E2) | [stated] 2026-11-30 (1354) |
+| D346 | #596 slice 2: the five gaps are read from the card's current-epoch scoring evidence, most specific first | [default] 2026-11-30 (#596) |
+| D347 | #596 slice 2: a lens's optional `gaps` list routes asks; rotation per gap kind, never the claim's author | [default] 2026-11-30 (#596) |
+| D348 | #596 slice 2: an ask is a scheduler-made `Slot::Ask(Gap)` job, offered only to a policy that asks | [default] 2026-11-30 (#596) |
+| D349 | #596 slice 2: orch-store `QuestionRecord::v1` in `questions.mmap`, one row per ask that made a call | [default] 2026-11-30 (#596) |
+| D350 | #596 slice 2: asks run only under `--policy value:<N>`; a value shadow reports its ask picks but asks nothing | [default] 2026-11-30 (#596) |
 | D335 | #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh | [default] 2026-12-02 (1412) |
 | D336 | #1397 calibration design defaults: horizon stamp, outcome rules, proposal rule, rule-file location | [default] 2026-11-30 (1397) |
 | D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
@@ -3164,6 +3169,93 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 
 **Source.** Nano tapped option A "Approve as recommended" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-11-30T19:26:58Z, record `cmsg_014AqbZs58L565hMV2pFkCX545aPgKe5jhqGQuWRnwuiBa`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5KQuxNZpohBntpbTPq1spD7` ("Approve the orch-store segments plan and its asks E1 and E2?"). The card was posted in thread `cmsg_014AqbZs58L565hMV2pFkCX5PkXaVSY4PXriiEbBK6B5rz`. E3 is excluded per that thread's message `cmsg_014AqbZs58L565hMV2pFkCX5KCWfxKRVntkmYbRQ6gNg5K` ("Merging PR 3 is a separate yes later"). This confirms D333.
 
+## D346. #596 slice 2: the five gaps are read from the card's current-epoch scoring evidence, most specific first
+
+**Decision.** A pure orch-lens function names the gap of an open claim that is not a question (`is_question` claims keep their proposal slots and are never asked). It reads only the claim's scoring evidence items in its current epoch. orch-lens `Item` gains `epoch` and `scoring`, copied from `EvidenceView`. `Card` gains `author: PrincipalId`, the claim message's poster, which `lens::bbp::Session` already keeps in `authors`. All three are already returned by BBP, so there is no BBP change (D36). `Card::disputed()` is left as it is. The first match in this order is named:
+1. **untested risk:** a counter item whose kind is not `executed`, with no `executed` item at a later message id;
+2. **contested:** at least one support item and one counter item;
+3. **no execution:** no `executed` item;
+4. **no source:** no `cited` item;
+5. **single author:** fewer than two distinct authors of support items (the addendum's default `min_authors`; the task's own value is not on the card).
+
+A claim with no match is not asked. The labels are the design's five; only the check order differs.
+**Why.** Every gap comes from fields the claim card already carries. If the checks ran in the design's list order, untested risk could never fire, because any claim that reached it would already have matched an earlier gap. The definitions and their order are policy parameters like the D307 weights: they may change in Phase A and are frozen before Phase B (OPEN_QUESTIONS Q86).
+**Rejected.** The design's list order as the check order (gap 5 unreachable). Reading the task's `min_authors` (more plumbing, for a value that defaults to 2). Changing `disputed()`, which counts every epoch for its existing callers.
+**Tag.** [default] · remind-me: mem_d045d4ee871e424faa73c8842d580349
+**Key.** lel:596:gap-detection
+**Source.** #596 slice 2 shape questions from the builder of PR #2025's stack, 2026-11-30, answered by the expert. `596-value-scheduling-design.md` §2; D36, D307; addendum § accept line; `rusty_bbp::claims::{ClaimView, EvidenceView}`; orch-lens `card.rs`, `lens/bbp.rs` `Session.authors`.
+
+## D347. #596 slice 2: a lens's optional `gaps` list routes asks; rotation per gap kind, never the claim's author
+
+**Decision.** Each lens entry in the lens config may carry `"gaps": [...]` with the words `no_execution`, `single_author`, `contested`, `no_source` and `untested_risk`. It is parsed into `Lens::gaps: BTreeSet<Gap>`, is optional with an empty default, and is added to the lens keys. An unknown word is refused, naming `lenses[i].gaps`. A non-empty list on a lens with no `may_post.evidence` is refused, because an answer is an evidence post. A lens may be asked about a gap on a claim only when all of these hold:
+- it lists that gap;
+- it follows one of the claim's domains;
+- it is not the claim's author (`Card.author`);
+- its blind outcome on the claim is recorded in the current epoch;
+- it has no other job on the claim scheduled or in flight;
+- it has not been asked that gap on that claim in that epoch.
+
+Among the lenses that qualify, the one with the fewest question records for that gap in the task is asked, with ties going to config order. Its providers are its usual routed, cleared list, with any provider that already answered that gap on that claim moved to the end.
+**Why.** `answers` is already a `Card` field, and a list on each lens keeps a lens's config in one place (D309 approved the Policy config). The rotation and the author rule follow Nano's approval with changes on 2026-11-02: "#596 approved with lens rotation" (his saved record, remind-me capture cap_58e514f9f3d94b3da5d26c0b8a118dd3). The detail is in remind-me mem_f4df31cb57b840bc8f88e140b13ba3cc: "lens choice rotates across eligible lenses/models per gap kind and never asks a claim's author". The rebuilt design §2 says instead "the first lens whose config `answers` that gap kind". That wording comes from the v0 card comment (2026-11-02 17:04Z), written before the approval, and the rotation supersedes it. The slice 2 PR corrects §2.
+**Rejected.** First-matching-lens routing (the v0 wording, replaced at approval). A top-level map from gap to lenses (it would split a lens's config into two places).
+**Tag.** [default] · remind-me: mem_66fabeb2e5f6477d8c782b2b0e385316
+**Key.** lel:596:gap-routing
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D309; capture cap_58e514f9f3d94b3da5d26c0b8a118dd3; mem_f4df31cb57b840bc8f88e140b13ba3cc; card #596 design v0 comment (2026-11-02 17:04Z); orch-lens `config.rs`.
+
+## D348. #596 slice 2: an ask is a scheduler-made `Slot::Ask(Gap)` job, offered only to a policy that asks
+
+**Decision.** An ask is its own job, with a new `Slot::Ask(Gap)`. It is not a suffix on an ordinary review job. A pure orch-lens function `asks(config, cards, state, asked)` makes one ask job for each open, non-question claim with a gap (D346), for the lens that routing picks (D347). The job has:
+- `Phase::Informed`, since that lens has already made its blind pass;
+- the lens's usual `allowed` posts for the card;
+- a `suffix` holding one static template per gap: five `&'static str` constants, since the card itself is rendered as usual.
+
+`Policy` gains `fn asks(&self) -> bool`, false by default and true for `ValueDriven`. `round` offers the scheduled jobs plus the asks only to a policy that asks, and `only_scheduled` checks the picks against that offered set. A policy still cannot make a job, or change one. The #594 rules:
+- **Blind first:** the lens's blind outcome must be recorded first.
+- **No self-review:** the claim's author is never asked.
+- **One in flight:** the key `(lens, claim, Ask(gap))` is tracked like any job, and a lens gets at most one job per claim at a time.
+
+An ask settles like an informed review: the lens's `Progress` is updated with its foreign count and epoch. Its outcome goes to a new `Report::asks`. `ValueDriven` treats ask jobs like any other job: a claim whose only offered job is an ask still counts as wanting, and asks fall within its top-N claims. The `asked` index is rebuilt at run start from the question records and passed in `View`. It is not kept in `State`, so `LensStateRecord::v1` is unchanged. The ShadowRecord slot codes gain 512 + the gap code for asks. This adds code values and keeps the v1 layout; an older reader refuses them as corrupt.
+**Why.** A suffix exists only on a review the scheduler already owes. With a suffix, a gap on an idle claim could never be asked, and records could not tell a review from a question. A slot of its own reuses the one-in-flight key and keeps slice 1's `only_scheduled` guarantee unchanged. `EventDriven` never sees an ask, so `--policy event` keeps today's behaviour (D324).
+**Rejected.** The ask as a suffix on a review job. Letting a policy build jobs. Keeping the asked index in `State` (a `LensStateRecord` schema change).
+**Tag.** [default] · remind-me: mem_c8c7b9ccc8f742eabcf0621ada73a571
+**Key.** lel:596:ask-slot
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. orch-lens `schedule.rs` (#594 rules), `round.rs` `only_scheduled`, `policy.rs`; orch-store `shadows.rs` slot codes; D324, D325.
+
+## D349. #596 slice 2: orch-store `QuestionRecord::v1` in `questions.mmap`, one row per ask that made a call
+
+**Decision.** orch-store gets `rusty_orch::QuestionRecord::v1` in `questions.mmap`, in positional bincode like `ShadowRecord::v1` and `HuntRecord::v1`. Fields:
+- `id`, `revision`;
+- `task`, `run` and `pass`, as in the shadow row;
+- `claim: u64`, `epoch: u32`;
+- `gap: u8`: 0 no execution, 1 single author, 2 contested, 3 no source, 4 untested risk;
+- `lens`, and `provider`, the provider the call ended on;
+- `value: u64`, the claim's value when it was asked;
+- `asked_ms: u64`;
+- `outcome: u8`: 0 answered, 1 failed;
+- `posts: Vec<u64>`, the message ids that landed.
+
+The key is a hash of (task, claim, epoch, gap, lens). A row is written only when a call was made (`Answered` or `Failed`). `Stopped` and `Exhausted` write nothing, so that lens is asked again later. The row is saved right after the round, beside `keep(state)` and the shadow row, and a failed save halts the run like the other record saves. It is a new store file that adds data, not a migration. Known limit: a crash after the post and before the save asks the same lens once more, as #1492 accepts for rounds. The store opens `questions.mmap` only when a policy that asks reads it or saves an ask, so a run without a value policy neither creates nor reads it (same review finding as D325's shadow table, PR #2025 comment 7297653920).
+**Why.** D309 approved question records, and D327 left their shape to slice 2. These fields are what rotation needs (D347), what the fork trigger "contested on two consecutive asks" needs (design §3), and what Phase B measures.
+**Rejected.** A D92-style write-ahead row (more machinery, to avoid a rare duplicate ask). Recording asks that made no call.
+**Tag.** [default] · remind-me: mem_1fd3ebba61864bd1af5293a6d7d8c79d
+**Key.** lel:596:question-record
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D309, D325, D327; design §3; orch-store `shadows.rs`, `hunts.rs`.
+
+## D350. #596 slice 2: asks run only under `--policy value:<N>`; a value shadow reports its ask picks but asks nothing
+
+**Decision.** Asks run only when the run policy asks, which today means `--policy value:<N>`. Under `--shadow value:<N>` the shadow policy is offered the asks too, and its ask picks appear in the ShadowRecord's shadow list (`lens shadow` counts them as jobs only in the shadow). Nothing is asked and no question record is written. The slice is:
+- the gap function and the new `Card`/`Item` fields;
+- the lens `gaps` config;
+- `Slot::Ask`, the `asks` function and `Policy::asks`;
+- `QuestionRecord::v1` and its save;
+- the shadow slot codes.
+
+There is no new CLI flag. Fork and collapse stays slice 3.
+**Why.** Phase A measures what the value policy would have done, asks included, at no cost (D36). The default `--policy event` stays inert (D324). A new flag would be API outside D309's list.
+**Rejected.** An `--ask` flag. Asks under `EventDriven`.
+**Tag.** [default] · remind-me: mem_0227d22682394b8ab41039bbbac13df2
+**Key.** lel:596:asks-scope
+**Source.** #596 slice 2 shape questions, 2026-11-30, answered by the expert. D36, D309, D324, D325.
 ## D335. #1412 live-token spike passed with gaps; S4 waits for a gateway slice that closes the beta-header merge, a reloadable key and token refresh
 
 **Decision.** The one live-token spike D321 approved (prompt and rules in `1412-gateway-oauth-spike.md`) ran on BaileyAi on 2026-12-02 and **passed**. Result as reported by the session that ran it:
