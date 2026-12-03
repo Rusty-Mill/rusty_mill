@@ -1851,17 +1851,32 @@ mod client {
             }
         }
 
+        /// The keyboard ended: what the keymap holds is typed, then the
+        /// client detaches as by Ctrl-] d. Behind actions held through a
+        /// lost path the detach is held too, in order, so they are taken
+        /// when the path is back; a failed attempt ends the client (see
+        /// [`App::retry`]).
+        fn end_of_input(&mut self) {
+            for action in self.keys.finish() {
+                self.typed(action);
+            }
+            if self.held.is_empty() {
+                return self.typed(Action::Detach);
+            }
+            if detaching(&self.held) || self.detaching.is_some() {
+                return;
+            }
+            if let Some(aimed) = self.aim(Action::Detach) {
+                self.held.push(aimed);
+            }
+        }
+
         fn take(&mut self, input: Input) {
             match input {
                 // The keyboard ended: what is held for more keys is typed,
                 // then the client detaches as by Ctrl-] d, once keys waiting
                 // on a lease or a move are sent, or at its time.
-                Input::Keys(bytes) if bytes.is_empty() => {
-                    for action in self.keys.finish() {
-                        self.typed(action);
-                    }
-                    self.typed(Action::Detach)
-                }
+                Input::Keys(bytes) if bytes.is_empty() => self.end_of_input(),
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
                 Input::Keys(bytes) => {
@@ -6796,6 +6811,37 @@ mod client {
             let asked = sent(&b_old);
             grant(&mut app, &inbox, &b_old, &asked);
             assert_eq!(typed_in(&sent(&b_old)), [b"\x1b".to_vec()]);
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        /// Keys held through a lost path are taken, with those the end of
+        /// input gives, before the detach; a failed attempt ends the client.
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_detaches_behind_what_a_lost_path_held() {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let (mut app, inbox, _ends) = app(Some(Box::new(Keeps(asked.clone()))));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.standby.moving = Moving::Taking(Taking::default());
+            app.typed(input(b"before"));
+            app.take(Input::Moved(Err(Missed::Broken(
+                "pane".into(),
+                takeover(1),
+            ))));
+            inbox.recv_timeout(Duration::from_secs(5)).expect("a try");
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none(), "waits for the path");
+            assert_eq!(
+                actions(&app.held),
+                [&input(b"before"), &input(b"\x1b"), &Action::Detach]
+            );
+            app.take(Input::Rejoined(Err(Missed::Retry("down".into()))));
             assert!(matches!(app.ended, Some(Ended::Detached)));
         }
 
