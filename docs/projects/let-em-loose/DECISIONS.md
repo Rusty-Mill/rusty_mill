@@ -310,6 +310,7 @@ Precise contracts used by this guide:
 | D337 | #1397: calibration design approved; any approved rule change closes the card; claims opens are held to the approved confidence rule | [stated] 2026-11-30 (1397) |
 | D338 | #1456: `lens seal` stores nothing; admission recomputes the seal in `rusty_orch builder` | [default] 2026-11-30 (#1456) |
 | D339 | #1456: read-only `bbp profile-set` prints the digest-checked frozen profile set without env values; the glob matcher moves to `rusty_bbp::paths` | [stated] 2026-11-30 (#1456) |
+| D345 | Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check | [stated] 2026-12-02 (general) |
 | D340 | #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h | [stated] 2026-12-02 (1412) |
 | D341 | #1412: `backendAuth.keyFile {path, jsonPointer}` on `ai` routes, stat-per-request reload, fail closed at startup, last good key at runtime, value never logged | [default] 2026-12-02 (1412) |
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
@@ -3231,6 +3232,20 @@ Not covered, and each still needs Nano's own yes: merging the PR that switches o
 **Tag.** [stated] · remind-me: mem_8e13b3485b334c50bb360462f1a3b6a4
 **Key.** lel:1456:profile-set-read
 **Source.** Nano tapped option A "Yes, without env values" ("Adds bbp profile-set, which prints baseline, protected, test paths and profile args but no env values; moves the glob matcher unchanged into rusty_bbp.") on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE48gxynXEaPd4dNc7gdj1Fae` ("Let orch read a task's frozen profile set through a new read-only bbp profile-set command?"), in the thread "Build Survey and Intent lenses" `cmsg_01WgyiM31RsSnZTgNuPX2VE4RyXjKQkHs2kZdQ7p5P8Lnt`. The platform's tap record `cmsg_01WgyiM31RsSnZTgNuPX2VE45h8mFL6ha8yFC2Zh1bkoLS` shows it was chosen by `user_017VLiNhKozoDrKfnzzxWqhg`, Nano's account (as in D302 and D303), at 2026-11-30T19:41:06Z. Read by the expert. The narrower card `cmsg_01WgyiM31RsSnZTgNuPX2VE42RDqv4XkAPPqid3mxB6ojm` was withdrawn unanswered. Amends D338 item 4; closes Q87. Ask-first items approved: a public host CLI command and a public function in `rusty_bbp`.
+
+## D345. Token broker for cloud agents: separate service on a separate host; v1 auth is a per-environment bearer plus a repo allowlist, no Mill Board grant check
+
+**Decision.** Nano approved the GitHub App token broker design note v3 (Millwright G1/O2).
+1. **Placement.** A separate small service on its own host. Not inside `rusty_orch`, the BBP host or the Mill Board server.
+2. **Auth, v1.** One bearer per cloud environment (stored hashed on the broker) plus a `(family, repo)` allowlist, fixed permissions and 1 h tokens covering one repo. No Mill Board `agent_register` grant check, and no trusted `agent_id`/`agent_key`. A board-signed, card-bound assertion is a later option once repo-level grants exist.
+3. **Limits and audit.** 30 mints per hour and 10 live tokens; audit log kept 90 days and forwarded off the host; alerts go to Nano by push or email.
+4. **Gates.** Tier Normal, filed under the rusty_mill row of PRIORITIES.md; switched on only after the g1 ruleset change is live and g1 test E has run.
+5. **Still open for Nano.** Hostname, host operator and the dependency list, decided when the work order proposes them (ask-first).
+**Why.** Keys stay off the orch host (no TLS server, shared uid), and a separate host narrows the blast radius. A board grant check adds no real boundary in v1 because any connector sign-in can self-register an `agent_id`.
+**Rejected.** The board-grant check (the draft of Q88). Running the broker inside orch, the BBP host or Mill Board (a board compromise would become a repo-write compromise).
+**Tag.** [stated] · remind-me: mem_a816bec0f00d4b2580bf1545c9426482 (same decision as `mw:token-broker-approved`, mem_859a558d891e44ee96fa372200ff1f35)
+**Key.** `lel:general:token-broker-placement-auth`
+**Source.** Nano, direct chat turn "I posted comment 01a237aa-d1c3-7553-9f75-3798b8d460b2 on card #24", Claude Code session_017VLiNhk3mdDgxhgh5hL7V3, event 35c7921e-b339-48f5-890f-a5b69dceabc8 (desktop_app, 2026-12-02T16:53:58Z), read by the expert with list_events. The comment text is Mill Board card #24, comment 01a237aa-d1c3-7553-9f75-3798b8d460b2 (author `admin`, at_ms 1796230271427). His turns "What do you recommend" (16:39:17Z) and "Proceed with your recommendations" (16:40:23Z) in the same session accept the limits and gates. Closes Q88. Design note v3 (`token-broker-design.md`).
 
 ## D340. #1412 gateway slice: a backend key read from the host CLI's credentials file and re-read when it changes; the gateway never refreshes or writes it; one more live run over 4h
 
