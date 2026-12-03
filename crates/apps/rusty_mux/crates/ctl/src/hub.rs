@@ -266,8 +266,8 @@ mod tests {
 
     #[test]
     fn an_answer_already_in_is_kept_when_the_caller_stops() {
-        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
         // The stop trips only once the fast worker has finished, so the
         // answer is queued (or about to be) whatever the scheduler does.
         let done = Arc::new(AtomicBool::new(false));
