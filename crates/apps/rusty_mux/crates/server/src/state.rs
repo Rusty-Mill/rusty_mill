@@ -134,6 +134,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::SHOW_SESSION)
     .union(Features::FLOATS)
     .union(Features::TERMINAL_FIND)
+    .union(Features::IMAGES)
     .union(Features::AGENT_META)
     .union(Features::UPLOAD)
     .union(Features::PORT_FORWARD)
@@ -3666,14 +3667,24 @@ impl State {
         };
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
-        let encoded = if self.has(client, Features::BACKGROUND_HISTORY) {
-            rusty_term_core::checkpoint::encode_split(
+        // Placements ride only to a client that asked for them (C53 S2): a
+        // reader without the trailing section rejects it.
+        let images = self.has(client, Features::IMAGES);
+        let encoded = match (self.has(client, Features::BACKGROUND_HISTORY), images) {
+            (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
                 crate::checkpoint::CHUNK_BYTES,
-            )
-        } else {
-            rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser).map(|data| (data, Vec::new()))
+            ),
+            (true, false) => rusty_term_core::checkpoint::encode_split(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) => rusty_term_core::checkpoint::encode_with_images(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
+            (false, false) => rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
         };
         let (data, history) = match encoded {
             Ok(encoded) => encoded,
