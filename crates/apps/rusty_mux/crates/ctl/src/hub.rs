@@ -85,7 +85,6 @@ fn collect(
     let late = || give_up.is_some_and(|d| Instant::now() >= d);
     let ask = std::sync::Arc::new(ask);
     let (sent, received) = std::sync::mpsc::channel();
-    let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
     let mut why = format!("no answer within {} s", patience.as_secs());
     for (index, name) in names.iter().enumerate() {
         if let Err(e) = stop.check() {
@@ -107,14 +106,24 @@ fn collect(
         }
     }
     drop(sent);
-    let mut keep = |message: Option<(usize, Answer)>| {
-        if let Some((index, answer)) = message {
-            slots[index] = Some(answer);
-        }
-    };
+    gather(names, &received, stop, give_up, why)
+}
+
+/// Wait for the answers on `received`, until every worker has sent, the
+/// caller stops or `give_up` passes; what is already queued still counts.
+/// A host with no answer is unreachable, with `why`.
+fn gather(
+    names: &[String],
+    received: &std::sync::mpsc::Receiver<(usize, Answer)>,
+    stop: &Stop,
+    give_up: Option<Instant>,
+    mut why: String,
+) -> Vec<Answer> {
+    let late = || give_up.is_some_and(|d| Instant::now() >= d);
+    let mut slots: Vec<Option<Answer>> = names.iter().map(|_| None).collect();
     while !stop.check().is_err() && !late() {
         match received.recv_timeout(POLL) {
-            Ok(message) => keep(Some(message)),
+            Ok((index, answer)) => slots[index] = Some(answer),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             // Every worker has sent, or none started.
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -123,9 +132,8 @@ fn collect(
     if let Err(e) = stop.check() {
         why = e.to_string();
     }
-    // What is already in the channel still counts.
-    while let Ok(message) = received.try_recv() {
-        keep(Some(message));
+    while let Ok((index, answer)) = received.try_recv() {
+        slots[index] = Some(answer);
     }
     slots
         .into_iter()
@@ -266,26 +274,15 @@ mod tests {
 
     #[test]
     fn an_answer_already_in_is_kept_when_the_caller_stops() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        // The stop trips only once the fast worker has finished, so the
-        // answer is queued (or about to be) whatever the scheduler does.
-        let done = Arc::new(AtomicBool::new(false));
-        let (seen, mark) = (done.clone(), done.clone());
-        let stop = Stop::default().or_when(move || {
-            let tripped = seen.load(Ordering::SeqCst);
-            if tripped {
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            tripped
-        });
-        let got = collect(&names(), &stop, Duration::from_secs(10), move |name| {
-            let a = worker(name);
-            mark.store(true, Ordering::SeqCst);
-            a
-        });
+        // The answer is queued before the stop trips, so nothing races.
+        let (sent, received) = std::sync::mpsc::channel();
+        sent.send((0, answer(Exit::Ok, &["session a"])))
+            .expect("queue");
+        let stop = Stop::default().or_when(|| true);
+        let got = gather(&names(), &received, &stop, None, "cancelled".into());
         assert_eq!(got[0].exit, Exit::Ok, "{:?}", got[0].lines);
         assert_eq!(got[1].exit, Exit::Unreachable);
+        assert!(got[1].lines[0].contains("cancelled"), "{:?}", got[1].lines);
     }
 
     #[test]
