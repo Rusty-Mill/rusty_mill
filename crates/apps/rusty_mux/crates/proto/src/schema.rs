@@ -1912,7 +1912,9 @@ pub static CATALOG: &[Method] = &[
               when absent; empty past the end); ask again from `offset` plus the bytes got \
               until the size is reached. The form is the width and the height as two \
               little-endian 32-bit integers, then the pixels row by row as RGBA, a drawn \
-              pixel opaque and an empty one all zero. An animation gives its current frame. \
+              pixel opaque and an empty one all zero. An animation gives its current frame, chosen for each call: pages read \
+              across a frame change can mix frames, so a multi-page read is coherent only for a \
+              still image. \
               `image` is an id from the placements the attach checkpoint carries. A block \
               whose output the caller may not see answers as it does to the other reads; \
               no lease is needed.",

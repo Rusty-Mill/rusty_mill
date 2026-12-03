@@ -168,7 +168,9 @@ const BLOB_HEADER: usize = 8;
 /// [`BLOB_MAX`] (empty past the end). The form is the width and height as two
 /// little-endian `u32`, then the pixels row by row as RGBA8, a stored pixel
 /// opaque and an empty one all zero. The current frame of an animation is the
-/// one given.
+/// one given, chosen afresh for each call: the reply carries no frame identity,
+/// so pages read across a frame change can mix frames. A multi-page read is
+/// coherent only for a still image.
 pub(crate) fn blob(grid: &Grid, image: u32, offset: u32, length: u32) -> Result<String, String> {
     let found = grid
         .kitty_images
