@@ -1853,13 +1853,14 @@ mod client {
 
         fn take(&mut self, input: Input) {
             match input {
-                // The keyboard ended: what is held for more keys is typed
-                // before the client goes.
+                // The keyboard ended: what is held for more keys is typed,
+                // then the client detaches as by Ctrl-] d, once keys waiting
+                // on a lease or a move are sent, or at its time.
                 Input::Keys(bytes) if bytes.is_empty() => {
                     for action in self.keys.finish() {
                         self.typed(action);
                     }
-                    self.end(Ended::Detached)
+                    self.typed(Action::Detach)
                 }
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
@@ -6772,6 +6773,47 @@ mod client {
             let at_b = sent(&b_new);
             grant(&mut app, &inbox, &b_new, &at_b);
             assert_eq!(typed_in(&sent(&b_new)), [b"before".to_vec()]);
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        /// The end of input types what the keymap still holds, then detaches
+        /// as by Ctrl-] d: keys waiting on a lease are sent when it is
+        /// granted, and a lease never answered ends the client at its time.
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_sends_held_keys_before_the_detach() {
+            let (mut app, inbox, [_control, _a_old, b_old]) = app(Some(Box::new(Calls::default())));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.typed(Action::Focus(Dir::Right));
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none(), "B's lease is not granted yet");
+            let asked = sent(&b_old);
+            grant(&mut app, &inbox, &b_old, &asked);
+            assert_eq!(typed_in(&sent(&b_old)), [b"\x1b".to_vec()]);
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_still_ends_when_the_lease_is_never_answered() {
+            let (mut app, _inbox, _ends) = app(Some(Box::new(Calls::default())));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.typed(Action::Focus(Dir::Right));
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none());
+            app.detach_when_sent(Instant::now() + HANDSHAKE);
             assert!(matches!(app.ended, Some(Ended::Detached)));
         }
 
