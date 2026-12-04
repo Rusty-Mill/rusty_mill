@@ -214,9 +214,12 @@ impl Grid {
     /// nothing (gui-design: an image that cannot be shown draws nothing).
     #[cfg(any(test, feature = "gui"))]
     pub(crate) fn rebuild_overlays(&mut self) {
+        // Newest placements win, as live drawing drops the oldest overlay.
+        let skip = self.placements.len().saturating_sub(super::MAX_OVERLAYS);
         let overlays: Vec<super::GridImage> = self
             .placements
             .iter()
+            .skip(skip)
             .filter_map(|p| {
                 let img = self.kitty_images.iter().find(|i| i.id == p.image)?;
                 let frame = img.frames.get(img.current).or_else(|| img.frames.first())?;
@@ -302,6 +305,18 @@ mod tests {
         );
         assert_eq!((im.pw, im.ph, im.anim), (1, 2, None));
         assert_eq!(back.image_top_row(im), back.placement_top_row(pl));
+    }
+
+    #[test]
+    fn a_rebuild_keeps_only_as_many_overlays_as_live_drawing() {
+        let (mut g, mut p) = fed(20, 10, b"");
+        for _ in 0..12 {
+            p.advance(&mut g, PLACE);
+        }
+        assert_eq!(g.images().len(), 8);
+        let bytes = checkpoint::encode_with_images(&g, &p).unwrap();
+        let (back, _) = checkpoint::decode(&bytes).unwrap();
+        assert_eq!(back.images().len(), 8);
     }
 
     #[test]
