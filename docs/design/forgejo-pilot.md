@@ -1,14 +1,15 @@
 # Forgejo pilot: scope (card #1672)
 
 Design note only. It changes nothing on GitHub and moves no repository. Written
-2026-12-02 for Nano, who reported (voice, 2026-12-02) that GitHub CI and the merge queue
+2026-12-02 for Nano; host moved from BaileyAi to Hive on 2026-12-04 (card #1681, see
+"Decided" at the end), who reported (voice, 2026-12-02) that GitHub CI and the merge queue
 on rusty_mill are slow in all three ways: queue wait, check time and conflict ejections.
 
 ## Recommendation in one paragraph
 
-Pilot **Forgejo 15 LTS** on **BaileyAi** as a **shadow of rusty_mill**: GitHub stays the
+Pilot **Forgejo 15 LTS** on **Hive** as a **shadow of rusty_mill**: GitHub stays the
 canonical forge, Forgejo mirrors `main` and receives copies of open PR heads, and its own
-Linux runners plus the **gitea-mq** merge queue run the same gate in parallel. After two
+Linux runners (two) plus the **gitea-mq** merge queue run the same gate in parallel. After two
 weeks we compare queue wait, check time and ejections on the same PRs. Nothing that agents,
 Dottius or the board depend on changes during the pilot, so rollback is switching it off.
 
@@ -40,24 +41,28 @@ upgrade mid-evaluation. Pin `forgejo-runner` to a major (13), never `latest`.
 
 ## Host and resource limits
 
-BaileyAi (Fedora, Strix Halo, ~30 GiB system RAM with the rest carved out as VRAM,
-one 1.9 TB root with ~1.1 TB free on 2026-11-29). It already hosts Let Em Loose, the board
-inbox and benchmark runs, so the forge and runners get a hard ceiling:
+Hive (Minisforum X1 Pro, Fedora Server 45, headless, 64 GB RAM; about 12 cores and 24
+threads, to confirm with `nproc`). It is the general container host and also Nano's dev
+host, so the forge and runners get a hard ceiling and the rest stays his. BaileyAi stays
+local-models only. Disk size and free space on Hive are not on file: confirm with `df -h`
+before step 2 of the setup.
 
-- Forgejo and its database in one rootless Podman pod: `MemoryMax=2G`.
-- Runner in its own systemd slice: `MemoryMax=12G`, `CPUQuota=800%` (half the cores,
-  assuming 16; confirm with `nproc`), **capacity 2 concurrent jobs**.
-- Disk: build caches and runner work dirs capped at 200 GB under one directory, pruned
-  nightly.
-- The runner is stopped while a benchmark runs (the R3 rule: no other job alongside a
-  measured run) and is never started by agents on its own.
+- Forgejo and PostgreSQL as rootless Quadlets in one pod run by the `forgejo` user, each
+  container `--memory=1g`, so 2 GB for the pod. They come back after a reboot.
+- Two runners, each in its own transient systemd unit: `MemoryMax=10G`,
+  `CPUQuota=500%` (about 40% of 24 threads together), **capacity 1 job each**. Together
+  that is 22 of 64 GB and 2 job slots.
+- Disk: build caches and runner work dirs capped at 200 GB under one directory
+  (`/srv/forgejo-pilot/cache`), pruned nightly.
+- The runners are never started by agents on their own, and stay off after a reboot until
+  Nano starts them.
 - Reach: Tailscale only, no public port. Cloud Claude sessions cannot reach it, which is
   fine for a shadow.
 
 **Capacity warning.** On 2026-10-27 rusty_mill used about 22,500 GitHub runner-minutes a
 day. Two job slots cannot carry that, even with warm local caches. The pilot therefore
 runs only the Linux gate jobs (plan, clippy, test shards, cargo-deny) and records how many
-minutes they take on BaileyAi. Whether one host can ever carry the full load is an output
+minutes they take on Hive. Whether one host can ever carry the full load is an output
 of the pilot, not an assumption.
 
 ## Pilot repository
@@ -90,15 +95,33 @@ PR that re-enters the queue on the same head is a new pair. Drafts and PRs that 
 
 The bridge never writes to GitHub and acts on nothing it learns from Forgejo.
 
+### Runner isolation
+
+Hive holds Nano's own agent sign-ins and tokens, and the runners execute PR code, so the
+runners are isolated from his user and toolchain.
+
+**Decided 2026-12-04 (Nano, after asking how removable it is): a dedicated user with
+rootless Podman, not a VM.** Reasons: this is a shadow of Nano's own repository for 14 days
+with nothing worth taking on the runner; the credential boundary below is what protects
+Hive, and it works the same in a VM; it is about 18 setup steps against roughly 8 more for
+a VM plus a guest image to patch; and it leaves Hive in one piece when removed (three
+service users, one directory, one binary, five commands).
+
+**Move to a VM instead if** the runners ever run PRs from outside Nano's own agents, hold
+any secret, or a job is seen escaping its container. Only the runner section of the setup
+changes; the Forgejo server and its data stay.
+
 ### Credential boundary
 
-PR code from the shadow queue runs on BaileyAi, so the runner gets nothing worth taking:
+PR code from the shadow queue runs on Hive, so the runner gets nothing worth taking:
 
 - Jobs run in a fresh rootless Podman container each (a `docker`-type runner label starts a new container per job), as a dedicated
-  `forgejo-ci` user that has no GitHub credentials, no SSH keys and no tailnet login.
-- No host paths are mounted except the build-cache volume, which holds no secrets.
-- Job containers get no route to the tailnet or to other host services (Let Em Loose,
-  the board inbox, Ollama); outbound is limited to the package registries the build
+  `forgejo-ci` user that has no GitHub credentials, no SSH keys and no tailnet login, and
+  no access to Nano's home.
+- No host paths are mounted except the build-cache volume, which holds no secrets. The
+  Podman socket the runners use is `forgejo-ci`'s own and is never mounted into a job.
+- Job containers get no route to the tailnet or to other host services (the Forgejo pod,
+  Nano's other containers); outbound is limited to the package registries the build
   needs.
 - The bridge runs as its own user and holds the only GitHub credential: a fine-grained,
   read-only token scoped to rusty_mill. The queue's Forgejo write token lives only with
@@ -106,7 +129,7 @@ PR code from the shadow queue runs on BaileyAi, so the runner gets nothing worth
 
 ## Porting the workflows
 
-Setup steps for BaileyAi: [forgejo-pilot-setup.md](forgejo-pilot-setup.md). Report: `.github/scripts/forgejo_pilot_compare.py` turns the two forges' queue records into the pass-mark table below.
+Setup steps for Hive: [forgejo-pilot-setup.md](forgejo-pilot-setup.md). Report: `.github/scripts/forgejo_pilot_compare.py` turns the two forges' queue records into the pass-mark table below.
 
 `ci.yml` is 2,198 lines and already self-contained (local actions, pinned SHAs). Expected
 edits, all on a pilot copy under `.forgejo/workflows/`, never in `.github/`:
@@ -174,7 +197,7 @@ reached a final outcome on both sides.
 | End-to-end queue wait (GitHub enqueue to first merge test on each forge), p90 | ≤ 50% of GitHub's |
 | Gate check time, median | ≤ 70% of GitHub's |
 | Linux-caused conflict and flake ejections per entry | ≤ GitHub's |
-| BaileyAi impact | No Let Em Loose or benchmark run delayed; slice limits never hit OOM |
+| Hive impact | Nano's own work and Hive's other services never starved; limits never hit OOM |
 | Operations | Under 1 hour a week of upkeep; one Forgejo 15.0.x patch upgrade done |
 
 Queue wait is measured from the shared GitHub enqueue, so the bridge's delay in copying an
@@ -182,29 +205,35 @@ attempt counts against Forgejo. Each forge's wait from its own enqueue is report
 diagnostic only. The pilot does not isolate host, runner and workflow differences: a
 check-time gain shows the shadow setup as a whole is faster, not which part made it so.
 
-**Stop gates.** The runner is stopped at once, and the pilot paused for Nano, if a Let Em
-Loose or benchmark run is delayed, a slice hits OOM, the cache directory passes 200 GB, or
+**Stop gates.** The runners are stopped at once, and the pilot paused for Nano, if his own
+work or another Hive service is slowed by them, a slice hits OOM, the cache directory passes 200 GB, or
 any write to GitHub from the pilot is seen.
 
 ## Rollback
 
-Stop the pod and the runner slice and delete the runner registration. Nothing on GitHub
-was changed, so there is nothing to restore. Disk is reclaimed by deleting the pilot
-directory.
+Stop the runners, delete the three service users and the pilot directory (five commands,
+in the setup page). Everything the pilot adds to Hive lives under those users, so nothing
+else needs restoring. Nothing on GitHub was changed.
 
 ## Cost
 
 About two days of agent work: Forgejo and runner setup (as numbered bash steps Nano runs
-on BaileyAi), the bridge script, the workflow copy, and a daily comparison check.
+on Hive), the bridge script, the workflow copy, and a daily comparison check.
 
 ## Decision for Nano
 
-**Run the two-week shadow pilot of Forgejo 15 LTS on BaileyAi as described (Linux gate
+**Run the two-week shadow pilot of Forgejo 15 LTS on Hive as described (Linux gate
 only, GitHub stays canonical), or stop here?** Recommendation: run it. It answers the
 speed question on real PRs at no risk to the current flow, and its numbers decide whether
 any move is worth the cloud-agent and Windows blockers above.
 
 **Decided 2026-12-02:** Nano chose "Run the shadow pilot" (decision card in the card #1672
 project thread). That authorises the pilot as written here and nothing more: each setup
-step is a numbered bash step Nano runs on BaileyAi himself, no GitHub setting changes, and
+step is a numbered bash step Nano runs on Hive himself, no GitHub setting changes, and
 any widening (Windows runner, more job slots, writes to GitHub) goes back to him first.
+
+**Amended 2026-12-04 (Nano, voice; card #1681):** the host is Hive, not BaileyAi, because
+BaileyAi stays local-models only and Hive is the general container host. The server is a
+rootless Quadlet from the official image with its own data volume. There are two runners
+(not one runner with two slots), isolated by a dedicated user and rootless Podman (see
+"Runner isolation"). Same authority limits as above.
