@@ -52,25 +52,46 @@ pub trait KeyRouter {
     fn reset(&mut self);
 }
 
-/// The key events held back for a sequence under way: given back to the
-/// window to handle as usual if the sequence is not a binding.
+/// The key events held back for a sequence under way, in the order they
+/// came: given back to the window to handle as usual if the sequence is
+/// not a binding. A held key's release is held with it, so a miss replays
+/// the whole run (a child that reports key events needs the pair).
 #[derive(Debug)]
-pub struct HeldKeys<T>(Vec<T>);
+pub struct HeldKeys<K, T>(Vec<(K, bool, T)>);
 
-impl<T> Default for HeldKeys<T> {
+impl<K, T> Default for HeldKeys<K, T> {
     fn default() -> Self {
         HeldKeys(Vec::new())
     }
 }
 
-impl<T> HeldKeys<T> {
-    pub fn hold(&mut self, event: T) {
-        self.0.push(event);
+impl<K: PartialEq, T> HeldKeys<K, T> {
+    /// Hold the press of `key`.
+    pub fn down(&mut self, key: K, event: T) {
+        self.0.push((key, false, event));
+    }
+
+    /// Hold the release of `key` if its press is held and not yet
+    /// released; otherwise the event is given back (`Err`) to handle.
+    pub fn up(&mut self, key: K, event: T) -> Result<(), T> {
+        let down = self.0.iter().rev().find(|(k, _, _)| *k == key);
+        if !matches!(down, Some((_, false, _))) {
+            return Err(event);
+        }
+        self.0.push((key, true, event));
+        Ok(())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// What was held, in order; nothing is left.
     pub fn take(&mut self) -> Vec<T> {
         std::mem::take(&mut self.0)
+            .into_iter()
+            .map(|(_, _, e)| e)
+            .collect()
     }
 
     pub fn clear(&mut self) {
@@ -232,9 +253,39 @@ mod tests {
     #[test]
     fn held_keys_come_back_in_order_once() {
         let mut held = HeldKeys::default();
-        held.hold(1);
-        held.hold(2);
+        held.down('a', 1);
+        held.down('b', 2);
         assert_eq!(held.take(), [1, 2]);
+        assert!(held.take().is_empty());
+    }
+
+    #[test]
+    fn a_held_release_stays_between_its_press_and_the_next_key() {
+        let mut held = HeldKeys::default();
+        held.down('a', "a down");
+        assert_eq!(held.up('a', "a up"), Ok(()));
+        held.down('b', "b down");
+        assert_eq!(held.up('b', "b up"), Ok(()));
+        assert_eq!(held.take(), ["a down", "a up", "b down", "b up"]);
+    }
+
+    #[test]
+    fn a_release_without_a_held_press_is_not_held() {
+        let mut held = HeldKeys::default();
+        assert_eq!(held.up('a', "a up"), Err("a up"));
+        held.down('a', "a down");
+        assert_eq!(held.up('a', "a up"), Ok(()));
+        // The press was released already: a second release is the child's.
+        assert_eq!(held.up('a', "again"), Err("again"));
+    }
+
+    #[test]
+    fn a_taken_shortcut_replays_nothing() {
+        let mut held = HeldKeys::default();
+        held.down('a', 1);
+        assert_eq!(held.up('a', 2), Ok(()));
+        held.clear();
+        assert!(held.is_empty());
         assert!(held.take().is_empty());
     }
 

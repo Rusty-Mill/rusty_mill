@@ -805,7 +805,7 @@ struct WindowState<'a> {
     /// The user's key bindings, tried before the prefix (mux C43).
     router: Option<Box<dyn KeyRouter>>,
     /// The key presses held back for the sequence under way.
-    router_held: HeldKeys<(DeviceId, KeyEvent, ModifiersState)>,
+    router_held: HeldKeys<PhysicalKey, (DeviceId, KeyEvent, ModifiersState)>,
     /// Held presses are being handled as usual: the router stays out.
     replaying: bool,
     /// A shortcut is being recorded (gui-design D111).
@@ -6278,7 +6278,8 @@ impl WindowState<'_> {
         };
         match routed {
             Routed::Pending => {
-                self.router_held.hold((device_id, event.clone(), self.mods));
+                self.router_held
+                    .down(event.physical_key, (device_id, event.clone(), self.mods));
                 self.consumed_keys.consume(event.physical_key);
                 redraw(&self.window);
                 true
@@ -7339,6 +7340,12 @@ impl WindowState<'_> {
                 event, device_id, ..
             } => {
                 if event.state != ElementState::Pressed {
+                    // A key whose press waits on a sequence waits with its release.
+                    let at = (device_id, event.clone(), self.mods);
+                    if !self.replaying && self.router_held.up(event.physical_key, at).is_ok() {
+                        self.consumed_keys.release(event.physical_key);
+                        return;
+                    }
                     let (app_cursor, kitty_flags, win32_input) = self
                         .pane()
                         .map(|p| {
