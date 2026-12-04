@@ -34,6 +34,8 @@ pub(crate) enum Cmd {
     /// Open the workspace explorer panel (gui-design D99).
     Explorer,
     Settings,
+    /// Record a key sequence for the config's `binds` (mux C43, D111).
+    RecordShortcut,
     ReloadConfig,
     TakeOver,
     GiveBack,
