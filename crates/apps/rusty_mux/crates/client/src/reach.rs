@@ -176,6 +176,20 @@ impl Known {
         Ok(Self { declared, saved })
     }
 
+    /// Every host name once, declared ones first (a declared host shadows
+    /// a saved one of its name).
+    pub fn names(&self) -> Vec<&str> {
+        let declared = self.declared.hosts.iter().map(|h| h.name.as_str());
+        let saved = self
+            .saved
+            .iter()
+            .filter(|h| self.declared.host(&h.name).is_none())
+            .map(|h| h.name.as_str());
+        let mut names: Vec<&str> = declared.chain(saved).collect();
+        names.dedup();
+        names
+    }
+
     /// The host `--host name` uses: the declared one, else the saved one.
     pub fn find(&self, name: &str) -> Option<&Host> {
         self.declared
@@ -211,6 +225,11 @@ pub fn resolve(name: &str, files: &Files<'_>, stop: &Stop) -> Result<Reached, Re
     })?;
     let mut reasons = Vec::new();
     for address in &host.addresses {
+        // Out of time: the rest are not tried (a TLS probe cannot be cut short).
+        if let Err(e) = stop.check() {
+            reasons.push(format!("  {}: {e}", address.describe()));
+            continue;
+        }
         match reach(name, address, files, stop) {
             Ok(reached) => return Ok(reached),
             // A changed certificate is no reason to try the next address:
