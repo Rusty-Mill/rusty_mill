@@ -14614,8 +14614,6 @@ dependencies = [
 name = "ts-localapi"
 version = "0.0.1"
 dependencies = [
- "http-body-util",
- "hyper",
  "libc",
  "rusty_http",
  "rusty_log",
