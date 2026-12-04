@@ -3458,7 +3458,7 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 
 **Why.** D340 says S4's switch-over waits for this run to pass, and D335 lists token refresh as a condition alongside the reload. In this run, requests after the recorded expiry failed until the file changed about 17 minutes later (probe 49 a 401, probe 50 a timeout despite the CLI's own retries), and the process that changed it is not identified. A builder run crossing an expiry could fail the same way; one run cannot say how often or for how long. D166's path works today, so holding the switch-over costs nothing and is reversible.
 
-**Rejected.** a) Declare the run a full pass and switch over now, accepting failed requests around expiry: that is Nano's call on how builder runs behave (Q85 option c), not an implementation detail. b) Treat the unknown refresher (likely the Remote Control host) as the mechanism: unproven, and in this run the file changed only after expiry. c) Have the gateway use the refresh token or write the file: reverses D340 [stated] (rejected option B there).
+**Rejected.** a) Declare the run a full pass and switch over now, accepting failed requests around expiry: that is Nano's call on how builder runs behave (Q85 option a), not an implementation detail. b) Treat the unknown refresher (likely the Remote Control host) as the mechanism: unproven, and in this run the file changed only after expiry. c) Have the gateway use the refresh token or write the file: reverses D340 [stated] (rejected option B there).
 
 **Tag.** [default] · remind-me: mem_9f72119be4b44454a271ad8cb83e3746. The result is agent-reported, not Nano's words.
 **Key.** lel:1412:long-run-result
