@@ -10,11 +10,10 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use agentgateway_config::Config;
-use agentgateway_mcp::policy_digest;
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use orch_token::{AUDIENCE, Claims, PolicyDigest, Scope, SigningKey};
 use rusty_bbp::{
     ArtifactKind, ClaimsConfig, MessageKind, PrincipalId, Response, Role, RoleId, TaskId,
 };
@@ -23,64 +22,56 @@ use rusty_bbp_host::mcp::{Binding, Server};
 use rusty_bbp_host::profiles::ProfileSet;
 use rusty_mcp_server::json::Value as Args;
 use rusty_tokio::sync::CancellationToken;
-use serde_json::{Value, json};
+use serde_json::json;
 
+#[path = "../../../apps/rusty_agent_gateway/crates/agentgateway/tests/common/mod.rs"]
 mod common;
 use common::mcp;
 use common::{free_port, yaml_path};
 
-const ISSUER: &str = "https://auth.example.com";
-const KID: &str = "bbp-test-key";
-const RESOURCE: &str = "https://gateway.example.com/mcp";
+/// orch-token's test-only key; orch mints the session's token with it.
+const PEM: &[u8] =
+    include_bytes!("../../../apps/rusty_orch/crates/orch-token/testdata/test-only-p256.pem");
+const KID: &str = "bbp-e2e";
+const HOST: &str = "e2e-host";
+/// What orch puts in `iss` for [`HOST`].
+const ISSUER: &str = "lel-orch@e2e-host";
 const TASK: &str = "T1417";
 
 /// A critic: reads everything, posts, stores nothing.
 const CRITIC: &str = "schema = 1\nlens = \"critic\"\nrole = \"critic\"\n\n[tools]\nallow = [\"bbp_task_card\", \"bbp_read\", \"bbp_get_artifact\", \"bbp_claims_delta\", \"bbp_claim_card\", \"bbp_claim_line\", \"bbp_post\"]\n";
 
-static KEY: std::sync::OnceLock<(Vec<u8>, Value)> = std::sync::OnceLock::new();
-
-fn keys() -> (EncodingKey, Value) {
-    let (der, jwks) = KEY.get_or_init(|| {
-        use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
-
-        let private =
-            RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("should generate a key");
-        let der = private
-            .to_pkcs1_der()
-            .expect("should encode")
-            .as_bytes()
-            .to_vec();
-        let b64 = |bytes: Vec<u8>| rusty_base64::encode_url_safe_no_pad(&bytes);
-        let jwks = json!({
-            "keys": [{
-                "kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID,
-                "n": b64(private.n().to_bytes_be()),
-                "e": b64(private.e().to_bytes_be()),
-            }]
-        });
-        (der, jwks)
-    });
-    (EncodingKey::from_rsa_der(der), jwks.clone())
+fn key() -> SigningKey {
+    SigningKey::from_pem(PEM, KID).expect("test key parses")
 }
 
-fn sign(claims: Value) -> String {
-    let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some(KID.into());
-    encode(&header, &claims, &keys().0).expect("should sign")
-}
-
-/// A critic's token for `claim`, with `aud` as given.
-fn token_for(claim: u64, aud: &str) -> String {
+/// The token orch mints for a critic session on `claim`.
+fn token_for(claim: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after the epoch")
         .as_secs();
-    sign(json!({
-        "iss": ISSUER, "aud": aud, "exp": now + 3600,
-        "sub": format!("rusty_mill/{claim}/critic/1"),
-        "lel.task": TASK, "lel.claim": claim.to_string(), "lel.lens": "critic",
-        "lel.role": "critic", "lel.policy": policy_digest(CRITIC.as_bytes()),
-    }))
+    let scope = Scope::new(
+        "rusty_mill",
+        TASK,
+        &claim.to_string(),
+        "critic",
+        orch_token::Role::Critic,
+        1,
+    )
+    .expect("scope");
+    let policy: PolicyDigest = orch_token::policy_digest(CRITIC.as_bytes());
+    let claims = Claims::new(
+        HOST,
+        scope,
+        policy,
+        vec![],
+        [7; 16],
+        now,
+        Duration::from_secs(600),
+    )
+    .expect("claims");
+    orch_token::mint(&claims, &key()).expect("orch mints")
 }
 
 fn fixture() -> String {
@@ -88,7 +79,7 @@ fn fixture() -> String {
     path.pop();
     path.pop();
     path.push("examples");
-    path.push("bbp_mcp");
+    path.push("lel_bbp_mcp");
     assert!(path.exists(), "fixture not built at {}", path.display());
     yaml_path(&path)
 }
@@ -182,10 +173,16 @@ struct Harness {
 /// A gateway with `jwtAuth` and `lelPolicy` over the `bbp` target for the
 /// store at `store`, policies in `policies`, and a classic client presenting
 /// `bearer`.
-async fn start(store: &Path, policies: &Path, bearer: &str) -> Result<Harness, String> {
+async fn start(
+    store: &Path,
+    policies: &Path,
+    audience: &str,
+    bearer: &str,
+) -> Result<Harness, String> {
     let port = free_port();
     let jwks = policies.join("jwks.json");
-    std::fs::write(&jwks, keys().1.to_string()).expect("should write the JWKS");
+    let jwk = orch_token::jwk(&key()).expect("public key");
+    std::fs::write(&jwks, json!({ "keys": [jwk] }).to_string()).expect("should write the JWKS");
     let yaml = format!(
         r#"
 binds:
@@ -198,8 +195,8 @@ binds:
                   pathPrefix: /mcp
             policies:
               jwtAuth:
-                issuer: {ISSUER}
-                audiences: ["{RESOURCE}"]
+                issuer: "{ISSUER}"
+                audiences: ["{audience}"]
                 jwks:
                   file: "{jwks}"
               lelPolicy:
@@ -304,7 +301,8 @@ async fn a_critic_posts_evidence_on_its_claim_through_the_gateway() {
     let h = start(
         &store,
         &dir.path().join("lenses"),
-        &token_for(mine, RESOURCE),
+        AUDIENCE,
+        &token_for(mine),
     )
     .await
     .expect("handshake");
@@ -347,7 +345,8 @@ async fn an_out_of_policy_tool_is_refused_by_the_gateway() {
     let h = start(
         &store,
         &dir.path().join("lenses"),
-        &token_for(mine, RESOURCE),
+        AUDIENCE,
+        &token_for(mine),
     )
     .await
     .expect("handshake");
@@ -371,7 +370,8 @@ async fn a_token_for_another_audience_reaches_nothing() {
     let started = start(
         &store,
         &dir.path().join("lenses"),
-        &token_for(mine, "https://elsewhere.example.com/mcp"),
+        "some-other-gateway",
+        &token_for(mine),
     )
     .await;
     assert!(started.is_err(), "a wrong audience must be refused");
@@ -390,7 +390,8 @@ async fn a_closed_task_refuses_the_session() {
     let h = start(
         &store,
         &dir.path().join("lenses"),
-        &token_for(mine, RESOURCE),
+        AUDIENCE,
+        &token_for(mine),
     )
     .await
     .expect("handshake");
