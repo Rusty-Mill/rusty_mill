@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refreshes the host Claude CLI's login shortly before it expires (#1412, D~lel:1412:host-refresher-spec).
+# Refreshes the host Claude CLI's login shortly before it expires (#1412, D356).
 #
 # Run by claude-login-refresh.timer every 2 minutes. It reads only claudeAiOauth.expiresAt
 # from the CLI's credentials file. With more than MARGIN seconds left it does nothing.

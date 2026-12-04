@@ -3,7 +3,7 @@
 The gateway reads the subscription login from the host CLI's `~/.claude/.credentials.json`
 (`backendAuth.keyFile`, D341), but it never refreshes it (D340). This timer is meant to
 make the host CLI refresh its own login shortly before it expires (#1412, Q85,
-D~lel:1412:host-refresher, spec D~lel:1412:host-refresher-spec).
+D355, spec D356).
 
 **Not yet verified live.** The script is tested only with a fake CLI and synthetic
 credentials (`claude-login-refresh.test.sh`). Whether this `claude -p` call makes the real
