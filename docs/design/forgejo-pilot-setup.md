@@ -2,16 +2,22 @@
 
 Steps Nano runs on Hive (Fedora Server 45, bash). Each step is one paste. The design and
 its limits are in [forgejo-pilot.md](forgejo-pilot.md); this page only installs them.
-Nothing here touches GitHub except one read-only token (step 17). Hive is also the dev
+Nothing here touches GitHub except one read-only token (step 19). Hive is also the dev
 host, so nothing below touches Nano's own user, home or sign-ins.
+
+Steps 1 to 18 were run on Hive on 2026-12-04 and this page records what worked, including
+the corrections that run needed. Steps 19 and 20 (the bridge credential) are not run yet.
+Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
+reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
+SSH tunnel.
 
 Sources, read 2026-12-02 and 2026-12-04: [Forgejo Docker install (v15)](https://forgejo.org/docs/v15.0/admin/installation/docker/),
 [Podman Quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html),
 [runner binary install](https://forgejo.org/docs/latest/admin/actions/installation/binary/),
 [runner registration (v15)](https://forgejo.org/docs/v15.0/admin/actions/registration/),
-[runner configuration](https://forgejo.org/docs/latest/admin/actions/configuration/).
-Key names marked *(check)* were not on those pages; confirm them in the config file that
-`forgejo-runner generate-config` writes, which documents every key.
+[runner configuration](https://forgejo.org/docs/latest/admin/actions/configuration/). The
+runner's own `forgejo-runner generate-config` file documents every key and is the
+authority where a page above is silent.
 
 ## A. Disk, users and directories
 
@@ -21,9 +27,10 @@ step grows root for Nano's own dev use and gives the pilot its own volume, so th
 cannot fill Hive's root.
 
 1. Grow root to 100 GB and create a 400 GB `pilot` volume mounted at `/srv/forgejo-pilot`
-   (the rest, about 450 GB, stays free in the volume group). Growing root cannot be
-   undone (XFS does not shrink), but it only uses space that was idle:
+   (about 450 GB stays free in the volume group). Growing root cannot be undone (XFS does
+   not shrink), but it only uses space that was idle:
 ```bash
+command -v semanage >/dev/null || sudo dnf install -y policycoreutils-python-utils
 sudo lvextend -r -L 100G /dev/fedora/root
 sudo lvcreate -n pilot -L 400G fedora
 sudo mkfs.xfs /dev/fedora/pilot
@@ -34,11 +41,9 @@ sudo semanage fcontext -a -e /home /srv/forgejo-pilot && sudo restorecon -R /srv
 df -h / /srv/forgejo-pilot
 ```
    The `semanage` line gives the pilot volume the same SELinux labels as `/home`, which
-   rootless Podman expects *(check: needs `policycoreutils-python-utils`; if
-   a job or container hits a permission error, `sudo ausearch -m avc -ts recent` shows
-   the denial)*.
+   rootless Podman expects.
 2. Create the three service users with their homes on the pilot volume, none with sudo or
-   GitHub credentials, plus the cache directory the runners may mount:
+   GitHub credentials, plus the cache directory:
    `for u in forgejo forgejo-ci forgejo-bridge; do sudo useradd --create-home --home-dir /srv/forgejo-pilot/$u $u; done && sudo mkdir -p /srv/forgejo-pilot/cache && sudo chown forgejo-ci: /srv/forgejo-pilot/cache && sudo restorecon -R /srv/forgejo-pilot`
 3. Let the service users run user services without a login:
    `sudo loginctl enable-linger forgejo forgejo-ci forgejo-bridge`
@@ -49,19 +54,24 @@ df -h / /srv/forgejo-pilot
    `FJ="sudo -u forgejo -H env XDG_RUNTIME_DIR=/run/user/$(id -u forgejo)"`
 5. Create the database password as a Podman secret, so it is in no file:
    `$FJ sh -c 'cd && openssl rand -hex 24 | podman secret create fp-db-pass -'`
-6. Save the Quadlet files (one pod, two containers, three named volumes) in
-   `/srv/forgejo-pilot/forgejo/.config/containers/systemd/`:
+6. Save the Quadlet files (one pod, two containers, two named volumes) in
+   `/srv/forgejo-pilot/forgejo/.config/containers/systemd/`. Forgejo listens on loopback
+   and on Hive's LAN address only, and its base URL is that address, because job
+   containers must reach it for checkout (see the design note, "Credential boundary").
+   Hive's firewall stays closed to the LAN, so nothing new is exposed:
 
 ```bash
+HIVEIP=192.168.10.174
 D=/srv/forgejo-pilot/forgejo/.config/containers/systemd
 sudo -u forgejo mkdir -p $D
-sudo -u forgejo tee $D/forgejo-pilot.pod >/dev/null <<'EOF'
+sudo -u forgejo tee $D/forgejo-pilot.pod >/dev/null <<EOF
 [Pod]
 PodName=forgejo-pilot
 PublishPort=127.0.0.1:3000:3000
+PublishPort=$HIVEIP:3000:3000
 PublishPort=127.0.0.1:2222:2222
 EOF
-for v in fp-db-data fp-data fp-conf; do printf '[Volume]\n' | sudo -u forgejo tee $D/$v.volume >/dev/null; done
+for v in fp-db-data fp-data; do printf '[Volume]\n' | sudo -u forgejo tee $D/$v.volume >/dev/null; done
 sudo -u forgejo tee $D/fp-db.container >/dev/null <<'EOF'
 [Container]
 ContainerName=fp-db
@@ -80,7 +90,7 @@ TimeoutStartSec=900
 [Install]
 WantedBy=default.target
 EOF
-sudo -u forgejo tee $D/fp-forgejo.container >/dev/null <<'EOF'
+sudo -u forgejo tee $D/fp-forgejo.container >/dev/null <<EOF
 [Unit]
 Requires=fp-db.service
 After=fp-db.service
@@ -94,9 +104,10 @@ Environment=FORGEJO__database__HOST=127.0.0.1:5432
 Environment=FORGEJO__database__NAME=forgejo
 Environment=FORGEJO__database__USER=forgejo
 Environment=FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES=127.0.0.0/8,::1/128
+Environment=FORGEJO__server__ROOT_URL=http://$HIVEIP:3000/
+Environment=FORGEJO__server__DOMAIN=$HIVEIP
 Secret=fp-db-pass,type=env,target=FORGEJO__database__PASSWD
 Volume=fp-data.volume:/var/lib/gitea
-Volume=fp-conf.volume:/etc/gitea
 PodmanArgs=--memory=1g
 
 [Service]
@@ -108,62 +119,151 @@ WantedBy=default.target
 EOF
 ```
 
-   Named volumes avoid the bind-mount ownership problem rootless images hit *(check: first
-   start must leave `/var/lib/gitea` writable by the image's user; if Forgejo logs a
-   permission error, stop and report it)*. They live in `~forgejo`, which is the "own data
-   volume" and is gone with the user.
+   Named volumes avoid the bind-mount ownership problem rootless images hit; they live in
+   `~forgejo`, which is the "own data volume" and is gone with the user. The installer
+   saves Forgejo's config under `/var/lib/gitea/custom/conf/app.ini`, inside that volume.
 7. Start them. Quadlet also enables them, so the server comes back after a reboot:
    `sudo systemctl --user -M forgejo@ daemon-reload && sudo systemctl --user -M forgejo@ start fp-forgejo.service`
    If a unit fails, `/usr/lib/systemd/system-generators/podman-system-generator --user --dryrun`
    run as `forgejo` prints the generator's errors.
-8. Check both containers run (each is capped at 1 GB, so 2 GB for the pod):
-   `$FJ podman pod stats --no-stream forgejo-pilot`
-9. Open `http://127.0.0.1:3000` through an SSH tunnel or Tailscale Serve (tailnet only,
-   no Funnel; confirm Hive is on the tailnet first), finish the install page, and create
-   the admin account.
-10. In the web UI, create the org `rusty-mill` and an empty repo `rusty_mill` (a normal
-    repo, not a pull mirror: the bridge pushes `github/main` and `shadow/main` itself).
+8. Check both containers run (each is capped at 1 GB, so 2 GB for the pod) and that the
+   web server answers (`200`):
+   `$FJ sh -c 'cd; podman pod stats --no-stream forgejo-pilot'; curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/`
+9. From Nano's PC, open an SSH tunnel and browse to `http://127.0.0.1:3000`. In PowerShell:
+   `ssh -N -L 3000:127.0.0.1:3000 baileyrd@hive`
+   On the install page leave the database fields as prefilled, keep self-registration
+   disabled, open "Administrator account settings" and create the admin account before
+   clicking Install.
+10. In the web UI, create the org `rusty-mill` (private) and an empty private repo
+    `rusty_mill` under it: no README, .gitignore or license, default branch `main`, object
+    format sha1 to match GitHub. A normal repo, not a pull mirror: the bridge pushes
+    `github/main` and `shadow/main` itself.
 
-## C. Two runners, capped and isolated
+## C. Network guard and two runners
 
 Isolation choice (Nano, 2026-12-04): a dedicated user with rootless Podman, one fresh
 container per job. See "Runner isolation" in the design note for the reasoning and the
 trigger for moving to a VM.
 
-11. Install the runner binary, verifying its signature (as root):
+11. Guard the runners' network. This does three things: it drops `forgejo-ci`'s traffic to
+    loopback and private ranges (the LAN and anything on `tailscale0`) except Forgejo on
+    port 3000, it makes the rule permanent, and it gives job containers an address of their
+    own. Without that last part `pasta` copies Hive's LAN address into each container, so a
+    job's connection to Forgejo at that address goes nowhere. IPv4 only, so the IPv4 rules
+    cover everything:
+
+```bash
+HIVEIP=192.168.10.174
+CIUID=$(id -u forgejo-ci)
+sudo mkdir -p /etc/nftables
+sudo tee /etc/nftables/fp-guard.nft >/dev/null <<EOF
+table inet fp_guard
+delete table inet fp_guard
+table inet fp_guard {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    meta skuid $CIUID ip daddr $HIVEIP tcp dport 3000 accept
+    meta skuid $CIUID ip daddr 127.0.0.53 accept
+    meta skuid $CIUID ip daddr { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
+    meta skuid $CIUID ip6 daddr { ::1, fc00::/7, fe80::/10 } drop
+  }
+}
+EOF
+sudo tee /etc/systemd/system/fp-guard.service >/dev/null <<'EOF'
+[Unit]
+Description=Keep forgejo-ci jobs off the LAN and loopback
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/nftables/fp-guard.nft
+ExecStop=/usr/sbin/nft delete table inet fp_guard
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable --now fp-guard.service
+sudo -u forgejo-ci mkdir -p /srv/forgejo-pilot/forgejo-ci/.config/containers
+printf '[network]\npasta_options = ["-4", "--address", "10.77.0.2", "--netmask", "255.255.255.0", "--gateway", "10.77.0.1"]\n' | sudo -u forgejo-ci tee /srv/forgejo-pilot/forgejo-ci/.config/containers/containers.conf >/dev/null
+```
+
+    `127.0.0.53` is the local DNS stub; it must stay reachable or jobs cannot resolve names.
+    The home router's address and the `10.77.0.x` job addresses are specific to Hive's
+    network; adjust them if the LAN uses other ranges.
+12. Check the guard in the mode the runner uses (a per-job bridge network). Expected: Forgejo
+    and `example.com` print only `done`; the router (change `192.168.10.1` to the LAN's
+    gateway) shows a timeout:
+```bash
+CI="sudo -u forgejo-ci -H env XDG_RUNTIME_DIR=/run/user/$(id -u forgejo-ci)"
+$CI sh -c 'cd; podman network create fp-test >/dev/null'
+for u in http://192.168.10.174:3000/ http://192.168.10.1 https://example.com; do
+  printf '%s -> ' $u
+  $CI sh -c "cd; podman run --rm --network fp-test docker.io/library/alpine sh -c 'wget -q -O /dev/null -T 5 $u 2>&1 | tail -1; echo done'" | tr '\n' ' '; echo
+done
+$CI sh -c 'cd; podman network rm fp-test >/dev/null'
+```
+13. Install the runner binary, verifying its signature (as root):
     `RUNNER_VERSION=13.2.0 && curl -fsSLo /tmp/forgejo-runner https://code.forgejo.org/forgejo/runner/releases/download/v${RUNNER_VERSION}/forgejo-runner-${RUNNER_VERSION}-linux-amd64 && curl -fsSLo /tmp/forgejo-runner.asc https://code.forgejo.org/forgejo/runner/releases/download/v${RUNNER_VERSION}/forgejo-runner-${RUNNER_VERSION}-linux-amd64.asc && gpg --keyserver hkps://keys.openpgp.org --recv EB114F5E6C0DC2BCDD183550A4B61A2DC5923710 && gpg --verify /tmp/forgejo-runner.asc /tmp/forgejo-runner && sudo install -m 0755 /tmp/forgejo-runner /usr/local/bin/forgejo-runner`
+    The verify must say "Good signature" with primary fingerprint `EB11 4F5E 6C0D C2BC DD18
+    3550 A4B6 1A2D C592 3710`; the "not certified" warning is normal on a fresh keyring.
     (Use the newest 13.x release; 13.2 or later is needed for job summaries.)
-12. Give `forgejo-ci` its own Podman socket:
+14. Give `forgejo-ci` its own Podman socket:
     `sudo systemctl --user -M forgejo-ci@ enable --now podman.socket`
-13. Write one config per runner as `forgejo-ci`:
-    `sudo -u forgejo-ci -H sh -c 'cd && forgejo-runner generate-config > runner-1.yml && cp runner-1.yml runner-2.yml'`
-    then set these in **both** files (`N` is 1 or 2):
-    - `runner.capacity: 1` *(check)*: two runners, one job slot each
-    - `runner.file: .runner-N` *(check)*: each keeps its own registration
-    - `runner.labels: ["linux-pilot:docker://ghcr.io/catthehacker/ubuntu:act-24.04"]`
-    - `container.docker_host: unix:///run/user/UID/podman/podman.sock`, with `UID` from `id -u forgejo-ci`
-    - `container.privileged: false` *(check)*
-    - `container.network: fp-jobs`, the network from step 14 *(check)*
-    - `container.valid_volumes: ["/srv/forgejo-pilot/cache"]` so jobs mount nothing else *(check)*
-    - `host.workdir_parent: /srv/forgejo-pilot/cache/work-N` *(check)*
-14. Create the job network as `forgejo-ci`: `sudo -u forgejo-ci -H env XDG_RUNTIME_DIR=/run/user/$(id -u forgejo-ci) podman network create fp-jobs`.
-    Rootless Podman jobs reach the internet through pasta but not `tailscale0`; confirm
-    with `... podman run --rm --network fp-jobs docker.io/library/alpine wget -qO- -T 5 http://100.100.100.100` failing.
-15. In Forgejo, Site Administration → Actions → Runners → Create new runner, twice. Paste
-    each UUID and token into `server.connections.forgejo` in that runner's config file.
-16. Start both as capped system services. Check `nproc` first: `CPUQuota=500%` each is about
-    40% of 24 threads together; scale to 40% of whatever it prints.
-    `for n in 1 2; do sudo systemd-run --unit forgejo-runner-$n --uid forgejo-ci -E XDG_RUNTIME_DIR=/run/user/$(id -u forgejo-ci) -p MemoryMax=10G -p CPUQuota=500% -p WorkingDirectory=/srv/forgejo-pilot/forgejo-ci forgejo-runner daemon -c /srv/forgejo-pilot/forgejo-ci/runner-$n.yml; done`
+15. Write one config per runner as `forgejo-ci`, then give each its own registration file,
+    job label and cache directory (two runners sharing one cache database makes the second
+    one's cache server fail):
+```bash
+sudo -u forgejo-ci -H sh -c 'cd && forgejo-runner generate-config > runner-1.yml && cp runner-1.yml runner-2.yml'
+for n in 1 2; do
+  sudo -u forgejo-ci mkdir -p /srv/forgejo-pilot/cache/runner-$n
+  sudo -u forgejo-ci sed -i -e "s|^  file: .runner\$|  file: .runner-$n|" -e 's|^  labels: \[\]$|  labels: ["linux-pilot:docker://ghcr.io/catthehacker/ubuntu:act-24.04"]|' -e "79,140s|^  dir: \"\"\$|  dir: /srv/forgejo-pilot/cache/runner-$n|" /srv/forgejo-pilot/forgejo-ci/runner-$n.yml
+done
+```
+    Leave these at their generated defaults, on purpose: `runner.capacity: 1` (two runners,
+    one slot each), `container.privileged: false`, `container.network: ""` (a fresh network
+    per job), `container.valid_volumes: []` (jobs mount no host paths) and
+    `container.docker_host: "-"`. **Never set `container.docker_host` to the Podman
+    socket:** that key mounts the socket into every job container. The runner finds the
+    daemon through `DOCKER_HOST` in its own unit (step 17).
+16. In Forgejo, Site Administration → Actions → Runners → Create new runner, twice, named
+    `hive-1` and `hive-2`. Each shows a UUID and a token once. Register each with this
+    function (run `reg 1`, then `reg 2`, one at a time). It keeps the token out of the
+    config and out of shell history:
+```bash
+reg() {
+  n=$1; f=/srv/forgejo-pilot/forgejo-ci
+  read -rp "runner $n UUID: " uuid; read -rsp "runner $n token: " tok; echo
+  printf '%s' "$tok" | sudo -u forgejo-ci sh -c "umask 077; cat > $f/runner-$n.token"
+  printf '    forgejo:\n      url: http://192.168.10.174:3000/\n      uuid: %s\n      token_url: file:%s/runner-%s.token\n' "$uuid" "$f" "$n" | sudo -u forgejo-ci tee -a $f/runner-$n.yml >/dev/null
+  sudo tail -5 $f/runner-$n.yml
+}
+```
+17. Start both as capped system services. `CPUQuota=500%` each is about 40% of Hive's 24
+    threads together:
+```bash
+CIUID=$(id -u forgejo-ci)
+for n in 1 2; do
+  sudo systemd-run --unit forgejo-runner-$n --uid forgejo-ci \
+    -E XDG_RUNTIME_DIR=/run/user/$CIUID -E DOCKER_HOST=unix:///run/user/$CIUID/podman/podman.sock \
+    -p MemoryMax=10G -p CPUQuota=500% -p WorkingDirectory=/srv/forgejo-pilot/forgejo-ci \
+    forgejo-runner daemon -c /srv/forgejo-pilot/forgejo-ci/runner-$n.yml
+done
+```
     These units are transient: after a reboot the runners stay off until this step is
-    rerun, which is the safe default for a pilot. The Forgejo server comes back by itself.
+    rerun, which is the safe default for a pilot. The Forgejo server and the guard come
+    back by themselves.
+18. Check: both units `active`, and each logs "declared successfully" with the
+    `linux-pilot` label; the Runners page shows both idle:
+    `sudo systemctl is-active forgejo-runner-1 forgejo-runner-2; sudo journalctl -u forgejo-runner-1 -u forgejo-runner-2 -n 20 --no-pager`
+    The runner caches are per-runner; a runner's cache server listens on a random port that
+    the guard keeps jobs away from, so `actions/cache` will not work from a job until the
+    workflow port decides between opening a fixed port and a local `sccache`.
 
-## D. Bridge credential
+## D. Bridge credential (not run yet)
 
-17. On GitHub, create a fine-grained token for Rusty-Mill/rusty_mill with **read-only**
+19. On GitHub, create a fine-grained token for Rusty-Mill/rusty_mill with **read-only**
     Contents, Pull requests, Actions and Metadata, and nothing else. Store it for
     `forgejo-bridge` only:
     `sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .github-token'` (paste, then Ctrl-D)
-18. In Forgejo, create a `shadow-bridge` user with write access to `rusty-mill/rusty_mill`,
+20. In Forgejo, create a `shadow-bridge` user with write access to `rusty-mill/rusty_mill`,
     make an access token for it, and store it the same way in `~forgejo-bridge/.forgejo-token`.
 
 ## Stop and rollback
@@ -172,14 +272,14 @@ trigger for moving to a VM.
 - Full rollback, nothing else on Hive is touched:
   ```bash
   sudo systemctl stop forgejo-runner-1 forgejo-runner-2
+  sudo systemctl disable --now fp-guard.service
+  sudo rm -f /etc/systemd/system/fp-guard.service /etc/nftables/fp-guard.nft /usr/local/bin/forgejo-runner
   sudo loginctl terminate-user forgejo forgejo-ci forgejo-bridge
   for u in forgejo forgejo-ci forgejo-bridge; do sudo userdel -r $u; done
-  sudo rm -rf /usr/local/bin/forgejo-runner
   sudo umount /srv/forgejo-pilot && sudo lvremove -y fedora/pilot
   sudo sed -i '\#/srv/forgejo-pilot#d' /etc/fstab && sudo semanage fcontext -d /srv/forgejo-pilot
-  tailscale serve reset   # only if nothing else on Hive uses Tailscale Serve
   ```
   `userdel -r` removes the Quadlet files, volumes, images and runner registrations with
-  the users, `lvremove` returns the 400 GB to the volume group, and the subuid/subgid ranges are freed.
-  Only the root growth stays. Then revoke the GitHub token from
-  step 17.
+  the users, `lvremove` returns the 400 GB to the volume group, and the subuid/subgid
+  ranges are freed. Only the root growth stays. Then delete the two runners in the Forgejo
+  UI (they go with the volume anyway) and revoke the GitHub token from step 19.

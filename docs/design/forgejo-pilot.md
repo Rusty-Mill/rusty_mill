@@ -59,8 +59,11 @@ root is grown to 100 GB (setup step 1).
   pruned nightly.
 - The runners are never started by agents on their own, and stay off after a reboot until
   Nano starts them.
-- Reach: Tailscale only, no public port. Cloud Claude sessions cannot reach it, which is
-  fine for a shadow.
+- Reach: Forgejo listens on loopback and on Hive's reserved LAN address
+  (`192.168.10.174:3000`), which is also its base URL because job containers must reach it
+  for checkout. Hive's firewall stays closed to the LAN, so only Hive itself (and an SSH
+  tunnel from Nano's PC) can open it. Hive is not on the tailnet. No public port. Cloud
+  Claude sessions cannot reach it, which is fine for a shadow.
 
 **Capacity warning.** On 2026-10-27 rusty_mill used about 22,500 GitHub runner-minutes a
 day. Two job slots cannot carry that, even with warm local caches. The pilot therefore
@@ -107,8 +110,9 @@ runners are isolated from his user and toolchain.
 rootless Podman, not a VM.** Reasons: this is a shadow of Nano's own repository for 14 days
 with nothing worth taking on the runner; the credential boundary below is what protects
 Hive, and it works the same in a VM; it is about 18 setup steps against roughly 8 more for
-a VM plus a guest image to patch; and it leaves Hive in one piece when removed (three
-service users, one volume, one binary).
+a VM plus a guest image to patch (the container route still needs the network guard
+below, which a VM would need in some form too); and it leaves Hive in one piece when removed (three
+service users, one volume, one binary, one guard unit).
 
 **Move to a VM instead if** the runners ever run PRs from outside Nano's own agents, hold
 any secret, or a job is seen escaping its container. Only the runner section of the setup
@@ -121,11 +125,21 @@ PR code from the shadow queue runs on Hive, so the runner gets nothing worth tak
 - Jobs run in a fresh rootless Podman container each (a `docker`-type runner label starts a new container per job), as a dedicated
   `forgejo-ci` user that has no GitHub credentials, no SSH keys and no tailnet login, and
   no access to Nano's home.
-- No host paths are mounted except the build-cache volume, which holds no secrets. The
-  Podman socket the runners use is `forgejo-ci`'s own and is never mounted into a job.
-- Job containers get no route to the tailnet or to other host services (the Forgejo pod,
-  Nano's other containers); outbound is limited to the package registries the build
-  needs.
+- No host paths are mounted into jobs (`valid_volumes` is empty). The Podman socket the
+  runners use is `forgejo-ci`'s own and is never mounted into a job.
+- Job containers reach the internet and Forgejo on port 3000, and nothing else local. An
+  `nft` rule (`fp-guard.service`) drops `forgejo-ci`'s traffic to loopback and private
+  ranges, which covers the LAN, other host services and `tailscale0` should Hive join the
+  tailnet; the local DNS stub stays reachable. Verified on Hive 2026-12-04 in the runner's
+  per-job bridge-network mode: the home router timed out, Forgejo and the internet
+  answered. Rootless `pasta` would otherwise copy Hive's LAN address onto each container,
+  so jobs get a private address of their own to reach Forgejo at Hive's. Jobs are IPv4
+  only, which the rules cover. Without this guard a job could reach everything on the
+  home network (a test on 2026-12-04 reached the router).
+- Runner config keeps `container.valid_volumes` empty, `privileged: false` and
+  `container.docker_host: "-"`. Setting `docker_host` to the Podman socket would mount it
+  into every job, so the runner finds the daemon through `DOCKER_HOST` in its own unit
+  instead.
 - The bridge runs as its own user and holds the only GitHub credential: a fine-grained,
   read-only token scoped to rusty_mill. The queue's Forgejo write token lives only with
   the queue service. Neither is visible to jobs.
@@ -209,7 +223,7 @@ diagnostic only. The pilot does not isolate host, runner and workflow difference
 check-time gain shows the shadow setup as a whole is faster, not which part made it so.
 
 **Stop gates.** The runners are stopped at once, and the pilot paused for Nano, if his own
-work or another Hive service is slowed by them, a slice hits OOM, the cache directory passes 200 GB, or
+work or another Hive service is slowed by them, a job is seen reaching the LAN, a slice hits OOM, the cache directory passes 200 GB, or
 any write to GitHub from the pilot is seen.
 
 ## Rollback
