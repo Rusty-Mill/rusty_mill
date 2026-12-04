@@ -161,7 +161,7 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
         (ran, _) => ran,
     };
     let (session, end) = settle(ports, session, ran, stopped.empty, &mut notes);
-    dismiss(ports, &end, &mut notes);
+    dismiss(ports, &end, stopped.empty, &mut notes);
     finish(ports, session, end, notes)
 }
 
@@ -204,15 +204,25 @@ fn stop<P: Ports>(ports: &mut P, notes: &mut Vec<String>) -> Stopped {
 }
 
 /// Archive a `stored` or `failed` session's block (card #1570); release
-/// what is left either way. A refused archive is a note: the verdict
-/// stands and the builder block stays held for a human.
-fn dismiss<P: Ports>(ports: &mut P, end: &End, notes: &mut Vec<String>) {
+/// what is left either way. Archiving closes the block, so it runs only
+/// when `empty` says no agent process is left; otherwise, like a refused
+/// archive, it is a note: the verdict stands and the builder block stays
+/// held for a human.
+fn dismiss<P: Ports>(ports: &mut P, end: &End, empty: bool, notes: &mut Vec<String>) {
     if matches!(end, End::Stored(_) | End::Failed) {
-        if let Err(e) = ports.archive(end) {
-            notes.push(format!("archive: {e}"));
-        }
+        archive(ports, end, empty, notes);
     }
     release(ports, notes);
+}
+
+fn archive<P: Ports>(ports: &mut P, end: &End, empty: bool, notes: &mut Vec<String>) {
+    if !empty {
+        notes.push("archive: the cgroup was not confirmed empty: block left held".into());
+        return;
+    }
+    if let Err(e) = ports.archive(end) {
+        notes.push(format!("archive: {e}"));
+    }
 }
 
 fn release<P: Ports>(ports: &mut P, notes: &mut Vec<String>) {

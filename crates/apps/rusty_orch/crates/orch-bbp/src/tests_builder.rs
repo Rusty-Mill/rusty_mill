@@ -346,6 +346,13 @@ fn a_failed_kill_after_end_turn_submits_nothing() {
         "{:?}",
         out.notes
     );
+    // A block that may still hold an agent process is not archived.
+    assert!(fake.archived.is_empty(), "{:?}", fake.calls);
+    assert!(
+        out.notes.iter().any(|n| n.contains("block left held")),
+        "{:?}",
+        out.notes
+    );
 }
 
 #[test]
