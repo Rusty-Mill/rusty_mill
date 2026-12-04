@@ -39,6 +39,17 @@ await page.reload();
 await page.waitForSelector(".card");
 check((await page.inputValue("#q")) === "gadget" && (await titles()).join() === "beta gadget", "a reload restores it");
 check((await search("")).length === 2, "clearing shows all");
+// The roadmap lanes follow the search (a project must be chosen for lanes to show).
+await page.click("#view");
+await page.waitForTimeout(500);
+const lanes = async () => (await page.locator("[data-lane] .card b").allInnerTexts()).length;
+if (await page.locator("[data-lane]").count()) {
+  const all = await lanes();
+  await search("zzz-no-such-card");
+  check(all > 0 && (await lanes()) === 0, "roadmap lanes empty out when nothing matches");
+  await search("");
+  check((await lanes()) === all, "roadmap lanes return when cleared");
+} else console.log("skip roadmap lanes: no project chosen");
 check(errors.length === 0, `no page errors ${errors.join()}`);
 await browser.close();
 process.exit(failures.length ? 1 : 0);

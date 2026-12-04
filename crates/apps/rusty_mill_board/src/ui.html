@@ -412,7 +412,7 @@ const INBOX="default",label=p=>p===INBOX?"Inbox":p;
 const statusShown=p=>p===sel.project||!statusSel||statusOf(p)===statusSel;
 /* The search box: terms separated by spaces, all of which must match. `#12` or `12` is a card number; `tag:x`, `by:name`
    (whoever holds the claim) and `in:column` (id or label) narrow by field; anything else is a word in the title or tags (the board reads summaries, so not the description).
-   Kept in the address (?q=). Local, so it applies at once to every view. */
+   Kept in the address (?q=). Local, so it applies at once to the board, archive and roadmap (timeline, lanes); the metrics are the server's and stay whole. */
 let query="";
 const matchTerm=(k,t)=>{
   const m=/^(tag|by|in):(.*)$/.exec(t);
@@ -849,9 +849,9 @@ async function renderRoadmap(){
   if(!map){renderSide();syncDialog();return}
   b.append(el("h4","Lanes","rm-lanes"));
   for(const l of map.lanes){
-    const col=el("section",null,"col");col.dataset.lane=l.lane;
-    const h=el("h2",l.lane[0].toUpperCase()+l.lane.slice(1)+" · "+l.cards.length);h.title=laneHint(l.lane);col.append(h);
-    for(const k of l.cards){
+    const col=el("section",null,"col"),lane=l.cards.filter(matches);col.dataset.lane=l.lane;
+    const h=el("h2",l.lane[0].toUpperCase()+l.lane.slice(1)+" · "+lane.length);h.title=laneHint(l.lane);col.append(h);
+    for(const k of lane){
       const d=el("div",null,"card");d.append(...heading(k));
       const m=el("div",null,"meta");
       if(l.lane==="now")m.append(el("span",colLabel(k.column)));
