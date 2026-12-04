@@ -133,7 +133,10 @@ EOF
    `ssh -N -L 3000:127.0.0.1:3000 baileyrd@hive`
    On the install page leave the database fields as prefilled, keep self-registration
    disabled, open "Administrator account settings" and create the admin account before
-   clicking Install.
+   clicking Install. Quirk: Forgejo builds links from its base URL, which is Hive's LAN
+   address and is closed to the PC, so a click can land on a timeout page. Replace
+   `192.168.10.174` in the address bar with `127.0.0.1`, or allow port 3000 from the PC's
+   address only in firewalld if that gets tedious.
 10. In the web UI, create the org `rusty-mill` (private) and an empty private repo
     `rusty_mill` under it: no README, .gitignore or license, default branch `main`, object
     format sha1 to match GitHub. A normal repo, not a pull mirror: the bridge pushes
@@ -253,6 +256,12 @@ done
 18. Check: both units `active`, and each logs "declared successfully" with the
     `linux-pilot` label; the Runners page shows both idle:
     `sudo systemctl is-active forgejo-runner-1 forgejo-runner-2; sudo journalctl -u forgejo-runner-1 -u forgejo-runner-2 -n 20 --no-pager`
+    Smoke test (2026-12-04): a throwaway private repo `rusty-mill/smoke` with a one-step
+    workflow (`runs-on: linux-pilot`, `actions/checkout@v4`, then `id`, a curl to the
+    router, a curl to `https://example.com`, and a look for `/var/run/docker.sock`) ran
+    green in 22 s on `hive-2`: checkout from Forgejo worked, the router showed `000`
+    (blocked), the internet `200`, and the job had no Docker socket. The first run spent 15 s
+    pulling the job image.
     The runner caches are per-runner; a runner's cache server listens on a random port that
     the guard keeps jobs away from, so `actions/cache` will not work from a job until the
     workflow port decides between opening a fixed port and a local `sccache`.
