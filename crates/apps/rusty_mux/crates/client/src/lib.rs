@@ -23,6 +23,7 @@ pub mod clipboard;
 pub mod conn;
 pub mod download;
 pub mod forward;
+pub mod keymap;
 pub mod ssh;
 #[cfg(unix)]
 pub mod tls;

@@ -243,7 +243,8 @@ impl Store {
 
     /// Moves an unreadable store's files to `<dir>.bad-<seconds>` and
     /// starts a new empty one in their place. The lock file stays, held
-    /// throughout, so no other server opens the store meanwhile.
+    /// throughout, so no other server opens the store meanwhile; so does the
+    /// audit log, which is open and is no store data.
     pub(crate) fn set_aside(&self) -> io::Result<PathBuf> {
         let mut inner = self.inner()?;
         // Windows moves no file that is open.
@@ -256,7 +257,7 @@ impl Store {
         let aside = make_private_dir(Path::new(&aside))?;
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
-            if name != LOCK {
+            if name != LOCK && name != crate::audit::DIR {
                 fs::rename(self.dir.join(&name), aside.join(&name))?;
             }
         }
@@ -337,7 +338,7 @@ fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Makes `dir` (and its parents) if missing, owner-only, and returns the
 /// path to use for it.
 #[cfg(unix)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     fs::DirBuilder::new()
         .recursive(true)
@@ -354,7 +355,7 @@ fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
 /// ones inherit the directory's entry. A junction or link as `dir` or in
 /// it is refused: restricting one would leave its target as it was.
 #[cfg(windows)]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     refuse_link(dir)?;
     let real = fs::canonicalize(dir)?;
@@ -395,7 +396,7 @@ fn restrict_tree(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
+pub(crate) fn make_private_dir(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     Ok(dir.to_path_buf())
 }

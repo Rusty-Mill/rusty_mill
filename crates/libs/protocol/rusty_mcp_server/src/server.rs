@@ -5,14 +5,16 @@
 use crate::ask::ToolOutcome;
 use crate::changes::{ChangeBroadcaster, ChangeKinds};
 use crate::connection::{CallContext, Caller};
+use crate::skills::{ServedFile, ServedSkill};
 #[cfg(feature = "request-state")]
 use crate::state::StateCodec;
 use crate::tasks::{TaskContext, TaskHandler, TaskStore, DEFAULT_MAX_TASKS, DEFAULT_TASK_TTL};
 use crate::uri_template::{TemplateError, UriTemplate, UriVars};
 use rusty_mcp_proto::{
-    CallToolParams, CallToolResult, CompleteParams, CompletionInfo, ErrorData, GetPromptParams,
-    GetPromptResult, Implementation, Prompt, ProtocolVersion, ReadResourceParams,
-    ReadResourceResult, Resource, ResourceTemplate, Tool,
+    header_params, CallToolParams, CallToolResult, CompleteParams, CompletionInfo, ErrorData,
+    GetPromptParams, GetPromptResult, HeaderParam, Implementation, Prompt, ProtocolVersion,
+    ReadResourceParams, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Skill,
+    Tool,
 };
 use std::fmt;
 use std::time::Duration;
@@ -178,6 +180,20 @@ pub(crate) enum ToolKind {
 pub(crate) struct RegisteredTool {
     pub(crate) tool: Tool,
     pub(crate) kind: ToolKind,
+    /// Its `x-mcp-header` annotations, read once. Empty when there are none
+    /// or they are invalid (a conforming client drops such a tool).
+    pub(crate) header_params: Vec<HeaderParam>,
+}
+
+impl RegisteredTool {
+    fn new(tool: Tool, kind: ToolKind) -> Self {
+        let header_params = header_params(&tool.input_schema).unwrap_or_default();
+        Self {
+            tool,
+            kind,
+            header_params,
+        }
+    }
 }
 
 pub(crate) struct RegisteredPrompt {
@@ -194,6 +210,29 @@ pub(crate) struct RegisteredTemplate {
     pub(crate) template: ResourceTemplate,
     pub(crate) matcher: UriTemplate,
     pub(crate) handler: Box<TemplateHandler>,
+}
+
+/// A skill file as `resources/read` returns it: text when it is UTF-8,
+/// otherwise Base64.
+fn skill_contents(uri: &str, mime: &Option<String>, bytes: &[u8]) -> ReadResourceResult {
+    let contents = match std::str::from_utf8(bytes) {
+        Ok(text) => ResourceContents::Text {
+            uri: uri.to_owned(),
+            mime_type: mime.clone(),
+            text: text.to_owned(),
+            meta: None,
+        },
+        Err(_) => ResourceContents::Blob {
+            uri: uri.to_owned(),
+            mime_type: mime.clone(),
+            blob: rusty_base64::encode_standard(bytes),
+            meta: None,
+        },
+    };
+    ReadResourceResult {
+        contents: vec![contents],
+        ..ReadResourceResult::default()
+    }
 }
 
 /// Why [`ServerBuilder::build`] refused.
@@ -260,6 +299,8 @@ pub struct Server {
     pub(crate) prompts: Vec<RegisteredPrompt>,
     pub(crate) prompt_source: Option<Box<dyn PromptSource>>,
     pub(crate) resources: Vec<RegisteredResource>,
+    /// Entries of the skills served (extension `io.modelcontextprotocol/skills`).
+    pub(crate) skills: Vec<Skill>,
     pub(crate) templates: Vec<RegisteredTemplate>,
     pub(crate) resource_source: Option<Box<dyn ResourceSource>>,
     pub(crate) completer: Option<Box<CompletionHandler>>,
@@ -296,6 +337,7 @@ impl Server {
             prompts: Vec::new(),
             prompt_source: None,
             resources: Vec::new(),
+            skills: Vec::new(),
             templates: Vec::new(),
             resource_source: None,
             completer: None,
@@ -312,6 +354,16 @@ impl Server {
             #[cfg(feature = "request-state")]
             max_input_rounds: DEFAULT_INPUT_ROUNDS,
         }
+    }
+
+    /// The `x-mcp-header` annotations of the registered tool `name`. Tools
+    /// from a [`ToolSource`] have none here: their headers are not checked.
+    #[cfg_attr(not(feature = "http"), allow(dead_code))]
+    pub(crate) fn header_params_of(&self, name: &str) -> &[HeaderParam] {
+        self.tools
+            .iter()
+            .find(|t| t.tool.name == name)
+            .map_or(&[], |t| t.header_params.as_slice())
     }
 
     /// Whether the server offers tools at all.
@@ -361,6 +413,7 @@ pub struct ServerBuilder {
     prompts: Vec<RegisteredPrompt>,
     prompt_source: Option<Box<dyn PromptSource>>,
     resources: Vec<RegisteredResource>,
+    skills: Vec<Skill>,
     templates: Vec<RegisteredTemplate>,
     resource_source: Option<Box<dyn ResourceSource>>,
     completer: Option<Box<CompletionHandler>>,
@@ -462,10 +515,10 @@ impl ServerBuilder {
             + Sync
             + 'static,
     ) -> Self {
-        self.tools.push(RegisteredTool {
+        self.tools.push(RegisteredTool::new(
             tool,
-            kind: ToolKind::Inline(Box::new(handler)),
-        });
+            ToolKind::Inline(Box::new(handler)),
+        ));
         self
     }
 
@@ -484,10 +537,8 @@ impl ServerBuilder {
             + Sync
             + 'static,
     ) -> Self {
-        self.tools.push(RegisteredTool {
-            tool,
-            kind: ToolKind::Task(Box::new(handler)),
-        });
+        self.tools
+            .push(RegisteredTool::new(tool, ToolKind::Task(Box::new(handler))));
         self
     }
 
@@ -567,6 +618,25 @@ impl ServerBuilder {
             resource,
             handler: Box::new(handler),
         });
+        self
+    }
+
+    /// Serve `skill` (extension `io.modelcontextprotocol/skills`): each of
+    /// its files becomes a resource under `skill://`, the server declares
+    /// the extension, and `skills/list` and `skills/get` return its entry. A
+    /// file URI that is already a resource fails `build` with
+    /// [`BuildError::DuplicateResource`].
+    #[must_use]
+    pub fn skill(mut self, skill: ServedSkill) -> Self {
+        for file in skill.files {
+            let ServedFile { resource, content } = file;
+            let mime = resource.mime_type.clone();
+            self.resources.push(RegisteredResource {
+                resource,
+                handler: Box::new(move |_ctx, read| Ok(skill_contents(&read.uri, &mime, &content))),
+            });
+        }
+        self.skills.push(skill.entry);
         self
     }
 
@@ -715,6 +785,7 @@ impl ServerBuilder {
             prompts: self.prompts,
             prompt_source: self.prompt_source,
             resources: self.resources,
+            skills: self.skills,
             templates: self.templates,
             resource_source: self.resource_source,
             completer: self.completer,

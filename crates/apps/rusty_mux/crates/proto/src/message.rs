@@ -346,6 +346,12 @@ impl Features {
     /// [`Message::BlockCall`], so the bit only says the server knows them.
     pub const TERMINAL_FIND: Self = Self(1 << 49);
 
+    /// Kitty image placements in the attach checkpoint (C53 S2, D396): where
+    /// each stored image sits on the block's grid, as the checkpoint's
+    /// trailing placements section. Without it a checkpoint carries none
+    /// and an image shows as its half-block cells.
+    pub const IMAGES: Self = Self(1 << 61);
+
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
@@ -464,6 +470,7 @@ const NAMES: &[(Features, &str)] = &[
     ),
     (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
     (Features::CLIENT_ACTIONS, "client actions"),
+    (Features::IMAGES, "image placements"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -502,6 +509,10 @@ pub enum Code {
     NotFound,
     /// The block's type has no method of the requested name.
     MethodNotFound,
+    /// A production limit (C23) refused the request: too many blocks or
+    /// sessions, or input faster than the server's rate. Trying again later,
+    /// or after something closes, may succeed.
+    LimitReached,
 }
 
 /// Who echoes typed characters on a block's terminal, read from its termios.
@@ -3387,6 +3398,7 @@ impl Code {
         match self {
             Self::NotFound => 1,
             Self::MethodNotFound => 2,
+            Self::LimitReached => 3,
         }
     }
 
@@ -3394,6 +3406,7 @@ impl Code {
         match value {
             1 => Some(Self::NotFound),
             2 => Some(Self::MethodNotFound),
+            3 => Some(Self::LimitReached),
             _ => None,
         }
     }

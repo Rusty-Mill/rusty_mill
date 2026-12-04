@@ -31,6 +31,7 @@ use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::{prompt, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
+use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 const STEP_WAIT: Duration = Duration::from_secs(120);
@@ -81,6 +82,13 @@ pub fn run(o: &Options) -> Result<String, String> {
                 o.claim
             )
         })?;
+    if seal::gated(&config, &card.domains) {
+        // The recompute's scratch lives under the state dir, which a fresh
+        // `--state` has not created yet (#2049 review).
+        std::fs::create_dir_all(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
+        let brief = seat.brief()?;
+        seal::admission(&seal_options(o), &config, &base, &brief)?;
+    }
     let limits = config.builders;
     let now = now_ms()?;
     let session = with_store(&o.state, |store| {
@@ -100,6 +108,18 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
+}
+
+/// The seal's view of the builder's flags: `task` is the real task.
+fn seal_options(o: &Options) -> seal::Options {
+    seal::Options {
+        bbp: o.bbp.clone(),
+        dir: o.dir.clone(),
+        task: o.task.clone(),
+        config: o.config.clone(),
+        repo: o.repo.clone(),
+        state: o.state.clone(),
+    }
 }
 
 /// Where one session's files live.
@@ -646,6 +666,9 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         },
         env,
         token: i.token.clone(),
+        // Gateway-only egress waits for the model route (#1412 S4):
+        // without it the CLI couldn't reach its model.
+        net: None,
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }

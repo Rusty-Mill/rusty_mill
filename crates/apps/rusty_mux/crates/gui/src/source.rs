@@ -59,7 +59,7 @@ use crate::keys::Keys;
 use crate::lease::{Ask as LeaseAsk, Lease};
 use crate::session::{Change, Model, StripKeys, local_host};
 use crate::tree::tree;
-use crate::workspace::{Port as WorkspacePort, Workspace};
+use crate::workspace::{Answers, Port as WorkspacePort, Workspace};
 
 /// What the GUI's control connection asks for: the TUI's set, plus names
 /// for the strip and who each client is, to count them, and block calls
@@ -487,7 +487,11 @@ impl MuxSource {
                     remote,
                     key,
                 });
-                let ws = Workspace::open(port, block.status, held, lost);
+                let answers = Answers {
+                    status: block.status,
+                    attributed: block.attributed,
+                };
+                let ws = Workspace::open(port, answers, held, lost);
                 let follow = Arc::downgrade(&ws);
                 let hook: Holding = Box::new(move |held, lost| {
                     if let Some(ws) = follow.upgrade() {
@@ -1684,6 +1688,9 @@ struct Block {
     /// (`WORKSPACE`), and, beyond them, the marks and stat (`WORKSPACE_STATUS`).
     workspace: bool,
     status: bool,
+    /// The tree may ask which block changed what (`WORKSPACE_ATTRIBUTION`,
+    /// unless `RUSTY_MUX_ATTRIBUTION=off`; gui-design D108).
+    attributed: bool,
     /// Told whether this client holds the lease, after each change to it,
     /// while an explorer tree is open on the block.
     holding: Follow,
@@ -1886,6 +1893,10 @@ impl Block {
                 .features
                 .contains(Features::BLOCK_CALL.union(Features::WORKSPACE)),
             status: opened.features.contains(Features::WORKSPACE_STATUS),
+            attributed: opened.features.contains(Features::WORKSPACE_ATTRIBUTION)
+                && rusty_mux_client::workspace::attribution_from(
+                    std::env::var_os("RUSTY_MUX_ATTRIBUTION").as_deref(),
+                ),
             holding: Follow::default(),
             listings: Mutex::new(HashMap::new()),
             clipboard: opened.features.contains(Features::CLIPBOARD),

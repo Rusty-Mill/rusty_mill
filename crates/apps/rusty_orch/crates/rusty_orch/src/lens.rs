@@ -19,21 +19,30 @@
 //! - [`why`]: `rusty_orch lens why`, one claim's `bbp why` history with the
 //!   lens job behind each evidence post (#599 §5, D216).
 //! - [`probes`]: the #708 alien lens's sandboxed probe runner (D96).
+//! - [`intent`]: `rusty_orch lens intent`, the #1456 Intent lens's suggested `affects`.
+//! - [`shadow`]: `rusty_orch lens shadow`, #596 Phase A's divergence report.
+//! - [`survey`]: the #1456 Survey lens's pass in `lens run`.
+//! - [`seal`]: `rusty_orch lens seal`, the #1456 seed-task seal and seed commit.
 //! - [`hunts`]: the #708 alien lens's pass in `lens run --alien` (D99).
 
 pub mod alien;
 pub mod assertions;
 pub mod bbp;
 pub mod breaker;
+pub mod calibrate;
 pub mod catalog;
 pub mod check;
 pub mod container;
 pub mod hunts;
+pub mod intent;
 pub mod lessons;
 pub mod probes;
 pub mod record;
 pub mod registry;
 pub mod remind_me;
 pub mod run;
+pub mod seal;
+pub mod shadow;
+pub mod survey;
 pub mod untested;
 pub mod why;
