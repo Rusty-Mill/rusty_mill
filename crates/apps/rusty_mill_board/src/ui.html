@@ -76,7 +76,6 @@ header.top{display:flex;align-items:center;gap:6px;padding:0 14px;min-height:52p
 #nav1{display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap;white-space:nowrap}
 #nav1:empty{display:none}
 .datef{display:flex;align-items:center;gap:6px;padding:6px 14px;background:var(--card);border-bottom:1px solid var(--line);font-size:13px;color:var(--mute)}
-.datef #q{min-width:14em;margin-right:8px}
 .datef select,.datef input{padding:3px 7px;font-size:13px}
 .datef .chip{border-radius:14px;padding:3px 10px;background:var(--ink);border-color:var(--ink);color:var(--card);font-size:13px}
 #nav1 .lbl{font-size:12px;font-weight:600;color:var(--mute);margin:0 2px 0 8px}
@@ -373,8 +372,7 @@ dialog h2{margin:0;font-size:18px}
   <button id="signout" type="button" class="icon" hidden title="Sign out" aria-label="sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
 </header>
 <nav id="nav1" aria-label="projects and agents"></nav>
-<form id="datef" class="datef" aria-label="search and date filter">
-  <input id="q" type="search" size="22" placeholder="Search: 1679, tag:x, by:name, in:ready" title="Words match title and tags. #1679 or 1679: card number. tag:x · by:agent · in:column · project:name · id:uuid-prefix. Terms combine (AND)." aria-label="search cards">
+<form id="datef" class="datef" aria-label="date filter">
   <select id="df-field" aria-label="date field"><option value="">Any date</option><option value="created">Created</option><option value="updated">Updated</option><option value="moved">Moved</option></select>
   <input id="df-from" type="date" aria-label="from date"><span aria-hidden="true">to</span><input id="df-to" type="date" aria-label="to date">
   <button id="df-clear" type="button" class="chip" hidden title="Clear the date filter" aria-label="clear date filter"></button>
@@ -411,25 +409,7 @@ const projects=()=>[...new Set(Object.values(repos).flat())];
 /* `default` is the Inbox: where a card that names no project lands (rusty_tick's Inbox list). Shown by that name only. */
 const INBOX="default",label=p=>p===INBOX?"Inbox":p;
 const statusShown=p=>p===sel.project||!statusSel||statusOf(p)===statusSel;
-const shown=k=>(!sel.project||k.project===sel.project)&&(!dateIds||dateIds.has(k.id))&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent)&&match(k);
-/* The search box: space-separated terms, all of which must match. `#42` or `42` is a card number; `tag:`, `by:` (claim holder),
-   `in:` (column id or label), `project:` and `id:` (id prefix) take a value; anything else is a word in the title or a tag.
-   Kept in the address (?q=) so a reload restores it. */
-let query="";
-function termTest(raw){
-  const t=raw.toLowerCase(),i=t.indexOf(":"),key=i>0?t.slice(0,i):"",v=t.slice(i+1);
-  const has=(x,y)=>String(x??"").toLowerCase().includes(y);
-  if(/^#?\d+$/.test(t))return k=>String(k.number??"")===t.replace("#","");
-  if(key==="tag")return k=>k.tags.some(g=>has(g,v));
-  if(key==="by"||key==="claim")return k=>has(k.claim,v);
-  if(key==="in"||key==="col")return k=>k.column===v||has(colLabel(k.column),v);
-  if(key==="project"||key==="proj")return k=>has(k.project,v)||has(label(k.project),v);
-  if(key==="id")return k=>k.id.startsWith(v);
-  return k=>has(k.title,t)||k.tags.some(g=>has(g,t));
-}
-let tests=[];
-const setQuery=q=>{query=q;tests=q.split(/\s+/).filter(Boolean).map(termTest)};
-const match=k=>tests.every(f=>f(k));
+const shown=k=>(!sel.project||k.project===sel.project)&&(!dateIds||dateIds.has(k.id))&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent);
 /* The date filter: a field (created, updated or moved) and a day range, kept in the address (?date=updated&from=2026-11-01&to=2026-11-25)
    so a reload restores it. The server decides (board_list's created_*, updated_*, moved_*: `moved` lives in its event log, not on the
    card), and only which cards match comes back; the board keeps reading every card once. `to` is the whole day, local time. */
@@ -1751,11 +1731,6 @@ async function loadMeta(){
   $("actor").onchange=()=>pref("actor",$("actor").value);$("role").onchange=()=>pref("role",$("role").value);
   $("gear").onclick=openSettings;
   dateFromUrl();
-  {const q=new URLSearchParams(location.search).get("q")||"";setQuery(q);$("q").value=q}
-  $("q").oninput=()=>{setQuery($("q").value);
-    const u=new URLSearchParams(location.search);if(query.trim())u.set("q",query);else u.delete("q");
-    try{history.replaceState(null,"",location.pathname+(u.toString()?"?"+u:""))}catch{}
-    render()};
   $("datef").onsubmit=e=>e.preventDefault();
   const dateEdit=()=>{const f=$("df-field").value;
     // Picking days with no field means "created": the likeliest meaning.
