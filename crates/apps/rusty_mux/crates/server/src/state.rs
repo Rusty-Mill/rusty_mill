@@ -191,6 +191,24 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The audit log under `config`'s state directory; `None` only when it is
+/// off or there is no state directory. A log that cannot be opened now is
+/// reported once and retried by later records.
+fn open_audit(config: &Config) -> Option<crate::audit::Audit> {
+    let dir = config
+        .state_dir
+        .as_ref()
+        .filter(|_| config.controls.audit)?;
+    let mut audit = crate::audit::Audit::new(&dir.join(crate::audit::DIR), crate::audit::MAX);
+    if let Err(e) = audit.start() {
+        eprintln!(
+            "rusty-mux-server: no audit log in {} yet, retrying on later events: {e}",
+            dir.display()
+        );
+    }
+    Some(audit)
+}
+
 /// Fresh randomness to pick a generated session name with.
 fn name_seed() -> u64 {
     let bytes = Uuid::new_v4();
@@ -581,6 +599,12 @@ pub(crate) struct State {
     /// Set by [`State::stop_on_request`]: the stop the server's own
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
+    /// The audit log (C23), in the state directory's `audit/`; `None` with
+    /// no state directory, or when [`Controls::audit`] is off (a log that
+    /// failed to open is still `Some` and retries).
+    audit: Option<crate::audit::Audit>,
+    /// Each client's input budget (C23), made at its first write.
+    buckets: HashMap<ClientId, crate::controls::Bucket>,
 }
 
 /// How long a UDP client outlives silence or an overflow: its lease for
@@ -611,6 +635,7 @@ impl State {
         if let Some(file) = &config.config_file {
             config.protected.path(file.clone());
         }
+        let audit = open_audit(&config);
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -647,6 +672,8 @@ impl State {
             account: None,
             shared: None,
             shutdown: None,
+            audit,
+            buckets: HashMap::new(),
         }))
     }
 
@@ -1234,6 +1261,7 @@ impl State {
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
+        self.buckets.remove(&client);
         self.forget_keys(client);
         if let Err(err) = self.mux.disconnect(client) {
             eprintln!("rusty-mux-server: model out of step on disconnect: {err}");
@@ -1333,6 +1361,9 @@ impl State {
         };
         match message {
             M::CreateSession { req, name } => {
+                if let Err(refusal) = self.check_session_limit(client) {
+                    return (req, Err(refusal));
+                }
                 let result = match name.is_empty() && self.has(client, Features::SESSION_NAMES) {
                     true => self.mux.create_generated_session(name_seed()),
                     false => self.mux.create_session(name),
@@ -2271,6 +2302,7 @@ impl State {
                 let live = rt.live()?;
                 let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
                 let report = self.reporting(client, block)?;
+                self.check_input_rate(client, data.len())?;
                 return Ok(Outcome::Write(PtyWrite {
                     pty,
                     revoke,
@@ -2507,6 +2539,180 @@ impl State {
         self.mux.set_creator(session, principal)
     }
 
+    /// `client`'s principal as the audit log names it.
+    fn who(&self, client: ClientId) -> String {
+        self.mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_owned())
+    }
+
+    /// Writes one audit entry, if the log is on.
+    fn audit(&mut self, event: &str, fields: &[(&str, &dyn std::fmt::Display)]) {
+        if let Some(audit) = &mut self.audit {
+            audit.record(now_ms(), event, fields);
+        }
+    }
+
+    /// Audits the security-relevant events: who connected, attached, took a
+    /// connection over, held a lease, was granted or shared, opened a block.
+    fn audit_event(&mut self, event: &Event) {
+        if self.audit.is_none() {
+            return;
+        }
+        let until = |u: &Option<u64>| u.map_or_else(String::new, |u| u.to_string());
+        let holder = |holder: Option<ClientId>| holder.map_or_else(String::new, |c| c.to_string());
+        match event {
+            Event::ClientConnected { client, principal } => {
+                let who = principal.as_ref().map_or("", |p| p.id());
+                self.audit("connect", &[("client", client), ("principal", &who)]);
+            }
+            Event::ClientDisconnected { client } => self.audit("disconnect", &[("client", client)]),
+            Event::ClientConnectionChanged {
+                client,
+                principal,
+                transport,
+            } => self.audit(
+                "takeover",
+                &[
+                    ("client", client),
+                    ("principal", &principal.id()),
+                    ("transport", &format!("{transport:?}")),
+                ],
+            ),
+            Event::Attached { client, block } | Event::Detached { client, block } => {
+                let name = if matches!(event, Event::Attached { .. }) {
+                    "attach"
+                } else {
+                    "detach"
+                };
+                let who = self.who(*client);
+                self.audit(
+                    name,
+                    &[("client", client), ("principal", &who), ("block", block)],
+                );
+            }
+            Event::LeaseChanged { block, holder: h } => {
+                let who = h.map_or_else(String::new, |c| self.who(c));
+                self.audit(
+                    "lease",
+                    &[
+                        ("block", block),
+                        ("holder", &holder(*h)),
+                        ("principal", &who),
+                    ],
+                );
+            }
+            Event::GrantChanged {
+                block,
+                client,
+                until: u,
+            } => {
+                let name = if u.is_some() { "grant" } else { "grant-end" };
+                self.audit(
+                    name,
+                    &[("block", block), ("client", client), ("until", &until(u))],
+                );
+            }
+            Event::ShareChanged {
+                session,
+                client,
+                until: u,
+            } => {
+                let name = if u.is_some() { "share" } else { "share-end" };
+                self.audit(
+                    name,
+                    &[
+                        ("session", session),
+                        ("client", client),
+                        ("until", &until(u)),
+                    ],
+                );
+            }
+            Event::BlockCreated { block, .. } => {
+                let owner = self
+                    .mux
+                    .block(*block)
+                    .and_then(|b| b.owner())
+                    .and_then(|o| o.client());
+                self.audit("block-open", &[("block", block), ("owner", &holder(owner))]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Records a refusal by a production limit and returns it as the failure.
+    fn limited(&mut self, client: ClientId, limit: crate::controls::Limit) -> Refusal {
+        let who = self.who(client);
+        self.audit(
+            "limit",
+            &[
+                ("client", &client),
+                ("principal", &who),
+                ("limit", &limit.what),
+            ],
+        );
+        limit.into()
+    }
+
+    /// Whether `client`'s principal may start another session (C23).
+    fn check_session_limit(&mut self, client: ClientId) -> Result<(), Refusal> {
+        let me = self.mux.client(client).map(|c| c.principal().clone());
+        let mine = self
+            .mux
+            .sessions()
+            .filter(|s| s.creator().is_some() && s.creator() == me.as_ref())
+            .count();
+        let all = self.mux.sessions().count();
+        let checked = self.config.controls.check_session(all, mine);
+        checked.map_err(|limit| self.limited(client, limit))
+    }
+
+    /// Whether `session` may take another block (C23): the server's total,
+    /// and the quota of the principal that created `session`, whose count
+    /// the new block raises whoever asks (a guest in another's session
+    /// spends the session owner's share, not a share of its own).
+    fn check_block_limit(
+        &mut self,
+        client: ClientId,
+        session: rusty_mux_core::SessionId,
+    ) -> Result<(), Refusal> {
+        let me = self.mux.session(session).and_then(|s| s.creator().cloned());
+        let mine = self
+            .blocks
+            .keys()
+            .filter_map(|b| self.mux.block(*b))
+            .filter_map(|b| self.mux.window(b.window()))
+            .filter_map(|w| self.mux.session(w.session()))
+            .filter(|s| s.creator().is_some() && s.creator() == me.as_ref())
+            .count();
+        let checked = self.config.controls.check_block(self.blocks.len(), mine);
+        checked.map_err(|limit| self.limited(client, limit))
+    }
+
+    /// Spends `bytes` of `client`'s input budget (C23), or refuses with how
+    /// long to wait.
+    fn check_input_rate(&mut self, client: ClientId, bytes: usize) -> Result<(), Refusal> {
+        let (now, controls) = (Instant::now(), self.config.controls);
+        let bucket = self
+            .buckets
+            .entry(client)
+            .or_insert_with(|| crate::controls::Bucket::new(&controls, now));
+        let Err(wait) = bucket.take(&controls, now, bytes) else {
+            return Ok(());
+        };
+        let limit = crate::controls::Limit {
+            what: "input-rate",
+            max: controls.input_rate,
+        };
+        let mut refusal = self.limited(client, limit);
+        refusal.reason = format!(
+            "{} bytes/s; try again in {} ms",
+            refusal.reason,
+            wait.as_millis() + 1
+        );
+        Err(refusal)
+    }
+
     /// Ends `target`'s connection for `client`, as the budget does a slow
     /// client's. A client cannot end its own, since its reply would be lost
     /// with the connection, nor an owner's (C46). Otherwise the server's
@@ -2696,12 +2902,13 @@ impl State {
             return Err(String::from("the server is stopping").into());
         }
         validate_size(size)?;
-        let config = launched(&self.config, launch)?;
         let session = self
             .mux
             .window(window)
             .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
             .session();
+        self.check_block_limit(client, session)?;
+        let config = launched(&self.config, launch)?;
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
         // The program starts in the very directory the workspace holds: the
@@ -2760,10 +2967,9 @@ impl State {
         if launch.own {
             in_step("own", self.mux.own(client, block, launch.input));
         }
-        let (grid, parser) = fresh_screen(
-            crate::checkpoint::grid(size),
-            self.config.grapheme_clustering,
-        );
+        let mut grid = crate::checkpoint::grid(size);
+        grid.set_scrollback_max(self.config.controls.scrollback_lines());
+        let (grid, parser) = fresh_screen(grid, self.config.grapheme_clustering);
         let mut rt = rt.screened(shared, grid, parser);
         rt.hold = launch.hold;
         rt.launched = true;
@@ -3098,9 +3304,13 @@ impl State {
         }
         validate_size(size)?;
         let dir = self.archive_dir(client, WHAT)?;
-        self.mux
+        let session = self
+            .mux
             .window(window)
-            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?;
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
+            .session();
+        // A replay holds a block like any other (C23).
+        self.check_block_limit(client, session)?;
         let record = archive::show(&dir, id).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
             _ => format!("{WHAT}: reading the record: {e}"),
@@ -3180,6 +3390,7 @@ impl State {
             .live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
+        self.check_input_rate(client, data.len())?;
         self.check_echo(block);
         let key = self.echoes(client).then_some((block, req));
         Ok(Outcome::Write(PtyWrite {
@@ -3822,6 +4033,7 @@ impl State {
                 return;
             }
             for event in events {
+                self.audit_event(&event);
                 if let Event::BlockClosed { block } = event {
                     // Its program may have hung up, or its spool failed, first.
                     if let Some(rt) = self.blocks.remove(&block) {
@@ -4063,6 +4275,15 @@ impl From<rusty_mux_core::Error> for Refusal {
         Self {
             reason: err.to_string(),
             code,
+        }
+    }
+}
+
+impl From<crate::controls::Limit> for Refusal {
+    fn from(limit: crate::controls::Limit) -> Self {
+        Self {
+            reason: limit.to_string(),
+            code: Some(Code::LimitReached),
         }
     }
 }
@@ -4378,6 +4599,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4410,6 +4632,7 @@ mod regression {
                 state_dir: None,
                 protected: Default::default(),
                 git_bases: Default::default(),
+                controls: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -4622,6 +4845,7 @@ mod regression {
                 git_bases: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
+                controls: Default::default(),
             };
             let first = State::shared(config(), None);
             first.borrow_mut().restore(&first);
@@ -4687,6 +4911,43 @@ mod regression {
             );
             let replayed = state.archive_replay(account, window, size, "000000000002-bbbbbbbb");
             assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A replay holds a block, so it meets the same block limit (C23).
+    #[test]
+    fn a_replay_meets_the_block_limit() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let dir =
+                std::env::temp_dir().join(format!("rusty-mux-replay-limit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            state.store = Some(Store::open(dir.clone()).expect("store"));
+            let record = archive::Record {
+                id: "000000000001-aaaaaaaa",
+                when: 1,
+                exit: "code:0",
+                card: "",
+                label: "",
+                why: "",
+                by: "",
+                block: "",
+                program: "sh",
+                sensitive: false,
+            };
+            archive::write(&dir, &record, "REPLAYED").expect("record");
+            state.config.controls.blocks = 1;
+            let window = state.mux.block(block).expect("block").window();
+            let size = Size::new(80, 24).expect("size");
+            let refused = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(refused.is_err(), "one block already fills the limit");
+            assert_eq!(state.blocks.len(), 1, "nothing was added");
+            state.config.controls.blocks = 2;
+            let allowed = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(matches!(allowed, Ok(Outcome::Done(Some(_)))));
             drop(state);
             let _ = std::fs::remove_dir_all(&dir);
         });
@@ -5268,6 +5529,7 @@ mod regression {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -5613,6 +5875,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

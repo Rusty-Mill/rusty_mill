@@ -307,7 +307,15 @@ fn block_calls_are_checked_against_the_catalog() {
 
 #[test]
 fn an_oversized_listing_is_refused_and_the_connection_kept() {
-    let path = start_server();
+    // A server with no session limit, to hold enough of them (C23).
+    let path = common::start_server_with(rusty_mux_server::Config {
+        controls: rusty_mux_server::Controls {
+            sessions: 0,
+            sessions_per_principal: 0,
+            ..Default::default()
+        },
+        ..common::shell()
+    });
     let mut client = Client::connect_with(&path, INSPECT, None);
     // Names are short, but enough sessions exceed the bound on one reply
     // (4 MiB); the requests are sent at once, then confirmed by a sync.
