@@ -558,6 +558,12 @@ pub enum Act {
     Stack { key: u64, top: bool },
 }
 
+/// The names of the actions a window runs when asked (mux C44): the
+/// palette's commands, in kebab case.
+pub fn action_names() -> Vec<&'static str> {
+    super::palette::Cmd::ALL.iter().map(|c| c.name()).collect()
+}
+
 /// The source's way into a running window, from any thread. Each call is
 /// `false` once the window is gone.
 #[derive(Clone)]
@@ -631,6 +637,13 @@ impl Remote {
     /// while a confirm, the palette or a link prompt is open.
     pub fn shown(&self, key: u64, by: String) -> bool {
         self.0.send_event(UserEvent::Shown(key, by)).is_ok()
+    }
+
+    /// Another client asked this window to run the action `name` (mux
+    /// C44), one of [`action_names`]. It runs as the palette row of that
+    /// name would, and not at all while the row is off or a dialog is open.
+    pub fn run_action(&self, name: String) -> bool {
+        self.0.send_event(UserEvent::RunAction(name)).is_ok()
     }
 
     /// Show `session` on the top strip.

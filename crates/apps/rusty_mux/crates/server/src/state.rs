@@ -141,6 +141,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::PORT_FORWARD)
     .union(Features::ARCHIVE)
     .union(Features::ARCHIVE_REPLAY)
+    .union(Features::CLIENT_ACTIONS)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -155,6 +156,11 @@ const CLIPBOARD_WAIT: Duration = Duration::from_secs(30);
 /// (C64): a client can't flood the windows of its account.
 const SHOW_LIMIT: usize = 4;
 const SHOW_PERIOD: Duration = Duration::from_secs(1);
+
+/// The most actions one client may tell the server (C44), and the longest
+/// name of one.
+const ACTIONS_MAX: usize = 128;
+const ACTION_NAME_MAX: usize = 64;
 
 /// Offered on Linux only: signal and release (C76) act on a Unix process
 /// group, and orch, their one client, runs there; the tailscale status
@@ -553,6 +559,8 @@ pub(crate) struct State {
     /// When each client last asked a window to show a session, within
     /// [`SHOW_PERIOD`] (C64).
     shows: HashMap<ClientId, Vec<Instant>>,
+    /// The actions each client told the server (C44), in its order.
+    actions: HashMap<ClientId, Vec<String>>,
     /// Each `TAKEOVER` client's tokens.
     tokens: HashMap<ClientId, Tokens>,
     /// Clients whose connection ended within [`ORPHAN_GRACE`], each with
@@ -648,6 +656,7 @@ impl State {
             forwards: Forwards::default(),
             reads: HashMap::new(),
             shows: HashMap::new(),
+            actions: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
             history: History::new(Uuid::new_v4(), HISTORY),
@@ -1261,6 +1270,7 @@ impl State {
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
+        self.actions.remove(&client);
         self.buckets.remove(&client);
         self.forget_keys(client);
         if let Err(err) = self.mux.disconnect(client) {
@@ -1733,6 +1743,28 @@ impl State {
                 self.require(client, Features::SHOW_SESSION, "show-session")
                     .and_then(|()| self.show_session(client, session, to)),
             ),
+            M::SetActions { req, actions } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "set-actions")
+                    .and_then(|()| self.set_actions(client, actions)),
+            ),
+            M::ListActions {
+                req,
+                client: target,
+            } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "client-actions")
+                    .and_then(|()| self.list_actions(client, req, target)),
+            ),
+            M::RunAction {
+                req,
+                client: target,
+                action,
+            } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "run-client-action")
+                    .and_then(|()| self.run_action(client, target, action)),
+            ),
             M::OpenDatagram { req } => (
                 req,
                 self.require(client, Features::DATAGRAM, "a datagram association")
@@ -1859,12 +1891,7 @@ impl State {
         if self.mux.session(session).is_none() {
             return Err(Error::UnknownSession(session).into());
         }
-        let asked = self.shows.entry(client).or_default();
-        asked.retain(|at| at.elapsed() < SHOW_PERIOD);
-        if asked.len() >= SHOW_LIMIT {
-            return Err(format!("at most {SHOW_LIMIT} show-session requests a second").into());
-        }
-        asked.push(Instant::now());
+        self.within_rate(client, "show-session")?;
         let same = |this: &Self, id: ClientId| {
             id != client
                 && this.has(id, Features::SHOW_SESSION)
@@ -1897,6 +1924,104 @@ impl State {
                 );
             }
         }
+        Ok(Outcome::Done(None))
+    }
+
+    /// Counts one more request of `client` that asks another window to do
+    /// something, refused past [`SHOW_LIMIT`] in [`SHOW_PERIOD`].
+    fn within_rate(&mut self, client: ClientId, what: &str) -> Result<(), Refusal> {
+        let asked = self.shows.entry(client).or_default();
+        asked.retain(|at| at.elapsed() < SHOW_PERIOD);
+        if asked.len() >= SHOW_LIMIT {
+            return Err(format!("at most {SHOW_LIMIT} {what} requests a second").into());
+        }
+        asked.push(Instant::now());
+        Ok(())
+    }
+
+    /// Stores the actions `client` can run (C44), replacing the last.
+    fn set_actions(&mut self, client: ClientId, actions: Vec<String>) -> Result<Outcome, Refusal> {
+        let valid = |name: &String| {
+            !name.is_empty()
+                && name.len() <= ACTION_NAME_MAX
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if actions.len() > ACTIONS_MAX || !actions.iter().all(valid) {
+            return Err(format!(
+                "set-actions: at most {ACTIONS_MAX} names of 1 to {ACTION_NAME_MAX} bytes                  of a-z, 0-9 and -"
+            )
+            .into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        if !actions.iter().all(|name| seen.insert(name)) {
+            return Err("set-actions: a name is given twice".into());
+        }
+        self.actions.insert(client, actions);
+        Ok(Outcome::Done(None))
+    }
+
+    /// Whether `asker` may list and run `target`'s actions (C44): its own
+    /// principal's clients, or any when `asker` is the server's own account.
+    /// Unlike a disconnect, a session's creator gains nothing.
+    fn may_ask_actions(&self, asker: ClientId, target: ClientId) -> bool {
+        let (Some(asker), Some(other)) = (self.mux.client(asker), self.mux.client(target)) else {
+            return false;
+        };
+        let asker = asker.principal().id();
+        other.principal().id() == asker || self.account.as_ref().is_some_and(|a| a.id() == asker)
+    }
+
+    /// The actions `target` told, as one name a line (C44).
+    fn list_actions(
+        &self,
+        client: ClientId,
+        req: u64,
+        target: ClientId,
+    ) -> Result<Outcome, Refusal> {
+        if !self.may_ask_actions(client, target) {
+            return Err("client-actions: that client is another account's, or gone".into());
+        }
+        let text = self.actions.get(&target).map_or_else(String::new, |names| {
+            names.join(
+                "
+",
+            )
+        });
+        reply("client-actions", &[Message::Text { req, text }])
+    }
+
+    /// Asks `target` to run `action`, one it told (C44). Done once sent.
+    fn run_action(
+        &mut self,
+        client: ClientId,
+        target: ClientId,
+        action: String,
+    ) -> Result<Outcome, Refusal> {
+        if client == target {
+            return Err("run-client-action: a client can't ask itself".into());
+        }
+        if !self.may_ask_actions(client, target) || !self.has(target, Features::CLIENT_ACTIONS) {
+            return Err("run-client-action: that client is another account's,                         can't run actions, or is gone"
+                .into());
+        }
+        if !self
+            .actions
+            .get(&target)
+            .is_some_and(|names| names.contains(&action))
+        {
+            return Err(format!("run-client-action: that client has no action `{action}`").into());
+        }
+        self.within_rate(client, "run-client-action")?;
+        let ready = self
+            .clients
+            .get(&target)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT);
+        if !ready {
+            return Err("run-client-action: that client is not keeping up".into());
+        }
+        self.send(target, &Message::ActionRun { action, by: client });
         Ok(Outcome::Done(None))
     }
 
@@ -4913,6 +5038,66 @@ mod regression {
             assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
             drop(state);
             let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A client's actions are listed and run by its own principal, and by
+    /// the server's own account, never by another account (C44).
+    #[test]
+    fn client_actions_stay_with_their_principal_and_the_owner() {
+        runtime().block_on(async {
+            let (shared, _asker, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let features = Features::CHECKPOINT_V6.union(Features::CLIENT_ACTIONS);
+            let other = || Principal::unix(1001, Some("other".into())).unwrap();
+            let mut inboxes = Vec::new();
+            let mut join = |state: &mut State, who: Principal| {
+                let (out, inbox, _) = outbox();
+                inboxes.push(inbox);
+                state.connect(out, who, Transport::Socket, features, None, None)
+            };
+            let window = join(&mut state, other());
+            let same = join(&mut state, other());
+            let stranger = join(
+                &mut state,
+                Principal::unix(1002, Some("third".into())).unwrap(),
+            );
+            let owner = join(&mut state, test_owner());
+            for id in [window, same, stranger, owner] {
+                state.features.insert(id, features);
+            }
+            state.serve_as(test_owner());
+            let told = vec!["zoom".to_owned(), "open-switcher".to_owned()];
+            assert!(state.set_actions(window, told).is_ok());
+            assert!(state.set_actions(window, vec!["Bad Name".into()]).is_err());
+            assert!(
+                state
+                    .set_actions(window, vec!["a".into(), "a".into()])
+                    .is_err()
+            );
+
+            let queued = |state: &State, id: ClientId| state.clients[&id].queued();
+            let before = queued(&state, window);
+            // Its own principal, and the server's account, may.
+            assert!(state.list_actions(same, 1, window).is_ok());
+            assert!(state.list_actions(owner, 1, window).is_ok());
+            assert!(state.run_action(same, window, "zoom".into()).is_ok());
+            assert!(
+                state
+                    .run_action(owner, window, "open-switcher".into())
+                    .is_ok()
+            );
+            assert!(queued(&state, window) > before, "it was not asked");
+            // Another account may not, and nothing is sent.
+            let before = queued(&state, window);
+            assert!(state.list_actions(stranger, 1, window).is_err());
+            assert!(state.run_action(stranger, window, "zoom".into()).is_err());
+            assert_eq!(queued(&state, window), before);
+            // An action it never told, itself, and a client that is gone.
+            assert!(state.run_action(same, window, "close".into()).is_err());
+            assert!(state.run_action(window, window, "zoom".into()).is_err());
+            state.drop_client(window);
+            assert!(state.run_action(same, window, "zoom".into()).is_err());
         });
     }
 
