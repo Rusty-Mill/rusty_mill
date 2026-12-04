@@ -13,7 +13,7 @@ use rusty_json::{Map, Value};
 pub(crate) const MAX_DIALOG: usize = 500_000;
 
 /// The header fields copied into the capture's metadata, in order.
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
     "id",
     "when",
     "exit",
@@ -22,6 +22,7 @@ const FIELDS: [&str; 9] = [
     "label",
     "why",
     "by",
+    "block",
     "program",
 ];
 
@@ -190,6 +191,7 @@ mod tests {
         assert!(summary.contains("2025-12-04T16:00:00Z"), "{summary}");
         assert!(summary.contains("ended code:1, label failed"), "{summary}");
         assert_eq!(c["metadata"]["archive_card"], Value::from("lel/7/1"));
+        assert_eq!(c["metadata"]["archive_block"], Value::from("b"));
         assert_eq!(c["metadata"]["archive_sensitive"], Value::Bool(false));
         assert_eq!(
             c["metadata"]["occurred_at"],
