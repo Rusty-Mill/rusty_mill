@@ -420,7 +420,8 @@ const matchTerm=(k,t)=>{
     if(f==="tag")return k.tags.some(g=>g.toLowerCase().includes(v));
     if(f==="by")return (k.claim||"").toLowerCase().includes(v);
     return k.column===v||colLabel(k.column).toLowerCase().includes(v)}
-  if(/^#?\d+$/.test(t)&&String(k.number??"")===t.replace("#",""))return true;
+  if(/^#\d+$/.test(t))return String(k.number??"")===t.slice(1);   // `#12` is the number only
+  if(/^\d+$/.test(t)&&String(k.number??"")===t)return true;   // a bare `12` is the number or a word
   return k.title.toLowerCase().includes(t)||k.tags.some(g=>g.toLowerCase().includes(t));
 };
 const matches=k=>{const ts=query.toLowerCase().split(/\s+/).filter(Boolean);return ts.every(t=>matchTerm(k,t))};

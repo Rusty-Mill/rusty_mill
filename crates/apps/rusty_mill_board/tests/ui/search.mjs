@@ -15,6 +15,7 @@ const api = async (op, args = {}) => {
 };
 const a = (await api("card_add", { title: "alpha widget", tags: ["red"] })).card;
 await api("card_add", { title: "beta gadget", tags: ["blue"] });
+await api("card_add", { title: `refs #${a.number} and version ${a.number}` });
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM ?? "/opt/pw-browsers/chromium" });
 const page = await browser.newPage({ viewport: { width: 1300, height: 900 } });
@@ -25,11 +26,11 @@ await page.waitForSelector(".card");
 const titles = async () => (await page.locator(".card b").allInnerTexts()).map((t) => t.replace(/^#\d+ /, "")).sort();
 const search = async (q) => { await page.fill("#q", q); await page.waitForTimeout(150); return titles(); };
 
-check((await titles()).length === 2, "no query: both cards show");
+check((await titles()).length === 3, "no query: all cards show");
 check((await search("widget")).join() === "alpha widget", "a word matches the title");
 check((await search("tag:blue")).join() === "beta gadget", "tag: matches a tag");
-check((await search(`#${a.number}`)).join() === "alpha widget", "#N matches the number");
-check((await search(String(a.number))).join() === "alpha widget", "a bare number matches the number");
+check((await search(`#${a.number}`)).join() === "alpha widget", "#N matches the number only, not a title that mentions it");
+check((await search(String(a.number))).length === 2, "a bare number matches the number and title text");
 check((await search("alpha gadget")).length === 0, "every term must match");
 check((await search("by:nobody")).length === 0, "by: with no holder shows nothing");
 check((await search("in:nowhere")).length === 0, "in: an unknown column shows nothing");
@@ -38,7 +39,7 @@ check(new URL(page.url()).searchParams.get("q") === "gadget", "the address keeps
 await page.reload();
 await page.waitForSelector(".card");
 check((await page.inputValue("#q")) === "gadget" && (await titles()).join() === "beta gadget", "a reload restores it");
-check((await search("")).length === 2, "clearing shows all");
+check((await search("")).length === 3, "clearing shows all");
 // The roadmap lanes follow the search (a project must be chosen for lanes to show).
 await page.click("#view");
 await page.waitForTimeout(500);
