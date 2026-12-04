@@ -3369,6 +3369,49 @@ mod tests {
     }
 
     #[test]
+    fn a_window_holds_when_commit_order_is_not_time_order() {
+        use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
+        static NOW: AtomicI64 = AtomicI64::new(0);
+        let board: Shared =
+            Board::with_clock(Box::new(MemStore::default()), Roles::default(), || {
+                NOW.load(SeqCst)
+            });
+        let human = ident("nano", "human");
+        // Commit order 1..=4 with times 1000, 3000, 2000 (the clock stepped back), 4000.
+        for (t, at) in [("a", 1000), ("b", 3000), ("c", 2000), ("d", 4000)] {
+            NOW.store(at, SeqCst);
+            call_as(&board, Some(&human), "card_add", json!({"title": t})).expect("add");
+        }
+        let ev = |args: Value| call_as(&board, Some(&human), "board_events", args).expect("events");
+        let times = |v: &Value| -> Vec<i64> {
+            v["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .map(|e| e["at_ms"].as_i64().expect("at_ms"))
+                .collect()
+        };
+        // `until` must not end the scan at the 3000 event: the 2000 one after it is inside.
+        assert_eq!(times(&ev(json!({"until": "2500"}))), [1000, 2000]);
+        assert_eq!(
+            times(&ev(json!({"since": "2000", "until": "4000"}))),
+            [3000, 2000]
+        );
+        assert_eq!(times(&ev(json!({"since": "2000"}))), [3000, 2000, 4000]);
+        // The limit counts matches, and the cursor is the last match returned.
+        let page = ev(json!({"since": "2000", "limit": 2}));
+        assert_eq!(times(&page), [3000, 2000]);
+        let rest = ev(json!({"since": "2000", "after": page["cursor"]}));
+        assert_eq!(times(&rest), [4000]);
+        // Past the end of the log: empty, cursor kept.
+        let none = ev(json!({"until": "500", "after": page["cursor"]}));
+        assert_eq!(
+            (times(&none).len(), none["cursor"].clone()),
+            (0, page["cursor"].clone())
+        );
+    }
+
+    #[test]
     fn an_age_or_time_parses_to_unix_ms() {
         let now = 10_000_000;
         assert_eq!(instant_ms("2d", now).ok(), Some(now - 172_800_000));

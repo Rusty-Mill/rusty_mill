@@ -1663,9 +1663,10 @@ impl<S: Store> Board<S> {
         self.store.events_since(after, limit)
     }
 
-    /// Events after `after` whose time is in `[since_ms, until_ms)` (either bound open), oldest
-    /// first, at most `limit`. The log is in commit order, so the scan stops at the first
-    /// event at or past `until_ms`.
+    /// Events after `after` whose time is in `[since_ms, until_ms)` (either bound open), in
+    /// commit order, at most `limit`. Commit order is not time order (the clock can step back,
+    /// and stores stamp events as they are written), so every event after `after` is tested;
+    /// the scan ends only when `limit` events match or the log does.
     ///
     /// # Errors
     /// On storage failure.
@@ -1684,14 +1685,13 @@ impl<S: Store> Board<S> {
                 break;
             };
             let full = page.len() == PAGE;
-            for e in page {
-                if until_ms.is_some_and(|u| e.at_ms >= u) {
-                    return Ok(out);
-                }
-                if since_ms.is_none_or(|s| e.at_ms >= s) && out.len() < limit {
-                    out.push(e);
-                }
-            }
+            let room = limit - out.len();
+            out.extend(
+                page.into_iter()
+                    .filter(|e| since_ms.is_none_or(|s| e.at_ms >= s))
+                    .filter(|e| until_ms.is_none_or(|u| e.at_ms < u))
+                    .take(room),
+            );
             if !full {
                 break;
             }
