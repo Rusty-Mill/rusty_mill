@@ -1,0 +1,8 @@
+---
+category: Added
+changelog: Mill Board UI gets a search box (number, words, tag:, by:, in:) that narrows every view.
+---
+## 2026-12-04 - Mill Board search box
+
+- **Added:** a search box beside the date filter. Space-separated terms all must match: `#12` or `12` (card number), plain words (title, tags), `tag:x`, `by:agent` (claim holder), `in:column` (id or label). It narrows the board, roadmap, archive and metrics views and is kept in the address as `?q=` (card #1682; `tests/ui/search.mjs`).
+- **Known limitations:** the board reads card summaries, so descriptions are not searched.
