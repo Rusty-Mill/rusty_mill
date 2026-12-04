@@ -207,13 +207,13 @@ impl Pairing {
         &self,
         work: impl FnOnce(&Path, State) -> Result<State, Failure> + Send + 'static,
     ) -> Result<(), Denied> {
-        let (state, redo) = {
+        let redo = {
             let mut inner = self.inner.borrow_mut();
             if inner.busy {
                 return Err(Denied::Busy);
             }
             inner.busy = true;
-            (inner.state.clone(), inner.unconfirmed)
+            inner.unconfirmed
         };
         let file = self.file.clone();
         let done = off(move || -> (Option<State>, Result<State, Failure>) {
@@ -221,14 +221,13 @@ impl Pairing {
                 Ok(lock) => lock,
                 Err(_) => return (None, Err(Failure::Locked)),
             };
-            let base = if redo {
-                let synced = pairing::sync(&file).and_then(|()| read_state(&file));
-                match synced {
-                    Ok((state, _)) => state,
-                    Err(err) => return (None, Err(Failure::Io(err))),
-                }
-            } else {
-                state
+            // The file as it is now, under the lock: `ctl` may have edited it
+            // since the last step, and a stale snapshot must not replace that.
+            let synced =
+                if redo { pairing::sync(&file) } else { Ok(()) }.and_then(|()| read_state(&file));
+            let base = match synced {
+                Ok((state, _)) => state,
+                Err(err) => return (None, Err(Failure::Io(err))),
             };
             // `base` is the file as it is; a refusal keeps it.
             let result = work(&file, base.clone());

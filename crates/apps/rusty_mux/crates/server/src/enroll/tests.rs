@@ -244,3 +244,24 @@ fn a_missing_file_is_empty_and_a_bad_one_is_an_error() {
     std::fs::write(&bad, "garbage\n").expect("write");
     run(async { assert!(Pairing::open(bad.clone()).await.is_err()) });
 }
+
+#[test]
+fn a_redemption_keeps_what_ctl_wrote_since_the_last_step() {
+    let file = scratch(1);
+    run(async {
+        let p = open(&file).await;
+        // `ctl pair` makes a second token after the server read the file.
+        let mut state = on_disk(&file);
+        state
+            .add("late", &token(5), CAROL, super::now(), 3600)
+            .expect("add");
+        pairing::save(&file, &state.text()).expect("save");
+        assert_eq!(p.redeem(SOURCE, token(1), CAROL.into()).await, Ok(()));
+    });
+    let state = on_disk(&file);
+    assert_eq!(
+        state.pending().map(|(n, _)| n).collect::<Vec<_>>(),
+        ["late"]
+    );
+    assert_eq!(state.paired().count(), 1);
+}

@@ -385,11 +385,14 @@ pub(crate) async fn accept_tailnet(
                     let Some(pairing) = enroll else {
                         return eprintln!("rusty-mux-server: tailnet: refusing {}", principal.id());
                     };
-                    if !pair(&pairing, &mut stream, peer, &principal).await {
-                        return;
-                    }
+                    let paired = pair(&pairing, &mut stream, peer, &principal).await;
+                    // What is now durable is in force, whether or not this
+                    // token redeemed (a recovered state may name the peer).
                     allow.borrow_mut().set_paired(pairing.paired());
                     guests.set_paired(pairing.paired());
+                    if !paired || !allow.borrow().names(&principal) {
+                        return;
+                    }
                     principal
                 }
                 Err(err) => return eprintln!("rusty-mux-server: tailnet: {peer}: {err}"),
@@ -641,9 +644,9 @@ pub async fn serve_shared(
             }
             guests.revoke_unlisted(&fresh);
             *allow.borrow_mut() = fresh;
-            let result = result
-                .and(paired)
-                .and_then(|()| reload_tokens(&tokens, &guests, &protected));
+            // The TLS tokens reload whatever the other two did.
+            let tls = reload_tokens(&tokens, &guests, &protected);
+            let result = result.and(paired).and(tls);
             let _ = answer.send(result);
         }
         std::future::pending::<()>().await;
