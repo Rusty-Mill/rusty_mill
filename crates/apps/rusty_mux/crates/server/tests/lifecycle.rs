@@ -23,6 +23,7 @@ fn config(program: &str, args: &[&str]) -> Config {
         protected: Default::default(),
         git_bases: Default::default(),
         park_after: None,
+        controls: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     }

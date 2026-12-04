@@ -124,6 +124,19 @@ fn an_older_save_never_overwrites_a_newer_one() {
 }
 
 #[test]
+fn set_aside_leaves_the_audit_log_in_place() {
+    let store = Scratch::new("aside-audit");
+    let audit = store.0.dir.join(crate::audit::DIR);
+    fs::create_dir_all(&audit).unwrap();
+    let held = fs::File::create(audit.join("audit.log")).unwrap();
+    let aside = store.0.set_aside().unwrap();
+    assert!(audit.join("audit.log").exists());
+    assert!(!aside.join(crate::audit::DIR).exists());
+    drop(held);
+    fs::remove_dir_all(aside).unwrap();
+}
+
+#[test]
 fn a_bad_manifest_is_an_error_and_can_be_set_aside() {
     let store = Scratch::new("bad");
     fs::write(store.0.dir.join(SESSIONS), b"not a slot file").unwrap();

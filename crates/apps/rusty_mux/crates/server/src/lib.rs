@@ -40,6 +40,9 @@ mod history;
 #[cfg(any(target_os = "linux", windows))]
 mod keys;
 
+#[cfg(any(target_os = "linux", windows))]
+mod audit;
+mod controls;
 mod listing;
 #[cfg(target_os = "linux")]
 mod login;
@@ -85,6 +88,7 @@ use rusty_mux_core::{Principal, Transport};
 use rusty_tokio::io::UnixStream;
 use rusty_tokio::io::{UdpSocket, UnixListener};
 
+pub use controls::{Controls, Limit};
 pub use download::{FileId, Protected};
 #[cfg(target_os = "linux")]
 pub use login::{
@@ -131,6 +135,8 @@ pub struct Config {
     /// How long a block may sit idle before its screen is parked: encoded
     /// and dropped from memory, rebuilt on its next use (C22). `None`: never.
     pub park_after: Option<std::time::Duration>,
+    /// Production limits and the audit log (C23).
+    pub controls: Controls,
 }
 
 /// The Windows console host behind each block.

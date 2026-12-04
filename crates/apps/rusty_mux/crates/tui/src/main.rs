@@ -139,6 +139,7 @@ mod client {
     };
     use rusty_mux_proto::schema::Value;
     use rusty_mux_proto::{Entry, Features, Launch, Message, Takeover};
+    use rusty_mux_tui::actions;
     use rusty_mux_tui::explorer::{self, Call, Explorer, Step as Explored};
     use rusty_mux_tui::find::{Find, Step};
     use rusty_mux_tui::floats;
@@ -1044,6 +1045,7 @@ mod client {
             editing: features.contains(Features::LAYOUT_EDIT),
             floating: features.contains(Features::FLOATS),
             focusing: features.contains(Features::FOCUS),
+            acting: features.contains(Features::CLIENT_ACTIONS),
             follow: Follow::default(),
             session: shape.session,
             listing: None,
@@ -1079,6 +1081,7 @@ mod client {
         if shape.focused != Some(block) {
             app.focus_on(block);
         }
+        app.tell_actions();
         app.sync();
         let ended = app.serve(&term, &inbox);
         let focus = app.focus;
@@ -1696,6 +1699,8 @@ mod client {
         /// Whether the server keeps each window's focus, which this client
         /// then follows: [`Features::FOCUS`].
         focusing: bool,
+        /// The server takes client actions: [`Features::CLIENT_ACTIONS`] (C44).
+        acting: bool,
         follow: Follow,
         /// The window's session, whose active window this client follows.
         session: Option<SessionId>,
@@ -3232,9 +3237,28 @@ mod client {
             }
         }
 
+        /// Tells the server the actions another client may ask this one to
+        /// run (C44).
+        fn tell_actions(&mut self) {
+            if !self.acting {
+                return;
+            }
+            let actions = actions::NAMES.iter().map(|n| (*n).to_owned()).collect();
+            self.request(|req| Message::SetActions { req, actions });
+        }
+
         fn on_control(&mut self, message: Message) {
             match message {
                 Message::Event { event, .. } => self.on_event(event),
+                // A same-account client asked for an action (C44). A name
+                // this client never told means nothing: it is dropped. It
+                // goes through `typed`, so it waits behind a takeover and a
+                // detach as a key does.
+                Message::ActionRun { action, .. } if self.acting => {
+                    if let Some(action) = actions::named(&action) {
+                        self.typed(action);
+                    }
+                }
                 Message::Done {
                     req,
                     created: Some(id),
@@ -4252,6 +4276,7 @@ mod client {
                 floating: false,
                 floats: Vec::new(),
                 focusing: false,
+                acting: false,
                 follow: Follow::default(),
                 session: None,
                 listing: None,
@@ -4542,6 +4567,42 @@ mod client {
             });
             app.settle();
             assert!(matches!(app.ended, Some(Ended::Closed)));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn another_client_runs_an_action_by_name_and_the_actions_are_told_once() {
+            let (mut app, _inbox, [control, _a, _b]) = app(None);
+            let (a, b) = (block(1), block(2));
+            let ask = |app: &mut App, name: &str| {
+                app.on_control(Message::ActionRun {
+                    action: name.into(),
+                    by: rusty_mux_core::ClientId::from_uuid(Uuid::new_v4()),
+                })
+            };
+            // Without the capability the server never asks, and a stray ask
+            // does nothing.
+            app.floating = true;
+            ask(&mut app, "float");
+            assert!(sent(&control).is_empty());
+            app.acting = true;
+            app.tell_actions();
+            let told = sent(&control);
+            let [Message::SetActions { actions, .. }] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(actions.len(), actions::NAMES.len());
+            // A named action runs as the key would; a name never told, or
+            // typing, does nothing.
+            ask(&mut app, "float");
+            assert!(sent(&control).iter().any(|m| matches!(
+                m,
+                Message::PlaceFloat { block, .. } if *block == a
+            )));
+            ask(&mut app, "no-such-action");
+            ask(&mut app, "input");
+            assert!(sent(&control).is_empty());
+            let _ = b;
         }
 
         #[cfg(unix)]
