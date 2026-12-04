@@ -805,7 +805,7 @@ struct WindowState<'a> {
     /// The user's key bindings, tried before the prefix (mux C43).
     router: Option<Box<dyn KeyRouter>>,
     /// The key presses held back for the sequence under way.
-    router_held: HeldKeys<(DeviceId, KeyEvent)>,
+    router_held: HeldKeys<(DeviceId, KeyEvent, ModifiersState)>,
     /// Held presses are being handled as usual: the router stays out.
     replaying: bool,
     /// A shortcut is being recorded (gui-design D111).
@@ -6278,7 +6278,7 @@ impl WindowState<'_> {
         };
         match routed {
             Routed::Pending => {
-                self.router_held.hold((device_id, event.clone()));
+                self.router_held.hold((device_id, event.clone(), self.mods));
                 self.consumed_keys.consume(event.physical_key);
                 redraw(&self.window);
                 true
@@ -6293,13 +6293,17 @@ impl WindowState<'_> {
                     return false;
                 }
                 self.replaying = true;
-                for (device_id, event) in held {
+                // Each press goes back with the modifiers it was typed with.
+                let now = self.mods;
+                for (device_id, event, mods) in held {
+                    self.mods = mods;
                     self.on_window_event(WindowEvent::KeyboardInput {
                         device_id,
                         event,
                         is_synthetic: false,
                     });
                 }
+                self.mods = now;
                 self.replaying = false;
                 false
             }
@@ -6887,11 +6891,7 @@ impl WindowState<'_> {
             act(Cmd::NewWindow, "New window", online),
             act(Cmd::Switcher, "Open switcher", true),
             act(Cmd::Settings, "Settings", true),
-            act(
-                Cmd::RecordShortcut,
-                "Record a shortcut",
-                self.router.is_some(),
-            ),
+            act(Cmd::RecordShortcut, "Record a shortcut", true),
             act(
                 Cmd::ReloadConfig,
                 "Reload config",
