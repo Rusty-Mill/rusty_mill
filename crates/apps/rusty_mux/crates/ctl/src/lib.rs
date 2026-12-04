@@ -72,7 +72,6 @@ mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
-mod stop;
 mod sync;
 pub mod target;
 mod terminfo;
@@ -96,8 +95,9 @@ use crate::cli::{
     AgentCommand, Api, Arg, Call, Command, ConfigCommand, Defaults, HookReport, Invocation,
 };
 use crate::conn::Conn;
-pub use crate::stop::Stop;
 use crate::target::Miss;
+use rusty_mux_client::dial::unreachable;
+pub use rusty_mux_client::stop::Stop;
 
 /// The process exit code; see [`Exit::code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -716,29 +716,6 @@ fn finish(result: Result<Exit, Failure>, socket: &Path, err: &mut dyn Write) -> 
         Err(Failure::TimedOut) => report(err, Exit::TimedOut, "timed out"),
         Err(Failure::Missing(reason)) => report(err, Exit::Target, &reason),
         Err(Failure::Unreachable(e)) => report(err, Exit::Unreachable, &unreachable(socket, &e)),
-    }
-}
-
-/// Why `socket` could not be reached: plainly "no server" when nothing is
-/// there at all (the raw error says little, and on Windows it is
-/// `WSAENETDOWN`), else the error.
-fn unreachable(socket: &Path, e: &io::Error) -> String {
-    // A path too long to connect to says so, whether or not it exists.
-    if let Err(reason) = rusty_mux_proto::endpoint::check_socket_path(socket) {
-        return reason;
-    }
-    let lookup = std::fs::symlink_metadata(socket).err().map(|e| e.kind());
-    describe(socket, e, lookup)
-}
-
-/// [`unreachable`]'s message, given how looking `socket` up failed: only
-/// a lookup that found nothing says no server is running; any other
-/// failure (no permission, a loop) keeps the connect error.
-fn describe(socket: &Path, e: &io::Error, lookup: Option<io::ErrorKind>) -> String {
-    let shown = socket.display();
-    match lookup {
-        Some(io::ErrorKind::NotFound) => format!("no server is running: nothing at {shown}"),
-        _ => format!("{shown}: {e}"),
     }
 }
 
@@ -1947,24 +1924,6 @@ mod tests {
         assert_eq!(ssh_home(profile_only), Some(PathBuf::from("C:/u")));
         let empty = |name: &str| (name == "HOME").then(OsString::new);
         assert_eq!(ssh_home(empty), None, "empty counts as unset");
-    }
-
-    #[test]
-    fn only_a_missing_socket_reads_as_no_server() {
-        let socket = Path::new("/run/x/default.sock");
-        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
-        let missing = describe(socket, &refused, Some(io::ErrorKind::NotFound));
-        assert_eq!(
-            missing,
-            "no server is running: nothing at /run/x/default.sock"
-        );
-        for lookup in [Some(io::ErrorKind::PermissionDenied), None] {
-            let said = describe(socket, &refused, lookup);
-            assert!(
-                said.starts_with("/run/x/default.sock: "),
-                "{lookup:?}: {said}"
-            );
-        }
     }
 
     #[test]
