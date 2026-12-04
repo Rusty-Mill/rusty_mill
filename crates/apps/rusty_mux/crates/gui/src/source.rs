@@ -81,6 +81,9 @@ pub const GUI: Features = CONTROL
     .union(Features::SHOW_SESSION)
     .union(Features::AGENT_META)
     .union(Features::CLIENT_ACTIONS)
+    // Listing needs ARCHIVE and replay ARCHIVE_REPLAY: each is checked on
+    // its own, so both are asked for.
+    .union(Features::ARCHIVE)
     .union(Features::ARCHIVE_REPLAY);
 
 /// What a block's connection asks for: the panes' features, and the input
@@ -197,7 +200,9 @@ pub fn attach_with(
         calls_blocks,
         shows: welcomed.features.contains(Features::SHOW_SESSION),
         acts: welcomed.features.contains(Features::CLIENT_ACTIONS),
-        archives: welcomed.features.contains(Features::ARCHIVE_REPLAY),
+        archives: welcomed
+            .features
+            .contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)),
         archive_asks: Mutex::new(HashMap::new()),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
@@ -2746,6 +2751,15 @@ impl Drop for PaneWriter {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The server checks listing against ARCHIVE and replay against
+    /// ARCHIVE_REPLAY, each on its own, so the GUI asks for both.
+    #[test]
+    fn the_gui_asks_for_both_archive_bits() {
+        assert!(GUI.contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_host_is_the_resolved_destination_and_none_where_it_cannot_be_pinned() {
