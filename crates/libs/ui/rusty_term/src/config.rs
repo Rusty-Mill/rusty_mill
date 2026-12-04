@@ -270,6 +270,12 @@ pub struct Config {
     /// file). A live reload keeps the old value of exactly these
     /// ([`Config::keep_failed_themes`]); a bad profile theme is only a warning.
     pub theme_failed: Vec<ThemeSlot>,
+    /// The Mill Board origin the "let em loose" tab reads (`[lel] board_url`;
+    /// unset: the tab asks the board nothing). The board client checks it.
+    pub lel_board_url: Option<String>,
+    /// The board client the tab runs (`[lel] board_client`; default
+    /// `rusty_mill_board`, found on `PATH`).
+    pub lel_board_client: Option<PathBuf>,
 }
 
 impl Config {
@@ -1003,6 +1009,10 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
             cfg.font_size = Some(px as f32);
         }
+        ("lel", "board_url") => cfg.lel_board_url = Some(expect_str(key, value)?),
+        ("lel", "board_client") => {
+            cfg.lel_board_client = Some(PathBuf::from(expect_str(key, value)?))
+        }
         ("window", "padding") => {
             let px = match value {
                 Value::Int(i) => i,
@@ -1511,6 +1521,17 @@ color15 = "ffffff"
         let (cfg, warns) = parse("[window]\nfont_size = 14\n");
         assert!(warns.is_empty());
         assert_eq!(cfg.font_size, Some(14.0));
+    }
+
+    #[test]
+    fn lel_section_sets_the_board() {
+        let (cfg, warnings) =
+            parse("[lel]\nboard_url = \"https://board.example\"\nboard_client = \"/opt/mb\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.lel_board_url.as_deref(), Some("https://board.example"));
+        assert_eq!(cfg.lel_board_client, Some(PathBuf::from("/opt/mb")));
+        let (cfg, _) = parse("");
+        assert_eq!((cfg.lel_board_url, cfg.lel_board_client), (None, None));
     }
 
     #[test]
