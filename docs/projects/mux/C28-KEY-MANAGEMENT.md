@@ -36,5 +36,5 @@ A parked file that fails to open (key missing, rotated away, file damaged, wrong
 
 1. `park.rs` (pure): seal/open of a checkpoint with a key, with tests: round trip to an identical grid, a flipped bit fails, a wrong block id fails, no plaintext text in the bytes.
 2. Key file: make, load, rotate, tests for modes and a lost key.
-3. Parking in `State`: idle timer (default 10 minutes, `--park-after SECS`, 0 off), park only blocks whose spill is on (spike 5), wake on input, output, attach, resize or any block method, wake latency test against the spike's budget (under 150 µs idle, 16 ms full).
+3. Parking in `State`: idle timer (`--park-after SECS`, 0 off; a 10-minute default is proposed only and is pending the separate idle-parking decision on #2054, not approved here), park only blocks whose spill is on (spike 5), wake on input, output, attach, resize or any block method, wake latency test against the spike's budget (under 150 µs idle, 16 ms full).
 4. Audit entries `park` and `wake` (ids only); CAPABILITIES C22 and C28 done.
