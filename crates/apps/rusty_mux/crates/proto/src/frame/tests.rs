@@ -1760,3 +1760,20 @@ fn agent_meta_refuses_bidi_and_zero_width_characters() {
         assert!(!with(c).is_valid(), "{c:?}");
     }
 }
+
+/// A name list past the wire bound is refused before it is split into
+/// entries; the largest allowed list still decodes (C44).
+#[test]
+fn an_action_list_past_the_wire_bound_is_refused() {
+    let names = vec!["a".repeat(64); 128];
+    round_trip(Message::SetActions {
+        req: 1,
+        actions: names,
+    });
+    let frame = encode(&Message::SetActions {
+        req: 2,
+        actions: vec![String::new(); crate::message::ACTIONS_WIRE_MAX + 2],
+    })
+    .expect("encode");
+    assert!(matches!(decode(&frame), Err(Error::InvalidField { .. })));
+}

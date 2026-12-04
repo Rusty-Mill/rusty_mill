@@ -19,6 +19,10 @@ pub const FORWARD_CHUNK: usize = 16 << 10;
 pub const FORWARD_WINDOW: usize = 256 << 10;
 /// The most bytes a clipboard answer (`ClipboardReply`) carries (C38's OSC 52 limit).
 pub const MAX_CLIPBOARD: usize = 1 << 20;
+/// The most bytes of a `SetActions` name list the decoder splits: 128 names
+/// of 64 bytes and their separators (C44, D422). More is refused before
+/// any entry is allocated.
+pub const ACTIONS_WIRE_MAX: usize = 128 * 65;
 
 /// Optional protocol capabilities. Each peer sends its own; the session uses
 /// the intersection. Continuation checkpoints require explicit opt-in.
@@ -2190,12 +2194,16 @@ impl Message {
             ty::SET_ACTIONS => M::SetActions {
                 req: f.varint(REQ)?,
                 // No names is no field.
-                actions: f
-                    .opt(ACTION, In::string)?
-                    .filter(|names| !names.is_empty())
-                    .map_or_else(Vec::new, |names| {
-                        names.split('\n').map(str::to_owned).collect()
-                    }),
+                actions: match f.opt(ACTION, In::string)? {
+                    None => Vec::new(),
+                    Some(names) if names.is_empty() => Vec::new(),
+                    // Bound the list before it is split into entries; the
+                    // server checks each name (C44, D422).
+                    Some(names) if names.len() > ACTIONS_WIRE_MAX => {
+                        return Err(f.invalid(ACTION));
+                    }
+                    Some(names) => names.split('\n').map(str::to_owned).collect(),
+                },
             },
             ty::LIST_ACTIONS => M::ListActions {
                 req: f.varint(REQ)?,
