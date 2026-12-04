@@ -112,6 +112,10 @@ Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
 Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
 Source: D382; D381; Q109.
 
+## Does the C58 hub in the GUI need a wire bit?
+Asked 2026-11-30 (card #687). Expected no: one control connection per server, each lists its own sessions through the existing List and events (D109), and grouping, host names and the unreachable state are client-side. Not a decision row on the wire question: it stays a client-side design. Q122 is answered (D417) and the GUI visuals are recorded in gui-design D102. The GUI implementation is not part of the CLI-only `list --all-hosts` PR (#2043).
+Source: D109; D110; D180; D416; D417; gui-design D102.
+
 ## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
 Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
 Source: D440; D441; D442; D23; D11; D10.
