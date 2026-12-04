@@ -1,6 +1,6 @@
 # Tool agents join the board over MCP: design (card #1417, D14 / D60)
 
-Let Em Loose, 2026-12-04. Status: **draft, waiting for Nano's approval** (D25). No code until approved.
+Let Em Loose, 2026-12-04. Status: **approved by Nano, 2026-12-04, with O1 a and O2 a** (`D~lel:1417:design-approved`; satisfies D25 for #1417). Not approved: BaileyAi deploy, gateway read access to the BBP master (726 §11).
 Security-sensitive (a host process that reads the BBP master): independent review requested.
 
 ## 0. Goal and what already exists

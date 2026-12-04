@@ -325,6 +325,7 @@ Precise contracts used by this guide:
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 | D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
 | D~lel:1417:mcp-design-defaults | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
+| D~lel:1417:design-approved | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3455,3 +3456,16 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 **Tag.** [default] · remind-me: mem_11911ebc8a10453598685a94134c19c8
 **Key.** lel:1417:mcp-design-defaults
 **Source.** let-em-loose-expert, 2026-12-04, #1417 design questions Q1, Q6, Q7. Addendum C-R1, C-R2, C-R4, C-R9; D54, D102, D188, D189, D232, D347.
+
+## D~lel:1417:design-approved. #1417 tool-agents-over-MCP design approved (O1 a, O2 a)
+
+**Decision.** Nano approved the #1417 design, `1417-tool-agents-mcp-design.md` §1–§6 (PR #2093), so D25 is satisfied for #1417, with these answers to its §7 questions:
+1. **O1 a.** `bbp mcp` takes a new `BBP_CLAIM` env, set from `{{jwt.lel.claim}}`. `post` and `put_artifact` on any other claim are refused; reads stay task-wide. This approves that addition to the bbp launcher contract (the ask-first item O1 named).
+2. **O2 a.** Tool-using critics are a new session kind beside the one-shot lenses. Existing lenses are unchanged, and D8 and D54 stand. This settles the point D104 item 8 deferred, for this case.
+
+Not approved here: deploying on BaileyAi, and giving the gateway read access to the BBP master (design §7, 726 §11). Each waits for Nano by name. The build follows design §5 and the usual review and merge rules.
+**Why.** O1 a enforces D101's claim-scoped token on BBP writes, which nothing enforced before. O2 a delivers D60 without reworking lenses that already run.
+**Rejected.** O1 b (no pin in v0; `lel.claim` audit only). O1 c (gateway checks tool arguments, a new gateway policy feature). O2 b (move existing lenses to jailed gateway sessions; reopens D8, D54). O2 c (test agent only, no critics yet).
+**Tag.** [stated] · remind-me: mem_391cda4c4df64ab2abd00ff9ff5b5965
+**Key.** lel:1417:design-approved
+**Source.** Nano tapped option 0, "Approve, O1 a + O2 a", on hearthbot decision card cmsg_01WgyiM31RsSnZTgNuPX2VE4AxsKaNfmo8iV7jCoMsRgs6 ("Approve the #1417 tool-agents-over-MCP design, and with which answers?"), recorded as a user choice at 2026-12-04T16:16:08Z (message cmsg_01WgyiM31RsSnZTgNuPX2VE4AEcJowt82aZEFAZ8rGuijA), thread cmsg_01WgyiM31RsSnZTgNuPX2VE4KqavJjZQSewKS6f3VK79sW. Option text: "Writes pinned to the token's claim via a new BBP_CLAIM env; tool-using critics become a new session kind beside one-shot lenses. Build PR starts." Confirms D25 for #1417; settles D104 item 8 for tool-using critics; builds on D~lel:1417:mcp-design-defaults, D60, D101.
