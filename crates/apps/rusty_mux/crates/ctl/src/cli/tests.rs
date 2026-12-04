@@ -824,3 +824,21 @@ fn copy_names_two_hosts_and_a_block_on_each() {
         assert!(parse(&args(&bad)).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn client_actions_and_run_are_the_catalog_methods_with_operands() {
+    let list = calls(&format!("client actions {ID}"));
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].method.name, "client-actions");
+    let run = calls(&format!("client run {ID} zoom"));
+    assert_eq!(run[0].method.name, "run-client-action");
+    assert!(
+        run[0]
+            .args
+            .iter()
+            .any(|(n, a)| *n == "action" && matches!(a, Arg::Value(Value::Text(t)) if t == "zoom"))
+    );
+    for line in ["client", "client actions", "client run X", "client list X"] {
+        assert!(parse(&args(line)).is_err(), "{line}");
+    }
+}

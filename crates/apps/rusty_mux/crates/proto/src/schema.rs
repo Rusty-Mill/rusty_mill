@@ -948,6 +948,43 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "client-actions",
+        doc: "List the actions a client can run (C44), one name per line. For the caller's \
+              own account's clients; the server's own account may ask about any.",
+        params: &[required(
+            "client",
+            Ty::Id(Entity::Client),
+            "The client, such as a terminal window.",
+        )],
+        needs: Features::CLIENT_ACTIONS,
+        returns: Returns::Text,
+        build: |req, a| {
+            Ok(Message::ListActions {
+                req,
+                client: ClientId::from_uuid(a.uuid("client", Entity::Client)?),
+            })
+        },
+    },
+    Method {
+        name: "run-client-action",
+        doc: "Ask a client to run one of its actions (C44), such as `zoom` or `switcher`; \
+              `client-actions` lists them. Done once it is asked: the client decides, and \
+              may refuse. Same callers as `client-actions`.",
+        params: &[
+            required("client", Ty::Id(Entity::Client), "The client to ask."),
+            required("action", Ty::Text, "The action's name."),
+        ],
+        needs: Features::CLIENT_ACTIONS,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::RunAction {
+                req,
+                client: ClientId::from_uuid(a.uuid("client", Entity::Client)?),
+                action: a.text("action")?,
+            })
+        },
+    },
+    Method {
         name: "share-session",
         doc: "Share a session with another client (C14): it may attach to the session's blocks, \
               now and later, and watch, but never types without a lease its owner grants. For \

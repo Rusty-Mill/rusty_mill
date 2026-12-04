@@ -50,7 +50,7 @@ use rusty_term::backend::BackendHandle;
 use rusty_term::gui::source::{
     Act, BlockInfo, Bound, Detached, Dir, DownloadDone, DownloadProgress, Explore, Explored, Feed,
     Float as Pane, ForwardDone, Link, ListDone, Listed, Notice, PaneIo, Remote, RerunDone, Session,
-    Show, Source, Take, Tree, UploadDone, UploadProgress,
+    Show, Source, Take, Tree, UploadDone, UploadProgress, action_names,
 };
 
 use crate::floats;
@@ -79,7 +79,8 @@ pub const GUI: Features = CONTROL
     .union(Features::LAUNCH)
     .union(Features::FLOATS)
     .union(Features::SHOW_SESSION)
-    .union(Features::AGENT_META);
+    .union(Features::AGENT_META)
+    .union(Features::CLIENT_ACTIONS);
 
 /// What a block's connection asks for: the panes' features, and the input
 /// gate's grants and lease requests, so an owner-only block can be taken
@@ -194,6 +195,7 @@ pub fn attach_with(
         opened: Mutex::new(HashSet::new()),
         calls_blocks,
         shows: welcomed.features.contains(Features::SHOW_SESSION),
+        acts: welcomed.features.contains(Features::CLIENT_ACTIONS),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -301,6 +303,8 @@ struct State {
     calls_blocks: bool,
     /// The server takes `ShowSession` (C64).
     shows: bool,
+    /// The server takes client actions (C44).
+    acts: bool,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -424,6 +428,14 @@ impl State {
         // the window.
         let _ = control.send(&make(req));
         req
+    }
+
+    /// Tells the server the actions this window runs when asked (C44).
+    fn tell_actions(&self) {
+        if self.acts {
+            let actions = action_names().into_iter().map(str::to_owned).collect();
+            self.send(|req| Message::SetActions { req, actions });
+        }
     }
 
     /// Sends the request `make` builds, if it builds one.
@@ -1045,6 +1057,9 @@ pub enum Out {
     /// Another window, named, asked this one to show the session with this
     /// key (C64).
     Shown(u64, String),
+    /// Another client asked this window to run the action with this name
+    /// (C44).
+    Action(String),
 }
 
 /// Why the events reader stopped following the session.
@@ -1091,6 +1106,7 @@ impl Events {
                 Out::Notice(n) => remote.notice(n),
                 Out::Ended(name) => remote.ended(name),
                 Out::Shown(key, by) => remote.shown(key, by),
+                Out::Action(name) => remote.run_action(name),
             })
         });
     }
@@ -1099,6 +1115,7 @@ impl Events {
     /// the connection back when it ends. The session goes out first, then
     /// every change.
     pub fn run(mut self, mut out: impl FnMut(Out) -> bool) {
+        self.state.tell_actions();
         if !(out(Out::Session(self.session()))
             && out(Out::Floats(self.floats()))
             && out(Out::Zoom(self.zoomed()))
@@ -1132,6 +1149,12 @@ impl Events {
                 if !out(Out::Shown(key, self.model.window_name(*by))) {
                     return Stop::Closed;
                 }
+            }
+            if let Message::ActionRun { action, .. } = &message
+                && self.state.acts
+                && !out(Out::Action(action.clone()))
+            {
+                return Stop::Closed;
             }
             // A sync that fails is answered too, and forgotten.
             if let Message::Failed { req, .. } = &message {
@@ -1394,6 +1417,10 @@ impl Events {
                 && out(Out::Ended(name.to_owned()))
                 && out(Out::Session(self.session()));
             return (!told).then_some(Stop::Closed);
+        }
+        // A new client has told the server nothing yet.
+        if !kept {
+            self.state.tell_actions();
         }
         let shown = out(Out::Link(Link::Back { kept }))
             && (kept || out(Out::Notice(self.notice())))

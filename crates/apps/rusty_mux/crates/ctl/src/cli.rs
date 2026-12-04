@@ -448,6 +448,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "client" => client(rest, defaults),
         "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
             [verb] if verb == "stop" => Ok(Command::ServerStop),
@@ -463,6 +464,25 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             .collect::<Result<_, _>>()
             .map(Command::Calls),
     }
+}
+
+/// `client actions CLIENT` and `client run CLIENT ACTION` (C44): the
+/// catalog's `client-actions` and `run-client-action`, with the client and
+/// the action as operands.
+fn client(args: &[String], defaults: &Defaults) -> Result<Command, String> {
+    let words = |method: &str, client: &String, rest: &[&str]| {
+        let mut call = vec![method.to_owned(), "--client".into(), client.clone()];
+        call.extend(rest.iter().map(|w| (*w).to_owned()));
+        call
+    };
+    let line = match args {
+        [verb, client] if verb == "actions" => words("client-actions", client, &[]),
+        [verb, client, action] if verb == "run" => {
+            words("run-client-action", client, &["--action", action])
+        }
+        _ => return Err("usage: client actions CLIENT | client run CLIENT ACTION".into()),
+    };
+    call(&line, defaults).map(|c| Command::Calls(vec![c]))
 }
 
 /// `forward`: the ports to listen on, and the requests that attach to the
@@ -1566,6 +1586,11 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "client",
+        "List a client's actions, or ask it to run one (a window of the same\n\
+         \x20                  account): client actions CLIENT | client run CLIENT ACTION",
     ),
     (
         "server",
