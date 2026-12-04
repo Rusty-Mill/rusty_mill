@@ -321,6 +321,12 @@ pub trait Source {
     /// D104). The source sends it on; the window shows the result when the
     /// source lays it out.
     fn act(&self, act: Act);
+    /// The user's key bindings (mux C43), consulted before the window's own
+    /// prefix; each window asks for its own router. A source with none
+    /// leaves the keys as they are.
+    fn keymap(&self) -> Option<Box<dyn super::keymap::KeyRouter>> {
+        None
+    }
     /// The user asked to try reaching the server again now ("Retry now",
     /// "Retry"; gui-design D62). The source answers with [`Remote::link`].
     fn retry(&self);
