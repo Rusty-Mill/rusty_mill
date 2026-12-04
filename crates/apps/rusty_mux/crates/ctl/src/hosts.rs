@@ -504,7 +504,7 @@ fn probe(socket: PathBuf, stop: &Stop) -> Result<PathBuf, String> {
     match crate::conn::connect(&socket, &within) {
         Ok(_probe) => Ok(socket),
         Err(e) if e.kind() == io::ErrorKind::TimedOut => Err("no answer within 2 s".into()),
-        Err(e) => Err(crate::unreachable(&socket, &e)),
+        Err(e) => Err(rusty_mux_client::dial::unreachable(&socket, &e)),
     }
 }
 

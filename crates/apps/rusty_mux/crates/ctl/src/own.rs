@@ -60,8 +60,8 @@ use rusty_mux_proto::{
 use rusty_uuid::Uuid;
 
 use crate::conn::{Conn, connect};
-use crate::stop::Stop;
 use crate::{Exit, Failure, render};
+use rusty_mux_client::stop::Stop;
 
 /// What an owner connection needs from the server.
 const NEEDED: Features = Features::LAUNCH
