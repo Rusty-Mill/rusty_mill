@@ -243,7 +243,8 @@ impl Store {
 
     /// Moves an unreadable store's files to `<dir>.bad-<seconds>` and
     /// starts a new empty one in their place. The lock file stays, held
-    /// throughout, so no other server opens the store meanwhile.
+    /// throughout, so no other server opens the store meanwhile; so does the
+    /// audit log, which is open and is no store data.
     pub(crate) fn set_aside(&self) -> io::Result<PathBuf> {
         let mut inner = self.inner()?;
         // Windows moves no file that is open.
@@ -256,7 +257,7 @@ impl Store {
         let aside = make_private_dir(Path::new(&aside))?;
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
-            if name != LOCK {
+            if name != LOCK && name != crate::audit::DIR {
                 fs::rename(self.dir.join(&name), aside.join(&name))?;
             }
         }

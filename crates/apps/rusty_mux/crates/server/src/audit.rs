@@ -15,6 +15,9 @@ pub(crate) const MAX: u64 = 8 << 20;
 /// Rotated logs kept beside the current one.
 const KEEP: u32 = 4;
 const NAME: &str = "audit.log";
+/// The log's directory under the state directory. It is not store data: an
+/// unreadable store is set aside without it (Windows moves no open file).
+pub(crate) const DIR: &str = "audit";
 
 #[derive(Debug)]
 pub(crate) struct Audit {

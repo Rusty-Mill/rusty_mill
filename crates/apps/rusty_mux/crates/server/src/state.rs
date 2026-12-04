@@ -197,7 +197,7 @@ fn open_audit(config: &Config) -> Option<crate::audit::Audit> {
         .state_dir
         .as_ref()
         .filter(|_| config.controls.audit)?;
-    let mut audit = crate::audit::Audit::new(&dir.join("audit"), crate::audit::MAX);
+    let mut audit = crate::audit::Audit::new(&dir.join(crate::audit::DIR), crate::audit::MAX);
     if let Err(e) = audit.start() {
         eprintln!(
             "rusty-mux-server: no audit log in {} yet, retrying on later events: {e}",
