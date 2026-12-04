@@ -310,6 +310,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_tailscale | xtask | Integration harness: Headscale in a container, multi-node NAT simulation |
 | apps | rusty_text | rusty_text | Pure Rust stream editing (sed) and pattern scanning/processing (awk) engines |
 | apps | rusty_tick | rusty_tick | Self-hosted task manager on rusty_multimodal_db_engine (spike) |
+| apps | rusty_token_broker | rusty_token_broker | GitHub App installation-token broker for cloud agent sessions (Millwright token-broker v1) |
 | apps | rusty_voice | rusty_voice | A sovereign voice-to-text application leveraging rusty_whisper and rusty_audio built exclusively with Rusty Mill libraries |
 | apps | rusty_yirp | sessionmgr-agents | Per-agent-CLI adapters: launch_args and tier-3 needs_input pattern matching for Claude Code, Codex, and Gemini CLI, against a vt100-rendered screen per ADR-0002. Gemini's adapter is built from its own shipped source and hooks docs rather than a live-verified session -- no credentials on this machine to run one. |
 | apps | rusty_yirp | sessionmgr-core | Pure domain logic for sessionmgr: session state machine, identifiers, and crash-recovery policy. Zero I/O. |

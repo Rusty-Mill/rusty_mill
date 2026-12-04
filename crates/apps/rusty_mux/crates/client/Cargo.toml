@@ -14,6 +14,7 @@ layer = "apps"
 [dependencies]
 rusty_mux_core = { workspace = true }
 rusty_mux_proto = { workspace = true }
+rusty_mux_script = { workspace = true }
 rusty_uuid = { workspace = true }
 # Decodes a download's chunks (C83); also the test certificate.
 rusty_base64 = { workspace = true }

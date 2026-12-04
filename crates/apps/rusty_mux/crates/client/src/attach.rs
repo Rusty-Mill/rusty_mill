@@ -42,7 +42,8 @@ pub const CONTROL: Features = Features::CHECKPOINT_V6
     .union(Features::LAYOUT_EDIT)
     .union(Features::FOCUS)
     .union(Features::ACTIVE_WINDOW)
-    .union(Features::SESSION_NAMES);
+    .union(Features::SESSION_NAMES)
+    .union(Features::CLIENT_ACTIONS);
 
 /// [`CONTROL`] for a client that draws floating blocks (C42): the TUI. A
 /// client that does not must not ask, or the server would tell it focus is
@@ -71,6 +72,7 @@ pub const PANE: Features = Features::CHECKPOINT_V6
     .union(Features::WORKSPACE_STATUS)
     .union(Features::WORKSPACE_ATTRIBUTION)
     .union(Features::HOLD)
+    .union(Features::IMAGES)
     .union(Features::LAUNCH)
     .union(Features::LAUNCH_IN_WORKSPACE);
 

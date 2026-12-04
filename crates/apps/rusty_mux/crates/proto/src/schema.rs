@@ -620,6 +620,23 @@ const TERMINAL_HISTORY: Features = Features::BLOCK_CALL.union(Features::TERMINAL
 /// What `terminal.prompts` and `terminal.find` need.
 const TERMINAL_FIND: Features = Features::BLOCK_CALL.union(Features::TERMINAL_FIND);
 
+/// What `terminal.blob-read` needs: no bit of its own (D411). A client finds
+/// out whether a server has it by calling: a server without it answers
+/// [`Code::MethodNotFound`].
+const TERMINAL_IMAGES: Features = Features::BLOCK_CALL;
+
+/// An optional parameter of `terminal.blob-read`.
+const fn images_param(name: &'static str, ty: Ty, doc: &'static str) -> Param {
+    Param {
+        name,
+        ty,
+        doc,
+        presence: Presence::Optional {
+            needs: Features::BLOCK_CALL,
+        },
+    }
+}
+
 /// What `terminal.rerun` needs: held blocks (C78), which it re-runs.
 const TERMINAL_RERUN: Features = Features::BLOCK_CALL.union(Features::HOLD);
 
@@ -927,6 +944,43 @@ pub static CATALOG: &[Method] = &[
             Ok(Message::Disconnect {
                 req,
                 client: ClientId::from_uuid(a.uuid("client", Entity::Client)?),
+            })
+        },
+    },
+    Method {
+        name: "client-actions",
+        doc: "List the actions a client can run (C44), one name per line. For the caller's \
+              own account's clients; the server's own account may ask about any.",
+        params: &[required(
+            "client",
+            Ty::Id(Entity::Client),
+            "The client, such as a terminal window.",
+        )],
+        needs: Features::CLIENT_ACTIONS,
+        returns: Returns::Text,
+        build: |req, a| {
+            Ok(Message::ListActions {
+                req,
+                client: ClientId::from_uuid(a.uuid("client", Entity::Client)?),
+            })
+        },
+    },
+    Method {
+        name: "run-client-action",
+        doc: "Ask a client to run one of its actions (C44), such as `zoom` or `switcher`; \
+              `client-actions` lists them. Done once it is asked: the client decides, and \
+              may refuse. Same callers as `client-actions`.",
+        params: &[
+            required("client", Ty::Id(Entity::Client), "The client to ask."),
+            required("action", Ty::Text, "The action's name."),
+        ],
+        needs: Features::CLIENT_ACTIONS,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::RunAction {
+                req,
+                client: ClientId::from_uuid(a.uuid("client", Entity::Client)?),
+                action: a.text("action")?,
             })
         },
     },
@@ -1886,6 +1940,38 @@ pub static CATALOG: &[Method] = &[
         needs: TERMINAL_FIND,
         returns: Returns::Text,
         build: |req, a| block_call(req, a, "terminal.find"),
+    },
+    Method {
+        name: "terminal.blob-read",
+        doc: "Read the pixels of a Kitty image the block's terminal stores (C53), a chunk at a \
+              time. The reply is the size in bytes of the image's form on the first line, \
+              then the base64 of `length` bytes of it from `offset` (at most 3,000,000, the most \
+              when absent; empty past the end); ask again from `offset` plus the bytes got \
+              until the size is reached. The form is the width and the height as two \
+              little-endian 32-bit integers, then the pixels row by row as RGBA, a drawn \
+              pixel opaque and an empty one all zero. An animation gives its current frame, chosen for each call: pages are one image \
+              only if its pixels and its frame stay unchanged between calls, and the reply cannot \
+              tell a replaced image or a new frame. \
+              `image` is an id from the placements the attach checkpoint carries. A block \
+              whose output the caller may not see answers as it does to the other reads; \
+              no lease is needed.",
+        params: &[
+            BLOCK,
+            required("image", Ty::Lines, "The id of the stored image."),
+            required(
+                "offset",
+                Ty::Lines,
+                "The bytes already read; 0 for the first call.",
+            ),
+            images_param(
+                "length",
+                Ty::Lines,
+                "How many bytes to give at most; 3,000,000 when absent.",
+            ),
+        ],
+        needs: TERMINAL_IMAGES,
+        returns: Returns::Text,
+        build: |req, a| block_call(req, a, "terminal.blob-read"),
     },
     Method {
         name: "terminal.ports",

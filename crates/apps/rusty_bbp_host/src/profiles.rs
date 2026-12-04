@@ -254,6 +254,56 @@ pub fn pinned_base(dir: &Path, task: &TaskId) -> Result<Option<String>, String> 
     Ok(load(dir, task, digest)?.baseline)
 }
 
+/// One profile as `bbp profile-set` prints it: no program, no env.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProfileArgs {
+    pub name: String,
+    pub args: Vec<String>,
+}
+
+/// The frozen profile set's fields orch reads (D339):
+/// `baseline`, `protected`, `test_paths` and each profile's name and args.
+/// Env values, programs, read roots, limits, tree and erosion are left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Public {
+    pub baseline: Option<String>,
+    pub protected: Vec<String>,
+    pub test_paths: Vec<String>,
+    pub profiles: Vec<ProfileArgs>,
+}
+
+impl From<ProfileSet> for Public {
+    fn from(set: ProfileSet) -> Self {
+        Self {
+            baseline: set.baseline,
+            protected: set.protected,
+            test_paths: set.test_paths,
+            profiles: set
+                .profiles
+                .into_iter()
+                .map(|p| ProfileArgs {
+                    name: p.name,
+                    args: p.args,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `bbp profile-set`: the task's frozen set, checked against its
+/// `profile_digest`, as [`Public`] JSON. The digest comes from a replay
+/// of a private copy of the task's log ([`crate::inbox::replay`]), so the
+/// read needs no master secret and never writes the store.
+///
+/// # Errors
+///
+/// An unknown task, a missing profile set or a digest mismatch.
+pub fn public_json(dir: &Path, task: &TaskId) -> Result<String, String> {
+    let digest = crate::inbox::replay(dir, task, crate::inbox::MAX_LOG)?.profile_digest;
+    let set = load(dir, task, digest)?;
+    rusty_serde::json::to_string(&Public::from(set)).map_err(|e| e.to_string())
+}
+
 /// Read a profile set from a JSON file.
 pub fn read_file(file: &Path) -> Result<ProfileSet, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -283,76 +333,7 @@ pub fn load(dir: &Path, task: &TaskId, expected: Sha256) -> Result<ProfileSet, S
     ProfileSet::from_bytes(&bytes)
 }
 
-/// Whether `path` (relative, `/`-separated) matches `glob`. `**` as a whole
-/// segment matches any number of segments, `*` any run of characters within
-/// one segment, `?` one character; everything else is literal.
-pub fn path_matches(glob: &str, path: &str) -> bool {
-    let pat: Vec<&str> = glob.split('/').collect();
-    let segs: Vec<&str> = path.split('/').collect();
-    segments_match(&pat, &segs)
-}
-
-fn segments_match(pat: &[&str], segs: &[&str]) -> bool {
-    match pat.split_first() {
-        None => segs.is_empty(),
-        Some((&"**", rest)) => (0..=segs.len()).any(|i| segments_match(rest, &segs[i..])),
-        Some((p, rest)) => segs.split_first().is_some_and(|(s, more)| {
-            let p: Vec<char> = p.chars().collect();
-            let s: Vec<char> = s.chars().collect();
-            segment_matches(&p, &s) && segments_match(rest, more)
-        }),
-    }
-}
-
-/// One segment, by character: `?` is one character, never one byte.
-fn segment_matches(p: &[char], s: &[char]) -> bool {
-    match p.split_first() {
-        None => s.is_empty(),
-        Some(('*', rest)) => (0..=s.len()).any(|i| segment_matches(rest, &s[i..])),
-        Some(('?', rest)) => !s.is_empty() && segment_matches(rest, &s[1..]),
-        Some((c, rest)) => s.first() == Some(c) && segment_matches(rest, &s[1..]),
-    }
-}
-
-/// `glob` is in the grammar of [`path_matches`]: relative `/`-separated
-/// segments, none empty, `.` or `..`, with `**` only as a whole segment and
-/// no syntax it does not implement (`[`, `]`, `{`, `}`, `\`, `!`). A
-/// control character or a Windows drive prefix (`C:`) is refused too: such
-/// a pattern looks absolute or unprintable and never matches a repository
-/// path, so it would protect nothing. `!` is refused, not read literally.
-pub fn check_glob(glob: &str) -> Result<(), String> {
-    if glob.is_empty() {
-        return Err("empty".into());
-    }
-    if glob.chars().any(char::is_control) {
-        return Err("a control character".into());
-    }
-    if let [d, b':', ..] = glob.as_bytes() {
-        if d.is_ascii_alphabetic() {
-            return Err("a drive prefix makes it absolute".into());
-        }
-    }
-    if let Some(c) = glob.chars().find(|c| "[]{}\\!".contains(*c)) {
-        return Err(format!("{c:?} is not supported; only *, ** and ? are"));
-    }
-    for seg in glob.split('/') {
-        match seg {
-            "" => return Err("absolute, or an empty segment".into()),
-            "." | ".." => return Err(format!("{seg:?} segment")),
-            "**" => {}
-            s if s.contains("**") => return Err("** must be a whole segment".into()),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// A full commit id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
-pub fn is_commit_id(s: &str) -> bool {
-    matches!(s.len(), 40 | 64)
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub use rusty_bbp::paths::{check_glob, is_commit_id, path_matches};
 
 /// The `erosion check` flags after `check`, as the bin parses them: each
 /// flag at most once, `--base` required, and one mode: `--report-only`,
@@ -413,20 +394,6 @@ fn no_paths(v: &Vec<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn globs_match_whole_paths_by_segment() {
-        assert!(path_matches("tests/**", "tests/core.rs"));
-        assert!(path_matches("tests/**", "tests/a/b/conftest.py"));
-        assert!(!path_matches("tests/**", "src/tests.rs"));
-        assert!(path_matches("**/conftest.py", "conftest.py"));
-        assert!(path_matches("**/conftest.py", "pkg/conftest.py"));
-        assert!(path_matches("src/*_test.go", "src/a_test.go"));
-        assert!(!path_matches("src/*_test.go", "src/x/a_test.go"));
-        assert!(path_matches("pytest.ini", "pytest.ini"));
-        assert!(!path_matches("pytest.ini", "a/pytest.ini"));
-        assert!(path_matches("t?st/*", "test/x"));
-    }
 
     #[test]
     fn protected_globs_outside_the_grammar_are_refused() {

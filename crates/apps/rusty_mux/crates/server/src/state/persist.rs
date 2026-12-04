@@ -212,7 +212,7 @@ impl State {
             if !rt.unsaved || rt.replay.is_some() {
                 continue;
             }
-            match rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser) {
+            match rt.screen_bytes() {
                 Ok(data) => screens.push((*block, data)),
                 Err(e) => eprintln!("rusty-mux-server: saving block {block}'s screen: {e}"),
             }

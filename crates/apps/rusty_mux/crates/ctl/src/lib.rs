@@ -64,9 +64,11 @@ mod completion;
 mod config;
 mod conn;
 mod hosts;
+mod hub;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
+mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
@@ -499,6 +501,12 @@ fn run_with(
                 Err((exit, reason)) => report(err, exit, &reason),
             };
         }
+        Command::Pair(command) => {
+            return match pair::run(&command, invocation.json, out) {
+                Ok(()) => Exit::Ok,
+                Err((exit, reason)) => report(err, exit, &reason),
+            };
+        }
         Command::Sync(sync) => {
             return match sync::run(&sync, env, invocation.json, out) {
                 Ok(()) => Exit::Ok,
@@ -533,6 +541,16 @@ fn run_with(
             };
             return agent::run(&command, env, invocation.json, out, &generated_name)
                 .unwrap_or_else(|reason| report(err, Exit::Failed, &reason));
+        }
+        Command::ListAll => {
+            if invocation.host.is_some() || invocation.socket.is_some() {
+                return report(
+                    err,
+                    Exit::Usage,
+                    "list --all-hosts names every host: drop --host and --socket",
+                );
+            }
+            return hub::run(env, invocation.json, stop, out, err);
         }
         Command::Do { action, args } => match action_calls(&action, &args, env) {
             Ok(calls) => invocation.command = Command::Calls(calls),
@@ -896,12 +914,14 @@ fn execute(
         | Command::Hosts(_)
         | Command::Sync(_)
         | Command::Token(_)
+        | Command::Pair(_)
         | Command::Ssh(_)
         | Command::Terminfo(_)
         | Command::Agent(_)
         | Command::Watch { .. }
         | Command::Bridge
         | Command::Own
+        | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
 }
@@ -1733,7 +1753,9 @@ impl<S: io::Read + Write> Session<'_, S> {
                     let reason = format!("{name}: {reason}");
                     return Err(match code {
                         Some(Code::NotFound) => Failure::Missing(reason),
-                        Some(Code::MethodNotFound) | None => Failure::Failed(reason),
+                        Some(Code::MethodNotFound | Code::LimitReached) | None => {
+                            Failure::Failed(reason)
+                        }
                     });
                 }
                 _ => {}

@@ -2657,17 +2657,18 @@ where
     ScanMarker: 'static,
     S: UpdateField<R, ScanMarker> + TryGetById<R>,
 {
-    /// The re-key reads through [`TryGetById`]. `NotFound` cannot carry a
-    /// read error, so a failed read leaves the key in place; the failed
-    /// read has already poisoned a segment store, so its next write
-    /// reports it (paged-records design §8.4).
+    /// The re-key reads through [`TryGetById`] first. A failed read stops
+    /// the update before anything changes: the slot and the ordering
+    /// index both keep the old key, so they never disagree. `NotFound`
+    /// cannot carry a read error, so it reports the id; the failed read
+    /// has already poisoned a segment store, so its next fallible write
+    /// names the cause (paged-records design §8.4).
     fn update(&mut self, id: R::Id, value: R::ScanValue) -> Result<(), NotFound<R::Id>> {
         let re_key = std::any::TypeId::of::<Marker>() == std::any::TypeId::of::<ScanMarker>();
         let old = if re_key {
             self.inner
                 .try_get(id)
-                .ok()
-                .flatten()
+                .map_err(|_| NotFound(id))?
                 .map(|old| (old.order_key(), id))
         } else {
             None
