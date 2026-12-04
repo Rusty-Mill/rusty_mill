@@ -1,4 +1,5 @@
-//! When a command gives up waiting on the server.
+//! When a command gives up waiting on the server: a deadline and a cancel
+//! check shared by `rusty-mux-ctl` and the clients that dial hosts.
 
 use std::io;
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 /// How long a bounded connection blocks in one read or write before it
 /// checks its [`Stop`] again (in one read only, on Windows: there a write
 /// is bounded by the deadline itself, see [`Stop::left`]).
-pub(crate) const POLL: Duration = Duration::from_millis(50);
+pub const POLL: Duration = Duration::from_millis(50);
 
 /// A deadline and a cancellation check for a command's socket I/O. The
 /// default never stops, and its I/O blocks without polling.
@@ -35,7 +36,7 @@ impl Stop {
     }
 
     /// Also stops at `deadline`, if that is sooner.
-    pub(crate) fn sooner(&self, deadline: Instant) -> Self {
+    pub fn sooner(&self, deadline: Instant) -> Self {
         Self {
             deadline: Some(self.deadline.map_or(deadline, |d| d.min(deadline))),
             cancelled: self.cancelled.clone(),
@@ -44,7 +45,7 @@ impl Stop {
 
     /// This stop, with its I/O polling even when nothing bounds it, so a
     /// follower can look at other things between reads.
-    pub(crate) fn polling(&self) -> Self {
+    pub fn polling(&self) -> Self {
         match self.is_bounded() {
             true => self.clone(),
             false => self.clone().or_when(|| false),
@@ -52,23 +53,23 @@ impl Stop {
     }
 
     /// Whether I/O must poll, so a stop is noticed while the server is silent.
-    pub(crate) fn is_bounded(&self) -> bool {
+    pub fn is_bounded(&self) -> bool {
         self.deadline.is_some() || self.cancelled.is_some()
     }
 
     /// Time left until the deadline, if there is one: zero once it passed.
-    pub(crate) fn left(&self) -> Option<Duration> {
+    pub fn left(&self) -> Option<Duration> {
         self.deadline
             .map(|d| d.saturating_duration_since(Instant::now()))
     }
 
     /// Whether the command was cancelled, whatever the deadline.
-    pub(crate) fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancelled.as_ref().is_some_and(|cancelled| cancelled())
     }
 
     /// `Interrupted` once cancelled, `TimedOut` past the deadline.
-    pub(crate) fn check(&self) -> io::Result<()> {
+    pub fn check(&self) -> io::Result<()> {
         if self.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
         }
@@ -84,7 +85,7 @@ impl Stop {
 
 /// Whether an I/O error only means a bounded wait ran out, or a signal
 /// arrived, so the operation is retried after a [`Stop::check`].
-pub(crate) fn is_wait(err: &io::Error) -> bool {
+pub fn is_wait(err: &io::Error) -> bool {
     matches!(
         err.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
