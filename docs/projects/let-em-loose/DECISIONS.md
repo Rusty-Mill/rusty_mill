@@ -324,6 +324,7 @@ Precise contracts used by this guide:
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 | D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
+| D~lel:1417:mcp-design-defaults | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3442,3 +3443,15 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 **Tag.** [default] · remind-me: mem_26c257fa64054e9c934162d8ba3a2de0
 **Key.** lel:1456:admission-gate-scope
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5f questions. Design §5, D299, D304, D338, D339; `rusty_bbp` `claims_engine.rs` `check_credential`.
+
+## D~lel:1417:mcp-design-defaults. #1417 design defaults: principal, test home, "closed epoch"
+
+**Decision.** Inside the #1417 design draft (`1417-tool-agents-mcp-design.md`, pending Nano's approval, D25):
+1. **Principal.** A gateway `bbp` session's BBP principal is the token's `lel.lens`, as for lenses today (orch-lens `config.rs`: `Lens.id` is the BBP role and principal; D54). No new token claim. A session gets the `bbp` target only when its lens policy file name equals its assigned BBP seat. Builder tokens carry the policy name (D232 item 3, e.g. `builder-rust`) while the builder seat is `claude-builder` (D189 item 6), so builders get no `bbp` target in #1417 (candidates still reach BBP as D188 says). Two sessions of one lens count as one author, by design: authors are distinct principals (addendum, Q2), claims verbs are turnless (C-R1), and D347 keys on `Card.author`.
+2. **Test home.** The end-to-end test lives in `crates/apps/rusty_bbp_host/tests/`: the real `bbp` through `CARGO_BIN_EXE_bbp`, the gateway in-process through an in-workspace dev-dependency on `agentgateway`, and a test JWKS minted with the workspace `jsonwebtoken`. No orch or `orch-token` dependency.
+3. **"Closed epoch".** The card's refusal test covers a closed or cancelled task (`bad_credential`, C-R1) and a paused or escalated task (`wrong_state`, C-R2). Evidence on a settled claim is recorded, not refused (addendum § Evidence after settlement, C-R4), and epoch fencing exists only on the host's or human's `claim_acting` (C-R9, CL-43), which no agent verb reaches.
+**Why.** Each reuses an existing contract and adds no token claim, schema or runtime dependency, so it is the most reversible choice. A test in rusty_orch would couple orch and the gateway, which D102 keeps apart.
+**Rejected.** A new `lel.principal` claim before any session needs a principal other than its lens. A test in rusty_orch or with an `orch-token` dependency. Inventing an epoch refusal BBP doesn't have.
+**Tag.** [default] · remind-me: mem_11911ebc8a10453598685a94134c19c8
+**Key.** lel:1417:mcp-design-defaults
+**Source.** let-em-loose-expert, 2026-12-04, #1417 design questions Q1, Q6, Q7. Addendum C-R1, C-R2, C-R4, C-R9; D54, D102, D188, D189, D232, D347.
