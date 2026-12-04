@@ -44,16 +44,19 @@ upgrade mid-evaluation. Pin `forgejo-runner` to a major (13), never `latest`.
 Hive (Minisforum X1 Pro, Fedora Server 45, headless, 64 GB RAM; about 12 cores and 24
 threads, to confirm with `nproc`). It is the general container host and also Nano's dev
 host, so the forge and runners get a hard ceiling and the rest stays his. BaileyAi stays
-local-models only. Disk size and free space on Hive are not on file: confirm with `df -h`
-before step 2 of the setup.
+local-models only. `nproc` is 24. The 1 TB NVMe was installed with a 15 GB root (7.7 GB
+free on 2026-12-04) and 936 GB unallocated, so the pilot gets its own 400 GB volume and
+root is grown to 100 GB (setup step 1).
 
 - Forgejo and PostgreSQL as rootless Quadlets in one pod run by the `forgejo` user, each
   container `--memory=1g`, so 2 GB for the pod. They come back after a reboot.
 - Two runners, each in its own transient systemd unit: `MemoryMax=10G`,
   `CPUQuota=500%` (about 40% of 24 threads together), **capacity 1 job each**. Together
   that is 22 of 64 GB and 2 job slots.
-- Disk: build caches and runner work dirs capped at 200 GB under one directory
-  (`/srv/forgejo-pilot/cache`), pruned nightly.
+- Disk: a separate 400 GB `pilot` volume at `/srv/forgejo-pilot` holds the service users'
+  homes (images, Quadlet volumes) and the build cache, so the pilot cannot fill Hive's
+  root. Caches and runner work dirs are capped at 200 GB under `/srv/forgejo-pilot/cache`,
+  pruned nightly.
 - The runners are never started by agents on their own, and stay off after a reboot until
   Nano starts them.
 - Reach: Tailscale only, no public port. Cloud Claude sessions cannot reach it, which is
@@ -105,7 +108,7 @@ rootless Podman, not a VM.** Reasons: this is a shadow of Nano's own repository 
 with nothing worth taking on the runner; the credential boundary below is what protects
 Hive, and it works the same in a VM; it is about 18 setup steps against roughly 8 more for
 a VM plus a guest image to patch; and it leaves Hive in one piece when removed (three
-service users, one directory, one binary, five commands).
+service users, one volume, one binary).
 
 **Move to a VM instead if** the runners ever run PRs from outside Nano's own agents, hold
 any secret, or a job is seen escaping its container. Only the runner section of the setup
@@ -211,8 +214,8 @@ any write to GitHub from the pilot is seen.
 
 ## Rollback
 
-Stop the runners, delete the three service users and the pilot directory (five commands,
-in the setup page). Everything the pilot adds to Hive lives under those users, so nothing
+Stop the runners, delete the three service users, the binary and the pilot volume (a few
+commands, in the setup page). Everything the pilot adds to Hive lives under those users, so nothing
 else needs restoring. Nothing on GitHub was changed.
 
 ## Cost

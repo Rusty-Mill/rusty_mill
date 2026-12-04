@@ -13,13 +13,33 @@ Sources, read 2026-12-02 and 2026-12-04: [Forgejo Docker install (v15)](https://
 Key names marked *(check)* were not on those pages; confirm them in the config file that
 `forgejo-runner generate-config` writes, which documents every key.
 
-## A. Users and directories
+## A. Disk, users and directories
 
-1. Create the three service users, none with sudo or GitHub credentials:
-   `sudo useradd --create-home forgejo && sudo useradd --create-home forgejo-ci && sudo useradd --create-home forgejo-bridge`
-2. Create the cache directory the runners may mount (everything else lives in the service
-   users' homes, so rollback is deleting the users):
-   `sudo mkdir -p /srv/forgejo-pilot/cache && sudo chown forgejo-ci: /srv/forgejo-pilot/cache`
+Hive's install left root at 15 GB (7.7 GB free on 2026-12-04) with 936 GB of the volume
+group unallocated, which is too small for rootless images and Rust build output. This
+step grows root for Nano's own dev use and gives the pilot its own volume, so the pilot
+cannot fill Hive's root.
+
+1. Grow root to 100 GB and create a 400 GB `pilot` volume mounted at `/srv/forgejo-pilot`
+   (the rest, about 450 GB, stays free in the volume group). Growing root cannot be
+   undone (XFS does not shrink), but it only uses space that was idle:
+```bash
+sudo lvextend -r -L 100G /dev/fedora/root
+sudo lvcreate -n pilot -L 400G fedora
+sudo mkfs.xfs /dev/fedora/pilot
+sudo mkdir -p /srv/forgejo-pilot
+echo '/dev/fedora/pilot /srv/forgejo-pilot xfs defaults,nofail 0 0' | sudo tee -a /etc/fstab
+sudo systemctl daemon-reload && sudo mount /srv/forgejo-pilot
+sudo semanage fcontext -a -e /home /srv/forgejo-pilot && sudo restorecon -R /srv/forgejo-pilot
+df -h / /srv/forgejo-pilot
+```
+   The `semanage` line gives the pilot volume the same SELinux labels as `/home`, which
+   rootless Podman expects *(check: needs `policycoreutils-python-utils`; if
+   a job or container hits a permission error, `sudo ausearch -m avc -ts recent` shows
+   the denial)*.
+2. Create the three service users with their homes on the pilot volume, none with sudo or
+   GitHub credentials, plus the cache directory the runners may mount:
+   `for u in forgejo forgejo-ci forgejo-bridge; do sudo useradd --create-home --home-dir /srv/forgejo-pilot/$u $u; done && sudo mkdir -p /srv/forgejo-pilot/cache && sudo chown forgejo-ci: /srv/forgejo-pilot/cache && sudo restorecon -R /srv/forgejo-pilot`
 3. Let the service users run user services without a login:
    `sudo loginctl enable-linger forgejo forgejo-ci forgejo-bridge`
 
@@ -30,10 +50,10 @@ Key names marked *(check)* were not on those pages; confirm them in the config f
 5. Create the database password as a Podman secret, so it is in no file:
    `$FJ sh -c 'cd && openssl rand -hex 24 | podman secret create fp-db-pass -'`
 6. Save the Quadlet files (one pod, two containers, three named volumes) in
-   `~forgejo/.config/containers/systemd/`:
+   `/srv/forgejo-pilot/forgejo/.config/containers/systemd/`:
 
 ```bash
-D=/home/forgejo/.config/containers/systemd
+D=/srv/forgejo-pilot/forgejo/.config/containers/systemd
 sudo -u forgejo mkdir -p $D
 sudo -u forgejo tee $D/forgejo-pilot.pod >/dev/null <<'EOF'
 [Pod]
@@ -133,7 +153,7 @@ trigger for moving to a VM.
     each UUID and token into `server.connections.forgejo` in that runner's config file.
 16. Start both as capped system services. Check `nproc` first: `CPUQuota=500%` each is about
     40% of 24 threads together; scale to 40% of whatever it prints.
-    `for n in 1 2; do sudo systemd-run --unit forgejo-runner-$n --uid forgejo-ci -E XDG_RUNTIME_DIR=/run/user/$(id -u forgejo-ci) -p MemoryMax=10G -p CPUQuota=500% -p WorkingDirectory=/home/forgejo-ci forgejo-runner daemon -c /home/forgejo-ci/runner-$n.yml; done`
+    `for n in 1 2; do sudo systemd-run --unit forgejo-runner-$n --uid forgejo-ci -E XDG_RUNTIME_DIR=/run/user/$(id -u forgejo-ci) -p MemoryMax=10G -p CPUQuota=500% -p WorkingDirectory=/srv/forgejo-pilot/forgejo-ci forgejo-runner daemon -c /srv/forgejo-pilot/forgejo-ci/runner-$n.yml; done`
     These units are transient: after a reboot the runners stay off until this step is
     rerun, which is the safe default for a pilot. The Forgejo server comes back by itself.
 
@@ -154,9 +174,12 @@ trigger for moving to a VM.
   sudo systemctl stop forgejo-runner-1 forgejo-runner-2
   sudo loginctl terminate-user forgejo forgejo-ci forgejo-bridge
   for u in forgejo forgejo-ci forgejo-bridge; do sudo userdel -r $u; done
-  sudo rm -rf /srv/forgejo-pilot /usr/local/bin/forgejo-runner
+  sudo rm -rf /usr/local/bin/forgejo-runner
+  sudo umount /srv/forgejo-pilot && sudo lvremove -y fedora/pilot
+  sudo sed -i '\#/srv/forgejo-pilot#d' /etc/fstab && sudo semanage fcontext -d /srv/forgejo-pilot
   tailscale serve reset   # only if nothing else on Hive uses Tailscale Serve
   ```
   `userdel -r` removes the Quadlet files, volumes, images and runner registrations with
-  the users and frees their subuid/subgid ranges. Then revoke the GitHub token from
+  the users, `lvremove` returns the 400 GB to the volume group, and the subuid/subgid ranges are freed.
+  Only the root growth stays. Then revoke the GitHub token from
   step 17.
