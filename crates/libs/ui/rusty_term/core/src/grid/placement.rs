@@ -206,6 +206,35 @@ impl Grid {
         Ok(())
     }
 
+    /// Rebuild the pixel overlays ([`super::GridImage`]) of a freshly decoded
+    /// grid from its placements and store (C53 S3). A checkpoint carries
+    /// both but not the overlays, so images placed before an attach would
+    /// otherwise show only their half-block cells. A stored image with more
+    /// than one frame animates through `anim`; one with no frame draws
+    /// nothing (gui-design: an image that cannot be shown draws nothing).
+    #[cfg(any(test, feature = "gui"))]
+    pub(crate) fn rebuild_overlays(&mut self) {
+        let overlays: Vec<super::GridImage> = self
+            .placements
+            .iter()
+            .filter_map(|p| {
+                let img = self.kitty_images.iter().find(|i| i.id == p.image)?;
+                let frame = img.frames.get(img.current).or_else(|| img.frames.first())?;
+                Some(super::GridImage {
+                    serial: p.serial,
+                    col: p.col,
+                    cols: p.cols,
+                    rows: p.rows,
+                    pw: img.w,
+                    ph: img.h,
+                    pixels: frame.pixels.clone(),
+                    anim: (img.frames.len() > 1).then_some(img.id),
+                })
+            })
+            .collect();
+        self.images = overlays;
+    }
+
     /// Placements must name a stored image, stay within the cap, and have a
     /// sane footprint. Height is not capped by the current history: a tall
     /// placement made under a larger cap may be partly retained after it
@@ -255,6 +284,32 @@ mod tests {
     fn images_without_an_id_leave_only_cells() {
         let (g, _) = fed(20, 10, b"\x1b_Ga=T,f=32,s=1,v=1;/wAA/w==\x1b\\");
         assert!(g.placements().is_empty());
+    }
+
+    #[test]
+    fn a_decoded_checkpoint_rebuilds_the_pixel_overlay() {
+        let (g, p) = fed(20, 10, PLACE);
+        assert_eq!(g.images().len(), 1, "live parsing draws an overlay");
+        let bytes = checkpoint::encode_with_images(&g, &p).unwrap();
+        let (back, _) = checkpoint::decode(&bytes).unwrap();
+        let [im] = back.images() else {
+            panic!("one overlay, got {}", back.images().len())
+        };
+        let pl = &back.placements()[0];
+        assert_eq!(
+            (im.serial, im.col, im.cols, im.rows),
+            (pl.serial, pl.col, pl.cols, pl.rows)
+        );
+        assert_eq!((im.pw, im.ph, im.anim), (1, 2, None));
+        assert_eq!(back.image_top_row(im), back.placement_top_row(pl));
+    }
+
+    #[test]
+    fn a_checkpoint_without_placements_decodes_with_no_overlay() {
+        let (g, p) = fed(20, 10, b"plain");
+        let bytes = checkpoint::encode_with_images(&g, &p).unwrap();
+        let (back, _) = checkpoint::decode(&bytes).unwrap();
+        assert!(back.images().is_empty());
     }
 
     #[test]
