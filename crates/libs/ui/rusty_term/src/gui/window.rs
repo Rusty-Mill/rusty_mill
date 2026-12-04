@@ -5546,7 +5546,11 @@ impl WindowState<'_> {
     }
 
     /// The explorer panel's newest snapshot arrived.
-    fn show_explorer(&mut self, key: u64, snapshot: super::explorer::Snapshot) {
+    fn show_explorer(&mut self, key: u64, mut snapshot: super::explorer::Snapshot) {
+        if self.explorer_origin.is_some_and(|o| o != key) {
+            let holder = self.block_holder(key);
+            snapshot.state = snapshot.state.on_peer(holder.as_deref());
+        }
         if !self.explorer.set(key, snapshot) {
             return;
         }
@@ -5597,6 +5601,18 @@ impl WindowState<'_> {
             .filter(|&k| self.source.explores(k) != Explore::No)
             .collect();
         super::explorer::card_blocks(cards, &shown, key)
+    }
+
+    /// The client holding block `key`'s input, as the session overview
+    /// tells it (D64 wording's holder).
+    fn block_holder(&self, key: u64) -> Option<String> {
+        let cards = self.strip.session().overview.as_ref()?;
+        cards
+            .iter()
+            .flat_map(|c| &c.tiles)
+            .find(|t| t.key == key)?
+            .holder
+            .clone()
     }
 
     /// Tells the panel its card-wide "{i} of {n}", or that there is none.

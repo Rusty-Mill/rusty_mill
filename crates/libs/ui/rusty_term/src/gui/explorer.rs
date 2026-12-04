@@ -65,6 +65,21 @@ pub enum State {
     Refused(String),
     /// An owner-only block this client does not hold: take over first.
     TakeOver,
+    /// Another block of the card whose lease this client (named) holds:
+    /// said, never taken over (gui-design D109, rusty_term D380 (1)).
+    LeasedElsewhere(String),
+}
+
+impl State {
+    /// What a card peer's tree says: a lease this client lacks because
+    /// `holder` has it reads "leased elsewhere", not "take over" (D109).
+    #[must_use]
+    pub fn on_peer(self, holder: Option<&str>) -> Self {
+        match (self, holder) {
+            (Self::TakeOver, Some(h)) => Self::LeasedElsewhere(h.to_owned()),
+            (state, _) => state,
+        }
+    }
 }
 
 /// Everything the panel draws, pushed whole by the source on each change.
@@ -467,6 +482,20 @@ mod tests {
         assert_eq!(card_step(&b, 7, true), None);
         assert_eq!(card_place(&b, 9), Some((3, 3)));
         assert_eq!(card_place(&b, 7), None);
+    }
+
+    #[test]
+    fn a_peer_held_elsewhere_says_so_and_offers_no_take_over() {
+        assert_eq!(
+            State::TakeOver.on_peer(Some("laptop")),
+            State::LeasedElsewhere("laptop".into())
+        );
+        assert_eq!(
+            State::TakeOver.on_peer(None),
+            State::TakeOver,
+            "holder unknown"
+        );
+        assert_eq!(State::Tree.on_peer(Some("laptop")), State::Tree);
     }
 
     #[test]

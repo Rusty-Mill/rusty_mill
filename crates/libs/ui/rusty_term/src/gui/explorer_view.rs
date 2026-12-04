@@ -477,6 +477,7 @@ fn paint_state(
         State::Empty => ("Empty folder".to_owned(), false),
         State::Refused(why) => (why.clone(), false),
         State::TakeOver => ("Take over first".to_owned(), false),
+        State::LeasedElsewhere(holder) => (format!("Leased elsewhere, {holder} has input"), false),
         State::Tree => return,
     };
     let mut x = body.x + PAD * s;
