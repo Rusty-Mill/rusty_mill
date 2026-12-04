@@ -832,8 +832,16 @@ fn instant_ms(raw: &str, now_ms: i64) -> Result<i64, BoardError> {
     if let Ok(ms) = raw.parse::<i64>() {
         return Ok(ms);
     }
-    if let Some(secs) = crate::github::epoch_secs(raw) {
-        return Ok(secs.saturating_mul(1000));
+    // `YYYY-MM-DDTHH:MM:SS[.f…]Z`: the parser takes whole seconds; the fraction keeps its milliseconds.
+    if let Some((whole, frac)) = raw
+        .strip_suffix('Z')
+        .and_then(|t| t.split_once('.').or(Some((t, ""))))
+        .filter(|(_, f)| f.bytes().all(|b| b.is_ascii_digit()))
+    {
+        if let Some(secs) = crate::github::epoch_secs(&format!("{whole}Z")) {
+            let ms: i64 = format!("{frac:0<3}")[..3].parse().map_err(|_| BAD)?;
+            return Ok(secs.saturating_mul(1000) + ms);
+        }
     }
     let unit = raw.chars().last().ok_or(BAD)?;
     let secs: i64 = match unit {
@@ -3418,7 +3426,19 @@ mod tests {
         assert_eq!(instant_ms("30m", now).ok(), Some(now - 1_800_000));
         assert_eq!(instant_ms("123", now).ok(), Some(123));
         assert_eq!(instant_ms("1970-01-01T00:00:10Z", now).ok(), Some(10_000));
-        for bad in ["", "d", "-1d", "1x", "2026-13-01T00:00:00Z"] {
+        assert_eq!(instant_ms("1970-01-01T00:00:10.5Z", now).ok(), Some(10_500));
+        assert_eq!(
+            instant_ms("1970-01-01T00:00:10.123456Z", now).ok(),
+            Some(10_123)
+        );
+        for bad in [
+            "",
+            "d",
+            "-1d",
+            "1x",
+            "2026-13-01T00:00:00Z",
+            "1970-01-01T00:00:10.xZ",
+        ] {
             assert!(instant_ms(bad, now).is_err(), "{bad}");
         }
     }
