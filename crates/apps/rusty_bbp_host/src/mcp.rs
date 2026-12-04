@@ -57,11 +57,69 @@ pub struct Binding {
     /// #598: with `hidden`, the filtered copy the harness works in, from
     /// [`VIEW_ENV`]; a candidate on its commit is pinned to the source's.
     pub view: Option<crate::filtered::View>,
+    /// #1417 O1: with a claims session, the one claim this session may write
+    /// on, from [`CLAIM_ENV`]; reads stay task-wide. `None` writes anywhere.
+    pub claim: Option<MsgId>,
 }
 
 /// The broker's env var carrying a confined harness's `hide` globs, one per
 /// line. Set by the moderator, outside the harness's reach.
 pub const HIDDEN_ENV: &str = "BBP_HIDDEN";
+
+/// #1417 O1: the env var pinning a claims session's writes to one claim, the
+/// message id of the claim in the session's gateway token (`lel.claim`).
+pub const CLAIM_ENV: &str = "BBP_CLAIM";
+
+/// The [`CLAIM_ENV`] value `text` as a claim id; `None` when empty. Pure.
+fn claim_of(text: &str) -> Result<Option<MsgId>, String> {
+    match text.trim() {
+        "" => Ok(None),
+        id => id
+            .parse()
+            .map(|n| Some(MsgId(n)))
+            .map_err(|_| format!("${CLAIM_ENV} must be a claim's message id")),
+    }
+}
+
+/// #1417 O1: why `action` (with its stored `bytes`) writes off the session's
+/// pinned claim `pin`, if it does. A pinned session posts evidence on `pin`
+/// only, posts no new claim, and submits candidates for `pin` only; diffs
+/// and sources name no claim and pass. Pure.
+pub fn off_claim(
+    pin: MsgId,
+    action: &AgentAction,
+    bytes: &Option<(ArtifactPayload, Vec<u8>)>,
+) -> Option<Rejection> {
+    let refuse = |what: String| {
+        Some(Rejection::new(
+            Code::Forbidden,
+            format!("{what}; this session writes only on claim {}", pin.0),
+        ))
+    };
+    if let AgentAction::Post(d) = action {
+        return match &d.body {
+            Body::Evidence(e) if e.claim != pin => {
+                refuse(format!("evidence on claim {}", e.claim.0))
+            }
+            Body::Claim(_) => refuse("a new claim".into()),
+            _ => None,
+        };
+    }
+    let payloads = [
+        match action {
+            AgentAction::PutArtifact { payload, .. } => Some(payload),
+            _ => None,
+        },
+        bytes.as_ref().map(|(p, _)| p),
+    ];
+    payloads.into_iter().flatten().find_map(|p| match p {
+        ArtifactPayload::Candidate(m) if m.claim != Some(pin) => refuse(match m.claim {
+            Some(c) => format!("a candidate for claim {}", c.0),
+            None => "a candidate naming no claim".into(),
+        }),
+        _ => None,
+    })
+}
 
 /// The broker's env var naming a filtered copy's commits, `<copy> <source>`;
 /// empty or unset when the harness works in the repository itself.
@@ -110,6 +168,7 @@ impl Binding {
                 .map(str::to_owned)
                 .collect(),
             view: view_of(&std::env::var(VIEW_ENV).unwrap_or_default())?,
+            claim: claim_of(&std::env::var(CLAIM_ENV).unwrap_or_default())?,
         })
     }
 }
@@ -599,6 +658,11 @@ impl Server {
         if driver.state.mode == Mode::Claims && binding.turn.is_some() {
             return Err("a claims task grants no turns: serve it with $BBP_SESSION=yes".into());
         }
+        if driver.state.mode != Mode::Claims && binding.claim.is_some() {
+            return Err(format!(
+                "${CLAIM_ENV} pins a claims session; this task has no claims"
+            ));
+        }
         let credential = match driver.state.mode {
             Mode::Claims => driver.state.credential_for(&binding.principal),
             _ => None,
@@ -834,6 +898,13 @@ impl Server {
             return Ok(Response::Rejected(refused));
         }
         if let Some(refused) = self.pinned(&mut action, &mut bytes) {
+            return Ok(Response::Rejected(refused));
+        }
+        if let Some(refused) = self
+            .binding
+            .claim
+            .and_then(|pin| off_claim(pin, &action, &bytes))
+        {
             return Ok(Response::Rejected(refused));
         }
         let key = (self.binding.principal.clone(), op.clone());
@@ -1164,6 +1235,49 @@ mod tests {
     #[cfg(target_os = "linux")]
     use {crate::admin, std::path::Path};
 
+    #[test]
+    fn a_claim_pin_reads_an_id_or_nothing() {
+        assert_eq!(claim_of(""), Ok(None));
+        assert_eq!(claim_of(" 7\n"), Ok(Some(MsgId(7))));
+        for bad in ["x", "-1", "7 8", "art:7"] {
+            assert!(claim_of(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn blob() -> BlobRef {
+        BlobRef {
+            sha: Sha256::of(b""),
+            len: 0,
+        }
+    }
+
+    fn candidate(claim: Option<MsgId>) -> AgentAction {
+        AgentAction::PutArtifact {
+            blob: blob(),
+            payload: ArtifactPayload::Candidate(Candidate {
+                base: "0".repeat(40),
+                diffs: vec![],
+                claim,
+                suite: Suite::Build,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_pin_refuses_candidates_for_other_claims_and_passes_its_own() {
+        let pin = MsgId(3);
+        assert!(off_claim(pin, &candidate(Some(pin)), &None).is_none());
+        for other in [Some(MsgId(4)), None] {
+            let r = off_claim(pin, &candidate(other), &None).expect("refused");
+            assert_eq!(r.code, Code::Forbidden);
+        }
+        let diff = AgentAction::PutArtifact {
+            blob: blob(),
+            payload: ArtifactPayload::Diff,
+        };
+        assert!(off_claim(pin, &diff, &None).is_none());
+    }
+
     fn args(json: &str) -> Value {
         rusty_serde::json::from_str(json).expect("json")
     }
@@ -1240,6 +1354,7 @@ mod tests {
             turn: None,
             hidden: vec![],
             view: None,
+            claim: None,
         })
         .expect("server");
         // With the recheck past the timeout, only the log watch can wake it.
