@@ -360,7 +360,8 @@ fn forward(_: &str, _: &Path, _: &Files<'_>, _: &Stop) -> Result<Reached, String
     Err(NO_SSH.to_owned())
 }
 
-#[cfg(test)]
+// Only the Unix token-file test lives here.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
