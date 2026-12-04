@@ -90,6 +90,9 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// One archived run as a remind-me capture, one JSON line (C84,
+    /// rusty_term D452).
+    ArchiveExport(String),
     /// `list --all-hosts`: every known host's entities, one group per host,
     /// a host that does not answer reported and skipped (C58).
     ListAll,
@@ -454,6 +457,10 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "archive-export" => match rest {
+            [id] => Ok(Command::ArchiveExport(id.clone())),
+            _ => Err("usage: archive-export ID".into()),
+        },
         "client" => client(rest, defaults),
         "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
@@ -1604,6 +1611,12 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "archive-export",
+        "Print one archived run as remind-me capture arguments, one JSON\n\
+         \x20                  line, for an agent to post: archive-export ID (a\n\
+         \x20                  sensitive run gives its header, never its transcript)",
     ),
     (
         "client",

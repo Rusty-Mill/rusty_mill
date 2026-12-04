@@ -842,3 +842,15 @@ fn client_actions_and_run_are_the_catalog_methods_with_operands() {
         assert!(parse(&args(line)).is_err(), "{line}");
     }
 }
+
+#[test]
+fn archive_export_takes_exactly_one_record_id() {
+    assert_eq!(
+        parse(&args("archive-export 001764864000-abcd1234"))
+            .expect("parses")
+            .command,
+        Command::ArchiveExport("001764864000-abcd1234".into())
+    );
+    assert!(parse(&args("archive-export")).is_err());
+    assert!(parse(&args("archive-export a b")).is_err());
+}
