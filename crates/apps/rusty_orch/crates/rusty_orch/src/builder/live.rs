@@ -19,7 +19,7 @@ use orch_bbp::bounded::output_within;
 use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileToken, JailFile, JailSpec};
-use orch_lens::builder::{self as lens_builder, Session};
+use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
@@ -45,6 +45,8 @@ const HOLDER_WAIT: Duration = Duration::from_secs(10);
 const VERDICT_WAIT: Duration = Duration::from_secs(30);
 /// How often the turn's wait looks at the mux and the clock.
 const TICK: Duration = Duration::from_millis(500);
+/// How long the dismiss waits for the mux to see the builder exit.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
 /// The resolver config glibc reads; on systemd hosts a link into `/run`.
@@ -258,14 +260,35 @@ impl<'a> Live<'a> {
             fds: 2,
             hold: true,
             owner_only: true,
-            meta: Some([
-                AGENT.to_owned(),
-                "builder".to_owned(),
-                format!(
-                    "{}/{}/{}",
-                    self.o.task, self.session.claim.0, self.session.n
-                ),
-            ]),
+            meta: Some([AGENT.to_owned(), "builder".to_owned(), self.card_ref()]),
+        }
+    }
+
+    /// The card the builder block carries: `<task>/<claim>/<n>`.
+    fn card_ref(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.o.task, self.session.claim.0, self.session.n
+        )
+    }
+
+    /// Wait up to [`EXIT_WAIT`] for the mux to report `builder`'s program
+    /// exited, which the archive needs; the archive's refusal says why
+    /// when it never comes.
+    fn await_exit(&mut self, builder: &str) {
+        let Some(own) = self.own.as_mut().filter(|_| !self.exited) else {
+            return;
+        };
+        let until = Instant::now() + EXIT_WAIT;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match own.next_event(left) {
+                Ok(Some(line)) if exits(&line, Some(builder)) => {
+                    self.exited = true;
+                    return;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return,
+            }
         }
     }
 
@@ -558,21 +581,42 @@ impl Ports for Live<'_> {
         }
     }
 
+    fn let_go(&mut self) -> Result<(), String> {
+        self.holder.take().map_or(Ok(()), let_go)
+    }
+
+    /// Archives the builder block once the mux has seen its program exit,
+    /// then closes the viewer (card #1570, D~lel:1570:orch-dismiss-fields).
+    fn archive(&mut self, end: &End) -> Result<(), String> {
+        let Some(builder) = self.blocks.first().cloned() else {
+            return Err("no builder block".into());
+        };
+        self.await_exit(&builder);
+        let card = self.card_ref();
+        let Some(own) = self.own.as_mut() else {
+            return Err("no owner connection".into());
+        };
+        let (label, why) = dismissal(end);
+        own.archive(&builder, &card, label, &why)
+            .map_err(|e| e.to_string())?;
+        for viewer in self.blocks.drain(..).skip(1) {
+            if let Err(e) = own.close(&viewer) {
+                eprintln!("rusty_orch builder: close viewer {viewer}: {e}");
+            }
+        }
+        Ok(())
+    }
+
     fn release(&mut self) -> Result<(), String> {
-        let mut errors = Vec::new();
-        if let Some(mut own) = self.own.take() {
-            for block in &self.blocks {
-                if let Err(e) = own.release(block) {
-                    errors.push(format!("release {block}: {e}"));
-                }
-            }
-            own.finish();
-        }
-        if let Some(holder) = self.holder.take() {
-            if let Err(e) = let_go(holder) {
-                errors.push(e);
-            }
-        }
+        let Some(mut own) = self.own.take() else {
+            return Ok(());
+        };
+        let errors: Vec<String> = self
+            .blocks
+            .drain(..)
+            .filter_map(|b| own.release(&b).err().map(|e| format!("release {b}: {e}")))
+            .collect();
+        own.finish();
         match errors.is_empty() {
             true => Ok(()),
             false => Err(errors.join("; ")),
@@ -581,6 +625,17 @@ impl Ports for Live<'_> {
 
     fn submit(&mut self) -> Result<Option<ArtId>, String> {
         self.post()
+    }
+}
+
+/// The archive record's label and why for a session that ended `end`
+/// (D~lel:1570:orch-dismiss-fields): the end state, and the candidate when
+/// one was stored.
+fn dismissal(end: &End) -> (&'static str, String) {
+    match end {
+        End::Stored(candidate) => ("stored", format!("orch builder: candidate {}", candidate.0)),
+        End::Failed => ("failed", "orch builder: no candidate".into()),
+        End::Aborted => ("aborted", "orch builder: aborted".into()),
     }
 }
 
@@ -1062,6 +1117,24 @@ fn bbp(bin: &Path, args: &[&str], dir: &Path, path: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record says how the session ended and names a stored candidate,
+    /// within the mux's 256-byte, no-control-character limit.
+    #[test]
+    fn a_dismissal_names_the_end_and_the_candidate() {
+        assert_eq!(
+            dismissal(&End::Stored(ArtId(42))),
+            ("stored", "orch builder: candidate 42".to_owned())
+        );
+        assert_eq!(dismissal(&End::Failed).0, "failed");
+        for end in [End::Stored(ArtId(u64::MAX)), End::Failed, End::Aborted] {
+            let (label, why) = dismissal(&end);
+            assert!(
+                why.len() <= 256 && !why.chars().any(char::is_control),
+                "{label}"
+            );
+        }
+    }
 
     fn sh(dir: &Path, script: &str) {
         let ok = StdCommand::new("sh")

@@ -324,6 +324,7 @@ Precise contracts used by this guide:
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 | D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
+| D~lel:1570:orch-dismiss-fields | #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release | [default] 2026-12-04 (1570) |
 
 ## D1. Lenses, not stages
 
@@ -3442,3 +3443,16 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 **Tag.** [default] · remind-me: mem_26c257fa64054e9c934162d8ba3a2de0
 **Key.** lel:1456:admission-gate-scope
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5f questions. Design §5, D299, D304, D338, D339; `rusty_bbp` `claims_engine.rs` `check_credential`.
+
+## D~lel:1570:orch-dismiss-fields. #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release
+
+**Decision.** Implementation defaults for the orchestrator dismiss slice of #1570, inside D160 (1571 design, lifecycle step 3: "orch revokes every recorded credential, then dismisses") and D339. Which session end states trigger the dismiss is escalated to Nano and not decided here.
+1. **Fields.** orch's `ArchiveBlock` (0x31) sends `card` = the builder block's Launch meta card string (`<task>/<claim>/<n>`, `orch-bbp` `mux.rs`), `label` = the builder session's end state (`stored`, `failed` or `aborted`; a thumbs good/bad label is #1570's later label slice), and `why` = a short fixed orch line plus the candidate artifact id when stored (at most 256 bytes, no control characters, the mux's `check_text`). No evidence links: 0x31 has no field for them, and adding one is a wire change (owner gate).
+2. **Blocks.** Only the builder block is archived. The display-only `acp.log` viewer (D104 item 4, D187) is closed: `acp.log` stays on disk under `builders/<claim>/<n>/`, and the remind-me export slice (owner gate) decides whether it travels with the record.
+3. **No switch.** No config key. Dismiss runs when the mux grants `Features::ARCHIVE` (bit 54) and keeps a state directory; otherwise the block stays held, as today.
+4. **Order and failure.** Archive after the cgroup is confirmed empty and the program has exited, and before `own.finish()`; never after `release` (the mux refuses archive on a released or running block, `state.rs` `archive_block`). A refused archive closes nothing: the block stays held for a human (mux-hosted-agents-design.md §2, "held until orch or Nano closes it"), and the refusal is a session note that does not change the verdict (D353).
+**Why.** Matching the Launch meta keeps `archive-list` by card consistent with the block's own metadata. The end state and candidate id need no wire change. Closing the viewer loses nothing, since its source file is kept. No switch keeps dismiss enforced, as Nano asked (mem_2faddab4), with the mux's feature grant as the natural off state. Dismiss means archived, not deleted (AGENT-ARCHIVE.md), so no path closes the builder block without a record.
+**Rejected.** The Mill Board card number as `card` (the builder path knows only the BBP claim). A new evidence-links field (wire change). Archiving the viewer too (a second record per run, a copy of a file that is already kept). A config switch. Falling back to close when archive fails.
+**Tag.** [default] · remind-me: mem_74e597f255e44af5a17440aac85ea1a4
+**Key.** lel:1570:orch-dismiss-fields
+**Source.** Caller question from the #1570 orchestrator-dismiss builder, 2026-12-04; mux DECISIONS 2026-11-24 (C84 slice 1); `rusty_mux` server `state.rs` `archive_block`; `orch-bbp` `mux.rs` `Launch.meta`, `viewer`; `rusty_orch` `builder/live.rs` `release`; `orch-bbp` `builder.rs` `stop`/`settle`; 1571-launch-profiles-design.md; D104, D160, D187, D339, D353.

@@ -18,6 +18,10 @@
 //!   sends `hup`, `int`, `term`, `kill`, `stop` or `cont` to the block's
 //!   program group, and `{"id":ID,"op":"release","block":UUID}` closes its
 //!   PTY and waits for the program, never killing it.
+//! - With C84: `{"id":ID,"op":"archive","block":UUID,"card":S,"label":S,"why":S}`
+//!   archives a block whose program has exited, then closes it (card
+//!   #1570); `card`, `label` and `why` are optional texts of at most 256
+//!   bytes each.
 //! - With C77: `"input":"owner-only"` on a launch gates its input, and
 //!   `{"id":ID,"op":"grant","block":UUID,"client":UUID,"until":MS}` and
 //!   `{"id":ID,"op":"revoke","block":UUID,"client":UUID}` let another client
@@ -132,6 +136,12 @@ enum Request {
     Release {
         block: BlockId,
     },
+    Archive {
+        block: BlockId,
+        card: Option<String>,
+        label: Option<String>,
+        why: Option<String>,
+    },
 }
 
 impl Request {
@@ -165,6 +175,7 @@ impl Request {
             Self::Signal { .. } | Self::Release { .. } => {
                 lacks(Features::SIGNAL_RELEASE, NO_SIGNAL)
             }
+            Self::Archive { .. } => lacks(Features::ARCHIVE, NO_ARCHIVE),
         }
     }
 
@@ -178,6 +189,7 @@ const NO_GATE: &str = "the server cannot gate input";
 const NO_HOLD: &str = "the server cannot hold a block after its program exits";
 const NO_META: &str = "the server cannot record an agent, role and card on a block";
 const NO_SIGNAL: &str = "the server cannot signal or release a block";
+const NO_ARCHIVE: &str = "the server cannot archive a block";
 
 /// A request sent and not yet answered, with the caller's id.
 struct Pending {
@@ -336,6 +348,21 @@ impl Owner<'_> {
                 (Message::SignalBlock { req, block, signal }, false)
             }
             Request::Release { block } => (Message::ReleaseBlock { req, block }, false),
+            Request::Archive {
+                block,
+                card,
+                label,
+                why,
+            } => (
+                Message::ArchiveBlock {
+                    req,
+                    block,
+                    card,
+                    label,
+                    why,
+                },
+                false,
+            ),
         };
         // A failed write shows as the connection dropping, which the
         // reader reports; the request is then pending like any other.
@@ -484,15 +511,16 @@ fn open(
 ) -> Result<(Link, Option<Cursor>), Failure> {
     let stream = connect(socket, &Stop::default())?;
     let mut conn = Conn::new(stream.try_clone()?, Stop::default());
-    // HOLD and SIGNAL_RELEASE are asked for too; without them, `own`
-    // refuses a held launch, a signal and a release itself.
+    // HOLD, SIGNAL_RELEASE and ARCHIVE are asked for too; without them,
+    // `own` refuses a held launch, a signal, a release and an archive itself.
     let asked = NEEDED
         .union(GATE)
         .union(AGENT)
         .union(Features::HOLD)
         .union(Features::AGENT_META)
         .union(Features::SIGNAL_RELEASE)
-        .union(Features::LEASE_REQUESTS);
+        .union(Features::LEASE_REQUESTS)
+        .union(Features::ARCHIVE);
     conn.send(&Message::Hello {
         version: Some(rusty_mux_proto::VERSION.into()),
         features: asked,
@@ -699,8 +727,25 @@ fn request(value: &Value) -> Result<Request, String> {
         Some("release") => Ok(Request::Release {
             block: BlockId::from_uuid(uuid(value, "block")?),
         }),
+        Some("archive") => Ok(Request::Archive {
+            block: BlockId::from_uuid(uuid(value, "block")?),
+            card: text(value, "card")?,
+            label: text(value, "label")?,
+            why: text(value, "why")?,
+        }),
         Some(op) => Err(format!("unknown op `{op}`")),
         None => Err("no `op`".into()),
+    }
+}
+
+/// An optional string field; the server checks its length and content.
+fn text(value: &Value, key: &str) -> Result<Option<String>, String> {
+    match value.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| format!("`{key}` must be a string")),
     }
 }
 
