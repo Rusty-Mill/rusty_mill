@@ -3,7 +3,9 @@
 //! server's state directory, owner-only like the rest of it and never
 //! loaded at a start. A record is `name: value` header lines, a blank line,
 //! then the transcript. A record whose text looks like it holds a secret
-//! says `sensitive: yes`; nothing is redacted (D339).
+//! says `sensitive: yes`; nothing is redacted (D339). A record's good/bad
+//! rating (rusty_term D451) lives beside it in `<id>.label`, so the record
+//! itself is never rewritten.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -139,11 +141,20 @@ fn header(path: &Path) -> io::Result<Vec<(String, String)>> {
     Ok(out)
 }
 
+/// The ratings a record may have; `none` is the absence of one.
+pub(crate) const RATINGS: [&str; 3] = ["good", "bad", "none"];
+
 /// The archived records, newest first, one per line as
-/// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL`, only those of
-/// `card` when given. A file that is not a record is skipped.
-pub(crate) fn list(state: &Path, card: Option<&str>, before: Option<&str>) -> io::Result<String> {
-    list_page(state, card, before, LIST_MAX)
+/// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL`, and
+/// `<TAB>RATING` when `rated` (the asker knows ratings, D454), only those
+/// of `card` when given. A file that is not a record is skipped.
+pub(crate) fn list(
+    state: &Path,
+    card: Option<&str>,
+    before: Option<&str>,
+    rated: bool,
+) -> io::Result<String> {
+    list_page(state, card, before, LIST_MAX, rated)
 }
 
 /// At most this many rows in one listing.
@@ -154,6 +165,7 @@ fn list_page(
     card: Option<&str>,
     before: Option<&str>,
     max: usize,
+    rated: bool,
 ) -> io::Result<String> {
     let dir = state.join(DIR);
     let entries = match fs::read_dir(&dir) {
@@ -179,18 +191,20 @@ fn list_page(
         if before.is_some_and(|b| get("id") >= b) {
             continue;
         }
-        rows.push((
-            get("id").to_owned(),
-            format!(
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                get("id"),
-                get("when"),
-                get("exit"),
-                get("sensitive"),
-                get("card"),
-                get("label")
-            ),
-        ));
+        let mut row = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            get("id"),
+            get("when"),
+            get("exit"),
+            get("sensitive"),
+            get("card"),
+            get("label"),
+        );
+        if rated {
+            row.push('\t');
+            row.push_str(rating(&dir, get("id")));
+        }
+        rows.push((get("id").to_owned(), row));
     }
     // An id starts with its time, so the order of ids is the order of time.
     rows.sort_by(|a, b| b.cmp(a));
@@ -206,19 +220,85 @@ fn list_page(
 
 /// Record `id`, whole, or why not. An id is lowercase hex, digits and
 /// hyphens, so it can never name another path.
-pub(crate) fn show(state: &Path, id: &str) -> io::Result<String> {
+/// When `rated`, its rating shows as a `rating:` header line, which the
+/// file never holds (D454).
+pub(crate) fn show(state: &Path, id: &str, rated: bool) -> io::Result<String> {
+    check_id(id)?;
+    let dir = state.join(DIR);
+    let record = fs::read_to_string(dir.join(format!("{id}.txt")))?;
+    if !rated {
+        return Ok(record);
+    }
+    let line = format!("rating: {}\n", rating(&dir, id));
+    Ok(match record.find("\n\n") {
+        Some(at) => format!("{}{line}{}", &record[..=at], &record[at + 1..]),
+        None => record,
+    })
+}
+
+/// `id` if it is a record id: lowercase hex, digits and hyphens, so it can
+/// never name another path.
+fn check_id(id: &str) -> io::Result<()> {
     let plain = !id.is_empty()
         && id.len() <= 64
         && id
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, 'a'..='f' | '-'));
-    if !plain {
-        return Err(io::Error::new(
+    match plain {
+        true => Ok(()),
+        false => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "that is not a record id",
+        )),
+    }
+}
+
+/// Record `id`'s rating in the archive folder `dir`: `good`, `bad`, or
+/// `none` when it has none or its file says anything else.
+fn rating(dir: &Path, id: &str) -> &'static str {
+    let said = fs::read_to_string(dir.join(format!("{id}.label"))).unwrap_or_default();
+    match said.trim() {
+        "good" => "good",
+        "bad" => "bad",
+        _ => "none",
+    }
+}
+
+/// Rates record `id` `good` or `bad`, or clears its rating with `none`
+/// (rusty_term D451): `<id>.label` beside the record, owner-only, replaced
+/// through a temporary file; the record is never touched.
+pub(crate) fn rate(state: &Path, id: &str, rating: &str) -> io::Result<()> {
+    check_id(id)?;
+    if !RATINGS.contains(&rating) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a rating is good, bad or none",
         ));
     }
-    fs::read_to_string(state.join(DIR).join(format!("{id}.txt")))
+    let dir = state.join(DIR);
+    if !dir.join(format!("{id}.txt")).is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no such record"));
+    }
+    let path = dir.join(format!("{id}.label"));
+    if rating == "none" {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let tmp = dir.join(format!("{id}.label.tmp"));
+    // A temporary file a crash left is ours to replace.
+    let _ = fs::remove_file(&tmp);
+    let done = create_private(&tmp)
+        .and_then(|mut f| {
+            f.write_all(format!("{rating}\n").as_bytes())
+                .and_then(|()| f.sync_all())
+        })
+        .and_then(|()| fs::rename(&tmp, &path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
 }
 
 /// A record split into its header lines and its transcript, or `None`
@@ -352,13 +432,13 @@ mod tests {
                 .map(|l| l.split('\t').next().unwrap().to_owned())
                 .collect()
         };
-        let first = list_page(&dir, None, None, 2).unwrap();
+        let first = list_page(&dir, None, None, 2, false).unwrap();
         assert_eq!(ids(&first), ["005-x", "004-x"]);
         assert_eq!(first.lines().last(), Some("+\t3\t004-x"));
-        let second = list_page(&dir, None, Some("004-x"), 2).unwrap();
+        let second = list_page(&dir, None, Some("004-x"), 2, false).unwrap();
         assert_eq!(ids(&second), ["003-x", "002-x"]);
         assert_eq!(second.lines().last(), Some("+\t1\t002-x"));
-        let last = list_page(&dir, None, Some("002-x"), 2).unwrap();
+        let last = list_page(&dir, None, Some("002-x"), 2, false).unwrap();
         assert_eq!(last.lines().count(), 1, "{last}");
         assert!(!last.contains('+'));
         fs::remove_dir_all(dir).unwrap();
@@ -369,23 +449,26 @@ mod tests {
         let dir = state();
         write(&dir, &record("00a-1", 10, "c1"), "first\nrun\n").unwrap();
         write(&dir, &record("00b-2", 20, "c2"), "second\n").unwrap();
-        let all = list(&dir, None, None).unwrap();
+        let all = list(&dir, None, None, false).unwrap();
         let ids: Vec<&str> = all.lines().map(|l| l.split('\t').next().unwrap()).collect();
         assert_eq!(ids, ["00b-2", "00a-1"]);
-        assert_eq!(list(&dir, Some("c1"), None).unwrap().lines().count(), 1);
-        let shown = show(&dir, "00a-1").unwrap();
+        assert_eq!(
+            list(&dir, Some("c1"), None, false).unwrap().lines().count(),
+            1
+        );
+        let shown = show(&dir, "00a-1", false).unwrap();
         assert!(shown.starts_with("id: 00a-1\n") && shown.ends_with("\n\nfirst\nrun\n"));
         // Never replaced, and never named by a path.
         assert!(write(&dir, &record("00a-1", 11, "c1"), "x").is_err());
-        assert!(show(&dir, "../sessions").is_err());
-        assert!(show(&dir, "zz").is_err());
+        assert!(show(&dir, "../sessions", false).is_err());
+        assert!(show(&dir, "zz", false).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_empty_archive_lists_nothing() {
         let dir = state();
-        assert_eq!(list(&dir, None, None).unwrap(), "");
+        assert_eq!(list(&dir, None, None, false).unwrap(), "");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -141,6 +141,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::PORT_FORWARD)
     .union(Features::ARCHIVE)
     .union(Features::ARCHIVE_REPLAY)
+    .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
     .union(UNIX_ONLY);
 
@@ -1542,6 +1543,11 @@ impl State {
                 req,
                 self.require(client, Features::ARCHIVE_REPLAY, "archive-replay")
                     .and_then(|()| self.archive_replay(client, window, size, &id)),
+            ),
+            M::ArchiveLabel { req, id, rating } => (
+                req,
+                self.require(client, Features::ARCHIVE_LABEL, "archive-label")
+                    .and_then(|()| self.archive_label(client, &id, rating.as_deref())),
             ),
             M::ReloadConfig { req } => (
                 req,
@@ -3397,18 +3403,38 @@ impl State {
         before: Option<String>,
     ) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-list")?;
-        let text = archive::list(&dir, card.as_deref(), before.as_deref())
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::list(&dir, card.as_deref(), before.as_deref(), rated)
             .map_err(|e| format!("archive-list: reading the archive: {e}"))?;
         reply("archive-list", &[Message::Text { req, text }])
     }
 
     fn archive_show(&self, client: ClientId, req: u64, id: String) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-show")?;
-        let text = archive::show(&dir, &id).map_err(|e| match e.kind() {
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::show(&dir, &id, rated).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("archive-show: no record {id}"),
             _ => format!("archive-show: reading the record: {e}"),
         })?;
         reply("archive-show", &[Message::Text { req, text }])
+    }
+
+    /// `archive-label` (rusty_term D451): rate record `id` `good` or `bad`,
+    /// or clear it with `none` or no rating. Access as `archive-show`; a
+    /// sensitive record may be rated, since a rating is metadata (D339).
+    fn archive_label(
+        &self,
+        client: ClientId,
+        id: &str,
+        rating: Option<&str>,
+    ) -> Result<Outcome, Refusal> {
+        let dir = self.archive_dir(client, "archive-label")?;
+        archive::rate(&dir, id, rating.unwrap_or("none")).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("archive-label: no record {id}"),
+            io::ErrorKind::InvalidInput => format!("archive-label: {e}"),
+            _ => format!("archive-label: writing the rating: {e}"),
+        })?;
+        Ok(Outcome::Done(None))
     }
 
     /// `archive-replay` (C84 slice 2): record `id` reopened as a new held
@@ -3436,7 +3462,7 @@ impl State {
             .session();
         // A replay holds a block like any other (C23).
         self.check_block_limit(client, session)?;
-        let record = archive::show(&dir, id).map_err(|e| match e.kind() {
+        let record = archive::show(&dir, id, false).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
             _ => format!("{WHAT}: reading the record: {e}"),
         })?;

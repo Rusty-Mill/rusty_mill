@@ -358,3 +358,92 @@ fn a_missing_record_is_not_replayed_and_the_feature_is_needed() {
     assert!(reason.contains("requires feature bits"), "{reason}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const RATING: Features = ARCHIVING.union(Features::ARCHIVE_LABEL);
+
+fn rate(client: &mut Client, id: &str, rating: Option<&str>) -> Vec<Message> {
+    let (id, rating) = (id.to_owned(), rating.map(str::to_owned));
+    client.answer(|req| Message::ArchiveLabel { req, id, rating })
+}
+
+fn show(client: &mut Client, id: &str) -> String {
+    let id = id.to_owned();
+    text(&client.answer(|req| Message::ArchiveShow { req, id }))
+}
+
+#[test]
+fn a_record_is_rated_beside_itself_and_the_record_never_changes() {
+    let dir = state("rate");
+    let socket = start_server_with(rusty_mux_server::Config {
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, RATING, None);
+    let block = held(&mut client, "echo RATED-OUT");
+    wait_exited(&mut client, block);
+    archive(&mut client, block, "card-9");
+    let id = record_id(&mut client);
+    let file = dir.join("archive").join(format!("{id}.txt"));
+    let before = std::fs::read(&file).expect("record");
+
+    assert!(matches!(
+        rate(&mut client, &id, Some("bad")).as_slice(),
+        [Message::Done { .. }]
+    ));
+    let row = text(&client.answer(|req| Message::ArchiveList {
+        req,
+        card: None,
+        before: None,
+    }));
+    assert!(
+        row.ends_with("\tgood\tbad"),
+        "label kept, rating added: {row}"
+    );
+    let shown = show(&mut client, &id);
+    assert!(shown.contains("\nrating: bad\n\nRATED-OUT"), "{shown}");
+    assert_eq!(
+        std::fs::read(&file).expect("record"),
+        before,
+        "never rewritten"
+    );
+
+    rate(&mut client, &id, Some("good"));
+    assert!(show(&mut client, &id).contains("rating: good"));
+    rate(&mut client, &id, None);
+    assert!(show(&mut client, &id).contains("rating: none"));
+    assert!(!dir.join("archive").join(format!("{id}.label")).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_bad_rating_a_missing_record_and_the_feature_are_refused() {
+    let dir = state("rate-refused");
+    let socket = start_server_with(rusty_mux_server::Config {
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, RATING, None);
+    let block = held(&mut client, "echo X");
+    wait_exited(&mut client, block);
+    archive(&mut client, block, "card-1");
+    let id = record_id(&mut client);
+    let reason = failed(&rate(&mut client, &id, Some("great")));
+    assert!(reason.contains("good, bad or none"), "{reason}");
+    let reason = failed(&rate(&mut client, "000000000001-abcdef12", Some("good")));
+    assert!(reason.contains("no record"), "{reason}");
+    let reason = failed(&rate(&mut client, "../sessions", Some("good")));
+    assert!(reason.contains("not a record id"), "{reason}");
+    let mut old = Client::connect_with(&socket, ARCHIVING, None);
+    let reason = failed(&rate(&mut old, &id, Some("good")));
+    assert!(reason.contains("requires feature bits"), "{reason}");
+    // A peer that knows no ratings reads exactly the slice-1 text (D454).
+    rate(&mut client, &id, Some("good"));
+    let row = text(&old.answer(|req| Message::ArchiveList {
+        req,
+        card: None,
+        before: None,
+    }));
+    assert_eq!(row.split('\t').count(), 6, "{row}");
+    assert!(!show(&mut old, &id).contains("rating:"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
