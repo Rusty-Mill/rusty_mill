@@ -25,6 +25,12 @@ use crate::value::values;
 pub trait Policy {
     /// The jobs to run, in order: a subset of `jobs`, never a new one.
     fn pick(&mut self, cards: &[Card], state: &State, jobs: Vec<Job>) -> Vec<Job>;
+
+    /// Is it also offered the board's asks ([`crate::ask::asks`])?
+    /// Only a value policy asks (lel:596:ask-slot).
+    fn asks(&self) -> bool {
+        false
+    }
 }
 
 /// Every job, in schedule order.
@@ -58,6 +64,10 @@ impl ValueDriven {
 }
 
 impl Policy for ValueDriven {
+    fn asks(&self) -> bool {
+        true
+    }
+
     fn pick(&mut self, cards: &[Card], state: &State, mut jobs: Vec<Job>) -> Vec<Job> {
         let worth = values(cards, state);
         let wanting: BTreeSet<MsgId> = jobs

@@ -263,13 +263,13 @@ main.roadmap{max-width:1500px}
 /* Dialogs: the card, settings and sign-in. */
 dialog{background:var(--card);color:var(--ink);border:1px solid var(--line2);border-radius:6px;width:min(600px,94vw);padding:18px 20px;box-shadow:0 24px 60px -20px rgb(0 0 0 / .45)}
 dialog::backdrop{background:rgb(14 16 19 / .45)}
-dialog form{display:grid;gap:10px}
+dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 dialog h2{margin:0;font-size:18px}
 #dlg .dhead{display:flex;align-items:baseline;gap:10px}
 #dlg .dhead .num{font-size:30px}
 #dlg .dhead .meta{margin:0}
 #dlg input:first-of-type{font-size:16px;font-weight:600}
-#dlg .plan{display:flex;align-items:center;gap:8px}#dlg .plan input{width:auto;font-size:14px;font-weight:400}
+#dlg .plan{display:flex;flex-wrap:wrap;align-items:center;gap:8px}#dlg .plan input{width:auto;font-size:14px;font-weight:400}
 #dlg .row{display:flex;flex-wrap:wrap;gap:6px}
 #dlg .trace{font-size:13px;color:var(--mute);display:flex;flex-wrap:wrap;gap:4px 6px;align-items:baseline}#dlg .trace:empty{display:none}
 #dlg .trace button{border:0;background:none;padding:0;font:inherit;color:var(--ink);text-decoration:underline;text-underline-offset:2px;cursor:pointer}
@@ -340,8 +340,8 @@ dialog h2{margin:0;font-size:18px}
 }
 .evid{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.evid input{flex:1;min-width:12ch}.evid .evidence{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
 .sum{font-size:13px;color:var(--mute);margin:2px 0 4px;overflow-wrap:anywhere}
-.tf{display:grid;gap:2px}.tf>input,.tf>textarea{font:inherit}.tf summary{cursor:pointer;color:var(--mute)}.cnt.over{color:#b00020;font-weight:600}
-.prompt{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center}.prompt textarea{grid-column:1/-1;font-family:ui-monospace,monospace}
+.tf{display:grid;gap:2px}.tf>input,.tf>textarea,#dlg form>input,#dlg form>textarea{font:inherit;width:100%;box-sizing:border-box}.tf summary{cursor:pointer;color:var(--mute)}.cnt.over{color:#b00020;font-weight:600}
+.prompt{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center}.prompt textarea{grid-column:1/-1;font-family:ui-monospace,monospace}
 </style>
 </head>
 <body>

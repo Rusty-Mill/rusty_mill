@@ -64,6 +64,7 @@ mod completion;
 mod config;
 mod conn;
 mod hosts;
+mod hub;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
@@ -541,6 +542,16 @@ fn run_with(
             return agent::run(&command, env, invocation.json, out, &generated_name)
                 .unwrap_or_else(|reason| report(err, Exit::Failed, &reason));
         }
+        Command::ListAll => {
+            if invocation.host.is_some() || invocation.socket.is_some() {
+                return report(
+                    err,
+                    Exit::Usage,
+                    "list --all-hosts names every host: drop --host and --socket",
+                );
+            }
+            return hub::run(env, invocation.json, stop, out, err);
+        }
         Command::Do { action, args } => match action_calls(&action, &args, env) {
             Ok(calls) => invocation.command = Command::Calls(calls),
             Err((exit, reason)) => return report(err, exit, &reason),
@@ -910,6 +921,7 @@ fn execute(
         | Command::Watch { .. }
         | Command::Bridge
         | Command::Own
+        | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
 }

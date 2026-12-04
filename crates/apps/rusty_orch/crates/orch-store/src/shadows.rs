@@ -4,6 +4,7 @@
 //! Positional bincode under the schema tag below: the v1 layout is the
 //! format, and any layout change needs a new tag (see `record.rs`).
 
+use orch_lens::ask::Gap;
 use orch_lens::schedule::Slot;
 use orch_lens::shadow::{Pick, ShadowRow};
 use rusty_multimodal_db_engine::generic::traits::{
@@ -25,13 +26,15 @@ pub fn key(row: &ShadowRow) -> i64 {
     ])
 }
 
-/// A slot as stored: 0 review, 1 look-harder, 2 rebel, 256 + n proposal n.
+/// A slot as stored: 0 review, 1 look-harder, 2 rebel, 256 + n proposal n,
+/// 512 + the gap's code for an ask (lel:596:ask-slot).
 fn slot_code(slot: Slot) -> u16 {
     match slot {
         Slot::Review => 0,
         Slot::LookHarder => 1,
         Slot::Rebel => 2,
         Slot::Propose(n) => 256 + u16::from(n),
+        Slot::Ask(g) => 512 + u16::from(g.code()),
     }
 }
 
@@ -41,6 +44,11 @@ fn slot_of(code: u16) -> Result<Slot, StoreError> {
         1 => Ok(Slot::LookHarder),
         2 => Ok(Slot::Rebel),
         256..=511 => Ok(Slot::Propose((code - 256) as u8)),
+        512..=767 => u8::try_from(code - 512)
+            .ok()
+            .and_then(Gap::of_code)
+            .map(Slot::Ask)
+            .ok_or_else(|| StoreError::Corrupt(format!("shadow slot code {code}"))),
         _ => Err(StoreError::Corrupt(format!("shadow slot code {code}"))),
     }
 }
@@ -160,7 +168,12 @@ mod tests {
             policy: "event".to_owned(),
             shadow_policy: "value:1".to_owned(),
             ran: vec![(7, Slot::Review), (8, Slot::Propose(1)), (8, Slot::Rebel)],
-            shadow: vec![(8, Slot::LookHarder), (8, Slot::Propose(255))],
+            shadow: vec![
+                (8, Slot::LookHarder),
+                (8, Slot::Propose(255)),
+                (8, Slot::Ask(Gap::NoExecution)),
+                (9, Slot::Ask(Gap::UntestedRisk)),
+            ],
             values: vec![(7, 0), (8, 400)],
         }
     }
@@ -182,7 +195,7 @@ mod tests {
         bad.ran[0].1 = 3;
         assert!(matches!(bad.into_row(), Err(StoreError::Corrupt(_))));
         let mut high = ShadowRecord::new(&row(), 1);
-        high.shadow[0].1 = 512;
+        high.shadow[0].1 = 517;
         assert!(matches!(high.into_row(), Err(StoreError::Corrupt(_))));
     }
 }

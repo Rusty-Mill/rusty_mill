@@ -1232,3 +1232,176 @@ mod shadows {
         assert!(Store::read_shadows(&d, "t").is_err(), "the report sees it");
     }
 }
+
+mod questions {
+    use orch_core::AgentId;
+    use orch_lens::ask::{Gap, QuestionRow};
+    use orch_store::Store;
+
+    use super::dir;
+
+    fn row(task: &str, claim: u64, gap: Gap, lens: &str) -> QuestionRow {
+        QuestionRow {
+            task: task.to_owned(),
+            run: "r".to_owned(),
+            pass: 1,
+            claim,
+            epoch: 0,
+            gap,
+            lens: lens.to_owned(),
+            provider: AgentId::new("claude").expect("id"),
+            value: 400,
+            asked_ms: 5,
+            answered: true,
+            posts: vec![100],
+        }
+    }
+
+    #[test]
+    fn question_records_survive_reopening_once_per_ask() {
+        let d = dir("question_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            s.save_question(&row("t", 8, Gap::Contested, "operator"))
+                .expect("save");
+            s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+                .expect("save");
+            s.save_question(&row("u", 7, Gap::NoSource, "adversary"))
+                .expect("other task");
+            let mut again = row("t", 7, Gap::NoSource, "adversary");
+            again.answered = false;
+            again.posts = vec![];
+            s.save_question(&again).expect("save again");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        let rows = s.questions("t").expect("questions");
+        let keys: Vec<(u64, Gap)> = rows.iter().map(|r| (r.claim, r.gap)).collect();
+        assert_eq!(keys, [(7, Gap::NoSource), (8, Gap::Contested)]);
+        assert!(!rows[0].answered, "the later save replaced the row");
+        assert!(s.questions("v").expect("none").is_empty());
+    }
+
+    #[test]
+    fn reading_or_opening_never_asked_makes_no_question_file() {
+        let d = dir("question_lazy");
+        let file = d.join("questions.mmap");
+        let mut s = Store::open(&d).expect("open");
+        assert!(s.questions("t").expect("none").is_empty());
+        assert!(!file.exists(), "nothing asked, nothing made");
+        s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+            .expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(s.questions("t").expect("read").len(), 1);
+    }
+
+    #[test]
+    fn a_bad_question_file_fails_only_its_reader() {
+        let d = dir("question_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("questions.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("a plain open never reads it");
+        assert!(s.questions("t").is_err(), "an asking run sees it");
+    }
+}
+
+mod settlements {
+    use super::*;
+    use orch_lens::calibrate::Seen;
+    use orch_lens::record::MsgId;
+
+    fn seen(claim: u64, horizon_rev: Option<u64>) -> Seen {
+        Seen {
+            claim: MsgId(claim),
+            epoch: 1,
+            rev: 7,
+            seen_ms: 1_000,
+            horizon_rev,
+            horizon_ms: horizon_rev.map(|_| 5_000),
+        }
+    }
+
+    #[test]
+    fn a_stamp_survives_reopening_and_gains_its_horizon_once() {
+        let d = dir("settlements_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            assert_eq!(s.settlement_seen("b1", &seen(4, None)).expect("read"), None);
+            s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+            s.save_settlement_seen("b2", &seen(4, Some(3)))
+                .expect("other board");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, Some(99))).expect("read"),
+            Some(seen(4, None))
+        );
+        s.save_settlement_seen("b1", &seen(4, None))
+            .expect("the same stamp again");
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        assert_eq!(
+            s.settlement_seen("b1", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(9)))
+        );
+        assert_eq!(
+            s.settlement_seen("b2", &seen(4, None)).expect("read"),
+            Some(seen(4, Some(3)))
+        );
+    }
+
+    #[test]
+    fn a_stamp_never_changes_its_time_or_horizon() {
+        let d = dir("settlements_no_change");
+        let mut s = Store::open(&d).expect("open");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        let later = Seen {
+            seen_ms: 2_000,
+            ..seen(4, None)
+        };
+        assert!(matches!(
+            s.save_settlement_seen("b1", &later),
+            Err(StoreError::Corrupt(_))
+        ));
+        s.save_settlement_seen("b1", &seen(4, Some(9)))
+            .expect("horizon");
+        for other in [seen(4, None), seen(4, Some(10))] {
+            assert!(matches!(
+                s.save_settlement_seen("b1", &other),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_plain_open_leaves_no_settlement_file_until_calibration_asks() {
+        let d = dir("settlements_lazy");
+        let file = d.join("settlement-seen.mmap");
+        drop(Store::open(&d).expect("open"));
+        assert!(
+            !file.exists(),
+            "an ordinary open writes no calibration state"
+        );
+        let mut s = Store::open(&d).expect("reopen");
+        s.save_settlement_seen("b1", &seen(4, None)).expect("stamp");
+        drop(s);
+        assert!(file.exists(), "the first stamp creates it");
+    }
+
+    #[test]
+    fn a_bad_settlement_file_fails_only_calibration() {
+        let d = dir("settlements_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("settlement-seen.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("an ordinary open never reads it");
+        assert!(
+            s.settlement_seen("b1", &seen(4, None)).is_err(),
+            "calibration's read fails closed"
+        );
+        assert!(
+            s.save_settlement_seen("b1", &seen(4, None)).is_err(),
+            "and so does its stamp"
+        );
+    }
+}

@@ -30,7 +30,7 @@ pub mod stdio;
 pub mod transport;
 
 pub use asynchronous::{AsyncClient, Reply};
-pub use client::{Client, Handler, NoHandler};
+pub use client::{param_headers, Client, Handler, NoHandler};
 pub use error::ClientError;
 #[cfg(feature = "http")]
 pub use http::{HttpConfig, HttpTransport};

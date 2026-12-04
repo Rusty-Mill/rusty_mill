@@ -173,6 +173,14 @@ pub async fn exercise(
     let _ = client.cancel().await;
 }
 
+/// The "resource not found" code the negotiated revision expects.
+fn not_found(mode: Mode) -> i64 {
+    match mode {
+        Mode::Classic => -32002,
+        Mode::Stateless => -32602,
+    }
+}
+
 fn object(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     json.as_object().cloned().unwrap()
 }
@@ -236,7 +244,8 @@ async fn exercise_prompts_resources_and_completion(
         .read_resource(ReadResourceRequestParams::new("mem://nope"))
         .await;
     assert!(
-        matches!(&gone, Err(ServiceError::McpError(e)) if as_json(&e.code) == -32002),
+        // 2026-07-28 reports a missing resource as Invalid Params (SEP-2164).
+        matches!(&gone, Err(ServiceError::McpError(e)) if as_json(&e.code) == not_found(mode)),
         "{mode:?}: {gone:?}"
     );
 

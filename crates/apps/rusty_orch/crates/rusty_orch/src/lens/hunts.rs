@@ -519,6 +519,7 @@ mod tests {
     fn card(id: u64) -> Card {
         Card {
             id: MsgId(id),
+            author: rusty_bbp::PrincipalId("architect".to_owned()),
             text: "Hash by size first".to_owned(),
             domains: vec!["dedup".to_owned()],
             status: ClaimStatus::Open,
@@ -939,7 +940,6 @@ mod tests {
             alien: true,
             policy: orch_lens::PolicySpec::Event,
             shadow: None,
-            baseline: None,
         };
         let mut without = config();
         without.alien = None;
