@@ -837,6 +837,10 @@ struct WindowState<'a> {
     /// The block that had the focus when the explorer opened: `[`/`]` move
     /// the tree and the focus away from it, closing gives it back (D109).
     explorer_origin: Option<u64>,
+    /// The source's last explorer snapshot as sent, kept while a card peer
+    /// shows "take over": its holder is read again on each session update,
+    /// which comes over another connection (D109).
+    explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
     /// The client-local "let em loose" tab (gui-design D103).
@@ -5547,7 +5551,10 @@ impl WindowState<'_> {
 
     /// The explorer panel's newest snapshot arrived.
     fn show_explorer(&mut self, key: u64, mut snapshot: super::explorer::Snapshot) {
-        if self.explorer_origin.is_some_and(|o| o != key) {
+        let peer = self.explorer_origin.is_some_and(|o| o != key);
+        self.explorer_peer_takeover = (peer && snapshot.state == super::explorer::State::TakeOver)
+            .then(|| (key, snapshot.clone()));
+        if peer {
             let holder = self.block_holder(key);
             snapshot.state = snapshot.state.on_peer(holder.as_deref());
         }
@@ -5563,6 +5570,7 @@ impl WindowState<'_> {
     /// the palette, a popover or the overview does first (D99).
     fn close_explorer(&mut self) {
         let origin = self.explorer_origin.take();
+        self.explorer_peer_takeover = None;
         let Some(key) = self.explorer.block() else {
             return;
         };
@@ -5821,6 +5829,10 @@ impl WindowState<'_> {
     fn refresh_overview(&mut self) {
         if self.explorer.is_open() {
             self.rescope_explorer();
+            // The holder may have changed after the snapshot came (D109).
+            if let Some((key, snap)) = self.explorer_peer_takeover.clone() {
+                self.show_explorer(key, snap);
+            }
         }
         if !self.overview.is_open() {
             return;
@@ -7950,6 +7962,7 @@ impl<'a> App<'a> {
             palette_origin: None,
             explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
             explorer_origin: None,
+            explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
             lel: LelUi::new().ok_or("the interface font failed to parse")?,
             links: load_trust(),
