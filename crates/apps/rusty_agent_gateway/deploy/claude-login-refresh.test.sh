@@ -71,5 +71,13 @@ echo "1 5" >"$STATE_DIRECTORY/attempts"; run;       check "old expiry's count"  
 reset; fake_cli refresh; credentials 300; mkdir -p "$WORK/ro"; : >"$WORK/ro/state"
 STATE_DIRECTORY="$WORK/ro/state" run;               check "unwritable state"    1 ""              0
 
+# The unit must find a CLI in ~/.local/bin without inheriting a login shell's PATH (D356 item 2).
+UNIT="$(dirname "$SCRIPT")/claude-login-refresh.service"
+if grep -qx 'Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin' "$UNIT"; then
+    echo "ok   unit sets PATH"
+else
+    echo "FAIL unit sets PATH"; failures=$((failures+1))
+fi
+
 echo "$failures failure(s)"
 exit $(( failures > 0 ))

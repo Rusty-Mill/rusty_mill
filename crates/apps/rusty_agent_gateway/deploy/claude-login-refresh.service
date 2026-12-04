@@ -8,6 +8,10 @@ Type=oneshot
 # An empty working directory, so no project CLAUDE.md or settings load.
 StateDirectory=claude-login-refresh
 WorkingDirectory=%S/claude-login-refresh
+# The user manager doesn't inherit a login shell's PATH; claude usually lives in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+# The CLI uses its own login and talks to Anthropic directly (the script unsets these too).
+UnsetEnvironment=CLAUDE_CONFIG_DIR ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
 ExecStart=%h/.local/bin/claude-login-refresh
 TimeoutStartSec=150
 Nice=10
