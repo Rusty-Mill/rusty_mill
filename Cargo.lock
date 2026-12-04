@@ -11059,6 +11059,7 @@ dependencies = [
  "rusty_term",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_win32",
 ]
 
 [[package]]
