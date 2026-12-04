@@ -6,7 +6,7 @@ Nothing here touches GitHub except one read-only token (step 19). Hive is also t
 host, so nothing below touches Nano's own user, home or sign-ins.
 
 Steps 1 to 18 were run on Hive on 2026-12-04 and this page records what worked, including
-the corrections that run needed. Steps 19 and 20 (the bridge credential) are not run yet.
+the corrections that run needed. Steps 19 and 20 (the bridge credential) ran 2026-12-04.
 Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
 reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
 SSH tunnel.
@@ -266,14 +266,30 @@ done
     the guard keeps jobs away from, so `actions/cache` will not work from a job until the
     workflow port decides between opening a fixed port and a local `sccache`.
 
-## D. Bridge credential (not run yet)
+## D. Bridge credential
 
-19. On GitHub, create a fine-grained token for Rusty-Mill/rusty_mill with **read-only**
-    Contents, Pull requests, Actions and Metadata, and nothing else. Store it for
-    `forgejo-bridge` only:
-    `sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .github-token'` (paste, then Ctrl-D)
-20. In Forgejo, create a `shadow-bridge` user with write access to `rusty-mill/rusty_mill`,
-    make an access token for it, and store it the same way in `~forgejo-bridge/.forgejo-token`.
+Both credentials belong to `forgejo-bridge` only and are never shown on screen. Forgejo's
+CLI runs as `forgejo`, which cannot enter Nano's home, so every call is wrapped in
+`sh -c 'cd; ...'`. Ran 2026-12-04.
+
+19. On GitHub, create a fine-grained token for Rusty-Mill/rusty_mill only, 30-day expiry,
+    **read-only** Contents, Pull requests, Actions and Metadata, and nothing else. Store it
+    and check it (expect `github: 200`):
+    ```bash
+    sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .github-token'   # paste, then Ctrl-D
+    sudo -u forgejo-bridge -H sh -c 'cd && curl -s -o /dev/null -w "github: %{http_code}\n" -H "Authorization: Bearer $(cat .github-token)" https://api.github.com/repos/Rusty-Mill/rusty_mill'
+    ```
+20. Create the `shadow-bridge` Forgejo user from the CLI, add it in the web UI as a
+    collaborator with write access on `rusty-mill/rusty_mill` (repo Settings, Collaborators),
+    then pipe a `write:repository` token straight into the bridge user's file:
+    ```bash
+    FJ="sudo -u forgejo -H env XDG_RUNTIME_DIR=/run/user/$(id -u forgejo)"
+    $FJ sh -c 'cd; podman exec -u git fp-forgejo forgejo admin user create --username shadow-bridge --email shadow-bridge@hive.invalid --random-password --must-change-password=false'
+    $FJ sh -c 'cd; podman exec -u git fp-forgejo forgejo admin user generate-access-token --username shadow-bridge --token-name bridge --scopes write:repository --raw' | sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .forgejo-token'
+    sudo -u forgejo-bridge -H sh -c 'cd && curl -s -w "\nforgejo: %{http_code}\n" -H "Authorization: token $(cat .forgejo-token)" http://127.0.0.1:3000/api/v1/repos/rusty-mill/rusty_mill | rg -o "\"push\":[a-z]+|forgejo: [0-9]+"'
+    ```
+    Expect `"push":true` and `forgejo: 200`. `/api/v1/user` answers 403 on purpose: the
+    token has no user scope.
 
 ## Stop and rollback
 
