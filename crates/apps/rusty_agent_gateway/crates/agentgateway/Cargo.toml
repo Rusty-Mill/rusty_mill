@@ -84,3 +84,12 @@ fs4 = "0.13"
 rusty_hyper = { workspace = true, features = ["rusty-tokio"] }
 # The Streamable HTTP MCP target in `mcp_guardrails.rs`, mounted on `rusty_axum`.
 rusty_mcp_server = { workspace = true, features = ["http", "rusty-axum"] }
+
+# `bbp mcp` as a real target (Let Em Loose #1417): `examples/bbp_mcp.rs` and
+# `tests/mcp_bbp.rs`. First-party and in this workspace; the BBP host's
+# claims tests are unix-only, so these are too.
+[target.'cfg(unix)'.dev-dependencies]
+rusty_bbp_host = { path = "../../../rusty_bbp_host" }
+rusty_bbp = { workspace = true }
+rusty_serde = { workspace = true }
+
