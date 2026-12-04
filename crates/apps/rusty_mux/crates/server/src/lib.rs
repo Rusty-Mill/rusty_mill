@@ -43,6 +43,8 @@ mod keys;
 #[cfg(any(target_os = "linux", windows))]
 mod audit;
 mod controls;
+#[cfg(target_os = "linux")]
+mod enroll;
 mod listing;
 #[cfg(target_os = "linux")]
 mod login;

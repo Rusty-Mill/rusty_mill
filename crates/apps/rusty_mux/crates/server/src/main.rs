@@ -57,7 +57,10 @@
 //! `rusty-mux-server --shared ALLOW [--config FILE] [--state DIR | --no-state]
 //! <socket>` (Linux) is one server that also serves the users `ALLOW` lists
 //! (C26 shared mode); its socket is open to every local user, and the list
-//! decides. SIGHUP reads the list again. See `shared.rs`.
+//! decides. SIGHUP reads the list again. See `shared.rs`. With `--tailnet`,
+//! `--pairing FILE` also admits an unlisted tailnet peer that sends a live
+//! pairing token first (C57, docs/projects/mux/PAIRING.md); `rusty-mux-ctl pair`
+//! makes the tokens in `FILE`, and the server keeps the paired peers there.
 //!
 //! `rusty-mux-server --hub --listen ADDR:PORT [...]` runs the mesh hub
 //! (coordination, DERP relay and STUN) instead of a mux server: no sessions,
@@ -117,7 +120,7 @@ const USAGE: &str =
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
        rusty-mux-server --hub --listen ADDR:PORT [more hub flags; `--hub --help` lists them]
-       rusty-mux-server --shared ALLOW [--tailnet ADDR:PORT] [--config FILE]
+       rusty-mux-server --shared ALLOW [--tailnet ADDR:PORT [--pairing FILE]] [--config FILE]
                         [--tls ADDR:PORT --tls-cert PEM --tls-key PEM --tokens FILE]
                         [--state DIR | --no-state] <socket>";
 /// The PAM service `--pam` names unless told otherwise (`/etc/pam.d/rusty-mux`).
@@ -182,7 +185,13 @@ enum Mode {
     },
     /// One server that also serves the users this allowlist names (C26),
     /// and the tailnet peers it names, on `--tailnet`'s address (C27).
-    Shared(PathBuf, Option<SocketAddr>, Option<TlsArgs>),
+    /// `--pairing` names the file of device pairings (C57).
+    Shared(
+        PathBuf,
+        Option<SocketAddr>,
+        Option<TlsArgs>,
+        Option<PathBuf>,
+    ),
 }
 
 /// `--tls`: the address and the files of the TLS listener (#506).
@@ -263,6 +272,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut life = None;
     let mut shared = None;
     let mut tailnet = None;
+    let mut pairing = None;
     let (mut tls, mut tls_cert, mut tls_key, mut tokens) = (None, None, None, None);
     let mut state = StateDir::Default;
     let mut idle_exit = None;
@@ -297,6 +307,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--login") => login = Some(PathBuf::from(value("--login")?)),
             Some("--shared") => shared = Some(PathBuf::from(value("--shared")?)),
             Some("--tailnet") => tailnet = Some(tailnet_addr(&value("--tailnet")?)?),
+            Some("--pairing") => pairing = Some(PathBuf::from(value("--pairing")?)),
             Some("--tls") => {
                 let text = value("--tls")?;
                 let addr = text
@@ -368,6 +379,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             return Err("shared mode runs on Linux only".into());
         }
         let tls = tls_args(tls, tls_cert, tls_key, tokens)?;
+        if pairing.is_some() && tailnet.is_none() {
+            return Err("--pairing needs --tailnet: only tailnet peers pair".into());
+        }
         return Ok(Args {
             socket,
             udp,
@@ -375,12 +389,15 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             life,
             config,
             state,
-            mode: Mode::Shared(allow, tailnet, tls),
+            mode: Mode::Shared(allow, tailnet, tls, pairing),
             idle_exit,
             git_bases,
             park_after,
             controls,
         });
+    }
+    if pairing.is_some() {
+        return Err("--pairing needs --shared: the allowlist decides who is served".into());
     }
     if tailnet.is_some() && login.is_none() {
         return Err("--tailnet needs --shared or --login: a list decides who is served".into());
@@ -585,8 +602,14 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         StateDir::Default => default_state_dir(&socket, |name| std::env::var_os(name)),
     };
     #[cfg(target_os = "linux")]
-    if let Mode::Shared(allow, tailnet, tls) = &args.mode {
-        return run_shared(&socket, allow.clone(), *tailnet, tls.clone(), config);
+    if let Mode::Shared(allow, tailnet, tls, pairing) = &args.mode {
+        let shared = Shared {
+            allow: allow.clone(),
+            tailnet: *tailnet,
+            tls: tls.clone(),
+            pairing: pairing.clone(),
+        };
+        return run_shared(&socket, shared, config);
     }
     // Before the runtime starts a thread: binding sets the umask, and the
     // activation variables are read and removed. No authentication in
@@ -755,16 +778,26 @@ async fn bind_tailnet(
     rusty_mux_server::Tailnet::new(listener, whois).map(Some)
 }
 
-/// A shared server (C26): its socket is open to every local user and the
-/// allowlist decides who is served. SIGHUP reads the list again.
+/// What `--shared` serves: the allowlist, the optional tailnet and TLS
+/// listeners, and the pairing file.
 #[cfg(target_os = "linux")]
-fn run_shared(
-    socket: &std::path::Path,
+struct Shared {
     allow: PathBuf,
     tailnet: Option<SocketAddr>,
     tls: Option<TlsArgs>,
-    config: Config,
-) -> std::io::Result<()> {
+    pairing: Option<PathBuf>,
+}
+
+/// A shared server (C26): its socket is open to every local user and the
+/// allowlist decides who is served. SIGHUP reads the list again.
+#[cfg(target_os = "linux")]
+fn run_shared(socket: &std::path::Path, shared: Shared, config: Config) -> std::io::Result<()> {
+    let Shared {
+        allow,
+        tailnet,
+        tls,
+        pairing,
+    } = shared;
     use rusty_tokio::signal::unix::{SignalKind, signal};
 
     // Before the runtime starts a thread: binding sets the umask.
@@ -784,6 +817,10 @@ fn run_shared(
             }
         });
         let tailnet = bind_tailnet(tailnet).await?;
+        let tailnet = match pairing {
+            Some(file) => tailnet.map(|t| t.pairing(file)),
+            None => tailnet,
+        };
         let tls = match tls {
             None => None,
             Some(args) => {
@@ -1031,7 +1068,7 @@ mod tests {
         let shared = parse_str(&["--shared", "allow", "--no-state", "s.sock"]).unwrap();
         assert_eq!(
             shared.mode,
-            Mode::Shared(PathBuf::from("allow"), None, None)
+            Mode::Shared(PathBuf::from("allow"), None, None, None)
         );
         assert_eq!(shared.socket, Some(PathBuf::from("s.sock")));
         assert_eq!(shared.state, StateDir::Off);
@@ -1065,7 +1102,7 @@ mod tests {
             "s",
         ];
         let ok = parse_str(&all).unwrap();
-        let Mode::Shared(_, None, Some(tls)) = ok.mode else {
+        let Mode::Shared(_, None, Some(tls), None) = ok.mode else {
             panic!("no tls");
         };
         assert_eq!(tls.addr, "0.0.0.0:7001".parse().unwrap());
@@ -1119,6 +1156,7 @@ mod tests {
             Mode::Shared(
                 PathBuf::from("a"),
                 Some("100.64.0.7:7000".parse().unwrap()),
+                None,
                 None
             )
         );
@@ -1129,6 +1167,41 @@ mod tests {
             &["--shared", "a", "--tailnet", "192.168.1.2:7000", "s"],
             &["--shared", "a", "--tailnet", "100.64.0.7", "s"],
             &["--shared", "a", "--tailnet"],
+        ] {
+            assert!(parse_str(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pairing_needs_shared_mode_and_the_tailnet() {
+        let ok = parse_str(&[
+            "--shared",
+            "a",
+            "--tailnet",
+            "100.64.0.7:7000",
+            "--pairing",
+            "p",
+            "s",
+        ])
+        .unwrap();
+        let Mode::Shared(_, Some(_), None, Some(file)) = ok.mode else {
+            panic!("not shared with pairing");
+        };
+        assert_eq!(file, PathBuf::from("p"));
+        for bad in [
+            &["--shared", "a", "--pairing", "p", "s"][..],
+            &[
+                "--login",
+                "m",
+                "--tailnet",
+                "100.64.0.7:7000",
+                "--pairing",
+                "p",
+                "s",
+            ],
+            &["--pairing", "p", "s"],
+            &["--shared", "a", "--tailnet", "100.64.0.7:7000", "--pairing"],
         ] {
             assert!(parse_str(bad).is_err(), "{bad:?}");
         }

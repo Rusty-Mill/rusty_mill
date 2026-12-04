@@ -38,6 +38,7 @@ use rusty_mux_core::{Principal, TailscaleState, Transport};
 use rusty_tokio::io::{TcpListener, UnixListener};
 use rusty_tokio::sync::{Notify, mpsc::UnboundedReceiver};
 
+use crate::enroll::Pairing;
 use crate::login::{Reload, read_identified};
 use crate::tailnet::{Whois, is_tailnet_addr};
 use crate::tls::{Tls, read_tokens};
@@ -51,6 +52,9 @@ pub(crate) struct Allow {
     /// Principals named by id: tailnet (`ts:LOGIN`, `ts-node:NAME`) and
     /// token (`token:NAME`).
     named: HashSet<String>,
+    /// Tailnet principals a pairing token admitted (C57); they are kept in
+    /// the pairing file, not the allowlist, and survive a reload of it.
+    paired: HashSet<String>,
 }
 
 impl Allow {
@@ -97,7 +101,11 @@ impl Allow {
                 return Err(at(format!("uid {uid} is listed already")));
             }
         }
-        Ok(Self { users, named })
+        Ok(Self {
+            users,
+            named,
+            paired: HashSet::new(),
+        })
     }
 
     /// The principal of the listed `uid`, or `None` if it is not listed.
@@ -108,9 +116,15 @@ impl Allow {
             .ok()
     }
 
+    /// Makes `ids` the paired principals (C57), in place of the old ones.
+    pub(crate) fn set_paired(&mut self, ids: Vec<String>) {
+        self.paired = ids.into_iter().collect();
+    }
+
     /// Whether `principal` is still listed.
     pub(crate) fn names(&self, principal: &Principal) -> bool {
         self.named.contains(principal.id())
+            || self.paired.contains(principal.id())
             || self
                 .users
                 .keys()
@@ -188,6 +202,13 @@ impl Guests {
         all.push((principal, Rc::downgrade(cancel)));
     }
 
+    /// Adds the paired principals to the list in force (a peer just paired).
+    pub(crate) fn set_paired(&self, ids: Vec<String>) {
+        if let Some(listed) = self.listed.borrow_mut().as_mut() {
+            listed.set_paired(ids);
+        }
+    }
+
     /// Makes `allow` the list in force and closes every connection whose
     /// principal it does not name.
     pub(crate) fn revoke_unlisted(&self, allow: &Allow) {
@@ -213,6 +234,9 @@ pub struct Tailnet {
     whois: Whois,
     allow: Rc<RefCell<Allow>>,
     status_every: std::time::Duration,
+    /// The pairing file (C57), if peers may pair; opened when serving starts.
+    pairing_file: Option<PathBuf>,
+    enroll: Option<Rc<Pairing>>,
 }
 
 impl Tailnet {
@@ -232,6 +256,8 @@ impl Tailnet {
             whois,
             allow: Rc::default(),
             status_every: STATUS_EVERY,
+            pairing_file: None,
+            enroll: None,
         })
     }
 }
@@ -246,7 +272,17 @@ impl Tailnet {
             whois,
             allow: Rc::default(),
             status_every: STATUS_EVERY,
+            pairing_file: None,
+            enroll: None,
         }
+    }
+
+    /// Lets an unlisted peer pair (C57): it may send a live pairing token
+    /// from `file` as its first 32 bytes, and is then kept in that file.
+    #[must_use]
+    pub fn pairing(mut self, file: PathBuf) -> Self {
+        self.pairing_file = Some(file);
+        self
     }
 
     /// Asks `tailscaled` for the node's status every `every` instead of
@@ -338,13 +374,26 @@ pub(crate) async fn accept_tailnet(
         let slot = looking.take();
         let (state, guests) = (state.clone(), guests.clone());
         let (whois, allow) = (tailnet.whois.clone(), tailnet.allow.clone());
+        let enroll = tailnet.enroll.clone();
         rusty_tokio::task::spawn_local(async move {
             let who = whois.principal(peer).await;
             drop(slot);
+            let mut stream = stream;
             let principal = match who {
                 Ok(principal) if allow.borrow().names(&principal) => principal,
                 Ok(principal) => {
-                    return eprintln!("rusty-mux-server: tailnet: refusing {}", principal.id());
+                    let Some(pairing) = enroll else {
+                        return eprintln!("rusty-mux-server: tailnet: refusing {}", principal.id());
+                    };
+                    let paired = pair(&pairing, &mut stream, peer, &principal).await;
+                    // What is now durable is in force, whether or not this
+                    // token redeemed (a recovered state may name the peer).
+                    allow.borrow_mut().set_paired(pairing.paired());
+                    guests.set_paired(pairing.paired());
+                    if !paired || !allow.borrow().names(&principal) {
+                        return;
+                    }
+                    principal
                 }
                 Err(err) => return eprintln!("rusty-mux-server: tailnet: {peer}: {err}"),
             };
@@ -360,6 +409,44 @@ pub(crate) async fn accept_tailnet(
             )
             .await;
         });
+    }
+}
+
+/// How long an unlisted peer has to send its pairing token.
+const PREFACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Reads the pairing token an unlisted peer sends first and redeems it for
+/// `principal`; true if the peer is now paired. A listed peer never gets
+/// here, so it sends none and sees nothing new. The token is never logged.
+async fn pair(
+    pairing: &Pairing,
+    stream: &mut rusty_tokio::io::TcpStream,
+    peer: std::net::SocketAddr,
+    principal: &Principal,
+) -> bool {
+    let mut token = [0u8; token::LEN];
+    match rusty_tokio::time::timeout(PREFACE, stream.read_exact(&mut token)).await {
+        Ok(Ok(_)) => {}
+        _ => {
+            eprintln!("rusty-mux-server: tailnet: refusing {}", principal.id());
+            return false;
+        }
+    }
+    match pairing
+        .redeem(peer.ip(), token, principal.id().to_owned())
+        .await
+    {
+        Ok(()) => {
+            eprintln!("rusty-mux-server: tailnet: paired {}", principal.id());
+            true
+        }
+        Err(denied) => {
+            eprintln!(
+                "rusty-mux-server: tailnet: refusing {}: {denied}",
+                principal.id()
+            );
+            false
+        }
     }
 }
 
@@ -459,6 +546,24 @@ fn reload_tokens(
     Ok(())
 }
 
+/// Reads the pairing file again, if there is one (C57). A file that cannot
+/// be confirmed durable or is bad keeps the old state.
+async fn reload_pairing(
+    pairing: &Option<(PathBuf, Rc<Pairing>)>,
+    protected: &crate::Protected,
+) -> io::Result<()> {
+    let Some((file, opened)) = pairing else {
+        return Ok(());
+    };
+    let id = opened.reload().await.inspect_err(|err| {
+        eprintln!("rusty-mux-server: pairing: keeping the old state: {err}");
+    })?;
+    if let Some(id) = id {
+        protected.loaded(file, id);
+    }
+    Ok(())
+}
+
 /// [`crate::serve_until`] for a shared server: serves its own user and the
 /// users `sharing.allow` lists, until `stop` resolves. A bad list stops it
 /// before it serves anyone. Each [`Reload`] on `reloads` reads the list
@@ -476,8 +581,26 @@ pub async fn serve_shared(
     protected.require(sharing.allow.clone());
     let (first, allow_id) = load(sharing.allow.clone()).await?;
     protected.loaded(&sharing.allow, allow_id);
+    let mut first = first;
+    let mut tailnet = sharing.tailnet;
+    let mut pairing = None;
+    if let Some(file) = tailnet.as_mut().and_then(|t| t.pairing_file.clone()) {
+        // The file is kept out of downloads, and made durable before it is
+        // trusted (docs/projects/mux/PAIRING.md, P7).
+        protected.require(file.clone());
+        let (opened, id) = Pairing::open(file.clone()).await?;
+        if let Some(id) = id {
+            protected.loaded(&file, id);
+        }
+        first.set_paired(opened.paired());
+        let opened = Rc::new(opened);
+        if let Some(t) = tailnet.as_mut() {
+            t.enroll = Some(opened.clone());
+        }
+        pairing = Some((file, opened));
+    }
     let allow = Rc::new(RefCell::new(first));
-    let tailnet = sharing.tailnet.map(|mut tailnet| {
+    let tailnet = tailnet.map(|mut tailnet| {
         tailnet.allow = allow.clone();
         tailnet
     });
@@ -504,17 +627,26 @@ pub async fn serve_shared(
     };
     let reload = async {
         while let Some(answer) = reloads.recv().await {
+            let paired = reload_pairing(&pairing, &protected).await;
             let result = load(sharing.allow.clone()).await.inspect_err(|err| {
                 eprintln!("rusty-mux-server: shared: keeping the old allowlist: {err}");
             });
-            if let Ok((fresh, id)) = result.as_ref() {
-                // No await between the swap and the closing: nobody is
-                // admitted on the old list in between.
-                guests.revoke_unlisted(fresh);
-                *allow.borrow_mut() = fresh.clone();
+            // No await between the swap and the closing: nobody is admitted
+            // on the old list in between. A list kept or a pairing file
+            // refused still gets the paired principals in force now.
+            let mut fresh = allow.borrow().clone();
+            if let Ok((list, id)) = result.as_ref() {
+                fresh = list.clone();
                 protected.loaded(&sharing.allow, *id);
             }
-            let result = result.and_then(|_| reload_tokens(&tokens, &guests, &protected));
+            if let Some((_, opened)) = &pairing {
+                fresh.set_paired(opened.paired());
+            }
+            guests.revoke_unlisted(&fresh);
+            *allow.borrow_mut() = fresh;
+            // The TLS tokens reload whatever the other two did.
+            let tls = reload_tokens(&tokens, &guests, &protected);
+            let result = result.and(paired).and(tls);
             let _ = answer.send(result);
         }
         std::future::pending::<()>().await;
