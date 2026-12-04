@@ -424,7 +424,7 @@ use super::query::{
 };
 use super::record_blob::{self, blob_path, GenericRecordBlob};
 use super::segment_log::heap::SegmentHeap;
-use super::slot_file::SlotFile;
+use super::slot_file::{slot_header_is_torn, SlotFile};
 use super::store::{Flush, GroupCommit};
 use super::traits::{IndexedField, Record, ScannableField, SchemaTag};
 use super::{CompactionReport, DeleteError, InsertError, NotFound, ReplaceError};
@@ -918,29 +918,20 @@ where
     /// Returns [`InsertError::Duplicate`] if `record.id()` already has a
     /// record; [`InsertError::Durability`] wrapping
     /// [`DurabilityError::Serde`] if the record can't be serialized or
-    /// [`DurabilityError::Io`] if the log or slot append fails.
+    /// [`DurabilityError::Io`] if the log or slot append fails. On the
+    /// segment layout a slot append that fails after the segment put
+    /// returns [`DurabilityError::Poisoned`] and poisons the store until
+    /// reopen (see `poison_after_logged_write`).
     pub fn insert(&mut self, record: R) -> Result<(), InsertError<R::Id>> {
         let id = record.id();
         if self.contains(&id) {
             return Err(InsertError::Duplicate(id));
         }
         self.log_record(&record)?;
-        #[cfg(feature = "test-support")]
-        if crate::test_support::take_fault(|fault| {
-            fault == crate::test_support::Fault::InsertAfterLog
-        })
-        .is_some()
-        {
-            return Err(InsertError::Durability(DurabilityError::Io(
-                std::io::Error::other("injected interruption after record append"),
-            )));
-        }
-        let positions = self
-            .file
-            .append_committed_slots([(id, record.scannable_value())])?;
-        let position = positions.first().copied().ok_or_else(|| {
-            DurabilityError::Io(std::io::Error::other("slot append reported no position"))
-        })?;
+        let position = match self.append_slot(id, record.scannable_value()) {
+            Ok(position) => position,
+            Err(error) => return Err(self.poison_after_logged_write(error).into()),
+        };
         self.index
             .entry(record.indexed_value().clone())
             .or_default()
@@ -950,6 +941,41 @@ where
             records.insert(id, Box::new(record));
         }
         Ok(())
+    }
+
+    /// Append one committed slot for a record whose body is already
+    /// logged, returning its position.
+    fn append_slot(&mut self, id: R::Id, value: R::ScanValue) -> Result<usize, DurabilityError> {
+        #[cfg(feature = "test-support")]
+        if crate::test_support::take_fault(|fault| {
+            fault == crate::test_support::Fault::InsertAfterLog
+        })
+        .is_some()
+        {
+            return Err(DurabilityError::Io(std::io::Error::other(
+                "injected interruption after record append",
+            )));
+        }
+        let positions = self.file.append_committed_slots([(id, value)])?;
+        positions.first().copied().ok_or_else(|| {
+            DurabilityError::Io(std::io::Error::other("slot append reported no position"))
+        })
+    }
+
+    /// `error` failed a write after its body was logged. On the segment
+    /// layout the heap's key directory already holds the id while the
+    /// slot and equality indexes do not, so the heap is poisoned: every
+    /// later write refuses until a reopen reconciles the slot file from
+    /// the live bodies, as it does after a crash at this point. The map
+    /// layout publishes nothing until the write completes, so it is left
+    /// as it was.
+    fn poison_after_logged_write(&self, error: DurabilityError) -> DurabilityError {
+        match &self.bodies {
+            Bodies::Map { .. } => error,
+            Bodies::Segments(heap) => {
+                heap.poison(format!("slot write failed after its segment put: {error}"))
+            }
+        }
     }
 
     /// Replace one record whole at runtime (`REP-FR-002`, ADR-0049):
@@ -991,9 +1017,10 @@ where
         })
         .is_some()
         {
-            return Err(ReplaceError::Durability(DurabilityError::Io(
-                std::io::Error::other("injected interruption after record append"),
-            )));
+            let error = DurabilityError::Io(std::io::Error::other(
+                "injected interruption after record append",
+            ));
+            return Err(self.poison_after_logged_write(error).into());
         }
         self.file.write_value(position, record.scannable_value());
         let new_value = record.indexed_value().clone();
@@ -1245,16 +1272,21 @@ where
         segment_bytes: u32,
         lock: crate::dir_lock::DirLock,
     ) -> Result<Self, DurabilityError> {
-        if blob_path(path).exists() || path.exists() {
+        let log_exists = super::segment_log::exists(path)?;
+        // A slot file whose header never landed counts as absent only
+        // beside a segment log: then it is an interrupted create's.
+        let slots_exist = path.exists() && !(log_exists && slot_header_is_torn(path)?);
+        if blob_path(path).exists() || slots_exist {
             return Err(DurabilityError::Io(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!("a store already exists at {}", path.display()),
             )));
         }
-        if super::segment_log::exists(path)? {
+        if log_exists {
             // An earlier create published the first segment and stopped
-            // before the slot file: finish it, as open does. Open refuses
-            // a log that holds any entry, so nothing is ever reset.
+            // before the slot file was whole: finish it, as open does.
+            // Open rebuilds a missing or torn slot file only when the log
+            // holds no entry, so nothing is ever reset.
             return Self::open_segments_locked(path, segment_bytes, lock);
         }
         // The segment first, then the slot file. A create that stops
@@ -1312,7 +1344,7 @@ where
             Ok(())
         })?;
         let mut file = if path.exists() {
-            SlotFile::open(path)?
+            Self::open_slots_after_create(path, heap.has_no_entries())?
         } else if heap.has_no_entries() {
             // A create that stopped after publishing the first segment and
             // before the slot file: no write ever happened, so the empty
@@ -1354,6 +1386,25 @@ where
             unsynced: false,
             _marker: PhantomData,
         })
+    }
+
+    /// Open the slot file of a segment store. When the heap holds no
+    /// entry, a header that is not a slot file's at all (empty, short or
+    /// zero-filled: a create that stopped inside [`SlotFile::create`]
+    /// before its header landed) is rebuilt as the empty slot file that
+    /// create would have made; no write ever happened, so nothing is lost.
+    /// A schema-version mismatch is a real slot file from another build
+    /// and is never rebuilt.
+    fn open_slots_after_create(
+        path: &Path,
+        heap_is_empty: bool,
+    ) -> Result<SlotFile<R::Id, R::ScanValue>, DurabilityError> {
+        match SlotFile::open(path) {
+            Err(DurabilityError::InvalidMagic) if heap_is_empty => {
+                SlotFile::create(path, std::iter::empty())
+            }
+            result => result,
+        }
     }
 
     /// The segment heap's numbers for the server's metrics (design §8.5);
@@ -1617,7 +1668,16 @@ where
     R::Id: MmapFieldValue,
     R::ScanValue: MmapFieldValue,
 {
+    /// A poisoned segment store refuses the write before touching the
+    /// slot. `NotFound` cannot carry the poison, so it reports the id
+    /// (paged-records design §8.4); the store's next fallible write, or
+    /// `SegmentStore::is_poisoned`, names the cause.
     fn update(&mut self, id: R::Id, value: R::ScanValue) -> Result<(), NotFound<R::Id>> {
+        if let Bodies::Segments(heap) = &self.bodies {
+            if heap.is_poisoned() {
+                return Err(NotFound(id));
+            }
+        }
         let position = *self.position_index.get(&id).ok_or(NotFound(id))?;
         self.file.write_value(position, value);
         Ok(())

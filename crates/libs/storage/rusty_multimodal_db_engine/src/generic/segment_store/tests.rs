@@ -5,6 +5,7 @@
 use super::*;
 use crate::generic::production::GenericProductionStore;
 use crate::generic::query::PageBy;
+use crate::generic::slot_file::HEADER_LEN;
 use crate::generic::store::Ordered;
 use crate::generic::traits::{OrderedField, Record};
 use crate::test_support::fresh_temp_dir;
@@ -55,6 +56,15 @@ impl OrderedField<Due> for Task {
     type Key = i64;
     fn order_key(&self) -> i64 {
         self.due
+    }
+}
+
+// Ordering by the scanned field itself, so an `Ordered<_, Task, Rank>`
+// update re-keys the record.
+impl OrderedField<Rank> for Task {
+    type Key = i64;
+    fn order_key(&self) -> i64 {
+        self.rank
     }
 }
 
@@ -232,6 +242,53 @@ fn a_retried_create_finishes_one_that_stopped_before_the_slot_file() {
     drop(store);
     let store = Store::open_segments(&path, small()).unwrap();
     assert_eq!(store.try_get(1).unwrap(), Some(task(1, 0)));
+}
+
+#[test]
+fn an_interrupted_slot_header_on_an_empty_heap_is_rebuilt() {
+    // As if create stopped inside the slot file's own create: the file
+    // exists, sized or not, but its header never landed.
+    for (label, bytes) in [
+        ("segstore_torn_header_empty", Vec::new()),
+        ("segstore_torn_header_zeroed", vec![0u8; HEADER_LEN]),
+    ] {
+        let path = path_in(label);
+        drop(Store::create_segments(&path, small()).unwrap());
+        std::fs::write(&path, &bytes).unwrap();
+        let mut store = Store::open_segments(&path, small()).unwrap();
+        assert_eq!(store.id_count(), 0, "{label}");
+        store.insert(task(1, 0)).unwrap();
+        store.close().unwrap();
+
+        // A retried create finishes it the same way.
+        let path = path_in(&format!("{label}_retry"));
+        drop(Store::create_segments(&path, small()).unwrap());
+        std::fs::write(&path, &bytes).unwrap();
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.insert(task(1, 0)).unwrap();
+        drop(store);
+        let store = Store::open_segments(&path, small()).unwrap();
+        assert_eq!(store.try_get(1).unwrap(), Some(task(1, 0)), "{label}");
+    }
+}
+
+#[test]
+fn a_torn_slot_header_beside_records_is_refused_never_reset() {
+    let path = path_in("segstore_torn_header_records");
+    let mut store = Store::create_segments(&path, small()).unwrap();
+    store.insert(task(1, 0)).unwrap();
+    store.close().unwrap();
+    std::fs::write(&path, vec![0u8; HEADER_LEN]).unwrap();
+
+    assert!(matches!(
+        Store::open_segments(&path, small()),
+        Err(DurabilityError::InvalidMagic)
+    ));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        vec![0u8; HEADER_LEN],
+        "the slot file is untouched"
+    );
 }
 
 #[test]
@@ -748,5 +805,69 @@ mod faults {
                 "id {id}"
             );
         }
+    }
+
+    #[test]
+    fn a_slot_append_failing_after_the_segment_put_poisons_until_reopen() {
+        let path = path_in("segstore_fault_insert_after_put");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.insert(task(1, 0)).unwrap();
+        arm_fault(Fault::InsertAfterLog);
+        assert!(matches!(
+            store.insert(task(2, 0)),
+            Err(InsertError::Durability(DurabilityError::Poisoned { .. }))
+        ));
+        assert!(store.is_poisoned());
+        assert!(matches!(
+            store.insert(task(3, 0)),
+            Err(InsertError::Durability(DurabilityError::Poisoned { .. }))
+        ));
+        assert!(matches!(
+            store.replace(task(1, 1)),
+            Err(ReplaceError::Durability(DurabilityError::Poisoned { .. }))
+        ));
+        drop(store);
+
+        // Reopen reconciles the logged body with a fresh slot.
+        let mut store = Store::open_segments(&path, small()).unwrap();
+        assert!(!store.is_poisoned());
+        assert_eq!(store.try_get(2).unwrap(), Some(task(2, 0)));
+        assert_eq!(store.try_get(3).unwrap(), None);
+        store.insert(task(3, 0)).unwrap();
+    }
+
+    #[test]
+    fn a_failed_read_stops_an_ordered_re_key_before_the_slot_changes() {
+        let path = path_in("segstore_fault_ordered_update");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.insert(task(1, 0)).unwrap();
+        let mut stack = Ordered::<_, Task, Rank>::try_new(store).unwrap();
+        arm_fault(Fault::ReadCrc);
+        assert_eq!(
+            UpdateField::<Task, Rank>::update(&mut stack, 1, -5),
+            Err(NotFound(1))
+        );
+        drop(stack);
+        let store = Store::open_segments(&path, small()).unwrap();
+        assert_eq!(
+            store.try_get(1).unwrap(),
+            Some(task(1, 0)),
+            "the slot kept its value"
+        );
+    }
+
+    #[test]
+    fn a_poisoned_store_refuses_a_field_update() {
+        let path = path_in("segstore_fault_poisoned_update");
+        let mut store = Store::create_segments(&path, small()).unwrap();
+        store.insert(task(1, 0)).unwrap();
+        arm_fault(Fault::ReadCrc);
+        assert!(store.try_get(1).is_err());
+        assert!(store.is_poisoned());
+        assert_eq!(
+            UpdateField::<Task, Rank>::update(&mut store, 1, -5),
+            Err(NotFound(1))
+        );
+        assert_eq!(store.try_get(1).unwrap(), Some(task(1, 0)));
     }
 }

@@ -388,6 +388,14 @@ where
         self.log.is_poisoned()
     }
 
+    /// Poison the heap because a write the caller pairs with a heap write
+    /// failed after the heap write landed, so the caller's indexes no
+    /// longer match the key directory. Every later write refuses until a
+    /// reopen rebuilds both from disk (§8.4).
+    pub(crate) fn poison(&self, cause: String) -> DurabilityError {
+        self.log.poison(cause).into()
+    }
+
     /// `Err(Poisoned)` once poisoned, before a write touches anything.
     ///
     /// # Errors
@@ -396,7 +404,8 @@ where
     pub(crate) fn refuse_if_poisoned(&self) -> Result<(), DurabilityError> {
         if self.is_poisoned() {
             return Err(DurabilityError::Poisoned {
-                cause: "an earlier truncate, sync or read failed".to_owned(),
+                cause: "an earlier truncate, sync, read or slot write failed; reopen the store"
+                    .to_owned(),
             });
         }
         Ok(())

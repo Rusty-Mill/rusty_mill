@@ -887,7 +887,8 @@ impl SegmentLog {
         })
     }
 
-    fn poison(&self, cause: String) -> SegmentError {
+    /// Poison the log: every later append, seal and sync refuses.
+    pub(crate) fn poison(&self, cause: String) -> SegmentError {
         self.poisoned.store(true, Ordering::Release);
         SegmentError::Poisoned { cause }
     }

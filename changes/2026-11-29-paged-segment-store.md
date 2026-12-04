@@ -28,7 +28,13 @@ changelog: rusty_multimodal_db_engine gains an opt-in segment-backed record stor
   that stopped after the first segment and before the slot file is
   finished by a retried create or by `open_segments`; a store whose
   segments hold entries but whose slot file is missing is refused with a
-  recovery-required `NotFound` error, never reset. After an unlink whose
+  recovery-required `NotFound` error, never reset. A slot file whose
+  header never landed (empty or zero-filled) is rebuilt the same way, only
+  beside an entry-free log. A slot append that fails after its segment put
+  poisons the store until reopen, which reconciles the slot. A poisoned
+  segment store refuses `UpdateField`, and `Ordered`'s re-keying update
+  stops before the slot changes when its read fails; both report
+  `NotFound`, which cannot carry the cause. After an unlink whose
   directory sync failed, compaction no longer picks the removed segment,
   and the next flush retries the sync without a reopen.
 - **Added:** `test_support::Fault::ReadCrc`.
