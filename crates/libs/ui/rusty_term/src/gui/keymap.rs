@@ -86,6 +86,11 @@ impl<K: PartialEq, T> HeldKeys<K, T> {
         self.0.is_empty()
     }
 
+    /// Whether the press of `key` is held (so its repeats are held too).
+    pub fn holds(&self, key: &K) -> bool {
+        self.0.iter().any(|(k, up, _)| k == key && !*up)
+    }
+
     /// What was held, in order; nothing is left.
     pub fn take(&mut self) -> Vec<T> {
         std::mem::take(&mut self.0)
@@ -263,6 +268,7 @@ mod tests {
     fn a_held_release_stays_between_its_press_and_the_next_key() {
         let mut held = HeldKeys::default();
         held.down('a', "a down");
+        assert!(held.holds(&'a'));
         assert_eq!(held.up('a', "a up"), Ok(()));
         held.down('b', "b down");
         assert_eq!(held.up('b', "b up"), Ok(()));

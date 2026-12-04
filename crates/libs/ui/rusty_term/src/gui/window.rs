@@ -6265,6 +6265,12 @@ impl WindowState<'_> {
         if keymap::is_modifier(&event.logical_key) {
             return false;
         }
+        // Whoever took a key's first press keeps its repeats: the child's
+        // run is never taken over by a binding, and a held shortcut key does
+        // not feed the sequence again.
+        if event.repeat {
+            return self.router_held.holds(&event.physical_key);
+        }
         // These always keep their meaning: the prefix, the palette, the
         // settings and copy/paste chords.
         let guarded = matches!(
