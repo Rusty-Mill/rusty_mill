@@ -475,6 +475,10 @@ pub enum Explore {
 pub enum Explored {
     /// The panel opened: read the workspace root.
     Open,
+    /// The tree moved to another block of its card (gui-design D109): read
+    /// its root for listing only, no change marks or size and age, as the
+    /// TUI reads a card peer (rusty_term D380 (3)).
+    Peek,
     /// The panel closed: drop the tree.
     Close,
     /// A key or click in the panel.

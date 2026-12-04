@@ -49,6 +49,8 @@ mod login;
 #[cfg(any(target_os = "linux", windows))]
 mod outbox;
 #[cfg(any(target_os = "linux", windows))]
+mod park;
+#[cfg(any(target_os = "linux", windows))]
 mod passed;
 #[cfg(any(target_os = "linux", windows))]
 mod ports;
@@ -132,6 +134,9 @@ pub struct Config {
     /// start and held: only the operator names them, so an agent that writes `objects/info/alternates`
     /// cannot widen what `terminal.workspace-touched-by` reads. Empty: none.
     pub git_bases: GitBases,
+    /// How long a block may sit idle before its screen is parked: encoded
+    /// and dropped from memory, rebuilt on its next use (C22). `None`: never.
+    pub park_after: Option<std::time::Duration>,
     /// Production limits and the audit log (C23).
     pub controls: Controls,
 }
@@ -377,6 +382,12 @@ async fn serve_for(
     state.borrow_mut().restore(&state);
     rusty_tokio::task::spawn_local(state::watch_processes(std::rc::Rc::downgrade(&state)));
     rusty_tokio::task::spawn_local(state::save_periodically(std::rc::Rc::downgrade(&state)));
+    if let Some(after) = state.borrow().park_after() {
+        rusty_tokio::task::spawn_local(state::park_periodically(
+            std::rc::Rc::downgrade(&state),
+            after,
+        ));
+    }
     let requested = state.borrow_mut().stop_on_request();
     let served = rusty_tokio::select! {
         result = serve_clients(listener, state.clone(), udp, allowed, owner, guests.as_ref().cloned()) => result,

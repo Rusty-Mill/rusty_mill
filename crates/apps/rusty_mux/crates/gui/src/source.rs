@@ -523,8 +523,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MuxSource(Arc<State>);
 
 impl MuxSource {
-    /// Opens the explorer tree on pane `key`'s block, replacing any other.
-    fn open_workspace(&self, key: u64) {
+    /// Opens the explorer tree on pane `key`'s block, replacing any other;
+    /// `peek` reads it for listing only, a card peer (gui-design D109).
+    fn open_workspace(&self, key: u64, peek: bool) {
         let (Some(block), Some(remote)) = (self.pane(key), lock(&self.0.remote).clone()) else {
             return;
         };
@@ -541,8 +542,8 @@ impl MuxSource {
                     key,
                 });
                 let answers = Answers {
-                    status: block.status,
-                    attributed: block.attributed,
+                    status: block.status && !peek,
+                    attributed: block.attributed && !peek,
                 };
                 let ws = Workspace::open(port, answers, held, lost);
                 let follow = Arc::downgrade(&ws);
@@ -724,7 +725,8 @@ impl Source for MuxSource {
 
     fn explore(&self, key: u64, ask: Explored) {
         match ask {
-            Explored::Open => self.open_workspace(key),
+            Explored::Open => self.open_workspace(key, false),
+            Explored::Peek => self.open_workspace(key, true),
             Explored::Close => self.close_workspace(),
             Explored::Do(intent) => {
                 let open = lock(&self.0.workspace).clone();
