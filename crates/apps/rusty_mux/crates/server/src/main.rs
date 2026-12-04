@@ -21,7 +21,7 @@
 //! a bad one stops the server before it starts. `reload-config` reads it
 //! again, keeping what it had if the file has gone bad.
 //!
-//! `--park-after SECS` (default 600, `0` off) parks a block left idle that long
+//! `--park-after SECS` (off unless given; `0` off) parks a block left idle that long
 //! (C22): its screen is encoded and dropped from memory, and rebuilt on its
 //! next use.
 //!
@@ -249,7 +249,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut state = StateDir::Default;
     let mut idle_exit = None;
     let mut git_bases = Vec::new();
-    let mut park_after = Some(PARK_AFTER);
+    let mut park_after = None;
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
             args.next()
@@ -409,9 +409,6 @@ fn pam_service(name: &str) -> Result<String, String> {
     }
     Ok(name.to_owned())
 }
-
-/// How long a block idles before it is parked, unless `--park-after` says.
-const PARK_AFTER: Duration = Duration::from_secs(600);
 
 /// `--park-after SECS`: `0` turns parking off.
 fn park_flag(secs: &str) -> Result<Option<Duration>, String> {
