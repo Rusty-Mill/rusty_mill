@@ -171,7 +171,7 @@ fn run_at(
     // commit a stale snapshot over the first one's change.
     let _lock = match command.verb {
         PairVerb::List | PairVerb::PairedList => None,
-        _ => Some(Lock::take(file).map_err(failed)?),
+        _ => Some(pairing::Lock::take(file).map_err(failed)?),
     };
     let missing_ok = matches!(command.verb, PairVerb::Make { .. });
     let mut state = match std::fs::read_to_string(file) {
@@ -275,43 +275,9 @@ fn render(
     })
 }
 
-/// The right to edit the pairing file: a `FILE.lock` made by one process and
-/// removed when it is done. A lock left by a crash is removed by hand; until
-/// then every edit is refused (fail closed), never merged.
-struct Lock(std::path::PathBuf);
-
-impl Lock {
-    fn take(file: &Path) -> Result<Self, String> {
-        let mut name = file.as_os_str().to_owned();
-        name.push(".lock");
-        let path = std::path::PathBuf::from(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&path) {
-            Ok(_) => Ok(Self(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-                "another pair command is editing {}; if none is running, remove {}",
-                file.display(),
-                path.display()
-            )),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        // Nothing to do if it is already gone; a lock that cannot be removed
-        // stays and refuses the next edit, which is the safe side.
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// Writes the state whole, as the token file is.
 fn save(file: &Path, state: &State) -> std::io::Result<()> {
-    crate::token::save(file, &state.text())
+    pairing::save(file, &state.text())
 }
 
 #[cfg(test)]
@@ -467,7 +433,7 @@ mod tests {
         let file = dir().join("pairing-lock");
         let _ = std::fs::remove_file(&file);
         make(&file, true, 100).expect("made");
-        let held = Lock::take(&file).expect("the first writer");
+        let held = pairing::Lock::take(&file).expect("the first writer");
         // A second writer holding an older snapshot is refused, not merged.
         let (exit, why) = make(&file, true, 100).expect_err("locked");
         assert_eq!(exit.code(), Exit::Failed.code());

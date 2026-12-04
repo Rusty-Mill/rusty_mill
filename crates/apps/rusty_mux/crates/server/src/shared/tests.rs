@@ -208,6 +208,8 @@ fn a_peer_tailscaled_cannot_name_is_closed_before_it_says_anything() {
                 lookups("ts:nano@example.com\n").expect("parses"),
             )),
             status_every: STATUS_EVERY,
+            pairing_file: None,
+            enroll: None,
         };
         let state = state::State::shared(config, None);
         rusty_tokio::task::spawn_local(accept_tailnet(tailnet, state, Guests::default()));
