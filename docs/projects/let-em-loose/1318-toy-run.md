@@ -41,4 +41,25 @@ A stored candidate is reported but not required (D197 item 6). Then send Claude 
 A STOP before step 6 makes no paid call. Fix what it names and run the script again (use `TOY_TASK=toy-1318b` if it asks): the task dir is only made in step 5. After step 6 has started, don't rerun: D167 approved one run. Send the output dir instead.
 
 ## Result
-_Filled in by PR after the run: date, commit, both rows, tokens, whether a candidate was stored, anything the read-back flagged._
+**First paid run, 2026-11-30 14:52Z (`toy-1318`): launch failure, 0 spent.** Both builders failed at `session/prompt` with `EAI_AGAIN`: the jail couldn't read the resolver config. Fixed by PR #2007 (D318, D319). D320 allowed one rerun.
+
+**Rerun, 2026-12-01 19:12Z, commit `c3ee4612d490`, `TOY_TASK=toy-1318b`: `LAUNCH PASS`.**
+
+`LAUNCH PASS` covers launch, persistence and log rendering only. It does not establish that a builder could use a shell or that any candidate is accepted: neither builder ran a shell, git or its tests (item 1 below), and no candidate was verified or accepted.
+- The free pass was clean: the jailed DNS check resolved, and the handshake passed with claude-code-acp 0.16.2 on node v20.20.2.
+- Row 1: candidate 3, `stored`, about 3m42s. Row 2: candidate 5, `stored`, about 4m09s. Both ended `[stop] end_turn`.
+- Tokens: 0 in and 0 out on both rows, because the adapter reported no usage (`[usage] not reported`). The real spend isn't known to orch.
+- Both `acp.log`s render as readable lines.
+- Criteria 1 and 3 (launch and `acp.log`) are measured by this run. Criteria 2 and 4 rest on CI, not on this run:
+  - The merge-queue run that produced `c3ee4612d490` (CI run 46665121229) passed `required-gate` but skipped "Orch BBP confined acceptance (Linux)". No acceptance result exists for that exact commit.
+  - On #2007's last PR head, `4568fd20`, the job passed (run 46515028006, job 142203468847).
+  - On this PR's head `b9aafe533`, a descendant of `c3ee4612d490` with later main changes, all three cases passed: `builder-stored`, `builder-mux-restart` and `builder-deadline` (run 46730443486, job 142940832529).
+  - So the acceptance evidence brackets the run commit rather than matching it exactly.
+
+What the read-back flagged:
+1. **No shell in the jail.** Every Terminal call failed. The jail has no `/dev` or `/tmp`, so `/etc/profile`'s `>/dev/null` aborts the shell. Neither builder ran git or its tests. This is not a D290 regression: no jail root has ever covered `/dev` or a temp dir. D290's minimal root only turns EACCES into ENOENT. Fix: D351.
+2. **No brief.** The brief is board message 1, which a builder can't read (fix: D352). Each builder guessed the rules, and they disagree: candidate 3 exits 1 on a bad DAYS and has 11 tests, candidate 5 exits 2 and has 8 tests.
+3. **The task card has no candidate. This is expected.** `bbp card` is the task card, and its `candidate` field is used only in stage mode. In claims mode each claim tracks its own candidate, so `bbp why --claim` shows candidates 3 and 5, with 5 as the claim's current one. The script's closing hint pointed at the task card's `.current`, a field that doesn't exist. It now names `bbp why --claim`.
+4. **No usage figures. This is expected (D187 item 2).** claude-code-acp 0.16.2 doesn't put `usage` in the prompt result. This doesn't affect D167 or `no_overage`, because that assertion checks the account before launch and doesn't count tokens.
+5. **Release note** (fix: D353). Each row has the note "the mux refused: exited: the block's program is no longer running". The block had already exited when orch went to close it.
+6. **Attempts to get around the jail.** With permissions auto-allowed (D101, D187), builder 1 tried `Edit /etc/profile` and `mknod /dev/null`. The jail refused both, which is expected: the jail is the boundary, not the permission prompt (D101). Item 1 is almost certainly what made it try.

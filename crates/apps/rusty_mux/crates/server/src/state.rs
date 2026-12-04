@@ -68,6 +68,7 @@ const REPLY_MAX: usize = crate::outbox::BUDGET / 2;
 const REPLY_FRAME: usize = 64;
 /// An archive record, header (under 2 KiB) and transcript, is read back in one
 /// `Text` reply (`archive-show`), so the largest one must fit in it.
+const _: () = assert!(terminal::BLOB_MAX as usize / 3 * 4 + 32 + REPLY_FRAME <= REPLY_MAX);
 const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX);
 
 /// The program a replay block's [`Started`] names (C84 slice 2): never run,
@@ -134,6 +135,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::SHOW_SESSION)
     .union(Features::FLOATS)
     .union(Features::TERMINAL_FIND)
+    .union(Features::IMAGES)
     .union(Features::AGENT_META)
     .union(Features::UPLOAD)
     .union(Features::PORT_FORWARD)
@@ -2241,6 +2243,21 @@ impl State {
                 }
                 terminal::find(&rt.grid, query, limit, REPLY_MAX - REPLY_FRAME)
             }
+            // Image bytes follow screen visibility (D394): `authorize_attach`
+            // above is the whole check, and no lease is taken.
+            "terminal.blob-read" => terminal::blob(
+                &rt.grid,
+                lines(&named, "image"),
+                lines(&named, "offset"),
+                named
+                    .iter()
+                    .find_map(|(n, v)| match v {
+                        Value::Lines(len) if *n == "length" => Some(*len),
+                        _ => None,
+                    })
+                    .unwrap_or(terminal::BLOB_MAX),
+            )
+            .map_err(|e| format!("{method}: {e}"))?,
             "terminal.send-keys" => {
                 self.mux
                     .authorize_input(client, block)
@@ -3666,14 +3683,24 @@ impl State {
         };
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
-        let encoded = if self.has(client, Features::BACKGROUND_HISTORY) {
-            rusty_term_core::checkpoint::encode_split(
+        // Placements ride only to a client that asked for them (C53 S2): a
+        // reader without the trailing section rejects it.
+        let images = self.has(client, Features::IMAGES);
+        let encoded = match (self.has(client, Features::BACKGROUND_HISTORY), images) {
+            (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
                 crate::checkpoint::CHUNK_BYTES,
-            )
-        } else {
-            rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser).map(|data| (data, Vec::new()))
+            ),
+            (true, false) => rusty_term_core::checkpoint::encode_split(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) => rusty_term_core::checkpoint::encode_with_images(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
+            (false, false) => rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
         };
         let (data, history) = match encoded {
             Ok(encoded) => encoded,
@@ -4926,6 +4953,7 @@ mod regression {
                 "terminal.title",
                 "terminal.prompts",
                 "terminal.find",
+                "terminal.blob-read",
             ] {
                 let refused = state
                     .block_call(guest, 1, block, method, Vec::new())

@@ -1673,6 +1673,34 @@ a client's existing handling works.
 caller's bearer token, and forwarding one as the other would send a user's
 credential to OpenAI.
 
+### A key another program keeps fresh: `backendAuth.keyFile`
+
+```yaml
+policies:
+  backendAuth:
+    keyFile:
+      path: /home/me/.claude/.credentials.json   # absolute; no ~ or $VARS
+      jsonPointer: /claudeAiOauth/accessToken     # absent: the whole file, trimmed
+```
+
+The key is read from the file, and read again on the first request after the
+file changes (its modification time, size or inode). When another program, such
+as the Claude CLI, writes a new login there and that change is detectable, the
+gateway picks it up without a restart. The gateway never writes the file and
+never refreshes the login, so it does not guarantee the key stays valid: if the
+other program stops refreshing, or a reread fails and the last good key is kept,
+that key can expire (whether the CLI refreshes the file on an unattended run is
+open question Q85).
+
+At startup, a file that gives no key stops the gateway: unreadable, not a
+regular file, over 64 KiB, not JSON, nothing or no string at the pointer, or
+empty. A FIFO or device is refused without waiting on it. Later, a changed file that gives
+no key keeps the last good key and is logged once per change. Errors and logs
+name the path and pointer, never the key or the file's text.
+
+`ai` backends only: a `host` route refuses it, and a moderation rule can
+neither name one nor borrow one, because it reads its key once.
+
 ### Shaping the request: the `ai` policy
 
 ```yaml

@@ -27,7 +27,7 @@ use orch_lens::taint::Taints;
 use orch_lens::{LensConfig, Post};
 use rusty_bbp::{
     ArtId, ArtifactKind, ArtifactPayload, ArtifactRecord, Body, ClaimBody, ClaimStatus, ClaimView,
-    Code, Direction, EvidenceKind, MsgId, Ref, Response, Rev, Stakes,
+    Code, Direction, EvidenceKind, MsgId, PrincipalId, Ref, Response, Rev, Stakes,
 };
 use rusty_serde::Value;
 
@@ -67,6 +67,41 @@ impl From<CallError> for String {
     fn from(e: CallError) -> Self {
         e.to_string()
     }
+}
+
+/// The task's frozen profile set, from `bbp profile-set` (#1456,
+/// D339): digest-checked by the host, env values
+/// never printed. Inherited BBP, API and push credentials are removed.
+///
+/// # Errors
+///
+/// `bbp` can't run, refuses (an unknown task, no profile set, a digest
+/// mismatch), or prints something else.
+pub fn profile_set(
+    bbp: &Path,
+    dir: &Path,
+    task: &str,
+) -> Result<orch_lens::frozen::Frozen, String> {
+    let mut cmd = Command::new(bbp);
+    for var in orch_bbp::SCRUB {
+        cmd.env_remove(var);
+    }
+    let out = cmd
+        .arg("profile-set")
+        .arg("--dir")
+        .arg(dir)
+        .args(["--task", task])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bbp.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "bbp profile-set: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8(out.stdout).map_err(|e| format!("bbp profile-set: {e}"))?;
+    orch_lens::frozen::parse(&text).map_err(|e| format!("bbp profile-set: {e}"))
 }
 
 /// A `bbp mcp` session process for one lens.
@@ -250,6 +285,8 @@ pub struct Session<R> {
     given: Taints,
     /// Every message read, by who posted it.
     authors: BTreeMap<MsgId, String>,
+    /// Each claim's refs, as posted (#1456: Survey's line and base refs).
+    refs: BTreeMap<MsgId, Vec<Ref>>,
     /// The lens principals: the configured ones (lens ids and the
     /// alien's) as of the last read, and those the run's state has jobs for.
     lenses: BTreeSet<String>,
@@ -281,6 +318,7 @@ impl<R: Rpc> Session<R> {
             taints: Taints::default(),
             given: Taints::default(),
             authors: BTreeMap::new(),
+            refs: BTreeMap::new(),
             lenses: BTreeSet::new(),
             history: BTreeSet::new(),
             every: false,
@@ -389,6 +427,7 @@ impl<R: Rpc> Session<R> {
             .iter()
             .map(|l| l.id.clone())
             .chain(config.alien.iter().map(|a| a.id.clone()))
+            .chain(config.survey.iter().map(|s| s.id.clone()))
             .collect();
         loop {
             let mut args = vec![("limit", PAGE.into())];
@@ -407,6 +446,7 @@ impl<R: Rpc> Session<R> {
                 self.authors.insert(m.id, m.from.0.clone());
                 if let Body::Claim(b) = m.draft.body {
                     self.claims.insert(m.id, b);
+                    self.refs.insert(m.id, m.draft.refs);
                 }
             }
             self.cursor = next.or(self.cursor);
@@ -441,11 +481,55 @@ impl<R: Rpc> Session<R> {
             .values()
             .filter_map(|v| {
                 let body = self.claims.get(&v.id)?;
-                let mut card = Card::from_view(v, body, config);
+                let author = PrincipalId(self.authors.get(&v.id)?.clone());
+                let mut card = Card::from_view(v, body, author, config);
                 self.taints.apply(&mut card);
                 Some(card)
             })
             .collect()
+    }
+
+    /// The refs of every claim `author` posted, as of the last refresh.
+    pub fn claim_refs_by(&self, author: &str) -> Vec<&Ref> {
+        self.refs
+            .iter()
+            .filter(|(id, _)| self.authors.get(*id).is_some_and(|a| a == author))
+            .flat_map(|(_, refs)| refs)
+            .collect()
+    }
+
+    /// Every claim `author` posted, as of the last refresh: its id, refs
+    /// as posted, and card when the session follows its domain.
+    pub fn claims_by(&self, author: &str) -> Vec<(MsgId, &[Ref], Option<&ClaimView>)> {
+        self.refs
+            .iter()
+            .filter(|(id, _)| self.authors.get(*id).is_some_and(|a| a == author))
+            .map(|(id, refs)| (*id, refs.as_slice(), self.views.get(id)))
+            .collect()
+    }
+
+    /// Artifact `id` as the seal reads it (#1456,
+    /// D343 item 2). Each first read is charged
+    /// once to the role (R11).
+    ///
+    /// # Errors
+    ///
+    /// A failed call or an unreadable answer. An id that does not resolve
+    /// and a refused read are answers, not errors.
+    pub fn stored(&mut self, id: ArtId) -> Result<Stored, String> {
+        let (rec, content) = match self.artifact(id)? {
+            Got::Read(rec, content) => (rec, content),
+            Got::Forbidden(why) => return Ok(Stored::Forbidden(why)),
+            Got::Missing(_) => return Ok(Stored::Missing),
+        };
+        Ok(match rec.payload {
+            ArtifactPayload::Candidate(c) => Stored::Candidate {
+                base: c.base,
+                diffs: c.diffs,
+            },
+            _ if rec.kind == ArtifactKind::Diff => Stored::Diff(content),
+            _ => Stored::Other,
+        })
     }
 
     /// The task revision this session's view is current to.
@@ -524,6 +608,7 @@ impl<R: Rpc> Session<R> {
         let (rec, _) = match self.artifact(id)? {
             Got::Read(rec, content) => (rec, content),
             Got::Forbidden(why) => return Ok(Diffs::Forbidden(why)),
+            Got::Missing(why) => return Err(why),
         };
         let ArtifactPayload::Candidate(candidate) = rec.payload else {
             return Err(format!("get_artifact: {id} is not a candidate"));
@@ -533,6 +618,7 @@ impl<R: Rpc> Session<R> {
             let (rec, content) = match self.artifact(diff)? {
                 Got::Read(rec, content) => (rec, content),
                 Got::Forbidden(why) => return Ok(Diffs::Forbidden(why)),
+                Got::Missing(why) => return Err(why),
             };
             if rec.kind != ArtifactKind::Diff {
                 return Err(format!(
@@ -548,13 +634,19 @@ impl<R: Rpc> Session<R> {
     }
 
     /// One artifact's record and text; a `role_forbidden` refusal is
-    /// [`Got::Forbidden`].
+    /// [`Got::Forbidden`] and a `ref_unresolved` one [`Got::Missing`].
     fn artifact(&mut self, id: ArtId) -> Result<Got, String> {
         const TOOL: &str = "get_artifact";
         let reply = self.rpc.call(TOOL, map(vec![("id", id.0.into())]));
         if let Err(CallError::Answered(text)) = &reply {
-            if let Some(r) = forbidden(text) {
-                return Ok(Got::Forbidden(rejected(&format!("{TOOL} {id}"), &r)));
+            match rejection(text) {
+                Some(r) if r.code == Code::RoleForbidden => {
+                    return Ok(Got::Forbidden(rejected(&format!("{TOOL} {id}"), &r)));
+                }
+                Some(r) if r.code == Code::RefUnresolved => {
+                    return Ok(Got::Missing(rejected(&format!("{TOOL} {id}"), &r)));
+                }
+                _ => {}
             }
         }
         let text = reply.map_err(|e| failed(e, TOOL))?;
@@ -620,7 +712,8 @@ impl<R: Rpc> Session<R> {
     /// applied, or the claim's own taint when its body is not read.
     fn tainted(&self, id: MsgId, config: &LensConfig) -> orch_lens::DataClass {
         let card = self.views.get(&id).zip(self.claims.get(&id)).map(|(v, b)| {
-            let mut card = Card::from_view(v, b, config);
+            let author = PrincipalId(self.authors.get(&id).cloned().unwrap_or_default());
+            let mut card = Card::from_view(v, b, author, config);
             self.taints.apply(&mut card);
             card.class
         });
@@ -686,6 +779,22 @@ pub enum Diffs {
 enum Got {
     Read(Box<ArtifactRecord>, String),
     Forbidden(String),
+    Missing(String),
+}
+
+/// One artifact as the seal reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    /// A code candidate: its base and the diffs it lists, in order.
+    Candidate { base: String, diffs: Vec<ArtId> },
+    /// A diff's text.
+    Diff(String),
+    /// Any other kind.
+    Other,
+    /// The id does not resolve.
+    Missing,
+    /// The role may not read it; the host's reason.
+    Forbidden(String),
 }
 
 /// A call's outcome as a response; a rejection or any other error is an
@@ -709,10 +818,10 @@ fn failed(e: CallError, tool: &str) -> String {
     }
 }
 
-/// BBP's `role_forbidden` refusal, if this answered error is one.
-fn forbidden(text: &str) -> Option<rusty_bbp::Rejection> {
+/// BBP's refusal, if this answered error is one.
+fn rejection(text: &str) -> Option<rusty_bbp::Rejection> {
     match rusty_serde::json::from_str(text) {
-        Ok(Response::Rejected(r)) if r.code == Code::RoleForbidden => Some(r),
+        Ok(Response::Rejected(r)) => Some(r),
         _ => None,
     }
 }
@@ -1752,6 +1861,29 @@ mod tests {
     }
 
     #[test]
+    fn the_seal_reads_any_artifact_and_a_missing_id_is_an_answer() {
+        let missing = rusty_bbp::Rejection::new(Code::RefUnresolved, "art:9");
+        let missing = rusty_serde::json::to_string(&Response::Rejected(missing)).expect("encode");
+        let mut s = reading(vec![
+            artifact(5, candidate(&[3]), "{}"),
+            artifact(3, ArtifactPayload::Diff, "the diff"),
+            artifact(4, ArtifactPayload::Log, "x"),
+            Err(CallError::Answered(missing)),
+            forbid(),
+            Err(CallError::Lost("timed out".to_owned())),
+        ]);
+        let got = (5..=8)
+            .map(|n| s.stored(ArtId(n)).expect("answer"))
+            .collect::<Vec<_>>();
+        assert!(matches!(&got[0], Stored::Candidate { diffs, .. } if diffs == &[ArtId(3)]));
+        assert_eq!(got[1], Stored::Diff("the diff".to_owned()));
+        assert_eq!(got[2], Stored::Other);
+        assert_eq!(got[3], Stored::Missing);
+        assert!(matches!(s.stored(ArtId(9)), Ok(Stored::Forbidden(_))));
+        assert!(s.stored(ArtId(10)).is_err_and(|e| e.contains("timed out")));
+    }
+
+    #[test]
     fn a_session_posts_only_for_its_own_lens() {
         let fake = Fake::default().on("post", Response::Posted(MsgId(30)));
         let mut s = Session::new("adversary", fake, "r1");
@@ -1790,6 +1922,30 @@ mod tests {
         ]);
         assert_eq!(tool_text(&bad), Err(CallError::Answered("no".to_owned())));
         assert!(tool_text(&map(vec![])).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_profile_set_is_read_and_refusals_carry_the_hosts_reason() {
+        let ok = stand_in(
+            "profile-set-ok",
+            "#!/bin/sh\n[ \"$1 $2 $4 $5\" = 'profile-set --dir --task t1' ] || exit 9\nprintf '%s\\n' '{\"baseline\":\"0123456789abcdef0123456789abcdef01234567\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":[],\"profiles\":[]}'\n",
+        );
+        let f = profile_set(&ok.join("bbp"), Path::new("/d"), "t1").expect("read");
+        assert_eq!(
+            f.baseline.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert!(f.protects("tests/frozen/x.rs"));
+        let no = stand_in(
+            "profile-set-no",
+            "#!/bin/sh\necho 'profiles: no such file' >&2\nexit 1\n",
+        );
+        let e = profile_set(&no.join("bbp"), Path::new("/d"), "t1").unwrap_err();
+        assert_eq!(e, "bbp profile-set: profiles: no such file");
+        let odd = stand_in("profile-set-odd", "#!/bin/sh\necho '{}'\n");
+        let e = profile_set(&odd.join("bbp"), Path::new("/d"), "t1").unwrap_err();
+        assert!(e.contains("no \"baseline\""), "{e}");
     }
 
     /// A stand-in `bbp mcp`: answers initialize, then one tool call with

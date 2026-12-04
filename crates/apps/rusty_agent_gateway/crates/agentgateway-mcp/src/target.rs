@@ -43,6 +43,7 @@ use rusty_mcp_client_native::proto::{
     PaginatedParams, Prompt, ReadResourceParams, ReadResourceResult, Resource, ResourceTemplate,
     ServerCapabilities, Tool, Wire,
 };
+use rusty_mcp_client_native::proto::{ErrorCode, HeaderParam, header_params};
 use rusty_mcp_client_native::{
     Client, ClientConfig, ClientError, HttpConfig, HttpTransport, NoHandler, Recv, StdioTransport,
     Transport,
@@ -586,6 +587,12 @@ pub struct Target {
     /// Who the gateway says it acts for on each call, from the token.
     pub identity: Identity,
     capabilities: ServerCapabilities,
+    /// Whether the target speaks a stateless revision over HTTP, and so
+    /// expects each annotated tool argument mirrored in an `Mcp-Param-*`
+    /// header.
+    mirrors: bool,
+    /// The `x-mcp-header` annotations of each tool last listed.
+    header_params: Mutex<HashMap<String, Vec<HeaderParam>>>,
     pools: Arc<Pools>,
     /// What one operation (a call, or a whole paged listing) may take, from
     /// asking for a connection to the last answer.
@@ -733,6 +740,7 @@ impl Target {
             .server_capabilities()
             .cloned()
             .unwrap_or_default();
+        let mirrors = http && first.session().is_stateless();
 
         Ok(Target {
             name,
@@ -740,6 +748,8 @@ impl Target {
             http,
             identity,
             capabilities,
+            mirrors,
+            header_params: Mutex::new(HashMap::new()),
             pools: Arc::new(Pools {
                 mode: config.mode(),
                 shared: Pool::new(dial, max, Some(first)),
@@ -808,11 +818,22 @@ impl Target {
         headers: &HeaderOverride,
         who: &SessionKey,
     ) -> Result<Value, ClientError> {
+        self.request_with(method, params, headers, &self.native(headers), who)
+    }
+
+    /// [`Target::request`] sending `native` as the upstream header changes.
+    fn request_with(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        headers: &HeaderOverride,
+        native: &rusty_mcp_client_native::HeaderOverride,
+        who: &SessionKey,
+    ) -> Result<Value, ClientError> {
         let deadline = Instant::now() + self.timeout;
         let keyed = self.pools.for_call(who, headers)?;
         let pool = keyed.as_deref().unwrap_or(&self.pools.shared);
-        pool.lease(deadline)?
-            .call(deadline, method, params, &self.native(headers))
+        pool.lease(deadline)?.call(deadline, method, params, native)
     }
 
     /// Every page of a list, on one connection (a cursor belongs to the
@@ -851,10 +872,50 @@ impl Target {
         let tools = self.pages("tools/list", headers, |r: ListToolsResult| {
             (r.tools, r.paging.next_cursor)
         })?;
-        Ok(tools
+        let tools = tools
             .into_iter()
-            .filter(|tool| self.filter.permits(&tool.name))
-            .collect())
+            .filter(|tool| self.filter.permits(&tool.name));
+        if !self.mirrors {
+            return Ok(tools.collect());
+        }
+        let mut annotated = HashMap::new();
+        let mut kept = Vec::new();
+        for tool in tools {
+            match header_params(&tool.input_schema) {
+                Ok(params) => {
+                    if !params.is_empty() {
+                        annotated.insert(tool.name.clone(), params);
+                    }
+                    kept.push(tool);
+                }
+                // The spec has a client drop such a tool; so does the gateway.
+                Err(why) => rusty_log::warn!(
+                    target = %self.name,
+                    tool = %tool.name,
+                    "tool left out: {why}"
+                ),
+            }
+        }
+        *lock(&self.header_params) = annotated;
+        Ok(kept)
+    }
+
+    /// The header changes for forwarding `params`: `headers` plus the
+    /// `Mcp-Param-*` mirror of the tool's annotated arguments.
+    fn call_headers(
+        &self,
+        params: &CallToolParams,
+        headers: &HeaderOverride,
+    ) -> rusty_mcp_client_native::HeaderOverride {
+        let mut native = self.native(headers);
+        if self.mirrors {
+            let known = lock(&self.header_params);
+            let annotated = known.get(&params.name).map_or(&[][..], Vec::as_slice);
+            let mirrored =
+                rusty_mcp_client_native::param_headers(annotated, params.arguments.as_ref());
+            native.set.extend(mirrored.set);
+        }
+        native
     }
 
     /// Forward a tool call upstream.
@@ -869,7 +930,19 @@ impl Target {
         headers: &HeaderOverride,
         who: &SessionKey,
     ) -> Result<CallToolResult, ClientError> {
-        let answer = self.request("tools/call", Some(params.to_value()), headers, who)?;
+        let send = || {
+            let native = self.call_headers(params, headers);
+            self.request_with("tools/call", Some(params.to_value()), headers, &native, who)
+        };
+        // A `HeaderMismatch` may mean the tool changed since it was listed:
+        // list again and retry once, as a client would.
+        let answer = match send() {
+            Err(ClientError::Rpc(e)) if e.code == ErrorCode::HEADER_MISMATCH && self.mirrors => {
+                self.tools(headers)?;
+                send()?
+            }
+            other => other?,
+        };
         match CallToolResponse::from_value(&answer)? {
             CallToolResponse::Complete(result) => Ok(result),
             CallToolResponse::InputRequired(_) | CallToolResponse::Task(_) => {
