@@ -39,6 +39,55 @@ pub(crate) enum Cmd {
     GiveBack,
 }
 
+impl Cmd {
+    /// Every command, in the palette's order.
+    pub(crate) const ALL: [Cmd; 16] = [
+        Cmd::SplitRight,
+        Cmd::SplitDown,
+        Cmd::Zoom,
+        Cmd::CloseBlock,
+        Cmd::FocusLeft,
+        Cmd::FocusRight,
+        Cmd::FocusUp,
+        Cmd::FocusDown,
+        Cmd::NewWindow,
+        Cmd::Switcher,
+        Cmd::Overview,
+        Cmd::Explorer,
+        Cmd::Settings,
+        Cmd::ReloadConfig,
+        Cmd::TakeOver,
+        Cmd::GiveBack,
+    ];
+
+    /// The name another client asks for it by (mux C44), in kebab case.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Cmd::SplitRight => "split-right",
+            Cmd::SplitDown => "split-down",
+            Cmd::Zoom => "zoom",
+            Cmd::CloseBlock => "close-block",
+            Cmd::FocusLeft => "focus-left",
+            Cmd::FocusRight => "focus-right",
+            Cmd::FocusUp => "focus-up",
+            Cmd::FocusDown => "focus-down",
+            Cmd::NewWindow => "new-window",
+            Cmd::Switcher => "switcher",
+            Cmd::Overview => "overview",
+            Cmd::Explorer => "explorer",
+            Cmd::Settings => "settings",
+            Cmd::ReloadConfig => "reload-config",
+            Cmd::TakeOver => "take-over",
+            Cmd::GiveBack => "give-back",
+        }
+    }
+
+    /// The command `name` asks for.
+    pub(crate) fn named(name: &str) -> Option<Cmd> {
+        Cmd::ALL.into_iter().find(|c| c.name() == name)
+    }
+}
+
 /// What a row stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Id {
@@ -981,6 +1030,20 @@ pub(crate) fn quote(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command is asked for by name (mux C44): each name is its own, in
+    /// kebab case, and the list holds every command.
+    #[test]
+    fn every_command_has_one_name_and_is_found_by_it() {
+        let mut seen = std::collections::HashSet::new();
+        for cmd in Cmd::ALL {
+            let name = cmd.name();
+            assert!(seen.insert(name), "{name} is twice");
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+            assert_eq!(Cmd::named(name), Some(cmd));
+        }
+        assert_eq!(Cmd::named("quit"), None);
+    }
 
     fn cmd(cmd: Cmd, label: &str) -> Entry {
         Entry {

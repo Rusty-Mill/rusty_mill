@@ -167,6 +167,12 @@ pub fn apply_backend_auth(headers: &mut HeaderMap, auth: Option<&BackendAuth>) {
                 headers.insert(header::AUTHORIZATION, value);
             }
         }
+        // Refused when the proxy is built (`ProxyError::KeyFile`). Should
+        // one ever get here, sending no credential beats sending the
+        // caller's.
+        Some(BackendAuth::KeyFile(_)) => {
+            headers.remove(header::AUTHORIZATION);
+        }
     }
 }
 

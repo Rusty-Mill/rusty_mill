@@ -112,12 +112,22 @@ pub(crate) fn list(config: &Config, json: bool) -> String {
         match json {
             true => object([
                 ("bind", b.keys.as_str().into()),
+                ("table", b.table.as_str().into()),
                 ("action", b.action.as_str().into()),
                 ("args", pairs(&b.args)),
             ]),
-            false => format!("bind   {:<16} {} {}", b.keys, b.action, args.join(" "))
-                .trim_end()
-                .to_owned(),
+            false => format!(
+                "bind   {:<16} {} {}",
+                if b.table == rusty_mux_script::ROOT {
+                    b.keys.clone()
+                } else {
+                    format!("{} @{}", b.keys, b.table)
+                },
+                b.action,
+                args.join(" ")
+            )
+            .trim_end()
+            .to_owned(),
         }
     });
     let rules = config.rules.iter().map(|r| rule_line(r, json));

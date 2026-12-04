@@ -2934,3 +2934,112 @@ async fn a_gemini_stream_is_charged_to_the_token_budget() {
 
     shutdown.cancel();
 }
+
+#[rusty_tokio::test]
+async fn a_key_file_route_sends_the_files_key_and_follows_a_rewrite() {
+    // `backendAuth.keyFile` (#1412): a subscription login another program
+    // keeps fresh. The gateway reads it again when the file changes, with no
+    // restart.
+    let dir = std::env::temp_dir().join(format!("agentgateway-keyfile-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("credentials.json");
+    let write = |token: &str| {
+        let next = dir.join("credentials.next");
+        std::fs::write(
+            &next,
+            format!(r#"{{"claudeAiOauth":{{"accessToken":"{token}"}}}}"#),
+        )
+        .expect("write");
+        std::fs::rename(&next, &path).expect("replace");
+    };
+    write("first-token");
+
+    let (provider_port, seen) = provider(openai_reply(), None).await;
+    let port = free_port();
+    let yaml = format!(
+        r#"
+binds:
+  - port: {port}
+    listeners:
+      - routes:
+          - name: llm
+            policies:
+              backendAuth:
+                keyFile:
+                  path: '{path}'
+                  jsonPointer: /claudeAiOauth/accessToken
+            backends:
+              - ai:
+                  provider:
+                    openAI:
+                      hostOverride: "http://127.0.0.1:{provider_port}"
+"#,
+        path = path.display()
+    );
+    let config = Config::from_yaml(&yaml).expect("config should parse");
+    config.validate().expect("config should validate");
+    let gateway = common::build(&config, None)
+        .await
+        .expect("gateway should build");
+    let shutdown = CancellationToken::new();
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().expect("should parse");
+    let _serving = common::serve(gateway, vec![addr], shutdown.clone())
+        .await
+        .expect("gateway should bind");
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+
+    let bearer = |seen: &Arc<Mutex<Seen>>| -> Vec<String> {
+        let seen = seen.lock().expect("lock");
+        seen.headers
+            .iter()
+            .filter(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+
+    post(&url, &chat_request()).await;
+    assert_eq!(bearer(&seen), ["Bearer first-token"]);
+
+    write("second-token-after-refresh");
+    post(&url, &chat_request()).await;
+    assert_eq!(bearer(&seen), ["Bearer second-token-after-refresh"]);
+
+    shutdown.cancel();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[rusty_tokio::test]
+async fn a_key_file_that_gives_no_key_stops_the_gateway_building() {
+    let port = free_port();
+    // Absolute on every platform; single quotes keep Windows backslashes literal.
+    let path = std::env::temp_dir()
+        .join(format!("agentgateway-no-such-dir-{}", std::process::id()))
+        .join("credentials.json");
+    let yaml = format!(
+        r#"
+binds:
+  - port: {port}
+    listeners:
+      - routes:
+          - name: llm
+            policies:
+              backendAuth:
+                keyFile:
+                  path: '{path}'
+                  jsonPointer: /claudeAiOauth/accessToken
+            backends:
+              - ai:
+                  provider:
+                    openAI: {{}}
+"#,
+        path = path.display()
+    );
+    let config = Config::from_yaml(&yaml).expect("config should parse");
+    config.validate().expect("config should validate");
+    let error = match common::build(&config, None).await {
+        Ok(_) => panic!("a route with no key must not build"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("keyFile"), "{error}");
+    assert!(error.contains("cannot be read"), "{error}");
+}

@@ -67,8 +67,9 @@ killer at 16 GB, which is itself the finding for C23.
 ## Recommendation for C22 (#287)
 
 Build it: encode the grid and parser, drop them, rebuild on first input,
-output, attach or resize. A default idle time of 10 minutes keeps wake
-latency off every interactive path. The saving is large for blocks that have
+output, attach or resize. An idle time of about 10 minutes keeps wake
+latency off every interactive path; the server ships with parking off until
+`--park-after` is given. The saving is large for blocks that have
 filled their scrollback (16 MB to 0.9 MB, wake 6-16 ms) and small for idle
 shells (~110 KB), so park by idle time, not by count. The C23 block limit and
 C22 matter together: 1000 unparked full blocks do not fit in 16 GB. C28 encrypts the snapshot (and

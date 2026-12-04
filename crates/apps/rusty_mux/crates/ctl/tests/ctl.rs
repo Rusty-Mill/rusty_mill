@@ -33,6 +33,8 @@ fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -45,6 +47,8 @@ fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -2620,6 +2624,50 @@ fn hosts_are_added_listed_and_removed_without_a_server() {
         format!("other  socket {}", local.display())
     );
     let _gone = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn list_all_hosts_groups_by_host_and_a_down_host_does_not_block_the_rest() {
+    let (one, two) = (start_server(), start_server());
+    ok(&one, &["create-session", "--name", "alpha"]);
+    ok(&two, &["create-session", "--name", "beta"]);
+    let home = config_home("hub");
+    let dead = socket_path("hub-dead");
+    for (name, socket) in [("one", &one), ("two", &two), ("down", &dead)] {
+        hosts_ok(
+            &home,
+            &["hosts", "add", name, "--socket", path_text(socket)],
+        );
+    }
+
+    let output = hosts_ctl(&home, &["list", "--all-hosts"]);
+    // A down host makes the exit 4, and the others still list.
+    assert_eq!(output.status.code(), Some(4));
+    let text = stdout(&output);
+    assert!(text.contains("one  ") && text.contains("alpha"), "{text}");
+    assert!(text.contains("two  ") && text.contains("beta"), "{text}");
+    assert!(text.contains("down  unreachable:"), "{text}");
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.starts_with("one") && l.contains("beta")),
+        "{text}"
+    );
+
+    let json = stdout(&hosts_ctl(&home, &["--json", "list", "--all-hosts"]));
+    let lines: Vec<_> = json.lines().collect();
+    assert_eq!(lines.len(), 3, "{json}");
+    assert!(lines[0].contains(r#""host":"one""#) && lines[0].contains(r#""status":"ok""#));
+    assert!(lines[2].contains(r#""status":"unreachable""#), "{json}");
+
+    // Naming one host too is a usage error; so is no host at all.
+    let both = hosts_ctl(&home, &["--host", "one", "list", "--all-hosts"]);
+    assert_eq!(both.status.code(), Some(2));
+    let _gone = std::fs::remove_dir_all(&home);
+    assert_eq!(
+        hosts_ctl(&home, &["list", "--all-hosts"]).status.code(),
+        Some(2)
+    );
 }
 
 #[test]

@@ -32,6 +32,9 @@ request-state = ["dep:rusty_oauth", "dep:rusty_crypto_key"]
 rusty_json = { path = "../../../foundation/rusty_json", version = "0.1.0", default-features = false, features = ["std"] }
 rusty_mcp_proto = { workspace = true }
 rusty_base64 = { workspace = true }
+# SHA-256 for skill digests. `rusty_rsa` (MSRV 1.70, no dependencies) rather
+# than `rusty_sha2`, whose MSRV 1.98.1 would raise every dependent crate's.
+rusty_rsa = { workspace = true }
 rusty_rand = { workspace = true }
 rusty_time = { workspace = true }
 rusty_serve = { workspace = true, optional = true }

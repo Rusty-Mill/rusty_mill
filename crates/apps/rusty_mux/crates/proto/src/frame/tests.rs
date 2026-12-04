@@ -434,6 +434,11 @@ fn every_message_round_trips() {
             reason: "no such method".into(),
             code: Some(Code::MethodNotFound),
         },
+        Message::Failed {
+            req: 13,
+            reason: "limit_reached(blocks)".into(),
+            code: Some(Code::LimitReached),
+        },
         Message::Snapshot {
             block,
             data: vec![0; 70_000],
@@ -529,6 +534,27 @@ fn every_message_round_trips() {
         },
         Message::SessionShown {
             session,
+            by: ClientId::from_uuid(Uuid::new_v4()),
+        },
+        Message::SetActions {
+            req: 36,
+            actions: vec!["zoom".into(), "open-switcher".into()],
+        },
+        Message::SetActions {
+            req: 37,
+            actions: Vec::new(),
+        },
+        Message::ListActions {
+            req: 38,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+        },
+        Message::RunAction {
+            req: 39,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            action: "zoom".into(),
+        },
+        Message::ActionRun {
+            action: "zoom".into(),
             by: ClientId::from_uuid(Uuid::new_v4()),
         },
         Message::ClipboardReply {
@@ -1733,4 +1759,21 @@ fn agent_meta_refuses_bidi_and_zero_width_characters() {
     ] {
         assert!(!with(c).is_valid(), "{c:?}");
     }
+}
+
+/// A name list past the wire bound is refused before it is split into
+/// entries; the largest allowed list still decodes (C44).
+#[test]
+fn an_action_list_past_the_wire_bound_is_refused() {
+    let names = vec!["a".repeat(64); 128];
+    round_trip(Message::SetActions {
+        req: 1,
+        actions: names,
+    });
+    let frame = encode(&Message::SetActions {
+        req: 2,
+        actions: vec![String::new(); crate::message::ACTIONS_WIRE_MAX + 2],
+    })
+    .expect("encode");
+    assert!(matches!(decode(&frame), Err(Error::InvalidField { .. })));
 }

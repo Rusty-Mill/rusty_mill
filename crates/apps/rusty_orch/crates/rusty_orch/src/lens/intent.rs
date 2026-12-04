@@ -255,7 +255,7 @@ mod tests {
     use orch_core::AgentId;
     use orch_dispatch::ClassifiedError;
     use orch_lens::{Answer, Model, Question, Reply, Usage};
-    use rusty_bbp::{ClaimStatus, MsgId, Stakes};
+    use rusty_bbp::{ClaimStatus, MsgId, PrincipalId, Stakes};
 
     use super::*;
 
@@ -304,6 +304,7 @@ mod tests {
     fn card(id: u64, domain: &str, class: DataClass) -> Card {
         Card {
             id: MsgId(id),
+            author: PrincipalId("operator".to_owned()),
             text: format!("claim {id}"),
             domains: vec![domain.to_owned()],
             status: ClaimStatus::Accepted,
