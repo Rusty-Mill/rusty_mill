@@ -324,7 +324,7 @@ Precise contracts used by this guide:
 | D342 | #1412: an `ai` route that sets `anthropic-beta` appends the caller's features once each; no other caller header passes (PR #2068) | [default] 2026-12-02 (1412) |
 | D343 | #1456: how `lens seal` reads human drops, diff owners and paths, runs `collect` and writes the seed commit | [default] 2026-11-30 (#1456) |
 | D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
-| D~lel:1412:long-run-result | #1412 over-4h live run: keyFile reload worked live; in this run the host file changed about 17 min after expiry, with 401s seen in between, so S4's switch-over waits for Q85 | [default] 2026-12-04 (1412) |
+| D354 | #1412 over-4h live run: keyFile reload worked live; in this run the host file changed about 17 min after expiry, with 401s seen in between, so S4's switch-over waits for Q85 | [default] 2026-12-04 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -3444,7 +3444,7 @@ There is no new CLI flag. Fork and collapse stays slice 3.
 **Key.** lel:1456:admission-gate-scope
 **Source.** let-em-loose-expert, 2026-11-30, #1456 slice 5f questions. Design §5, D299, D304, D338, D339; `rusty_bbp` `claims_engine.rs` `check_credential`.
 
-## D~lel:1412:long-run-result. #1412 over-4h live run: keyFile reload worked live; in this run the host file changed about 17 min after expiry, with 401s seen in between, so S4's switch-over waits for Q85
+## D354. #1412 over-4h live run: keyFile reload worked live; in this run the host file changed about 17 min after expiry, with 401s seen in between, so S4's switch-over waits for Q85
 
 **Decision.** The one live-token run longer than 4 h that D340 approved (item 3) has a result, as reported by the session that ran it:
 1. **First attempt (no result).** Started 2026-12-02T19:18Z from PR #2069's head befa9ab after Nano's "go". Its first probe passed; its logs were in tmpfs `/tmp` and were lost when `ai` rebooted on 2026-12-03T19:08Z. Nothing else is known. Later live runs keep their logs on persistent disk until they have been read.
