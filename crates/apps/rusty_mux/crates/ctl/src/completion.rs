@@ -98,6 +98,7 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ("bridge", &[]),
     ("own", &[]),
     ("overview", &[]),
+    ("archive-export", &[]),
     ("client", &["actions", "run"]),
     ("server", &["stop"]),
     ("api", &["list", "describe", "llms"]),

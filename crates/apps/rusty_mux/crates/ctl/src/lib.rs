@@ -63,6 +63,7 @@ pub mod cli;
 mod completion;
 mod config;
 mod conn;
+mod export;
 mod hosts;
 mod hub;
 mod overview;
@@ -562,6 +563,7 @@ fn run_with(
         | Command::Upload(_)
         | Command::Download(_)
         | Command::Overview
+        | Command::ArchiveExport(_)
         | Command::ServerStop => {}
     }
     // After the whole line has parsed and before anything connects.
@@ -877,6 +879,7 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::ArchiveExport(id) => session.archive_export(id),
         Command::ServerStop => session.stop_server(),
         Command::Forward(forward) => {
             let (features, block) = session.calls_with(&forward.prepare, Features::PORT_FORWARD)?;
@@ -1606,6 +1609,32 @@ impl<S: io::Read + Write> Session<'_, S> {
             overview.text()
         };
         lines.iter().try_for_each(|line| self.line(line))?;
+        Ok(Exit::Ok)
+    }
+
+    /// `archive-export ID`: the record as remind-me capture arguments, one
+    /// JSON line (rusty_term D452). Read through `archive-show`, so it
+    /// needs what that needs; nothing is written anywhere.
+    fn archive_export(&mut self, id: &str) -> Result<Exit, Failure> {
+        let (features, _) = self.hello(Features::ARCHIVE, None)?;
+        if !features.contains(Features::ARCHIVE) {
+            return Err(Failure::Failed(
+                "archive-export: this server keeps no archive".into(),
+            ));
+        }
+        self.conn.send(&Message::ArchiveShow {
+            req: 1,
+            id: id.to_owned(),
+        })?;
+        let text = match self.reply(1, 1, "archive-show")? {
+            Reply::Text(text) => text,
+            Reply::Done { .. } => {
+                return Err(Failure::Failed("archive-show answered no text".into()));
+            }
+        };
+        let capture =
+            export::capture(&text).map_err(|e| Failure::Failed(format!("archive-export: {e}")))?;
+        self.line(&capture.to_json_string())?;
         Ok(Exit::Ok)
     }
 
