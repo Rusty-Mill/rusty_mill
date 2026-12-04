@@ -3635,6 +3635,8 @@ impl WindowState<'_> {
     /// Open the in-app settings page over the active tab, seeded from the live
     /// configuration. `Ctrl+,` and the dropdown's *Settings* entry route here.
     fn open_settings(&mut self) {
+        // Opening or closing the page ends a sequence under way (D111).
+        self.reset_keys();
         // Ctrl+, toggles: with the page already open, close (and save) it
         // instead of silently rebuilding it and losing the user's position.
         if matches!(self.overlay, Some(Overlay::Settings(_))) {
@@ -6241,6 +6243,19 @@ impl WindowState<'_> {
     /// sequence it breaks.
     fn route_key(&mut self, device_id: DeviceId, event: &KeyEvent) -> bool {
         if self.replaying || self.armed || self.router.is_none() {
+            return false;
+        }
+        // Anything opened over the block ends a sequence under way, whoever
+        // opened it (gui-design D111).
+        if self.overlay.is_some()
+            || self.popover_open()
+            || self.palette.is_open()
+            || self.confirm.is_some()
+            || self.explorer.owns_keys()
+            || self.overview.is_open()
+            || self.lel.is_open()
+        {
+            self.reset_keys();
             return false;
         }
         // A modifier alone neither starts nor breaks a sequence.
