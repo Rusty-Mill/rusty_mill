@@ -129,6 +129,7 @@ fn start(dir: &Path, pairing: PathBuf) -> Started {
                     controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
+                    park_after: None,
                 },
                 Sharing {
                     allow,
