@@ -55,6 +55,7 @@ fn serve(state: Option<PathBuf>) -> PathBuf {
         state_dir: state,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
         controls: Default::default(),
         ..shell()
     })

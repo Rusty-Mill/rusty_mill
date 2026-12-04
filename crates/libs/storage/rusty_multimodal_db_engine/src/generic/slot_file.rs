@@ -86,6 +86,22 @@ pub fn check_header(path: &Path) -> Result<(), DurabilityError> {
     validate_header(&header)
 }
 
+/// Whether the file at `path` lacks a slot file's header entirely
+/// (empty, short or wrong magic), as a create interrupted before its
+/// header landed leaves it. A schema-version mismatch is a whole slot
+/// file from another build, so it is not torn.
+///
+/// # Errors
+///
+/// [`DurabilityError::Io`] if `path` can't be read.
+pub(crate) fn slot_header_is_torn(path: &Path) -> Result<bool, DurabilityError> {
+    match check_header(path) {
+        Ok(()) | Err(DurabilityError::SchemaVersionMismatch { .. }) => Ok(false),
+        Err(DurabilityError::InvalidMagic) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 /// The header rule shared by [`SlotFile::open`] and [`check_header`].
 fn validate_header(bytes: &[u8]) -> Result<(), DurabilityError> {
     if bytes.len() < HEADER_LEN || bytes[0..MAGIC.len()] != MAGIC {

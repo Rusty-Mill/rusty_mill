@@ -24,6 +24,9 @@ rusty_mux_status = { workspace = true }
 # The UDP association behind `--udp`; its keys come from the OS CSPRNG.
 rusty_mux_transport = { workspace = true }
 rusty_rand = { workspace = true }
+# Seals the saved screens at rest (C28): ChaCha20-Poly1305, first-party, no
+# third-party crate (owner, 2026-11-30).
+rusty_aead = { workspace = true }
 rusty_base64 = { workspace = true }
 # Headless engine only: no `gui` or `l13`, so no tokio reaches this binary.
 rusty_term_core = { workspace = true }
