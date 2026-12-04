@@ -25,6 +25,7 @@ pub mod dial;
 pub mod download;
 pub mod forward;
 pub mod keymap;
+pub mod reach;
 pub mod ssh;
 pub mod stop;
 #[cfg(unix)]
