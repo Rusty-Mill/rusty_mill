@@ -53,5 +53,23 @@ run;                                                 check "exhausted"          
 run;                                                 check "stays exhausted"     1 "exhausted"     5
 fake_cli refresh; credentials 200; run;              check "new expiry resets"   0 "refreshed"     6
 
+# Counter state that can't be trusted fails closed: no call.
+for bad in "" "garbage" "123" "12 x" "-1 3"; do
+    reset; fake_cli refresh; credentials 300; mkdir -p "$STATE_DIRECTORY"
+    printf '%s' "$bad" >"$STATE_DIRECTORY/attempts"; run
+    check "untrusted state '${bad}'" 1 "untrusted state" 0
+done
+if (( EUID != 0 )); then # root reads a mode-000 file anyway
+    reset; fake_cli refresh; credentials 300; mkdir -p "$STATE_DIRECTORY"
+    echo "1 1" >"$STATE_DIRECTORY/attempts"; chmod 000 "$STATE_DIRECTORY/attempts"; run
+    check "unreadable state" 1 "untrusted state" 0
+fi
+# A valid count for an older expiry doesn't limit the new one.
+reset; fake_cli refresh; credentials 300; mkdir -p "$STATE_DIRECTORY"
+echo "1 5" >"$STATE_DIRECTORY/attempts"; run;       check "old expiry's count"  0 "refreshed"     1
+# A state directory that can't be written stops before any call.
+reset; fake_cli refresh; credentials 300; mkdir -p "$WORK/ro"; : >"$WORK/ro/state"
+STATE_DIRECTORY="$WORK/ro/state" run;               check "unwritable state"    1 ""              0
+
 echo "$failures failure(s)"
 exit $(( failures > 0 ))

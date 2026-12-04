@@ -35,6 +35,8 @@ action and the CLI's exit code, never the token:
   more calls are made until `expiresAt` changes (for example after `claude` is used by hand).
   The count lives in `~/.local/state/claude-login-refresh/attempts`, so it survives restarts.
   `CLAUDE_LOGIN_REFRESH_MAX_ATTEMPTS` changes the budget.
+- `untrusted state: ...` (exit 1): the count file exists but can't be read or parsed, so the
+  budget can't be checked and no call is made. Remove the file to reset it.
 - `no login: ...` (exit 0): no credentials file or no `expiresAt`; nothing runs.
 
 ## Install (on the host, as the login's user; no root)

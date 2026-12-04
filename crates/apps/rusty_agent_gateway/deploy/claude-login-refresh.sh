@@ -43,12 +43,20 @@ if (( left > MARGIN )); then
     exit 0
 fi
 
-# Calls already made for this expiresAt: the file holds "<expiresAt> <count>".
+# Calls already made for this expiresAt: the file holds "<expiresAt> <count>". No file
+# means none. A file that can't be read or parsed is not trusted: fail closed, no call.
 attempts=0
-if [[ -r "$ATTEMPTS_FILE" ]]; then
-    read -r seen count <"$ATTEMPTS_FILE" || true
-    if [[ "${seen:-}" == "$before" && "${count:-}" =~ ^[0-9]+$ ]]; then
-        attempts=$count
+if [[ -e "$ATTEMPTS_FILE" ]]; then
+    state=""
+    if [[ -r "$ATTEMPTS_FILE" ]]; then
+        state="$(<"$ATTEMPTS_FILE")" || state=""
+    fi
+    if [[ ! "$state" =~ ^([0-9]+)\ ([0-9]+)$ ]]; then
+        echo "untrusted state: ${ATTEMPTS_FILE} is unreadable or malformed; not calling claude (remove it to reset)"
+        exit 1
+    fi
+    if [[ "${BASH_REMATCH[1]}" == "$before" ]]; then
+        attempts=$(( 10#${BASH_REMATCH[2]} ))
     fi
 fi
 if (( attempts >= MAX_ATTEMPTS )); then
