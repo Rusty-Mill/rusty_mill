@@ -41,6 +41,11 @@ Almost every part is already on main; this design composes them and adds no new 
            BBP_PRINCIPAL: "{{jwt.lel.lens}}"
    ```
    Nothing in the launch comes from a call; a session without a verified token starts no child (D226).
+   **Base child (found in the build).** The gateway dials the target's base `stdio` at start and answers
+   every `tools/list` from it; calls never reach it once a `session` launch is set. So the base must be a
+   working `bbp mcp`: today one bound to a standing claims task with an unassigned principal (no
+   credential; `D~lel:1417:gateway-test-base-child`). A catalogue-only mode (`BBP_CATALOGUE=claims`) is
+   asked of Nano (O3).
 2. **Principal = `lel.lens`** (default, D~lel:1417:mcp-design-defaults). orch already uses the lens id as
    the BBP role and principal (D54). No new token claim. A session gets the `bbp` target only when its
    lens policy file name equals its assigned BBP seat. Two sessions of one lens count as one author, by
@@ -117,6 +122,11 @@ a) A new session kind beside the one-shot lenses; existing lenses unchanged.
 b) Move existing lenses to jailed gateway sessions (reopens D8, D54).
 c) No critics yet; #1417 proves the path with a test agent only.
 *Recommend a*: delivers D60 without reworking lenses that already run.
+
+**O3 (asked 2026-12-04, after approval).** Base child in production: a) `BBP_CATALOGUE=claims`, a
+catalogue-only `bbp mcp` (initialize, ping, tools/list; no store, no credential; every call refused);
+b) `bbp mcp` on a standing claims task with an unassigned principal (no code; gateway start depends on
+that task). *Recommend a.*
 
 **Approval asked for:** this design (§1–§6), O1, O2. Not asked now: deploying on BaileyAi and giving the
 gateway read access to the BBP master (later, by name).

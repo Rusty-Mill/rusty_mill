@@ -326,6 +326,7 @@ Precise contracts used by this guide:
 | D344 | #1456: the design-builder admission gate applies only when Survey is configured, and `--base` must equal the pinned baseline | [default] 2026-11-30 (#1456) |
 | D~lel:1417:mcp-design-defaults | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 | D~lel:1417:design-approved | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
+| D~lel:1417:gateway-test-base-child | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3469,3 +3470,12 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [stated] · remind-me: mem_391cda4c4df64ab2abd00ff9ff5b5965
 **Key.** lel:1417:design-approved
 **Source.** Nano tapped option 0, "Approve, O1 a + O2 a", on hearthbot decision card cmsg_01WgyiM31RsSnZTgNuPX2VE4AxsKaNfmo8iV7jCoMsRgs6 ("Approve the #1417 tool-agents-over-MCP design, and with which answers?"), recorded as a user choice at 2026-12-04T16:16:08Z (message cmsg_01WgyiM31RsSnZTgNuPX2VE4AEcJowt82aZEFAZ8rGuijA), thread cmsg_01WgyiM31RsSnZTgNuPX2VE4KqavJjZQSewKS6f3VK79sW. Option text: "Writes pinned to the token's claim via a new BBP_CLAIM env; tool-using critics become a new session kind beside one-shot lenses. Build PR starts." Confirms D25 for #1417; settles D104 item 8 for tool-using critics; builds on D~lel:1417:mcp-design-defaults, D60, D101.
+
+## D~lel:1417:gateway-test-base-child. #1417 gateway e2e test: base stdio child on the test's own task
+
+**Decision.** In #1417 slice 2's gateway e2e test, the per_session `bbp` target's base `stdio` command (which the gateway dials at startup and which answers every `tools/list` from the shared child, agentgateway-mcp `target.rs`) is plain `bbp mcp` with `BBP_DIR`/`BBP_TASK` pointing at a claims task the test creates, under a principal with no assigned seat. It holds no session credential, so any call it received would be refused `bad_credential`. Calls go through the D226 `session` launch as the design says. Test fixture only: no change to `bbp mcp` or the bbp launcher contract. The production base child (a `BBP_CATALOGUE=claims` catalogue-only mode, or a standing task) is open and escalated to Nano: a launcher env addition is ask-first, as design §7 O1 framed `BBP_CLAIM`.
+**Why.** Uses the approved design's plain `bbp mcp` base with no new contract surface; reversible; keeps the ask-first item behind Nano.
+**Rejected.** Adding `BBP_CATALOGUE` in slice 2 without Nano's approval (bbp launcher contract addition, ask-first). A stub MCP server in the test (would not test that `bbp mcp` lists the claims tools).
+**Tag.** [default] · remind-me: mem_74ee922f349440d9b825768dff730a09
+**Key.** lel:1417:gateway-test-base-child
+**Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D~lel:1417:design-approved, D~lel:1417:mcp-design-defaults, D226.
