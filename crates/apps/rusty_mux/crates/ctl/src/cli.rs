@@ -86,6 +86,9 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// `list --all-hosts`: every known host's entities, one group per host,
+    /// a host that does not answer reported and skipped (C58).
+    ListAll,
 }
 
 /// `agent`: each verb but `hook` and `skill` acts on the chosen agents in
@@ -445,6 +448,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "client" => client(rest, defaults),
+        "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
             [verb] if verb == "stop" => Ok(Command::ServerStop),
             _ => Err("usage: server stop".into()),
@@ -459,6 +464,25 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             .collect::<Result<_, _>>()
             .map(Command::Calls),
     }
+}
+
+/// `client actions CLIENT` and `client run CLIENT ACTION` (C44): the
+/// catalog's `client-actions` and `run-client-action`, with the client and
+/// the action as operands.
+fn client(args: &[String], defaults: &Defaults) -> Result<Command, String> {
+    let words = |method: &str, client: &String, rest: &[&str]| {
+        let mut call = vec![method.to_owned(), "--client".into(), client.clone()];
+        call.extend(rest.iter().map(|w| (*w).to_owned()));
+        call
+    };
+    let line = match args {
+        [verb, client] if verb == "actions" => words("client-actions", client, &[]),
+        [verb, client, action] if verb == "run" => {
+            words("run-client-action", client, &["--action", action])
+        }
+        _ => return Err("usage: client actions CLIENT | client run CLIENT ACTION".into()),
+    };
+    call(&line, defaults).map(|c| Command::Calls(vec![c]))
 }
 
 /// `forward`: the ports to listen on, and the requests that attach to the
@@ -1457,7 +1481,9 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  hosts add NAME --ssh DEST --socket PATH [--udp-host HOST] |\n\
          \x20                  hosts add NAME --tls HOST:PORT --pin HEX|--pin-first-use |\n\
          \x20                  hosts remove NAME |\n\
-         \x20                  hosts pull|push DEST [--replace] [--dry-run]",
+         \x20                  hosts pull|push DEST [--replace] [--dry-run];\n\
+         \x20                  list --all-hosts lists every host's entities, one host per\n\
+         \x20                  line group, a host that is down shown as unreachable (C58)",
     ),
     (
         "token",
@@ -1560,6 +1586,11 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "client",
+        "List a client's actions, or ask it to run one (a window of the same\n\
+         \x20                  account): client actions CLIENT | client run CLIENT ACTION",
     ),
     (
         "server",

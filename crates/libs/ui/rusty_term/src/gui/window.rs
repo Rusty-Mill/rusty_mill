@@ -224,6 +224,9 @@ pub(crate) enum UserEvent {
     Notice(Option<super::source::Notice>),
     /// Another window asked this one to show a session ([`Remote::shown`]).
     Shown(u64, String),
+    /// Another client asked this window to run an action
+    /// ([`Remote::run_action`]).
+    RunAction(String),
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
@@ -7041,6 +7044,32 @@ impl WindowState<'_> {
         }
     }
 
+    /// Run the palette command another client asked for by `name` (mux
+    /// C44): only one whose row is on, and not under a dialog, which would
+    /// take the action as its own answer.
+    fn run_named(&mut self, name: &str) {
+        let Some(cmd) = Cmd::named(name) else {
+            return;
+        };
+        if self.confirm.is_some() || self.palette.is_open() {
+            return self.show_notice(Some(super::source::Notice {
+                title: format!("Action {name} skipped"),
+                detail: "A dialog is open.".to_owned(),
+            }));
+        }
+        let on = self
+            .palette_entries()
+            .iter()
+            .any(|e| e.id == Id::Cmd(cmd) && e.enabled);
+        if !on {
+            return;
+        }
+        self.palette_run(Id::Cmd(cmd));
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Run a palette row (gui-design D77).
     fn palette_run(&mut self, id: Id) {
         let focus = self.focused();
@@ -8305,6 +8334,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Shown(key, by) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.on_shown(key, by);
+                }
+            }
+            UserEvent::RunAction(name) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.run_named(&name);
                 }
             }
             UserEvent::Notice(notice) => {

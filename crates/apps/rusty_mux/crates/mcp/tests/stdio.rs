@@ -72,6 +72,7 @@ fn shell() -> Config {
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        controls: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     }

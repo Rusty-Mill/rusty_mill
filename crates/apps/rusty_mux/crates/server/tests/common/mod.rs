@@ -45,6 +45,7 @@ pub fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -57,6 +58,7 @@ pub fn shell() -> Config {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -88,6 +90,7 @@ pub fn start_server_on(host: ConsoleHost) -> PathBuf {
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        controls: Default::default(),
         ..shell()
     })
 }
@@ -524,6 +527,11 @@ impl Client {
             .map_while(|n| grid.line_text(n))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// How many image placements `block`'s terminal holds.
+    pub fn placements(&self, block: BlockId) -> usize {
+        self.terms[&block].0.placements().len()
     }
 
     /// Whether any checkpoint for `block` has arrived.

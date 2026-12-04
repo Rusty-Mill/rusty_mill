@@ -148,6 +148,20 @@ impl Known {
             .or_else(|| self.saved.iter().find(|h| h.name == name))
     }
 
+    /// Every host name once, declared ones first (a declared host shadows
+    /// a saved one of its name).
+    pub(crate) fn names(&self) -> Vec<&str> {
+        let declared = self.declared.hosts.iter().map(|h| h.name.as_str());
+        let saved = self
+            .saved
+            .iter()
+            .filter(|h| self.declared.host(&h.name).is_none())
+            .map(|h| h.name.as_str());
+        let mut names: Vec<&str> = declared.chain(saved).collect();
+        names.dedup();
+        names
+    }
+
     /// Declared hosts, then saved ones, each marked.
     fn entries(&self) -> Vec<Entry<'_>> {
         let home = self.declared.home.as_deref();
@@ -436,6 +450,11 @@ pub(crate) fn resolve(name: &str, env: &Env, stop: &Stop) -> Result<Reached, (Ex
     })?;
     let mut reasons = Vec::new();
     for address in &host.addresses {
+        // Out of time: the rest are not tried (a TLS probe cannot be cut short).
+        if let Err(e) = stop.check() {
+            reasons.push(format!("  {}: {e}", address.describe()));
+            continue;
+        }
         match reach(name, address, env, stop) {
             Ok(reached) => return Ok(reached),
             // A changed certificate is no reason to try the next address:
