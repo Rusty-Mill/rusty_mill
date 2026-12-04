@@ -11015,6 +11015,7 @@ version = "0.1.0"
 dependencies = [
  "platform-windows",
  "rusty_base64",
+ "rusty_libc",
  "rusty_mux_core",
  "rusty_mux_proto",
  "rusty_mux_script",
@@ -11104,6 +11105,7 @@ dependencies = [
  "platform",
  "platform-linux",
  "platform-windows",
+ "rusty_aead",
  "rusty_base64",
  "rusty_conhost",
  "rusty_crypto_key",

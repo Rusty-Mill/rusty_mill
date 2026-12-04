@@ -423,9 +423,10 @@ use super::query::{
     ScanField, TryGetById, UpdateField,
 };
 use super::record_blob::{self, blob_path, GenericRecordBlob};
-use super::slot_file::SlotFile;
+use super::segment_log::heap::SegmentHeap;
+use super::slot_file::{slot_header_is_torn, SlotFile};
 use super::store::{Flush, GroupCommit};
-use super::traits::{IndexedField, ScannableField, SchemaTag};
+use super::traits::{IndexedField, Record, ScannableField, SchemaTag};
 use super::{CompactionReport, DeleteError, InsertError, NotFound, ReplaceError};
 use crate::durability::DurabilityError;
 use serde::de::DeserializeOwned;
@@ -461,7 +462,7 @@ where
     /// and with records inline that was every record's bytes (a 0.2–0.4 s
     /// write pause at 115 000 `rusty_remind_me` hub memories of ~800 bytes
     /// each). Boxed, a regrow moves a key and a pointer per record.
-    records: HashMap<R::Id, Box<R>>,
+    bodies: Bodies<R>,
     index: HashMap<R::IndexValue, Vec<R::Id>>,
     /// `id` -> that id's *current* slot position in `file` — built by
     /// matching persisted ids against `records`, not by array index. See
@@ -477,11 +478,33 @@ where
     /// When a write's insert-log entry is synced: [`LogSync::Now`] unless
     /// a [`GroupCommit`] is open.
     log_sync: LogSync,
-    /// Whether the insert log holds deferred entries not yet synced.
+    /// Whether the insert log (or the segment heap) holds deferred
+    /// entries not yet synced.
     unsynced: bool,
-    /// The insert log at `<path>.inserts`, kept open between writes.
-    log: insert_log::Appender,
     _marker: PhantomData<(IndexMarker, ScanMarker)>,
+}
+
+/// Where a store keeps its record bodies (paged-records design §7.1,
+/// ADR-0139). Which one is decided by how the store was opened, never by
+/// a type parameter: `create`/`open` give `Map`, and only
+/// [`super::segment_store::SegmentStore`]'s constructors give `Segments`.
+enum Bodies<R: Record> {
+    /// Today's layout: every record in RAM, the companion blob at
+    /// `<path>.records`, and the insert log at `<path>.inserts`.
+    Map {
+        /// Boxed, so the map's own entries stay small: a `HashMap` regrows
+        /// in one step, moving every entry under whatever lock the caller
+        /// holds, and with records inline that was every record's bytes (a
+        /// 0.2–0.4 s write pause at 115 000 `rusty_remind_me` hub memories
+        /// of ~800 bytes each). Boxed, a regrow moves a key and a pointer
+        /// per record.
+        records: HashMap<R::Id, Box<R>>,
+        /// The insert log at `<path>.inserts`, kept open between writes.
+        log: insert_log::Appender,
+    },
+    /// Bodies on disk in log-structured segments, found through the
+    /// heap's key directory.
+    Segments(SegmentHeap<R::Id>),
 }
 
 /// The caller-derived, file-independent pieces of [`GenericMmapStore`]'s
@@ -545,6 +568,52 @@ where
             index,
         }
     }
+
+    /// Make the segment data durable, then flush the slots (design §8.1),
+    /// returning the first failure: the slot index is never published
+    /// ahead of the bodies it points at. On the map layout, the slots only.
+    ///
+    /// # Errors
+    ///
+    /// The segment sync's error, or else the slot flush's.
+    fn sync_bodies_then_slots(&self) -> Result<(), DurabilityError> {
+        if let Bodies::Segments(heap) = &self.bodies {
+            heap.sync()?;
+        }
+        self.file.flush()
+    }
+
+    /// Whether `id` has a live record.
+    fn contains(&self, id: &R::Id) -> bool {
+        match &self.bodies {
+            Bodies::Map { records, .. } => records.contains_key(id),
+            Bodies::Segments(heap) => heap.contains(id),
+        }
+    }
+
+    /// The live record with `id`, without the slot overlay: in memory on
+    /// the map layout, read and decoded on the segment layout.
+    fn body(&self, id: &R::Id) -> Result<Option<R>, DurabilityError> {
+        match &self.bodies {
+            Bodies::Map { records, .. } => Ok(records.get(id).map(|record| R::clone(record))),
+            Bodies::Segments(heap) => match heap.get(id)? {
+                Some(payload) => Ok(Some(crate::codec::decode(&payload)?)),
+                None => Ok(None),
+            },
+        }
+    }
+
+    /// `record` overlaid with its slot's live scannable value.
+    fn overlaid(&self, mut record: R) -> Option<R> {
+        let position = *self.position_index.get(&record.id())?;
+        record.set_scannable_value(self.file.read_value(position));
+        Some(record)
+    }
+
+    /// The live record with `id`, overlaid: what every read returns.
+    fn read_overlaid(&self, id: &R::Id) -> Result<Option<R>, DurabilityError> {
+        Ok(self.body(id)?.and_then(|record| self.overlaid(record)))
+    }
 }
 
 /// The four file constructors, and only they, add the [`SchemaTag`] bound
@@ -604,13 +673,15 @@ where
         encoded_blob.write(&blob_path(path))?;
 
         Ok(Self {
-            records: indexes.records,
+            bodies: Bodies::Map {
+                records: indexes.records,
+                log: insert_log::Appender::new(insert_log::log_path(path)),
+            },
             index: indexes.index,
             position_index,
             file,
             log_sync: LogSync::Now,
             unsynced: false,
-            log: insert_log::Appender::new(insert_log::log_path(path)),
             _marker: PhantomData,
         })
     }
@@ -658,6 +729,7 @@ where
     /// [`DurabilityError::Serde`] if a stale blob's records can't be
     /// serialized.
     pub fn open(records: Vec<R>, path: &Path) -> Result<Self, DurabilityError> {
+        Self::refuse_segment_layout(path)?;
         // `INS-FR-004`: fold the insert log into the record set first, so
         // the blob rewrite below (which fires whenever the set differs
         // from the blob) covers every runtime insert since the last
@@ -733,13 +805,15 @@ where
         insert_log::clear(&log)?;
 
         Ok(Self {
-            records: indexes.records,
+            bodies: Bodies::Map {
+                records: indexes.records,
+                log: insert_log::Appender::new(insert_log::log_path(path)),
+            },
             index: indexes.index,
             position_index,
             file,
             log_sync: LogSync::Now,
             unsynced: false,
-            log: insert_log::Appender::new(insert_log::log_path(path)),
             _marker: PhantomData,
         })
     }
@@ -793,7 +867,13 @@ where
     /// blob and the slot file; a caller compacting on a timer checks this
     /// first.
     pub fn needs_compaction(&self) -> bool {
-        !self.is_gapless() || insert_log::log_path(self.file.path()).exists()
+        if !self.is_gapless() {
+            return true;
+        }
+        match &self.bodies {
+            Bodies::Map { .. } => insert_log::log_path(self.file.path()).exists(),
+            Bodies::Segments(heap) => heap.needs_compaction(),
+        }
     }
 
     /// Whether a [`GroupCommit`] is open: writes are not synced until its
@@ -802,11 +882,19 @@ where
         self.log_sync == LogSync::Deferred
     }
 
-    /// Append `record` to the insert log, synced as the open
-    /// [`GroupCommit`] (if any) says.
+    /// Make `record` durable as its id's live body, synced as the open
+    /// [`GroupCommit`] (if any) says: an insert-log entry on the map
+    /// layout, a segment put on the segment layout.
     fn log_record(&mut self, record: &R) -> Result<(), DurabilityError> {
-        self.log.append_record(record, self.log_sync)?;
-        self.unsynced |= self.log_sync == LogSync::Deferred;
+        let when = self.log_sync;
+        match &mut self.bodies {
+            Bodies::Map { log, .. } => log.append_record(record, when)?,
+            Bodies::Segments(heap) => {
+                heap.refuse_if_poisoned()?;
+                heap.put(record.id(), &crate::codec::encode(record)?, when)?;
+            }
+        }
+        self.unsynced |= when == LogSync::Deferred;
         Ok(())
     }
 
@@ -830,36 +918,64 @@ where
     /// Returns [`InsertError::Duplicate`] if `record.id()` already has a
     /// record; [`InsertError::Durability`] wrapping
     /// [`DurabilityError::Serde`] if the record can't be serialized or
-    /// [`DurabilityError::Io`] if the log or slot append fails.
+    /// [`DurabilityError::Io`] if the log or slot append fails. On the
+    /// segment layout a slot append that fails after the segment put
+    /// returns [`DurabilityError::Poisoned`] and poisons the store until
+    /// reopen (see `poison_after_logged_write`).
     pub fn insert(&mut self, record: R) -> Result<(), InsertError<R::Id>> {
         let id = record.id();
-        if self.records.contains_key(&id) {
+        if self.contains(&id) {
             return Err(InsertError::Duplicate(id));
         }
         self.log_record(&record)?;
+        let position = match self.append_slot(id, record.scannable_value()) {
+            Ok(position) => position,
+            Err(error) => return Err(self.poison_after_logged_write(error).into()),
+        };
+        self.index
+            .entry(record.indexed_value().clone())
+            .or_default()
+            .push(id);
+        self.position_index.insert(id, position);
+        if let Bodies::Map { records, .. } = &mut self.bodies {
+            records.insert(id, Box::new(record));
+        }
+        Ok(())
+    }
+
+    /// Append one committed slot for a record whose body is already
+    /// logged, returning its position.
+    fn append_slot(&mut self, id: R::Id, value: R::ScanValue) -> Result<usize, DurabilityError> {
         #[cfg(feature = "test-support")]
         if crate::test_support::take_fault(|fault| {
             fault == crate::test_support::Fault::InsertAfterLog
         })
         .is_some()
         {
-            return Err(InsertError::Durability(DurabilityError::Io(
-                std::io::Error::other("injected interruption after record append"),
+            return Err(DurabilityError::Io(std::io::Error::other(
+                "injected interruption after record append",
             )));
         }
-        let positions = self
-            .file
-            .append_committed_slots([(id, record.scannable_value())])?;
-        let position = positions.first().copied().ok_or_else(|| {
+        let positions = self.file.append_committed_slots([(id, value)])?;
+        positions.first().copied().ok_or_else(|| {
             DurabilityError::Io(std::io::Error::other("slot append reported no position"))
-        })?;
-        self.index
-            .entry(record.indexed_value().clone())
-            .or_default()
-            .push(id);
-        self.position_index.insert(id, position);
-        self.records.insert(id, Box::new(record));
-        Ok(())
+        })
+    }
+
+    /// `error` failed a write after its body was logged. On the segment
+    /// layout the heap's key directory already holds the id while the
+    /// slot and equality indexes do not, so the heap is poisoned: every
+    /// later write refuses until a reopen reconciles the slot file from
+    /// the live bodies, as it does after a crash at this point. The map
+    /// layout publishes nothing until the write completes, so it is left
+    /// as it was.
+    fn poison_after_logged_write(&self, error: DurabilityError) -> DurabilityError {
+        match &self.bodies {
+            Bodies::Map { .. } => error,
+            Bodies::Segments(heap) => {
+                heap.poison(format!("slot write failed after its segment put: {error}"))
+            }
+        }
     }
 
     /// Replace one record whole at runtime (`REP-FR-002`, ADR-0049):
@@ -886,7 +1002,7 @@ where
     /// the log append fails.
     pub fn replace(&mut self, record: R) -> Result<(), ReplaceError<R::Id>> {
         let id = record.id();
-        let old_value = match self.records.get(&id) {
+        let old_value = match self.body(&id)? {
             Some(old) => old.indexed_value().clone(),
             None => return Err(ReplaceError::NotFound(id)),
         };
@@ -901,9 +1017,10 @@ where
         })
         .is_some()
         {
-            return Err(ReplaceError::Durability(DurabilityError::Io(
-                std::io::Error::other("injected interruption after record append"),
-            )));
+            let error = DurabilityError::Io(std::io::Error::other(
+                "injected interruption after record append",
+            ));
+            return Err(self.poison_after_logged_write(error).into());
         }
         self.file.write_value(position, record.scannable_value());
         let new_value = record.indexed_value().clone();
@@ -916,7 +1033,9 @@ where
             }
             self.index.entry(new_value).or_default().push(id);
         }
-        self.records.insert(id, Box::new(record));
+        if let Bodies::Map { records, .. } = &mut self.bodies {
+            records.insert(id, Box::new(record));
+        }
         Ok(())
     }
 
@@ -935,7 +1054,7 @@ where
     /// Returns [`DeleteError::NotFound`] if `id` has no record;
     /// [`DeleteError::Durability`] if the tombstone can't be written.
     pub fn delete(&mut self, id: R::Id) -> Result<(), DeleteError<R::Id>> {
-        let Some(record) = self.records.get(&id) else {
+        let Some(record) = self.body(&id)? else {
             return Err(DeleteError::NotFound(id));
         };
         let indexed = record.indexed_value().clone();
@@ -943,9 +1062,15 @@ where
             .position_index
             .get(&id)
             .ok_or(DeleteError::NotFound(id))?;
-        self.log
-            .append_tombstone(R::SCHEMA_TAG, &id, self.log_sync)?;
-        self.unsynced |= self.log_sync == LogSync::Deferred;
+        let when = self.log_sync;
+        match &mut self.bodies {
+            Bodies::Map { log, .. } => log.append_tombstone(R::SCHEMA_TAG, &id, when)?,
+            Bodies::Segments(heap) => {
+                heap.refuse_if_poisoned()?;
+                heap.remove(id, when)?;
+            }
+        }
+        self.unsynced |= when == LogSync::Deferred;
         self.file.clear_marker(position);
         if let Some(bucket) = self.index.get_mut(&indexed) {
             bucket.retain(|other| *other != id);
@@ -954,7 +1079,9 @@ where
             }
         }
         self.position_index.remove(&id);
-        self.records.remove(&id);
+        if let Bodies::Map { records, .. } = &mut self.bodies {
+            records.remove(&id);
+        }
         Ok(())
     }
 
@@ -976,9 +1103,16 @@ where
     /// [`DurabilityError::Io`] if a file can't be written, renamed,
     /// mapped, or removed.
     pub fn compact(&mut self) -> Result<CompactionReport, DurabilityError> {
-        // Sync any deferred entries and drop the handle before anything is
-        // rewritten, so a failure here leaves the store exactly as it was.
-        self.log.close()?;
+        let records = match &mut self.bodies {
+            Bodies::Map { records, log } => {
+                // Sync any deferred entries and drop the handle before
+                // anything is rewritten, so a failure here leaves the
+                // store exactly as it was.
+                log.close()?;
+                &*records
+            }
+            Bodies::Segments(_) => return self.compact_segments(),
+        };
         let path = self.file.path().to_path_buf();
         let log = insert_log::log_path(&path);
         let log_entries_folded = insert_log::read_entries::<R, R::Id>(&log, R::SCHEMA_TAG)?.len();
@@ -990,10 +1124,10 @@ where
         ordered.sort_unstable_by_key(|(position, _)| *position);
         let records: Vec<R> = ordered
             .iter()
-            .map(|(position, id)| {
-                let mut record = R::clone(&self.records[id]);
+            .filter_map(|(position, id)| {
+                let mut record = R::clone(records.get(id)?);
                 record.set_scannable_value(self.file.read_value(*position));
-                record
+                Some(record)
             })
             .collect();
         let slots_before = self.file.slot_count();
@@ -1020,6 +1154,49 @@ where
             slots_reclaimed: slots_before - records.len(),
             log_entries_folded,
             edge_logs_folded: 0,
+            ..CompactionReport::default()
+        })
+    }
+
+    /// [`Self::compact`] on the segment layout (design §7.8): compact every
+    /// candidate segment, one at a time, then rewrite the slot file
+    /// gaplessly in position order and rebuild `position_index` right
+    /// after (#1355's ordering).
+    ///
+    /// # Errors
+    ///
+    /// A segment read, write or sync failure, or a slot-file rewrite
+    /// failure.
+    fn compact_segments(&mut self) -> Result<CompactionReport, DurabilityError> {
+        let Bodies::Segments(heap) = &mut self.bodies else {
+            return Ok(CompactionReport::default());
+        };
+        heap.sync()?;
+        let reclaimed = heap.compact()?;
+        let mut ordered: Vec<(usize, R::Id)> = self
+            .position_index
+            .iter()
+            .map(|(id, position)| (*position, *id))
+            .collect();
+        ordered.sort_unstable_by_key(|(position, _)| *position);
+        let slots: Vec<(R::Id, R::ScanValue)> = ordered
+            .iter()
+            .map(|(position, id)| (*id, self.file.read_value(*position)))
+            .collect();
+        let slots_before = self.file.slot_count();
+        self.file.rewrite(slots.iter().copied())?;
+        self.position_index = slots
+            .iter()
+            .enumerate()
+            .map(|(position, (id, _))| (*id, position))
+            .collect();
+        self.unsynced = false;
+        Ok(CompactionReport {
+            records: slots.len(),
+            slots_reclaimed: slots_before - slots.len(),
+            segments_compacted: reclaimed.segments,
+            bytes_reclaimed: reclaimed.bytes,
+            ..CompactionReport::default()
         })
     }
 
@@ -1042,6 +1219,7 @@ where
     /// hash found), doesn't decode, or doesn't match its own header
     /// fingerprint (`STORAGE-015-FR-005`).
     pub fn read_portable_records(path: &Path) -> Result<Vec<R>, DurabilityError> {
+        Self::refuse_segment_layout(path)?;
         let persisted = record_blob::read(&blob_path(path))?;
         let logged = insert_log::read_entries(&insert_log::log_path(path), R::SCHEMA_TAG)?;
         Ok(Self::merge_log(persisted, logged))
@@ -1080,6 +1258,237 @@ where
     pub fn open_portable(path: &Path) -> Result<Self, DurabilityError> {
         Self::open(Self::read_portable_records(path)?, path)
     }
+    /// A new, empty store at `path` with its bodies in segments (design
+    /// §7.2), under the writer lock `lock`, which it keeps. Crate-private:
+    /// only [`super::segment_store::SegmentStore`] hands one out.
+    ///
+    /// # Errors
+    ///
+    /// [`DurabilityError::InvalidOptions`] for an out-of-range
+    /// `segment_bytes`; [`DurabilityError::Io`] when a file of the store
+    /// already exists or cannot be created.
+    pub(crate) fn create_segments_locked(
+        path: &Path,
+        segment_bytes: u32,
+        lock: crate::dir_lock::DirLock,
+    ) -> Result<Self, DurabilityError> {
+        let log_exists = super::segment_log::exists(path)?;
+        // A slot file whose header never landed counts as absent only
+        // beside a segment log: then it is an interrupted create's.
+        let slots_exist = path.exists() && !(log_exists && slot_header_is_torn(path)?);
+        if blob_path(path).exists() || slots_exist {
+            return Err(DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("a store already exists at {}", path.display()),
+            )));
+        }
+        if log_exists {
+            // An earlier create published the first segment and stopped
+            // before the slot file was whole: finish it, as open does.
+            // Open rebuilds a missing or torn slot file only when the log
+            // holds no entry, so nothing is ever reset.
+            return Self::open_segments_locked(path, segment_bytes, lock);
+        }
+        // The segment first, then the slot file. A create that stops
+        // between them leaves an entry-free log and no slot file, which
+        // `open_segments_locked` (and a retried create) completes.
+        let heap = SegmentHeap::create(path, R::SCHEMA_TAG, segment_bytes, lock)?;
+        let file = SlotFile::create(path, std::iter::empty())?;
+        Ok(Self {
+            bodies: Bodies::Segments(heap),
+            index: HashMap::new(),
+            position_index: HashMap::new(),
+            file,
+            log_sync: LogSync::Now,
+            unsynced: false,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Reopen the segment store at `path` under `lock` (design §7.7): the
+    /// heap builds its key directory, then one pass over the live bodies
+    /// builds the equality index and reconciles the slot file by id, as
+    /// [`Self::open`] does for the map layout.
+    ///
+    /// # Errors
+    ///
+    /// [`DurabilityError::NeedsMigration`] when `path` holds the map
+    /// layout; everything the heap's open and the slot file's open can
+    /// return.
+    pub(crate) fn open_segments_locked(
+        path: &Path,
+        segment_bytes: u32,
+        lock: crate::dir_lock::DirLock,
+    ) -> Result<Self, DurabilityError> {
+        if !super::segment_log::exists(path)? {
+            if blob_path(path).exists() {
+                return Err(DurabilityError::NeedsMigration {
+                    path: path.to_path_buf(),
+                });
+            }
+            return Err(DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no segment store at {}", path.display()),
+            )));
+        }
+        let heap = SegmentHeap::<R::Id>::open(path, R::SCHEMA_TAG, segment_bytes, lock)?;
+        let mut index: HashMap<R::IndexValue, Vec<R::Id>> = HashMap::new();
+        let mut live: Vec<(R::Id, R::ScanValue)> = Vec::with_capacity(heap.len());
+        heap.for_each(&mut |_, payload| {
+            let record: R = crate::codec::decode(&payload)?;
+            index
+                .entry(record.indexed_value().clone())
+                .or_default()
+                .push(record.id());
+            live.push((record.id(), record.scannable_value()));
+            Ok(())
+        })?;
+        let mut file = if path.exists() {
+            Self::open_slots_after_create(path, heap.has_no_entries())?
+        } else if heap.has_no_entries() {
+            // A create that stopped after publishing the first segment and
+            // before the slot file: no write ever happened, so the empty
+            // slot file it would have made is the whole recovery.
+            SlotFile::create(path, std::iter::empty())?
+        } else {
+            return Err(DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "segment store at {} holds entries but its slot file is missing; \
+                     recovery required: restore from backup (ADR-0065/0070)",
+                    path.display()
+                ),
+            )));
+        };
+        let persisted = file.committed_pairs();
+        let mut position_index = HashMap::with_capacity(live.len());
+        let mut missing = Vec::new();
+        for &(id, value) in &live {
+            match persisted.get(&id) {
+                Some(&(position, _)) => {
+                    position_index.insert(id, position);
+                }
+                None => missing.push((id, value)),
+            }
+        }
+        if !missing.is_empty() {
+            let positions = file.append_committed_slots(missing.iter().copied())?;
+            for ((id, _), position) in missing.iter().zip(positions) {
+                position_index.insert(*id, position);
+            }
+        }
+        Ok(Self {
+            bodies: Bodies::Segments(heap),
+            index,
+            position_index,
+            file,
+            log_sync: LogSync::Now,
+            unsynced: false,
+            _marker: PhantomData,
+        })
+    }
+
+    /// Open the slot file of a segment store. When the heap holds no
+    /// entry, a header that is not a slot file's at all (empty, short or
+    /// zero-filled: a create that stopped inside [`SlotFile::create`]
+    /// before its header landed) is rebuilt as the empty slot file that
+    /// create would have made; no write ever happened, so nothing is lost.
+    /// A schema-version mismatch is a real slot file from another build
+    /// and is never rebuilt.
+    fn open_slots_after_create(
+        path: &Path,
+        heap_is_empty: bool,
+    ) -> Result<SlotFile<R::Id, R::ScanValue>, DurabilityError> {
+        match SlotFile::open(path) {
+            Err(DurabilityError::InvalidMagic) if heap_is_empty => {
+                SlotFile::create(path, std::iter::empty())
+            }
+            result => result,
+        }
+    }
+
+    /// The segment heap's numbers for the server's metrics (design §8.5);
+    /// `None` on the map layout.
+    pub(crate) fn heap_stats(&self) -> Option<super::segment_log::heap::HeapStats> {
+        match &self.bodies {
+            Bodies::Map { .. } => None,
+            Bodies::Segments(heap) => Some(heap.stats()),
+        }
+    }
+
+    /// Clean close: flush the slots and sync, and on the segment layout
+    /// write the active segment's hint (design §8.2). The segment layout
+    /// syncs its data before the slots, as [`Flush::flush`] does, and
+    /// writes the hint only after both succeeded. Dropping a store without
+    /// this is safe; the next open just scans the active segment.
+    ///
+    /// # Errors
+    ///
+    /// A sync or flush failure.
+    pub(crate) fn close(self) -> Result<(), DurabilityError> {
+        match &self.bodies {
+            // The map layout's order is unchanged.
+            Bodies::Map { .. } => self.file.flush()?,
+            // Segment data durable first, then the slots (design §8.1),
+            // and the hint only once both succeeded.
+            Bodies::Segments(_) => self.sync_bodies_then_slots()?,
+        }
+        match self.bodies {
+            Bodies::Map { mut log, .. } => log.close(),
+            Bodies::Segments(heap) => heap.close(),
+        }
+    }
+
+    /// Where `id`'s body ends on the segment layout: its segment number
+    /// and the byte just past its payload. Tests corrupt a body through it.
+    #[cfg(test)]
+    pub(crate) fn body_end(&self, id: &R::Id) -> Option<(u32, u64)> {
+        match &self.bodies {
+            Bodies::Map { .. } => None,
+            Bodies::Segments(heap) => heap.entry_end(id),
+        }
+    }
+
+    /// [`SegmentHeap::misdirect`], for PAGED-T2's identity cases.
+    #[cfg(test)]
+    pub(crate) fn misdirect_body(&mut self, id: &R::Id, other: Option<&R::Id>) {
+        if let Bodies::Segments(heap) = &mut self.bodies {
+            heap.misdirect(id, other);
+        }
+    }
+
+    /// Seal the active segment now; a no-op on the map layout. Tests use
+    /// it to set up compaction.
+    ///
+    /// # Errors
+    ///
+    /// As a seal inside an append.
+    #[cfg(test)]
+    pub(crate) fn seal_active_segment(&self) -> Result<(), DurabilityError> {
+        match &self.bodies {
+            Bodies::Map { .. } => Ok(()),
+            Bodies::Segments(heap) => heap.seal(),
+        }
+    }
+
+    /// [`SegmentHeap::accounted_segments`]; empty on the map layout.
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn accounted_segments(&self) -> Vec<u32> {
+        match &self.bodies {
+            Bodies::Map { .. } => Vec::new(),
+            Bodies::Segments(heap) => heap.accounted_segments(),
+        }
+    }
+
+    /// Refuse to open a segment store as the map layout (design §7.2).
+    fn refuse_segment_layout(path: &Path) -> Result<(), DurabilityError> {
+        if super::segment_log::exists(path)? {
+            return Err(DurabilityError::LayoutMismatch {
+                path: path.to_path_buf(),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl<R, IndexMarker, ScanMarker> GetById<R> for GenericMmapStore<R, IndexMarker, ScanMarker>
@@ -1096,11 +1505,15 @@ where
     /// record's scannable field always reflects the live mapped value, not
     /// whatever `records` held at construction time — see this module's
     /// doc comment on why `set_scannable_value` exists.
+    ///
+    /// On the segment layout a read can fail, and this infallible path
+    /// answers `None` for it. That path is unreachable from outside the
+    /// crate: a segment-bodied store is only handed out inside
+    /// [`super::segment_store::SegmentStore`], which does not implement
+    /// `GetById`. A failed read still counts and poisons the store, so
+    /// the next write reports it.
     fn get(&self, id: R::Id) -> Option<R> {
-        let mut record = R::clone(self.records.get(&id)?);
-        let position = *self.position_index.get(&id)?;
-        record.set_scannable_value(self.file.read_value(position));
-        Some(record)
+        self.read_overlaid(&id).ok().flatten()
     }
 }
 
@@ -1114,11 +1527,17 @@ where
     /// underlying slot file's gapless/non-gapless layout — the same
     /// source `get`'s own lookup already reads.
     fn all_ids(&self) -> Vec<R::Id> {
-        self.records.keys().copied().collect()
+        match &self.bodies {
+            Bodies::Map { records, .. } => records.keys().copied().collect(),
+            Bodies::Segments(heap) => heap.ids().copied().collect(),
+        }
     }
 
     fn id_count(&self) -> usize {
-        self.records.len()
+        match &self.bodies {
+            Bodies::Map { records, .. } => records.len(),
+            Bodies::Segments(heap) => heap.len(),
+        }
     }
 }
 
@@ -1135,7 +1554,7 @@ where
     R::ScanValue: MmapFieldValue,
 {
     fn try_get(&self, id: R::Id) -> Result<Option<R>, DurabilityError> {
-        Ok(self.get(id))
+        self.read_overlaid(&id)
     }
 }
 
@@ -1155,7 +1574,16 @@ where
         &self,
         f: &mut dyn FnMut(R) -> Result<(), DurabilityError>,
     ) -> Result<(), DurabilityError> {
-        for_each_by_id(self, f)
+        let Bodies::Segments(heap) = &self.bodies else {
+            return for_each_by_id(self, f);
+        };
+        heap.for_each(&mut |_, payload| {
+            let record: R = crate::codec::decode(&payload)?;
+            match self.overlaid(record) {
+                Some(record) => f(record),
+                None => Ok(()),
+            }
+        })
     }
 }
 
@@ -1240,7 +1668,16 @@ where
     R::Id: MmapFieldValue,
     R::ScanValue: MmapFieldValue,
 {
+    /// A poisoned segment store refuses the write before touching the
+    /// slot. `NotFound` cannot carry the poison, so it reports the id
+    /// (paged-records design §8.4); the store's next fallible write, or
+    /// `SegmentStore::is_poisoned`, names the cause.
     fn update(&mut self, id: R::Id, value: R::ScanValue) -> Result<(), NotFound<R::Id>> {
+        if let Bodies::Segments(heap) = &self.bodies {
+            if heap.is_poisoned() {
+                return Err(NotFound(id));
+            }
+        }
         let position = *self.position_index.get(&id).ok_or(NotFound(id))?;
         self.file.write_value(position, value);
         Ok(())
@@ -1325,8 +1762,11 @@ where
 {
     /// Force the mapped scannable field to physical disk (`msync`) —
     /// mirrors `MmapAgeStore::flush` exactly.
+    ///
+    /// On the segment layout the active segment is synced first, then the
+    /// slots (design §8.1): a redo owner calls this before checkpointing.
     fn flush(&self) -> Result<(), DurabilityError> {
-        self.file.flush()
+        self.sync_bodies_then_slots()
     }
 }
 
@@ -1347,7 +1787,10 @@ where
     fn commit(&mut self) -> Result<(), DurabilityError> {
         self.log_sync = LogSync::Now;
         if self.unsynced {
-            self.log.sync()?;
+            match &mut self.bodies {
+                Bodies::Map { log, .. } => log.sync()?,
+                Bodies::Segments(heap) => heap.sync()?,
+            }
             self.unsynced = false;
         }
         self.file.flush()?;

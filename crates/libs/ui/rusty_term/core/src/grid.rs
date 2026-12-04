@@ -1046,6 +1046,10 @@ fn trim_padding(line: &mut Line, styles: &StyleTable) {
 /// A pixel image (Sixel/Kitty) placed on the grid: source pixels plus the cell
 /// footprint reserved for it, anchored by `serial` (its top cell row's stable
 /// scroll position) so it tracks scrollback. Used by the CPU renderer only.
+/// The most pixel overlays a grid keeps; the oldest is dropped first.
+#[cfg(any(test, feature = "gui"))]
+pub(crate) const MAX_OVERLAYS: usize = 8;
+
 #[cfg(any(test, feature = "gui"))]
 pub struct GridImage {
     pub serial: usize,
@@ -2269,7 +2273,6 @@ impl Grid {
         cols: usize,
         rows: usize,
     ) {
-        const MAX_IMAGES: usize = 8;
         let serial = self.total_scrolled + self.cursor.1;
         self.images.push(GridImage {
             serial,
@@ -2281,7 +2284,7 @@ impl Grid {
             pixels: pixels[..pw * ph].into(),
             anim: None,
         });
-        if self.images.len() > MAX_IMAGES {
+        if self.images.len() > MAX_OVERLAYS {
             self.images.remove(0);
         }
     }
@@ -3729,6 +3732,11 @@ impl Grid {
         }
     }
 
+    /// The scrollback line cap now in force ([`Grid::set_scrollback_max`]).
+    pub fn scrollback_max(&self) -> usize {
+        self.scrollback_max
+    }
+
     /// Override the scrollback line cap (the `scrollback` config key). `0`
     /// disables history. An already-overfull buffer is trimmed immediately.
     pub fn set_scrollback_max(&mut self, max: usize) {
@@ -5118,6 +5126,13 @@ impl Grid {
     /// shell without that integration does not.
     pub fn shell_phase(&self) -> Option<ShellPhase> {
         self.shell_phase
+    }
+
+    /// Sets the phase [`Grid::shell_phase`] reports, for an embedder that
+    /// rebuilds a grid from a checkpoint (which does not carry it) and
+    /// kept the old grid's.
+    pub fn set_shell_phase(&mut self, phase: Option<ShellPhase>) {
+        self.shell_phase = phase;
     }
 
     /// The shell sent lifecycle mark `phase`; `D` (`Finished`) carries
