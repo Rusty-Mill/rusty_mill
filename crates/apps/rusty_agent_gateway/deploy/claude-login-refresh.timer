@@ -1,0 +1,11 @@
+# Checks the host Claude CLI's login every 2 minutes; the service acts only near expiry.
+[Unit]
+Description=Check the Claude CLI login every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

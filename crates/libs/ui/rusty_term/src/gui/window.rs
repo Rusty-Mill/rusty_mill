@@ -834,6 +834,13 @@ struct WindowState<'a> {
     palette_origin: Option<u64>,
     /// The workspace explorer panel's view state (gui-design D99).
     explorer: ExplorerUi,
+    /// The block that had the focus when the explorer opened: `[`/`]` move
+    /// the tree and the focus away from it, closing gives it back (D109).
+    explorer_origin: Option<u64>,
+    /// The source's last explorer snapshot as sent, kept while a card peer
+    /// shows "take over": its holder is read again on each session update,
+    /// which comes over another connection (D109).
+    explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
     /// The client-local "let em loose" tab (gui-design D103).
@@ -5543,7 +5550,14 @@ impl WindowState<'_> {
     }
 
     /// The explorer panel's newest snapshot arrived.
-    fn show_explorer(&mut self, key: u64, snapshot: super::explorer::Snapshot) {
+    fn show_explorer(&mut self, key: u64, mut snapshot: super::explorer::Snapshot) {
+        let peer = self.explorer_origin.is_some_and(|o| o != key);
+        self.explorer_peer_takeover = (peer && snapshot.state == super::explorer::State::TakeOver)
+            .then(|| (key, snapshot.clone()));
+        if peer {
+            let holder = self.block_holder(key);
+            snapshot.state = snapshot.state.on_peer(holder.as_deref());
+        }
         if !self.explorer.set(key, snapshot) {
             return;
         }
@@ -5555,10 +5569,93 @@ impl WindowState<'_> {
     /// Close the explorer and retire its workspace, if open: what opening
     /// the palette, a popover or the overview does first (D99).
     fn close_explorer(&mut self) {
-        if let Some(key) = self.explorer.block() {
-            self.explorer.close();
-            self.source.explore(key, Explored::Close);
+        let origin = self.explorer_origin.take();
+        self.explorer_peer_takeover = None;
+        let Some(key) = self.explorer.block() else {
+            return;
+        };
+        self.explorer.close();
+        self.source.explore(key, Explored::Close);
+        // A tree walked to another block of its card gives the focus back
+        // to the block it opened on, unless the user focused elsewhere since.
+        let Some(origin) = origin.filter(|&o| o != key) else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.focus == key
+            && (tab.layout.ids().contains(&origin) || self.floats.iter().any(|f| f.key == origin))
+        {
+            tab.focus = origin;
+            self.tell_focus();
         }
+    }
+
+    /// The blocks of the tree's card shown in this window that can show a
+    /// workspace, in walk order (layout, then floats); empty when there is
+    /// no widening (gui-design D109, rusty_term D379).
+    fn explorer_card_blocks(&self) -> Vec<u64> {
+        let Some(key) = self.explorer.block() else {
+            return Vec::new();
+        };
+        let (Some(cards), Some(tab)) = (&self.strip.session().overview, self.tabs.get(self.active))
+        else {
+            return Vec::new();
+        };
+        let shown: Vec<u64> = tab
+            .layout
+            .ids()
+            .into_iter()
+            .chain(self.floats.iter().map(|f| f.key))
+            .filter(|&k| self.source.explores(k) != Explore::No)
+            .collect();
+        super::explorer::card_blocks(cards, &shown, key)
+    }
+
+    /// The client holding block `key`'s input, as the session overview
+    /// tells it (D64 wording's holder).
+    fn block_holder(&self, key: u64) -> Option<String> {
+        let cards = self.strip.session().overview.as_ref()?;
+        cards
+            .iter()
+            .flat_map(|c| &c.tiles)
+            .find(|t| t.key == key)?
+            .holder
+            .clone()
+    }
+
+    /// Tells the panel its card-wide "{i} of {n}", or that there is none.
+    fn rescope_explorer(&mut self) {
+        let blocks = self.explorer_card_blocks();
+        let place = self
+            .explorer
+            .block()
+            .and_then(|k| super::explorer::card_place(&blocks, k));
+        self.explorer.set_scope(place);
+    }
+
+    /// `[` or `]`: moves the tree, and the focus with it, to the previous or
+    /// next block of the card (D109). Off the origin the tree is read for
+    /// listing only (rusty_term D380 (3), as the TUI builds it).
+    fn explorer_card(&mut self, forward: bool) {
+        let Some(from) = self.explorer.block() else {
+            return;
+        };
+        let blocks = self.explorer_card_blocks();
+        let Some(to) = super::explorer::card_step(&blocks, from, forward) else {
+            return;
+        };
+        self.source.explore(from, Explored::Close);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.focus = to;
+        }
+        self.tell_focus();
+        self.explorer.open(to);
+        let ask = match self.explorer_origin == Some(to) {
+            true => Explored::Open,
+            false => Explored::Peek,
+        };
+        self.source.explore(to, ask);
+        self.rescope_explorer();
     }
 
     /// Close the explorer if the block it was opened on is gone from the
@@ -5591,7 +5688,9 @@ impl WindowState<'_> {
             self.palette.close();
             self.overview.close();
             self.explorer.open(key);
+            self.explorer_origin = Some(key);
             self.source.explore(key, Explored::Open);
+            self.rescope_explorer();
         }
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5612,6 +5711,8 @@ impl WindowState<'_> {
             Key::Named(NamedKey::PageDown) => E::PageDown,
             Key::Named(NamedKey::Escape) => E::Close,
             Key::Character(c) if c.as_str() == "y" => E::Copy,
+            Key::Character(c) if c.as_str() == "[" => E::PrevBlock,
+            Key::Character(c) if c.as_str() == "]" => E::NextBlock,
             _ => return,
         };
         let out = self.explorer.key(mapped);
@@ -5640,6 +5741,7 @@ impl WindowState<'_> {
                 }
             }
             (Some(Out::Close), _) => self.toggle_explorer(),
+            (Some(Out::Card(forward)), _) => self.explorer_card(forward),
             _ => {}
         }
         if let Some(window) = &self.window {
@@ -5725,6 +5827,13 @@ impl WindowState<'_> {
 
     /// The overview's tiles now, while it is open (D60: updates live).
     fn refresh_overview(&mut self) {
+        if self.explorer.is_open() {
+            self.rescope_explorer();
+            // The holder may have changed after the snapshot came (D109).
+            if let Some((key, snap)) = self.explorer_peer_takeover.clone() {
+                self.show_explorer(key, snap);
+            }
+        }
         if !self.overview.is_open() {
             return;
         }
@@ -7852,6 +7961,8 @@ impl<'a> App<'a> {
             palette: PaletteUi::new().ok_or("the interface font failed to parse")?,
             palette_origin: None,
             explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
+            explorer_origin: None,
+            explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
             lel: LelUi::new().ok_or("the interface font failed to parse")?,
             links: load_trust(),

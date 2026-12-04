@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use rusty_json::Value;
 
 use crate::hosts::Known;
-use crate::stop::Stop;
 use crate::{Env, Exit, run_until};
+use rusty_mux_client::stop::Stop;
 
 /// How long one host gets, connecting and listing.
 const HOST_PATIENCE: Duration = Duration::from_secs(10);

@@ -23,6 +23,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::park::Unsealed;
 use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
 use rusty_multimodal_db_engine::generic::{
@@ -38,6 +39,9 @@ pub(crate) use record::{Manifest, Started};
 const SESSIONS: &str = "sessions.mmap";
 const LOCK: &str = "server.lock";
 const SCREEN: &str = "rtcp";
+/// The directory of the sealing key, and its file (C28).
+const KEYS: &str = "keys";
+const KEY_FILE: &str = "parking.key";
 const SPOOL: &str = "spool";
 const UPLOAD: &str = "upload";
 /// Saves between compactions of the engine's insert log.
@@ -49,6 +53,8 @@ type Sessions = GenericMmapStore<SessionRecord, ByGenerated, ByOrder>;
 #[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
+    /// Seals each saved screen (C28).
+    keys: Arc<crate::park::Keys>,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -82,8 +88,10 @@ impl Store {
             saves: 0,
             _lock: lock,
         };
+        let keys = crate::park::Keys::open(&dir.join(KEYS))?;
         Ok(Self {
             dir,
+            keys: Arc::new(keys),
             inner: Arc::new(Mutex::new(inner)),
         })
     }
@@ -197,6 +205,15 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
             Err(e) => return warn(block, &e.to_string()),
         };
+        let data = match self.keys.open_sealed(block, &data) {
+            Ok(plain) => plain,
+            // A screen saved before C28; the next save seals it.
+            Err(Unsealed::Plain) => data,
+            Err(Unsealed::NoKey(id)) => {
+                return warn(block, &format!("sealed under key {id}, which is not held"));
+            }
+            Err(Unsealed::Damaged) => return warn(block, "its seal does not open"),
+        };
         match crate::checkpoint::restore(&data) {
             Ok((grid, parser)) => Some((block, grid, parser)),
             Err(e) => warn(block, &e),
@@ -218,7 +235,7 @@ impl Store {
             return Ok(());
         }
         for (block, data) in screens {
-            replace(&self.screen(*block), data)?;
+            replace(&self.screen(*block), &self.keys.seal(*block, data)?)?;
         }
         let sessions = inner
             .sessions
@@ -257,10 +274,14 @@ impl Store {
         let aside = make_private_dir(Path::new(&aside))?;
         for entry in fs::read_dir(&self.dir)? {
             let name = entry?.file_name();
-            if name != LOCK && name != crate::audit::DIR {
+            if name != LOCK && name != KEYS && name != crate::audit::DIR {
                 fs::rename(self.dir.join(&name), aside.join(&name))?;
             }
         }
+        // The key stays with the live store, which goes on sealing under it,
+        // and a copy goes with the screens it sealed.
+        let kept = make_private_dir(&aside.join(KEYS))?;
+        fs::copy(self.dir.join(KEYS).join(KEY_FILE), kept.join(KEY_FILE))?;
         let path = self.dir.join(SESSIONS);
         inner.sessions = Some(Sessions::create(Vec::new(), &path).map_err(io::Error::other)?);
         Ok(aside)
