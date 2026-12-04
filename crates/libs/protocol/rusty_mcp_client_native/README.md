@@ -15,7 +15,7 @@ then the consumers that use `rmcp`'s client (`rusty-mcp-client`, `rp-mcp`,
 | `Transport`, `StdioTransport` | JSON-RPC messages with a receive timeout. `StdioTransport` is newline-delimited JSON over any reader and writer, or a spawned child process (stdin closed, then a 2 s grace, then killed, on drop). Lines that are not messages, and lines over 8 MiB, are skipped. |
 | `HttpTransport` (feature `http`) | Streamable HTTP on `rusty_request`, on a private `rusty_tokio` runtime so the blocking client works unchanged. See below. |
 | `AsyncClient` | The blocking client on a worker thread behind futures; no runtime of its own, so it works on tokio or any executor. Calls queue and run one at a time, in order; many tasks may share one (`Arc`). A dropped future does not stop its call (the answer is discarded). The worker also polls the transport between calls, so the `Handler` gets notifications while idle. If the connection dies, calls fail with `Closed` instead of hanging. Dropping it closes the transport. |
-| `Client` | A blocking client: the handshake, `call` / `notify` / `ping`, typed `list_tools` (all pages), `list_prompts`, `list_resources`, `list_resource_templates`, `get_prompt`, `read_resource`, `complete`, and `call_tool`, which drives multi-round-trip input and tasks to a result. A `Handler` receives notifications and server requests and answers elicitations. |
+| `Client` | A blocking client: the handshake, `call` / `notify` / `ping`, typed `list_tools` (all pages), `list_prompts`, `list_resources`, `list_resource_templates`, `get_prompt`, `read_resource`, `complete`, `list_skills` / `get_skill` (Skills extension), and `call_tool`, which drives multi-round-trip input and tasks to a result. A `Handler` receives notifications and server requests and answers elicitations. |
 
 ## Streamable HTTP
 
@@ -26,6 +26,11 @@ then the consumers that use `rmcp`'s client (`rusty-mcp-client`, `rp-mcp`,
   on a stateless revision also `Mcp-Method` and, where the method has one,
   `Mcp-Name` (`=?base64?...?=` when not header-safe). Optional bearer token and
   extra headers in `HttpConfig`.
+- **`x-mcp-header`.** At 2026-07-28 over HTTP, `Client::list_tools` reads each
+  tool's annotations, drops tools whose annotations break the spec (see
+  `Client::rejected_tools`), and `call_tool` sends the marked arguments as
+  `Mcp-Param-{Name}`. A call to a tool not listed yet that the server refuses
+  with `HeaderMismatch` lists the tools again and retries once.
 - **Sessions.** `Mcp-Session-Id` is echoed; dropping the transport sends
   `DELETE` (bounded to 2 s). On a classic session the transport opens the
   standalone `GET` stream itself and reconnects with `Last-Event-ID` (or the

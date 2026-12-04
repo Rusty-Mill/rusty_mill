@@ -148,6 +148,7 @@ fn block_methods_take_the_block_first_and_send_the_rest() {
             "terminal.history",
             "terminal.prompts",
             "terminal.find",
+            "terminal.blob-read",
             "terminal.ports",
             "terminal.rerun"
         ]
@@ -383,7 +384,8 @@ fn optional_parameters_add_their_features_only_when_given() {
             "trim",
             "unwrap",
             "vt",
-            "limit"
+            "limit",
+            "length"
         ]
     );
     let history = method("terminal.history").expect("history");

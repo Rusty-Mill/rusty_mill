@@ -662,3 +662,64 @@ fn a_session_launch_needs_a_per_session_target() {
     let err = Target::connect(&config, &Override::default(), None, "t").unwrap_err();
     assert!(err.to_string().contains("per_session"), "{err}");
 }
+
+/// A tool whose `region` argument a `2026-07-28` server expects mirrored in
+/// `Mcp-Param-Region`, and which answers with the region it got.
+fn routed() -> Up {
+    let schema = rusty_mcp_server::json::from_str::<Value>(
+        r#"{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}}"#,
+    )
+    .unwrap();
+    serve(
+        Server::builder("routed", "1").tool(Tool::new("route", schema), |_c, p| {
+            let region = p
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("region"))
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            Ok(text(region))
+        }),
+    )
+}
+
+fn route_to(region: &str) -> CallToolParams {
+    let mut args = Value::object();
+    args.insert("region", region);
+    let mut params = call("route");
+    params.arguments = Some(args);
+    params
+}
+
+fn answer(result: &CallToolResult) -> &str {
+    match &result.content[0] {
+        ContentBlock::Text { text, .. } => text,
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+#[test]
+fn forwarded_calls_mirror_annotated_arguments_in_headers() {
+    let up = routed();
+    let target = target(&up, 1, Duration::from_secs(5));
+    let none = HeaderOverride::default();
+    assert_eq!(target.tools(&none).unwrap().len(), 1);
+    let result = target
+        .call(&route_to("eu-west"), &none, &SessionKey::default())
+        .unwrap();
+    assert_eq!(answer(&result), "eu-west");
+}
+
+#[test]
+fn a_call_before_any_listing_lists_and_retries_once() {
+    let up = routed();
+    let target = target(&up, 1, Duration::from_secs(5));
+    let result = target
+        .call(
+            &route_to("ap-south"),
+            &HeaderOverride::default(),
+            &SessionKey::default(),
+        )
+        .unwrap();
+    assert_eq!(answer(&result), "ap-south");
+}

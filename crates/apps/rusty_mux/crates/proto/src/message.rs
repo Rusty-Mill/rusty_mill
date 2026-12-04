@@ -340,6 +340,12 @@ impl Features {
     /// [`Message::BlockCall`], so the bit only says the server knows them.
     pub const TERMINAL_FIND: Self = Self(1 << 49);
 
+    /// Kitty image placements in the attach checkpoint (C53 S2, D396): where
+    /// each stored image sits on the block's grid, as the checkpoint's
+    /// trailing placements section. Without it a checkpoint carries none
+    /// and an image shows as its half-block cells.
+    pub const IMAGES: Self = Self(1 << 61);
+
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
@@ -457,6 +463,7 @@ const NAMES: &[(Features, &str)] = &[
         "which block changed a workspace file",
     ),
     (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
+    (Features::IMAGES, "image placements"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the

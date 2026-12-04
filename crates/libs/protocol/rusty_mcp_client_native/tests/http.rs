@@ -456,3 +456,77 @@ fn a_call_can_set_and_remove_headers_and_the_next_call_is_unaffected() {
     assert_eq!(call(&mut c, &change), "-|e1");
     assert_eq!(call(&mut c, &HeaderOverride::default()), "t1|-");
 }
+
+/// `builder()` plus `route`, whose `region` is mirrored into a header and
+/// echoed back, and `broken`, whose annotation is on a `number`.
+fn serve_routed() -> common::Running {
+    let schema = |text: &str| Value::from_json_str(text).unwrap();
+    let route = rusty_mcp_client_native::proto::Tool::new(
+        "route",
+        schema(
+            r#"{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}}"#,
+        ),
+    );
+    let broken = rusty_mcp_client_native::proto::Tool::new(
+        "broken",
+        schema(r#"{"type":"object","properties":{"n":{"type":"number","x-mcp-header":"N"}}}"#),
+    );
+    serve_with(
+        builder()
+            .tool(route, |_c, call| {
+                let region = call.arguments.as_ref().and_then(|a| a.get("region"));
+                Ok(common::text(
+                    region.and_then(Value::as_str).unwrap_or("none"),
+                ))
+            })
+            .tool(broken, |_c, _call| Ok(common::text("unreachable"))),
+    )
+}
+
+fn region(r: &str) -> Option<Value> {
+    let mut v = Value::object();
+    v.insert("region", r);
+    Some(v)
+}
+
+#[test]
+fn annotated_arguments_are_mirrored_into_headers_the_server_checks() {
+    let s = serve_routed();
+    let mut c = connect(&s.url, ClientConfig::new("c", "1"), NoHandler);
+    let names: Vec<String> = c
+        .list_tools()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(names.iter().any(|n| n == "route"));
+    assert!(
+        !names.iter().any(|n| n == "broken"),
+        "invalid annotation dropped"
+    );
+    assert_eq!(c.rejected_tools().len(), 1);
+    assert_eq!(c.rejected_tools()[0].0, "broken");
+    // The server answers 400 / -32020 unless Mcp-Param-Region matches.
+    for r in ["us-west1", "Hello, 世界", " padded ", "=?base64?literal?="] {
+        assert_eq!(first_text(&c.call_tool("route", region(r)).unwrap()), r);
+    }
+}
+
+#[test]
+fn a_call_before_listing_relists_on_header_mismatch_and_retries() {
+    let s = serve_routed();
+    let mut c = connect(&s.url, ClientConfig::new("c", "1"), NoHandler);
+    assert_eq!(
+        first_text(&c.call_tool("route", region("eu")).unwrap()),
+        "eu"
+    );
+}
+
+#[test]
+fn a_classic_session_keeps_tools_with_any_annotation() {
+    let s = serve_routed();
+    let mut c = connect(&s.url, classic(ClientConfig::new("c", "1")), NoHandler);
+    let tools = c.list_tools().unwrap();
+    assert!(tools.iter().any(|t| t.name == "broken"));
+    assert!(c.rejected_tools().is_empty());
+}

@@ -529,6 +529,11 @@ impl Client {
             .join("\n")
     }
 
+    /// How many image placements `block`'s terminal holds.
+    pub fn placements(&self, block: BlockId) -> usize {
+        self.terms[&block].0.placements().len()
+    }
+
     /// Whether any checkpoint for `block` has arrived.
     pub fn has_checkpoint(&self, block: BlockId) -> bool {
         self.ready.contains_key(&block)

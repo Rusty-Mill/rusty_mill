@@ -20,7 +20,7 @@ use rusty_json::Value;
 use rusty_mcp_proto::{
     CallToolResponse, CallToolResult, CompleteParams, CompleteResult, GetPromptResult,
     Implementation, Prompt, ProtocolVersion, ReadResourceResult, Resource, ResourceTemplate,
-    ServerCapabilities, Tool,
+    ServerCapabilities, Skill, Tool,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -241,6 +241,17 @@ impl<T: Transport + Send + 'static, H: Handler + Send + 'static> AsyncClient<T, 
     /// Every resource template.
     pub fn list_resource_templates(&self) -> Reply<Vec<ResourceTemplate>> {
         self.run(Client::list_resource_templates)
+    }
+
+    /// Every skill, following the pages.
+    pub fn list_skills(&self) -> Reply<Vec<Skill>> {
+        self.run(Client::list_skills)
+    }
+
+    /// `skills/get`.
+    pub fn get_skill(&self, uri: &str) -> Reply<Skill> {
+        let uri = uri.to_owned();
+        self.run(move |c| c.get_skill(&uri))
     }
 
     /// `prompts/get`.

@@ -4,6 +4,41 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Design builders need a sealed baseline
+**2026-11-30**
+
+- With Survey configured, `rusty_orch builder` admits a design builder only
+  on a sealed seed commit whose intent still matches the task's brief. Keep
+  seed tasks open: a closed one can't be re-checked.
+
+## lens seal
+**2026-11-30**
+
+- `rusty_orch lens seal` checks a seed task's coverage, builds and lists its
+  frozen tests in the sandbox, and writes the `seed/<task>` branch. Nothing
+  checks real tasks against it yet.
+
+---
+
+## Calibration report
+**2026-11-30**
+
+- `rusty_orch calibrate` shows how often claims accepted at each line held up
+  after 14 days, by accept line, by the evidence kind that carried the
+  acceptance, and by lens, against the confidence the line promises. With
+  `--propose` it suggests at most one bounded rule change for Nano to approve;
+  it never applies one.
+- orch-store keeps a small insert-only stamp per settlement, because the BBP
+  log has no wall time.
+
+---
+
+## Survey reads the pinned baseline
+**2026-11-30**
+
+- `lens run` now asks BBP for the task's pinned baseline (`bbp profile-set`)
+  before Survey's base-behaviour call; the `--baseline` flag is gone.
+
 ## seal core
 **2026-11-30**
 

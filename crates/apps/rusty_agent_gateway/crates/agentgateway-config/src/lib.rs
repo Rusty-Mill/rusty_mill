@@ -51,10 +51,10 @@ pub use methods::{MCP_SERVED_METHODS, pattern_is_matchable, resolve};
 pub use policy::{
     A2aPolicy, AgentCardPolicy, AguiPolicy, AiPolicy, AuthorizationRule, BackendAuth, Builtin,
     CorsPolicy, DurationString, ExtAuthzPolicy, FailureMode, GuardAction, GuardPattern, GuardRule,
-    GuardWebhook, HeaderFilter, HeaderModifier, JwtAuth, JwtSource, LelPolicy, LocalRateLimit,
-    McpAuthorization, McpGuardrails, Moderation, ModerationPolicies, PathRewrite, Phase, Policies,
-    Processor, PromptCaching, PromptGuard, PromptMessage, Prompts, RateLimitKind, RegexGuard,
-    Rejection, RetryPolicy, TimeoutPolicy, UrlRewrite, WebhookTarget,
+    GuardWebhook, HeaderFilter, HeaderModifier, JwtAuth, JwtSource, KeyFile, LelPolicy,
+    LocalRateLimit, McpAuthorization, McpGuardrails, Moderation, ModerationPolicies, PathRewrite,
+    Phase, Policies, Processor, PromptCaching, PromptGuard, PromptMessage, Prompts, RateLimitKind,
+    RegexGuard, Rejection, RetryPolicy, TimeoutPolicy, UrlRewrite, WebhookTarget,
 };
 
 use std::collections::BTreeMap;

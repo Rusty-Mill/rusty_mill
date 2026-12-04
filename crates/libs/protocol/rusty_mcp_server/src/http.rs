@@ -52,10 +52,11 @@ use crate::server::Server;
 use rusty_base64::decode_standard;
 use rusty_http::{Method, StatusCode};
 use rusty_json::Value;
+use rusty_mcp_proto::header::base64_payload;
 use rusty_mcp_proto::lifecycle::InitializeParams;
 use rusty_mcp_proto::{
-    CancelledParams, ClientCapabilities, ErrorCode, ErrorData, Implementation, Message,
-    ProtocolVersion, RequestId, RequestMeta, Wire,
+    CancelledParams, ClientCapabilities, ErrorCode, ErrorData, HeaderParam, Implementation,
+    Message, ProtocolVersion, RequestId, RequestMeta, Wire,
 };
 use rusty_serve::{HeaderMap, Limits, Request, Response, SharedHandler};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -67,10 +68,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The revision assumed when a request names none, per the 2025-06-18 spec.
 const FALLBACK_VERSION: &str = ProtocolVersion::V_2025_03_26;
-
-/// The `Mcp-Name` sentinel for a value that is not safe as a header.
-const BASE64_PREFIX: &str = "=?base64?";
-const BASE64_SUFFIX: &str = "?=";
 
 /// What the transport accepts and how it answers.
 #[derive(Clone, Debug)]
@@ -272,12 +269,10 @@ fn host_allowed(host: &str, allowed: &[String]) -> bool {
             .any(|a| a.eq_ignore_ascii_case(host) || a.eq_ignore_ascii_case(host_only(host)))
 }
 
-/// An `Mcp-Name` value, undoing the `=?base64?...?=` wrapper.
+/// An `Mcp-Name` or `Mcp-Param-*` value, undoing the `=?base64?...?=`
+/// wrapper.
 fn decode_header_value(raw: &str) -> Option<String> {
-    match raw
-        .strip_prefix(BASE64_PREFIX)
-        .and_then(|r| r.strip_suffix(BASE64_SUFFIX))
-    {
+    match base64_payload(raw) {
         Some(encoded) => String::from_utf8(decode_standard(encoded).ok()?).ok(),
         None => Some(raw.to_owned()),
     }
@@ -324,6 +319,35 @@ fn check_standard_headers(
             "Mcp-Name header `{decoded}` does not match body value `{expected}`"
         ))
     }
+}
+
+/// 2026-07-28 (SEP-2243): each argument of a `tools/call` that the tool
+/// marks with `x-mcp-header` must come as `Mcp-Param-{Name}` too, with the
+/// same value. An absent or `null` argument needs no header.
+fn check_param_headers(
+    headers: &HeaderMap,
+    tool_params: &[HeaderParam],
+    params: Option<&Value>,
+) -> Result<(), String> {
+    let arguments = params.and_then(|p| p.get("arguments"));
+    for p in tool_params {
+        let Some(body) = p.argument(arguments) else {
+            continue;
+        };
+        let name = p.header_name();
+        let raw = headers
+            .get(&name)
+            .ok_or_else(|| format!("missing required {name} header"))?;
+        let decoded =
+            decode_header_value(raw).ok_or_else(|| format!("{name} header is not valid Base64"))?;
+        if !p.matches(&decoded, body) {
+            return Err(format!(
+                "{name} header `{decoded}` does not match body value `{}`",
+                body.to_json_string()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Modern (stateless) requests get HTTP statuses that mirror the error;
@@ -1143,6 +1167,16 @@ impl HttpHandler {
         if modern {
             if let Err(why) = check_standard_headers(headers, method, params.as_ref()) {
                 return mismatch(why);
+            }
+            let tool = params
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str);
+            if let Some(tool) = tool.filter(|_| method == "tools/call") {
+                let annotated = self.server.header_params_of(tool);
+                if let Err(why) = check_param_headers(headers, annotated, params.as_ref()) {
+                    return mismatch(why);
+                }
             }
         }
         Ok(modern)
