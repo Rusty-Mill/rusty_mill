@@ -119,3 +119,7 @@ Source: D109; D110; D180; D416; D417; gui-design D102.
 ## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
 Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
 Source: D440; D441; D442; D23; D11; D10.
+
+## Does anything forbid the GUI spawning a helper process (LEL board feed, card #1416 slice 3)?
+Asked 2026-12-04. No. D146/D159 removed the GUI's local-shell *tab* path (local mode), not process spawning: the GUI already starts `notify` children (`gui/window.rs:8743-8766`), the URL opener (`gui/window.rs:8658-8672`), the motion helper (`gui/motion.rs:86`) and an auto-started `rusty-mux-server` (`rusty_mux_client::autostart`, `CREATE_NO_WINDOW` at `autostart.rs:108`). The feed's own choices are D450 and D451. Std `Command` only, no new dependency (D23). The auto-started server inherits the GUI's whole environment and its blocks inherit the server's, so any secret in the GUI's environment reaches shell blocks; how the board token reaches the client is escalated, not decided here.
+Source: D146; D159; D23; D450; D451; `crates/apps/rusty_mux/crates/client/src/autostart.rs:80-110`; QA "What can the mux do today toward hosting Let Em Loose agents" (block env = server env).
