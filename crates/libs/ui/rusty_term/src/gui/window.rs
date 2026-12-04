@@ -238,6 +238,10 @@ pub(crate) enum UserEvent {
     /// A folder listing the palette's browse asked for finished, under
     /// the number the palette gave it (gui-design D78).
     Listed(u64, Listed),
+    /// The archive listing the palette asked for (gui-design D112).
+    Archived(u64, Listed),
+    /// A replay the palette asked for opened, or why not (D112).
+    Replayed(u64, Result<(), String>),
     /// A port forward the source was asked for ([`Source::forward`]).
     /// A forward's answer: the pane and ask it is for, the link and the result.
     Forwarded(u64, u64, super::link_policy::Loopback, Forwarded),
@@ -6703,6 +6707,14 @@ impl WindowState<'_> {
                 .map_or(out.len(), |i| i + 1);
             out.insert(at, act(Cmd::Explorer, "Workspace explorer", online));
         }
+        // After the explorer, else the overview, else the switcher (D112).
+        if self.source.archives() {
+            let at = [Cmd::Explorer, Cmd::Overview, Cmd::Switcher]
+                .into_iter()
+                .find_map(|c| out.iter().position(|e| e.id == Id::Cmd(c)))
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, entry(Id::Archive, "Archived runs", online));
+        }
         match take {
             Some(super::source::Take::Held) => {
                 out.push(act(Cmd::GiveBack, "Give back", online));
@@ -6798,6 +6810,21 @@ impl WindowState<'_> {
                 self.palette_run(id);
             }
             Some(Out::List { ask, path }) => self.palette_list(ask, path),
+            Some(Out::Archive { ask }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_list(Box::new(move |listed| {
+                    let _ = proxy.send_event(UserEvent::Archived(ask, listed));
+                }));
+            }
+            Some(Out::Replay { ask, id }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_replay(
+                    id,
+                    Box::new(move |answer| {
+                        let _ = proxy.send_event(UserEvent::Replayed(ask, answer.map(drop)));
+                    }),
+                );
+            }
             Some(Out::Type(text)) => {
                 self.palette.close();
                 self.type_text(&text);
@@ -6864,8 +6891,8 @@ impl WindowState<'_> {
             Id::Cmd(Cmd::GiveBack) => self.act_on_source(|key, _| Act::GiveBack(key)),
             Id::Session(key) => self.source.switch(key),
             Id::Window(key) => self.source.select(key),
-            // Browse stays in the palette; it never runs.
-            Id::GoTo | Id::Insert | Id::Download => {}
+            // Browse and the archive stay in the palette; they never run.
+            Id::GoTo | Id::Insert | Id::Download | Id::Archive => {}
         }
     }
 
@@ -6930,6 +6957,25 @@ impl WindowState<'_> {
     /// A folder listing the palette asked for arrived.
     fn palette_listed(&mut self, ask: u64, listed: Listed) {
         self.palette.listed(ask, listed);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The archive listing the palette asked for arrived (D112).
+    fn palette_archived(&mut self, ask: u64, listed: Listed) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.palette.archived(ask, listed, now);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A replay the palette asked for was answered (D112).
+    fn palette_replayed(&mut self, ask: u64, answer: Result<(), String>) {
+        self.palette.replayed(ask, answer);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -8072,6 +8118,16 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Listed(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_listed(ask, listed);
+                }
+            }
+            UserEvent::Archived(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_archived(ask, listed);
+                }
+            }
+            UserEvent::Replayed(ask, answer) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_replayed(ask, answer);
                 }
             }
             UserEvent::Ended(name) => {

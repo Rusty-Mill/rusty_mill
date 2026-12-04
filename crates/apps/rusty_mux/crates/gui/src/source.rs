@@ -80,7 +80,8 @@ pub const GUI: Features = CONTROL
     .union(Features::FLOATS)
     .union(Features::SHOW_SESSION)
     .union(Features::AGENT_META)
-    .union(Features::CLIENT_ACTIONS);
+    .union(Features::CLIENT_ACTIONS)
+    .union(Features::ARCHIVE_REPLAY);
 
 /// What a block's connection asks for: the panes' features, and the input
 /// gate's grants and lease requests, so an owner-only block can be taken
@@ -196,6 +197,8 @@ pub fn attach_with(
         calls_blocks,
         shows: welcomed.features.contains(Features::SHOW_SESSION),
         acts: welcomed.features.contains(Features::CLIENT_ACTIONS),
+        archives: welcomed.features.contains(Features::ARCHIVE_REPLAY),
+        archive_asks: Mutex::new(HashMap::new()),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -305,6 +308,10 @@ struct State {
     shows: bool,
     /// The server takes client actions (C44).
     acts: bool,
+    /// The server lists and replays archived runs (C84, gui-design D112).
+    archives: bool,
+    /// Who waits for an archive listing or replay, by request number.
+    archive_asks: Mutex<HashMap<u64, ListDone>>,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -428,6 +435,47 @@ impl State {
         // the window.
         let _ = control.send(&make(req));
         req
+    }
+
+    /// Sends an archive request, `done` answered with its reply (D112).
+    fn archive_ask(&self, make: impl FnOnce(u64) -> Option<Message>, done: ListDone) {
+        let req = self.next.fetch_add(1, Ordering::Relaxed);
+        let Some(message) = make(req) else {
+            return done(Err("no window is shown".into()));
+        };
+        lock(&self.archive_asks).insert(req, done);
+        let sent = self
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(&message);
+        if let Err(e) = sent
+            && let Some(done) = lock(&self.archive_asks).remove(&req)
+        {
+            done(Err(e.to_string()));
+        }
+    }
+
+    /// Hands an archive request's answer to whoever waits for it: a
+    /// listing's text, empty text for a replay done, or why it failed.
+    fn archive_answer(&self, message: &Message) {
+        let (req, answer) = match message {
+            Message::Text { req, text } => (*req, Ok(text.clone())),
+            Message::Done { req, .. } => (*req, Ok(String::new())),
+            Message::Failed { req, reason, .. } => (*req, Err(reason.clone())),
+            _ => return,
+        };
+        if let Some(done) = lock(&self.archive_asks).remove(&req) {
+            done(answer);
+        }
+    }
+
+    /// Answers every waiting archive request with `why`.
+    fn fail_archive_asks(&self, why: &str) {
+        let waiting: Vec<_> = lock(&self.archive_asks).drain().collect();
+        for (_, done) in waiting {
+            done(Err(why.into()));
+        }
     }
 
     /// Tells the server the actions this window runs when asked (C44).
@@ -624,6 +672,41 @@ impl Source for MuxSource {
             Some(block) => block.list_dir(path, done),
             None => done(Err("the block is not open".into())),
         }
+    }
+
+    fn archives(&self) -> bool {
+        self.0.archives
+    }
+
+    fn archive_list(&self, done: ListDone) {
+        self.0.archive_ask(
+            |req| {
+                Some(Message::ArchiveList {
+                    req,
+                    card: None,
+                    before: None,
+                })
+            },
+            done,
+        );
+    }
+
+    /// Opens the replay in the window shown, at the first block's size;
+    /// the server sizes it to its tile once the window lays it out.
+    fn archive_replay(&self, id: String, done: ListDone) {
+        let window = self.0.shown().window;
+        let size = Size::new(FIRST_SIZE.0, FIRST_SIZE.1).ok();
+        self.0.archive_ask(
+            |req| {
+                Some(Message::ArchiveReplay {
+                    req,
+                    window: window?,
+                    size: size?,
+                    id,
+                })
+            },
+            done,
+        );
     }
 
     fn explores(&self, key: u64) -> Explore {
@@ -1160,6 +1243,7 @@ impl Events {
             if let Message::Failed { req, .. } = &message {
                 lock(&self.state.opened).remove(req);
             }
+            self.state.archive_answer(&message);
             if let Message::Done { req, .. } = &message
                 && lock(&self.state.opened).remove(req)
                 && !out(Out::Blocks(self.blocks()))
@@ -1231,6 +1315,8 @@ impl Events {
                 return Stop::Closed;
             }
         }
+        self.state
+            .fail_archive_asks("the connection to the server was lost");
         Stop::Lost
     }
 
