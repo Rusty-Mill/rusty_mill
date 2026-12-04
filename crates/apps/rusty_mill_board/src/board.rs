@@ -1663,6 +1663,43 @@ impl<S: Store> Board<S> {
         self.store.events_since(after, limit)
     }
 
+    /// Events after `after` whose time is in `[since_ms, until_ms)` (either bound open), oldest
+    /// first, at most `limit`. The log is in commit order, so the scan stops at the first
+    /// event at or past `until_ms`.
+    ///
+    /// # Errors
+    /// On storage failure.
+    pub fn events_between(
+        &self,
+        after: Option<Uuid>,
+        since_ms: Option<i64>,
+        until_ms: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<Event>, BoardError> {
+        const PAGE: usize = 1000;
+        let (mut at, mut out) = (after, Vec::new());
+        while out.len() < limit {
+            let page = self.store.events_since(at, PAGE)?;
+            let Some(last) = page.last().map(|e| e.id) else {
+                break;
+            };
+            let full = page.len() == PAGE;
+            for e in page {
+                if until_ms.is_some_and(|u| e.at_ms >= u) {
+                    return Ok(out);
+                }
+                if since_ms.is_none_or(|s| e.at_ms >= s) && out.len() < limit {
+                    out.push(e);
+                }
+            }
+            if !full {
+                break;
+            }
+            at = Some(last);
+        }
+        Ok(out)
+    }
+
     /// Whether `after` is a cursor into this board's event log. When it is not (the board
     /// restarted since, or it came from elsewhere), the events after it cannot be listed
     /// and the reader must re-read the board.

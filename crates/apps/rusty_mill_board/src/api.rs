@@ -815,6 +815,40 @@ struct EventsArgs {
     /// a watcher with this, then read the board: anything that changes in between
     /// is delivered by the next poll.
     tail: Option<bool>,
+    /// Only events at or after this time: Unix ms, an RFC 3339 UTC time
+    /// (`2026-12-01T00:00:00Z`) or an age back from now (`30m`, `12h`, `2d`, `1w`).
+    since: Option<String>,
+    /// Only events before this time (same forms as `since`).
+    until: Option<String>,
+}
+
+/// A point in time, Unix ms: digits are Unix ms, `YYYY-MM-DDTHH:MM:SSZ` is UTC, and a
+/// number with `s`, `m`, `h`, `d` or `w` is that long before `now_ms`.
+fn instant_ms(raw: &str, now_ms: i64) -> Result<i64, BoardError> {
+    const BAD: BoardError = BoardError::Invalid(
+        "a time is Unix ms, an RFC 3339 UTC time, or an age like 30m, 12h, 2d, 1w",
+    );
+    let raw = raw.trim();
+    if let Ok(ms) = raw.parse::<i64>() {
+        return Ok(ms);
+    }
+    if let Some(secs) = crate::github::epoch_secs(raw) {
+        return Ok(secs.saturating_mul(1000));
+    }
+    let unit = raw.chars().last().ok_or(BAD)?;
+    let secs: i64 = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        'w' => 604_800,
+        _ => return Err(BAD),
+    };
+    let n: i64 = raw[..raw.len() - 1].parse().map_err(|_| BAD)?;
+    if n < 0 {
+        return Err(BAD);
+    }
+    Ok(now_ms.saturating_sub(n.saturating_mul(secs).saturating_mul(1000)))
 }
 
 fn id(raw: &str) -> Result<Uuid, BoardError> {
@@ -1142,7 +1176,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_events",
-            "Poll the change log, oldest first. Send the `cursor` of your last reply as `after` to get only newer events (the reply's `cursor` is the last event returned, or your `after` if none). `tail: true` returns just the current end of the log, to start a watcher. `resync: true` means your `after` is not in the log (the board restarted since you read it): changes may have been missed, so re-read the board (`board_list`; its default summaries are cheapest) and go on from the reply's `cursor`.",
+            "Poll the change log, oldest first. `since` and `until` (Unix ms, an RFC 3339 UTC time or an age like `2d`; `since` inclusive, `until` exclusive) keep only events in that time window, for \"what changed in the last two days\"; they combine with `after` and `limit`, and the `cursor` is still the last event returned. Send the `cursor` of your last reply as `after` to get only newer events (the reply's `cursor` is the last event returned, or your `after` if none). `tail: true` returns just the current end of the log, to start a watcher. `resync: true` means your `after` is not in the log (the board restarted since you read it): changes may have been missed, so re-read the board (`board_list`; its default summaries are cheapest) and go on from the reply's `cursor`.",
             |b, _, a: EventsArgs| {
                 if a.tail == Some(true) {
                     return to_json(
@@ -1156,7 +1190,16 @@ pub fn ops() -> Vec<Op> {
                 };
                 // An unknown cursor says nothing about where to resume: read the log from its start.
                 let after = after.filter(|_| !resync);
-                let events = b.events(after, a.limit.unwrap_or(100))?;
+                let now = b.now_ms();
+                let bound =
+                    |t: &Option<String>| t.as_deref().map(|t| instant_ms(t, now)).transpose();
+                let (since, until) = (bound(&a.since)?, bound(&a.until)?);
+                let limit = a.limit.unwrap_or(100);
+                let events = if since.is_none() && until.is_none() {
+                    b.events(after, limit)?
+                } else {
+                    b.events_between(after, since, until, limit)?
+                };
                 let cursor = events.last().map(|e| e.id).or(after);
                 to_json(json!({ "events": events, "cursor": cursor, "resync": resync }))
             },
@@ -3276,6 +3319,65 @@ mod tests {
             call_as(&empty, Some(&human), "board_events", json!({"tail": true})).expect("tail")["cursor"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn events_take_a_time_window_and_keep_the_cursor() {
+        let board: Shared = Board::new(Box::new(MemStore::default()), Roles::default());
+        let human = ident("nano", "human");
+        for t in ["a", "b", "c"] {
+            call_as(&board, Some(&human), "card_add", json!({"title": t})).expect("add");
+        }
+        let ev = |args: Value| call_as(&board, Some(&human), "board_events", args).expect("events");
+        let all = ev(json!({}));
+        let all = all["events"].as_array().expect("events").clone();
+        assert_eq!(all.len(), 3);
+        let at = |i: usize| all[i]["at_ms"].as_i64().expect("at_ms");
+        let n = |v: &Value| v["events"].as_array().map(Vec::len);
+
+        // Bounds: since inclusive, until exclusive; an age reaches back from now.
+        assert_eq!(n(&ev(json!({"since": at(0).to_string()}))), Some(3));
+        assert_eq!(n(&ev(json!({"since": "1h"}))), Some(3));
+        assert_eq!(n(&ev(json!({"since": "2999-01-01T00:00:00Z"}))), Some(0));
+        assert_eq!(n(&ev(json!({"until": "2000-01-01T00:00:00Z"}))), Some(0));
+        assert_eq!(n(&ev(json!({"since": "0", "until": "0"}))), Some(0));
+        assert_eq!(n(&ev(json!({"until": (at(2) + 1).to_string()}))), Some(3));
+
+        // With a cursor and limit: still oldest first, cursor is the last returned.
+        let page = ev(json!({"since": "1h", "limit": 2}));
+        assert_eq!(page["cursor"], all[1]["id"]);
+        let rest = ev(json!({"since": "1h", "after": page["cursor"]}));
+        assert_eq!(rest["events"][0]["id"], all[2]["id"]);
+
+        // An empty window keeps the caller's cursor.
+        let none = ev(json!({"since": "2999-01-01T00:00:00Z", "after": all[0]["id"]}));
+        assert_eq!(
+            (n(&none), none["cursor"].clone()),
+            (Some(0), all[0]["id"].clone())
+        );
+
+        // A bad time is refused.
+        assert!(
+            call_as(
+                &board,
+                Some(&human),
+                "board_events",
+                json!({"since": "soon"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_age_or_time_parses_to_unix_ms() {
+        let now = 10_000_000;
+        assert_eq!(instant_ms("2d", now).ok(), Some(now - 172_800_000));
+        assert_eq!(instant_ms("30m", now).ok(), Some(now - 1_800_000));
+        assert_eq!(instant_ms("123", now).ok(), Some(123));
+        assert_eq!(instant_ms("1970-01-01T00:00:10Z", now).ok(), Some(10_000));
+        for bad in ["", "d", "-1d", "1x", "2026-13-01T00:00:00Z"] {
+            assert!(instant_ms(bad, now).is_err(), "{bad}");
+        }
     }
 
     #[test]
