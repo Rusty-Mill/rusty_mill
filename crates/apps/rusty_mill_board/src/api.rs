@@ -837,11 +837,10 @@ fn instant_ms(raw: &str, now_ms: i64) -> Result<i64, BoardError> {
         .strip_suffix('Z')
         .and_then(|t| t.split_once('.').or(Some((t, ""))))
         .filter(|(_, f)| f.bytes().all(|b| b.is_ascii_digit()))
+        && let Some(secs) = crate::github::epoch_secs(&format!("{whole}Z"))
     {
-        if let Some(secs) = crate::github::epoch_secs(&format!("{whole}Z")) {
-            let ms: i64 = format!("{frac:0<3}")[..3].parse().map_err(|_| BAD)?;
-            return Ok(secs.saturating_mul(1000) + ms);
-        }
+        let ms: i64 = format!("{frac:0<3}")[..3].parse().map_err(|_| BAD)?;
+        return Ok(secs.saturating_mul(1000) + ms);
     }
     let unit = raw.chars().last().ok_or(BAD)?;
     let secs: i64 = match unit {
