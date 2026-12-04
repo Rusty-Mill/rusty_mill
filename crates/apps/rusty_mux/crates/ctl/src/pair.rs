@@ -167,6 +167,12 @@ fn run_at(
 ) -> Result<(), (Exit, String)> {
     let failed = |e: String| (Exit::Failed, e);
     let file = Path::new(&command.file);
+    // One writer from read to save: a second `pair` refuses rather than
+    // commit a stale snapshot over the first one's change.
+    let _lock = match command.verb {
+        PairVerb::List | PairVerb::PairedList => None,
+        _ => Some(Lock::take(file).map_err(failed)?),
+    };
     let missing_ok = matches!(command.verb, PairVerb::Make { .. });
     let mut state = match std::fs::read_to_string(file) {
         Ok(text) => State::parse(&text).map_err(|e| failed(format!("{}: {e}", command.file)))?,
@@ -267,6 +273,40 @@ fn render(
             code.half_blocks()
         )
     })
+}
+
+/// The right to edit the pairing file: a `FILE.lock` made by one process and
+/// removed when it is done. A lock left by a crash is removed by hand; until
+/// then every edit is refused (fail closed), never merged.
+struct Lock(std::path::PathBuf);
+
+impl Lock {
+    fn take(file: &Path) -> Result<Self, String> {
+        let mut name = file.as_os_str().to_owned();
+        name.push(".lock");
+        let path = std::path::PathBuf::from(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(_) => Ok(Self(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+                "another pair command is editing {}; if none is running, remove {}",
+                file.display(),
+                path.display()
+            )),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // Nothing to do if it is already gone; a lock that cannot be removed
+        // stays and refuses the next edit, which is the safe side.
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 /// Writes the state whole, as the token file is.
@@ -420,6 +460,74 @@ mod tests {
         assert!(why.contains("QR"), "{why}");
         assert!(!file.exists());
         make(&file, true, 100).expect("the name is still free");
+    }
+
+    #[test]
+    fn an_edit_during_another_edit_is_refused_and_a_revoke_stays_revoked() {
+        let file = dir().join("pairing-lock");
+        let _ = std::fs::remove_file(&file);
+        make(&file, true, 100).expect("made");
+        let held = Lock::take(&file).expect("the first writer");
+        // A second writer holding an older snapshot is refused, not merged.
+        let (exit, why) = make(&file, true, 100).expect_err("locked");
+        assert_eq!(exit.code(), Exit::Failed.code());
+        assert!(why.contains("another pair command"), "{why}");
+        run_in(&file, PairVerb::Revoke("phone".into()), 101).expect_err("locked");
+        // Reads need no lock.
+        assert!(
+            run_in(&file, PairVerb::List, 101)
+                .unwrap()
+                .contains("phone")
+        );
+        drop(held);
+        assert_eq!(
+            run_in(&file, PairVerb::Revoke("phone".into()), 102).unwrap(),
+            "revoked phone\n"
+        );
+        assert_eq!(
+            run_in(&file, PairVerb::List, 103).unwrap(),
+            "",
+            "stays revoked"
+        );
+        assert!(
+            !dir().join("pairing-lock.lock").exists(),
+            "the lock is released"
+        );
+    }
+
+    #[test]
+    fn concurrent_edits_never_lose_a_committed_one() {
+        let file = dir().join("pairing-race");
+        let _ = std::fs::remove_file(&file);
+        let done: Vec<bool> = (0..8)
+            .map(|n| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    let verb = PairVerb::Make {
+                        name: format!("p{n}"),
+                        principal: format!("ts:u{n}@example.com"),
+                        address: "h:1".into(),
+                        ttl: 300,
+                        fingerprint: None,
+                        yes: true,
+                    };
+                    run_in(&file, verb, 100).is_ok()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().expect("thread"))
+            .collect();
+        let state = State::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let kept: Vec<String> = state.pending().map(|(n, _)| n.to_owned()).collect();
+        assert!(done.iter().any(|&ok| ok), "someone committed");
+        for (n, ok) in done.iter().enumerate() {
+            assert_eq!(
+                *ok,
+                kept.contains(&format!("p{n}")),
+                "p{n}: success means kept, refusal means absent"
+            );
+        }
     }
 
     #[test]
