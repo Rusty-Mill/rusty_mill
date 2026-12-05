@@ -331,6 +331,7 @@ Precise contracts used by this guide:
 | D358 | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 | D359 | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
 | D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
+| D~lel:1417:catalogue-mode | #1417 O3: the gateway `bbp` target's base child is a catalogue-only `bbp mcp` mode (`BBP_CATALOGUE=claims`); replaces D360's standing-task base child | [stated] 2026-12-05 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3565,3 +3566,12 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_74ee922f349440d9b825768dff730a09
 **Key.** lel:1417:gateway-test-base-child
 **Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D359, D358, D226.
+
+## D~lel:1417:catalogue-mode. #1417 O3: catalogue-only `bbp mcp` mode for the gateway base child
+
+**Decision.** The per_session `bbp` target's base `stdio` child, which the gateway dials at startup and which answers every `tools/list`, is `bbp mcp` in a new catalogue-only mode: `BBP_CATALOGUE=claims` lists the claims tools, opens no store, holds no credential and refuses every tool call. Nano approves this addition to the bbp launcher contract (the ask-first item D360 left open). It is built in its own slice (about 30 lines plus tests), and the gateway e2e test switches its base child to it. This replaces D360's base child on a standing claims task for production; D360's fixture stands only until that switch. Session calls still go through the D226 `session` launch (D359).
+**Why.** Gateway start then depends on no store state, and the base process holds no credential (the card's stated reason).
+**Rejected.** A standing task with no code: the base child is `bbp mcp` on a long-lived claims task with an unassigned principal, and the gateway fails to start if that task disappears.
+**Tag.** [stated] · remind-me: mem_76bc5f8926104f62a2a3dcdb5b1e7e2f
+**Key.** lel:1417:catalogue-mode
+**Source.** Nano tapped option 0, "Catalogue-only bbp mcp mode", on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE478VtB6Tv9JSL3KvGYtgp5A` ("Which process should answer the bbp tool list when the gateway starts?"), 2026-12-05T16:34:39Z, thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4KqavJjZQSewKS6f3VK79sW` (decide event `cmsg_01WgyiM31RsSnZTgNuPX2VE4R6bBLEqoAsQBEgwViezDvk`, chosen by the same user who approved the design, D359). Supersedes D360's production open question; builds on D358, D359, D226.
