@@ -1,4 +1,4 @@
-# rusty_agent_gateway deploy: Claude CLI login refresher
+# rusty_agent_gateway deploy: host login refresher and loopback gateway service
 
 The gateway reads the subscription login from the host CLI's `~/.claude/.credentials.json`
 (`backendAuth.keyFile`, D341), but it never refreshes it (D340). This timer is meant to
@@ -57,5 +57,57 @@ Enabling lingering (`loginctl enable-linger`) is a system change: ask first.
 systemctl --user disable --now claude-login-refresh.timer
 rm ~/.local/bin/claude-login-refresh ~/.config/systemd/user/claude-login-refresh.{service,timer}
 rm -r ~/.local/state/claude-login-refresh
+systemctl --user daemon-reload
+```
+
+# Gateway service: builders use the host login through 127.0.0.1
+
+`rusty-agent-gateway.service` runs the gateway as a `systemd --user` service on
+`127.0.0.1:18412` with `claude-gateway.yaml`: one route, `POST /v1/messages`, forwarded to
+`https://api.anthropic.com` with the host CLI's login from `backendAuth.keyFile`, re-read when
+the refresher's CLI rewrites it (#1412, D335, D341, D~lel:1412:gateway-service). It listens on
+loopback only: `--host 127.0.0.1` matters, because the binary's default is `0.0.0.0`. The route
+checks no caller credential, so any local process on the host can use the login through it.
+
+| File | Installed to |
+|---|---|
+| `rusty-agent-gateway.service` | `~/.config/systemd/user/` |
+| `claude-gateway.yaml` | `~/.config/rusty-agent-gateway/claude.yaml`, with `@HOME@` replaced by `$HOME` |
+| `agentgateway` (built from a recorded `main` sha) | `~/.local/bin/agentgateway` |
+
+## Install (on the host, as the login's user; no root)
+
+The refresher above must be installed and `Linger=yes` (see its install).
+
+```sh
+git rev-parse HEAD                                   # record the main sha you build
+cargo build --release -p agentgateway
+install -m 0755 target/release/agentgateway ~/.local/bin/agentgateway
+cd crates/apps/rusty_agent_gateway/deploy
+mkdir -p ~/.config/rusty-agent-gateway
+sed "s|@HOME@|$HOME|" claude-gateway.yaml >~/.config/rusty-agent-gateway/claude.yaml
+~/.local/bin/agentgateway --check --file ~/.config/rusty-agent-gateway/claude.yaml
+install -m 0644 rusty-agent-gateway.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now rusty-agent-gateway.service
+```
+
+## Check
+
+```sh
+systemctl --user is-active rusty-agent-gateway
+ss -ltn 'sport = :18412'                             # must show 127.0.0.1:18412 only
+journalctl --user -u rusty-agent-gateway --no-pager -n 20
+```
+
+A client uses it with `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder
+`ANTHROPIC_AUTH_TOKEN`, which the gateway replaces. The journal never holds the key.
+
+## Remove
+
+```sh
+systemctl --user disable --now rusty-agent-gateway.service
+rm ~/.config/systemd/user/rusty-agent-gateway.service ~/.local/bin/agentgateway
+rm -r ~/.config/rusty-agent-gateway
 systemctl --user daemon-reload
 ```
