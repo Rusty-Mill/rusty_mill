@@ -495,7 +495,7 @@ pub(crate) fn detached_detail(state: &str, age: Option<Duration>) -> String {
 }
 
 /// "just now" under a minute, then "{n} min ago", then "{n} h ago".
-fn ago(age: Duration) -> String {
+pub(super) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     match secs {
         0..60 => "just now".to_owned(),
