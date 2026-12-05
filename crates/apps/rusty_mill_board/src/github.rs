@@ -195,7 +195,7 @@ impl RawClosed {
 }
 
 /// Unix seconds of a GitHub timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
-fn epoch_secs(s: &str) -> Option<i64> {
+pub(crate) fn epoch_secs(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     let num = |from: usize, len: usize| -> Option<i64> {
         s.get(from..from + len)?.parse::<u32>().ok().map(i64::from)

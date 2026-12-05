@@ -113,6 +113,7 @@ fn start(dir: &Path, whois: PathBuf) -> (PathBuf, std::net::SocketAddr, oneshot:
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
                     controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,

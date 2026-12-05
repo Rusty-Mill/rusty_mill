@@ -616,6 +616,16 @@ fn every_message_round_trips() {
             size: Size::new(80, 24).expect("size"),
             id: "000000000001-abcdef12".into(),
         },
+        Message::ArchiveLabel {
+            req: 37,
+            id: "000000000001-abcdef12".into(),
+            rating: Some("good".into()),
+        },
+        Message::ArchiveLabel {
+            req: 38,
+            id: "000000000001-abcdef12".into(),
+            rating: None,
+        },
     ];
     for message in messages {
         round_trip(message);

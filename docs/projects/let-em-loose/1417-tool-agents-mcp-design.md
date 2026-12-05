@@ -1,6 +1,6 @@
 # Tool agents join the board over MCP: design (card #1417, D14 / D60)
 
-Let Em Loose, 2026-12-04. Status: **approved by Nano, 2026-12-04, with O1 a and O2 a** (`D~lel:1417:design-approved`; satisfies D25 for #1417). Not approved: BaileyAi deploy, gateway read access to the BBP master (726 §11).
+Let Em Loose, 2026-12-04. Status: **approved by Nano, 2026-12-04, with O1 a and O2 a** (`D359`; satisfies D25 for #1417). Not approved: BaileyAi deploy, gateway read access to the BBP master (726 §11).
 Security-sensitive (a host process that reads the BBP master): independent review requested.
 
 ## 0. Goal and what already exists
@@ -44,9 +44,9 @@ Almost every part is already on main; this design composes them and adds no new 
    **Base child (found in the build).** The gateway dials the target's base `stdio` at start and answers
    every `tools/list` from it; calls never reach it once a `session` launch is set. So the base must be a
    working `bbp mcp`: today one bound to a standing claims task with an unassigned principal (no
-   credential; `D~lel:1417:gateway-test-base-child`). A catalogue-only mode (`BBP_CATALOGUE=claims`) is
+   credential; `D360`). A catalogue-only mode (`BBP_CATALOGUE=claims`) is
    asked of Nano (O3).
-2. **Principal = `lel.lens`** (default, D~lel:1417:mcp-design-defaults). orch already uses the lens id as
+2. **Principal = `lel.lens`** (default, D358). orch already uses the lens id as
    the BBP role and principal (D54). No new token claim. A session gets the `bbp` target only when its
    lens policy file name equals its assigned BBP seat. Two sessions of one lens count as one author, by
    design (authors are distinct principals; claims verbs are turnless, C-R1).
