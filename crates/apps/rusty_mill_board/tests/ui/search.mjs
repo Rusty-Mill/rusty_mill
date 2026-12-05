@@ -1,6 +1,7 @@
 // Browser check of the search box: number, words, tag:, by: and in: narrow the board; the address keeps the query.
 //
-//   D=$(mktemp -d); rusty_mill_board --settings-dir $D --http 127.0.0.1:8799 2>$D/log &
+//   D=$(mktemp -d); echo '{"demo": ["crates/apps/demo"]}' > $D/p.json
+//   rusty_mill_board --settings-dir $D --projects $D/p.json --http 127.0.0.1:8799 2>$D/log &
 //   node tests/ui/search.mjs "$(npm root -g)/playwright" http://127.0.0.1:8799 "$(cat $D/first-admin.token)"
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)(process.argv[2]);
@@ -40,17 +41,29 @@ await page.reload();
 await page.waitForSelector(".card");
 check((await page.inputValue("#q")) === "gadget" && (await titles()).join() === "beta gadget", "a reload restores it");
 check((await search("")).length === 3, "clearing shows all");
-// The roadmap lanes follow the search (a project must be chosen for lanes to show).
-await page.click("#view");
-await page.waitForTimeout(500);
-const lanes = async () => (await page.locator("[data-lane] .card b").allInnerTexts()).length;
-if (await page.locator("[data-lane]").count()) {
-  const all = await lanes();
-  await search("zzz-no-such-card");
-  check(all > 0 && (await lanes()) === 0, "roadmap lanes empty out when nothing matches");
-  await search("");
-  check((await lanes()) === all, "roadmap lanes return when cleared");
-} else console.log("skip roadmap lanes: no project chosen");
+// The roadmap lanes follow the search. Needs a project `demo` (see the header): a fresh page with it chosen,
+// one card in it, the lane asserted to exist (no skipping), a no-match query hiding it, clearing restoring it.
+await api("card_add", { title: "lane probe", project: "demo" });
+const ctx = await browser.newContext({ viewport: { width: 1300, height: 900 } });
+await ctx.addInitScript(() => { try { localStorage.setItem("project", "demo"); } catch {} });
+const rm = await ctx.newPage();
+rm.on("pageerror", (e) => errors.push(String(e)));
+await rm.goto(`${BASE}/#token=${TOKEN}`);
+await rm.waitForSelector(".card");
+await rm.click("#view");
+await rm.waitForSelector(".roadmap h3");
+const lanes = async () => (await rm.locator("[data-lane] .card b").allInnerTexts()).filter((t) => t.includes("lane probe")).length;
+check((await rm.locator(".roadmap h3").innerText()) === "Roadmap · demo", "the roadmap is for the chosen project");
+check((await lanes()) === 1, "the lane shows the card");
+await rm.fill("#q", "zzz-no-such-card");
+await rm.waitForTimeout(400);
+check((await lanes()) === 0, "a no-match query hides it from the lanes");
+await rm.fill("#q", "probe");
+await rm.waitForTimeout(400);
+check((await lanes()) === 1, "a matching query keeps it");
+await rm.fill("#q", "");
+await rm.waitForTimeout(400);
+check((await lanes()) === 1, "clearing restores it");
 check(errors.length === 0, `no page errors ${errors.join()}`);
 await browser.close();
 process.exit(failures.length ? 1 : 0);
