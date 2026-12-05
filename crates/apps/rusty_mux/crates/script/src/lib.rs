@@ -190,6 +190,31 @@ pub struct Bind {
     pub args: Vec<(String, String)>,
 }
 
+/// A fingerprint of `binds`, FNV-1a over every field in order, so a change to
+/// any key, table, mode, action or argument gives another one (C43
+/// `keymap-changed`). Not a security hash: it only tells two keymaps apart.
+pub fn binds_hash(binds: &[Bind]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut put = |text: &str| {
+        // A separator no field holds, so `a`,`bc` and `ab`,`c` differ.
+        for byte in text.bytes().chain([0xff]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for bind in binds {
+        put(&bind.keys);
+        put(&bind.table);
+        put(if bind.keep { "keep" } else { "once" });
+        put(&bind.action);
+        for (name, value) in &bind.args {
+            put(name);
+            put(value);
+        }
+        put("");
+    }
+    hash
+}
+
 /// The event kinds a rule can name, as `rusty-mux-ctl events` prints them,
 /// and the fields each gives its placeholders: the ids, numbers and text
 /// of the event, and for `pwd-changed` and `title-changed` the new
@@ -236,6 +261,7 @@ pub const EVENTS: &[(&str, &[&str])] = &[
     ),
     ("clipboard-written", &["block", "selection"]),
     ("status-removed", &["block", "id"]),
+    ("keymap-changed", &["hash", "count"]),
     ("config-reloaded", &[]),
     ("tailscale-status-changed", &["state", "node"]),
     ("hosts-changed", &[]),

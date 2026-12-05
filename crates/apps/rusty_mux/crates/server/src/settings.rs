@@ -43,21 +43,44 @@ pub(crate) fn stalled() -> (Loader, std::sync::mpsc::Sender<()>) {
     (loader, go)
 }
 
+/// What a reload read: the new settings, and the keymap beside them.
+pub(crate) type Loaded = (Result<Config, String>, Option<Keymap>);
+
 /// Runs `loader` on `base` on a thread of its own, never joined: a read
 /// stalled on a hung filesystem holds that thread, not the server's one,
 /// and cannot hold up the server's exit. The receiver gets the result.
-pub(crate) fn load_apart(
-    loader: Loader,
-    base: Config,
-) -> io::Result<oneshot::Receiver<Result<Config, String>>> {
+pub(crate) fn load_apart(loader: Loader, base: Config) -> io::Result<oneshot::Receiver<Loaded>> {
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
         .name("rusty-mux-config".into())
         .spawn(move || {
+            let config = loader(&base);
+            let keymap = config.is_ok().then(|| keymap(&base)).flatten();
             // The server may have stopped waiting; nothing is lost.
-            let _ = tx.send(loader(&base));
+            let _ = tx.send((config, keymap));
         })?;
     Ok(rx)
+}
+
+/// The key bindings of the config file, as clients tell them apart (C43).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Keymap {
+    pub hash: u64,
+    pub count: u32,
+}
+
+/// The keymap in `base`'s config file with its overlay, or none when there
+/// is no file or its `binds` are not valid: the server only announces a
+/// keymap a client could read, and a reload is never refused over `binds`
+/// (that is ctl's part of the file).
+pub(crate) fn keymap(base: &Config) -> Option<Keymap> {
+    let path = base.config_file.as_ref()?;
+    let text = layered(path, &bounded(path).ok()?).ok()?;
+    let binds = rusty_mux_script::parse(&text).ok()?.binds;
+    Some(Keymap {
+        hash: rusty_mux_script::binds_hash(&binds),
+        count: u32::try_from(binds.len()).ok()?,
+    })
 }
 
 /// When the file is read, which decides what a missing one means.

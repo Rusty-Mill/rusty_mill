@@ -141,6 +141,7 @@ pub(crate) fn needs(kind: &str) -> Features {
         "program-exited" | "bell" | "progress-changed" | "notification" => Features::PROGRAM_EVENTS,
         "process-changed" => Features::PROCESS,
         "ports-changed" => Features::PORTS,
+        "keymap-changed" => Features::KEYMAP,
         "session-renamed" | "window-renamed" | "block-renamed" | "client-renamed" => {
             Features::LABELS
         }
