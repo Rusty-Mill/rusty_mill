@@ -27,7 +27,7 @@ const MAX_DECODED: usize = 16 * 1024 * 1024;
 /// the first chunk; later chunks carry only `m` plus more payload.
 #[derive(Default)]
 pub(crate) struct Transmission {
-    active: bool,
+    pub(crate) active: bool,
     action: u8,
     format: u32,
     width: usize,

@@ -2196,10 +2196,18 @@ impl AnsiParser {
     /// The APC string in progress. A pixel-free checkpoint (C53 S2b) must not
     /// carry the pixels of a half-received Kitty command, so its buffer is
     /// replaced by a byte that is not `G`: the rest of the string, which the
-    /// client still receives, is then ignored at its end.
+    /// client still receives, is then ignored at its end. Inside a chunked
+    /// transmission (`kitty.active`) the control keys stay and only the payload
+    /// goes, so the final chunk still reaches `kitty::feed` and ends the
+    /// (payload-less, hence failing) transmission at its real boundary.
     fn write_apc_buffer(&self, w: &mut crate::checkpoint::Writer) -> crate::checkpoint::Result<()> {
         if w.lazy_images && self.apc_buffer.first() == Some(&b'G') {
-            return crate::checkpoint::Wire::write(&vec![b'x'], w);
+            let kept = match self.apc_buffer.iter().position(|&b| b == b';') {
+                Some(p) if self.kitty.active => self.apc_buffer[..=p].to_vec(),
+                _ if self.kitty.active => self.apc_buffer.clone(),
+                _ => vec![b'x'],
+            };
+            return crate::checkpoint::Wire::write(&kept, w);
         }
         crate::checkpoint::Wire::write(&self.apc_buffer, w)
     }

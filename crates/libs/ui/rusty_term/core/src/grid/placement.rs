@@ -560,6 +560,21 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_final_chunk_still_ends_the_transmission_at_its_boundary() {
+        let (mut g, mut p) = fed(20, 10, b"");
+        // Completed first chunk, then attach midway through the final one.
+        p.advance(&mut g, b"\x1b_Ga=T,f=24,s=2,v=1,i=5,m=1;AAAA\x1b\\");
+        p.advance(&mut g, b"\x1b_Gm=0;AA");
+        let (mut back, mut bp) =
+            checkpoint::decode(&checkpoint::encode_lazy(&g, &p).unwrap()).unwrap();
+        bp.advance(&mut back, b"AA\x1b\\");
+        // The next independent command runs; it is not eaten as a continuation.
+        back.kitty_store(9, 1, 1, vec![Some(1)]);
+        bp.advance(&mut back, b"\x1b_Ga=d,d=I,i=9\x1b\\");
+        assert!(back.kitty_get(9).is_none(), "the delete ran");
+    }
+
+    #[test]
     fn hostile_stub_lists_are_refused() {
         use super::ImageStub as S;
         let ok = S {
