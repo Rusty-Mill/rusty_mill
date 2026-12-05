@@ -198,3 +198,65 @@ fn a_bad_file_stops_the_server_before_it_serves() {
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     assert!(err.to_string().contains("server.command"), "{err}");
 }
+
+fn keymaps(client: &Client) -> Vec<(u64, u32)> {
+    client
+        .events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Event::KeymapChanged { hash, count } => Some((*hash, *count)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reloads and waits until the reload is announced `n` times.
+fn reload_until(client: &mut Client, n: usize) {
+    client.request(|req| Message::ReloadConfig { req });
+    while reloads(client) < n {
+        client.recv();
+    }
+}
+
+#[test]
+fn a_reload_announces_a_keymap_only_when_the_binds_changed_and_only_to_those_who_asked() {
+    let bind = |keys: &str| {
+        format!(r#"{{"binds": [{{"keys": "{keys}", "action": "client:focus-left"}}]}}"#)
+    };
+    let file = temp("keymap.json");
+    std::fs::write(&file, bind("ctrl+r")).unwrap();
+    let path = start_server_with(with_file(&file));
+    let mut asked = Client::connect_with(&path, RELOAD.union(Features::KEYMAP), None);
+    let mut plain = Client::connect_with(&path, RELOAD, None);
+
+    // The same keymap, and a change outside `binds`: nothing to announce.
+    std::fs::write(&file, bind("ctrl+r")).unwrap();
+    reload_until(&mut asked, 1);
+    assert!(keymaps(&asked).is_empty(), "{:?}", asked.events);
+
+    // A binding that changed: one event with its count.
+    std::fs::write(&file, bind("ctrl+t")).unwrap();
+    reload_until(&mut asked, 2);
+    let heard = keymaps(&asked);
+    assert_eq!(heard.len(), 1, "{:?}", asked.events);
+    assert_eq!(heard[0].1, 1);
+
+    // Binds that do not read are not announced, and the reload still lands.
+    std::fs::write(
+        &file,
+        r#"{"binds": [{"keys": "ctrl+t", "action": "nope"}]}"#,
+    )
+    .unwrap();
+    reload_until(&mut asked, 3);
+    assert_eq!(keymaps(&asked).len(), 1);
+
+    // Back to a valid one with the same binds as the last announced: quiet.
+    std::fs::write(&file, bind("ctrl+t")).unwrap();
+    reload_until(&mut asked, 4);
+    assert_eq!(keymaps(&asked).len(), 1, "{:?}", asked.events);
+
+    // The client without the feature heard none of it.
+    plain.request(|req| Message::List { req });
+    assert!(keymaps(&plain).is_empty(), "{:?}", plain.events);
+    std::fs::remove_file(&file).unwrap();
+}
