@@ -10871,8 +10871,11 @@ dependencies = [
 name = "rusty_mcp_client_native"
 version = "0.1.0"
 dependencies = [
- "axum",
+ "http",
+ "http-body",
  "rmcp",
+ "rusty_axum",
+ "rusty_axum_tokio",
  "rusty_base64",
  "rusty_json",
  "rusty_mcp_proto",
