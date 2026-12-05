@@ -3,10 +3,18 @@
 One pass (`--once`, meant for a systemd timer as `forgejo-bridge`):
 
 1. read GitHub's merge queue (read-only GraphQL);
-2. for each enqueue not yet in the state file, mirror `main` to Forgejo
+2. for each enqueue not yet in the state file that passes the provenance gate,
+   mirror `main` to Forgejo
    `github/main` and `shadow/main`, push the PR head to `shadow-pr/<attempt>`
    and open a Forgejo PR against `shadow/main`;
-3. append one record per copied enqueue to the state file.
+3. append one record per enqueue to the state file.
+
+Provenance gate (design note, "Cohort"): the runners execute PR code, so an
+enqueue is copied only when its head is in the repository itself (not a fork)
+and its author is on the trusted list, a file outside the repository. Anything
+else, including an entry whose author or fork flag GitHub does not report, is
+recorded as `excluded` with a reason (`fork`, `author`, `unverifiable`) and is
+never pushed. API errors stop the pass instead of passing an entry.
 
 The bridge never writes to GitHub. It does not enqueue on the shadow queue and
 does not record outcomes; those come after the queue service is chosen. An
@@ -38,7 +46,7 @@ GRAPHQL_URL = "https://api.github.com/graphql"
 QUEUE_QUERY = (
     "query($o:String!,$n:String!){repository(owner:$o,name:$n){mergeQueue{"
     "entries(first:50){nodes{enqueuedAt baseCommit{oid} "
-    "pullRequest{number headRefOid}}}}}}"
+    "pullRequest{number headRefOid isCrossRepository author{login}}}}}}}"
 )
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 TIMEOUT = 30
@@ -52,6 +60,8 @@ class Enqueue:
     head_sha: str
     base_sha: str
     enqueued_at: str
+    author: str | None = None
+    cross_repo: bool | None = None
 
     @property
     def attempt(self) -> str:
@@ -74,13 +84,35 @@ def _enqueue(node: dict[str, object]) -> Enqueue:
     try:
         pr = node["pullRequest"]  # type: ignore[index]
         head, base = pr["headRefOid"], node["baseCommit"]["oid"]  # type: ignore[index]
-        entry = Enqueue(pr["number"], head, base, node["enqueuedAt"])  # type: ignore[arg-type,index]
+        author = (pr.get("author") or {}).get("login")
+        cross = pr.get("isCrossRepository")
+        entry = Enqueue(pr["number"], head, base, node["enqueuedAt"],  # type: ignore[arg-type,index]
+                        author if isinstance(author, str) and author else None,
+                        cross if isinstance(cross, bool) else None)
         datetime.fromisoformat(entry.enqueued_at)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"bad queue entry {node!r}: {exc!r}") from exc
     if not (SHA.fullmatch(head) and SHA.fullmatch(base)) or type(entry.pr) is not int or entry.pr <= 0:
         raise ValueError(f"bad queue entry {node!r}")
     return entry
+
+
+def load_trusted(path: Path) -> frozenset[str]:
+    """Trusted author logins, one per line; an empty or missing list is an error."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    logins = frozenset(line for line in lines if line and not line.startswith("#"))
+    if not logins:
+        raise ValueError(f"{path} lists no trusted authors")
+    return logins
+
+
+def exclusion_reason(entry: Enqueue, trusted: frozenset[str]) -> str | None:
+    """Why `entry` must not run on Hive, or None when it is trusted. Fails closed."""
+    if entry.author is None or entry.cross_repo is None:
+        return "unverifiable"
+    if entry.cross_repo:
+        return "fork"
+    return None if entry.author in trusted else "author"
 
 
 def load_seen(state: Path) -> set[str]:
@@ -95,23 +127,26 @@ def run_once(
     read_queue: Callable[[], list[Enqueue]],
     publish: Callable[[Enqueue], int],
     state: Path,
+    trusted: frozenset[str],
 ) -> list[Enqueue]:
-    """Copy every unseen enqueue; return the ones copied.
+    """Record every unseen enqueue; copy the trusted ones and return them.
 
     `publish` pushes the head and opens the Forgejo PR, returning its number.
-    A record is appended only after `publish` returns, so a failure leaves the
-    enqueue unseen and the next pass retries it.
+    A record is appended only after the entry is excluded or `publish` returns,
+    so a failure leaves the enqueue unseen and the next pass retries it.
     """
     seen = load_seen(state)
     copied = []
     for entry in read_queue():
         if entry.attempt in seen:
             continue
-        forgejo_pr = publish(entry)
-        record = {**asdict(entry), "attempt": entry.attempt, "forgejo_pr": forgejo_pr}
+        reason = exclusion_reason(entry, trusted)
+        extra = {"outcome": "excluded", "reason": reason} if reason else {"forgejo_pr": publish(entry)}
+        record = {**asdict(entry), "attempt": entry.attempt, **extra}
         with state.open("a", encoding="utf-8") as out:
             out.write(json.dumps(record) + "\n")
-        copied.append(entry)
+        if not reason:
+            copied.append(entry)
     return copied
 
 
@@ -202,10 +237,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--forgejo-token-file", type=Path, default=Path.home() / ".forgejo-token")
     ap.add_argument("--cache", type=Path, default=Path.home() / "mirror.git")
     ap.add_argument("--state", type=Path, default=Path.home() / "attempts.jsonl")
+    ap.add_argument("--trusted-file", type=Path, default=Path.home() / "trusted-authors.txt")
     args = ap.parse_args(argv)
     cfg = Config(args.repo, read_token(args.github_token_file), args.forgejo_url.rstrip("/"),
                  read_token(args.forgejo_token_file), args.cache)
-    copied = run_once(lambda: github_queue(cfg), make_publisher(cfg), args.state)
+    trusted = load_trusted(args.trusted_file)
+    copied = run_once(lambda: github_queue(cfg), make_publisher(cfg), args.state, trusted)
     print(f"copied {len(copied)} enqueue(s)")
     return 0
 
