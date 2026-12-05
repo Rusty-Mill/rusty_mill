@@ -411,8 +411,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// How long a stopping hub waits for requests in flight, and then its runtime
-/// for its tasks.
+/// How long a stopping hub waits for requests in flight.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Serve the hub over `listener` on a two-worker `rusty_tokio` runtime of its
@@ -421,8 +420,10 @@ const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// neither: run it on a thread of its own (`std::thread::spawn`) to keep going.
 ///
 /// Once `shutdown` completes, the hub stops accepting, waits up to five seconds
-/// for the requests in flight and five more for its runtime, then returns: a
-/// caller that joins its thread is never held longer than that.
+/// for the requests in flight, then returns: a caller that joins its thread is
+/// never held longer than that. A request still running then (a slow store
+/// call blocks its worker thread) is abandoned: the runtime is torn down
+/// without joining its workers, which exit when that call returns.
 ///
 /// # Errors
 /// The runtime could not start, or the listener could not be registered with
@@ -440,12 +441,12 @@ pub fn serve(
         let listener = rusty_tokio::io::TcpListener::from_std(listener)?;
         let server = rusty_axum::serve(listener, None, ServeOptions::default(), router(state))?;
         shutdown.await;
-        // A request still running after the grace period is abandoned with the
-        // runtime below.
         let _ = rusty_tokio::time::timeout(STOP_GRACE, server.shutdown()).await;
         Ok(())
     });
-    runtime.shutdown_timeout(STOP_GRACE);
+    // Not `shutdown_timeout`: after its deadline it still joins every worker,
+    // so one blocked in a store call would hold this past the bound.
+    runtime.shutdown_background();
     served
 }
 
