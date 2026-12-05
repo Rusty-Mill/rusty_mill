@@ -567,6 +567,12 @@ mod tests {
                 script.replace("{mark}", &mark)
             )
         };
+        // The marker path next to a fixture, cleared of any earlier run.
+        let fresh_marker = |client: &std::path::Path, name: &str| {
+            let m = client.with_file_name(format!("{name}.pid"));
+            let _ = std::fs::remove_file(&m);
+            m
+        };
         let hold = batch(
             "hold",
             &format!(
@@ -574,7 +580,7 @@ mod tests {
                 grandchild("hold", "{mark}; Start-Sleep 30")
             ),
         );
-        let hold_pid = marker(&hold, "hold");
+        let hold_pid = fresh_marker(&hold, "hold");
         let start = Instant::now();
         let r = Board {
             client: hold,
@@ -602,7 +608,7 @@ mod tests {
                  while ($true) { [Console]::Out.Write($b) }",
             ),
         );
-        let flood_pid = marker(&flood, "flood");
+        let flood_pid = fresh_marker(&flood, "flood");
         let start = Instant::now();
         let r = Board {
             client: flood,
