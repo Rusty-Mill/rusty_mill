@@ -20,6 +20,11 @@ const LIMIT: Duration = Duration::from_secs(40);
 /// How long the output may stay open after the child is gone: a descendant
 /// that inherited a pipe must not hold the reply past the deadline.
 const GRACE: Duration = Duration::from_secs(1);
+/// How often a pipe reader looks again while its pipe has nothing to read.
+#[cfg(windows)]
+const PIPE_POLL: Duration = Duration::from_millis(20);
+/// How much a pipe reader takes per read.
+const CHUNK: usize = 8192;
 /// How often a running child is checked.
 const POLL: Duration = Duration::from_millis(50);
 /// The most of a failure's text the tab shows.
@@ -112,9 +117,12 @@ impl Board {
 /// stall it; kills it past `limit`. Output still open at the deadline (a
 /// descendant holds the pipe) is a failure, never a wait.
 fn finish(mut child: Child, limit: Duration) -> Reply {
-    let out = child.stdout.take().map(|r| drain(r, REPLY_MAX + 1));
-    let err = child.stderr.take().map(|r| drain(r, REPLY_MAX));
     let start = Instant::now();
+    // The readers stop by this deadline even if a descendant keeps a pipe
+    // open, so no call leaves a thread or pipe behind for longer.
+    let last = start + limit + GRACE;
+    let out = child.stdout.take().map(|r| drain(r, REPLY_MAX + 1, last));
+    let err = child.stderr.take().map(|r| drain(r, REPLY_MAX, last));
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -149,27 +157,112 @@ fn finish(mut child: Child, limit: Duration) -> Reply {
     }
 }
 
-/// Reads up to `max` bytes, then keeps reading to the end so the child never
-/// blocks on a full pipe.
-fn drain(r: impl Read + Send + 'static, max: u64) -> Receiver<String> {
+/// Readers still running, for the tests that check they all stop.
+static READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keeps up to `max` bytes of a pipe and reads past them to the end, so the
+/// child never blocks on a full pipe. Stops at `last` even if the pipe is
+/// still open (a descendant holds it), so the thread never outlives the call.
+fn drain<P: Pipe>(mut r: P, max: u64, last: Instant) -> Receiver<Option<String>> {
+    use std::sync::atomic::Ordering;
     let (tx, rx) = mpsc::channel();
+    READERS.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
-        let mut r = r;
         let mut buf = Vec::new();
-        let _ = (&mut r).take(max).read_to_end(&mut buf);
-        let _ = std::io::copy(&mut r, &mut std::io::sink());
-        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        let mut chunk = [0u8; CHUNK];
+        let mut closed = false;
+        while readable(&r, last) {
+            match r.read(&mut chunk) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Ok(n) => {
+                    let room = usize::try_from(max)
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(buf.len());
+                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        drop(r);
+        // Output cut off by the deadline is no reply.
+        let _ = tx.send(closed.then(|| String::from_utf8_lossy(&buf).into_owned()));
+        READERS.fetch_sub(1, Ordering::SeqCst);
     });
     rx
 }
 
+/// A child's output pipe that can be checked for data without blocking.
+#[cfg(unix)]
+trait Pipe: Read + std::os::fd::AsRawFd + Send + 'static {}
+#[cfg(unix)]
+impl<T: Read + std::os::fd::AsRawFd + Send + 'static> Pipe for T {}
+#[cfg(windows)]
+trait Pipe: Read + std::os::windows::io::AsRawHandle + Send + 'static {}
+#[cfg(windows)]
+impl<T: Read + std::os::windows::io::AsRawHandle + Send + 'static> Pipe for T {}
+
+/// Waits until `pipe` has data or is closed (a read then returns at once);
+/// `false` once `last` passes first.
+#[cfg(unix)]
+fn readable(pipe: &impl Pipe, last: Instant) -> bool {
+    loop {
+        let left = last.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let mut fd = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+        // SAFETY: one valid pollfd on a descriptor `pipe` owns for this call.
+        let n = unsafe { libc::poll(&mut fd, 1, ms) };
+        // Data, hang-up or an error: the read that follows answers which.
+        if n > 0
+            || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted)
+        {
+            return true;
+        }
+    }
+}
+
+/// Waits until `pipe` has data or is closed (a read then returns at once);
+/// `false` once `last` passes first. Anonymous pipes can't be waited on, so
+/// this asks `PeekNamedPipe` every [`PIPE_POLL`].
+#[cfg(windows)]
+fn readable(pipe: &impl Pipe, last: Instant) -> bool {
+    loop {
+        // SAFETY: the handle is the open read end of the child's pipe, owned
+        // by `pipe` for the whole call.
+        match unsafe { rusty_win32::handle::pipe_bytes_available(pipe.as_raw_handle()) } {
+            // Data, or a broken pipe (the writers are gone): read it.
+            Ok(n) if n > 0 => return true,
+            Err(_) => return true,
+            Ok(_) => {}
+        }
+        if Instant::now() >= last {
+            return false;
+        }
+        std::thread::sleep(PIPE_POLL);
+    }
+}
+
 /// A drained pipe's text, or `None` if it is still open at `deadline`.
-fn collect(rx: Option<Receiver<String>>, deadline: Instant) -> Option<String> {
+fn collect(rx: Option<Receiver<Option<String>>>, deadline: Instant) -> Option<String> {
     let Some(rx) = rx else {
         return Some(String::new());
     };
     rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .ok()
+        .flatten()
 }
 
 /// A failure's text for the tab: the client's last stderr line without its
@@ -387,5 +480,15 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(r, Reply::failed("The board did not answer in time"));
+        // The readers stop by their own deadline (limit + 1 s), well before
+        // the 30 s grandchildren exit.
+        let start = Instant::now();
+        while READERS.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "pipe readers still running"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
