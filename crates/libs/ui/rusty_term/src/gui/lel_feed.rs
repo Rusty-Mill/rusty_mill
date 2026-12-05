@@ -485,7 +485,7 @@ mod tests {
         let chatty = script("chatty", "yes &\nsleep 30");
         let r = board(chatty.to_str().expect("utf-8"))
             .run_within(&Call::Inbox, Duration::from_millis(200));
-        assert!(!r.ok);
+        assert_eq!(r, Reply::failed("The board did not answer in time"));
         // The readers stop by their own deadline (limit + 1 s), well before
         // the 30 s grandchildren exit.
         let start = Instant::now();
@@ -509,9 +509,42 @@ mod tests {
         path
     }
 
-    /// The Windows `PeekNamedPipe` loop: a grandchild that holds the pipe
-    /// without writing, and one that keeps writing after the client is
-    /// killed. Both replies fail in bounded time and every reader stops.
+    /// Waits for the marker a stand-in's grandchild writes once it is
+    /// running (its PID), proving the descendant really started, then kills
+    /// it so no fixture outlives the test.
+    #[cfg(windows)]
+    fn reap_marked(marker: &std::path::Path) {
+        let start = Instant::now();
+        let pid = loop {
+            let text = std::fs::read_to_string(marker).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                break pid;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the stand-in's grandchild never started: {}",
+                marker.display()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let _ = Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = std::fs::remove_file(marker);
+    }
+
+    /// The Windows `PeekNamedPipe` loop, with each case pinned to its exact
+    /// outcome so a stand-in that never launches (a spawn error fails at
+    /// once, with no readers) cannot pass:
+    /// - hold: the client exits at once while a silent grandchild keeps
+    ///   stdout open, so the reply is "left its output open";
+    /// - flood: the client is killed at the limit while a grandchild keeps
+    ///   writing, so the reply is "did not answer in time".
+    ///
+    /// Each grandchild writes its PID to a marker once running; the test
+    /// waits for it (proof the descendant reached that state) and kills it.
     #[cfg(windows)]
     #[test]
     fn windows_readers_stop_when_a_descendant_holds_or_floods_the_pipe() {
@@ -526,11 +559,25 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        // The client exits at once; a 30 s grandchild keeps stdout open.
+        let grandchild = |name: &str, work: &str| {
+            format!(
+                "powershell -NoProfile -Command \"Set-Content -LiteralPath '%~dp0{name}.pid' -Value $PID; {work}\""
+            )
+        };
+        let marker = |client: &std::path::Path, name: &str| {
+            let m = client.with_file_name(format!("{name}.pid"));
+            let _ = std::fs::remove_file(&m);
+            m
+        };
+
         let hold = batch(
             "hold",
-            "start \"\" /b powershell -NoProfile -Command Start-Sleep 30\r\necho []",
+            &format!(
+                "start \"\" /b {}\r\necho []",
+                grandchild("hold", "Start-Sleep 30")
+            ),
         );
+        let hold_pid = marker(&hold, "hold");
         let start = Instant::now();
         let r = Board {
             client: hold,
@@ -542,23 +589,32 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
-        assert!(!r.ok, "{r:?}");
+        assert_eq!(r, Reply::failed("The board client left its output open"));
         wait_readers();
-        // The client is killed at the limit; its `ping` child writes a line a
-        // second for 30 s, so the pipe never runs dry for long.
-        let flood = batch("flood", "ping -n 30 127.0.0.1");
+        reap_marked(&hold_pid);
+
+        // The limit leaves `cmd` time to launch the writer before the kill.
+        let flood = batch(
+            "flood",
+            &grandchild(
+                "flood",
+                "1..300 | ForEach-Object { 'x'; Start-Sleep -Milliseconds 100 }",
+            ),
+        );
+        let flood_pid = marker(&flood, "flood");
         let start = Instant::now();
         let r = Board {
             client: flood,
             url: "https://board.example".to_owned(),
         }
-        .run_within(&Call::Inbox, Duration::from_millis(200));
+        .run_within(&Call::Inbox, Duration::from_secs(2));
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "{:?}",
             start.elapsed()
         );
-        assert!(!r.ok, "{r:?}");
+        assert_eq!(r, Reply::failed("The board did not answer in time"));
         wait_readers();
+        reap_marked(&flood_pid);
     }
 }
