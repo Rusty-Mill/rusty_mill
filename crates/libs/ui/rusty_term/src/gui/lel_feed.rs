@@ -388,10 +388,10 @@ mod tests {
     /// Serializes the script tests: a script written while another test
     /// forks can be held open for writing in that child, and then fails to
     /// run with `ETXTBSY`.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     static SCRIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn scripts() -> std::sync::MutexGuard<'static, ()> {
         SCRIPTS
             .lock()
@@ -496,5 +496,69 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A stand-in client on Windows: a batch file (`std` runs it through
+    /// `cmd.exe`).
+    #[cfg(windows)]
+    fn batch(name: &str, body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rusty-term-lel-feed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(&path, format!("@echo off\r\n{body}\r\n")).expect("batch file");
+        path
+    }
+
+    /// The Windows `PeekNamedPipe` loop: a grandchild that holds the pipe
+    /// without writing, and one that keeps writing after the client is
+    /// killed. Both replies fail in bounded time and every reader stops.
+    #[cfg(windows)]
+    #[test]
+    fn windows_readers_stop_when_a_descendant_holds_or_floods_the_pipe() {
+        let _scripts = scripts();
+        let wait_readers = || {
+            let start = Instant::now();
+            while READERS.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "pipe readers still running"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // The client exits at once; a 30 s grandchild keeps stdout open.
+        let hold = batch(
+            "hold",
+            "start \"\" /b powershell -NoProfile -Command Start-Sleep 30\r\necho []",
+        );
+        let start = Instant::now();
+        let r = Board {
+            client: hold,
+            url: "https://board.example".to_owned(),
+        }
+        .run_within(&Call::Inbox, Duration::from_millis(200));
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(!r.ok, "{r:?}");
+        wait_readers();
+        // The client is killed at the limit; its `ping` child writes a line a
+        // second for 30 s, so the pipe never runs dry for long.
+        let flood = batch("flood", "ping -n 30 127.0.0.1");
+        let start = Instant::now();
+        let r = Board {
+            client: flood,
+            url: "https://board.example".to_owned(),
+        }
+        .run_within(&Call::Inbox, Duration::from_millis(200));
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(!r.ok, "{r:?}");
+        wait_readers();
     }
 }
