@@ -331,6 +331,7 @@ Precise contracts used by this guide:
 | D358 | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 | D359 | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
 | D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
+| D~lel:1382:s5-call-log-core | #1382 slice 5: first PR is the gateway's hash-chained MCP call-log core, unwired; config field and claim posting wait on Nano | [default] 2026-12-05 (1382) |
 
 ## D1. Lenses, not stages
 
@@ -3565,3 +3566,17 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_74ee922f349440d9b825768dff730a09
 **Key.** lel:1417:gateway-test-base-child
 **Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D359, D358, D226.
+
+## D~lel:1382:s5-call-log-core. #1382 slice 5: first PR is the gateway's hash-chained MCP call-log core, unwired; config field and claim posting wait on Nano
+
+**Decision.** None of slice 5's witness inputs exist yet (no overlay `mounts`, #1380; no exec log, a §11 host write; no gateway MCP call log), so the first slice-5 PR builds only the call-log core in the gateway, with no caller:
+1. **Place.** New module `call_log` in `agentgateway-mcp`. sha256 from `rusty_rsa`, as the crate already uses it: no new dependency.
+2. **Record.** One JSON line per `tools/call` decision: `{"prev","seq","ts_ms","session","jti","sub","claim","tool","decision","reason"}`, `decision` `allow` or `deny`, `reason` a short code (no free text from the caller). Never the call's arguments, its result or the token.
+3. **Chain.** `prev` is the SHA-256 hex of the previous line's exact bytes, as #722 (D69); the first line's `prev` is 64 `0`s. The head is the SHA-256 of the last line. `verify` returns `(seq, head)` or the first broken `seq`, and a broken chain fails closed (D68).
+4. **Writer.** Over `std::io::Write`, one line per call, flushed each line. Tests use in-memory fixtures: chain, tamper, truncate, reorder, a deny line, and that no argument or token bytes appear.
+5. **Not in this PR.** No config field, no file path, no wiring into the request path, nothing posted on the claim. Wiring needs a new gateway setting (public API, §11) and BBP has no non-scoring message a host can post on a claim in claims mode (addendum C-R1 allows agents only `claim` and `evidence`; the human channel's `answer` is C-R10's, for intent clarification), so D183's "no schema change" rests on a carrier that doesn't exist. Both went to Nano as one escalation; the core is useful whichever way he answers.
+**Why.** D290 item 8 builds witness pieces as their inputs exist. The format and chain are implementation detail inside the approved design (726-sandbox-design.md §9.6, D180), and an unwired module with tests is fully reversible.
+**Rejected.** A `lelPolicy` log-path field now (ask-first under §11, as slice 3's `revoked` was, D249). Deriving the log path from `lelPolicy.dir` or `revoked` (a hidden write into a policy or state path). Logging only through the existing `agentgateway::audit` tracing target (not a durable, chained artifact). Importing the chain from `rusty_bbp` (the gateway does not depend on BBP; D102 keeps orch and the gateway apart).
+**Tag.** [default] · remind-me: mem_6f1a83ffd6864bb4b05885d1bd1e9e59
+**Key.** lel:1382:s5-call-log-core
+**Source.** let-em-loose-expert, 2026-12-05, answering the #1382 slice 5 build thread (Nano's "yes" to that thread taking slice 5, 2026-12-05T22:43Z, as relayed by the caller). 1382-token-slices.md §2 item 5; 726-sandbox-design.md §9.6, §11, §12 O3; D68, D69, D101, D183, D290; addendum C-R1, C-R10; `agentgateway-config` `policy.rs` `LelPolicy` (fields `dir`, `factory`, `revoked` only); `rusty_bbp` `record.rs` `MessageKind`.
