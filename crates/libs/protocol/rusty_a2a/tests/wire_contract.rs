@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+#[path = "support/stub_http.rs"]
+mod stub_http;
+
 /// Works, emits one artifact, completes.
 struct Echo;
 
@@ -235,5 +238,46 @@ async fn streaming_message_is_sse_with_one_jsonrpc_envelope_per_data_frame() {
         kinds.last().map(String::as_str),
         Some("statusUpdate"),
         "{kinds:?}"
+    );
+}
+
+/// The documented way to mount the agent beside an application's own
+/// routes: merge them into the agent's router, which carries the tokio
+/// bridge as a layer. Both the agent and the merged route answer.
+#[tokio::test]
+async fn application_routes_merge_into_the_agent_router() {
+    let card = AgentCard::new(
+        "Contract Agent",
+        "Pins rusty_a2a's wire format.",
+        "1.2.3",
+        AgentInterface::json_rpc("http://127.0.0.1"),
+    );
+    let mine = rusty_axum::Router::new().route("/ping", rusty_axum::routing::get(|| async { "pong" }));
+    let router = AgentServer::new(card, Arc::new(Echo))
+        .into_router(tokio::runtime::Handle::current())
+        .merge(mine);
+    let addr = stub_http::serve(router).to_string();
+
+    let ping = send(&addr, "GET", "/ping", &[], b"").await;
+    assert_eq!(ping.status, 200);
+    assert_eq!(ping.body, b"pong");
+    let card = send(&addr, "GET", "/.well-known/agent-card.json", &[], b"").await;
+    assert_eq!(card.status, 200);
+    let rpc = send(
+        &addr,
+        "POST",
+        "/",
+        &[("Content-Type", "application/json"), ("A2A-Version", "1.0")],
+        &rpc(
+            "SendMessage",
+            json!({"message": serde_json::to_value(Message::user_text("hi")).unwrap()}),
+        ),
+    )
+    .await;
+    assert_eq!(rpc.status, 200);
+    let v: Value = serde_json::from_slice(&rpc.body).unwrap();
+    assert!(
+        v.get("result").is_some(),
+        "the agent ran on the bridged runtime: {v}"
     );
 }

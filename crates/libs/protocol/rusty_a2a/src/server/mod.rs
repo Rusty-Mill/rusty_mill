@@ -189,8 +189,9 @@ impl AgentServer {
     /// clients to be able to discover and choose between them (see
     /// [`crate::types::AgentInterface::json_rpc`] and
     /// [`crate::types::AgentInterface::http_json`]). Mount it yourself
-    /// (e.g. behind TLS termination, or merged with other routes) or call
-    /// [`AgentServer::serve`] for a zero-setup default. Shorthand for
+    /// (e.g. behind TLS termination, or with routes of your own merged into
+    /// it - see [`AgentServices::router`]) or call [`AgentServer::serve`]
+    /// for a zero-setup default. Shorthand for
     /// `self.build().router(app)`; see [`AgentServices::router`] for `app`.
     pub fn into_router(self, app: tokio::runtime::Handle) -> Router {
         self.build().router(app)
@@ -231,6 +232,12 @@ impl AgentServices {
     /// multi-threaded `tokio` runtime, which the agent runs on and which
     /// must keep running while the router serves. Every request is
     /// handled with it entered.
+    ///
+    /// That bridge is a layer on the returned router, and
+    /// `rusty_axum::Router::merge` refuses a router with layers. So merge
+    /// your own routes *into* this one, `services.router(app).merge(mine)`,
+    /// not the other way round. Your routes then run with `app` entered
+    /// too, which lets them use `tokio` and costs them nothing otherwise.
     pub fn router(&self, app: tokio::runtime::Handle) -> Router {
         router::build_router(self.engine.clone())
             .merge(rest::build_rest_router(self.engine.clone()))
