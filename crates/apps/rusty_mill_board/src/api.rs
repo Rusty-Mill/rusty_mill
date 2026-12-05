@@ -833,10 +833,11 @@ fn instant_ms(raw: &str, now_ms: i64) -> Result<i64, BoardError> {
         return Ok(ms);
     }
     // `YYYY-MM-DDTHH:MM:SS[.f…]Z`: the parser takes whole seconds; the fraction keeps its milliseconds.
+    // No dot means whole seconds; a dot needs at least one digit after it.
     if let Some((whole, frac)) = raw
         .strip_suffix('Z')
-        .and_then(|t| t.split_once('.').or(Some((t, ""))))
-        .filter(|(_, f)| f.bytes().all(|b| b.is_ascii_digit()))
+        .map(|t| t.split_once('.').unwrap_or((t, "0")))
+        .filter(|(_, f)| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
         && let Some(secs) = crate::github::epoch_secs(&format!("{whole}Z"))
     {
         let ms: i64 = format!("{frac:0<3}")[..3].parse().map_err(|_| BAD)?;
@@ -3437,6 +3438,7 @@ mod tests {
             "1x",
             "2026-13-01T00:00:00Z",
             "1970-01-01T00:00:10.xZ",
+            "1970-01-01T00:00:10.Z",
         ] {
             assert!(instant_ms(bad, now).is_err(), "{bad}");
         }
