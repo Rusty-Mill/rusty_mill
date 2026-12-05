@@ -15,6 +15,7 @@ fn binding() -> Binding {
         turn: Some(TurnId(42)),
         hidden: vec![],
         view: None,
+        claim: None,
     }
 }
 

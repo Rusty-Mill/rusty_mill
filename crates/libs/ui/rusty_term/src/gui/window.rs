@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use crate::sync::Mutex;
 use winit::application::ApplicationHandler;
 use winit::event::{
-    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    DeviceId, ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, PhysicalKey};
@@ -48,6 +48,7 @@ use super::confirm::{self, Answer, Confirm, ConfirmKey, Subject};
 use super::explorer_view::ExplorerUi;
 use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
+use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
 use super::lel_tab;
 use super::lel_ui::LelUi;
@@ -808,6 +809,14 @@ struct WindowState<'a> {
     /// An attached window's prefix (Ctrl-]) is armed: the next key is a
     /// layout command (gui-design F2, D49).
     armed: bool,
+    /// The user's key bindings, tried before the prefix (mux C43).
+    router: Option<Box<dyn KeyRouter>>,
+    /// The key presses held back for the sequence under way.
+    router_held: HeldKeys<PhysicalKey, (DeviceId, KeyEvent, ModifiersState)>,
+    /// Held presses are being handled as usual: the router stays out.
+    replaying: bool,
+    /// A shortcut is being recorded (gui-design D118).
+    recorder: Option<keymap::Recorder>,
     /// The prefix is armed and `m` came: the next key moves the focused
     /// float (the TUI's keys, mux D325).
     moving: bool,
@@ -1933,7 +1942,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::block),
             pressed: self.pressed.and_then(Hit::block),
         };
-        let armed = self.armed;
+        let armed = (self.armed, self.key_hint());
         let fade_inactive = self
             .config
             .dim_inactive_panes
@@ -1956,7 +1965,7 @@ impl WindowState<'_> {
                 zoomed,
                 float: p.float,
                 header: body.header(id, read_git_branch),
-                badge: number(id).filter(|_| armed),
+                badge: number(id).filter(|_| armed.0),
             })
             .collect();
         let hidden: Vec<u64> = ids
@@ -2006,7 +2015,7 @@ impl WindowState<'_> {
             hover: None,
             pressed: None,
         };
-        let armed = self.armed;
+        let armed = (self.armed, self.key_hint());
         let body = &mut self.body;
         let ended = body.ended().map(str::to_owned);
         if detached == 0 && body.banner().is_none() && ended.is_none() {
@@ -3640,6 +3649,8 @@ impl WindowState<'_> {
     /// Open the in-app settings page over the active tab, seeded from the live
     /// configuration. `Ctrl+,` and the dropdown's *Settings* entry route here.
     fn open_settings(&mut self) {
+        // Opening or closing the page ends a sequence under way (D119).
+        self.reset_keys();
         // Ctrl+, toggles: with the page already open, close (and save) it
         // instead of silently rebuilding it and losing the user's position.
         if matches!(self.overlay, Some(Overlay::Settings(_))) {
@@ -5113,11 +5124,13 @@ impl WindowState<'_> {
         let sync = self.tick_sync();
         let compact = self.tick_compact(now);
         let paced = self.tick_paced(now);
+        let record = self.tick_record(now);
         cursor
             .into_iter()
             .chain(sync)
             .chain(compact)
             .chain(paced)
+            .chain(record)
             .min()
     }
 
@@ -6229,6 +6242,11 @@ impl WindowState<'_> {
 
     /// Arm or disarm the prefix, redrawing the ribbon and badges.
     fn set_armed(&mut self, armed: bool) {
+        // A click, focus lost or a panel opening ends the prefix and a
+        // binding under way alike (gui-design D119).
+        if !armed {
+            self.reset_keys();
+        }
         if self.armed == armed {
             return;
         }
@@ -6236,6 +6254,225 @@ impl WindowState<'_> {
         self.moving &= armed;
         if let Some(window) = &self.window {
             window.request_redraw();
+        }
+    }
+
+    /// Drops the user's binding under way and the presses held for it.
+    /// What the ribbon shows of the keys: a recording, else the sequence under way.
+    fn key_hint(&self) -> Option<keymap::KeyHint> {
+        match &self.recorder {
+            Some(r) => Some(r.hint()),
+            None => self.router.as_ref().and_then(|r| r.hint()),
+        }
+    }
+
+    /// Start recording a shortcut: every key is taken until Enter, Esc or
+    /// 1.5 s of silence.
+    fn start_recording(&mut self) {
+        self.recorder = Some(keymap::Recorder::default());
+        self.show_notice(Some(super::source::Notice {
+            title: "Recording a shortcut".to_owned(),
+            detail: "Press the keys. Enter ends, Esc cancels.".to_owned(),
+        }));
+        self.redraw_window();
+    }
+
+    /// One key while recording; true when it was taken.
+    fn record_key(&mut self, event: &KeyEvent) -> bool {
+        if self.recorder.is_none() {
+            return false;
+        }
+        self.consumed_keys.consume(event.physical_key);
+        if keymap::is_modifier(&event.logical_key) {
+            return true;
+        }
+        match event.logical_key {
+            Key::Named(winit::keyboard::NamedKey::Escape) => self.end_recording(false),
+            Key::Named(winit::keyboard::NamedKey::Enter) => self.end_recording(true),
+            _ => {
+                let name = keymap::key_name(&event.logical_key, self.mods);
+                if let Some(r) = self.recorder.as_mut() {
+                    r.push(name, Instant::now());
+                }
+                self.redraw_window();
+            }
+        }
+        true
+    }
+
+    /// Leave recording; `keep` puts the sequence on the clipboard and says it.
+    fn end_recording(&mut self, keep: bool) {
+        let Some(r) = self.recorder.take() else {
+            return;
+        };
+        self.show_notice(None);
+        if keep && !r.is_empty() {
+            let copied = self
+                .clipboard
+                .as_mut()
+                .is_some_and(|cb| cb.set_text(r.snippet()).is_ok());
+            self.show_notice(Some(super::source::Notice {
+                title: format!("Recorded {}", r.sequence()),
+                detail: if copied {
+                    format!("Copied {} for the config's binds.", r.snippet())
+                } else {
+                    format!("Add {} to the config's binds.", r.snippet())
+                },
+            }));
+        }
+        self.redraw_window();
+    }
+
+    fn redraw_window(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The silence that ends a recording: the next wake deadline.
+    fn tick_record(&mut self, now: Instant) -> Option<Instant> {
+        let at = self.recorder.as_ref()?.deadline()?;
+        if now >= at {
+            self.end_recording(true);
+            return None;
+        }
+        Some(at)
+    }
+
+    fn reset_keys(&mut self) {
+        let held = !self.router_held.take().is_empty();
+        let active = self.router.as_mut().is_some_and(|r| {
+            let active = r.active();
+            r.reset();
+            active
+        });
+        if (held || active)
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+    }
+
+    /// The user's bindings before the built-in prefix (mux C43, gui-design
+    /// D119). Returns whether the press was taken. A press that ends no
+    /// binding is handled as usual, after the presses held for the
+    /// sequence it breaks.
+    fn route_key(&mut self, device_id: DeviceId, event: &KeyEvent) -> bool {
+        if self.replaying || self.armed || self.router.is_none() {
+            return false;
+        }
+        // Anything opened over the block ends a sequence under way, whoever
+        // opened it (gui-design D119).
+        if self.overlay.is_some()
+            || self.popover_open()
+            || self.palette.is_open()
+            || self.confirm.is_some()
+            || self.explorer.owns_keys()
+            || self.overview.is_open()
+            || self.lel.is_open()
+        {
+            self.reset_keys();
+            return false;
+        }
+        // A modifier alone neither starts nor breaks a sequence.
+        if keymap::is_modifier(&event.logical_key) {
+            return false;
+        }
+        // Whoever took a key's first press keeps its repeats: the child's
+        // run is never taken over by a binding, and a held shortcut key does
+        // not feed the sequence again.
+        if event.repeat {
+            return self.router_held.holds(&event.physical_key);
+        }
+        // These always keep their meaning: the prefix, the palette, the
+        // settings and copy/paste chords.
+        let guarded = matches!(
+            self.chord_action(event.physical_key),
+            Some(
+                Action::CommandPalette
+                    | Action::OpenSettings
+                    | Action::Copy
+                    | Action::CopyOrSend
+                    | Action::Paste
+            )
+        );
+        let active = self.router.as_ref().is_some_and(|r| r.active());
+        let prefix = prefix::is_prefix(&event.logical_key, event.physical_key, self.mods);
+        if guarded || (prefix && !active) {
+            return false;
+        }
+        let routed = match keymap::key_name(&event.logical_key, self.mods) {
+            Some(name) => self.router.as_mut().map(|r| r.feed(&name)),
+            None => active.then_some(Routed::Miss),
+        };
+        let Some(routed) = routed else {
+            return false;
+        };
+        let redraw = |window: &Option<Arc<Window>>| {
+            if let Some(window) = window {
+                window.request_redraw();
+            }
+        };
+        match routed {
+            Routed::Pending => {
+                self.router_held
+                    .down(event.physical_key, (device_id, event.clone(), self.mods));
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
+            Routed::Miss => {
+                let held = self.router_held.take();
+                if let Some(router) = self.router.as_mut() {
+                    router.reset();
+                }
+                redraw(&self.window);
+                if held.is_empty() {
+                    return false;
+                }
+                self.replaying = true;
+                // Each press goes back with the modifiers it was typed with.
+                let now = self.mods;
+                for (device_id, event, mods) in held {
+                    self.mods = mods;
+                    self.on_window_event(WindowEvent::KeyboardInput {
+                        device_id,
+                        event,
+                        is_synthetic: false,
+                    });
+                }
+                self.mods = now;
+                self.replaying = false;
+                false
+            }
+            Routed::Taken => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
+            Routed::Client(name) => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                match (prefix::client_command(&name), name.as_str()) {
+                    (Some(command), _) => {
+                        self.run_prefix(command);
+                    }
+                    (None, "find") => {
+                        self.exec_action(Action::Search);
+                    }
+                    // Not a command of the GUI: nothing, as an unknown prefix key.
+                    (None, _) => {}
+                }
+                true
+            }
+            Routed::Unsupported => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
         }
     }
 
@@ -6792,6 +7029,7 @@ impl WindowState<'_> {
             act(Cmd::NewWindow, "New window", online),
             act(Cmd::Switcher, "Open switcher", true),
             act(Cmd::Settings, "Settings", true),
+            act(Cmd::RecordShortcut, "Record a shortcut", true),
             act(
                 Cmd::ReloadConfig,
                 "Reload config",
@@ -6991,6 +7229,7 @@ impl WindowState<'_> {
             Id::Cmd(Cmd::Overview) => self.toggle_overview(),
             Id::Cmd(Cmd::Explorer) => self.toggle_explorer(),
             Id::Cmd(Cmd::Settings) => self.open_settings(),
+            Id::Cmd(Cmd::RecordShortcut) => self.start_recording(),
             Id::Cmd(Cmd::ReloadConfig) => self.reload_config(),
             Id::Cmd(Cmd::TakeOver) => {
                 if let Some(key) = focus {
@@ -7302,8 +7541,16 @@ impl WindowState<'_> {
                     window.request_redraw();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event, device_id, ..
+            } => {
                 if event.state != ElementState::Pressed {
+                    // A key whose press waits on a sequence waits with its release.
+                    let at = (device_id, event.clone(), self.mods);
+                    if !self.replaying && self.router_held.up(event.physical_key, at).is_ok() {
+                        self.consumed_keys.release(event.physical_key);
+                        return;
+                    }
                     let (app_cursor, kitty_flags, win32_input) = self
                         .pane()
                         .map(|p| {
@@ -7328,6 +7575,9 @@ impl WindowState<'_> {
                     {
                         self.write_child(&bytes);
                     }
+                    return;
+                }
+                if self.record_key(&event) {
                     return;
                 }
                 // The overview still hears the chord that toggles it and the
@@ -7401,6 +7651,10 @@ impl WindowState<'_> {
                 }
                 // Copy mode owns the keyboard while active.
                 if self.copy_mode_key(&event) {
+                    return;
+                }
+                // The user's key bindings come before the prefix (C43).
+                if self.route_key(device_id, &event) {
                     return;
                 }
                 // An attached window's prefix and the key after it never
@@ -7998,6 +8252,10 @@ impl<'a> App<'a> {
             told: None,
             pinch: 0.0,
             armed: false,
+            router: self.source.keymap(),
+            router_held: HeldKeys::default(),
+            replaying: false,
+            recorder: None,
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
@@ -8920,6 +9178,9 @@ fn notify(title: &str, body: &str) {
             "-Command",
             PS,
         ]);
+        // CREATE_NO_WINDOW: `rusty-mux-gui` has no console for a console
+        // program to share, so Windows would open one (D447).
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         c
     };
     #[cfg(target_os = "macos")]
