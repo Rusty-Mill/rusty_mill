@@ -58,6 +58,6 @@ fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("invalid --bind {:?}: {e}", args.bind))?;
     let listener = std::net::TcpListener::bind(addr)?;
     tracing::info!(%addr, db = %args.db.display(), "nexus-memory-hub listening");
-    serve(listener, state)?;
+    serve(listener, state, std::future::pending())?;
     Ok(())
 }

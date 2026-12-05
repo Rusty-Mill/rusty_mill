@@ -584,6 +584,11 @@ fn de(e: crate::db::MemoryDbError) -> String {
     format!("sync: db: {e}")
 }
 
+/// The hub crate's test-owned hub, for the tests below.
+#[cfg(test)]
+#[path = "../../nexus-memory-hub/tests/support/hub.rs"]
+mod test_hub;
+
 #[cfg(test)]
 mod tests {
     mod address_conformance {
@@ -607,17 +612,14 @@ mod tests {
     const SECRET: &str = "test-secret";
 
     /// Spin up a real in-memory hub on a loopback ephemeral port; returns
-    /// its base URL and its store (for direct seeding).
-    async fn spawn_hub() -> (String, HubStore) {
+    /// it (it derefs to its base URL) and its store (for direct seeding).
+    async fn spawn_hub() -> (super::test_hub::Hub, HubStore) {
         let store = HubStore::open_in_memory().unwrap();
         let state = AppState {
             store: store.clone(),
             secret: Arc::new(SECRET.to_string()),
         };
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || nexus_memory_hub::serve(listener, state).unwrap());
-        (format!("http://{addr}"), store)
+        (super::test_hub::start(state), store)
     }
 
     #[tokio::test]
@@ -731,7 +733,7 @@ mod tests {
         let db = MemoryDb::open_in_memory().unwrap();
         let err = sync(
             db,
-            &json!({ "hub_url": hub_url, "secret": SECRET, "node_id": "n" }),
+            &json!({ "hub_url": &*hub_url, "secret": SECRET, "node_id": "n" }),
         )
         .await
         .unwrap_err();
@@ -747,7 +749,7 @@ mod tests {
         let result = sync(
             db,
             &json!({
-                "hub_url": hub_url,
+                "hub_url": &*hub_url,
                 "secret": SECRET,
                 "node_id": "n",
                 "allow_private_hub": true,
@@ -779,7 +781,7 @@ mod tests {
         let err = sync(
             db,
             &json!({
-                "hub_url": hub_url,
+                "hub_url": &*hub_url,
                 "secret": SECRET,
                 "node_id": "n",
                 "allow_private_hub": true,
@@ -815,7 +817,7 @@ mod tests {
             .unwrap();
         let db = MemoryDb::open_in_memory().unwrap();
         let args = json!({
-            "hub_url": hub_url,
+            "hub_url": &*hub_url,
             "secret": SECRET,
             "node_id": "n",
             "allow_private_hub": true,

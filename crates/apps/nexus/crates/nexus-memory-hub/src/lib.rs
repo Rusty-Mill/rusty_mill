@@ -25,12 +25,12 @@
 
 use std::sync::Arc;
 
-use rusty_axum::routing::{get, post};
-use rusty_axum::{HeaderMap, Json, Query, Router, ServeOptions, State, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::params;
+use rusty_axum::routing::{get, post};
+use rusty_axum::{HeaderMap, Json, Query, Router, ServeOptions, State, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -411,26 +411,42 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Serve the hub over `listener` on a two-worker `rusty_tokio` runtime of its own,
-/// blocking the calling thread for as long as the server runs. A thin wrapper
-/// over [`router`] + `rusty_axum::serve`, so embedders and tests need neither:
-/// run it on a thread of its own (`std::thread::spawn`) to keep going.
+/// How long a stopping hub waits for requests in flight, and then its runtime
+/// for its tasks.
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Serve the hub over `listener` on a two-worker `rusty_tokio` runtime of its
+/// own until `shutdown` completes, blocking the calling thread meanwhile. A thin
+/// wrapper over [`router`] + `rusty_axum::serve`, so embedders and tests need
+/// neither: run it on a thread of its own (`std::thread::spawn`) to keep going.
+///
+/// Once `shutdown` completes, the hub stops accepting, waits up to five seconds
+/// for the requests in flight and five more for its runtime, then returns: a
+/// caller that joins its thread is never held longer than that.
 ///
 /// # Errors
 /// The runtime could not start, or the listener could not be registered with
 /// it.
-pub fn serve(listener: std::net::TcpListener, state: AppState) -> std::io::Result<()> {
+pub fn serve(
+    listener: std::net::TcpListener,
+    state: AppState,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> std::io::Result<()> {
     let runtime = rusty_tokio::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("nexus-memory-hub")
         .build()?;
-    runtime.block_on(async move {
+    let served = runtime.block_on(async move {
         let listener = rusty_tokio::io::TcpListener::from_std(listener)?;
-        rusty_axum::serve(listener, None, ServeOptions::default(), router(state))?
-            .shutdown_on(std::future::pending())
-            .await;
+        let server = rusty_axum::serve(listener, None, ServeOptions::default(), router(state))?;
+        shutdown.await;
+        // A request still running after the grace period is abandoned with the
+        // runtime below.
+        let _ = rusty_tokio::time::timeout(STOP_GRACE, server.shutdown()).await;
         Ok(())
-    })
+    });
+    runtime.shutdown_timeout(STOP_GRACE);
+    served
 }
 
 /// Constant-time byte-equality so token checks don't leak length-prefix timing.

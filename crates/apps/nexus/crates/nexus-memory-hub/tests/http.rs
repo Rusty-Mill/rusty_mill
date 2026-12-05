@@ -7,17 +7,17 @@ use std::sync::Arc;
 use nexus_memory_hub::{AppState, HubStore};
 use serde_json::{json, Value};
 
-/// Bind the hub on an OS-assigned port and return its base URL + the secret.
-async fn spawn_hub() -> (String, &'static str) {
+#[path = "support/hub.rs"]
+mod hub;
+
+/// Bind the hub on an OS-assigned port and return it (its base URL) + the secret.
+async fn spawn_hub() -> (hub::Hub, &'static str) {
     let secret = "test-secret";
     let state = AppState {
         store: HubStore::open_in_memory().expect("store"),
         secret: Arc::new(secret.to_string()),
     };
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    std::thread::spawn(move || nexus_memory_hub::serve(listener, state).expect("serve"));
-    (format!("http://{addr}"), secret)
+    (hub::start(state), secret)
 }
 
 #[tokio::test]

@@ -16,20 +16,21 @@ use nexus_memory_hub::{AppState, HubStore};
 use nexus_plugins::CorePlugin;
 use serde_json::{json, Value};
 
+#[path = "../../nexus-memory-hub/tests/support/hub.rs"]
+mod hub;
+
 const SECRET: &str = "refusal-secret";
 const NODE: &str = "node-a";
 
-/// An in-memory hub on an ephemeral port: its base URL and its store.
-async fn spawn_hub() -> (String, HubStore) {
+/// An in-memory hub on an ephemeral port (it derefs to its base URL) and its
+/// store.
+async fn spawn_hub() -> (hub::Hub, HubStore) {
     let store = HubStore::open_in_memory().expect("hub store");
     let state = AppState {
         store: store.clone(),
         secret: Arc::new(SECRET.to_string()),
     };
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    std::thread::spawn(move || nexus_memory_hub::serve(listener, state).expect("serve"));
-    (format!("http://{addr}"), store)
+    (hub::start(state), store)
 }
 
 async fn run_sync(db: &MemoryDb, hub: &str) -> Value {
