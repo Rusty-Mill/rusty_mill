@@ -162,7 +162,9 @@ impl Pair {
     /// Takes the keyboard `bytes`: text, Backspace, Enter, a lone Esc.
     /// A yes needs the whole consent text shown in a pane of `cols` x `rows`.
     pub fn keys(&mut self, bytes: &[u8], cols: usize, rows: usize) -> Step {
-        if bytes == b"\x1b" || bytes == b"\x03" {
+        // Ctrl-C cancels wherever it falls in a read; a lone Esc does (an Esc
+        // with more bytes is a terminal sequence, such as an arrow key).
+        if bytes == b"\x1b" || bytes.contains(&0x03) {
             return Step::Leave;
         }
         match &mut self.stage {

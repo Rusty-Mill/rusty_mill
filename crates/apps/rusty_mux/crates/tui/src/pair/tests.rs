@@ -196,3 +196,18 @@ fn wrap_never_cuts_a_word_or_a_wide_character() {
         }
     }
 }
+
+#[test]
+fn ctrl_c_cancels_even_inside_a_batched_read_and_drops_the_rest() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    assert_eq!(
+        pair.keys(b"ts:carol@example.com\x03\r", 100, 20),
+        Step::Leave
+    );
+    let mut pair = Pair::open(&Ok(settings("true")));
+    typed(&mut pair, "ts:carol@example.com\r");
+    assert_eq!(pair.keys(b"y\x03", 100, 20), Step::Leave);
+    // An arrow key (Esc plus more) is not a cancel.
+    let mut pair = Pair::open(&Ok(settings("true")));
+    assert_eq!(pair.keys(b"\x1b[A", 100, 20), Step::Open);
+}
