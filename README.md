@@ -96,7 +96,6 @@ repository's cloud session capture hook.
 | [`rusty_tokio`](crates/libs/async/rusty_tokio) | `crates/libs/async/rusty_tokio` | Hand-rolled, from-scratch async runtime: work-stealing scheduler, epoll/io_uring reactor, timers, async sync primitives |
 | [`rusty_tokio-macros`](crates/libs/async/rusty_tokio/rusty_tokio-macros) | `crates/libs/async/rusty_tokio/rusty_tokio-macros` | `rusty_tokio`'s `#[main]`/`#[test]` proc-macro attributes |
 | [`rusty_libc`](crates/foundation/rusty_libc) | `crates/foundation/rusty_libc` | `no_std`, zero-dependency, Linux-only raw-syscall replacement for the `libc` crate |
-| [`rusty_ibm_acp`](crates/libs/protocol/rusty_ibm_acp) | `crates/libs/protocol/rusty_ibm_acp` | IBM/BeeAI Agent Communication Protocol (ACP) v0.2.0 (not Zed's Agent Client Protocol): protocol types, an HTTP client, and a server framework for hosting agents |
 | [`rusty_tls`](crates/libs/net/rusty_tls) | `crates/libs/net/rusty_tls` | A `rustls`-based TLS library, with an optional `rusty_tokio`-backed async stream and an experimental hand-rolled record-layer engine |
 | [`rusty_serde`](crates/foundation/rusty_serde/rusty_serde) | `crates/foundation/rusty_serde/rusty_serde` | Hand-rolled, dependency-free `Serialize`/`Deserialize` data model plus JSON and RON-inspired formats |
 | [`rusty_serde_derive`](crates/foundation/rusty_serde/rusty_serde_derive) | `crates/foundation/rusty_serde/rusty_serde_derive` | `rusty_serde`'s `#[derive(Serialize, Deserialize)]` proc-macro, hand-written directly on `proc_macro` (no `syn`/`quote`) |
