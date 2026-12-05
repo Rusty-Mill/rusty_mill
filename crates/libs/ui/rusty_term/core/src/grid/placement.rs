@@ -17,6 +17,9 @@ use crate::checkpoint::{Error, Result, Writer, fields};
 /// The most placements a grid keeps; the oldest is dropped first.
 pub const MAX_PLACEMENTS: usize = 64;
 
+/// The most stubs a checkpoint may carry: the store holds at most 16 images.
+const MAX_STUBS: usize = 16;
+
 /// A stored Kitty image placed on the grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
@@ -30,6 +33,22 @@ pub struct Placement {
     pub cols: usize,
     pub rows: usize,
 }
+
+/// A stored image known by shape only: what a pixel-free checkpoint carries
+/// in place of the store (C53 S2b, D463). The client fetches its pixels and
+/// hands them to [`Grid::fill_image`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageStub {
+    pub id: u32,
+    pub w: usize,
+    pub h: usize,
+    /// Frames the full image has; a fetch yields the current one only.
+    pub frames: usize,
+}
+fields!(ImageStub, [id, w, h, frames]);
+
+/// The most pixels one image may claim, the store's own cap.
+const STUB_PIXELS_MAX: usize = 16 * 1024 * 1024;
 
 /// A placement as checkpointed: `top` is the top row relative to the live
 /// screen's first row.
@@ -85,7 +104,7 @@ impl Grid {
         cols: usize,
         rows: usize,
     ) {
-        if !self.kitty_images.iter().any(|i| i.id == image) || cols == 0 || rows == 0 {
+        if !self.knows_image(image) || cols == 0 || rows == 0 {
             return;
         }
         if self.placements.len() >= MAX_PLACEMENTS {
@@ -106,9 +125,11 @@ impl Grid {
     pub(super) fn prune_placements(&mut self) {
         let oldest = self.total_scrolled.saturating_sub(self.scrollback.len());
         let before = self.placements.len();
-        let store = &self.kitty_images;
-        self.placements
-            .retain(|p| p.serial + p.rows > oldest && store.iter().any(|i| i.id == p.image));
+        let (store, stubs) = (&self.kitty_images, &self.image_stubs);
+        self.placements.retain(|p| {
+            p.serial + p.rows > oldest
+                && (store.iter().any(|i| i.id == p.image) || stubs.iter().any(|i| i.id == p.image))
+        });
         if self.placements.len() != before {
             self.touch_images();
         }
@@ -206,6 +227,98 @@ impl Grid {
         Ok(())
     }
 
+    /// Whether `id` is in the store or known by shape.
+    fn knows_image(&self, id: u32) -> bool {
+        self.kitty_images.iter().any(|i| i.id == id) || self.image_stubs.iter().any(|i| i.id == id)
+    }
+
+    /// Images known by shape whose pixels have not arrived.
+    pub fn image_stubs(&self) -> &[ImageStub] {
+        &self.image_stubs
+    }
+
+    /// Hand over the fetched pixels of stub `id` (row-major `w` x `h`, `None`
+    /// transparent). Returns whether it was a stub of that shape; a wrong
+    /// size or an unknown id changes nothing.
+    pub fn fill_image(&mut self, id: u32, w: usize, h: usize, pixels: Vec<Option<u32>>) -> bool {
+        let Some(at) = self.image_stubs.iter().position(|s| s.id == id) else {
+            return false;
+        };
+        if (self.image_stubs[at].w, self.image_stubs[at].h) != (w, h) || pixels.len() != w * h {
+            return false;
+        }
+        self.image_stubs.remove(at);
+        self.kitty_images.push(super::KittyImage {
+            id,
+            w,
+            h,
+            frames: vec![super::KittyFrame {
+                pixels: pixels.into(),
+                gap_ms: 0,
+            }],
+            current: 0,
+            playing: false,
+            last_advance: None,
+        });
+        #[cfg(any(test, feature = "gui"))]
+        self.rebuild_overlays();
+        self.touch_images();
+        true
+    }
+
+    /// The trailing section of a pixel-free checkpoint: the placements (even
+    /// none) and then the store's shapes. Nothing when there is neither.
+    pub(crate) fn write_lazy_images(&self, w: &mut Writer) -> Result<()> {
+        if self.placements.is_empty() && self.kitty_images.is_empty() {
+            return Ok(());
+        }
+        if self.placements.is_empty() {
+            crate::checkpoint::Wire::write(&Vec::<WirePlacement>::new(), w)?;
+        } else {
+            self.write_placements(w)?;
+        }
+        let stubs: Vec<ImageStub> = self
+            .kitty_images
+            .iter()
+            .map(|i| ImageStub {
+                id: i.id,
+                w: i.w,
+                h: i.h,
+                frames: i.frames.len(),
+            })
+            .collect();
+        crate::checkpoint::Wire::write(&stubs, w)
+    }
+
+    /// Read the shapes after the placements. Hostile input is refused: more
+    /// than the store holds, an empty or oversized image, or a repeated id.
+    pub(crate) fn read_image_stubs(&mut self, r: &mut crate::checkpoint::Reader<'_>) -> Result<()> {
+        let n: usize = crate::checkpoint::Wire::read(r)?;
+        if n > MAX_STUBS {
+            return Err(Error("image stub count"));
+        }
+        let mut stubs: Vec<ImageStub> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let stub = <ImageStub as crate::checkpoint::Wire>::read(r)?;
+            let bad = stub.frames == 0
+                || stub.w == 0
+                || stub.h == 0
+                || stub
+                    .w
+                    .checked_mul(stub.h)
+                    .is_none_or(|px| px > STUB_PIXELS_MAX)
+                || stubs.iter().any(|s| s.id == stub.id)
+                || self.kitty_images.iter().any(|i| i.id == stub.id);
+            if bad {
+                return Err(Error("image stub"));
+            }
+            stubs.push(stub);
+        }
+        self.image_stubs = stubs;
+        self.touch_images();
+        Ok(())
+    }
+
     /// Rebuild the pixel overlays ([`super::GridImage`]) of a freshly decoded
     /// grid from its placements and store (C53 S3). A checkpoint carries
     /// both but not the overlays, so images placed before an attach would
@@ -251,7 +364,7 @@ impl Grid {
                     || p.col.saturating_add(p.cols) > self.cols
                     || p.serial.saturating_add(p.rows)
                         > self.total_scrolled.saturating_add(self.rows)
-                    || !self.kitty_images.iter().any(|i| i.id == p.image)
+                    || !self.knows_image(p.image)
             });
         if bad {
             return Err(Error("placement bounds"));
@@ -262,6 +375,7 @@ impl Grid {
 
 #[cfg(test)]
 mod tests {
+    use super::WirePlacement;
     use crate::{AnsiParser, Grid, checkpoint};
 
     /// `a=T` of a 1x2 image with id 7 at the cursor, 4 cells wide, then `X`.
@@ -325,6 +439,119 @@ mod tests {
         let bytes = checkpoint::encode_with_images(&g, &p).unwrap();
         let (back, _) = checkpoint::decode(&bytes).unwrap();
         assert!(back.images().is_empty());
+    }
+
+    fn lazy(g: &Grid, p: &AnsiParser) -> Grid {
+        checkpoint::decode(&checkpoint::encode_lazy(g, p).unwrap())
+            .unwrap()
+            .0
+    }
+
+    /// `encode_with_images` bytes plus a hand-written stub list.
+    fn with_stubs(g: &Grid, p: &AnsiParser, stubs: &[super::ImageStub]) -> Vec<u8> {
+        let mut bytes = checkpoint::encode_with_images(g, p).unwrap();
+        let mut w = crate::checkpoint::Writer::new(1 << 20, None);
+        if g.placements().is_empty() {
+            // The placements list comes first, even when empty.
+            crate::checkpoint::Wire::write(&Vec::<WirePlacement>::new(), &mut w).unwrap();
+        }
+        crate::checkpoint::Wire::write(&stubs.to_vec(), &mut w).unwrap();
+        bytes.extend_from_slice(&w.bytes);
+        bytes
+    }
+
+    #[test]
+    fn a_lazy_checkpoint_carries_shapes_and_placements_not_pixels() {
+        let (mut g, p) = fed(20, 10, PLACE);
+        g.kitty_store(9, 512, 512, vec![Some(7); 512 * 512]);
+        let full = checkpoint::encode_with_images(&g, &p).unwrap();
+        let small = checkpoint::encode_lazy(&g, &p).unwrap();
+        assert!(
+            small.len() * 50 < full.len(),
+            "{} vs {}",
+            small.len(),
+            full.len()
+        );
+        let back = lazy(&g, &p);
+        assert_eq!(back.placements(), g.placements());
+        assert!(back.kitty_images.is_empty());
+        let ids: Vec<_> = back
+            .image_stubs()
+            .iter()
+            .map(|s| (s.id, s.w, s.h))
+            .collect();
+        assert_eq!(ids, [(7, 1, 2), (9, 512, 512)]);
+        assert!(
+            back.images().is_empty(),
+            "nothing to draw until pixels arrive"
+        );
+    }
+
+    #[test]
+    fn filling_a_stub_draws_the_placement() {
+        let (g, p) = fed(20, 10, PLACE);
+        let mut back = lazy(&g, &p);
+        assert!(!back.fill_image(7, 1, 3, vec![None; 3]), "wrong shape");
+        assert!(!back.fill_image(8, 1, 2, vec![None; 2]), "unknown id");
+        assert!(back.fill_image(7, 1, 2, vec![Some(1), Some(2)]));
+        assert!(back.image_stubs().is_empty());
+        assert_eq!(back.images().len(), 1);
+        assert!(!back.fill_image(7, 1, 2, vec![None; 2]), "already filled");
+    }
+
+    #[test]
+    fn a_lazy_placement_survives_scrolling_and_a_grid_without_images_is_plain() {
+        let (g, p) = fed(20, 5, PLACE);
+        let mut back = lazy(&g, &p);
+        back.set_scrollback_max(8);
+        let mut q = AnsiParser::new();
+        q.advance(&mut back, b"\r\n\r\n\r\n");
+        assert_eq!(back.placements().len(), 1, "a stub keeps its placement");
+        let (plain, pp) = fed(20, 5, b"text");
+        assert_eq!(
+            checkpoint::encode_lazy(&plain, &pp).unwrap(),
+            checkpoint::encode(&plain, &pp).unwrap()
+        );
+    }
+
+    #[test]
+    fn hostile_stub_lists_are_refused() {
+        use super::ImageStub as S;
+        let ok = S {
+            id: 7,
+            w: 1,
+            h: 2,
+            frames: 1,
+        };
+        let (g, p) = fed(20, 10, b"x");
+        let refused = |stubs: &[S]| checkpoint::decode(&with_stubs(&g, &p, stubs)).is_err();
+        assert!(!refused(&[ok]));
+        assert!(refused(&[ok, ok]), "repeated id");
+        assert!(refused(&[S { frames: 0, ..ok }]));
+        assert!(refused(&[S { w: 0, ..ok }]));
+        assert!(
+            refused(&[S {
+                w: 1 << 20,
+                h: 1 << 20,
+                ..ok
+            }]),
+            "over the pixel cap"
+        );
+        assert!(
+            refused(&[S {
+                w: usize::MAX,
+                h: 2,
+                ..ok
+            }]),
+            "overflow"
+        );
+        let many: Vec<S> = (0..17).map(|id| S { id, ..ok }).collect();
+        assert!(refused(&many), "more than the store holds");
+        let (full, fp) = fed(20, 10, PLACE);
+        assert!(
+            checkpoint::decode(&with_stubs(&full, &fp, &[ok])).is_err(),
+            "a stub for an image already in the store"
+        );
     }
 
     #[test]

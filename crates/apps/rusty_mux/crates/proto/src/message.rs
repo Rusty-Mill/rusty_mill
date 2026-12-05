@@ -790,6 +790,10 @@ pub enum Message {
         /// The client's package version, for the server's log and floor
         /// (C36); `None` from an older client.
         version: Option<String>,
+        /// With [`Features::IMAGES`]: attach checkpoints without image
+        /// pixels, which the client fetches with `terminal.blob-read`
+        /// (C53 S2b). An older server ignores it and the Welcome says so.
+        lazy_images: bool,
     },
     CreateSession {
         req: u64,
@@ -1219,6 +1223,9 @@ pub enum Message {
         /// server lacks features it asked for (C36); `None` from an older
         /// server.
         version: Option<String>,
+        /// The server will send this client pixel-free image checkpoints
+        /// (asked for in the Hello with [`Features::IMAGES`] granted).
+        lazy_images: bool,
     },
     /// The request succeeded; `created` is the new entity's id, if it made one.
     Done {
@@ -1464,6 +1471,9 @@ const CARD: u32 = 74;
 const FORWARD: u32 = 75;
 /// A client action's name, or the names a client lists, joined by `\n` (C44).
 const ACTION: u32 = 79;
+/// A Hello's ask, and a Welcome's grant, of pixel-free image attaches: 1, or
+/// absent (C53 S2b, D463). An older peer ignores the field.
+const LAZY_IMAGES: u32 = 80;
 /// Bytes of credit a [`Message::ForwardAck`] gives back.
 const CREDIT: u32 = 76;
 /// An archive record's id (C84).
@@ -1475,7 +1485,7 @@ const FLOATS: u32 = 67;
 /// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
 const TOP: u32 = 68;
 // IDs 1..=ACTION are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = ACTION as usize;
+pub(crate) const FIELD_COUNT: usize = LAZY_IMAGES as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1564,8 +1574,12 @@ impl Message {
                 resume,
                 takeover,
                 version,
+                lazy_images,
             } => {
                 put_cursor(out.varint(FEATURES, features.bits()), *resume);
+                if *lazy_images {
+                    out.varint(LAZY_IMAGES, 1);
+                }
                 if let Some(Takeover { client, token }) = takeover {
                     out.uuid(CLIENT, client.uuid()).uuid(TOKEN, *token);
                 }
@@ -1954,10 +1968,14 @@ impl Message {
                 cursor,
                 token,
                 version,
+                lazy_images,
             } => {
                 let out = out
                     .varint(FEATURES, features.bits())
                     .uuid(CLIENT, client.uuid());
+                if *lazy_images {
+                    out.varint(LAZY_IMAGES, 1);
+                }
                 if let Some(token) = token {
                     out.uuid(TOKEN, *token);
                 }
@@ -2052,6 +2070,7 @@ impl Message {
                 resume: get_cursor(&f)?,
                 takeover: get_takeover(&f)?,
                 version: f.opt(VERSION, In::bytes)?.and_then(version_text),
+                lazy_images: f.opt(LAZY_IMAGES, In::varint)? == Some(1),
             },
             ty::CREATE_SESSION => M::CreateSession {
                 req: f.varint(REQ)?,
@@ -2367,6 +2386,7 @@ impl Message {
                 cursor: get_cursor(&f)?,
                 token: f.opt(TOKEN, In::uuid)?,
                 version: f.opt(VERSION, In::bytes)?.and_then(version_text),
+                lazy_images: f.opt(LAZY_IMAGES, In::varint)? == Some(1),
             },
             ty::DONE => M::Done {
                 req: f.varint(REQ)?,

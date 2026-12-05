@@ -929,6 +929,7 @@ mod client {
         let classic = Size::new(80, 24).map_err(|e| e.to_string())?;
         let area = window_size(&term, classic);
         conn.send(&Message::Hello {
+            lazy_images: false,
             version: Some(rusty_mux_proto::VERSION.into()),
             features: FLOATING,
             resume: None,
@@ -4110,6 +4111,7 @@ mod client {
             let mut conn = Conn::new(stream);
             assert!(matches!(conn.recv().expect("hello"), Message::Hello { .. }));
             conn.send(&Message::Welcome {
+                lazy_images: false,
                 version: None,
                 features: CONTROL.union(PANE),
                 client: taken.client,

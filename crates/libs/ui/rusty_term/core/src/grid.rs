@@ -27,7 +27,7 @@ mod stamp_tests;
 #[cfg(test)]
 mod trim_tests;
 pub(crate) use placement::Footprint;
-pub use placement::{MAX_PLACEMENTS, Placement};
+pub use placement::{ImageStub, MAX_PLACEMENTS, Placement};
 pub use snapshot::SnapshotError;
 mod find;
 #[cfg(any(test, feature = "gui"))]
@@ -760,6 +760,8 @@ pub struct Grid {
     /// which cells, anchored by serial. Bounded by [`MAX_PLACEMENTS`]; carried
     /// by the checkpoint's optional trailing section. See [`Placement`].
     pub(crate) placements: Vec<Placement>,
+    /// Stored images known by shape only, awaiting their pixels (C53 S2b).
+    pub(crate) image_stubs: Vec<ImageStub>,
     /// [`Grid::stamp`] taken when the stored images or placements last
     /// changed (see [`Grid::image_stamp`]).
     image_stamp: u64,
@@ -1531,6 +1533,7 @@ impl Grid {
             search: None,
             total_scrolled: 0,
             placements: Vec::new(),
+            image_stubs: Vec::new(),
             image_stamp: 0,
             #[cfg(any(test, feature = "gui"))]
             images: Vec::new(),
@@ -6016,7 +6019,11 @@ impl Grid {
         crate::checkpoint::Wire::write(&self.bracketed_paste, w)?;
         crate::checkpoint::Wire::write(&self.app_cursor_keys, w)?;
         crate::checkpoint::Wire::write(&self.alt_scroll, w)?;
-        crate::checkpoint::Wire::write(&self.kitty_images, w)?;
+        if w.lazy_images {
+            crate::checkpoint::Wire::write(&Vec::<KittyImage>::new(), w)?;
+        } else {
+            crate::checkpoint::Wire::write(&self.kitty_images, w)?;
+        }
         crate::checkpoint::Wire::write(&self.next_anim_id, w)?;
         crate::checkpoint::Wire::write(&self.kitty_virtual, w)?;
         crate::checkpoint::Wire::write(&self.progress, w)?;

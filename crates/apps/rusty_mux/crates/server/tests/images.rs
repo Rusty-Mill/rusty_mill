@@ -51,6 +51,64 @@ fn placements_ride_with_background_history_too() {
     assert_eq!(asked.placements(block), 1);
 }
 
+#[test]
+fn a_lazy_client_gets_shapes_and_placements_without_pixels() {
+    let path = start_server();
+    let mut a = Client::connect(&path);
+    let block = block_for(&mut a);
+    a.input(block, DRAW);
+    a.wait_for(block, "DRAWN2");
+
+    let features = Features::CHECKPOINT_V6.union(Features::IMAGES);
+    let mut full = Client::connect_with(&path, features, None);
+    assert!(!full.lazy_images);
+    full.request(|req| Message::Attach { req, block });
+    full.wait_ready(block);
+    assert_eq!(full.image_store(block), (1, 0));
+
+    let mut lazy = Client::connect_lazy(&path, features);
+    assert!(lazy.lazy_images, "granted with IMAGES");
+    lazy.request(|req| Message::Attach { req, block });
+    lazy.wait_ready(block);
+    assert_eq!(lazy.image_store(block), (0, 1));
+    assert_eq!(lazy.placements(block), 1);
+    assert_eq!(lazy.text(block), full.text(block), "same cells");
+}
+
+#[test]
+fn a_lazy_ask_without_images_is_not_granted_and_changes_nothing() {
+    let path = start_server();
+    let mut a = Client::connect(&path);
+    let block = block_for(&mut a);
+    a.input(block, DRAW);
+    a.wait_for(block, "DRAWN2");
+
+    let mut asked = Client::connect_lazy(&path, Features::CHECKPOINT_V6);
+    assert!(!asked.lazy_images);
+    asked.request(|req| Message::Attach { req, block });
+    asked.wait_ready(block);
+    // Not granted: the plain checkpoint it always got, store and all.
+    assert_eq!(asked.image_store(block), (1, 0));
+    assert_eq!(asked.placements(block), 0);
+}
+
+#[test]
+fn a_lazy_client_with_background_history_decodes_too() {
+    let path = start_server();
+    let mut a = Client::connect(&path);
+    let block = block_for(&mut a);
+    a.input(block, DRAW);
+    a.wait_for(block, "DRAWN2");
+
+    let features = Features::CHECKPOINT_V6
+        .union(Features::BACKGROUND_HISTORY)
+        .union(Features::IMAGES);
+    let mut lazy = Client::connect_lazy(&path, features);
+    lazy.request(|req| Message::Attach { req, block });
+    lazy.wait_ready(block);
+    assert_eq!(lazy.image_store(block), (0, 1));
+}
+
 use rusty_mux_core::BlockId;
 use rusty_mux_proto::schema::Value;
 

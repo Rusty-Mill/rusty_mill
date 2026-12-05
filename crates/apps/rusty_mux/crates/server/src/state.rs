@@ -559,6 +559,8 @@ pub(crate) struct State {
     blocks: HashMap<BlockId, BlockRt>,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
+    /// Clients sent checkpoints without image pixels (C53 S2b, D463).
+    lazy_images: std::collections::HashSet<ClientId>,
     /// Polls since the listening ports were last read, below [`PORTS_EVERY`].
     ports_tick: u8,
     /// The open port forwards (C81).
@@ -663,6 +665,7 @@ impl State {
             blocks: HashMap::new(),
             clients: HashMap::new(),
             features: HashMap::new(),
+            lazy_images: std::collections::HashSet::new(),
             ports_tick: 0,
             forwards: Forwards::default(),
             reads: HashMap::new(),
@@ -970,6 +973,7 @@ impl State {
     /// client instead: its id, name, attachment and lease stay, and
     /// replacing its outbox closes the old connection. Either way the
     /// client is now reached by `transport`.
+    #[cfg(test)]
     pub(crate) fn connect(
         &mut self,
         outbox: Outbox,
@@ -979,7 +983,27 @@ impl State {
         resume: Option<Cursor>,
         takeover: Option<Takeover>,
     ) -> ClientId {
+        self.connect_with(
+            outbox, principal, transport, theirs, resume, takeover, false,
+        )
+    }
+
+    /// [`Self::connect`] for a client that may also ask for pixel-free image
+    /// checkpoints (`lazy_images`, C53 S2b): granted only with
+    /// [`Features::IMAGES`], and the Welcome says so.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with(
+        &mut self,
+        outbox: Outbox,
+        principal: Principal,
+        transport: Transport,
+        theirs: Features,
+        resume: Option<Cursor>,
+        takeover: Option<Takeover>,
+        lazy_images: bool,
+    ) -> ClientId {
         let features = theirs.intersection(self.offered());
+        let lazy_images = lazy_images && features.contains(Features::IMAGES);
         let who = principal.clone();
         // A takeover must not get a screen its time has run out on (C14).
         self.mux.expire_grants(now_ms());
@@ -1002,6 +1026,11 @@ impl State {
         let released = self.stale.remove(&client).flatten();
         self.clients.insert(client, outbox);
         self.features.insert(client, features);
+        if lazy_images {
+            self.lazy_images.insert(client);
+        } else {
+            self.lazy_images.remove(&client);
+        }
         let token = features.contains(Features::TAKEOVER).then(Uuid::new_v4);
         // Presenting a valid token proves the client holds it, so it stays
         // good until the new one is proven; the token before it retires.
@@ -1019,6 +1048,7 @@ impl State {
         self.send(
             client,
             &Message::Welcome {
+                lazy_images,
                 features,
                 client,
                 cursor,
@@ -1278,6 +1308,7 @@ impl State {
             return;
         }
         self.features.remove(&client);
+        self.lazy_images.remove(&client);
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
@@ -4071,7 +4102,15 @@ impl State {
         }
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
+        let lazy = images && self.lazy_images.contains(&client);
         let encoded = match (split, images) {
+            (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) if lazy => rusty_term_core::checkpoint::encode_lazy(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
             (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
