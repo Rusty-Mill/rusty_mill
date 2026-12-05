@@ -148,12 +148,14 @@ impl<W: Write> CallLog<W> {
                 "call log poisoned by an earlier write error",
             ));
         }
+        // Raw field bytes are a lower bound on the escaped line, so this
+        // refuses a hopeless record before escaping can multiply it.
+        if raw_len(record) > MAX_LINE {
+            return Err(too_long());
+        }
         let line = encode(&self.head, record)?;
         if line.len() > MAX_LINE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("call-log line over {MAX_LINE} bytes"),
-            ));
+            return Err(too_long());
         }
         let written = self
             .out
@@ -170,6 +172,23 @@ impl<W: Write> CallLog<W> {
         };
         Ok(())
     }
+}
+
+fn raw_len(record: &CallRecord<'_>) -> usize {
+    [record.session, record.jti, record.sub, record.claim]
+        .iter()
+        .flatten()
+        .map(|field| field.len())
+        .sum::<usize>()
+        + record.tool.len()
+        + record.reason.len()
+}
+
+fn too_long() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("call-log line over {MAX_LINE} bytes"),
+    )
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -549,6 +568,23 @@ mod tests {
             "the writer works again, but the log stays refused"
         );
         assert_eq!(log.head(), &Head::genesis());
+    }
+
+    #[test]
+    fn escaping_cannot_inflate_a_refused_record() {
+        let mut log = CallLog::new(Vec::new());
+        let controls = "\u{1}".repeat(MAX_LINE / 2);
+        let mut rec = record("fs__read", Decision::Allow, "ok");
+        rec.sub = Some(&controls);
+        let err = log.append(&rec).expect_err("escaped too long");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let huge = "\u{1}".repeat(MAX_LINE * 8);
+        rec.sub = Some(&huge);
+        let err = log.append(&rec).expect_err("raw too long");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(log.head().count, 0, "nothing written");
+        log.append(&record("fs__read", Decision::Allow, "ok"))
+            .expect("refusals do not poison the log");
     }
 
     #[test]
