@@ -560,6 +560,18 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_free_command_in_flight_survives_a_lazy_checkpoint() {
+        let (mut g, mut p) = fed(20, 10, b"");
+        g.kitty_store(7, 1, 1, vec![Some(1)]);
+        p.advance(&mut g, b"\x1b_Ga=d,d=I,i=7");
+        let (mut back, mut bp) =
+            checkpoint::decode(&checkpoint::encode_lazy(&g, &p).unwrap()).unwrap();
+        back.kitty_store(7, 1, 1, vec![Some(1)]);
+        bp.advance(&mut back, b"\x1b\\");
+        assert!(back.kitty_get(7).is_none(), "the delete ran");
+    }
+
+    #[test]
     fn a_dropped_final_chunk_still_ends_the_transmission_at_its_boundary() {
         let (mut g, mut p) = fed(20, 10, b"");
         // Completed first chunk, then attach midway through the final one.

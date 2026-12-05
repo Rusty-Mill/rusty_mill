@@ -2194,18 +2194,23 @@ impl crate::checkpoint::Wire for AnsiParser {
 }
 impl AnsiParser {
     /// The APC string in progress. A pixel-free checkpoint (C53 S2b) must not
-    /// carry the pixels of a half-received Kitty command, so its buffer is
-    /// replaced by a byte that is not `G`: the rest of the string, which the
-    /// client still receives, is then ignored at its end. Inside a chunked
-    /// transmission (`kitty.active`) the control keys stay and only the payload
-    /// goes, so the final chunk still reaches `kitty::feed` and ends the
-    /// (payload-less, hence failing) transmission at its real boundary.
+    /// carry the pixels of a half-received Kitty command: only its payload is
+    /// dropped, so its control keys (a delete, a continuation chunk) still act
+    /// at the string's end. A first chunk that lost payload bytes is forced to
+    /// an undecodable format, so the rest of its payload renders nothing.
     fn write_apc_buffer(&self, w: &mut crate::checkpoint::Writer) -> crate::checkpoint::Result<()> {
         if w.lazy_images && self.apc_buffer.first() == Some(&b'G') {
-            let kept = match self.apc_buffer.iter().position(|&b| b == b';') {
-                Some(p) if self.kitty.active => self.apc_buffer[..=p].to_vec(),
-                _ if self.kitty.active => self.apc_buffer.clone(),
-                _ => vec![b'x'],
+            let buf = &self.apc_buffer;
+            let kept = match buf.iter().position(|&b| b == b';') {
+                // Payload-free so far (or a command that has none, like a
+                // delete): keep it whole, its control keys are the command.
+                None => buf.clone(),
+                Some(p) if p + 1 == buf.len() => buf.clone(),
+                // Continuation chunk: the transmission is already truncated.
+                Some(p) if self.kitty.active => buf[..=p].to_vec(),
+                // First chunk with a payload prefix: keep the keys, force an
+                // undecodable format so the payload's tail cannot render.
+                Some(p) => [&buf[..p], b",f=0;"].concat(),
             };
             return crate::checkpoint::Wire::write(&kept, w);
         }
