@@ -109,6 +109,36 @@ pub struct LelPolicy {
     /// the route until it reads cleanly. Unset, nothing is revoked early.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked: Option<String>,
+
+    /// A directory for the route's hash-chained `tools/call` log (#1382
+    /// slice 5, D~lel:1382:s5-call-log-wiring): `<jti>/<session>.jsonl` per
+    /// session, sealed with `<session>.head`, and `route.jsonl`. Fails
+    /// closed: a directory that is missing, a symlink, unwritable, shared
+    /// with another route or inside `dir` or `factory` stops startup, and a
+    /// call whose line can't be written is refused. Unset, nothing is logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_log: Option<String>,
+}
+
+impl LelPolicy {
+    fn lint(&self, at: &str, findings: &mut Vec<String>) {
+        let Some(log) = self.call_log.as_deref() else {
+            return;
+        };
+        let at = format!("{at}.callLog");
+        if !std::path::Path::new(log).is_absolute() {
+            findings.push(format!(
+                "{at}: must be an absolute directory, so startup will refuse it"
+            ));
+            return;
+        }
+        let inside = |other: &str| std::path::Path::new(log).starts_with(other);
+        if inside(&self.dir) || self.factory.as_deref().is_some_and(inside) {
+            findings.push(format!(
+                "{at}: is inside the policy `dir` or `factory`, so startup will refuse it"
+            ));
+        }
+    }
 }
 
 impl Policies {
@@ -118,6 +148,9 @@ impl Policies {
                 "{at}.policies.lelPolicy: without `jwtAuth` no call carries a lens, so this \
                  route denies every tool"
             ));
+        }
+        if let Some(lel) = &self.lel_policy {
+            lel.lint(&format!("{at}.policies.lelPolicy"), findings);
         }
 
         if let Some(ai) = &self.ai {

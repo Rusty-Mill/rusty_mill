@@ -499,6 +499,7 @@ dependencies = [
  "rusty_tokio",
  "rusty_tonic",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.20",
 ]
 

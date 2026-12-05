@@ -11,8 +11,7 @@
 //! (session, `jti`, `sub`, claim), which tool, and the decision with a fixed
 //! reason code.
 //!
-//! This module has no caller yet. Wiring it into the request path needs a
-//! gateway setting naming the log's place, which is ask-first.
+//! [`crate::CallLogs`] keeps these files on disk for a route's `lelPolicy.callLog`.
 
 use std::io::{self, BufRead, Write};
 
@@ -120,6 +119,11 @@ impl<W: Write> CallLog<W> {
     #[must_use]
     pub fn head(&self) -> &Head {
         &self.head
+    }
+
+    /// The writer, for syncing it to disk before the head is published.
+    pub fn get_ref(&self) -> &W {
+        &self.out
     }
 
     /// Write one record and flush. The head moves only once the line is

@@ -63,6 +63,30 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    evidence in the `counter` direction, citing the call-log artifact (D183). No BBP schema change; if
    one turns out to be needed, it is ask-first.
 
+   **Call-log contract** (gateway `lelPolicy.callLog`, D~lel:1382:s5-witness-carriers,
+   D~lel:1382:s5-call-log-wiring). orch reads these files with its own verifier (D102):
+   - **Layout.** `<callLog>/<jti>/<session>.jsonl` per MCP session, created at the session's first
+     `tools/call`, mode 0600, never resumed; `<callLog>/<jti>/<session>.head` written when the session
+     ends; `<callLog>/route.jsonl` for decisions no proven session owns. `jti` and session ids are
+     `[A-Za-z0-9_-]{1,128}`; anything else goes to `route.jsonl`.
+   - **Line.** One JSON object per `tools/call` decision, keys in this order: `prev`, `seq`, `ts_ms`,
+     `session`, `jti`, `sub`, `claim` (`lel.claim`), `tool` (at most 256 bytes), `decision` (`allow` or
+     `deny`), `reason`. `session`, `jti`, `sub` and `claim` are strings or `null`. Never arguments,
+     results or the token.
+   - **Chain.** `prev` is the lowercase SHA-256 hex of the previous line's bytes without its newline;
+     the first line's `prev` is 64 `0`s; `seq` counts from 0. A line without a trailing newline is a
+     torn write and breaks the chain.
+   - **Head file.** `{"count":N,"head":"<hex>"}` and a newline: the number of lines and the SHA-256 of
+     the last one (64 `0`s when empty). Written by temp file and rename after syncing the log. A
+     session file with no head file is unsealed.
+   - **Reasons.** `ok` (allow); denials `no_session`, `not_permitted` (`mcpAuthorization`),
+     `unknown_tool`, `rules`, `no_lens`, `stale_policy`, `lens`, `not_exposed`, `guardrail`, `identity`.
+     HTTP-layer refusals (`no_token`, `bad_token`, `revoked`, `revocation_unavailable`, `no_jti`,
+     `ext_authz`) go to `route.jsonl` in a follow-up PR.
+   - **Fail closed.** An untrustworthy directory or a broken `route.jsonl` stops startup. An allow line
+     is flushed before the call is forwarded; a session whose file can't be written is refused from
+     then on, and a route whose `route.jsonl` can't be written refuses every call until restart.
+
 ## 3. Deltas from the design
 
 - **Revocation config field** (slice 3): ask-first, not listed in §11. Answered by D249 (fail closed).
