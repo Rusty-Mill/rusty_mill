@@ -443,6 +443,7 @@ ignored = [
     "rustyline",
     "seccompiler",
     "semver",
+    "serde_norway",
     "streaming-iterator",
     "tauri-plugin-dialog",
     "tokio-tungstenite",
