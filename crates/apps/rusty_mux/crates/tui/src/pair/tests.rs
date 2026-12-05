@@ -18,6 +18,7 @@ fn typed(pair: &mut Pair, text: &str) -> Step {
 }
 
 /// A script standing in for ctl, in a scratch directory.
+#[cfg(unix)]
 fn fake(body: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -100,6 +101,7 @@ fn escape_and_no_leave_and_a_failure_closes_on_any_key() {
     assert_eq!(pair.keys(b"q"), Step::Leave);
 }
 
+#[cfg(unix)]
 #[test]
 fn mint_runs_ctl_with_the_confirmed_arguments_and_returns_its_lines() {
     let log = std::env::temp_dir().join(format!("rusty-mux-pairargs-{}", std::process::id()));
@@ -121,6 +123,7 @@ fn mint_runs_ctl_with_the_confirmed_arguments_and_returns_its_lines() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_ctl_failure_is_shown_not_swallowed() {
     let ctl = fake("echo 'pairing carol is pending' >&2\nexit 1");
