@@ -973,7 +973,9 @@ impl State {
     /// client instead: its id, name, attachment and lease stay, and
     /// replacing its outbox closes the old connection. Either way the
     /// client is now reached by `transport`.
+    // Tests use it; the Windows test build has none that do.
     #[cfg(test)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn connect(
         &mut self,
         outbox: Outbox,
