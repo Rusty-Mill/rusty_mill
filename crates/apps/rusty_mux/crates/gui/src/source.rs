@@ -633,6 +633,10 @@ impl MuxSource {
 }
 
 impl Source for MuxSource {
+    fn keymap(&self) -> Option<Box<dyn rusty_term::gui::keymap::KeyRouter>> {
+        crate::router::Router::load().map(|r| Box::new(r) as _)
+    }
+
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
         let block = self
             .0

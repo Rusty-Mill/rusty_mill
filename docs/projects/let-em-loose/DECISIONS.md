@@ -328,6 +328,9 @@ Precise contracts used by this guide:
 | D355 | #1412 Q85: a user timer on BaileyAi runs Nano's host `claude` CLI shortly before the login expires so it refreshes ahead of time; approves that timer and its quota only | [stated] 2026-12-04 (1412) |
 | D356 | #1412: the refresher is a `systemd --user` timer and oneshot in `rusty_agent_gateway/deploy/`, gated on `expiresAt` (10 min), checked by `expiresAt` advancing; S4 waits for one refresh before expiry and the gateway-deployment yes | [default] 2026-12-04 (1412) |
 | D357 | #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release | [default] 2026-12-04 (1570) |
+| D358 | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
+| D359 | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
+| D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3528,3 +3531,37 @@ The host CLI stays the only writer of `~/.claude/.credentials.json` (D340). The 
 **Tag.** [default] · remind-me: mem_74e597f255e44af5a17440aac85ea1a4
 **Key.** lel:1570:orch-dismiss-fields
 **Source.** Caller question from the #1570 orchestrator-dismiss builder, 2026-12-04; mux DECISIONS 2026-11-24 (C84 slice 1); `rusty_mux` server `state.rs` `archive_block`; `orch-bbp` `mux.rs` `Launch.meta`, `viewer`; `rusty_orch` `builder/live.rs` `release`; `orch-bbp` `builder.rs` `stop`/`settle`; 1571-launch-profiles-design.md; D104, D160, D187, D339, D353.
+
+## D358. #1417 design defaults: principal, test home, "closed epoch"
+
+**Decision.** Inside the #1417 design draft (`1417-tool-agents-mcp-design.md`, pending Nano's approval, D25):
+1. **Principal.** A gateway `bbp` session's BBP principal is the token's `lel.lens`, as for lenses today (orch-lens `config.rs`: `Lens.id` is the BBP role and principal; D54). No new token claim. A session gets the `bbp` target only when its lens policy file name equals its assigned BBP seat. Builder tokens carry the policy name (D232 item 3, e.g. `builder-rust`) while the builder seat is `claude-builder` (D189 item 6), so builders get no `bbp` target in #1417 (candidates still reach BBP as D188 says). Two sessions of one lens count as one author, by design: authors are distinct principals (addendum, Q2), claims verbs are turnless (C-R1), and D347 keys on `Card.author`.
+2. **Test home.** The end-to-end test lives in `crates/apps/rusty_bbp_host/tests/`: the real `bbp` through `CARGO_BIN_EXE_bbp`, the gateway in-process through an in-workspace dev-dependency on `agentgateway`, and a test JWKS minted with the workspace `jsonwebtoken`. No orch or `orch-token` dependency.
+3. **"Closed epoch".** The card's refusal test covers a closed or cancelled task (`bad_credential`, C-R1) and a paused or escalated task (`wrong_state`, C-R2). Evidence on a settled claim is recorded, not refused (addendum § Evidence after settlement, C-R4), and epoch fencing exists only on the host's or human's `claim_acting` (C-R9, CL-43), which no agent verb reaches.
+**Why.** Each reuses an existing contract and adds no token claim, schema or runtime dependency, so it is the most reversible choice. A test in rusty_orch would couple orch and the gateway, which D102 keeps apart.
+**Rejected.** A new `lel.principal` claim before any session needs a principal other than its lens. A test in rusty_orch or with an `orch-token` dependency. Inventing an epoch refusal BBP doesn't have.
+**Tag.** [default] · remind-me: mem_11911ebc8a10453598685a94134c19c8
+**Key.** lel:1417:mcp-design-defaults
+**Source.** let-em-loose-expert, 2026-12-04, #1417 design questions Q1, Q6, Q7. Addendum C-R1, C-R2, C-R4, C-R9; D54, D102, D188, D189, D232, D347.
+
+## D359. #1417 tool-agents-over-MCP design approved (O1 a, O2 a)
+
+**Decision.** Nano approved the #1417 design, `1417-tool-agents-mcp-design.md` §1–§6 (PR #2093), so D25 is satisfied for #1417, with these answers to its §7 questions:
+1. **O1 a.** `bbp mcp` takes a new `BBP_CLAIM` env, set from `{{jwt.lel.claim}}`. `post` and `put_artifact` on any other claim are refused; reads stay task-wide. This approves that addition to the bbp launcher contract (the ask-first item O1 named).
+2. **O2 a.** Tool-using critics are a new session kind beside the one-shot lenses. Existing lenses are unchanged, and D8 and D54 stand. This settles the point D104 item 8 deferred, for this case.
+
+Not approved here: deploying on BaileyAi, and giving the gateway read access to the BBP master (design §7, 726 §11). Each waits for Nano by name. The build follows design §5 and the usual review and merge rules.
+**Why.** O1 a enforces D101's claim-scoped token on BBP writes, which nothing enforced before. O2 a delivers D60 without reworking lenses that already run.
+**Rejected.** O1 b (no pin in v0; `lel.claim` audit only). O1 c (gateway checks tool arguments, a new gateway policy feature). O2 b (move existing lenses to jailed gateway sessions; reopens D8, D54). O2 c (test agent only, no critics yet).
+**Tag.** [stated] · remind-me: mem_391cda4c4df64ab2abd00ff9ff5b5965
+**Key.** lel:1417:design-approved
+**Source.** Nano tapped option 0, "Approve, O1 a + O2 a", on hearthbot decision card cmsg_01WgyiM31RsSnZTgNuPX2VE4AxsKaNfmo8iV7jCoMsRgs6 ("Approve the #1417 tool-agents-over-MCP design, and with which answers?"), recorded as a user choice at 2026-12-04T16:16:08Z (message cmsg_01WgyiM31RsSnZTgNuPX2VE4AEcJowt82aZEFAZ8rGuijA), thread cmsg_01WgyiM31RsSnZTgNuPX2VE4KqavJjZQSewKS6f3VK79sW. Option text: "Writes pinned to the token's claim via a new BBP_CLAIM env; tool-using critics become a new session kind beside one-shot lenses. Build PR starts." Confirms D25 for #1417; settles D104 item 8 for tool-using critics; builds on D358, D60, D101.
+
+## D360. #1417 gateway e2e test: base stdio child on the test's own task
+
+**Decision.** In #1417 slice 2's gateway e2e test, the per_session `bbp` target's base `stdio` command (which the gateway dials at startup and which answers every `tools/list` from the shared child, agentgateway-mcp `target.rs`) is plain `bbp mcp` with `BBP_DIR`/`BBP_TASK` pointing at a claims task the test creates, under a principal with no assigned seat. It holds no session credential, so any call it received would be refused `bad_credential`. Calls go through the D226 `session` launch as the design says. Test fixture only: no change to `bbp mcp` or the bbp launcher contract. The production base child (a `BBP_CATALOGUE=claims` catalogue-only mode, or a standing task) is open and escalated to Nano: a launcher env addition is ask-first, as design §7 O1 framed `BBP_CLAIM`.
+**Why.** Uses the approved design's plain `bbp mcp` base with no new contract surface; reversible; keeps the ask-first item behind Nano.
+**Rejected.** Adding `BBP_CATALOGUE` in slice 2 without Nano's approval (bbp launcher contract addition, ask-first). A stub MCP server in the test (would not test that `bbp mcp` lists the claims tools).
+**Tag.** [default] · remind-me: mem_74ee922f349440d9b825768dff730a09
+**Key.** lel:1417:gateway-test-base-child
+**Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D359, D358, D226.

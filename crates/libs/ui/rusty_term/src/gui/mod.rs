@@ -36,6 +36,7 @@ mod font;
 #[cfg(feature = "gui-gpu")]
 mod gpu;
 pub(crate) mod input;
+pub mod keymap;
 mod layout;
 #[expect(dead_code)] // wired by the tab in a later slice (#1416)
 mod lel;
