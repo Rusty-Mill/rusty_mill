@@ -327,7 +327,7 @@ Precise contracts used by this guide:
 | D354 | #1412 over-4h live run: keyFile reload worked live; in this run the host file changed about 17 min after expiry, with 401s seen in between, so S4's switch-over waits for Q85 | [default] 2026-12-04 (1412) |
 | D355 | #1412 Q85: a user timer on BaileyAi runs Nano's host `claude` CLI shortly before the login expires so it refreshes ahead of time; approves that timer and its quota only | [stated] 2026-12-04 (1412) |
 | D356 | #1412: the refresher is a `systemd --user` timer and oneshot in `rusty_agent_gateway/deploy/`, gated on `expiresAt` (10 min), checked by `expiresAt` advancing; S4 waits for one refresh before expiry and the gateway-deployment yes | [default] 2026-12-04 (1412) |
-| D~lel:1570:orch-dismiss-fields | #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release | [default] 2026-12-04 (1570) |
+| D357 | #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release | [default] 2026-12-04 (1570) |
 
 ## D1. Lenses, not stages
 
@@ -3516,7 +3516,7 @@ The host CLI stays the only writer of `~/.claude/.credentials.json` (D340). The 
 **Key.** lel:1412:host-refresher-spec
 **Source.** let-em-loose-expert, 2026-12-04, answering the #1412 builder's request for the refresher spec. Sources: D355, D340, D341, D354, D335, D166, D251; 726-sandbox-design.md §11; `crates/apps/rusty_mill_board/deploy/mill-board-backup.{timer,service}` and `crates/apps/rusty_tick/deploy/` (unit convention); the Claude CLI 2.1.336's `--help` (flags; `--bare` never reads OAuth). The CLI's internal refresh window was not confirmed, which is why item 6 checks that `expiresAt` advanced. Amended 2026-12-04 from the as-built fix after review on PR #2087 (head b845da2 plus working-tree change), relayed by the coordinator: item 6a's attempt budget, the test file, and no claim of live effectiveness. Amended again from the as-built fix for Codex's P2 on PR #2087 (on 5534f4974): an untrusted counter file fails closed. The review comment is under the shared `baileyrd` login: a pointer only, not attributed to Nano.
 
-## D~lel:1570:orch-dismiss-fields. #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release
+## D357. #1570 orchestrator dismiss: archive fields, builder block only, no switch, archive before release
 
 **Decision.** Implementation defaults for the orchestrator dismiss slice of #1570, inside D160 (1571 design, lifecycle step 3: "orch revokes every recorded credential, then dismisses") and D339. Which session end states trigger the dismiss is escalated to Nano and not decided here.
 1. **Fields.** orch's `ArchiveBlock` (0x31) sends `card` = the builder block's Launch meta card string (`<task>/<claim>/<n>`, `orch-bbp` `mux.rs`), `label` = the builder session's end state (`stored`, `failed` or `aborted`; a thumbs good/bad label is #1570's later label slice), and `why` = a short fixed orch line plus the candidate artifact id when stored (at most 256 bytes, no control characters, the mux's `check_text`). No evidence links: 0x31 has no field for them, and adding one is a wire change (owner gate).

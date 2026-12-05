@@ -586,7 +586,7 @@ impl Ports for Live<'_> {
     }
 
     /// Archives the builder block once the mux has seen its program exit,
-    /// then closes the viewer (card #1570, D~lel:1570:orch-dismiss-fields).
+    /// then closes the viewer (card #1570, LEL D357).
     fn archive(&mut self, end: &End) -> Result<(), String> {
         let Some(builder) = self.blocks.first().cloned() else {
             return Err("no builder block".into());
@@ -629,7 +629,7 @@ impl Ports for Live<'_> {
 }
 
 /// The archive record's label and why for a session that ended `end`
-/// (D~lel:1570:orch-dismiss-fields): the end state, and the candidate when
+/// (LEL D357): the end state, and the candidate when
 /// one was stored.
 fn dismissal(end: &End) -> (&'static str, String) {
     match end {
