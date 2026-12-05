@@ -9,6 +9,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use super::lel_tab::Call;
@@ -16,6 +17,9 @@ use super::lel_tab::Call;
 /// Longer than the client's own 30 s HTTP timeout, so the client normally
 /// reports first; past it the child is killed.
 const LIMIT: Duration = Duration::from_secs(40);
+/// How long the output may stay open after the child is gone: a descendant
+/// that inherited a pipe must not hold the reply past the deadline.
+const GRACE: Duration = Duration::from_secs(1);
 /// How often a running child is checked.
 const POLL: Duration = Duration::from_millis(50);
 /// The most of a failure's text the tab shows.
@@ -105,7 +109,8 @@ impl Board {
 }
 
 /// Waits for `child`, reading its output as it comes so a full pipe can't
-/// stall it; kills it past `limit`.
+/// stall it; kills it past `limit`. Output still open at the deadline (a
+/// descendant holds the pipe) is a failure, never a wait.
 fn finish(mut child: Child, limit: Duration) -> Reply {
     let out = child.stdout.take().map(|r| drain(r, REPLY_MAX + 1));
     let err = child.stderr.take().map(|r| drain(r, REPLY_MAX));
@@ -121,8 +126,13 @@ fn finish(mut child: Child, limit: Duration) -> Reply {
             }
         }
     };
-    let out = out.map(join).unwrap_or_default();
-    let err = err.map(join).unwrap_or_default();
+    let deadline = (start + limit).max(Instant::now() + GRACE);
+    let (Some(out), Some(err)) = (collect(out, deadline), collect(err, deadline)) else {
+        return Reply::failed(match status {
+            Some(_) => "The board client left its output open",
+            None => "The board did not answer in time",
+        });
+    };
     match status {
         Some(s) if s.success() && out.len() as u64 > REPLY_MAX => {
             Reply::failed(format!("The board's reply is over {} MiB", REPLY_MAX >> 20))
@@ -141,18 +151,25 @@ fn finish(mut child: Child, limit: Duration) -> Reply {
 
 /// Reads up to `max` bytes, then keeps reading to the end so the child never
 /// blocks on a full pipe.
-fn drain(r: impl Read + Send + 'static, max: u64) -> std::thread::JoinHandle<String> {
+fn drain(r: impl Read + Send + 'static, max: u64) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut r = r;
         let mut buf = Vec::new();
         let _ = (&mut r).take(max).read_to_end(&mut buf);
         let _ = std::io::copy(&mut r, &mut std::io::sink());
-        String::from_utf8_lossy(&buf).into_owned()
-    })
+        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+    });
+    rx
 }
 
-fn join(h: std::thread::JoinHandle<String>) -> String {
-    h.join().unwrap_or_default()
+/// A drained pipe's text, or `None` if it is still open at `deadline`.
+fn collect(rx: Option<Receiver<String>>, deadline: Instant) -> Option<String> {
+    let Some(rx) = rx else {
+        return Some(String::new());
+    };
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
 }
 
 /// A failure's text for the tab: the client's last stderr line without its
@@ -257,6 +274,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_oversized_reply_is_refused() {
+        let _scripts = scripts();
         let big = script("big", "head -c 4194400 /dev/zero | tr '\\0' a");
         let r = board(big.to_str().expect("utf-8")).run(&Call::Inbox);
         assert_eq!(r, Reply::failed("The board's reply is over 4 MiB"));
@@ -271,6 +289,19 @@ mod tests {
             "{}",
             r.body
         );
+    }
+
+    /// Serializes the script tests: a script written while another test
+    /// forks can be held open for writing in that child, and then fails to
+    /// run with `ETXTBSY`.
+    #[cfg(unix)]
+    static SCRIPTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(unix)]
+    fn scripts() -> std::sync::MutexGuard<'static, ()> {
+        SCRIPTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A stand-in client: a shell script that answers like `rusty_mill_board`.
@@ -288,6 +319,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_reply_is_the_client_stdout_and_a_failure_its_stderr() {
+        let _scripts = scripts();
         let ok = script("ok", r#"echo "[] $2 $4""#);
         let b = Board {
             client: ok,
@@ -320,11 +352,40 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_client_past_the_limit_is_killed() {
+        let _scripts = scripts();
         let slow = script("slow", "exec sleep 30");
         let start = Instant::now();
         let r = board(slow.to_str().expect("utf-8"))
             .run_within(&Call::Inbox, Duration::from_millis(200));
         assert!(start.elapsed() < Duration::from_secs(10));
         assert_eq!(r, Reply::failed("The board did not answer within 0 s"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_holding_the_pipe_cannot_stall_the_reply() {
+        let _scripts = scripts();
+        // The child exits at once, but a grandchild keeps stdout open.
+        let fork = script("fork", "sleep 30 &\necho '[]'");
+        let start = Instant::now();
+        let r = board(fork.to_str().expect("utf-8"))
+            .run_within(&Call::Inbox, Duration::from_millis(200));
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(r, Reply::failed("The board client left its output open"));
+        // Killed past the limit, but a grandchild still holds the pipe.
+        let hang = script("hang", "sleep 30\necho never");
+        let start = Instant::now();
+        let r = board(hang.to_str().expect("utf-8"))
+            .run_within(&Call::Inbox, Duration::from_millis(200));
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(r, Reply::failed("The board did not answer in time"));
     }
 }
