@@ -152,7 +152,7 @@ impl Keys {
             .map
             .next(self.matcher.table(), &pending)
             .into_iter()
-            .map(|(key, end)| (key.name().to_owned(), end.map(label)))
+            .map(|(key, end)| (key.name().to_owned(), end.map(Target::label)))
             .collect();
         Some(Hint {
             table: self.matcher.table().to_owned(),
@@ -335,16 +335,6 @@ pub struct Hint {
     pub pending: Vec<String>,
     /// Each key that may come next and, if it ends a sequence, what it does.
     pub next: Vec<(String, Option<String>)>,
-}
-
-/// What a binding's target is called in a hint.
-fn label(target: &Target) -> String {
-    match target {
-        Target::Client(name) => name.clone(),
-        Target::Enter(table) => format!("mode {table}"),
-        Target::Leave => "leave mode".to_owned(),
-        Target::Run { action, .. } => action.clone(),
-    }
 }
 
 /// The client action a `client:NAME` binding names; script checks the
