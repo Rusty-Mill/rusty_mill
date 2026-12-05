@@ -147,6 +147,8 @@ where
     R::ScanValue: MmapFieldValue,
 {
     inner: GenericMmapStore<R, IndexMarker, ScanMarker>,
+    /// The options it was opened with, which [`Self::reopen`] reuses.
+    opts: HeapOptions,
 }
 
 impl<R, IndexMarker, ScanMarker> SegmentStore<R, IndexMarker, ScanMarker>
@@ -171,8 +173,26 @@ where
     pub fn create_segments(path: &Path, opts: HeapOptions) -> Result<Self, DurabilityError> {
         opts.validate()?;
         let lock = acquire_lock(path)?;
+        Self::create_locked(path, lock, opts)
+    }
+
+    /// [`Self::create_segments`] under a lock the caller already holds,
+    /// which the store takes ownership of instead of acquiring a second
+    /// one: `migrate_to_segments` takes `<dst>.lock` first and keeps it
+    /// throughout (design §11 step 3). `lock` must be `<path>.lock`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_segments`], less [`DurabilityError::Locked`].
+    pub(crate) fn create_locked(
+        path: &Path,
+        lock: crate::dir_lock::DirLock,
+        opts: HeapOptions,
+    ) -> Result<Self, DurabilityError> {
+        opts.validate()?;
         Ok(Self {
             inner: GenericMmapStore::create_segments_locked(path, opts.segment_bytes, lock)?,
+            opts,
         })
     }
 
@@ -190,6 +210,26 @@ where
         let lock = acquire_lock(path)?;
         Ok(Self {
             inner: GenericMmapStore::open_segments_locked(path, opts.segment_bytes, lock)?,
+            opts,
+        })
+    }
+
+    /// Close the files cleanly and re-run open (§7.7) while keeping the
+    /// same `<path>.lock`, so no other opener gets in between: the verify
+    /// step of migration (design §11 step 5) reads what a later open
+    /// would.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::close`] and [`Self::open_segments`], less
+    /// [`DurabilityError::Locked`]. The lock is released on an error.
+    pub(crate) fn reopen(self) -> Result<Self, DurabilityError> {
+        let path = self.inner.slot_path().to_path_buf();
+        let opts = self.opts;
+        let lock = self.inner.close_keeping_lock()?;
+        Ok(Self {
+            inner: GenericMmapStore::open_segments_locked(&path, opts.segment_bytes, lock)?,
+            opts,
         })
     }
 

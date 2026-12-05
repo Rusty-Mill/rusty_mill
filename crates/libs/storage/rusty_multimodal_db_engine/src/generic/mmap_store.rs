@@ -1246,6 +1246,29 @@ where
         Self::read_portable_records(path)
     }
 
+    /// Every live record of the map-layout store at `path`, each overlaid
+    /// with its slot's committed scannable value, which is what
+    /// [`Self::open_portable`] would serve: the blob and insert log through
+    /// [`Self::read_checked_records`], the slots read without mapping or
+    /// writing anything. A record with no committed slot keeps its own
+    /// value, as `open`'s reconciliation gives it. Writes nothing, so
+    /// migration can read a source it must leave untouched (paged-records
+    /// design §11 step 2).
+    ///
+    /// # Errors
+    ///
+    /// Everything [`Self::read_checked_records`] returns.
+    pub(crate) fn read_overlaid_records(path: &Path) -> Result<Vec<R>, DurabilityError> {
+        let mut records = Self::read_checked_records(path)?;
+        let slots = SlotFile::<R::Id, R::ScanValue>::read_committed_pairs(path)?;
+        for record in &mut records {
+            if let Some(&(_, value)) = slots.get(&record.id()) {
+                record.set_scannable_value(value);
+            }
+        }
+        Ok(records)
+    }
+
     /// Reopen a store from its two files alone — exactly
     /// `open(read_portable_records(path)?, path)`. Because the records
     /// come from the blob itself, `open`'s currency check always passes
@@ -1436,6 +1459,30 @@ where
         match self.bodies {
             Bodies::Map { mut log, .. } => log.close(),
             Bodies::Segments(heap) => heap.close(),
+        }
+    }
+
+    /// The store's own path: its slot file, the prefix every other file
+    /// of the store hangs off.
+    pub(crate) fn slot_path(&self) -> &Path {
+        self.file.path()
+    }
+
+    /// [`Self::close`] on the segment layout, handing back the writer lock
+    /// the heap held, for [`super::segment_store::SegmentStore`]'s reopen
+    /// (design §11 step 5).
+    ///
+    /// # Errors
+    ///
+    /// A sync or flush failure; [`DurabilityError::LayoutMismatch`] on the
+    /// map layout, which holds no lock.
+    pub(crate) fn close_keeping_lock(self) -> Result<crate::dir_lock::DirLock, DurabilityError> {
+        self.file.flush()?;
+        match self.bodies {
+            Bodies::Map { .. } => Err(DurabilityError::LayoutMismatch {
+                path: self.file.path().to_path_buf(),
+            }),
+            Bodies::Segments(heap) => heap.close_keeping_lock(),
         }
     }
 

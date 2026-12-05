@@ -1,0 +1,484 @@
+//! Migration between the two body layouts (paged-records design §11,
+//! ADR-0139): [`migrate_to_segments`] copies a map-layout store into a
+//! fresh segment store, and [`migrate_to_map`] is its reverse, the rollback
+//! once a consumer has accepted writes on the segment store. Both ship with
+//! phase 3 and are removed with the map layout in phase 5.
+//!
+//! Each tool writes only into a fresh `dst` and never writes to `src`. The
+//! operator swaps paths afterwards (ADR-0066). Both take `<dst>.lock` first
+//! and hold that one lock until they return, so a
+//! [`SegmentStore::open_segments`] of `dst`, from this process or another,
+//! returns [`DurabilityError::Locked`] for the whole run.
+//!
+//! What each tool copies: the core store (its slot file, and its bodies in
+//! the companion blob and insert log, or in segments and hints) is rebuilt
+//! in the target layout. Every other file of the store, `<path>.<suffix>`
+//! (per-field slot files, edge blobs and logs, the label manifest), holds
+//! nothing that depends on the body layout and is copied byte for byte,
+//! never hard-linked. Lock files and `*.tmp` files are never copied.
+//!
+//! A run that fails leaves whatever it wrote in `dst`, and the emptiness
+//! rule then refuses the next run: delete `dst`'s files, keeping `src`, and
+//! run again. `src` is untouched either way.
+
+use super::mmap_field::MmapFieldValue;
+use super::mmap_store::GenericMmapStore;
+use super::query::{AllIds, ForEachRecord, GetById, Insert};
+use super::segment_log::heap::acquire_lock;
+use super::segment_store::{HeapOptions, SegmentStore};
+use super::store::{Flush, GroupCommit};
+use super::traits::{IndexedField, ScannableField, SchemaTag};
+use super::InsertError;
+use crate::dir_lock::DirLock;
+use crate::durability::{sync_parent_dir, DurabilityError};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// What a migration did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MigrationReport {
+    /// Records written to `dst` and verified against `src`.
+    pub records: u64,
+    /// Files copied unchanged from `src` to `dst`: everything of the store
+    /// other than its core body files (see the module docs).
+    pub files_copied: u64,
+    /// Bytes in those copied files.
+    pub bytes_copied: u64,
+}
+
+/// The points a migration passes, in order, for tests that check the lock
+/// holds at each (PAGED-T7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// `<dst>.lock` is held and `dst` is known to be empty (§11 step 1).
+    Locked,
+    /// `dst`'s core store is written (step 3).
+    Written,
+    /// The rest of the store's files are copied (step 3).
+    Copied,
+    /// Every file and the directory are synced (step 4).
+    Synced,
+    /// `dst` is reopened and about to be verified (step 5).
+    Reopened,
+}
+
+/// Which way a migration goes: decides which of `src`'s files are the core
+/// store, rebuilt rather than copied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    ToSegments,
+    ToMap,
+}
+
+/// Copy the map-layout store at `src` into a new segment store at `dst`
+/// (paged-records design §11), then verify `dst` record for record.
+///
+/// `src` and `dst` are store paths (`<path>` prefixes). `src` is read
+/// without being written. Its writers are not excluded by the engine: an
+/// old-layout store has no engine-owned lock, so the caller must hold the
+/// consumer's own lock on `src` for the whole call.
+///
+/// # Errors
+///
+/// - [`DurabilityError::InvalidOptions`] for an out-of-range
+///   `segment_bytes`;
+/// - [`DurabilityError::Locked`] when another store holds `<dst>.lock`;
+/// - [`DurabilityError::Io`] with [`std::io::ErrorKind::AlreadyExists`]
+///   when any file of `dst` exists other than an empty lock file left by an
+///   earlier run;
+/// - [`DurabilityError::LayoutMismatch`] when `src` is already a segment
+///   store;
+/// - [`DurabilityError::Io`] with [`std::io::ErrorKind::InvalidData`] when
+///   verification finds `dst` differs from `src`;
+/// - anything reading `src` or writing `dst` returns.
+pub fn migrate_to_segments<R, IndexMarker, ScanMarker>(
+    src: &Path,
+    dst: &Path,
+    opts: HeapOptions,
+) -> Result<MigrationReport, DurabilityError>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned
+        + SchemaTag,
+    R::Id: MmapFieldValue + Serialize + DeserializeOwned,
+    R::ScanValue: MmapFieldValue,
+{
+    migrate_to_segments_observed::<R, IndexMarker, ScanMarker>(src, dst, opts, &mut |_| {})
+}
+
+/// [`migrate_to_segments`], calling `observe` at each [`Step`].
+pub(crate) fn migrate_to_segments_observed<R, IndexMarker, ScanMarker>(
+    src: &Path,
+    dst: &Path,
+    opts: HeapOptions,
+    observe: &mut dyn FnMut(Step),
+) -> Result<MigrationReport, DurabilityError>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned
+        + SchemaTag,
+    R::Id: MmapFieldValue + Serialize + DeserializeOwned,
+    R::ScanValue: MmapFieldValue,
+{
+    opts.validate()?;
+    let lock = lock_empty_target(dst)?;
+    observe(Step::Locked);
+
+    let records = GenericMmapStore::<R, IndexMarker, ScanMarker>::read_overlaid_records(src)?;
+    let mut store = SegmentStore::<R, IndexMarker, ScanMarker>::create_locked(dst, lock, opts)?;
+    // One sync for the whole copy, not one per record.
+    store.defer_sync();
+    for record in &records {
+        store.insert(record.clone()).map_err(|error| match error {
+            InsertError::Duplicate(id) => {
+                mismatch(format!("{} holds id {} twice", src.display(), id_hex(&id)))
+            }
+            InsertError::Durability(error) => error,
+        })?;
+    }
+    store.commit()?;
+    observe(Step::Written);
+
+    let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToSegments)?;
+    observe(Step::Copied);
+    sync_store_files(dst)?;
+    observe(Step::Synced);
+
+    let store = store.reopen()?;
+    observe(Step::Reopened);
+    let mut expected = encode_by_id(records)?;
+    let count = expected.len() as u64;
+    store.for_each_overlaid(&mut |record| match expected.remove(&record.id()) {
+        Some(bytes) if bytes == crate::codec::encode(&record)? => Ok(()),
+        Some(_) => Err(mismatch(format!(
+            "record {} differs after migration",
+            id_hex(&record.id())
+        ))),
+        None => Err(mismatch(format!(
+            "record {} is in {} but not in {}",
+            id_hex(&record.id()),
+            dst.display(),
+            src.display()
+        ))),
+    })?;
+    if !expected.is_empty() {
+        return Err(mismatch(format!(
+            "{} records of {} are missing from {}",
+            expected.len(),
+            src.display(),
+            dst.display()
+        )));
+    }
+    // Dropping the store releases `<dst>.lock` (step 6).
+    drop(store);
+    Ok(MigrationReport {
+        records: count,
+        files_copied,
+        bytes_copied,
+    })
+}
+
+/// Copy the segment store at `src` into a new map-layout store at `dst`,
+/// then verify `dst` record for record: the rollback once a consumer has
+/// accepted writes on the segment store (paged-records design §11). Run it
+/// on a stopped consumer.
+///
+/// `src` is opened with [`SegmentStore::open_segments`], which takes
+/// `<src>.lock` for the whole call, and closed cleanly at the end. Its
+/// records are never written; like any open, it drops the active
+/// segment's hint, which the clean close writes again. `dst` is written through
+/// [`GenericMmapStore::create`] and verified through
+/// [`GenericMmapStore::open_portable`]. The empty `<dst>.lock` this leaves
+/// is harmless; backup skips it.
+///
+/// # Errors
+///
+/// - [`DurabilityError::Locked`] when another store holds `<src>.lock` or
+///   `<dst>.lock`;
+/// - [`DurabilityError::NeedsMigration`] when `src` is a map-layout store;
+/// - [`DurabilityError::Io`] with [`std::io::ErrorKind::AlreadyExists`]
+///   when any file of `dst` exists other than an empty lock file;
+/// - [`DurabilityError::Io`] with [`std::io::ErrorKind::InvalidData`] when
+///   verification finds `dst` differs from `src`;
+/// - anything opening `src` or writing `dst` returns.
+pub fn migrate_to_map<R, IndexMarker, ScanMarker>(
+    src: &Path,
+    dst: &Path,
+    opts: HeapOptions,
+) -> Result<MigrationReport, DurabilityError>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned
+        + SchemaTag,
+    R::Id: MmapFieldValue + Serialize + DeserializeOwned,
+    R::ScanValue: MmapFieldValue,
+{
+    migrate_to_map_observed::<R, IndexMarker, ScanMarker>(src, dst, opts, &mut |_| {})
+}
+
+/// [`migrate_to_map`], calling `observe` at each [`Step`].
+pub(crate) fn migrate_to_map_observed<R, IndexMarker, ScanMarker>(
+    src: &Path,
+    dst: &Path,
+    opts: HeapOptions,
+    observe: &mut dyn FnMut(Step),
+) -> Result<MigrationReport, DurabilityError>
+where
+    R: IndexedField<IndexMarker>
+        + ScannableField<ScanMarker>
+        + Clone
+        + Serialize
+        + DeserializeOwned
+        + SchemaTag,
+    R::Id: MmapFieldValue + Serialize + DeserializeOwned,
+    R::ScanValue: MmapFieldValue,
+{
+    let source = SegmentStore::<R, IndexMarker, ScanMarker>::open_segments(src, opts)?;
+    // Held, never read, until the function returns: the map layout takes
+    // no lock of its own, so nothing acquires this one a second time.
+    let _lock = lock_empty_target(dst)?;
+    observe(Step::Locked);
+
+    let mut records = Vec::with_capacity(source.id_count());
+    source.for_each_overlaid(&mut |record| {
+        records.push(record);
+        Ok(())
+    })?;
+    let written = GenericMmapStore::<R, IndexMarker, ScanMarker>::create(records, dst)?;
+    written.flush()?;
+    drop(written);
+    observe(Step::Written);
+
+    let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToMap)?;
+    observe(Step::Copied);
+    sync_store_files(dst)?;
+    observe(Step::Synced);
+
+    let reopened = GenericMmapStore::<R, IndexMarker, ScanMarker>::open_portable(dst)?;
+    observe(Step::Reopened);
+    let mut seen = 0u64;
+    source.for_each_overlaid(&mut |record| {
+        let id = record.id();
+        let Some(copy) = reopened.get(id) else {
+            return Err(mismatch(format!(
+                "record {} of {} is missing from {}",
+                id_hex(&id),
+                src.display(),
+                dst.display()
+            )));
+        };
+        if crate::codec::encode(&copy)? != crate::codec::encode(&record)? {
+            return Err(mismatch(format!(
+                "record {} differs after migration",
+                id_hex(&id)
+            )));
+        }
+        seen += 1;
+        Ok(())
+    })?;
+    if seen != reopened.id_count() as u64 {
+        return Err(mismatch(format!(
+            "{} holds {} records, {} holds {seen}",
+            dst.display(),
+            reopened.id_count(),
+            src.display()
+        )));
+    }
+    // Open dropped the active segment's hint, as every open does; a clean
+    // close writes it back, so `src` is left as a clean close left it.
+    source.close()?;
+    Ok(MigrationReport {
+        records: seen,
+        files_copied,
+        bytes_copied,
+    })
+}
+
+/// Take `<dst>.lock`, then refuse if any file of `dst` exists other than
+/// that lock file (§11 step 1). A lock file an earlier run left is empty
+/// and is reused.
+///
+/// "Of `dst`" is any name starting with `dst`'s file name, the server's
+/// own `table_files` rule, so nothing the server would back up as part of
+/// `dst` is ever mixed into it.
+fn lock_empty_target(dst: &Path) -> Result<DirLock, DurabilityError> {
+    let lock = acquire_lock(dst)?;
+    let (dir, file) = split(dst)?;
+    let lock_name = format!("{file}.lock");
+    for entry in read_dir(&dir)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&file) && name != lock_name {
+            return Err(DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!(
+                    "migration target {} is not empty: {} exists",
+                    dst.display(),
+                    dir.join(&name).display()
+                ),
+            )));
+        }
+    }
+    Ok(lock)
+}
+
+/// Copy every file of `src` other than its core store to the same suffix
+/// under `dst`, syncing each copy. Returns the files and bytes copied.
+fn copy_companions(
+    src: &Path,
+    dst: &Path,
+    direction: Direction,
+) -> Result<(u64, u64), DurabilityError> {
+    let (src_dir, src_file) = split(src)?;
+    let dst_path = dst.as_os_str().to_owned();
+    let prefix = format!("{src_file}.");
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    let mut entries: Vec<_> = read_dir(&src_dir)?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let suffix = name.strip_prefix(&prefix)?.to_owned();
+            Some((entry, suffix))
+        })
+        .collect();
+    // A stable order, so a failure part-way is reproducible.
+    entries.sort_by(|a, b| a.1.cmp(&b.1));
+    for (entry, suffix) in entries {
+        if !is_companion(&suffix, direction) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        let mut target = dst_path.clone();
+        target.push(".");
+        target.push(&suffix);
+        let target = PathBuf::from(target);
+        bytes += std::fs::copy(entry.path(), &target).map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!(
+                    "copy {} to {}: {error}",
+                    entry.path().display(),
+                    target.display()
+                ),
+            )
+        })?;
+        files += 1;
+    }
+    Ok((files, bytes))
+}
+
+/// Whether `<path>.<suffix>` is a file migration copies unchanged, rather
+/// than part of the core store it rebuilds or a file it never copies.
+fn is_companion(suffix: &str, direction: Direction) -> bool {
+    if suffix == "lock" || suffix.ends_with(".tmp") {
+        return false;
+    }
+    let map_core = suffix == "records" || suffix == "inserts";
+    let segment_core = is_numbered(suffix, "seg-") || is_numbered(suffix, "hint-");
+    match direction {
+        // A map-layout source has no segments: read_overlaid_records
+        // refuses one that does before anything is copied.
+        Direction::ToSegments => !map_core,
+        Direction::ToMap => !segment_core && !map_core,
+    }
+}
+
+/// `seg-NNNNNN` or `hint-NNNNNN`: the prefix, then only digits.
+fn is_numbered(suffix: &str, prefix: &str) -> bool {
+    suffix
+        .strip_prefix(prefix)
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `sync_all` every file of the store at `path` other than its lock, then
+/// its directory (§11 step 4).
+fn sync_store_files(path: &Path) -> Result<(), DurabilityError> {
+    let (dir, file) = split(path)?;
+    let lock_name = format!("{file}.lock");
+    let prefix = format!("{file}.");
+    for entry in read_dir(&dir)? {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let ours = name == file || name.starts_with(&prefix);
+        if !ours || name == lock_name || !entry.file_type()?.is_file() {
+            continue;
+        }
+        // Write access, because Windows refuses to flush a read-only
+        // handle; nothing is written through it.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(entry.path())?
+            .sync_all()?;
+    }
+    sync_parent_dir(path)?;
+    Ok(())
+}
+
+/// `path`'s directory and file name.
+fn split(path: &Path) -> Result<(PathBuf, String), DurabilityError> {
+    let file = path
+        .file_name()
+        .ok_or_else(|| {
+            DurabilityError::InvalidOptions(format!(
+                "store path {} has no file name",
+                path.display()
+            ))
+        })?
+        .to_string_lossy()
+        .into_owned();
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    Ok((dir, file))
+}
+
+fn read_dir(dir: &Path) -> Result<Vec<std::fs::DirEntry>, DurabilityError> {
+    let list = |error: std::io::Error| {
+        std::io::Error::new(error.kind(), format!("list {}: {error}", dir.display()))
+    };
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(list)? {
+        entries.push(entry.map_err(list)?);
+    }
+    Ok(entries)
+}
+
+/// Each record's encoding, keyed by id, for the streaming verify.
+fn encode_by_id<R>(records: Vec<R>) -> Result<HashMap<R::Id, Vec<u8>>, DurabilityError>
+where
+    R: super::traits::Record + Serialize,
+{
+    let mut encoded = HashMap::with_capacity(records.len());
+    for record in records {
+        encoded.insert(record.id(), crate::codec::encode(&record)?);
+    }
+    Ok(encoded)
+}
+
+/// An id as hex of its little-endian bytes: ids need not be `Debug`.
+fn id_hex<Id: MmapFieldValue>(id: &Id) -> String {
+    let mut bytes = vec![0u8; Id::BYTE_WIDTH];
+    id.write_le(&mut bytes);
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn mismatch(cause: String) -> DurabilityError {
+    DurabilityError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        format!("migration verify failed: {cause}"),
+    ))
+}
+
+#[cfg(test)]
+mod tests;
