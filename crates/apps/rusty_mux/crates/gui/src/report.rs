@@ -39,20 +39,28 @@ impl Report {
     }
 }
 
-/// Whether the program has neither a stderr it was handed (a console, a file
-/// or a pipe, so a script or test never blocks on a box) nor a parent
-/// console to attach to. The attach leaves handed handles as they are.
+/// Whether the program has neither a stderr or stdout it was handed (a
+/// console, a file or a pipe, so a script or test never blocks on a box) nor
+/// a parent console to attach to. The attach leaves handed handles as they
+/// are.
 #[cfg(windows)]
 fn no_terminal() -> bool {
     use std::os::windows::io::AsRawHandle;
 
-    let handle = std::io::stderr().as_raw_handle();
     // Null: none. -1: `INVALID_HANDLE_VALUE`.
-    let handed = !handle.is_null() && handle as isize != -1;
+    let handed = |h: *mut core::ffi::c_void| !h.is_null() && h as isize != -1;
+    let err = handed(std::io::stderr().as_raw_handle());
+    let out = handed(std::io::stdout().as_raw_handle());
     // Fails when there is no parent console, or this program already has
     // one (a debug build).
     let attached = rusty_win32::console::attach(None).is_ok();
-    !handed && !attached
+    wants_dialog(err, out, attached)
+}
+
+/// A box only for a launch nobody automates: Explorer or a shortcut hands
+/// no stdio. A piped stdout with stderr unset is a script (D448).
+fn wants_dialog(stderr_handed: bool, stdout_handed: bool, attached: bool) -> bool {
+    !(stderr_handed || stdout_handed || attached)
 }
 
 #[cfg(not(windows))]
@@ -90,3 +98,19 @@ fn message_box(message: &str) {
 
 #[cfg(not(windows))]
 fn message_box(_message: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::wants_dialog;
+
+    #[test]
+    fn only_a_launch_with_no_stdio_and_no_console_gets_a_box() {
+        assert!(wants_dialog(false, false, false));
+        assert!(!wants_dialog(true, false, false), "stderr handed");
+        assert!(
+            !wants_dialog(false, true, false),
+            "stdout piped, stderr unset"
+        );
+        assert!(!wants_dialog(false, false, true), "parent console");
+    }
+}
