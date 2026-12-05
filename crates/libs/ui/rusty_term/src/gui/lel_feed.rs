@@ -240,6 +240,10 @@ fn readable(pipe: &impl Pipe, last: Instant) -> bool {
 #[cfg(windows)]
 fn readable(pipe: &impl Pipe, last: Instant) -> bool {
     loop {
+        // The deadline first, so a pipe that never runs dry still stops.
+        if Instant::now() >= last {
+            return false;
+        }
         // SAFETY: the handle is the open read end of the child's pipe, owned
         // by `pipe` for the whole call.
         match unsafe { rusty_win32::handle::pipe_bytes_available(pipe.as_raw_handle()) } {
@@ -247,9 +251,6 @@ fn readable(pipe: &impl Pipe, last: Instant) -> bool {
             Ok(n) if n > 0 => return true,
             Err(_) => return true,
             Ok(_) => {}
-        }
-        if Instant::now() >= last {
-            return false;
         }
         std::thread::sleep(PIPE_POLL);
     }
@@ -480,6 +481,11 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(r, Reply::failed("The board did not answer in time"));
+        // A grandchild that never stops writing: the pipe never runs dry.
+        let chatty = script("chatty", "yes &\nsleep 30");
+        let r = board(chatty.to_str().expect("utf-8"))
+            .run_within(&Call::Inbox, Duration::from_millis(200));
+        assert!(!r.ok);
         // The readers stop by their own deadline (limit + 1 s), well before
         // the 30 s grandchildren exit.
         let start = Instant::now();
