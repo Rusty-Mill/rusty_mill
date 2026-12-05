@@ -11,6 +11,14 @@
 //! goes to the focused block, whose input lease this client holds.
 //! rusty_term's config file sets fonts and colours; `--gpu` draws with the
 //! GPU renderer, and `--setup` opens setup, as they do for rusty_term.
+//!
+//! On Windows a release build opens no console. Messages go to the launching
+//! terminal, which does not wait for a direct launch; with no terminal, only
+//! a fatal error is shown, in a message box (`report`).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod report;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -20,10 +28,11 @@ const USAGE: &str = "usage: rusty-mux-gui [--gpu] [--config <path>] [--profile <
                      [--cwd <dir>] [--setup] [<socket> [block]] [-- <program> [args...]]";
 
 fn main() -> ExitCode {
+    let report = report::Report::start();
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(err) => {
-            eprintln!("rusty-mux-gui: {err}\n{USAGE}");
+            report.fatal(&format!("{err}\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
@@ -32,7 +41,7 @@ fn main() -> ExitCode {
         None => match default_socket() {
             Ok(socket) => socket,
             Err(err) => {
-                eprintln!("rusty-mux-gui: {err}");
+                report.fatal(&err);
                 return ExitCode::from(2);
             }
         },
@@ -40,7 +49,7 @@ fn main() -> ExitCode {
     match run(socket, &args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("rusty-mux-gui: {err}");
+            report.fatal(&err);
             ExitCode::FAILURE
         }
     }
