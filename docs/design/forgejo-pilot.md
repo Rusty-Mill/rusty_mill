@@ -91,13 +91,28 @@ GitHub enqueue an attempt id, and the shadow attempt it starts carries the same 
 PR that re-enters the queue on the same head is a new pair. Drafts and PRs that never enter GitHub's queue are not copied.
 
 1. The bridge polls GitHub's merge queue (read-only API) and sees each enqueue event.
-2. At that moment it pushes the same head SHA to Forgejo and enqueues it on the shadow
-   queue, so arrival times and order match GitHub's.
-3. It records every outcome on both sides: merged, ejected (with the failing job),
+2. **Provenance gate, before anything is pushed.** The runners execute PR code, so only a
+   trusted PR is copied: its head branch is in `rusty_mill` itself (not a fork) **and** its
+   author is on the trusted list. The list (Nano, `dottiusmaximus`, his agents' GitHub Apps)
+   lives in a file in the bridge user's home on Hive, never in the repository, so the PR
+   under test cannot edit it. Every check reads GitHub's own fields; a missing author or
+   fork flag is **unverifiable** and fails closed. A new head SHA is a new attempt and is
+   checked again. An API error stops the pass and is retried, never treated as a pass.
+3. A trusted entry is pushed to Forgejo at that moment and enqueued on the shadow queue,
+   so arrival times and order match GitHub's.
+4. It records every outcome on both sides: merged, ejected (with the failing job),
    withdrawn, superseded by a new head, or unfinished when the window closes. Nothing
    is dropped because it never merged.
-4. A pair counts toward the comparison only when both sides tested the same PR, head and
+5. A pair counts toward the comparison only when both sides tested the same PR, head and
    base SHA. Mismatched pairs are counted and reported, not compared.
+
+**Excluded and unverifiable entries.** An untrusted or unverifiable enqueue is never
+copied and never runs on Hive. It still gets an attempt record (outcome `excluded`, with a
+reason: `fork`, `author`, or `unverifiable`) and stays in GitHub's attempts, so it counts
+against the 80% pairing coverage below, and the report lists exclusions by reason. If
+exclusions leave coverage under 80% the pilot reports NO DATA, not a pass. The container
+isolation holds only while this gate holds; runners for an unrestricted cohort need the VM
+first (see Runner isolation).
 
 The bridge never writes to GitHub and acts on nothing it learns from Forgejo.
 
@@ -114,7 +129,8 @@ a VM plus a guest image to patch (the container route still needs the network gu
 below, which a VM would need in some form too); and it leaves Hive in one piece when removed (three
 service users, one volume, one binary, one guard unit).
 
-**Move to a VM instead if** the runners ever run PRs from outside Nano's own agents, hold
+**Move to a VM instead if** the runners ever run PRs from outside Nano's own agents (the
+provenance gate in the cohort procedure is what prevents that today), hold
 any secret, or a job is seen escaping its container. Only the runner section of the setup
 changes; the Forgejo server and its data stay.
 
