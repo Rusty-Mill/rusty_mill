@@ -24,6 +24,10 @@ use rusty_sha2::{Hash, Sha256};
 
 use crate::token::{LEN, check_name};
 
+pub use file::{Lock, save, sync};
+
+mod file;
+
 /// A token's lifetime when none is asked for, in seconds.
 pub const DEFAULT_TTL: u64 = 300;
 /// The longest token lifetime, in seconds.

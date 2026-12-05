@@ -119,3 +119,7 @@ Source: D109; D110; D180; D416; D417; gui-design D102.
 ## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
 Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
 Source: D440; D441; D442; D23; D11; D10.
+
+## How does a GUI entry for archived runs behave in code (C84, card #1570)?
+Asked 2026-12-04. Behaviour only; where the entry sits and how it looks is gui-design's call (route to `rusty-term-design-expert`). Offer it only when the server grants `Features::ARCHIVE_REPLAY` (bit 60, which implies `ARCHIVE`). Rows come from `ArchiveList` (0x32: `ID WHEN EXIT SENSITIVE CARD LABEL`, newest first, 1000 rows then a `+` paging line). Opening one sends `ArchiveReplay` (0x34) with the focused window and its size; the reply is Created(Block) like create-block. Show the server's refusal text as is, such as a sensitive record on a shared server (D391). The replay block is not restored after a restart (D392).
+Source: D390; D391; D392; `crates/apps/rusty_mux/crates/proto/src/message.rs` `ArchiveList`, `ArchiveReplay`, `Features::ARCHIVE_REPLAY`.
