@@ -24,6 +24,15 @@ mod tests {
     /// A synthetic sentinel, never a real token.
     const SENTINEL: &str = "sentinel-not-a-token";
 
+    #[test]
+    fn scrub_removes_a_token_set_on_the_command() {
+        let mut cmd = Command::new("helper");
+        cmd.env(BOARD_TOKEN, SENTINEL);
+        scrub(&mut cmd);
+        let token = cmd.get_envs().find(|(k, _)| *k == BOARD_TOKEN);
+        assert_eq!(token, Some((std::ffi::OsStr::new(BOARD_TOKEN), None)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_scrubbed_child_does_not_see_the_token() {
