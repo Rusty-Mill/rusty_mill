@@ -1,10 +1,10 @@
-//! End-to-end HTTP test: bind the real axum server on an ephemeral port and
+//! End-to-end HTTP test: bind the real hub server on an ephemeral port and
 //! drive it with `reqwest`, covering routing, bearer auth, and the push/pull
 //! JSON surface.
 
 use std::sync::Arc;
 
-use nexus_memory_hub::{router, AppState, HubStore};
+use nexus_memory_hub::{AppState, HubStore};
 use serde_json::{json, Value};
 
 /// Bind the hub on an OS-assigned port and return its base URL + the secret.
@@ -14,13 +14,9 @@ async fn spawn_hub() -> (String, &'static str) {
         store: HubStore::open_in_memory().expect("store"),
         secret: Arc::new(secret.to_string()),
     };
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        axum::serve(listener, router(state)).await.expect("serve");
-    });
+    std::thread::spawn(move || nexus_memory_hub::serve(listener, state).expect("serve"));
     (format!("http://{addr}"), secret)
 }
 

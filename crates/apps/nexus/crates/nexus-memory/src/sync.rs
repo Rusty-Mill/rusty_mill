@@ -614,11 +614,9 @@ mod tests {
             store: store.clone(),
             secret: Arc::new(SECRET.to_string()),
         };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            nexus_memory_hub::serve(listener, state).await.unwrap();
-        });
+        std::thread::spawn(move || nexus_memory_hub::serve(listener, state).unwrap());
         (format!("http://{addr}"), store)
     }
 

@@ -25,12 +25,8 @@
 
 use std::sync::Arc;
 
-use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    routing::{get, post},
-    Json, Router,
-};
+use rusty_axum::routing::{get, post};
+use rusty_axum::{HeaderMap, Json, Query, Router, ServeOptions, State, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
@@ -406,7 +402,7 @@ pub struct AppState {
     pub secret: Arc<String>,
 }
 
-/// Build the hub's axum router over `state`.
+/// Build the hub's `rusty_axum` router over `state`.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -415,13 +411,25 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Serve the hub over `listener` until the task is dropped. A thin wrapper over
-/// [`router`] + `axum::serve` so embedders and tests need not depend on axum.
+/// Serve the hub over `listener` on a `rusty_tokio` runtime of its own,
+/// blocking the calling thread for as long as the server runs. A thin wrapper
+/// over [`router`] + `rusty_axum::serve`, so embedders and tests need neither:
+/// run it on a thread of its own (`std::thread::spawn`) to keep going.
 ///
 /// # Errors
-/// Propagates the server's I/O error, if any.
-pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
-    axum::serve(listener, router(state)).await
+/// The runtime could not start, or the listener could not be registered with
+/// it.
+pub fn serve(listener: std::net::TcpListener, state: AppState) -> std::io::Result<()> {
+    let runtime = rusty_tokio::Builder::new_multi_thread()
+        .thread_name("nexus-memory-hub")
+        .build()?;
+    runtime.block_on(async move {
+        let listener = rusty_tokio::io::TcpListener::from_std(listener)?;
+        rusty_axum::serve(listener, None, ServeOptions::default(), router(state))?
+            .shutdown_on(std::future::pending())
+            .await;
+        Ok(())
+    })
 }
 
 /// Constant-time byte-equality so token checks don't leak length-prefix timing.
@@ -439,8 +447,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// Verify the `Authorization: Bearer <secret>` header.
 fn authorize(headers: &HeaderMap, secret: &str) -> std::result::Result<(), (StatusCode, String)> {
     let presented = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
+        .get("authorization")
         .and_then(|v| v.strip_prefix("Bearer "));
     match presented {
         Some(token) if ct_eq(token.as_bytes(), secret.as_bytes()) => Ok(()),
