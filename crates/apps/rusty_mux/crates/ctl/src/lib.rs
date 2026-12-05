@@ -1598,7 +1598,7 @@ impl<S: io::Read + Write> Session<'_, S> {
     }
 
     /// `archive-export ID`: the record as remind-me capture arguments, one
-    /// JSON line (rusty_term D452). Read through `archive-show`, so it
+    /// JSON line (rusty_term D510). Read through `archive-show`, so it
     /// needs what that needs; nothing is written anywhere.
     fn archive_export(&mut self, id: &str) -> Result<Exit, Failure> {
         let (features, _) = self.hello(Features::ARCHIVE, None)?;
