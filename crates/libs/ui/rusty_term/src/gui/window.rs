@@ -8863,22 +8863,26 @@ fn quote_remote(path: &str) -> Option<String> {
 fn open_link(link: &link_policy::Link) -> bool {
     let url = link.url.as_str();
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new(
-        std::env::var_os("SystemRoot")
-            .map(|r| {
-                std::path::PathBuf::from(r)
-                    .join("System32")
-                    .join("rundll32.exe")
-            })
-            .unwrap_or_else(|| "rundll32".into()),
-    )
-    .args(["url.dll,FileProtocolHandler", url])
-    .spawn();
+    let mut cmd = {
+        let mut c = std::process::Command::new(
+            std::env::var_os("SystemRoot")
+                .map(|r| {
+                    std::path::PathBuf::from(r)
+                        .join("System32")
+                        .join("rundll32.exe")
+                })
+                .unwrap_or_else(|| "rundll32".into()),
+        );
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
     #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
+    let mut cmd = std::process::Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.is_ok()
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(not(target_os = "windows"))]
+    cmd.arg(url);
+    crate::child_env::scrub(&mut cmd).spawn().is_ok()
 }
 
 /// At start an unreadable directory trusts nothing: every site asks.
@@ -8975,7 +8979,10 @@ fn notify(title: &str, body: &str) {
         c.arg(title).arg(body);
         c
     };
-    let _ = cmd.env("RT_TITLE", title).env("RT_BODY", body).spawn();
+    let _ = crate::child_env::scrub(&mut cmd)
+        .env("RT_TITLE", title)
+        .env("RT_BODY", body)
+        .spawn();
 }
 
 /// Map a winit physical key to a toolkit-free [`crate::keymap::Key`] for binding

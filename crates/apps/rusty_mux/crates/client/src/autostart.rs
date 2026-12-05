@@ -79,8 +79,21 @@ fn server_program() -> PathBuf {
 /// process group on Unix (so Ctrl+C here doesn't reach it), no console
 /// window on Windows; no stdio, so a client gone doesn't break its writes.
 fn start(program: &Path, socket: &Path) -> Result<Child, String> {
+    server_command(program, socket)
+        .spawn()
+        .map_err(|e| format!("starting {}: {e}", program.display()))
+}
+
+/// The board client's bearer (rusty_mill_board `--call`). A server's blocks
+/// take the server's environment, so a server started here must not carry
+/// it: only the board client may (rusty_term pack D460).
+const BOARD_TOKEN: &str = "MILL_BOARD_CLIENT_TOKEN";
+
+/// The server's command line and environment, not yet started.
+fn server_command(program: &Path, socket: &Path) -> Command {
     let mut command = Command::new(program);
     command
+        .env_remove(BOARD_TOKEN)
         .arg("--idle-exit")
         .arg(IDLE_EXIT_SECS.to_string())
         .arg(socket)
@@ -89,8 +102,6 @@ fn start(program: &Path, socket: &Path) -> Result<Child, String> {
         .stderr(Stdio::null());
     detach(&mut command);
     command
-        .spawn()
-        .map_err(|e| format!("starting {}: {e}", program.display()))
 }
 
 #[cfg(unix)]
@@ -117,6 +128,13 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rmx-auto-{tag}-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path
+    }
+
+    #[test]
+    fn the_server_never_gets_the_board_token() {
+        let cmd = server_command(Path::new("rusty-mux-server"), Path::new("/s"));
+        let token = cmd.get_envs().find(|(k, _)| *k == BOARD_TOKEN);
+        assert_eq!(token, Some((std::ffi::OsStr::new(BOARD_TOKEN), None)));
     }
 
     #[test]

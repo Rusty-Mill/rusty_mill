@@ -482,35 +482,24 @@ pub fn open_in_editor(path: &std::path::Path) -> std::io::Result<()> {
         }
         std::fs::write(path, Config::template())?;
     }
-    if let Some(editor) = std::env::var_os("VISUAL").or_else(|| std::env::var_os("EDITOR")) {
-        return std::process::Command::new(editor)
-            .arg(path)
-            .spawn()
-            .map(drop);
-    }
-    #[cfg(windows)]
-    {
+    let mut cmd = match std::env::var_os("VISUAL").or_else(|| std::env::var_os("EDITOR")) {
+        Some(editor) => std::process::Command::new(editor),
         // `start` is a cmd builtin; the empty quoted arg is its title slot.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
+        #[cfg(windows)]
+        None => {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "start", ""]);
+            c
+        }
+        #[cfg(target_os = "macos")]
+        None => std::process::Command::new("open"),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        None => std::process::Command::new("xdg-open"),
+    };
+    crate::child_env::scrub(&mut cmd)
+        .arg(path)
+        .spawn()
+        .map(drop)
 }
 
 /// A double-quoted TOML string literal for `s`, escaping the backslash, quote,
