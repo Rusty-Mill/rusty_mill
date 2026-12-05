@@ -349,6 +349,18 @@ fn a_non_empty_target_is_refused_and_left_alone() {
 }
 
 #[test]
+fn a_target_inside_the_source_is_refused_and_not_made() {
+    let root = dir("nested");
+    let src = root.join("map");
+    populate(&src);
+    let before = names(&src);
+    for to in [src.join("seg"), src.join("a").join("..").join("seg2")] {
+        assert!(refused(migrate::to_segments(&src, &to)).contains("inside the source"));
+    }
+    assert_eq!(names(&src), before, "nothing made in the source");
+}
+
+#[test]
 fn a_missing_source_is_missing_and_makes_no_target() {
     let root = dir("missing");
     let dst = root.join("seg");
@@ -360,12 +372,26 @@ fn a_missing_source_is_missing_and_makes_no_target() {
 }
 
 #[test]
-fn the_legacy_table_and_unknown_files_are_refused() {
+fn a_bad_legacy_table_and_unknown_files_are_refused() {
     let root = dir("unknown");
     let src = root.join("map");
     drop(Store::open(&src).expect("open"));
     std::fs::write(src.join("assignments.mmap"), b"v1").expect("legacy");
-    assert!(refused(migrate::to_segments(&src, &root.join("a"))).contains("slice 1"));
+    assert!(
+        refused(migrate::to_map(&src, &root.join("a"))).contains("only"),
+        "rollback never folds"
+    );
+    assert!(
+        matches!(
+            migrate::to_segments(&src, &root.join("a2")),
+            Err(StoreError::Engine(_))
+        ),
+        "a v1 file that does not open stops the fold"
+    );
+    assert!(
+        src.join("assignments.mmap").exists(),
+        "and is left in place"
+    );
     std::fs::remove_file(src.join("assignments.mmap")).expect("rm");
     std::fs::write(src.join("future.mmap"), b"?").expect("unknown");
     assert!(refused(migrate::to_segments(&src, &root.join("b"))).contains("future.mmap"));

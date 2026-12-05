@@ -10,7 +10,8 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 - `rusty_orch store migrate` copies a stopped orch's state into a fresh
   directory in the new segment layout, checking every record; `rusty_orch
   store rollback` copies it back. The original directory's records are
-  never changed. This build still runs on the old layout; the switch is a
+  never changed, apart from moving old-format assignment records into the
+  current table and renaming the old file. This build still runs on the old layout; the switch is a
   later, separately approved change.
 
 ## Finished builder runs are archived

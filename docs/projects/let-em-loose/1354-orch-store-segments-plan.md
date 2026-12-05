@@ -60,13 +60,19 @@ completion, and releases the lock.
 Each slice is one PR with a change fragment.
 
 1. **Retire the legacy read-through.** Behaviour first:
-   - If Q79 finds no real directory holding `assignments.mmap`, drop the read-through. `Store::open`
-     refuses a directory that still has the file and names it. No data changes.
-   - Otherwise add the fold. For each goal with a v1 record and no v2 record, write
+   - Built in the fold form while Q79 is open (D~lel:1354:legacy-fold), as a second commit in slice 2's
+     draft PR #2118. If Q79 finds no real directory holding the file, the fold simply never runs.
+   - The fold. For each goal with a v1 record and no v2 record, write
      `AssignmentRecord::from(v1)` into `assignments-v2`, check that `load_factory` returns the same
      `Factory` for every goal before and after, and rename `assignments.mmap` (and its companions) to
-     `assignments.mmap.retired-<date>`. Nothing is deleted. The fold runs under `lock`, once, as part
-     of the slice 2 command's preflight (it needs no command of its own).
+     `assignments.mmap.retired-<UTC date>`: the main file first, then each companion
+     `assignments.mmap.<suffix>` to `<retired>.<suffix>`. A crash between renames leaves stray
+     companions, which `migrate` refuses by name; a taken retired name is refused with nothing changed.
+     Nothing is deleted. Every goal's factory (union of v1 and v2 ids) is compared before and after
+     through `Store`'s read-through; a difference is `Corrupt` before any rename. The fold runs under
+     `lock`, once, only in `store migrate`'s preflight (it needs no command of its own). `rollback`
+     never folds and refuses a v1 file. `Store::open` keeps the read-through for directories never
+     migrated; slice 3 removes the map path with it.
    - Gated: this is a data change (§8 E2).
 2. **Migration and rollback, store still on the map layout.** Two new modules and two new commands
    (§8 E1). `Store::open` keeps the map layout. One guard is added to every entry point that reads a
@@ -112,20 +118,22 @@ Each slice is one PR with a change fragment.
 2. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
    makes this step fail, so nothing below runs alongside it. Refuse if `S` holds a `migrating` marker:
    it is an interrupted copy, not a source. Also refuse any file in `S` that is not a known table, a
-   `<table>.<suffix>` companion, `lock` or `migration.json`, and, until slice 1 lands, the v1
-   `assignments.mmap` (D~lel:1354:migrate-source-check).
+   `<table>.<suffix>` companion, `lock`, `migration.json` or a retired v1 file (skipped, not copied)
+   (D~lel:1354:migrate-source-check). Before that check, `migrate` runs slice 1's fold if `S` holds
+   the v1 `assignments.mmap`; `rollback` refuses such a source (D~lel:1354:legacy-fold).
 3. Clean-close the source with the opener for its layout, inside the migrate module and never through
    `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
    existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
-   recovery. A table with no file is skipped and stays absent in `D` (D~lel:1354:table-list-14). Slice 1's fold runs here, under
-   the same lock, if `S` still has the legacy file. This is the only write to `S`, and it changes no
-   record.
+   recovery. A table with no file is skipped and stays absent in `D` (D~lel:1354:table-list-14). The
+   fold (step 2) and this clean-close are the only writes to `S`. The fold adds v2 records for goals
+   that had only v1 ones and renames the v1 files; the clean-close changes no record.
 4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is
    therefore durable before any partial table can be. While it exists, no entry point opens `D`.
    `rollback` follows the same order.
 5. For each of the 14 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
-6. Sync `D`, write `D/migration.json` (source path, layout, orch-store crate version, per-table counts), remove
+6. Sync `D`, write `D/migration.json` (source path, layout, orch-store crate version, per-table counts and, after a fold,
+   `folded: {copied, retired_as}`), remove
    `D/migrating`, and sync `D` again. That removal is the recorded cutover point.
 7. Release both locks and print the report. `S`'s records are untouched. The operator swaps the names
    (ADR-0066).

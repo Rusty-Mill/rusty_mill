@@ -21,6 +21,7 @@
 
 mod assignments;
 mod builder_sessions;
+mod fold;
 mod hunts;
 mod lens_records;
 mod lens_states;
@@ -405,13 +406,7 @@ impl Store {
 
     /// The v2 record of `goal`, or its v1 record read as unleased.
     fn assignment_record(&self, goal: GoalId) -> Option<AssignmentRecord> {
-        let key = record::key(goal);
-        self.assignments.get(key).or_else(|| {
-            self.legacy
-                .as_ref()
-                .and_then(|legacy| legacy.get(key))
-                .map(AssignmentRecord::from)
-        })
+        assignment_record_in(&self.assignments, self.legacy.as_ref(), record::key(goal))
     }
 
     /// Save `factory` as the assignment record of `goal`. A successful return
@@ -1177,6 +1172,17 @@ fn merge(mut old: Review, row: &Review) -> Review {
     old.unsure |= row.unsure || (row.pending && old.pending);
     old.pending = row.pending;
     old
+}
+
+/// The v2 record under `key`, or its v1 record read as unleased: the one
+/// read-through rule, shared by [`Store::load_factory`] and the fold.
+fn assignment_record_in(
+    v2: &GenericMmapStore<AssignmentRecord, ById, Revision>,
+    v1: Option<&GenericMmapStore<LegacyAssignmentRecord, ById, Revision>>,
+    key: i64,
+) -> Option<AssignmentRecord> {
+    v2.get(key)
+        .or_else(|| v1.and_then(|v1| v1.get(key)).map(AssignmentRecord::from))
 }
 
 /// Refuse `dir` while it holds a `migrating` marker (#1354). Called with

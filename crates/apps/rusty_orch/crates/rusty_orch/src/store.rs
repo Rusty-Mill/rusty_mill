@@ -18,7 +18,10 @@ migrate copies the map-layout store in --state into a new segment-layout
 store in --to; rollback copies a segment-layout store back into the map
 layout. --to must not exist or must be empty. Both hold the lock of each
 directory for the whole run, so orch must be stopped; every table is
-verified record for record, and --state's records are never changed. An
+verified record for record, and --state's records are never changed. If
+--state still holds the v1 assignments.mmap, migrate first copies its goals
+into assignments-v2.mmap (every goal's assignments read the same) and
+renames it assignments.mmap.retired-<date>; nothing is deleted. An
 interrupted run leaves --to marked `migrating`, which nothing opens:
 delete it and run again.";
 

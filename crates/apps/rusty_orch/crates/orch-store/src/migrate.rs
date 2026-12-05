@@ -10,10 +10,13 @@
 //! 2. Take `<src>/lock` (existing only) and `<dst>/lock`, and hold both to
 //!    the end, so a running orch makes the command fail with
 //!    [`StoreError::Locked`]. Refuse a `src` that holds a `migrating`
-//!    marker, a file this module does not know, or the legacy
-//!    `assignments.mmap` (slice 1 retires it first).
-//! 3. Migrate only: clean-close each map-layout table by opening and
-//!    dropping it, which runs the engine's recovery. This changes no record.
+//!    marker or a file this module does not know.
+//! 3. Migrate only: fold the legacy `assignments.mmap` into
+//!    `assignments-v2.mmap` and retire it ([`crate::fold`], slice 1, D334
+//!    E2), then clean-close each map-layout table by opening and dropping
+//!    it, which runs the engine's recovery. The fold is the only write to
+//!    `src` that adds records, and every goal's factory reads the same
+//!    after it.
 //!    Rollback's source is closed cleanly by [`migrate_to_map`] itself.
 //! 4. Write `<dst>/migrating` and sync it and `dst` before any table file
 //!    exists in `dst`. While it exists, [`crate::Store::open`] and every
@@ -24,7 +27,7 @@
 //!    `dst` again. That removal is the cutover point.
 //!
 //! Any error stops the command and leaves `dst` marked: delete it and run
-//! again. No record of `src` is written either way.
+//! again. No record of `src` is changed either way.
 
 use std::fmt;
 use std::fs;
@@ -42,6 +45,7 @@ use serde::Serialize;
 
 use crate::assignments::AssignmentRecord;
 use crate::builder_sessions::BuilderSessionRecord;
+use crate::fold::{self, fold_legacy};
 use crate::hunts::HuntRecord;
 use crate::lens_records::LensRecordRecord;
 use crate::lens_states::LensStateRecord;
@@ -55,6 +59,8 @@ use crate::shadows::ShadowRecord;
 use crate::taints::TaintRecord;
 use crate::watch::WatchRecord;
 use crate::{StoreError, LEGACY_ASSIGNMENTS_FILE, LOCK_FILE, MIGRATING_FILE};
+
+pub use crate::fold::Folded;
 
 /// What `dst` records about the run that made it.
 const MIGRATION_FILE: &str = "migration.json";
@@ -92,6 +98,8 @@ pub struct Report {
     pub src: PathBuf,
     pub dst: PathBuf,
     pub to: Layout,
+    /// The legacy table's fold, when `src` still had it (migrate only).
+    pub folded: Option<Folded>,
     pub tables: Vec<TableReport>,
 }
 
@@ -104,6 +112,15 @@ impl fmt::Display for Report {
             self.dst.display(),
             self.to.name()
         )?;
+        if let Some(fold) = &self.folded {
+            writeln!(
+                f,
+                "  {LEGACY_ASSIGNMENTS_FILE}: {} v1 records folded into {}, retired as {}",
+                fold.copied,
+                crate::ASSIGNMENTS_FILE,
+                fold.retired_as
+            )?;
+        }
         for t in &self.tables {
             match t.records {
                 Some(n) => writeln!(f, "  {}: {n} records", t.file)?,
@@ -119,8 +136,9 @@ impl fmt::Display for Report {
 ///
 /// # Errors
 ///
-/// [`StoreError::MigrationRefused`] for a non-empty `dst`, an unknown file
-/// or the legacy table in `src`; [`StoreError::Missing`] when `src` holds
+/// [`StoreError::MigrationRefused`] for a non-empty `dst` or an unknown
+/// file in `src`; [`StoreError::Corrupt`] when the legacy fold would
+/// change a goal's factory; [`StoreError::Missing`] when `src` holds
 /// no store; [`StoreError::Locked`] while orch runs on either directory;
 /// [`StoreError::Migrating`] for an unfinished copy as `src`;
 /// [`StoreError::Engine`] when a table fails to open, copy or verify (a
@@ -135,7 +153,8 @@ pub fn to_segments(src: &Path, dst: &Path) -> Result<Report, StoreError> {
 ///
 /// # Errors
 ///
-/// As [`to_segments`]; a map-layout table is `NeedsMigration`.
+/// As [`to_segments`]; a map-layout table is `NeedsMigration`, and a
+/// legacy `assignments.mmap` is refused, never folded.
 pub fn to_map(src: &Path, dst: &Path) -> Result<Report, StoreError> {
     run(src, dst, Layout::Map, &sync_parent_dir)
 }
@@ -229,9 +248,14 @@ fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Repo
         e => e.into(),
     })?;
     crate::refuse_migrating(src)?;
+    refuse_nested(src, dst)?;
     let _dst_lock = DirLock::acquire(dst, LOCK_FILE)?;
     // Checked again under the lock, so nothing got in after step 1.
     refuse_non_empty(dst)?;
+    let folded = match to {
+        Layout::Segments => fold_legacy(src, &today())?,
+        Layout::Map => None,
+    };
     let present = classify(src)?;
 
     if to == Layout::Segments {
@@ -264,6 +288,7 @@ fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Repo
         src: src.to_path_buf(),
         dst: dst.to_path_buf(),
         to,
+        folded,
         tables,
     };
 
@@ -274,6 +299,55 @@ fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Repo
     fs::remove_file(&marker).map_err(io_error)?;
     sync_dir(&marker).map_err(io_error)?;
     Ok(report)
+}
+
+/// Refuse a `dst` that is `src` or lies inside it, before anything is made
+/// there. `src` exists (its lock is held); `dst`'s nearest existing
+/// ancestor is resolved, so `..` and links cannot hide the overlap. A
+/// `..` below a directory that does not exist yet is taken lexically.
+fn refuse_nested(src: &Path, dst: &Path) -> Result<(), StoreError> {
+    let src = fs::canonicalize(src).map_err(io_error)?;
+    let mut probe = lexical(&std::env::current_dir().map_err(io_error)?.join(dst));
+    let mut rest = Vec::new();
+    let resolved = loop {
+        match fs::canonicalize(&probe) {
+            Ok(path) => break path,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = probe.file_name().map(ToOwned::to_owned) else {
+                    return Err(io_error(e));
+                };
+                rest.push(name);
+                probe.pop();
+            }
+            Err(e) => return Err(io_error(e)),
+        }
+    };
+    let dst = rest.iter().rev().fold(resolved, |p, n| p.join(n));
+    if dst.starts_with(&src) {
+        return Err(StoreError::MigrationRefused(format!(
+            "{} is inside the source {}",
+            dst.display(),
+            src.display()
+        )));
+    }
+    Ok(())
+}
+
+/// `path` with `.` and `..` removed by name, for a path whose tail may not
+/// exist yet.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Refuse `dst` when it exists and holds anything but its own `lock`.
@@ -305,12 +379,12 @@ fn classify(src: &Path) -> Result<Vec<&'static str>, StoreError> {
         let name = name.to_string_lossy();
         if name == LEGACY_ASSIGNMENTS_FILE {
             return Err(StoreError::MigrationRefused(format!(
-                "{} still holds the v1 {LEGACY_ASSIGNMENTS_FILE}; \
-                 retire it before migrating (#1354 slice 1)",
+                "{} holds the v1 {LEGACY_ASSIGNMENTS_FILE}, which only \
+                 `rusty_orch store migrate` folds and retires (#1354 slice 1)",
                 src.display()
             )));
         }
-        if name == LOCK_FILE || name == MIGRATION_FILE {
+        if name == LOCK_FILE || name == MIGRATION_FILE || fold::is_retired(&name) {
             continue;
         }
         if let Some(t) = TABLES.iter().find(|t| t.file == name) {
@@ -350,13 +424,28 @@ fn migration_json(report: &Report) -> String {
         .iter()
         .filter_map(|t| t.records.map(|n| format!("{}: {n}", json_string(t.file))))
         .collect();
+    let folded = report.folded.as_ref().map_or_else(String::new, |f| {
+        format!(
+            ", \"folded\": {{\"copied\": {}, \"retired_as\": {}}}",
+            f.copied,
+            json_string(&f.retired_as)
+        )
+    });
     format!(
-        "{{\"source\": {}, \"layout\": \"{}\", \"version\": \"{}\", \"tables\": {{{}}}}}\n",
+        "{{\"source\": {}, \"layout\": \"{}\", \"version\": \"{}\", \"tables\": {{{}}}{folded}}}\n",
         json_string(&report.src.to_string_lossy()),
         report.to.name(),
         env!("CARGO_PKG_VERSION"),
         tables.join(", ")
     )
+}
+
+/// Today's UTC date, for the retired legacy file's name.
+fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    fold::utc_date(secs)
 }
 
 /// `s` as a JSON string literal.
