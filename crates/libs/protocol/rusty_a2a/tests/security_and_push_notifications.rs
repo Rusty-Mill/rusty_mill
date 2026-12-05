@@ -19,6 +19,9 @@ use rusty_a2a::types::{
     StringList, TaskPushNotificationConfig, TaskState,
 };
 
+#[path = "support/stub_http.rs"]
+mod stub_http;
+
 struct EchoAgent;
 
 #[async_trait]
@@ -72,7 +75,7 @@ fn bearer_requirement() -> SecurityRequirement {
 /// A server whose `AgentCard` requires the `bearer` scheme for every
 /// operation, backed by a real [`BearerVerifier`].
 async fn spawn_secured_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -88,7 +91,7 @@ async fn spawn_secured_server() -> String {
 
     let server = AgentServer::new(card, Arc::new(EchoAgent)).with_auth_verifier(Arc::new(BearerVerifier));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -196,7 +199,7 @@ async fn rest_binding_enforces_the_same_security_requirements() {
 /// the point of declaring requirements in the first place.
 #[tokio::test]
 async fn security_requirements_without_a_verifier_fail_closed() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -212,7 +215,7 @@ async fn security_requirements_without_a_verifier_fail_closed() {
 
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -233,7 +236,7 @@ async fn security_requirements_without_a_verifier_fail_closed() {
 /// against.
 #[tokio::test]
 async fn extended_agent_card_requires_auth_when_a_verifier_is_configured() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -260,7 +263,7 @@ async fn extended_agent_card_requires_auth_when_a_verifier_is_configured() {
         .with_extended_card(extended)
         .with_auth_verifier(Arc::new(BearerVerifier));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -291,33 +294,25 @@ struct WebhookReceiver {
 }
 
 async fn spawn_webhook_receiver() -> (String, WebhookReceiver) {
-    use axum::extract::State as AxumState;
-    use axum::routing::post;
+    use rusty_axum::routing::post;
+    use rusty_axum::State as AxumState;
 
     async fn handler(
         AxumState(receiver): AxumState<WebhookReceiver>,
-        headers: axum::http::HeaderMap,
-        axum::Json(body): axum::Json<serde_json::Value>,
-    ) -> axum::http::StatusCode {
-        let token = headers
-            .get("X-A2A-Notification-Token")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+        headers: rusty_axum::HeaderMap,
+        rusty_axum::Json(body): rusty_axum::Json<serde_json::Value>,
+    ) -> rusty_axum::StatusCode {
+        let token = headers.get("X-A2A-Notification-Token").map(str::to_string);
         receiver.received.lock().unwrap().push((token, body));
-        axum::http::StatusCode::OK
+        rusty_axum::StatusCode::OK
     }
 
     let receiver = WebhookReceiver::default();
-    let app = axum::Router::new()
+    let app = rusty_axum::Router::new()
         .route("/webhook", post(handler))
         .with_state(receiver.clone());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let addr = stub_http::serve(app);
     (format!("http://{addr}/webhook"), receiver)
 }
 
@@ -337,7 +332,7 @@ impl AgentExecutor for SlowAgent {
 }
 
 async fn spawn_push_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -351,7 +346,7 @@ async fn spawn_push_test_server() -> String {
 
     let server = AgentServer::new(card, Arc::new(SlowAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -475,7 +470,7 @@ async fn send_message_configuration_registers_push_notifications_at_task_creatio
 /// double every future delivery.
 #[tokio::test]
 async fn continuation_turns_do_not_duplicate_the_inline_push_config() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -505,7 +500,7 @@ async fn continuation_turns_do_not_duplicate_the_inline_push_config() {
     .with_push_notifications(true);
     let server = AgentServer::new(card, Arc::new(AskThenCompleteAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 

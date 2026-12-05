@@ -31,7 +31,10 @@ futures-util = { version = "0.3", optional = true }
 eventsource-stream = { workspace = true, optional = true }
 
 # server feature
-axum = { workspace = true, optional = true }
+# The HTTP transport runs on `rusty_tokio`; `rusty_axum_tokio` enters the application's `tokio`
+# runtime around each request, where the engine runs.
+rusty_axum = { workspace = true, optional = true }
+rusty_axum_tokio = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 tokio-util = { version = "0.7", optional = true }
@@ -65,7 +68,9 @@ client = [
 ]
 server = [
   "dep:rusty_ip",
-  "dep:axum",
+  "dep:rusty_axum",
+  "dep:rusty_axum_tokio",
+  "dep:rusty_tokio",
   "dep:tokio",
   "dep:async-trait",
   "dep:tokio-stream",

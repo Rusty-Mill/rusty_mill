@@ -1,8 +1,9 @@
 #![cfg(feature = "server")]
-//! The server's wire contract, pinned in raw bytes before its HTTP layer
-//! moves from axum to `rusty_axum` (Mill Board #135): status lines, the
-//! headers a client relies on, JSON-RPC error bodies, and SSE framing. The
-//! client is hand-written so it depends on neither HTTP stack.
+//! The server's wire contract, pinned in raw bytes: status lines, the
+//! headers a client relies on, JSON-RPC error bodies, and SSE framing. It
+//! was written against the axum server and kept through the move to
+//! `rusty_axum` (Mill Board #135); the client is hand-written so it
+//! depends on neither HTTP stack.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +30,7 @@ impl AgentExecutor for Echo {
 }
 
 async fn spawn_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let card = AgentCard::new(
         "Contract Agent",
@@ -38,8 +39,8 @@ async fn spawn_server() -> String {
         AgentInterface::json_rpc(format!("http://{addr}")),
     )
     .with_streaming(true);
-    let router = AgentServer::new(card, Arc::new(Echo)).into_router();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = AgentServer::new(card, Arc::new(Echo));
+    tokio::spawn(async move { server.serve_on(listener).await.unwrap() });
     tokio::time::sleep(Duration::from_millis(20)).await;
     addr
 }
@@ -53,7 +54,10 @@ struct Raw {
 
 impl Raw {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -80,7 +84,10 @@ async fn send(addr: &str, method: &str, path: &str, extra: &[(&str, &str)], body
 }
 
 fn parse(raw: &[u8]) -> Raw {
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("end of head");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("end of head");
     let head = std::str::from_utf8(&raw[..split]).unwrap();
     let mut lines = head.split("\r\n");
     let status = lines.next().unwrap().split(' ').nth(1).unwrap().parse().unwrap();
@@ -89,16 +96,29 @@ fn parse(raw: &[u8]) -> Raw {
         .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_string()))
         .collect();
     let rest = &raw[split + 4..];
-    let chunked = headers.iter().any(|(n, v)| n == "transfer-encoding" && v.contains("chunked"));
+    let chunked = headers
+        .iter()
+        .any(|(n, v)| n == "transfer-encoding" && v.contains("chunked"));
     let body = if chunked { dechunk(rest) } else { rest.to_vec() };
-    Raw { status, headers, body }
+    Raw {
+        status,
+        headers,
+        body,
+    }
 }
 
 fn dechunk(mut rest: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
-        let eol = rest.windows(2).position(|w| w == b"\r\n").expect("chunk size line");
-        let size_hex = std::str::from_utf8(&rest[..eol]).unwrap().split(';').next().unwrap();
+        let eol = rest
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .expect("chunk size line");
+        let size_hex = std::str::from_utf8(&rest[..eol])
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
         let size = usize::from_str_radix(size_hex.trim(), 16).unwrap();
         rest = &rest[eol + 2..];
         if size == 0 {
@@ -125,7 +145,14 @@ async fn agent_card_is_cacheable_and_honours_if_none_match() {
     assert_eq!(card["name"], "Contract Agent");
     assert_eq!(card["version"], "1.2.3");
 
-    let not_modified = send(&addr, "GET", "/.well-known/agent-card.json", &[("If-None-Match", &etag)], b"").await;
+    let not_modified = send(
+        &addr,
+        "GET",
+        "/.well-known/agent-card.json",
+        &[("If-None-Match", &etag)],
+        b"",
+    )
+    .await;
     assert_eq!(not_modified.status, 304);
     assert_eq!(not_modified.header("etag"), Some(etag.as_str()));
     assert_eq!(not_modified.header("cache-control"), Some("public, max-age=300"));
@@ -149,7 +176,14 @@ async fn jsonrpc_parse_and_shape_errors_are_400_with_null_id() {
 #[tokio::test]
 async fn unknown_method_is_a_200_jsonrpc_error_echoing_the_id() {
     let addr = spawn_server().await;
-    let r = send(&addr, "POST", "/", &[("Content-Type", "application/json"), ("A2A-Version", "1.0")], &rpc("NoSuchMethod", json!({}))).await;
+    let r = send(
+        &addr,
+        "POST",
+        "/",
+        &[("Content-Type", "application/json"), ("A2A-Version", "1.0")],
+        &rpc("NoSuchMethod", json!({})),
+    )
+    .await;
     assert_eq!(r.status, 200);
     let v: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(v["id"], 1);
@@ -164,7 +198,11 @@ async fn streaming_message_is_sse_with_one_jsonrpc_envelope_per_data_frame() {
         &addr,
         "POST",
         "/",
-        &[("Content-Type", "application/json"), ("Accept", "text/event-stream"), ("A2A-Version", "1.0")],
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "text/event-stream"),
+            ("A2A-Version", "1.0"),
+        ],
         &rpc("SendStreamingMessage", params),
     )
     .await;
@@ -181,7 +219,9 @@ async fn streaming_message_is_sse_with_one_jsonrpc_envelope_per_data_frame() {
         if frame.starts_with(':') {
             continue;
         }
-        let data = frame.strip_prefix("data: ").unwrap_or_else(|| panic!("data frame: {frame:?}"));
+        let data = frame
+            .strip_prefix("data: ")
+            .unwrap_or_else(|| panic!("data frame: {frame:?}"));
         assert!(!data.contains('\n'), "one data line per event: {frame:?}");
         let v: Value = serde_json::from_str(data).unwrap();
         assert_eq!(v["jsonrpc"], "2.0");
@@ -191,5 +231,9 @@ async fn streaming_message_is_sse_with_one_jsonrpc_envelope_per_data_frame() {
     }
     assert_eq!(kinds.first().map(String::as_str), Some("task"), "{kinds:?}");
     assert!(kinds.iter().any(|k| k == "artifactUpdate"), "{kinds:?}");
-    assert_eq!(kinds.last().map(String::as_str), Some("statusUpdate"), "{kinds:?}");
+    assert_eq!(
+        kinds.last().map(String::as_str),
+        Some("statusUpdate"),
+        "{kinds:?}"
+    );
 }

@@ -23,7 +23,7 @@ use rusty_a2a::types::{
 };
 use rusty_stream::{Compat, StreamExt};
 use serde_json::json;
-use tokio::net::TcpListener;
+use std::net::TcpListener;
 
 /// Serves `card` + `executor` on an ephemeral port, returning a ready client.
 async fn spawn(
@@ -32,9 +32,9 @@ async fn spawn(
     url: String,
     listener: TcpListener,
 ) -> A2aClient {
-    let router = AgentServer::new(card, executor).into_router();
+    let server = AgentServer::new(card, executor);
     tokio::spawn(async move {
-        axum::serve(listener, router).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
 
     // Poll discovery rather than sleeping a fixed amount: the test should not
@@ -54,7 +54,7 @@ async fn serve(runner: Runner) -> A2aClient {
 }
 
 async fn serve_executor(executor: AdkAgentExecutor) -> A2aClient {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let card = rusty_a2a::types::AgentCard::new(
         "test-agent",

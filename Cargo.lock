@@ -7,7 +7,6 @@ name = "a2a-agent-server"
 version = "0.1.0"
 dependencies = [
  "adk-a2a",
- "axum",
  "rusty-adk",
  "serde_json",
  "tokio",
@@ -149,7 +148,6 @@ dependencies = [
  "adk-sessions",
  "adk-tools",
  "async-trait",
- "axum",
  "rusty_a2a",
  "rusty_base64",
  "rusty_log",
@@ -10313,7 +10311,6 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "async-trait",
- "axum",
  "chrono",
  "ed25519-dalek 3.0.0",
  "eventsource-stream",
@@ -10324,6 +10321,8 @@ dependencies = [
  "rcgen",
  "reqwest 0.13.4",
  "rustls",
+ "rusty_axum",
+ "rusty_axum_tokio",
  "rusty_base64",
  "rusty_h2",
  "rusty_hyper",
