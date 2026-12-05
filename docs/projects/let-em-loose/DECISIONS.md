@@ -331,6 +331,10 @@ Precise contracts used by this guide:
 | D358 | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 | D359 | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
 | D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
+| D~lel:1354:early-draft-slices | #1354: slices 1 and 2 may be built as draft PRs before #1649 and #1112; merging still waits | [stated] 2026-12-05 (1354) |
+| D~lel:1354:marker-sync-fault-seam | #1354 slice 2: orch-store's own test fault for the `migrating` marker's directory sync | [default] 2026-12-05 (1354) |
+| D~lel:1354:table-list-14 | #1354: orch-store has 14 tables and five static readers; a table with no source file stays absent when migrated | [default] 2026-12-05 (1354) |
+| D~lel:1354:migrate-source-check | #1354 slice 2: migrate and rollback refuse unknown files and, until slice 1, the v1 `assignments.mmap`; `migration.json` contents | [default] 2026-12-05 (1354) |
 
 ## D1. Lenses, not stages
 
@@ -3565,3 +3569,39 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_74ee922f349440d9b825768dff730a09
 **Key.** lel:1417:gateway-test-base-child
 **Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D359, D358, D226.
+
+## D~lel:1354:early-draft-slices. #1354: slices 1 and 2 may be built as draft PRs before #1649 and #1112; merging still waits
+
+**Decision.** Slices 1 (retire the legacy read-through, in the fold form while Q79 is open) and 2 (`rusty_orch store migrate`/`rollback`, store still on the map layout) of `1354-orch-store-segments-plan.md` may be built now as draft PRs. Nothing merges until #1649 (phase 3c) and #1112 (phase M) land, or Nano says so. Slice 3 (the switch, E3) stays gated. This narrows D334's "Code still waits on phase 3 and phase M" and plan §1 to merging; the rest of D334 stands.
+**Why.** Slices 1 and 2 use only #1647/#1648 APIs, which are merged. Draft PRs get the work moving and can be thrown away. Merging now could ship commands that phase M makes pointless.
+**Rejected.** Keep waiting for every dependency in plan §1. Merge slices 1 and 2 once green, so that only slice 3 waits.
+**Tag.** [stated] · remind-me: mem_238d13255aa743fb97f39600e0ecf2e5
+**Key.** lel:1354:early-draft-slices
+**Source.** Nano tapped option b "Draft PRs now, merge later" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-05T17:04:19Z, record `cmsg_014AqbZs58L565hMV2pFkCX5Aq2G6GHWmX7xZRTRkQbZSZ`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5DV4iCgdFrDnwnjvum3FZxs` ("Start orch-store migration slices 1 and 2 before phase 3c and phase M land?"), thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`. Partly supersedes D334.
+
+## D~lel:1354:marker-sync-fault-seam. #1354 slice 2: orch-store's own test fault for the `migrating` marker's directory sync
+
+**Decision.** Slice 2's marker-durability crash test uses a test-only fault hook in orch-store (under `cfg(test)` or orch-store's test feature). The hook drops the directory sync after the `migrating` marker is written, and the test asserts that the command creates no table file.
+**Why.** The engine's `test_support::Fault::SkipDirSync` (merged in #1648, PR #2071) only skips the segment log's directory sync after a segment is unlinked (`rusty_multimodal_db_engine/src/generic/segment_log/mod.rs`). It cannot reach a marker that orch-store writes. The new hook is test-only, can be undone, and changes no engine API.
+**Rejected.** Adding a marker fault to the engine's `Fault` enum, which is an engine change for a consumer's file. Dropping the crash test and keeping only a process kill, which plan §3.2 rules out.
+**Tag.** [default] · remind-me: mem_88aff5933c894e409fa06da4a09ccffd
+**Key.** lel:1354:marker-sync-fault-seam
+**Source.** let-em-loose-expert, 2026-12-05, checking #1354 slice 2 against PR #2071. Also noted: the migrate APIs live in `rusty_multimodal_db_engine::generic::migrate`, not in `rusty_multimodal_db`.
+
+## D~lel:1354:table-list-14. #1354: orch-store has 14 tables and five static readers; a table with no source file stays absent when migrated
+
+**Decision.** Migrate and rollback cover the 14 tables orch-store has on main, plus the legacy one handled by slice 1. The plan named 11. The three added tables are `settlement-seen.mmap` (#1397), `shadows.mmap` and `questions.mmap` (#596), all created lazily. Any table with no file in the source stays absent in the destination; it is not created empty (`Store::open` creates the eager tables on first open). The `migrating` guard also covers `read_shadows`, a fifth static reader the plan did not list.
+**Why.** The merged code (`orch-store/src/lib.rs`) wins over the plan's list. Keeping a missing table absent keeps the source's exact shape and orch-store's existing open paths.
+**Rejected.** Creating empty files for missing tables, which would change the directory's shape for no reason.
+**Tag.** [default] · remind-me: mem_5e85306f0590427a871e0f1d06a35c3e
+**Key.** lel:1354:table-list-14
+**Source.** let-em-loose-expert, 2026-12-05; `crates/apps/rusty_orch/crates/orch-store/src/lib.rs` (file constants, `Store` fields, `read_shadows`). Corrects plan §2 and §4. Builds on D333.
+
+## D~lel:1354:migrate-source-check. #1354 slice 2: migrate and rollback refuse unknown files and, until slice 1, the v1 `assignments.mmap`; `migration.json` contents
+
+**Decision.** `rusty_orch store migrate` and `rollback` refuse a source directory that holds any file other than a known table, a `<table>.<suffix>` companion, `lock` or `migration.json`. A table added to `Store` later without a migrate row is therefore refused, never left behind. Until slice 1 lands, `migrate` refuses a source that still holds the v1 `assignments.mmap`; slice 1's fold replaces that refusal. `migration.json` records the source path, the layout written, the orch-store crate version and the per-table record counts.
+**Why.** Failing closed: an unknown file means the build's table list is out of date, and skipping it would lose data at cutover. The legacy refusal is D334 E2's no-fold form, used until the fold exists. The crate version identifies the build that wrote the copy. All of it can be undone.
+**Rejected.** Skipping unknown files with a warning (silent data loss at cutover). Migrating with the legacy file still present (the segment code would never see it, per D333 point 2, and its records would be lost to the new layout).
+**Tag.** [default] · remind-me: mem_bcb9c791d03a412492ce9e6e5593d1b2
+**Key.** lel:1354:migrate-source-check
+**Source.** let-em-loose-expert, 2026-12-05; slice 2 work in progress, `crates/apps/rusty_orch/crates/orch-store/src/migrate.rs` (`classify`, `migration_json`). Plan §4 steps 2, 3 and 6. Builds on D333, D334 and D~lel:1354:table-list-14.
