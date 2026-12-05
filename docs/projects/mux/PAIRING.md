@@ -102,7 +102,7 @@ principal on the server, with no password and no manual allowlist edit.
 
 1. Encoder and `ctl pair` / `pair list|revoke`, the `pairing` state file (pending lines only until slice 2), tests (expiry, single use,
    revoke, bad-token hold, principal mismatch).
-2. Server: an unlisted tailnet peer may send the enrollment preface and is added to the `pairing` state file; admitted peers are unchanged; revocation closes the revoked principal's connections;
+2. Server (built; `rusty-mux-server --shared ALLOW --tailnet ADDR:PORT --pairing FILE`, `server/src/enroll.rs`; the injected-write-error cases are unit tests, the rest of the list is covered by kill-free tests only, so a kill at each rename/sync step is still to check): an unlisted tailnet peer may send the enrollment preface and is added to the `pairing` state file; admitted peers are unchanged; revocation closes the revoked principal's connections;
    tests for concurrent redemption of one token (exactly one admitted) and for a kill at
    each step of the replace (before and after the rename and the directory sync; restart
    never restores a spent token, never leaves a principal admitted without its

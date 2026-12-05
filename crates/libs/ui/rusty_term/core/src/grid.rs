@@ -1046,6 +1046,10 @@ fn trim_padding(line: &mut Line, styles: &StyleTable) {
 /// A pixel image (Sixel/Kitty) placed on the grid: source pixels plus the cell
 /// footprint reserved for it, anchored by `serial` (its top cell row's stable
 /// scroll position) so it tracks scrollback. Used by the CPU renderer only.
+/// The most pixel overlays a grid keeps; the oldest is dropped first.
+#[cfg(any(test, feature = "gui"))]
+pub(crate) const MAX_OVERLAYS: usize = 8;
+
 #[cfg(any(test, feature = "gui"))]
 pub struct GridImage {
     pub serial: usize,
@@ -2269,7 +2273,6 @@ impl Grid {
         cols: usize,
         rows: usize,
     ) {
-        const MAX_IMAGES: usize = 8;
         let serial = self.total_scrolled + self.cursor.1;
         self.images.push(GridImage {
             serial,
@@ -2281,7 +2284,7 @@ impl Grid {
             pixels: pixels[..pw * ph].into(),
             anim: None,
         });
-        if self.images.len() > MAX_IMAGES {
+        if self.images.len() > MAX_OVERLAYS {
             self.images.remove(0);
         }
     }
