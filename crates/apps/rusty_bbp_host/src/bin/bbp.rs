@@ -231,15 +231,16 @@ fn run() -> Result<String, String> {
         return pairs::json(&PathBuf::from(a.flag("manifest")?));
     }
     if sub == "mcp" {
-        // Inside a harness sandbox: relay to the broker instead of serving.
-        if let Some(pipes) = std::env::var_os(broker::RELAY_ENV) {
-            return broker::relay(&PathBuf::from(pipes)).map(|()| String::new());
-        }
+        // Catalogue first: it refuses any binding, the relay var included.
         if mcp::catalogue::from_env()? {
             let stdin = std::io::stdin();
             return mcp::catalogue::serve(stdin.lock(), std::io::stdout().lock())
                 .map(|()| String::new())
                 .map_err(|e| e.to_string());
+        }
+        // Inside a harness sandbox: relay to the broker instead of serving.
+        if let Some(pipes) = std::env::var_os(broker::RELAY_ENV) {
+            return broker::relay(&PathBuf::from(pipes)).map(|()| String::new());
         }
         let binding = mcp::Binding::from_env()?;
         return mcp::Server::new(binding)?

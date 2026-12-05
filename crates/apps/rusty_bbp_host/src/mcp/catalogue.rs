@@ -12,13 +12,15 @@ use std::io::{self, BufRead, Write};
 pub const CATALOGUE_ENV: &str = "BBP_CATALOGUE";
 
 /// The binding vars a catalogue server must not be given: it speaks for no one.
-const BINDING_ENV: [&str; 6] = [
+/// The relay var is one too: a relay forwards calls to a bound broker.
+const BINDING_ENV: [&str; 7] = [
     "BBP_DIR",
     "BBP_TASK",
     "BBP_PRINCIPAL",
     "BBP_TURN",
     "BBP_SESSION",
     super::CLAIM_ENV,
+    crate::broker::RELAY_ENV,
 ];
 
 /// Whether `catalogue` (the [`CATALOGUE_ENV`] value) asks for catalogue mode,
@@ -121,6 +123,8 @@ mod tests {
         assert_eq!(wanted(None, &["BBP_TASK"]), Ok(false));
         assert_eq!(wanted(Some("claims"), &[]), Ok(true));
         assert!(wanted(Some("claims"), &["BBP_DIR", "BBP_TASK"]).is_err());
+        assert!(wanted(Some("claims"), &[crate::broker::RELAY_ENV]).is_err());
+        assert!(BINDING_ENV.contains(&crate::broker::RELAY_ENV));
         assert!(wanted(Some("stages"), &[]).is_err());
         assert!(wanted(Some(""), &[]).is_err());
     }
