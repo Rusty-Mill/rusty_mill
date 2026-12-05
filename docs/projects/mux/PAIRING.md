@@ -112,7 +112,7 @@ principal on the server, with no password and no manual allowlist edit.
    token and authorization are consistent), and revocation after a failed redemption. Power-loss durability is
    argued from the fsync order and checked on a filesystem that drops unsynced writes,
    not by kill tests alone.
-3. Client QR display in the TUI; GUI QR display once the client overlay (C59) lands.
+3. Client QR display in the TUI (built; Nano chose, 2026-12-05, that the TUI mints it: prefix `P` or `client run pair` opens an overlay that asks for the principal, shows the consent text, then runs `rusty-mux-ctl pair ... --yes` on this host and draws the QR; the token is dropped on close; needs `RUSTY_MUX_PAIR_FILE` and `RUSTY_MUX_PAIR_ADDRESS`, optionally `RUSTY_MUX_PAIR_FINGERPRINT` and `RUSTY_MUX_CTL`; local servers only, so no new wire message and no new ctl surface); GUI QR display once the client overlay (C59) lands.
 
 ## Questions for Nano
 

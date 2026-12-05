@@ -68,6 +68,8 @@ pub enum Action {
     Find,
     /// Open the workspace tree of the focused block (card #1573).
     Explorer,
+    /// Open the pairing overlay: make a QR code that admits a device (C57).
+    Pair,
     /// Start the focused block's ended command again (D338, card #1569).
     Rerun,
     /// Focus the next block shown, floats last, wrapping: the way to a
@@ -280,6 +282,7 @@ impl Keys {
             b'D' => Action::DetachBlock,
             b'/' => Action::Find,
             b'e' => Action::Explorer,
+            b'P' => Action::Pair,
             b'r' => Action::Rerun,
             b'n' => Action::Cycle,
             b'f' => Action::Float,
@@ -477,6 +480,7 @@ mod tests {
             (b"\x1dD", Action::DetachBlock),
             (b"\x1d/", Action::Find),
             (b"\x1de", Action::Explorer),
+            (b"\x1dP", Action::Pair),
             (b"\x1dr", Action::Rerun),
             (b"\x1d[", Action::Prompt { next: false }),
             (b"\x1d]", Action::Prompt { next: true }),

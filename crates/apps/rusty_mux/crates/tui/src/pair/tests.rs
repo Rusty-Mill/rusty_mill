@@ -1,0 +1,150 @@
+use super::*;
+
+fn settings(ctl: &str) -> Settings {
+    Settings {
+        ctl: ctl.into(),
+        file: "/tmp/pairing".into(),
+        address: "100.64.0.1:7000".into(),
+        fingerprint: None,
+    }
+}
+
+fn typed(pair: &mut Pair, text: &str) -> Step {
+    let mut step = Step::Open;
+    for b in text.bytes() {
+        step = pair.keys(&[b]);
+    }
+    step
+}
+
+/// A script standing in for ctl, in a scratch directory.
+fn fake(body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("rusty-mux-fakectl-{}-{n}", std::process::id()));
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path.to_str().expect("utf8").to_owned()
+}
+
+fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |k| {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| (*v).to_owned())
+    }
+}
+
+#[test]
+fn settings_need_the_file_and_the_address_and_a_local_directory() {
+    let dir = std::env::temp_dir();
+    let file = dir.join("pairing").to_str().expect("utf8").to_owned();
+    let ok = Settings::from_env(env(&[
+        ("RUSTY_MUX_PAIR_FILE", &file),
+        ("RUSTY_MUX_PAIR_ADDRESS", "100.64.0.1:7000"),
+    ]))
+    .expect("set");
+    assert_eq!(ok.ctl, "rusty-mux-ctl");
+    for bad in [
+        vec![("RUSTY_MUX_PAIR_ADDRESS", "a:1")],
+        vec![("RUSTY_MUX_PAIR_FILE", file.as_str())],
+        vec![
+            ("RUSTY_MUX_PAIR_FILE", file.as_str()),
+            ("RUSTY_MUX_PAIR_ADDRESS", ""),
+        ],
+        vec![
+            ("RUSTY_MUX_PAIR_FILE", "/no/such/dir/pairing"),
+            ("RUSTY_MUX_PAIR_ADDRESS", "a:1"),
+        ],
+    ] {
+        assert!(Settings::from_env(env(&bad)).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_principal_is_asked_then_confirmed_before_anything_is_made() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    // A bad principal does not advance.
+    assert_eq!(typed(&mut pair, "carol\r"), Step::Open);
+    assert!(matches!(&pair.stage, Stage::Ask(t) if t == "carol"));
+    for _ in 0..5 {
+        pair.keys(&[0x7f]);
+    }
+    assert_eq!(typed(&mut pair, "ts:carol@example.com\r"), Step::Open);
+    let shown = render(&pair, 120, 10).join("\n");
+    assert!(shown.contains("all devices of this login"), "{shown}");
+    assert!(shown.contains("account-level power"), "{shown}");
+    // Nothing else confirms.
+    assert_eq!(pair.keys(b"x"), Step::Open);
+    assert_eq!(pair.keys(b"y"), Step::Mint("ts:carol@example.com".into()));
+}
+
+#[test]
+fn a_node_principal_says_this_node_only() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    typed(&mut pair, "ts-node:lap\r");
+    assert!(render(&pair, 120, 10).join("\n").contains("this node only"));
+}
+
+#[test]
+fn escape_and_no_leave_and_a_failure_closes_on_any_key() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    assert_eq!(pair.keys(b"\x1b"), Step::Leave);
+    let mut pair = Pair::open(&Ok(settings("true")));
+    typed(&mut pair, "ts:a\r");
+    assert_eq!(pair.keys(b"n"), Step::Leave);
+    let mut pair = Pair::open(&Err("set RUSTY_MUX_PAIR_FILE to pair".into()));
+    assert!(render(&pair, 80, 5)[1].contains("RUSTY_MUX_PAIR_FILE"));
+    assert_eq!(pair.keys(b"q"), Step::Leave);
+}
+
+#[test]
+fn mint_runs_ctl_with_the_confirmed_arguments_and_returns_its_lines() {
+    let log = std::env::temp_dir().join(format!("rusty-mux-pairargs-{}", std::process::id()));
+    let ctl = fake(&format!(
+        "echo \"$@\" > {}\nprintf 'QR1\\nQR2\\nrustymux://pair?x\\nvalid until 5, once, for me\\n'",
+        log.display()
+    ));
+    let lines = settings(&ctl).mint("ts:carol@example.com").expect("minted");
+    assert_eq!(lines.len(), 4);
+    let args = std::fs::read_to_string(&log).expect("args");
+    assert!(args.starts_with("pair tui-"), "{args}");
+    for want in [
+        "--for ts:carol@example.com",
+        "--address 100.64.0.1:7000",
+        "--file /tmp/pairing",
+        "--yes",
+    ] {
+        assert!(args.contains(want), "{args}");
+    }
+}
+
+#[test]
+fn a_ctl_failure_is_shown_not_swallowed() {
+    let ctl = fake("echo 'pairing carol is pending' >&2\nexit 1");
+    let why = settings(&ctl).mint("ts:carol@example.com").unwrap_err();
+    assert_eq!(why, "pairing carol is pending");
+    assert!(settings("/no/such/ctl").mint("ts:a").is_err());
+}
+
+#[test]
+fn the_code_is_drawn_whole_or_not_at_all() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    pair.made(Ok(vec![
+        "████████".into(),
+        "████████".into(),
+        "rustymux://pair?h=a:1&t=00".into(),
+        "valid until 5, once, for me".into(),
+    ]));
+    assert!(pair.holds_token());
+    let fits = render(&pair, 60, 6);
+    assert_eq!(fits[1], "████████");
+    // A pane too narrow or too short never shows a cut code.
+    for (cols, rows) in [(6, 6), (60, 4)] {
+        let small = render(&pair, cols, rows).join("\n");
+        assert!(!small.contains('█'), "{small}");
+    }
+    assert!(render(&pair, 60, 4).join("\n").contains("too small"));
+}
