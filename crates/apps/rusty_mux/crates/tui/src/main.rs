@@ -2605,6 +2605,10 @@ mod client {
             if let (Some(_), Action::Input(data)) = (&self.exploring, &action) {
                 return self.explored(data);
             }
+            // So are keys batched after the pairing overlay's own shortcut.
+            if let (Some(_), Action::Input(data)) = (&self.pairing, &action) {
+                return self.paired(data);
+            }
             if self.browsing
                 && !matches!(
                     action,
@@ -2725,10 +2729,17 @@ mod client {
         /// Takes keyboard `bytes` for the pairing overlay; a confirmed
         /// principal makes the token, which the overlay then shows once.
         fn paired(&mut self, bytes: &[u8]) {
+            let (cols, rows) = self
+                .visible()
+                .iter()
+                .find(|(block, _)| *block == self.focus)
+                .map_or((0, 0), |(_, r)| {
+                    (usize::from(r.size.cols()), usize::from(r.size.rows()))
+                });
             let Some(pair) = self.pairing.as_mut() else {
                 return self.live();
             };
-            match pair.keys(bytes) {
+            match pair.keys(bytes, cols, rows) {
                 PairStep::Leave => self.live(),
                 PairStep::Open => self.draw(),
                 PairStep::Mint(principal) => {
@@ -5107,9 +5118,10 @@ mod client {
             std::fs::set_permissions(ctl(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
             let (mut app, _inbox, far) = app(None);
             app.pair_env = env;
-            app.take(Input::Keys(b"\x1dP".to_vec()));
-            assert!(app.pairing.is_some(), "opened");
-            app.take(Input::Keys(b"ts:carol@example.com\r".to_vec()));
+            // The shortcut and the principal in one read stay in the overlay.
+            app.take(Input::Keys(b"\x1dPts:carol@example.com\r".to_vec()));
+            assert!(app.pairing.is_some(), "opened and kept the typing");
+            assert!(typed_in(&sent(&far[1])).is_empty(), "nothing typed in");
             assert!(
                 !app.pairing.as_ref().is_some_and(Pair::holds_token),
                 "asks first"

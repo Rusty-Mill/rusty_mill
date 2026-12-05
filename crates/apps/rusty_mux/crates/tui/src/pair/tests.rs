@@ -12,7 +12,7 @@ fn settings(ctl: &str) -> Settings {
 fn typed(pair: &mut Pair, text: &str) -> Step {
     let mut step = Step::Open;
     for b in text.bytes() {
-        step = pair.keys(&[b]);
+        step = pair.keys(&[b], 100, 20);
     }
     step
 }
@@ -71,15 +71,18 @@ fn the_principal_is_asked_then_confirmed_before_anything_is_made() {
     assert_eq!(typed(&mut pair, "carol\r"), Step::Open);
     assert!(matches!(&pair.stage, Stage::Ask(t) if t == "carol"));
     for _ in 0..5 {
-        pair.keys(&[0x7f]);
+        pair.keys(&[0x7f], 100, 20);
     }
     assert_eq!(typed(&mut pair, "ts:carol@example.com\r"), Step::Open);
     let shown = render(&pair, 120, 10).join("\n");
     assert!(shown.contains("all devices of this login"), "{shown}");
     assert!(shown.contains("account-level power"), "{shown}");
     // Nothing else confirms.
-    assert_eq!(pair.keys(b"x"), Step::Open);
-    assert_eq!(pair.keys(b"y"), Step::Mint("ts:carol@example.com".into()));
+    assert_eq!(pair.keys(b"x", 100, 20), Step::Open);
+    assert_eq!(
+        pair.keys(b"y", 100, 20),
+        Step::Mint("ts:carol@example.com".into())
+    );
 }
 
 #[test]
@@ -92,13 +95,13 @@ fn a_node_principal_says_this_node_only() {
 #[test]
 fn escape_and_no_leave_and_a_failure_closes_on_any_key() {
     let mut pair = Pair::open(&Ok(settings("true")));
-    assert_eq!(pair.keys(b"\x1b"), Step::Leave);
+    assert_eq!(pair.keys(b"\x1b", 100, 20), Step::Leave);
     let mut pair = Pair::open(&Ok(settings("true")));
     typed(&mut pair, "ts:a\r");
-    assert_eq!(pair.keys(b"n"), Step::Leave);
+    assert_eq!(pair.keys(b"n", 100, 20), Step::Leave);
     let mut pair = Pair::open(&Err("set RUSTY_MUX_PAIR_FILE to pair".into()));
     assert!(render(&pair, 80, 5)[1].contains("RUSTY_MUX_PAIR_FILE"));
-    assert_eq!(pair.keys(b"q"), Step::Leave);
+    assert_eq!(pair.keys(b"q", 100, 20), Step::Leave);
 }
 
 #[cfg(unix)]
@@ -150,4 +153,46 @@ fn the_code_is_drawn_whole_or_not_at_all() {
         assert!(!small.contains('█'), "{small}");
     }
     assert!(render(&pair, 60, 4).join("\n").contains("too small"));
+}
+
+#[test]
+fn the_consent_is_wrapped_whole_and_approval_needs_all_of_it_shown() {
+    let principal = "ts:a-very-long-login-name@example.com";
+    let mut pair = Pair::open(&Ok(settings("true")));
+    typed(&mut pair, &format!("{principal}\r"));
+    // In 40 columns every part is on screen, across several rows.
+    let squeezed: String = render(&pair, 40, 12).concat().replace(' ', "");
+    for part in [
+        "account-levelpower",
+        "server'saccount",
+        "alldevicesofthislogin",
+        principal,
+    ] {
+        assert!(squeezed.contains(part), "{part} missing from {squeezed}");
+    }
+    // A pane too short for it all refuses a yes and says why.
+    assert_eq!(pair.keys(b"y", 40, 4), Step::Open);
+    assert!(render(&pair, 40, 4).join("\n").contains("too small"));
+    assert_eq!(pair.keys(b"y", 40, 12), Step::Mint(principal.into()));
+}
+
+#[test]
+fn wrap_never_cuts_a_word_or_a_wide_character() {
+    for width in [1, 2, 5, 11, 40] {
+        let lines = wrap(
+            "pair admits ts:carol@example.com (all devices) 日本語",
+            width,
+        );
+        let joined: String = lines.concat().replace(' ', "");
+        assert_eq!(
+            joined, "pairadmitsts:carol@example.com(alldevices)日本語",
+            "{width}"
+        );
+        for l in &lines {
+            assert!(
+                l.chars().map(char_width).sum::<usize>() <= width.max(2),
+                "{l} over {width}"
+            );
+        }
+    }
 }

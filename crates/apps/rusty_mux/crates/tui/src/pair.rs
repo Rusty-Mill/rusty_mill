@@ -160,7 +160,8 @@ impl Pair {
     }
 
     /// Takes the keyboard `bytes`: text, Backspace, Enter, a lone Esc.
-    pub fn keys(&mut self, bytes: &[u8]) -> Step {
+    /// A yes needs the whole consent text shown in a pane of `cols` x `rows`.
+    pub fn keys(&mut self, bytes: &[u8], cols: usize, rows: usize) -> Step {
         if bytes == b"\x1b" || bytes == b"\x03" {
             return Step::Leave;
         }
@@ -187,6 +188,9 @@ impl Pair {
                 Step::Open
             }
             Stage::Consent(principal) => match bytes {
+                b"y" | b"Y" | b"\r" | b"\n" if consent_rows(principal, cols).len() + 1 > rows => {
+                    Step::Open
+                }
                 b"y" | b"Y" | b"\r" | b"\n" => Step::Mint(std::mem::take(principal)),
                 b"n" | b"N" => Step::Leave,
                 _ => Step::Open,
@@ -207,6 +211,45 @@ impl Pair {
     pub fn holds_token(&self) -> bool {
         matches!(self.stage, Stage::Shown(_))
     }
+}
+
+/// `text` broken into lines of at most `width` cells, at spaces where it can
+/// be and inside a word where it cannot, so nothing is cut off.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for word in text.split(' ') {
+        let need = word.chars().map(char_width).sum::<usize>();
+        if !line.is_empty() && used + 1 + need > width {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+            used += 1;
+        }
+        for c in word.chars() {
+            let w = char_width(c);
+            if used + w > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            line.push(c);
+            used += w;
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// The consent screen for `principal` in `cols` columns: the title is not
+/// part of it. Approval needs every one of these rows (and the title) shown.
+fn consent_rows(principal: &str, cols: usize) -> Vec<String> {
+    let mut rows = wrap(&consent(principal), cols);
+    rows.extend(wrap("make a 5 minute, one-use token? y / n", cols));
+    rows
 }
 
 /// `line` cut to `width` cells.
@@ -231,8 +274,15 @@ pub fn render(pair: &Pair, cols: usize, rows: usize) -> Vec<String> {
             lines.push(format!("> {typed}"));
         }
         Stage::Consent(principal) => {
-            lines.push(consent(principal));
-            lines.push("make a 5 minute, one-use token? y / n".into());
+            let shown = consent_rows(principal, cols);
+            if shown.len() + 1 > rows {
+                lines.push(format!(
+                    "the pane is too small to show what this admits: needs {} rows",
+                    shown.len() + 1
+                ));
+            } else {
+                lines.extend(shown);
+            }
         }
         Stage::Failed(why) => lines.push(why.clone()),
         Stage::Shown(shown) => {
