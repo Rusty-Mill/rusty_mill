@@ -4650,12 +4650,25 @@ impl Grid {
         }
         self.kitty_images.retain(|img| img.id != id);
         self.image_stubs.retain(|s| s.id != id);
-        let mut total: usize = self.kitty_images.iter().map(|i| i.pixel_budget()).sum();
-        while (self.kitty_images.len() >= MAX_IMAGES || total + w * h > MAX_STORE_PIXELS)
-            && !self.kitty_images.is_empty()
+        // Pending stubs (a pixel-free attach) are images the server still
+        // holds: they count against both caps and, being the oldest, go first.
+        let mut total: usize = self
+            .kitty_images
+            .iter()
+            .map(|i| i.pixel_budget())
+            .sum::<usize>()
+            + self.image_stubs.iter().map(|s| s.w * s.h).sum::<usize>();
+        while self.kitty_images.len() + self.image_stubs.len() >= MAX_IMAGES
+            || total + w * h > MAX_STORE_PIXELS
         {
-            let dropped = self.kitty_images.remove(0);
-            total -= dropped.pixel_budget();
+            if !self.image_stubs.is_empty() {
+                let s = self.image_stubs.remove(0);
+                total -= s.w * s.h;
+            } else if !self.kitty_images.is_empty() {
+                total -= self.kitty_images.remove(0).pixel_budget();
+            } else {
+                break;
+            }
         }
         if w * h > MAX_STORE_PIXELS {
             return;

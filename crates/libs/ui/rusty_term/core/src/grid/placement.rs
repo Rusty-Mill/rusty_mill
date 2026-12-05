@@ -587,6 +587,28 @@ mod tests {
     }
 
     #[test]
+    fn live_stores_evict_pending_stubs_first() {
+        let (g, p) = fed(20, 10, b"");
+        let stubs: Vec<_> = (1..=16)
+            .map(|id| super::ImageStub {
+                id,
+                w: 1,
+                h: 1,
+                frames: 1,
+            })
+            .collect();
+        let mut back = checkpoint::decode(&with_stubs(&g, &p, &stubs)).unwrap().0;
+        assert_eq!(back.image_stubs.len(), 16);
+        back.kitty_store(99, 1, 1, vec![Some(1)]);
+        assert_eq!(back.image_stubs.len(), 15, "the oldest stub went");
+        assert!(back.image_stubs.iter().all(|s| s.id != 1));
+        assert!(
+            !back.fill_image(1, 1, 1, vec![Some(1)]),
+            "evicted: no late fill"
+        );
+    }
+
+    #[test]
     fn hostile_stub_lists_are_refused() {
         use super::ImageStub as S;
         let ok = S {
