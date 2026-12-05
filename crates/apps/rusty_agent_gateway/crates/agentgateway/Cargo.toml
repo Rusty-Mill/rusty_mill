@@ -29,6 +29,9 @@ todo = "warn"
 unwrap_used = "warn"
 
 [dependencies]
+# Reads the tools/call names of a refused request for `lelPolicy.callLog`.
+# Already in this crate's tree through agentgateway-mcp, and its tests use it.
+serde_json = { workspace = true }
 agentgateway-a2a = { workspace = true }
 agentgateway-agui = { workspace = true }
 agentgateway-auth = { workspace = true }
@@ -66,7 +69,6 @@ rusty_mcp_client_native = { workspace = true, features = ["http"] }
 # `tls.rs` speaks TLS itself to put an invented hostname in SNI.
 rusty_tls = { workspace = true, features = ["rusty-tokio"] }
 rusty_prost = { workspace = true }
-serde_json = { workspace = true }
 jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
 rusty_base64 = { workspace = true }
 rsa = "0.9"
