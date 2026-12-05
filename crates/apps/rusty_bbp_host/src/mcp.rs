@@ -354,7 +354,11 @@ pub fn tools(session: bool) -> Value {
     .collect())
 }
 
-fn parse_ref(s: &str) -> Result<Ref, String> {
+/// Parse `art:N[#frag]` or `msg:N`.
+///
+/// # Errors
+/// Any other shape.
+pub fn parse_ref(s: &str) -> Result<Ref, String> {
     if let Some(rest) = s.strip_prefix("art:") {
         let (id, frag) = match rest.split_once('#') {
             Some((i, f)) => (i, Some(f.to_owned())),

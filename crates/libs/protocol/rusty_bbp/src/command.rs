@@ -70,6 +70,13 @@ pub enum HostAction {
         reason: crate::claims::PauseReason,
         detail: String,
     },
+    /// C-R13 (#1382): a non-scoring note on a claim, such as the witness's
+    /// call-log head. Not charged, never evidence.
+    Finding {
+        claim: MsgId,
+        text: String,
+        refs: Vec<crate::record::Ref>,
+    },
     /// D104: one batch of takeover input, as the mux delivered it.
     TakeoverInput {
         takeover: u64,
