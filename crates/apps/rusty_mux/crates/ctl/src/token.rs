@@ -56,7 +56,7 @@ pub(crate) fn run(
 }
 
 /// Writes `text` to `file` whole: a sibling, then a rename.
-fn save(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn save(file: &Path, text: &str) -> std::io::Result<()> {
     let mut temp = file.as_os_str().to_owned();
     temp.push(".new");
     let temp = std::path::PathBuf::from(temp);

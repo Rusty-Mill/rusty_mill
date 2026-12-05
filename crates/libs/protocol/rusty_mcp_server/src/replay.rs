@@ -9,7 +9,11 @@
 //! ends.
 //!
 //! An id is `s<token>-<n>`: the token is 64 random bits naming the stream,
-//! so the id is the credential for the stream (a guessed id finds nothing).
+//! so a guessed id finds nothing. A stream is also bound to the principal
+//! whose request opened it (`owner_of` in `http.rs`): a resume under any
+//! other principal, or none, finds nothing either, so a leaked id is useless
+//! without its owner's token (#1625). Streams opened without auth stay
+//! resumable without auth.
 //! The request keeps running when its connection drops; if no reader is
 //! attached for [`HttpConfig::resume_grace`](crate::HttpConfig) it is
 //! cancelled, which is how a client that hangs up on purpose still stops a
@@ -51,6 +55,8 @@ struct State {
 /// One stream's shared record.
 pub(crate) struct Shared {
     token: String,
+    /// Who opened it; only the same owner may resume it.
+    owner: Option<String>,
     state: Mutex<State>,
     changed: Condvar,
     /// Weak, so a registry entry (which holds this) does not keep the
@@ -88,13 +94,15 @@ impl Replay {
         self.0.grace
     }
 
-    /// A new stream, holding its priming event. `None` without randomness.
-    pub(crate) fn start(&self) -> Option<Arc<Shared>> {
+    /// A new stream for `owner`, holding its priming event. `None` without
+    /// randomness.
+    pub(crate) fn start(&self, owner: Option<String>) -> Option<Arc<Shared>> {
         let mut raw = [0u8; 8];
         rusty_rand::fill(&mut raw).ok()?;
         let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         let shared = Arc::new(Shared {
             token: token.clone(),
+            owner,
             state: Mutex::new(State {
                 first_open: true,
                 ..State::default()
@@ -109,11 +117,15 @@ impl Replay {
         Some(shared)
     }
 
-    /// The stream an event id belongs to, and the number of that event.
-    pub(crate) fn find(&self, id: &str) -> Option<(Arc<Shared>, usize)> {
+    /// The stream an event id belongs to, and the number of that event, if
+    /// `owner` opened it. Another owner gets the same `None` as an unknown id.
+    pub(crate) fn find(&self, id: &str, owner: Option<&str>) -> Option<(Arc<Shared>, usize)> {
         let (token, n) = id.strip_prefix('s')?.split_once('-')?;
         let n: usize = n.parse().ok()?;
         let shared = lock(&self.0.registry).streams.get(token).cloned()?;
+        if shared.owner.as_deref() != owner {
+            return None;
+        }
         // The frames after `n` must still be held; if some were released to
         // stay in budget, the resume cannot be honoured.
         let held = n + 1 >= lock(&shared.state).base;
@@ -356,7 +368,7 @@ mod tests {
     fn running_streams_stay_within_the_budget_with_readers_attached() {
         let budget = 2_000;
         let replay = Replay::new(budget, Duration::from_secs(30));
-        let streams: Vec<_> = (0..3).map(|_| replay.start().unwrap()).collect();
+        let streams: Vec<_> = (0..3).map(|_| replay.start(None).unwrap()).collect();
         // Readers are attached and never read: the case that used to pin
         // every frame in memory.
         let readers: Vec<_> = streams
@@ -390,7 +402,7 @@ mod tests {
     #[test]
     fn a_reader_behind_a_released_frame_is_ended_not_skipped_ahead() {
         let replay = Replay::new(600, Duration::from_secs(30));
-        let stream = replay.start().unwrap();
+        let stream = replay.start(None).unwrap();
         let mut reader = stream.reader(0, Duration::from_millis(20));
         for _ in 0..100 {
             stream.push(&note());
@@ -407,7 +419,7 @@ mod tests {
     #[test]
     fn the_first_reader_skips_released_frames_and_reaches_the_newest() {
         let replay = Replay::new(600, Duration::from_secs(30));
-        let stream = replay.start().unwrap();
+        let stream = replay.start(None).unwrap();
         let mut reader = stream.first_reader(Duration::from_millis(20));
         for _ in 0..100 {
             stream.push(&note());
@@ -424,11 +436,11 @@ mod tests {
     #[test]
     fn a_finished_reply_is_kept_until_its_first_reader_is_done() {
         let replay = Replay::new(400, Duration::from_secs(30));
-        let a = replay.start().unwrap();
+        let a = replay.start(None).unwrap();
         let mut first = a.first_reader(Duration::from_millis(20));
         a.push(&note());
         a.finish();
-        let b = replay.start().unwrap();
+        let b = replay.start(None).unwrap();
         for _ in 0..50 {
             b.push(&note());
         }
@@ -443,13 +455,13 @@ mod tests {
     #[test]
     fn a_resume_that_needs_a_released_frame_is_not_found() {
         let replay = Replay::new(600, Duration::from_secs(30));
-        let stream = replay.start().unwrap();
+        let stream = replay.start(None).unwrap();
         let early = stream.event_id(0);
         for _ in 0..100 {
             stream.push(&note());
         }
         assert!(
-            replay.find(&early).is_none(),
+            replay.find(&early, None).is_none(),
             "an unservable resume was accepted"
         );
         let newest = {
@@ -458,7 +470,7 @@ mod tests {
         };
         let last = stream.event_id(newest);
         assert!(
-            replay.find(&last).is_some(),
+            replay.find(&last, None).is_some(),
             "the newest frame is still resumable"
         );
     }
@@ -466,25 +478,25 @@ mod tests {
     #[test]
     fn a_finished_stream_is_released_whole_and_its_readers_end() {
         let replay = Replay::new(400, Duration::from_secs(30));
-        let old = replay.start().unwrap();
+        let old = replay.start(None).unwrap();
         drop(old.first_reader(Duration::from_millis(20)));
         let mut old_reader = old.reader(0, Duration::from_millis(20));
         old.push(&note());
         old.finish();
-        let newer = replay.start().unwrap();
+        let newer = replay.start(None).unwrap();
         for _ in 0..50 {
             newer.push(&note());
         }
         assert_eq!(held_bytes(&old), 0, "the finished stream kept its frames");
         let first = old_reader.next().unwrap();
         assert!(String::from_utf8_lossy(&first).starts_with(": stream truncated"));
-        assert!(replay.find(&old.event_id(0)).is_none());
+        assert!(replay.find(&old.event_id(0), None).is_none());
     }
 
     #[test]
     fn dropping_the_replay_releases_its_streams() {
         let replay = Replay::new(1_000, Duration::from_secs(30));
-        let stream = replay.start().unwrap();
+        let stream = replay.start(None).unwrap();
         stream.push(&note());
         let weak = Arc::downgrade(&stream);
         drop(stream);

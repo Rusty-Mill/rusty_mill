@@ -4,6 +4,14 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Finished builder runs are archived
+**2026-12-04**
+
+- A builder session that ends stored or failed archives its mux block
+  (transcript, exit code, card, end state) instead of leaving it held; the
+  archive can be listed and replayed. A run whose mux was lost, or whose
+  archive the mux refuses, stays held for a human as before.
+
 ## Design builders need a sealed baseline
 **2026-11-30**
 

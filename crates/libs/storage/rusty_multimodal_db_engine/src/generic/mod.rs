@@ -98,6 +98,7 @@
 pub mod edge_blob;
 #[doc(hidden)]
 pub mod insert_log;
+pub mod migrate;
 pub mod mmap_field;
 pub mod mmap_scanned;
 pub mod mmap_store;
@@ -112,10 +113,10 @@ pub mod production;
 pub mod query;
 #[doc(hidden)]
 pub mod record_blob;
-// Paged-records phase 1 (ADR-0139): built and tested on its own, used by
-// no store until phase 3's `SegmentHeap`, hence the dead-code allowance.
-#[cfg_attr(not(test), allow(dead_code))]
+// Paged-records storage (ADR-0139): the segment log and heap behind
+// `segment_store::SegmentStore`.
 pub(crate) mod segment_log;
+pub mod segment_store;
 #[doc(hidden)]
 pub mod slot_file;
 pub mod store;
@@ -270,7 +271,11 @@ impl<Id> From<DurabilityError> for DeleteError<Id> {
 
 /// What one [`crate::generic::query::Compact::compact`] reclaimed (`CMP-FR-001`,
 /// ADR-0052), summed across every layer of a stack.
+///
+/// `#[non_exhaustive]` since paged-records phase 3: build one with
+/// `CompactionReport::default()` and set the fields you have.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompactionReport {
     /// Live records the rewritten blob and slot file hold.
     pub records: usize,
@@ -282,6 +287,10 @@ pub struct CompactionReport {
     pub log_entries_folded: usize,
     /// Edge logs (one per relation label) that held entries, now folded.
     pub edge_logs_folded: usize,
+    /// Segments compaction rewrote and deleted (segment layout only).
+    pub segments_compacted: usize,
+    /// Bytes of entries those segments held (segment layout only).
+    pub bytes_reclaimed: u64,
 }
 
 impl CompactionReport {
@@ -291,6 +300,8 @@ impl CompactionReport {
         self.slots_reclaimed += other.slots_reclaimed;
         self.log_entries_folded += other.log_entries_folded;
         self.edge_logs_folded += other.edge_logs_folded;
+        self.segments_compacted += other.segments_compacted;
+        self.bytes_reclaimed += other.bytes_reclaimed;
     }
 }
 

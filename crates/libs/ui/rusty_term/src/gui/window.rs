@@ -239,6 +239,10 @@ pub(crate) enum UserEvent {
     /// A folder listing the palette's browse asked for finished, under
     /// the number the palette gave it (gui-design D78).
     Listed(u64, Listed),
+    /// The archive listing the palette asked for (gui-design D112).
+    Archived(u64, Listed),
+    /// A replay the palette asked for opened, or why not (D112).
+    Replayed(u64, Result<(), String>),
     /// A port forward the source was asked for ([`Source::forward`]).
     /// A forward's answer: the pane and ask it is for, the link and the result.
     Forwarded(u64, u64, super::link_policy::Loopback, Forwarded),
@@ -838,6 +842,13 @@ struct WindowState<'a> {
     palette_origin: Option<u64>,
     /// The workspace explorer panel's view state (gui-design D99).
     explorer: ExplorerUi,
+    /// The block that had the focus when the explorer opened: `[`/`]` move
+    /// the tree and the focus away from it, closing gives it back (D109).
+    explorer_origin: Option<u64>,
+    /// The source's last explorer snapshot as sent, kept while a card peer
+    /// shows "take over": its holder is read again on each session update,
+    /// which comes over another connection (D109).
+    explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
     /// The client-local "let em loose" tab (gui-design D103).
@@ -5548,7 +5559,14 @@ impl WindowState<'_> {
     }
 
     /// The explorer panel's newest snapshot arrived.
-    fn show_explorer(&mut self, key: u64, snapshot: super::explorer::Snapshot) {
+    fn show_explorer(&mut self, key: u64, mut snapshot: super::explorer::Snapshot) {
+        let peer = self.explorer_origin.is_some_and(|o| o != key);
+        self.explorer_peer_takeover = (peer && snapshot.state == super::explorer::State::TakeOver)
+            .then(|| (key, snapshot.clone()));
+        if peer {
+            let holder = self.block_holder(key);
+            snapshot.state = snapshot.state.on_peer(holder.as_deref());
+        }
         if !self.explorer.set(key, snapshot) {
             return;
         }
@@ -5560,10 +5578,93 @@ impl WindowState<'_> {
     /// Close the explorer and retire its workspace, if open: what opening
     /// the palette, a popover or the overview does first (D99).
     fn close_explorer(&mut self) {
-        if let Some(key) = self.explorer.block() {
-            self.explorer.close();
-            self.source.explore(key, Explored::Close);
+        let origin = self.explorer_origin.take();
+        self.explorer_peer_takeover = None;
+        let Some(key) = self.explorer.block() else {
+            return;
+        };
+        self.explorer.close();
+        self.source.explore(key, Explored::Close);
+        // A tree walked to another block of its card gives the focus back
+        // to the block it opened on, unless the user focused elsewhere since.
+        let Some(origin) = origin.filter(|&o| o != key) else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.focus == key
+            && (tab.layout.ids().contains(&origin) || self.floats.iter().any(|f| f.key == origin))
+        {
+            tab.focus = origin;
+            self.tell_focus();
         }
+    }
+
+    /// The blocks of the tree's card shown in this window that can show a
+    /// workspace, in walk order (layout, then floats); empty when there is
+    /// no widening (gui-design D109, rusty_term D379).
+    fn explorer_card_blocks(&self) -> Vec<u64> {
+        let Some(key) = self.explorer.block() else {
+            return Vec::new();
+        };
+        let (Some(cards), Some(tab)) = (&self.strip.session().overview, self.tabs.get(self.active))
+        else {
+            return Vec::new();
+        };
+        let shown: Vec<u64> = tab
+            .layout
+            .ids()
+            .into_iter()
+            .chain(self.floats.iter().map(|f| f.key))
+            .filter(|&k| self.source.explores(k) != Explore::No)
+            .collect();
+        super::explorer::card_blocks(cards, &shown, key)
+    }
+
+    /// The client holding block `key`'s input, as the session overview
+    /// tells it (D64 wording's holder).
+    fn block_holder(&self, key: u64) -> Option<String> {
+        let cards = self.strip.session().overview.as_ref()?;
+        cards
+            .iter()
+            .flat_map(|c| &c.tiles)
+            .find(|t| t.key == key)?
+            .holder
+            .clone()
+    }
+
+    /// Tells the panel its card-wide "{i} of {n}", or that there is none.
+    fn rescope_explorer(&mut self) {
+        let blocks = self.explorer_card_blocks();
+        let place = self
+            .explorer
+            .block()
+            .and_then(|k| super::explorer::card_place(&blocks, k));
+        self.explorer.set_scope(place);
+    }
+
+    /// `[` or `]`: moves the tree, and the focus with it, to the previous or
+    /// next block of the card (D109). Off the origin the tree is read for
+    /// listing only (rusty_term D380 (3), as the TUI builds it).
+    fn explorer_card(&mut self, forward: bool) {
+        let Some(from) = self.explorer.block() else {
+            return;
+        };
+        let blocks = self.explorer_card_blocks();
+        let Some(to) = super::explorer::card_step(&blocks, from, forward) else {
+            return;
+        };
+        self.source.explore(from, Explored::Close);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.focus = to;
+        }
+        self.tell_focus();
+        self.explorer.open(to);
+        let ask = match self.explorer_origin == Some(to) {
+            true => Explored::Open,
+            false => Explored::Peek,
+        };
+        self.source.explore(to, ask);
+        self.rescope_explorer();
     }
 
     /// Close the explorer if the block it was opened on is gone from the
@@ -5596,7 +5697,9 @@ impl WindowState<'_> {
             self.palette.close();
             self.overview.close();
             self.explorer.open(key);
+            self.explorer_origin = Some(key);
             self.source.explore(key, Explored::Open);
+            self.rescope_explorer();
         }
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5617,6 +5720,8 @@ impl WindowState<'_> {
             Key::Named(NamedKey::PageDown) => E::PageDown,
             Key::Named(NamedKey::Escape) => E::Close,
             Key::Character(c) if c.as_str() == "y" => E::Copy,
+            Key::Character(c) if c.as_str() == "[" => E::PrevBlock,
+            Key::Character(c) if c.as_str() == "]" => E::NextBlock,
             _ => return,
         };
         let out = self.explorer.key(mapped);
@@ -5645,6 +5750,7 @@ impl WindowState<'_> {
                 }
             }
             (Some(Out::Close), _) => self.toggle_explorer(),
+            (Some(Out::Card(forward)), _) => self.explorer_card(forward),
             _ => {}
         }
         if let Some(window) = &self.window {
@@ -5730,6 +5836,13 @@ impl WindowState<'_> {
 
     /// The overview's tiles now, while it is open (D60: updates live).
     fn refresh_overview(&mut self) {
+        if self.explorer.is_open() {
+            self.rescope_explorer();
+            // The holder may have changed after the snapshot came (D109).
+            if let Some((key, snap)) = self.explorer_peer_takeover.clone() {
+                self.show_explorer(key, snap);
+            }
+        }
         if !self.overview.is_open() {
             return;
         }
@@ -6739,6 +6852,14 @@ impl WindowState<'_> {
                 .map_or(out.len(), |i| i + 1);
             out.insert(at, act(Cmd::Explorer, "Workspace explorer", online));
         }
+        // After the explorer, else the overview, else the switcher (D112).
+        if self.source.archives() {
+            let at = [Cmd::Explorer, Cmd::Overview, Cmd::Switcher]
+                .into_iter()
+                .find_map(|c| out.iter().position(|e| e.id == Id::Cmd(c)))
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, entry(Id::Archive, "Archived runs", online));
+        }
         match take {
             Some(super::source::Take::Held) => {
                 out.push(act(Cmd::GiveBack, "Give back", online));
@@ -6834,6 +6955,21 @@ impl WindowState<'_> {
                 self.palette_run(id);
             }
             Some(Out::List { ask, path }) => self.palette_list(ask, path),
+            Some(Out::Archive { ask }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_list(Box::new(move |listed| {
+                    let _ = proxy.send_event(UserEvent::Archived(ask, listed));
+                }));
+            }
+            Some(Out::Replay { ask, id }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_replay(
+                    id,
+                    Box::new(move |answer| {
+                        let _ = proxy.send_event(UserEvent::Replayed(ask, answer.map(drop)));
+                    }),
+                );
+            }
             Some(Out::Type(text)) => {
                 self.palette.close();
                 self.type_text(&text);
@@ -6900,8 +7036,8 @@ impl WindowState<'_> {
             Id::Cmd(Cmd::GiveBack) => self.act_on_source(|key, _| Act::GiveBack(key)),
             Id::Session(key) => self.source.switch(key),
             Id::Window(key) => self.source.select(key),
-            // Browse stays in the palette; it never runs.
-            Id::GoTo | Id::Insert | Id::Download => {}
+            // Browse and the archive stay in the palette; they never run.
+            Id::GoTo | Id::Insert | Id::Download | Id::Archive => {}
         }
     }
 
@@ -6966,6 +7102,25 @@ impl WindowState<'_> {
     /// A folder listing the palette asked for arrived.
     fn palette_listed(&mut self, ask: u64, listed: Listed) {
         self.palette.listed(ask, listed);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The archive listing the palette asked for arrived (D112).
+    fn palette_archived(&mut self, ask: u64, listed: Listed) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.palette.archived(ask, listed, now);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A replay the palette asked for was answered (D112).
+    fn palette_replayed(&mut self, ask: u64, answer: Result<(), String>) {
+        self.palette.replayed(ask, answer);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -7888,6 +8043,8 @@ impl<'a> App<'a> {
             palette: PaletteUi::new().ok_or("the interface font failed to parse")?,
             palette_origin: None,
             explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
+            explorer_origin: None,
+            explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
             lel: LelUi::new().ok_or("the interface font failed to parse")?,
             links: load_trust(),
@@ -8113,6 +8270,16 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Listed(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_listed(ask, listed);
+                }
+            }
+            UserEvent::Archived(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_archived(ask, listed);
+                }
+            }
+            UserEvent::Replayed(ask, answer) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_replayed(ask, answer);
                 }
             }
             UserEvent::Ended(name) => {
