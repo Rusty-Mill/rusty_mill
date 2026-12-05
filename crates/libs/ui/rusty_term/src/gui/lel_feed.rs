@@ -540,8 +540,8 @@ mod tests {
     /// once, with no readers) cannot pass:
     /// - hold: the client exits at once while a silent grandchild keeps
     ///   stdout open, so the reply is "left its output open";
-    /// - flood: the client is killed at the limit while a grandchild keeps
-    ///   writing, so the reply is "did not answer in time".
+    /// - flood: the client is killed at the limit while a grandchild writes
+    ///   without pause, so the reply is "did not answer in time".
     ///
     /// Each grandchild writes its PID to a marker once running; the test
     /// waits for it (proof the descendant reached that state) and kills it.
@@ -559,22 +559,19 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
-        let grandchild = |name: &str, work: &str| {
+        // A grandchild running `script`; its `{mark}` writes the PID marker.
+        let grandchild = |name: &str, script: &str| {
+            let mark = format!("Set-Content -LiteralPath '%~dp0{name}.pid' -Value $PID");
             format!(
-                "powershell -NoProfile -Command \"Set-Content -LiteralPath '%~dp0{name}.pid' -Value $PID; {work}\""
+                "powershell -NoProfile -Command \"{}\"",
+                script.replace("{mark}", &mark)
             )
         };
-        let marker = |client: &std::path::Path, name: &str| {
-            let m = client.with_file_name(format!("{name}.pid"));
-            let _ = std::fs::remove_file(&m);
-            m
-        };
-
         let hold = batch(
             "hold",
             &format!(
                 "start \"\" /b {}\r\necho []",
-                grandchild("hold", "Start-Sleep 30")
+                grandchild("hold", "{mark}; Start-Sleep 30")
             ),
         );
         let hold_pid = marker(&hold, "hold");
@@ -593,12 +590,16 @@ mod tests {
         wait_readers();
         reap_marked(&hold_pid);
 
-        // The limit leaves `cmd` time to launch the writer before the kill.
+        // A writer that never pauses, so the pipe is never empty and the
+        // reader's deadline check must come before its data check. It marks
+        // only after its first write is flushed; the limit leaves it time to
+        // start before the kill.
         let flood = batch(
             "flood",
             &grandchild(
                 "flood",
-                "1..300 | ForEach-Object { 'x'; Start-Sleep -Milliseconds 100 }",
+                "$b = 'x' * 65536; [Console]::Out.Write($b); [Console]::Out.Flush(); {mark}; \
+                 while ($true) { [Console]::Out.Write($b) }",
             ),
         );
         let flood_pid = marker(&flood, "flood");
@@ -607,13 +608,19 @@ mod tests {
             client: flood,
             url: "https://board.example".to_owned(),
         }
-        .run_within(&Call::Inbox, Duration::from_secs(2));
+        .run_within(&Call::Inbox, Duration::from_secs(5));
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(15),
             "{:?}",
             start.elapsed()
         );
         assert_eq!(r, Reply::failed("The board did not answer in time"));
+        // Marked by the time the reply came, so output was flowing before the
+        // readers' deadline.
+        assert!(
+            flood_pid.exists(),
+            "the writer never produced output before the deadline"
+        );
         wait_readers();
         reap_marked(&flood_pid);
     }
