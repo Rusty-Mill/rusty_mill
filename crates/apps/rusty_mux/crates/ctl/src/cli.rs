@@ -91,7 +91,7 @@ pub enum Command {
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
     /// One archived run as a remind-me capture, one JSON line (C84,
-    /// rusty_term D452).
+    /// rusty_term D510).
     ArchiveExport(String),
     /// `list --all-hosts`: every known host's entities, one group per host,
     /// a host that does not answer reported and skipped (C58).

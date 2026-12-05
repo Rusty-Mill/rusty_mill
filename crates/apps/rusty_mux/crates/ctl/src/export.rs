@@ -1,4 +1,4 @@
-//! `archive-export ID` (C84, card #1570, rusty_term D452): one archived
+//! `archive-export ID` (C84, card #1570, rusty_term D510): one archived
 //! run as the arguments of a remind-me `auto_capture`, on one JSON line,
 //! for an agent to post. The mux never writes to remind-me itself.
 //!
