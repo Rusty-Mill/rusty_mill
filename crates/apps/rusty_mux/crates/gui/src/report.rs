@@ -59,6 +59,7 @@ fn no_terminal() -> bool {
 
 /// A box only for a launch nobody automates: Explorer or a shortcut hands
 /// no stdio. A piped stdout with stderr unset is a script (D448).
+#[cfg(any(windows, test))]
 fn wants_dialog(stderr_handed: bool, stdout_handed: bool, attached: bool) -> bool {
     !(stderr_handed || stdout_handed || attached)
 }
