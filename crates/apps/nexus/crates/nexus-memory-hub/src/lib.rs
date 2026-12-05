@@ -411,7 +411,7 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Serve the hub over `listener` on a `rusty_tokio` runtime of its own,
+/// Serve the hub over `listener` on a two-worker `rusty_tokio` runtime of its own,
 /// blocking the calling thread for as long as the server runs. A thin wrapper
 /// over [`router`] + `rusty_axum::serve`, so embedders and tests need neither:
 /// run it on a thread of its own (`std::thread::spawn`) to keep going.
@@ -421,6 +421,7 @@ pub fn router(state: AppState) -> Router {
 /// it.
 pub fn serve(listener: std::net::TcpListener, state: AppState) -> std::io::Result<()> {
     let runtime = rusty_tokio::Builder::new_multi_thread()
+        .worker_threads(2)
         .thread_name("nexus-memory-hub")
         .build()?;
     runtime.block_on(async move {
