@@ -45,7 +45,7 @@ pub(crate) struct Ribbon {
     pub shell: Option<String>,
     /// The prefix is armed (F2).
     pub armed: bool,
-    /// A binding of the user's under way (mux C43, gui-design D109).
+    /// A binding of the user's under way (mux C43, gui-design D117).
     pub keys: Option<KeyHint>,
     /// How the window reaches its server: the dot and the first words
     /// (gui-design D62).
@@ -99,7 +99,7 @@ fn armed() -> Vec<Hint> {
     ]
 }
 
-/// The hints for a binding of the user's under way (gui-design D109): the
+/// The hints for a binding of the user's under way (gui-design D117): the
 /// keys typed so far, then each key that may come next with what it does
 /// (`…` where it goes on), then `Esc`.
 fn user_hints(keys: &KeyHint) -> Vec<Hint> {

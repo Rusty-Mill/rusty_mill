@@ -1,5 +1,5 @@
 //! The user's key bindings in an attached window (mux C43; gui-design
-//! D109-D111): a [`KeyRouter`] the source supplies, consulted before the
+//! D117-D119): a [`KeyRouter`] the source supplies, consulted before the
 //! window's own prefix, and the name a key event goes by.
 //!
 //! Pure: no window and no config in here, so the router lives with the
@@ -27,7 +27,7 @@ pub enum Routed {
     Unsupported,
 }
 
-/// A binding under way, for the ribbon (gui-design D109).
+/// A binding under way, for the ribbon (gui-design D117).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyHint {
     /// The key table; `root` unless a mode is entered.
@@ -158,7 +158,7 @@ pub fn key_name(key: &Key, mods: ModifiersState) -> Option<String> {
 /// Silence that ends a recording.
 pub const RECORD_IDLE: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// Shortcut recording (gui-design D111): the chords pressed so far.
+/// Shortcut recording (gui-design D118): the chords pressed so far.
 #[derive(Debug, Default)]
 pub struct Recorder {
     chords: Vec<String>,

@@ -495,7 +495,7 @@ pub(crate) fn detached_detail(state: &str, age: Option<Duration>) -> String {
 }
 
 /// "just now" under a minute, then "{n} min ago", then "{n} h ago".
-fn ago(age: Duration) -> String {
+pub(super) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     match secs {
         0..60 => "just now".to_owned(),
@@ -592,7 +592,7 @@ pub(crate) fn paint_footer(
     (c, s): (&Chrome, f32),
     font: &mut UiText,
     keys: &[(&[&str], &str)],
-) {
+) -> f32 {
     let foot = Rect {
         x: 0.0,
         y,
@@ -628,6 +628,7 @@ pub(crate) fn paint_footer(
         );
         x += FOOT_GAP * s;
     }
+    x
 }
 
 /// A name over a detail line in `r`, from `x` to `right`, in `name_ink`

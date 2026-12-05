@@ -356,6 +356,12 @@ impl Features {
     /// and an image shows as its half-block cells.
     pub const IMAGES: Self = Self(1 << 61);
 
+    /// [`Message::ArchiveLabel`] (C84, card #1570, rusty_term D451): a
+    /// record's good/bad rating, set or cleared after it was archived, kept
+    /// beside the record, which is never rewritten. The last bit of the
+    /// word (Q120).
+    pub const ARCHIVE_LABEL: Self = Self(1 << 63);
+
     pub const fn from_bits(bits: u64) -> Self {
         Self(bits)
     }
@@ -475,6 +481,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
     (Features::CLIENT_ACTIONS, "client actions"),
     (Features::IMAGES, "image placements"),
+    (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -1130,7 +1137,7 @@ pub enum Message {
         why: Option<String>,
     },
     /// Lists the archived blocks, newest first, one per line as
-    /// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`), as
+    /// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL<TAB>RATING` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`, `RATING` as `good`, `bad` or `none`, on a server granting [`Features::ARCHIVE_LABEL`]; a reader ignores columns it doesn't know), as
     /// [`Message::Text`]; only those of `card` when it names one. At most
     /// 1000 rows are given; when more remain, a last line `+<TAB>N<TAB>ID`
     /// says how many (`N`) and which row was the last listed (`ID`), to
@@ -1157,6 +1164,17 @@ pub enum Message {
         window: WindowId,
         size: Size,
         id: String,
+    },
+    /// Rates archived record `id` `good` or `bad`, or clears its rating
+    /// with `none` or no rating (C84, rusty_term D451). The rating is kept
+    /// beside the record, which is never rewritten; [`Message::ArchiveList`]
+    /// and [`Message::ArchiveShow`] report it. Done carries nothing. Only for
+    /// a client that may read the archive. Negotiated with
+    /// [`Features::ARCHIVE_LABEL`].
+    ArchiveLabel {
+        req: u64,
+        id: String,
+        rating: Option<String>,
     },
     /// Tells the server the actions this client can run, replacing any told
     /// before (C44): names of 1 to 64 bytes of `a-z`, `0-9` and `-`, at
@@ -1513,6 +1531,7 @@ mod ty {
     pub const SET_ACTIONS: u8 = 0x35;
     pub const LIST_ACTIONS: u8 = 0x36;
     pub const RUN_ACTION: u8 = 0x37;
+    pub const ARCHIVE_LABEL: u8 = 0x38;
     pub const PLACE_FLOAT: u8 = 0x2e;
     pub const STACK_FLOAT: u8 = 0x2f;
     pub const WELCOME: u8 = 0x81;
@@ -1735,6 +1754,13 @@ impl Message {
                 put_size(out, *size);
                 out.bytes(ARCHIVE, id.as_bytes());
                 ty::ARCHIVE_REPLAY
+            }
+            M::ArchiveLabel { req, id, rating } => {
+                out.varint(REQ, *req).bytes(ARCHIVE, id.as_bytes());
+                if let Some(rating) = rating {
+                    out.bytes(NAME, rating.as_bytes());
+                }
+                ty::ARCHIVE_LABEL
             }
             M::SetActions { req, actions } => {
                 out.varint(REQ, *req)
@@ -2180,6 +2206,11 @@ impl Message {
                 window: window(&f, WINDOW)?,
                 size: get_size(&f)?,
                 id: f.string(ARCHIVE)?,
+            },
+            ty::ARCHIVE_LABEL => M::ArchiveLabel {
+                req: f.varint(REQ)?,
+                id: f.string(ARCHIVE)?,
+                rating: f.opt(NAME, In::string)?,
             },
             ty::SHOW_SESSION => M::ShowSession {
                 req: f.varint(REQ)?,

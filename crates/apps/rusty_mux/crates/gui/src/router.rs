@@ -1,4 +1,4 @@
-//! The user's key bindings for the GUI (mux C43, gui-design D109-D111):
+//! The user's key bindings for the GUI (mux C43, gui-design D117-D119):
 //! the client's matcher behind the window's [`KeyRouter`] port.
 
 use rusty_mux_client::keymap::{Key, Keymap, Matcher, Step, Target};

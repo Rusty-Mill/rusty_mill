@@ -49,7 +49,9 @@ use crate::store::{Started, Store};
 use crate::terminal;
 use crate::upload;
 
+mod idle;
 mod persist;
+pub(crate) use idle::park_periodically;
 pub(crate) use persist::save_periodically;
 
 pub(crate) type Shared = Rc<RefCell<State>>;
@@ -141,6 +143,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::PORT_FORWARD)
     .union(Features::ARCHIVE)
     .union(Features::ARCHIVE_REPLAY)
+    .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
     .union(UNIX_ONLY);
 
@@ -329,6 +332,12 @@ struct BlockRt {
     /// The archive record it replays (C84 slice 2): it never had a program,
     /// is not archived again and is not kept across a restart.
     replay: Option<String>,
+    /// When the block was last used: output, input, a call, a resize or an
+    /// attach. Idle time is counted from here (C22).
+    active: Instant,
+    /// Its screen, encoded, while `grid` and `parser` are stand-ins (C22).
+    /// Everything that reads or writes them calls [`BlockRt::rouse`] first.
+    parked: Option<idle::Parked>,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -432,6 +441,8 @@ impl BlockRt {
             exit: None,
             reaping: false,
             replay: None,
+            active: Instant::now(),
+            parked: None,
         }
     }
 
@@ -1543,6 +1554,11 @@ impl State {
                 self.require(client, Features::ARCHIVE_REPLAY, "archive-replay")
                     .and_then(|()| self.archive_replay(client, window, size, &id)),
             ),
+            M::ArchiveLabel { req, id, rating } => (
+                req,
+                self.require(client, Features::ARCHIVE_LABEL, "archive-label")
+                    .and_then(|()| self.archive_label(client, &id, rating.as_deref())),
+            ),
             M::ReloadConfig { req } => (
                 req,
                 self.require(client, Features::CONFIG_RELOAD, "reload-config")
@@ -2342,13 +2358,15 @@ impl State {
         method: &str,
         args: Vec<(String, Value)>,
     ) -> Result<Outcome, Refusal> {
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
         self.mux
             .authorize_attach(client, block)
             .map_err(Refusal::from)?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
             code: Some(Code::MethodNotFound),
@@ -3323,10 +3341,12 @@ impl State {
         self.mux
             .authorize_close(client, block)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         if rt.live.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
@@ -3397,18 +3417,38 @@ impl State {
         before: Option<String>,
     ) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-list")?;
-        let text = archive::list(&dir, card.as_deref(), before.as_deref())
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::list(&dir, card.as_deref(), before.as_deref(), rated)
             .map_err(|e| format!("archive-list: reading the archive: {e}"))?;
         reply("archive-list", &[Message::Text { req, text }])
     }
 
     fn archive_show(&self, client: ClientId, req: u64, id: String) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-show")?;
-        let text = archive::show(&dir, &id).map_err(|e| match e.kind() {
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::show(&dir, &id, rated).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("archive-show: no record {id}"),
             _ => format!("archive-show: reading the record: {e}"),
         })?;
         reply("archive-show", &[Message::Text { req, text }])
+    }
+
+    /// `archive-label` (rusty_term D451): rate record `id` `good` or `bad`,
+    /// or clear it with `none` or no rating. Access as `archive-show`; a
+    /// sensitive record may be rated, since a rating is metadata (D339).
+    fn archive_label(
+        &self,
+        client: ClientId,
+        id: &str,
+        rating: Option<&str>,
+    ) -> Result<Outcome, Refusal> {
+        let dir = self.archive_dir(client, "archive-label")?;
+        archive::rate(&dir, id, rating.unwrap_or("none")).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("archive-label: no record {id}"),
+            io::ErrorKind::InvalidInput => format!("archive-label: {e}"),
+            _ => format!("archive-label: writing the rating: {e}"),
+        })?;
+        Ok(Outcome::Done(None))
     }
 
     /// `archive-replay` (C84 slice 2): record `id` reopened as a new held
@@ -3436,7 +3476,7 @@ impl State {
             .session();
         // A replay holds a block like any other (C23).
         self.check_block_limit(client, session)?;
-        let record = archive::show(&dir, id).map_err(|e| match e.kind() {
+        let record = archive::show(&dir, id, false).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
             _ => format!("{WHAT}: reading the record: {e}"),
         })?;
@@ -3508,11 +3548,12 @@ impl State {
         self.mux
             .authorize_input(client, block)
             .map_err(Refusal::from)?;
-        let live = self
+        let rt = self
             .blocks
-            .get(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?
-            .live()?;
+            .get_mut(&block)
+            .ok_or_else(|| format!("block {block} has no PTY"))?;
+        rt.touch();
+        let live = rt.live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
         self.check_input_rate(client, data.len())?;
@@ -3776,8 +3817,10 @@ impl State {
             .map_err(Refusal::from)?;
         let rt = self
             .blocks
-            .get(&block)
+            .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
+        // Wake first: a failed wake must leave every geometry unchanged.
+        rt.rouse()?;
         // A read-only block's grid resizes alone.
         if let Some(live) = &rt.live {
             live.pty
@@ -3787,10 +3830,6 @@ impl State {
         self.mux
             .resize_block(client, block, size)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get_mut(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?;
         rt.grid.resize(size.cols().into(), size.rows().into());
         rt.unsaved = true;
         Ok(Outcome::Done(None))
@@ -3842,6 +3881,10 @@ impl State {
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
+            return Vec::new();
+        }
         rt.parser.advance(&mut rt.grid, data);
         rt.spill(block);
         rt.unsaved = true;
@@ -4014,15 +4057,21 @@ impl State {
     }
 
     fn send_snapshot(&mut self, client: ClientId, block: BlockId) {
-        let Some(rt) = self.blocks.get(&block) else {
-            return;
-        };
-        // With C03 the checkpoint carries the screen only and the history
-        // follows Ready, newest first.
+        let split = self.has(client, Features::BACKGROUND_HISTORY);
         // Placements ride only to a client that asked for them (C53 S2): a
         // reader without the trailing section rejects it.
         let images = self.has(client, Features::IMAGES);
-        let encoded = match (self.has(client, Features::BACKGROUND_HISTORY), images) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}");
+            self.drop_client(client);
+            return;
+        }
+        // With C03 the checkpoint carries the screen only and the history
+        // follows Ready, newest first.
+        let encoded = match (split, images) {
             (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
@@ -4724,6 +4773,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
                     controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
@@ -4757,6 +4807,7 @@ mod regression {
                 state_dir: None,
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 controls: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
@@ -4791,6 +4842,164 @@ mod regression {
         };
         drop(state);
         (shared, client, BlockId::from_uuid(id), inbox)
+    }
+
+    /// An idle block parks, and its next output or attach finds the
+    /// screen as it was (C22).
+    #[test]
+    fn an_idle_block_is_parked_and_wakes_on_use() {
+        runtime().block_on(async {
+            let (shared, client, block, mut inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.output(block, b"before parking\r\n");
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            assert!(state.blocks[&block].is_parked());
+            // Listings read no screen.
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 0);
+            // An attach wakes it and sends the text.
+            state.send_snapshot(client, block);
+            assert!(!state.blocks[&block].is_parked());
+            assert!(
+                terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                    .unwrap()
+                    .contains("before parking")
+            );
+            // Output wakes it too, and goes on from the old screen.
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            state.park_idle(Duration::from_secs(60));
+            assert!(state.blocks[&block].is_parked());
+            state.output(block, b"after waking\r\n");
+            let text = terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                .unwrap();
+            assert!(text.contains("before parking") && text.contains("after waking"));
+            drop(state);
+            drop(inbox.next());
+            drop(shared);
+        });
+    }
+
+    /// The text of `block`'s screen, read from its saved bytes so a parked
+    /// block is read as it will wake, without waking it.
+    fn screen(state: &State, block: BlockId) -> String {
+        let bytes = state.blocks[&block].screen_bytes().unwrap();
+        let (grid, _) = rusty_term_core::checkpoint::decode(&bytes).unwrap();
+        terminal::format(&grid, Default::default(), REPLY_MAX).unwrap()
+    }
+
+    /// Types `data` into `block` as a connection does: ask for the write,
+    /// then do it with the state unborrowed.
+    async fn type_into(shared: &Shared, client: ClientId, block: BlockId, req: u64, data: Vec<u8>) {
+        let message = Message::Input { req, block, data };
+        let Some(Pending::Write(write)) = State::request(shared, client, message) else {
+            panic!("input was refused");
+        };
+        let taken = std::cell::Cell::new(0);
+        write.pty.write_counted(&write.data, &taken).await.unwrap();
+    }
+
+    /// Waits for `done` within `limit`, polling with the state unborrowed.
+    async fn until(what: &str, shared: &Shared, limit: Duration, done: impl Fn(&State) -> bool) {
+        let end = Instant::now() + limit;
+        while !done(&shared.borrow()) {
+            assert!(Instant::now() < end, "{what}: not reached within {limit:?}");
+            rusty_tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The running timer parks this block after real shell output, and
+    /// later use wakes it with its text. The shell computes `20+1`, so
+    /// `FIRST21` is output, not the echo of what was typed.
+    #[test]
+    fn a_running_timer_parks_the_target_block() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let after = Duration::from_millis(200);
+            let limit = Duration::from_secs(20);
+            {
+                let mut state = shared.borrow_mut();
+                state.config.park_after = Some(after);
+                state.mux.attach(client, block).unwrap();
+                state.mux.acquire_lease(client, block).unwrap();
+            }
+            // Armed before any input, so no park can be missed.
+            rusty_tokio::task::spawn_local(park_periodically(Rc::downgrade(&shared), after));
+            let typed = b"echo FIRST$((20+1))\r".to_vec();
+            type_into(&shared, client, block, 1, typed).await;
+            until("first output", &shared, limit, |s| {
+                screen(s, block).contains("FIRST21")
+            })
+            .await;
+            until("first park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // A call wakes it with the old text, and it parks again.
+            {
+                let mut state = shared.borrow_mut();
+                state.send_snapshot(client, block);
+                assert!(!state.blocks[&block].is_parked());
+                assert!(screen(&state, block).contains("FIRST21"));
+            }
+            until("second park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // Typing wakes it too and the shell answers into the old screen.
+            let typed = b"echo SECOND$((20+2))\r".to_vec();
+            type_into(&shared, client, block, 2, typed).await;
+            until("second output", &shared, limit, |s| {
+                screen(s, block).contains("SECOND22")
+            })
+            .await;
+            let state = shared.borrow();
+            assert!(screen(&state, block).contains("FIRST21"));
+        });
+    }
+
+    /// A pass tries at most `PER_PASS` blocks, however many are idle.
+    #[test]
+    fn a_pass_parks_a_bounded_number_of_blocks() {
+        runtime().block_on(async {
+            let (shared, _client, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            for _ in 0..8 {
+                let mut rt = spilling_block();
+                rt.spool = None;
+                rt.grid.spill_evicted(false);
+                rt.unsaved = false;
+                rt.active = Instant::now() - Duration::from_secs(3600);
+                state.blocks.insert(BlockId::from_uuid(Uuid::new_v4()), rt);
+            }
+            let first = state.park_idle(Duration::from_secs(60));
+            assert!(first <= 4 && first > 0, "{first}");
+            drop(state);
+        });
+    }
+
+    /// A failed wake refuses a resize before any geometry changes.
+    #[test]
+    fn a_failed_wake_leaves_the_size_alone() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.mux.acquire_lease(client, block).ok();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            let was = state.mux.block(block).unwrap().size();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.parked.as_mut().unwrap().snapshot.truncate(8);
+            let size = Size::new(100, 30).unwrap();
+            assert!(state.resize(client, block, size).is_err());
+            assert_eq!(state.mux.block(block).unwrap().size(), was);
+            assert!(state.blocks[&block].is_parked());
+            drop(state);
+        });
     }
 
     /// A PTY write that finishes after a takeover belongs to the old
@@ -4968,6 +5177,7 @@ mod regression {
                 state_dir: Some(dir.clone()),
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 grapheme_clustering: false,
                 config_file: None,
                 controls: Default::default(),
@@ -5714,6 +5924,7 @@ mod regression {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
             controls: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
@@ -6060,6 +6271,7 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
                     controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,

@@ -1377,7 +1377,7 @@ pub static CATALOG: &[Method] = &[
     Method {
         name: "archive-list",
         doc: "List archived blocks, newest first, one per line as \
-              `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`). At most 1000 rows; \
+              `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL<TAB>RATING` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`, `RATING` as `good`, `bad` or `none`). At most 1000 rows; \
               more remaining are counted in a last line `+<TAB>N<TAB>ID`.",
         params: &[
             archive_part("card", "Only the runs for this card."),
@@ -1411,6 +1411,32 @@ pub static CATALOG: &[Method] = &[
             Ok(Message::ArchiveShow {
                 req,
                 id: a.text("id")?,
+            })
+        },
+    },
+    Method {
+        name: "archive-label",
+        doc: "Rate an archived block `good` or `bad`, or clear its rating with `none`. \
+              The rating is kept beside the record, which is never rewritten; \
+              `archive-list` and `archive-show` report it.",
+        params: &[
+            required("id", Ty::Text, "The record's id, from `archive-list`."),
+            Param {
+                name: "rating",
+                ty: Ty::Text,
+                doc: "`good`, `bad` or `none` (the default).",
+                presence: Presence::Optional {
+                    needs: Features::ARCHIVE_LABEL,
+                },
+            },
+        ],
+        needs: Features::ARCHIVE_LABEL,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::ArchiveLabel {
+                req,
+                id: a.text("id")?,
+                rating: a.opt_text("rating")?,
             })
         },
     },

@@ -12,6 +12,8 @@ use rusty_mux_proto::schema::{self, CallError, Entity, Method, Presence, Ty, Val
 use rusty_mux_script::hosts::Address;
 use rusty_uuid::Uuid;
 
+use crate::pair::{self, PairCommand};
+
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -49,6 +51,8 @@ pub enum Command {
     Hosts(HostsCommand),
     /// Makes, replaces or removes an access token of the TLS listener (#506).
     Token(TokenCommand),
+    /// Pairs a device by QR code, or lists or revokes pairings (C57).
+    Pair(PairCommand),
     /// `hosts pull` or `hosts push`: merges saved hosts between this
     /// machine and another, per name (C49b).
     Sync(Sync),
@@ -86,6 +90,9 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// One archived run as a remind-me capture, one JSON line (C84,
+    /// rusty_term D510).
+    ArchiveExport(String),
     /// `list --all-hosts`: every known host's entities, one group per host,
     /// a host that does not answer reported and skipped (C58).
     ListAll,
@@ -432,6 +439,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             _ => hosts(rest).map(Command::Hosts),
         },
         "token" => token(rest).map(Command::Token),
+        "pair" => pair::parse(rest, false).map(Command::Pair),
+        "paired" => pair::parse(rest, true).map(Command::Pair),
         "ssh" => ssh(rest).map(Command::Ssh),
         "terminfo" => terminfo(rest).map(Command::Terminfo),
         "watch" => watch(rest),
@@ -448,6 +457,10 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "archive-export" => match rest {
+            [id] => Ok(Command::ArchiveExport(id.clone())),
+            _ => Err("usage: archive-export ID".into()),
+        },
         "client" => client(rest, defaults),
         "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
@@ -1419,7 +1432,7 @@ fn call(args: &[String], defaults: &Defaults) -> Result<Call, String> {
 
 /// `--flag=value` or `--flag value` pairs after `command`, in order. A
 /// `--flag` alone that `bare` admits is `--flag=true`.
-fn flags<'a>(
+pub(crate) fn flags<'a>(
     command: &str,
     mut rest: &'a [String],
     bare: impl Fn(&str) -> bool,
@@ -1489,6 +1502,18 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "token",
         "Manage TLS listener tokens (the token is shown once):\n\
          \x20                  token create|rotate|revoke NAME --file TOKENS",
+    ),
+    (
+        "pair",
+        "Pair a device by QR code; the token is shown once, for one tailnet peer:\n\
+         \x20                  pair NAME --for ts:LOGIN|ts-node:NAME --address HOST:PORT --file PAIRING\n\
+         \x20                       [--ttl 5m] [--fingerprint HEX] --yes |\n\
+         \x20                  pair list|revoke [NAME] --file PAIRING",
+    ),
+    (
+        "paired",
+        "List or revoke the peers a pairing admitted:\n\
+         \x20                  paired list|revoke [PRINCIPAL] --file PAIRING",
     ),
     (
         "ssh",
@@ -1586,6 +1611,12 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "archive-export",
+        "Print one archived run as remind-me capture arguments, one JSON\n\
+         \x20                  line, for an agent to post: archive-export ID (a\n\
+         \x20                  sensitive run gives its header, never its transcript)",
     ),
     (
         "client",
