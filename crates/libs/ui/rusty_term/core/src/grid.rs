@@ -2353,6 +2353,7 @@ impl Grid {
         self.next_anim_id = self.next_anim_id.wrapping_add(1);
         im.anim = Some(id);
         self.kitty_images.retain(|img| img.id != id);
+        self.image_stubs.retain(|s| s.id != id);
         self.kitty_images.push(KittyImage {
             id,
             w: width,
@@ -4310,6 +4311,7 @@ impl Grid {
             self.touch_images(); // a reset empties the store too
         }
         self.kitty_images.clear();
+        self.image_stubs.clear();
         self.kitty_virtual.clear();
         self.clear_placements();
         self.report_color_scheme = false;
@@ -4647,6 +4649,7 @@ impl Grid {
             return;
         }
         self.kitty_images.retain(|img| img.id != id);
+        self.image_stubs.retain(|s| s.id != id);
         let mut total: usize = self.kitty_images.iter().map(|i| i.pixel_budget()).sum();
         while (self.kitty_images.len() >= MAX_IMAGES || total + w * h > MAX_STORE_PIXELS)
             && !self.kitty_images.is_empty()
@@ -4861,10 +4864,12 @@ impl Grid {
         match id {
             Some(id) => {
                 self.kitty_images.retain(|i| i.id != id);
+                self.image_stubs.retain(|s| s.id != id);
                 self.kitty_virtual.retain(|(i, _, _)| *i != id);
             }
             None => {
                 self.kitty_images.clear();
+                self.image_stubs.clear();
                 self.kitty_virtual.clear();
             }
         }

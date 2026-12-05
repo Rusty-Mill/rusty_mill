@@ -515,6 +515,51 @@ mod tests {
     }
 
     #[test]
+    fn live_store_changes_retire_the_stubs_they_replace() {
+        let (g, p) = fed(20, 10, PLACE);
+        // Deleted: no stub, no placement, nothing left to fill.
+        let mut back = lazy(&g, &p);
+        let mut q = AnsiParser::new();
+        q.advance(&mut back, b"\x1b_Ga=d,d=I,i=7\x1b\\");
+        assert!(back.image_stubs().is_empty() && back.placements().is_empty());
+        assert!(!back.fill_image(7, 1, 2, vec![None; 2]));
+        // Transmitted again: the new pixels win and a late fill is refused.
+        let mut back = lazy(&g, &p);
+        q.advance(&mut back, b"\x1b_Ga=t,f=32,s=1,v=2,i=7;/wAA//8AAP8=\x1b\\");
+        assert!(back.image_stubs().is_empty());
+        assert_eq!(back.kitty_images.len(), 1);
+        assert!(!back.fill_image(7, 1, 2, vec![None; 2]));
+        assert_eq!(back.kitty_images.len(), 1, "no second copy");
+        // Whole-store delete and reset.
+        for bytes in [&b"\x1b_Ga=d,d=A\x1b\\"[..], b"\x1bc"] {
+            let mut back = lazy(&g, &p);
+            q.advance(&mut back, bytes);
+            assert!(back.image_stubs().is_empty(), "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn an_attach_mid_transmission_carries_no_payload_and_the_rest_decodes_to_nothing() {
+        let (mut g, mut p) = fed(20, 10, b"");
+        let chunk =
+            |more: u8, data: &str| format!("\x1b_Ga=T,f=24,s=2,v=1,i=5,m={more};{data}\x1b\\");
+        p.advance(&mut g, chunk(1, "AAAA").as_bytes());
+        let full = checkpoint::encode_with_images(&g, &p).unwrap();
+        let small = checkpoint::encode_lazy(&g, &p).unwrap();
+        assert!(small.len() < full.len(), "payload dropped");
+        let (mut back, mut bp) = checkpoint::decode(&small).unwrap();
+        bp.advance(&mut back, "\x1b_Gm=0;AAAA\x1b\\".as_bytes());
+        assert!(back.kitty_images.is_empty() && back.placements().is_empty());
+        // Half an APC string in flight: its rest is ignored, not parsed as a command.
+        let (mut g, mut p) = fed(20, 10, b"");
+        p.advance(&mut g, b"\x1b_Ga=T,f=24,s=1,v=1,i=6;AA");
+        let (mut back, mut bp) =
+            checkpoint::decode(&checkpoint::encode_lazy(&g, &p).unwrap()).unwrap();
+        bp.advance(&mut back, b"AA\x1b\\");
+        assert!(back.kitty_images.is_empty() && back.placements().is_empty());
+    }
+
+    #[test]
     fn hostile_stub_lists_are_refused() {
         use super::ImageStub as S;
         let ok = S {

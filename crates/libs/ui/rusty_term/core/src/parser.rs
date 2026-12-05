@@ -2138,34 +2138,72 @@ fn push_hex(out: &mut Vec<u8>, data: &[u8]) {
     out.extend_from_slice(rusty_hex::encode(data).as_bytes());
 }
 
-crate::checkpoint::fields!(
-    AnsiParser,
-    [
-        state,
-        pen,
-        param_buffer,
-        csi_private,
-        csi_marker,
-        csi_intermediate,
-        utf8_acc,
-        utf8_remaining,
-        utf8_min,
-        responses,
-        protected,
-        osc_buffer,
-        dcs_buffer,
-        apc_buffer,
-        kitty,
-        last_char,
-        charsets,
-        gl,
-        charset_slot,
-        palette,
-        saved,
-        alt_entry
-    ],
-    skip[rendition_reset]
-);
+impl crate::checkpoint::Wire for AnsiParser {
+    fn write(&self, w: &mut crate::checkpoint::Writer) -> crate::checkpoint::Result<()> {
+        crate::checkpoint::Wire::write(&self.state, w)?;
+        crate::checkpoint::Wire::write(&self.pen, w)?;
+        crate::checkpoint::Wire::write(&self.param_buffer, w)?;
+        crate::checkpoint::Wire::write(&self.csi_private, w)?;
+        crate::checkpoint::Wire::write(&self.csi_marker, w)?;
+        crate::checkpoint::Wire::write(&self.csi_intermediate, w)?;
+        crate::checkpoint::Wire::write(&self.utf8_acc, w)?;
+        crate::checkpoint::Wire::write(&self.utf8_remaining, w)?;
+        crate::checkpoint::Wire::write(&self.utf8_min, w)?;
+        crate::checkpoint::Wire::write(&self.responses, w)?;
+        crate::checkpoint::Wire::write(&self.protected, w)?;
+        crate::checkpoint::Wire::write(&self.osc_buffer, w)?;
+        crate::checkpoint::Wire::write(&self.dcs_buffer, w)?;
+        self.write_apc_buffer(w)?;
+        crate::checkpoint::Wire::write(&self.kitty, w)?;
+        crate::checkpoint::Wire::write(&self.last_char, w)?;
+        crate::checkpoint::Wire::write(&self.charsets, w)?;
+        crate::checkpoint::Wire::write(&self.gl, w)?;
+        crate::checkpoint::Wire::write(&self.charset_slot, w)?;
+        crate::checkpoint::Wire::write(&self.palette, w)?;
+        crate::checkpoint::Wire::write(&self.saved, w)?;
+        crate::checkpoint::Wire::write(&self.alt_entry, w)?;
+        Ok(())
+    }
+    fn read(r: &mut crate::checkpoint::Reader<'_>) -> crate::checkpoint::Result<Self> {
+        Ok(Self {
+            state: crate::checkpoint::Wire::read(r)?,
+            pen: crate::checkpoint::Wire::read(r)?,
+            param_buffer: crate::checkpoint::Wire::read(r)?,
+            csi_private: crate::checkpoint::Wire::read(r)?,
+            csi_marker: crate::checkpoint::Wire::read(r)?,
+            csi_intermediate: crate::checkpoint::Wire::read(r)?,
+            utf8_acc: crate::checkpoint::Wire::read(r)?,
+            utf8_remaining: crate::checkpoint::Wire::read(r)?,
+            utf8_min: crate::checkpoint::Wire::read(r)?,
+            responses: crate::checkpoint::Wire::read(r)?,
+            protected: crate::checkpoint::Wire::read(r)?,
+            osc_buffer: crate::checkpoint::Wire::read(r)?,
+            dcs_buffer: crate::checkpoint::Wire::read(r)?,
+            apc_buffer: crate::checkpoint::Wire::read(r)?,
+            kitty: crate::checkpoint::Wire::read(r)?,
+            last_char: crate::checkpoint::Wire::read(r)?,
+            charsets: crate::checkpoint::Wire::read(r)?,
+            gl: crate::checkpoint::Wire::read(r)?,
+            charset_slot: crate::checkpoint::Wire::read(r)?,
+            palette: crate::checkpoint::Wire::read(r)?,
+            saved: crate::checkpoint::Wire::read(r)?,
+            alt_entry: crate::checkpoint::Wire::read(r)?,
+            rendition_reset: Default::default(),
+        })
+    }
+}
+impl AnsiParser {
+    /// The APC string in progress. A pixel-free checkpoint (C53 S2b) must not
+    /// carry the pixels of a half-received Kitty command, so its buffer is
+    /// replaced by a byte that is not `G`: the rest of the string, which the
+    /// client still receives, is then ignored at its end.
+    fn write_apc_buffer(&self, w: &mut crate::checkpoint::Writer) -> crate::checkpoint::Result<()> {
+        if w.lazy_images && self.apc_buffer.first() == Some(&b'G') {
+            return crate::checkpoint::Wire::write(&vec![b'x'], w);
+        }
+        crate::checkpoint::Wire::write(&self.apc_buffer, w)
+    }
+}
 crate::checkpoint::fields!(SavedState, [pen, protected, charsets, gl]);
 crate::checkpoint::fields!(AltEntry, [state, register]);
 crate::checkpoint::variants!(
