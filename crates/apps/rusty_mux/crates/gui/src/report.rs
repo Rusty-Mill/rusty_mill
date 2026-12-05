@@ -39,22 +39,33 @@ impl Report {
     }
 }
 
-/// Whether the program has neither a stderr or stdout it was handed (a
-/// console, a file or a pipe, so a script or test never blocks on a box) nor
-/// a parent console to attach to. The attach leaves handed handles as they
-/// are.
+/// Attaches to the parent's console, keeping any stdout or stderr the program
+/// was handed (D446). Returns whether it has neither of those (a console, a
+/// file or a pipe, so a script or test never blocks on a box) nor a parent
+/// console to attach to.
 #[cfg(windows)]
 fn no_terminal() -> bool {
-    use std::os::windows::io::AsRawHandle;
+    use rusty_win32::handle::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, get_std_handle};
 
-    // Null: none. -1: `INVALID_HANDLE_VALUE`.
-    let handed = |h: *mut core::ffi::c_void| !h.is_null() && h as isize != -1;
-    let err = handed(std::io::stderr().as_raw_handle());
-    let out = handed(std::io::stdout().as_raw_handle());
+    // `None` or an error: the launcher handed none.
+    let [out, err] = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+        .map(|slot| (slot, get_std_handle(slot).ok().flatten()));
     // Fails when there is no parent console, or this program already has
     // one (a debug build).
     let attached = rusty_win32::console::attach(None).is_ok();
-    wants_dialog(err, out, attached)
+    // A launcher that sets no `STARTF_USESTDHANDLES`, as `cmd.exe` does not
+    // even when redirecting, has its handles replaced by the attach.
+    if attached {
+        for (slot, handle) in [out, err] {
+            let Some(handle) = handle else { continue };
+            // SAFETY: the handle this process was started with, which the
+            // attach unslots but does not close, and nothing else closes.
+            if let Err(e) = unsafe { rusty_win32::handle::set_std_handle(slot, handle) } {
+                eprintln!("rusty-mux-gui: redirected output is lost: {e}");
+            }
+        }
+    }
+    wants_dialog(err.1.is_some(), out.1.is_some(), attached)
 }
 
 /// A box only for a launch nobody automates: Explorer or a shortcut hands

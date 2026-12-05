@@ -1,7 +1,8 @@
 //! D448 on the real release executable: a launch with piped stdout, no
 //! stderr and no console must exit 2 promptly, never block on a message box.
-//! Needs the release GUI-subsystem build, which `cargo test` does not make,
-//! so it is `#[ignore]`d:
+//! D446 on it too: redirection from `cmd.exe` survives the attach to its
+//! console. Both need the release GUI-subsystem build, which `cargo test`
+//! does not make, so they are `#[ignore]`d:
 //!
 //! ```text
 //! cargo build --release -p rusty_mux_gui
@@ -10,10 +11,15 @@
 #![cfg(windows)]
 
 use core::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 type Handle = *mut c_void;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[repr(C)]
 struct Security {
@@ -159,4 +165,43 @@ fn a_bad_flag_with_piped_stdout_and_no_stderr_exits_2_without_a_box() {
         assert!(done, "blocked for 10 s: a message box is probably open");
         assert_eq!(code, 2, "exit code");
     }
+}
+
+/// `cmd.exe` redirects without `STARTF_USESTDHANDLES`, so attaching to its
+/// console replaces the files unless the program puts them back (D446).
+#[test]
+#[ignore = "needs the release build; see the module docs"]
+fn cmd_redirection_keeps_the_error_in_the_file() {
+    let path = exe();
+    assert_gui_subsystem(&path);
+    let dir = std::env::temp_dir().join(format!("rusty-mux-gui-redirect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // `cmd` gets a console of its own, with no window, to be attached to.
+    let mut cmd = Command::new("cmd.exe")
+        .raw_arg(format!(
+            "/d /s /c \"\"{}\" --bogus > out.txt 2> err.txt\"",
+            path.display()
+        ))
+        .current_dir(&dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start cmd.exe");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = cmd.try_wait().expect("wait for cmd.exe") {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = cmd.kill();
+            panic!("blocked for 10 s");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let err = std::fs::read_to_string(dir.join("err.txt")).expect("err.txt");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(status.code(), Some(2), "exit code");
+    assert!(err.contains("unknown option `--bogus`"), "err.txt: {err:?}");
 }
