@@ -66,4 +66,4 @@ jobs:
           docker push "$IMAGE" | tee "$DOCKER_CONFIG/push.log"
           digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}) .*/\1/p' "$DOCKER_CONFIG/push.log")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf 'Verified image: `ghcr.io/rusty-mill/rusty-mill-ci-native@%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Verified image: ghcr.io/rusty-mill/rusty-mill-ci-native@%s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
