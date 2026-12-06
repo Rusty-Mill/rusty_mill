@@ -169,6 +169,21 @@ fn rerun(client: &mut Client, block: BlockId) -> Vec<Message> {
     })
 }
 
+/// A re-run once the last run has finished ending. The listing marks a
+/// block exited at its hang-up, before its program is reaped, and a re-run
+/// is refused until then.
+fn rerun_once_reaped(client: &mut Client, block: BlockId) -> Vec<Message> {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let answer = rerun(client, block);
+        let unreaped = matches!(answer.as_slice(),
+            [Message::Failed { reason, .. }] if reason.contains("not finished ending"));
+        if !unreaped || std::time::Instant::now() >= deadline {
+            return answer;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 fn wait_screen(client: &mut Client, block: BlockId, want: &str) -> String {
     let deadline = std::time::Instant::now() + PATIENCE;
     loop {
@@ -201,7 +216,7 @@ fn a_held_block_is_re_run_under_the_lease_and_keeps_its_screen() {
     );
 
     client.request(|req| Message::AcquireLease { req, block });
-    let done = rerun(&mut client, block);
+    let done = rerun_once_reaped(&mut client, block);
     assert!(
         matches!(done.as_slice(), [Message::Done { .. }]),
         "{done:?}"
@@ -236,7 +251,7 @@ fn a_re_run_starts_in_the_launch_directory_the_workspace_holds() {
     // The launch path now names a different directory.
     std::fs::rename(&orig, &moved).unwrap();
     std::fs::create_dir(&orig).unwrap();
-    let done = rerun(&mut client, block);
+    let done = rerun_once_reaped(&mut client, block);
     assert!(
         matches!(done.as_slice(), [Message::Done { .. }]),
         "{done:?}"
@@ -270,7 +285,7 @@ fn a_re_run_follows_the_held_directory_when_the_launch_path_is_gone() {
 
     std::fs::rename(&orig, &moved).unwrap();
     assert!(!orig.exists());
-    let done = rerun(&mut client, block);
+    let done = rerun_once_reaped(&mut client, block);
     assert!(
         matches!(done.as_slice(), [Message::Done { .. }]),
         "{done:?}"
@@ -306,7 +321,7 @@ fn a_re_run_starts_where_the_shell_last_reported_being() {
         client.request(|req| Message::Attach { req, block });
         client.wait_ready(block);
         client.request(|req| Message::AcquireLease { req, block });
-        let done = rerun(&mut client, block);
+        let done = rerun_once_reaped(&mut client, block);
         assert!(
             matches!(done.as_slice(), [Message::Done { .. }]),
             "{done:?}"

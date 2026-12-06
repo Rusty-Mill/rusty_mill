@@ -42,6 +42,7 @@ mod layout;
 mod lel;
 #[expect(dead_code)] // wired by the tab in a later slice (#1416)
 mod lel_act;
+mod lel_feed;
 #[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
 mod lel_inbox;
 #[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
