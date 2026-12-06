@@ -427,6 +427,13 @@ struct ProjectLink {
 }
 
 #[derive(Deserialize)]
+struct ProjectAdopt {
+    project: String,
+    repo: String,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct RepoSet {
     repo: String,
     /// `owner/name` on GitHub; none or blank clears it.
@@ -562,6 +569,12 @@ pub fn tools() -> Vec<SettingsTool> {
             "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: what no other project of it claims); linking again replaces the paths. `unlink: true` removes the link; a project keeps at least one repository. `make_default: true` makes the (already linked) `repo` the project's default repository.",
             json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "unlink": {"type": "boolean"}, "make_default": {"type": "boolean"}}),
             &["project", "repo"],
+        ),
+        tool(
+            "settings_project_adopt",
+            "Give a repository's own project a location (needs admin): `{project, repo, paths}` turns the project named after a repository into an ordinary project owning `paths` in `repo`, and removes the repository it was named after (which must have no GitHub slug and no other linked project). Its cards stay.",
+            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}}),
+            &["project", "repo", "paths"],
         ),
         tool(
             "settings_repo_set",
@@ -728,6 +741,7 @@ impl Settings {
             "settings_projects_set" => |s, _, a| s.projects_set(&parse(a)?),
             "settings_project_link" => |s, _, a| s.project_link(&parse(a)?),
             "settings_repo_set" => |s, _, a| s.repo_set(&parse(a)?),
+            "settings_project_adopt" => |s, _, a| s.project_adopt(&parse(a)?),
             "settings_roles_set" => |s, by, a| s.roles_set(by, &parse(a)?),
             "settings_role_rename" => |s, _, a| s.role_rename(&parse(a)?),
             "settings_github_set" => |s, _, a| s.github_set(&parse(a)?),
@@ -1427,6 +1441,16 @@ impl Settings {
             old.with_link(&a.project, &a.repo, &a.paths)
         }
         .map_err(refused)?;
+        self.apply_projects(path, new)
+    }
+
+    fn project_adopt(&self, a: &ProjectAdopt) -> Res {
+        let path = self.file(&self.files.projects)?;
+        let new = self
+            .board
+            .projects()
+            .with_adopted(&a.project, &a.repo, &a.paths)
+            .map_err(refused)?;
         self.apply_projects(path, new)
     }
 

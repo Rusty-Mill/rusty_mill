@@ -469,6 +469,63 @@ impl Projects {
         Self::build(repos, self.explicit())
     }
 
+    /// This registry with repository `project`'s own project turned into an ordinary project of
+    /// the same name owning `paths` in `repo`, and the repository named `project` removed. For a
+    /// repository whose code now lives inside another one. Cards keep their project.
+    ///
+    /// # Errors
+    /// If `project` is not a repository (or is `default`), still has a GitHub slug (clear it
+    /// first) or another project linked to it, `repo` is not another repository, or the paths
+    /// are bad or overlap another project's in `repo`.
+    pub fn with_adopted(
+        &self,
+        project: &str,
+        repo: &str,
+        paths: &[String],
+    ) -> Result<Self, String> {
+        let Some(info) = self
+            .repos
+            .get(project)
+            .filter(|_| project != DEFAULT_PROJECT)
+        else {
+            return Err(format!(
+                "projects: {project:?} is not a repository's own project"
+            ));
+        };
+        if info.github.is_some() {
+            return Err(format!(
+                "projects: clear repository {project:?}'s GitHub slug first"
+            ));
+        }
+        if self
+            .projects
+            .iter()
+            .any(|(n, p)| n != project && p.edges.contains_key(project))
+        {
+            return Err(format!(
+                "projects: other projects are linked to repository {project:?}"
+            ));
+        }
+        if repo == project || !self.repos.contains_key(repo) {
+            return Err(format!("projects: no other repository {repo:?}"));
+        }
+        for raw in paths {
+            let p = clean_path(raw).map_err(|e| format!("projects: {project:?}: {e}"))?;
+            self.refuse_overlap(&p, repo, project)?;
+        }
+        let mut repos = self.repos.clone();
+        repos.remove(project);
+        let mut projects = self.explicit();
+        projects.insert(
+            project.to_owned(),
+            Project {
+                edges: Paths::from([(repo.to_owned(), paths.to_vec())]),
+                default_repo: repo.to_owned(),
+            },
+        );
+        Self::build(repos, projects)
+    }
+
     /// Read a projects file.
     ///
     /// # Errors
@@ -943,6 +1000,28 @@ mod tests {
                 .expect_err("repo")
                 .contains("no repository")
         );
+    }
+
+    #[test]
+    fn a_repository_project_can_move_into_another_repository() {
+        let spanned = Projects::parse(SPAN).expect("parse");
+        let p = Projects::parse(
+            r#"{"version": 2, "repos": {"mill": {}, "py": {}}, "projects": {"ci": {"repos": {"mill": ["ci"]}}}}"#,
+        )
+        .expect("parse");
+        let paths = vec!["apps/py".to_owned()];
+        let moved = p.with_adopted("py", "mill", &paths).expect("adopt");
+        assert_eq!(moved.repo_of("py"), Some("mill"));
+        assert_eq!(moved.paths_in("py", "mill"), ["apps/py"]);
+        assert!(moved.repos().all(|(r, _)| r != "py"));
+        let err = |r: Result<Projects, String>| r.expect_err("refused");
+        assert!(err(p.with_adopted("ci", "mill", &paths)).contains("not a repository"));
+        assert!(err(spanned.with_adopted("py", "mill", &paths)).contains("linked"));
+        assert!(err(p.with_adopted("py", "py", &paths)).contains("no other"));
+        assert!(err(p.with_adopted("py", "mill", &[])).contains("at least one path"));
+        assert!(err(p.with_adopted("py", "mill", &["ci/x".to_owned()])).contains("overlaps"));
+        let slugged = p.with_github("py", Some("o/py")).expect("slug");
+        assert!(err(slugged.with_adopted("py", "mill", &paths)).contains("GitHub slug"));
     }
 
     #[test]

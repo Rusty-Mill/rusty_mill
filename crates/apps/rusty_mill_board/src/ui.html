@@ -1530,7 +1530,12 @@ function projectsTab(){
   const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
   // A repository's own project is implied: it has a status, and no links to edit (not the Inbox's).
   for(const r of repos)if(r!==INBOX&&!(r in cfg.registry.projects)){
-    const row=el("div",null,"row");row.append(el("span",r+" (repository project)"),statusSelect(r));t.append(row);
+    const row=el("div",null,"row"),others=repos.filter(x=>x!==r),
+          to=field("select",{}),ps=field("input",{size:26,placeholder:"paths there, comma separated"}),mv=el("button","Move into repository");
+    to.setAttribute("aria-label",r+" new repository");ps.setAttribute("aria-label",r+" paths in the new repository");mv.type="button";
+    to.append(...others.map(x=>new Option(x,x)));mv.title="Makes "+r+" an ordinary project at these paths and removes the repository "+r;
+    mv.onclick=guard(err,()=>setting("settings_project_adopt",{project:r,repo:to.value,paths:ps.value.split(",").map(x=>x.trim()).filter(Boolean)}));
+    row.append(el("span",r+" (repository project)"),statusSelect(r),to,ps,mv);t.append(row);
   }
   for(const [name,p] of Object.entries(cfg.registry.projects)){
     const fs=el("fieldset"),head=el("div",null,"row");fs.append(el("legend",name));head.append(statusSelect(name));
