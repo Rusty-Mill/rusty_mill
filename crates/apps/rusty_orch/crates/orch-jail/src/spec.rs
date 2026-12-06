@@ -44,7 +44,7 @@ pub struct JailFile {
     pub token: Option<FileToken>,
     /// Gateway-only egress (#1412). With it, the agent's only
     /// network is a loopback whose one open port leads to the gateway;
-    /// without it, v0's IPv4/IPv6 egress (D107) until the model route lands.
+    /// without it, a loopback that leads nowhere (D322 item 6).
     #[rusty_serde(default)]
     pub net: Option<FileNet>,
     /// The program to exec (looked up on the environment's `PATH`).
