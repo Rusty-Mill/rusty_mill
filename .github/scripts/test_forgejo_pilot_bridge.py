@@ -25,6 +25,10 @@ GROUP = "d" * 40
 FOLLOW = object()  # headCommit that follows the entry's own head and base
 
 
+def observed_rows(state: Path) -> list[dict[str, object]]:
+    return [json.loads(x) for x in fb.observed_path(state).read_text().splitlines()]
+
+
 def node(pr: int = 1, head: str = A, base: str = B, at: str = "2026-12-04T10:00:00Z",
          author: str | None = "baileyrd", cross: bool | None = False,
          commit: object = FOLLOW, pull_head: str | None = None) -> dict[str, object]:
@@ -127,6 +131,34 @@ class QueuedHead(unittest.TestCase):
             self.assertFalse(state.exists())
             self.assertEqual(len(fb.run_once(nosync, lambda: [pinned], publish, state, TRUSTED)), 1)
             self.assertEqual(published, [pinned.attempt])
+
+    def test_deferred_entry_is_observed_once_and_not_marked_seen(self) -> None:
+        [pending] = fb.parse_queue(payload(node(1, commit=None)))
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.jsonl"
+            for _ in range(2):
+                fb.run_once(nosync, lambda: [pending], lambda e: 3, state, TRUSTED)
+            self.assertEqual(fb.load_observed(state), {(pending.attempt, "deferred")})
+            self.assertEqual(len(observed_rows(state)), 1)
+            self.assertFalse(state.exists())
+
+    def test_deferred_entry_that_vanishes_stays_observed(self) -> None:
+        [pending] = fb.parse_queue(payload(node(1, commit=None)))
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.jsonl"
+            fb.run_once(nosync, lambda: [pending], lambda e: 3, state, TRUSTED)
+            fb.run_once(nosync, list, lambda e: 3, state, TRUSTED)
+            self.assertEqual(fb.load_observed(state), {(pending.attempt, "deferred")})
+            self.assertEqual(fb.load_seen(state), set())
+
+    def test_deferred_then_copied_keeps_both_observation_and_record(self) -> None:
+        pending, pinned = (fb.parse_queue(payload(node(1, commit=c)))[0] for c in (None, FOLLOW))
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.jsonl"
+            fb.run_once(nosync, lambda: [pending], lambda e: 3, state, TRUSTED)
+            fb.run_once(nosync, lambda: [pinned], lambda e: 3, state, TRUSTED)
+            self.assertEqual(fb.load_observed(state), {(pending.attempt, "deferred")})
+            self.assertEqual(fb.load_seen(state), {pinned.attempt})
 
 
 class Attempt(unittest.TestCase):
@@ -350,6 +382,18 @@ class Publish(unittest.TestCase):
             state = Path(d) / "s.jsonl"
             self.assertEqual([e.pr for e in fb.run_once(nosync, lambda: q, publish, state, TRUSTED)], [2])
             self.assertEqual(fb.load_seen(state), {q[1].attempt})
+
+    def test_superseded_entry_is_observed_and_stays_retryable(self) -> None:
+        [entry] = fb.parse_queue(payload(node(1)))
+        def moved(e: fb.Enqueue) -> int:
+            raise fb.Superseded("head moved")
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.jsonl"
+            fb.run_once(nosync, lambda: [entry], moved, state, TRUSTED)
+            fb.run_once(nosync, lambda: [entry], moved, state, TRUSTED)
+            self.assertEqual(fb.load_observed(state), {(entry.attempt, "superseded")})
+            self.assertEqual(len(observed_rows(state)), 1)
+            self.assertEqual(len(fb.run_once(nosync, lambda: [entry], lambda e: 5, state, TRUSTED)), 1)
 
     def test_existing_pr_is_recovered_not_recreated(self) -> None:
         branch = f"shadow-pr/{self.entry.attempt}"

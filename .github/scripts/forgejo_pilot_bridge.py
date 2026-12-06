@@ -165,6 +165,33 @@ def load_seen(state: Path) -> set[str]:
     return {json.loads(line)["attempt"] for line in lines if line.strip()}
 
 
+def observed_path(state: Path) -> Path:
+    """Ledger of enqueues seen but not copied, beside the state file."""
+    return state.with_name(state.name + ".observed")
+
+
+def load_observed(state: Path) -> set[tuple[str, str]]:
+    """(attempt, status) pairs already noted as deferred or superseded."""
+    path = observed_path(state)
+    if not path.exists():
+        return set()
+    rows = (json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip())
+    return {(r["attempt"], r["status"]) for r in rows}
+
+
+def observe(state: Path, entry: Enqueue, status: str) -> None:
+    """Note once that `entry` was `deferred` or `superseded`, without marking it seen.
+
+    The state file stays the completed-attempt set, so a deferred entry is
+    still retried. The ledger only keeps the entry from vanishing if it leaves
+    the queue before a pass can copy it.
+    """
+    if (entry.attempt, status) in load_observed(state):
+        return
+    with observed_path(state).open("a", encoding="utf-8") as out:
+        out.write(json.dumps({**asdict(entry), "attempt": entry.attempt, "status": status}) + "\n")
+
+
 def run_once(
     sync: Callable[[], object],
     read_queue: Callable[[], list[Enqueue]],
@@ -180,6 +207,9 @@ def run_once(
     moved. An entry whose queued head commit is not yet known is deferred, never
     copied. A record is appended only after the entry is excluded or `publish`
     returns, so a failure leaves the enqueue unseen and the next pass retries it.
+    Deferred and superseded entries are noted once in a separate observation
+    ledger (`observed_path`), never in the state file, so they stay retryable
+    and stay visible. Entries wholly between two polls remain unobserved.
     """
     sync()
     seen = load_seen(state)
@@ -190,11 +220,13 @@ def run_once(
         reason = exclusion_reason(entry, trusted)
         if reason is None and entry.head_pinned is None:
             print(f"deferred {entry.attempt}: queue entry has no head commit yet", file=sys.stderr)
+            observe(state, entry, "deferred")
             continue
         try:
             extra = {"outcome": "excluded", "reason": reason} if reason else {"forgejo_pr": publish(entry)}
         except Superseded as moved:
             print(f"skipped {entry.attempt}: {moved}", file=sys.stderr)
+            observe(state, entry, "superseded")
             continue
         record = {**asdict(entry), "attempt": entry.attempt, **extra}
         with state.open("a", encoding="utf-8") as out:
