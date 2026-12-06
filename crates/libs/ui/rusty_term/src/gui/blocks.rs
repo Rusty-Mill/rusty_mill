@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use super::banner::{self, Action, Banner};
 use super::chrome::Chrome;
+use super::keymap::KeyHint;
 use super::layout::Rect as Cells;
 use super::paint::{Pixmap, Rect, icons};
 use super::render::blend;
@@ -1331,7 +1332,7 @@ impl BodyState {
         blocks: usize,
         detached: usize,
         focus: Option<u64>,
-        armed: bool,
+        (armed, keys): (bool, Option<KeyHint>),
     ) -> Ribbon {
         Ribbon {
             target: self.target.clone(),
@@ -1341,6 +1342,7 @@ impl BodyState {
                 .and_then(|k| self.infos.get(&k))
                 .and_then(|i| i.shell.clone()),
             armed,
+            keys,
             link: self.link,
         }
     }
