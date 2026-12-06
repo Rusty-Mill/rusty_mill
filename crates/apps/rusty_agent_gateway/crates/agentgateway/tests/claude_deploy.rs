@@ -46,9 +46,9 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// Claims shaped as orch mints them (orch-token: `iss`, `aud`, `sub`, `exp`).
-fn claims() -> Value {
-    json!({ "iss": ISSUER, "aud": AUDIENCE, "sub": "builder/task-1/s1", "exp": now() + 600 })
+/// Claims shaped as orch mints them (orch-token: `iss`, `aud`, `sub`, `exp`, `jti`).
+fn claims(jti: &str) -> Value {
+    json!({ "iss": ISSUER, "aud": AUDIENCE, "sub": "builder/task-1/s1", "exp": now() + 600, "jti": jti })
 }
 
 fn sign(pem: &str, kid: &str, claims: &Value) -> String {
@@ -88,12 +88,14 @@ fn installed(home: &Path, port: u16, provider_port: u16) -> String {
         "hostOverride: https://api.anthropic.com",
         "@ISSUER@",
         "@HOME@",
+        "@REVOKED@",
     ] {
         assert!(TEMPLATE.contains(needle), "template lost {needle}");
     }
     TEMPLATE
         .replace("@HOME@", &home.display().to_string())
         .replace("@ISSUER@", ISSUER)
+        .replace("@REVOKED@", &revoked(home).display().to_string())
         .replace("port: 18412", &format!("port: {port}"))
         .replace(
             "hostOverride: https://api.anthropic.com",
@@ -101,7 +103,13 @@ fn installed(home: &Path, port: u16, provider_port: u16) -> String {
         )
 }
 
-/// A temp home with the CLI's credentials and, if given, orch's JWKS.
+/// Where the installed config finds orch's revoked-token list in a test home.
+fn revoked(home: &Path) -> std::path::PathBuf {
+    home.join("orch-state/tokens/revoked.jsonl")
+}
+
+/// A temp home with the CLI's credentials and, if given, orch's JWKS and an
+/// empty revoked-token list.
 fn home(jwks: Option<&Value>) -> tempfile::TempDir {
     let home = tempfile::tempdir().expect("temp home");
     std::fs::create_dir_all(home.path().join(".claude")).expect(".claude");
@@ -114,12 +122,16 @@ fn home(jwks: Option<&Value>) -> tempfile::TempDir {
         let dir = home.path().join(".config/rusty-agent-gateway");
         std::fs::create_dir_all(&dir).expect("config dir");
         std::fs::write(dir.join("lel-orch.jwks.json"), jwks.to_string()).expect("jwks");
+        let list = revoked(home.path());
+        std::fs::create_dir_all(list.parent().expect("tokens dir")).expect("tokens dir");
+        std::fs::write(&list, "").expect("revoked list");
     }
     home
 }
 
 struct Running {
     url: String,
+    revoked: std::path::PathBuf,
     seen: Seen,
     shutdown: CancellationToken,
     _home: tempfile::TempDir,
@@ -142,6 +154,7 @@ async fn start(jwks: &Value) -> Running {
         .expect("gateway should bind");
     Running {
         url: format!("http://127.0.0.1:{port}/v1/messages"),
+        revoked: revoked(home.path()),
         seen,
         shutdown,
         _home: home,
@@ -164,7 +177,7 @@ async fn post(url: &str, bearer: Option<&str>) -> http::Response {
 async fn an_orch_token_reaches_anthropic_with_the_host_login_only() {
     let (pem, jwks) = key(KID);
     let gateway = start(&jwks).await;
-    let token = sign(&pem, KID, &claims());
+    let token = sign(&pem, KID, &claims("a1"));
 
     let response = post(&gateway.url, Some(&token)).await;
     assert!(response.status().is_success(), "{}", response.status());
@@ -200,11 +213,11 @@ async fn any_other_caller_is_refused_before_the_login_is_used() {
     let (stranger, _) = key(KID);
     let gateway = start(&jwks).await;
 
-    let mut wrong_aud = claims();
+    let mut wrong_aud = claims("a1");
     wrong_aud["aud"] = json!("https://elsewhere.example");
-    let mut wrong_iss = claims();
+    let mut wrong_iss = claims("a1");
     wrong_iss["iss"] = json!("lel-orch@other-host");
-    let mut expired = claims();
+    let mut expired = claims("a1");
     expired["exp"] = json!(now() - 3600);
 
     let cases: [(&str, Option<String>); 6] = [
@@ -215,7 +228,7 @@ async fn any_other_caller_is_refused_before_the_login_is_used() {
         ("expired", Some(sign(&pem, KID, &expired))),
         (
             "another key, same kid",
-            Some(sign(&stranger, KID, &claims())),
+            Some(sign(&stranger, KID, &claims("a1"))),
         ),
     ];
     for (name, token) in &cases {
@@ -227,7 +240,7 @@ async fn any_other_caller_is_refused_before_the_login_is_used() {
             "{name}: the login leaked into the refusal"
         );
     }
-    let unknown_kid = sign(&pem, "not-in-the-jwks", &claims());
+    let unknown_kid = sign(&pem, "not-in-the-jwks", &claims("a1"));
     assert_eq!(
         post(&gateway.url, Some(&unknown_kid)).await.status(),
         401,
@@ -242,12 +255,76 @@ async fn any_other_caller_is_refused_before_the_login_is_used() {
 }
 
 #[rusty_tokio::test]
-async fn a_missing_or_bad_jwks_stops_the_gateway_starting() {
-    for (name, jwks) in [("missing", None), ("empty", Some(json!({ "keys": [] })))] {
-        let home = home(jwks.as_ref());
+async fn a_missing_or_bad_jwks_or_revoked_list_stops_the_gateway_starting() {
+    let (_, good) = key(KID);
+    let cases: [(&str, Value, Option<&str>); 4] = [
+        ("missing JWKS", good.clone(), Some("jwks")),
+        ("empty JWKS", json!({ "keys": [] }), None),
+        ("missing revoked list", good.clone(), Some("revoked")),
+        ("malformed revoked list", good.clone(), Some("garble")),
+    ];
+    for (name, jwks, break_it) in cases {
+        let home = home(Some(&jwks));
+        match break_it {
+            Some("jwks") => std::fs::remove_file(
+                home.path()
+                    .join(".config/rusty-agent-gateway/lel-orch.jwks.json"),
+            )
+            .expect("remove jwks"),
+            Some("revoked") => std::fs::remove_file(revoked(home.path())).expect("remove list"),
+            Some(_) => std::fs::write(revoked(home.path()), "not json\n").expect("garble list"),
+            None => {}
+        }
         let config =
             Config::from_yaml(&installed(home.path(), free_port(), free_port())).expect("parses");
         let built = common::build(&config, None).await;
-        assert!(built.is_err(), "{name} JWKS must not start the gateway");
+        assert!(built.is_err(), "{name} must not start the gateway");
     }
+}
+
+#[rusty_tokio::test]
+async fn a_token_orch_revoked_or_without_a_jti_is_refused() {
+    let (pem, jwks) = key(KID);
+    let gateway = start(&jwks).await;
+    let kept = sign(&pem, KID, &claims("kept"));
+    let withdrawn = sign(&pem, KID, &claims("withdrawn"));
+    let mut no_jti = claims("x");
+    no_jti.as_object_mut().expect("object").remove("jti");
+
+    assert!(
+        post(&gateway.url, Some(&withdrawn))
+            .await
+            .status()
+            .is_success()
+    );
+    // As orch's builder token guard does when it ends a session (D249, D250).
+    std::fs::write(
+        &gateway.revoked,
+        format!("{}\n", json!({ "jti": "withdrawn", "exp": now() + 600 })),
+    )
+    .expect("revoke");
+    // The list is re-read within a second (revocation::POLL).
+    rusty_tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+
+    assert_eq!(
+        post(&gateway.url, Some(&withdrawn)).await.status(),
+        401,
+        "revoked"
+    );
+    let bare = sign(&pem, KID, &no_jti);
+    assert_eq!(
+        post(&gateway.url, Some(&bare)).await.status(),
+        401,
+        "no jti"
+    );
+    assert!(
+        post(&gateway.url, Some(&kept)).await.status().is_success(),
+        "others are spared"
+    );
+    assert_eq!(
+        gateway.seen.lock().expect("lock").len(),
+        2,
+        "only the two admitted calls went upstream"
+    );
+    gateway.shutdown.cancel();
 }

@@ -72,7 +72,9 @@ loopback only: `--host 127.0.0.1` matters, because the binary's default is `0.0.
 (726-sandbox-design §2: ES256, `iss` `lel-orch@<host>`, `aud` `lel-gateway`, short `exp`),
 checked against orch's public key in `~/.config/rusty-agent-gateway/lel-orch.jwks.json`. Any
 other request gets 401 before the login is used, and the caller's token never reaches Anthropic.
-A missing or bad JWKS stops the gateway starting. Limit: under `same_user` (D161) any unjailed
+A token orch has withdrawn is refused from then on (orch's `<state>/tokens/revoked.jsonl`, read
+again within a second of a change; D249, D250), and so is a token without a `jti`. A missing or
+bad JWKS or revoked list stops the gateway starting. Limit: under `same_user` (D161) any unjailed
 process running as the login's user can read the signing key, and the credentials file itself;
 the check separates token holders from jailed processes without a token and from other users.
 
@@ -95,7 +97,9 @@ install -m 0755 target/release/agentgateway ~/.local/bin/agentgateway
 cd crates/apps/rusty_agent_gateway/deploy
 bash lel-orch-signing-key.sh "orch-$(date +%Y%m%d)"    # waits for Nano's yes (726 §11 signing key)
 mkdir -p ~/.config/rusty-agent-gateway
-sed -e "s|@HOME@|$HOME|g" -e "s|@ISSUER@|lel-orch@$(uname -n)|" claude-gateway.yaml \
+ORCH_STATE=/path/to/orch/state                       # orch's --state; its tokens/revoked.jsonl must exist
+sed -e "s|@HOME@|$HOME|g" -e "s|@ISSUER@|lel-orch@$(uname -n)|" \
+    -e "s|@REVOKED@|$ORCH_STATE/tokens/revoked.jsonl|" claude-gateway.yaml \
     >~/.config/rusty-agent-gateway/claude.yaml
 ~/.local/bin/agentgateway --check --file ~/.config/rusty-agent-gateway/claude.yaml
 install -m 0644 rusty-agent-gateway.service ~/.config/systemd/user/

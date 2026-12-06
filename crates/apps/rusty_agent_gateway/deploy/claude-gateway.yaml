@@ -1,7 +1,8 @@
 # rusty_agent_gateway config for builders on the host: one loopback route that forwards
 # Anthropic's native POST /v1/messages with the host Claude CLI's own login (#1412, D335, D341).
 # Installed to ~/.config/rusty-agent-gateway/claude.yaml with @HOME@ replaced by $HOME (paths
-# must be absolute) and @ISSUER@ by lel-orch@$(uname -n). The service binds it to 127.0.0.1 only.
+# must be absolute), @ISSUER@ by lel-orch@$(uname -n) and @REVOKED@ by orch's
+# <state>/tokens/revoked.jsonl. The service binds it to 127.0.0.1 only.
 binds:
   - port: 18412
     listeners:
@@ -19,6 +20,12 @@ binds:
                 audiences: ["lel-gateway"]
                 jwks:
                   file: "@HOME@/.config/rusty-agent-gateway/lel-orch.jwks.json"
+              # orch's revoked-token list (D249, D250): a token orch withdrew is refused from then
+              # on, not only at its exp. Missing or malformed, the gateway does not start; a token
+              # without a jti is refused. `dir` (lens policies) is read only by MCP routes.
+              lelPolicy:
+                dir: "@HOME@/.config/rusty-agent-gateway"
+                revoked: "@REVOKED@"
               urlRewrite:
                 path:
                   full: /v1/messages
