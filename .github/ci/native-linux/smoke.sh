@@ -9,9 +9,21 @@ pkg-config --exists xkbcommon wayland-client x11 xrandr xi alsa gtk+-3.0 webkit2
 [[ -z "$(getcap /usr/bin/gnome-keyring-daemon)" ]]
 export HOME
 HOME="$(mktemp -d)"
-trap 'rm -rf "$HOME"' EXIT
+# This script runs in a disposable docker run --rm container. Let container teardown
+# remove HOME after D-Bus and the keyring stop; they can still write during shutdown.
 timeout 20s dbus-run-session -- bash -euc '
     printf "ci-smoke\\n" | gnome-keyring-daemon --unlock --components=secrets
-    gdbus introspect --session --dest org.freedesktop.secrets \
-      --object-path /org/freedesktop/secrets >/dev/null
+    alias_reply=$(gdbus call --session --dest org.freedesktop.secrets \
+      --object-path /org/freedesktop/secrets --method org.freedesktop.Secret.Service.ReadAlias default)
+    if [[ ! $alias_reply =~ (/org/freedesktop/secrets/collection/[[:alnum:]_]+) ]]; then
+        echo "No default keyring collection" >&2
+        exit 1
+    fi
+    locked=$(gdbus call --session --dest org.freedesktop.secrets \
+      --object-path "${BASH_REMATCH[1]}" --method org.freedesktop.DBus.Properties.Get \
+      org.freedesktop.Secret.Collection Locked)
+    if [[ $locked != "(<false>,)" ]]; then
+        echo "Default keyring collection is not unlocked" >&2
+        exit 1
+    fi
 '
