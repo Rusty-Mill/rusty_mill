@@ -1,0 +1,64 @@
+name: Native Linux image canary
+
+# This is a one-branch pull-request canary, not a required check or a rollout.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-linux-canary.yml'
+
+permissions: {}
+
+jobs:
+  linux-keyring:
+    name: Secret Service integration using the prebuilt Linux image
+    if: >-
+      github.repository == 'Rusty-Mill/rusty_mill' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'dottius/ci-native-image-canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ghcr.io/rusty-mill/rusty-mill-ci-native@sha256:2078c9a07f0f18b41965b265216f22a45a33b15bf103c792d89316b51cc98ab3
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TOOLCHAIN: '1.98.1'
+      CARGO_HOME: /tmp/native-ci-canary/cargo
+      RUSTUP_HOME: /tmp/native-ci-canary/rustup
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify preinstalled packages (no APT)
+        run: |
+          set -euo pipefail
+          protoc --version
+          pkg-config --exists xkbcommon wayland-client x11 xrandr xi alsa gtk+-3.0 webkit2gtk-4.1 dbus-1
+          [[ -z "$(getcap /usr/bin/gnome-keyring-daemon)" ]]
+          printf '%s\n' 'Native packages supplied by the pinned image; no APT steps ran.'
+      - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Run real Secret Service tests as an unprivileged user
+        run: |
+          set -euo pipefail
+          useradd --create-home --home-dir /tmp/native-ci-canary/user --shell /bin/bash native-ci
+          install -d -m 0700 -o native-ci /tmp/native-ci-canary/runtime
+          chown -hR native-ci /tmp/native-ci-canary "$GITHUB_WORKSPACE"
+          runuser -u native-ci -- env -i \
+            HOME=/tmp/native-ci-canary/user XDG_RUNTIME_DIR=/tmp/native-ci-canary/runtime \
+            CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            PATH="$CARGO_HOME/bin:/usr/bin:/bin" RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+            dbus-run-session -- bash -euo pipefail -c '
+              printf "ci-runner-unlock\n" | gnome-keyring-daemon --unlock --components=secrets
+              bash .github/ci/native-linux/smoke.sh
+              cargo +"$RUST_TOOLCHAIN" test --locked -p platform-linux --test secret_service
+            '
