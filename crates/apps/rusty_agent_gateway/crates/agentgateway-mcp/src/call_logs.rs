@@ -24,7 +24,7 @@ use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::call_log::{CallLog, CallRecord, ChainError, Head, verify};
+use crate::call_log::{CallLog, CallRecord, ChainError, verify};
 
 /// The file for decisions no proven session owns.
 pub const ROUTE_FILE: &str = "route.jsonl";
@@ -104,6 +104,43 @@ fn create_new(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Open (creating, mode 0600) the route file for reading and appending. It
+/// must be a regular file with one link, and the same file the path names
+/// after the open, so neither a symlink nor a hard link from another call-log
+/// directory can redirect or share the chain.
+fn open_route(path: &Path) -> io::Result<File> {
+    let refuse = |why: &str| io::Error::new(io::ErrorKind::InvalidInput, why.to_owned());
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return Err(refuse("must be a regular file, not a symlink"));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    let opened = file.metadata()?;
+    let named = std::fs::symlink_metadata(path)?;
+    if !opened.is_file() || !named.file_type().is_file() {
+        return Err(refuse("must be a regular file, not a symlink"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(refuse("changed while opening"));
+        }
+        if opened.nlink() != 1 {
+            return Err(refuse("must not be hard-linked"));
+        }
+    }
+    Ok(file)
+}
+
 impl CallLogs {
     /// Check `root` and open (or resume) its route file.
     ///
@@ -127,19 +164,11 @@ impl CallLogs {
         std::fs::remove_file(&probe).map_err(|e| dir_err(format!("probe: {e}")))?;
 
         let route = root.join(ROUTE_FILE);
-        let head = match File::open(&route) {
-            Ok(file) => verify(BufReader::new(file)).map_err(|source| CallLogsError::Chain {
-                path: route.display().to_string(),
-                source,
-            })?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Head::genesis(),
-            Err(e) => return Err(dir_err(format!("{ROUTE_FILE}: {e}"))),
-        };
-        let file = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&route)
-            .map_err(|e| dir_err(format!("{ROUTE_FILE}: {e}")))?;
+        let file = open_route(&route).map_err(|e| dir_err(format!("{ROUTE_FILE}: {e}")))?;
+        let head = verify(BufReader::new(&file)).map_err(|source| CallLogsError::Chain {
+            path: route.display().to_string(),
+            source,
+        })?;
         Ok(CallLogs {
             root: root.to_owned(),
             route: Mutex::new(Some(CallLog::resume(file, head))),
@@ -263,7 +292,7 @@ impl CallLogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call_log::{Decision, GENESIS};
+    use crate::call_log::{Decision, GENESIS, Head};
 
     fn rec<'a>(session: Option<&'a str>, jti: Option<&'a str>, d: Decision) -> CallRecord<'a> {
         CallRecord {
@@ -310,6 +339,31 @@ mod tests {
             CallLogs::open(dir.path()),
             Err(CallLogsError::Chain { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_route_file_is_private_regular_and_unshared() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(CallLogs::open(dir.path()).expect("opens"));
+        let mode = std::fs::metadata(dir.path().join(ROUTE_FILE))
+            .expect("route file")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let other = tempfile::tempdir().expect("tempdir");
+        let route = other.path().join(ROUTE_FILE);
+        std::os::unix::fs::symlink("/dev/null", &route).expect("symlink");
+        assert!(CallLogs::open(other.path()).is_err(), "symlink refused");
+        std::fs::remove_file(&route).expect("unlink");
+        std::fs::hard_link(dir.path().join(ROUTE_FILE), &route).expect("hard link");
+        assert!(CallLogs::open(other.path()).is_err(), "hard link refused");
+        assert!(CallLogs::open(dir.path()).is_err(), "either side");
+        std::fs::remove_file(&route).expect("unlink");
+        std::fs::create_dir(&route).expect("dir");
+        assert!(CallLogs::open(other.path()).is_err(), "directory refused");
     }
 
     #[test]
