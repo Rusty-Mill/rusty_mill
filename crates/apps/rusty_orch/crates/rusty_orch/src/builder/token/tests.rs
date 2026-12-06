@@ -253,20 +253,18 @@ fn the_jail_file_with_the_slot_resolves_and_keeps_the_token_out_of_every_root() 
     let run = state.join("builders/42/3");
     std::fs::create_dir_all(&worktree).expect("wt");
     std::fs::create_dir_all(run.join("claude")).expect("run");
-    let home = state.join("home");
-    std::fs::create_dir_all(home.join(".claude")).expect("home");
     let file = path(&state, "42", 3);
     let _held = acquire(&file).expect("acquires");
     let jail = jail_file(&JailInputs {
         cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-42-3-10"),
         status: &run.join("status"),
         worktree: &worktree,
-        home: &home,
         config: &run.join("claude"),
         extra: &[],
         cpu_secs: 60,
         env: BTreeMap::new(),
-        token: Some(slot(&file)),
+        token: slot(&file),
+        gateway: "127.0.0.1:18412".parse().expect("addr"),
     });
     let token = jail.token.clone().expect("slot filled");
     assert_eq!(token.var, VAR);
@@ -289,12 +287,12 @@ fn a_read_root_over_the_state_dir_refuses_the_jail() {
         cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-42-3-10"),
         status: &state.join("status"),
         worktree: &worktree,
-        home: Path::new("/nonexistent-home"),
         config: &state.join("builders/42/3/claude"),
         extra: &extra,
         cpu_secs: 60,
         env: BTreeMap::new(),
-        token: Some(slot(&file)),
+        token: slot(&file),
+        gateway: "127.0.0.1:18412".parse().expect("addr"),
     });
     assert!(
         JailSpec::validate(jail).is_err(),

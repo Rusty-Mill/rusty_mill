@@ -35,6 +35,14 @@ fn argv(extra: &[&str]) -> Vec<String> {
         "/slots",
         "--mux-ctl",
         "rusty-mux-ctl",
+        "--token-key",
+        "/k/orch.pem",
+        "--token-kid",
+        "orch-1",
+        "--lens-policy",
+        "/p/builder-rust.toml",
+        "--gateway",
+        "127.0.0.1:18412",
     ];
     base.iter().chain(extra).map(|s| (*s).to_owned()).collect()
 }
@@ -50,46 +58,58 @@ fn the_command_line_parses_with_defaults() {
         [PathBuf::from("/opt/node"), PathBuf::from("/home/n/.cargo")]
     );
     assert_eq!(o.cgroup_parent, PathBuf::from("/sys/fs/cgroup/x"));
-    assert_eq!(o.token, None, "no token flags, no token (D233)");
-}
-
-#[test]
-fn the_token_flags_parse_together() {
-    let o = options(argv(&[
-        "--token-key",
-        "/k/orch.pem",
-        "--token-kid",
-        "orch-1",
-        "--lens-policy",
-        "/p/builder-rust.toml",
-    ]))
-    .expect("parse");
     assert_eq!(
         o.token,
-        Some(TokenFlags {
+        TokenFlags {
             key: PathBuf::from("/k/orch.pem"),
             kid: "orch-1".to_owned(),
             policy: PathBuf::from("/p/builder-rust.toml"),
-        })
+        }
     );
+    assert_eq!(o.gateway, "127.0.0.1:18412".parse().expect("addr"));
+}
+
+/// `argv` without `flag` and its value.
+fn argv_without(flag: &str) -> Vec<String> {
+    let mut a = argv(&[]);
+    let at = a.iter().position(|f| f == flag).expect("flag in argv");
+    a.drain(at..=at + 1);
+    a
 }
 
 #[test]
-fn a_partial_set_of_token_flags_is_refused() {
-    let partial = [
-        &["--token-key", "/k"][..],
-        &["--token-kid", "k"][..],
-        &["--lens-policy", "/p.toml"][..],
-        &["--token-key", "/k", "--token-kid", "k"][..],
-        &["--token-kid", "k", "--lens-policy", "/p.toml"][..],
-    ];
-    for extra in partial {
-        let err = options(argv(extra)).expect_err("partial");
+fn the_gateway_and_token_flags_are_each_required() {
+    for flag in ["--token-key", "--token-kid", "--lens-policy", "--gateway"] {
+        let err = options(argv_without(flag)).expect_err(flag);
         assert!(
-            matches!(&err, ArgsError::Usage(m) if m.contains("go together")),
-            "{extra:?}: {err:?}"
+            matches!(&err, ArgsError::Usage(m) if m == &format!("{flag} is required")),
+            "{flag}: {err:?}"
         );
     }
+}
+
+#[test]
+fn the_gateway_is_a_literal_address_with_a_port() {
+    for bad in [
+        "localhost:18412",
+        "127.0.0.1",
+        "127.0.0.1:0",
+        "http://127.0.0.1:18412",
+    ] {
+        let mut a = argv_without("--gateway");
+        a.extend(["--gateway".to_owned(), bad.to_owned()]);
+        let err = options(a).expect_err(bad);
+        assert!(
+            matches!(&err, ArgsError::Usage(m) if m.contains("not a literal ip:port")),
+            "{bad}: {err:?}"
+        );
+    }
+    let mut a = argv_without("--gateway");
+    a.extend(["--gateway".to_owned(), "[::1]:9".to_owned()]);
+    assert_eq!(
+        options(a).expect("v6").gateway,
+        "[::1]:9".parse().expect("addr")
+    );
 }
 
 #[test]

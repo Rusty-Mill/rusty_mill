@@ -4,6 +4,14 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Builders use the gateway, not the host login
+**2026-12-06**
+
+- `rusty_orch builder run` now needs `--gateway <ip:port>` and the three
+  token flags. The agent's only network is a port to the gateway, which
+  checks orch's token and calls the model with the host's login; the jail
+  holds no login. A run without the new flags is refused.
+
 ## Finished builder runs are archived
 **2026-12-04**
 
