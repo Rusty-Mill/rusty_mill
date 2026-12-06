@@ -138,6 +138,7 @@ fn assert_segments_hold(path: &Path, oracle: &Oracle) {
     for (id, want) in oracle {
         assert_eq!(store.try_get(*id).unwrap().as_ref(), Some(want), "id {id}");
     }
+    store.close().unwrap();
 }
 
 fn assert_map_holds(path: &Path, oracle: &Oracle) {
@@ -480,4 +481,173 @@ fn companion_selection_rebuilds_the_core_and_copies_the_rest() {
         is_companion("seg-notes.edges", ToMap),
         "a label, not a segment"
     );
+}
+
+/// A clean segment fixture with a real active hint and overlaid slot values.
+fn clean_segment_source(path: &Path) -> Oracle {
+    let mut oracle: Oracle = (0..8).map(|id| (id, task(id, 0))).collect();
+    let mut store = Segments::create_segments(path, small()).unwrap();
+    for record in oracle.values() {
+        store.insert(record.clone()).unwrap();
+    }
+    store.replace(task(2, 1)).unwrap();
+    oracle.insert(2, task(2, 1));
+    store.delete(3).unwrap();
+    oracle.remove(&3);
+    UpdateField::<Task, Rank>::update(&mut store, 4, -99).unwrap();
+    oracle.get_mut(&4).unwrap().rank = -99;
+    store.close().unwrap();
+    assert!(snapshot(path).keys().any(|name| name.contains(".hint-")));
+    oracle
+}
+
+#[test]
+fn refused_reverse_migration_preserves_source_bytes_hint_and_readability() {
+    let src = path_in("migrate_refused_source");
+    let oracle = clean_segment_source(&src);
+    add_companion(&src, "rank.slots", b"source companion");
+    let before = snapshot(&src);
+    let dst = path_in("migrate_refused_target");
+    std::fs::write(&dst, b"occupied").unwrap();
+    assert!(is_already_exists(migrate_to_map::<Task, List, Rank>(
+        &src,
+        &dst,
+        small()
+    )));
+    assert_eq!(snapshot(&src), before);
+    assert_eq!(std::fs::read(&dst).unwrap(), b"occupied");
+    assert_segments_hold(&src, &oracle);
+    assert_eq!(snapshot(&src), before);
+
+    let dst = path_in("migrate_refused_locked_target");
+    let held = acquire_lock(&dst).unwrap();
+    assert!(is_locked(migrate_to_map::<Task, List, Rank>(
+        &src,
+        &dst,
+        small()
+    )));
+    assert_eq!(snapshot(&src), before);
+    drop(held);
+    assert_segments_hold(&src, &oracle);
+    assert_eq!(snapshot(&src), before);
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn failed_reverse_verification_preserves_source_bytes_hint_and_readability() {
+    use crate::test_support::{arm_fault, take_fault, Fault};
+    let src = path_in("migrate_verify_source");
+    let dst = path_in("migrate_verify_target");
+    let oracle = clean_segment_source(&src);
+    add_companion(&src, "rank.slots", b"source companion");
+    let before = snapshot(&src);
+    arm_fault(Fault::MigrationVerify);
+    let result = migrate_to_map::<Task, List, Rank>(&src, &dst, small());
+    assert!(
+        matches!(result, Err(DurabilityError::Io(ref e))
+        if e.kind() == std::io::ErrorKind::InvalidData
+            && e.to_string().contains("injected verification failure")),
+        "{result:?}"
+    );
+    assert!(take_fault(|fault| fault == Fault::MigrationVerify).is_none());
+    assert_eq!(snapshot(&src), before);
+    assert_segments_hold(&src, &oracle);
+    assert_eq!(snapshot(&src), before);
+    // The failure happened after writing/reopening the disposable destination.
+    assert_map_holds(&dst, &oracle);
+}
+
+#[test]
+fn overlapping_prefixes_are_refused_before_writes_in_both_directions() {
+    for to_map in [false, true] {
+        for (src_name, dst_name) in [
+            ("tasks", "tasks.new"),
+            ("tasks.new", "tasks"),
+            ("tasks", "tasks"),
+            ("tasks", "tasks_backup"),
+        ] {
+            let dir = fresh_temp_dir("migrate_overlap").unwrap();
+            let src = dir.join(src_name);
+            // An alternate spelling of the same directory must also be caught.
+            let dst = dir.join(".").join(dst_name);
+            let oracle = if to_map {
+                clean_segment_source(&src)
+            } else {
+                map_store_with_history(&src)
+            };
+            add_companion(&src, "rank.slots", b"copy only from this source");
+            let before = snapshot(&src);
+            let result = if to_map {
+                migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+            } else {
+                migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+            };
+            assert!(
+                matches!(result, Err(DurabilityError::InvalidOptions(ref message))
+                if message.contains("overlapping store prefixes")),
+                "{result:?}"
+            );
+            assert_eq!(snapshot(&src), before, "refusal must write no files");
+            if to_map {
+                assert_segments_hold(&src, &oracle);
+            } else {
+                let records = Map::read_overlaid_records(&src).unwrap();
+                let actual: Oracle = records
+                    .into_iter()
+                    .map(|record| (record.id, record))
+                    .collect();
+                assert_eq!(actual, oracle);
+            }
+            assert!(
+                snapshot(&src) == before,
+                "readability check changed source bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn nonoverlapping_companions_copy_in_both_directions_in_the_same_directory() {
+    for to_map in [false, true] {
+        let src = path_in("migrate_companion_neighbors");
+        let dst = src.parent().unwrap().join("target");
+        let oracle = if to_map {
+            clean_segment_source(&src)
+        } else {
+            map_store_with_history(&src)
+        };
+        add_companion(&src, "rank.slots", b"slots");
+        add_companion(&src, "edges.inserts", b"edge log");
+        add_companion(&src, "edges.tmp", b"do not copy");
+        std::fs::write(src.parent().unwrap().join("unrelated.edges"), b"other").unwrap();
+        let before = snapshot(&src);
+        let result = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        }
+        .unwrap();
+        assert_eq!(result.files_copied, 2);
+        assert_eq!(result.bytes_copied, 13);
+        assert_eq!(
+            std::fs::read(with_suffix(&dst, "rank.slots")).unwrap(),
+            b"slots"
+        );
+        assert_eq!(
+            std::fs::read(with_suffix(&dst, "edges.inserts")).unwrap(),
+            b"edge log"
+        );
+        assert!(!with_suffix(&dst, "edges.tmp").exists());
+        for (name, bytes) in before {
+            assert_eq!(
+                std::fs::read(src.parent().unwrap().join(name)).unwrap(),
+                bytes
+            );
+        }
+        if to_map {
+            assert_map_holds(&dst, &oracle);
+        } else {
+            assert_segments_hold(&dst, &oracle);
+        }
+    }
 }

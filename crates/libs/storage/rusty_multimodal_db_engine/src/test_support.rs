@@ -41,6 +41,8 @@ pub enum Fault {
     /// Make the next checked segment read see a CRC mismatch (paged-records
     /// design §13, PAGED-T2's read cases).
     ReadCrc,
+    /// Fail reverse-migration verification after the destination is reopened.
+    MigrationVerify,
 }
 
 #[cfg(feature = "test-support")]

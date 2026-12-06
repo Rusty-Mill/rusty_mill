@@ -84,7 +84,7 @@ enum Direction {
 /// # Errors
 ///
 /// - [`DurabilityError::InvalidOptions`] for an out-of-range
-///   `segment_bytes`;
+///   `segment_bytes` or overlapping source and destination prefixes;
 /// - [`DurabilityError::Locked`] when another store holds `<dst>.lock`;
 /// - [`DurabilityError::Io`] with [`std::io::ErrorKind::AlreadyExists`]
 ///   when any file of `dst` exists other than an empty lock file left by an
@@ -130,6 +130,7 @@ where
     R::ScanValue: MmapFieldValue,
 {
     opts.validate()?;
+    reject_overlapping_paths(src, dst)?;
     let lock = lock_empty_target(dst)?;
     observe(Step::Locked);
 
@@ -195,13 +196,17 @@ where
 /// `src` is opened with [`SegmentStore::open_segments`], which takes
 /// `<src>.lock` for the whole call, and closed cleanly at the end. Its
 /// records are never written; like any open, it drops the active
-/// segment's hint, which the clean close writes again. `dst` is written through
+/// segment's hint, which the clean close writes again, including on errors
+/// after opening the source. A refused destination never opens `src`.
+/// `dst` is written through
 /// [`GenericMmapStore::create`] and verified through
 /// [`GenericMmapStore::open_portable`]. The empty `<dst>.lock` this leaves
 /// is harmless; backup skips it.
 ///
 /// # Errors
 ///
+/// - [`DurabilityError::InvalidOptions`] for overlapping source and
+///   destination prefixes or an out-of-range `segment_bytes`;
 /// - [`DurabilityError::Locked`] when another store holds `<src>.lock` or
 ///   `<dst>.lock`;
 /// - [`DurabilityError::NeedsMigration`] when `src` is a map-layout store;
@@ -245,65 +250,98 @@ where
     R::Id: MmapFieldValue + Serialize + DeserializeOwned,
     R::ScanValue: MmapFieldValue,
 {
-    let source = SegmentStore::<R, IndexMarker, ScanMarker>::open_segments(src, opts)?;
-    // Held, never read, until the function returns: the map layout takes
-    // no lock of its own, so nothing acquires this one a second time.
+    opts.validate()?;
+    reject_overlapping_paths(src, dst)?;
+    // Refuse the destination before opening (and changing the active hint of)
+    // the source. Keep both locks until the source has been closed cleanly.
     let _lock = lock_empty_target(dst)?;
+    let source = SegmentStore::<R, IndexMarker, ScanMarker>::open_segments(src, opts)?;
     observe(Step::Locked);
 
-    let mut records = Vec::with_capacity(source.id_count());
-    source.for_each_overlaid(&mut |record| {
-        records.push(record);
-        Ok(())
-    })?;
-    let written = GenericMmapStore::<R, IndexMarker, ScanMarker>::create(records, dst)?;
-    written.flush()?;
-    drop(written);
-    observe(Step::Written);
+    // All fallible work after open stays inside this closure: `?` must never
+    // bypass the clean close that restores the source's active hint.
+    let result = (|| {
+        let mut records = Vec::with_capacity(source.id_count());
+        source.for_each_overlaid(&mut |record| {
+            records.push(record);
+            Ok(())
+        })?;
+        let written = GenericMmapStore::<R, IndexMarker, ScanMarker>::create(records, dst)?;
+        written.flush()?;
+        drop(written);
+        observe(Step::Written);
 
-    let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToMap)?;
-    observe(Step::Copied);
-    sync_store_files(dst)?;
-    observe(Step::Synced);
+        let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToMap)?;
+        observe(Step::Copied);
+        sync_store_files(dst)?;
+        observe(Step::Synced);
 
-    let reopened = GenericMmapStore::<R, IndexMarker, ScanMarker>::open_portable(dst)?;
-    observe(Step::Reopened);
-    let mut seen = 0u64;
-    source.for_each_overlaid(&mut |record| {
-        let id = record.id();
-        let Some(copy) = reopened.get(id) else {
+        let reopened = GenericMmapStore::<R, IndexMarker, ScanMarker>::open_portable(dst)?;
+        observe(Step::Reopened);
+        #[cfg(feature = "test-support")]
+        if crate::test_support::take_fault(|fault| {
+            fault == crate::test_support::Fault::MigrationVerify
+        })
+        .is_some()
+        {
+            return Err(mismatch("injected verification failure".into()));
+        }
+        let mut seen = 0u64;
+        source.for_each_overlaid(&mut |record| {
+            let id = record.id();
+            let Some(copy) = reopened.get(id) else {
+                return Err(mismatch(format!(
+                    "record {} of {} is missing from {}",
+                    id_hex(&id),
+                    src.display(),
+                    dst.display()
+                )));
+            };
+            if crate::codec::encode(&copy)? != crate::codec::encode(&record)? {
+                return Err(mismatch(format!(
+                    "record {} differs after migration",
+                    id_hex(&id)
+                )));
+            }
+            seen += 1;
+            Ok(())
+        })?;
+        if seen != reopened.id_count() as u64 {
             return Err(mismatch(format!(
-                "record {} of {} is missing from {}",
-                id_hex(&id),
-                src.display(),
-                dst.display()
-            )));
-        };
-        if crate::codec::encode(&copy)? != crate::codec::encode(&record)? {
-            return Err(mismatch(format!(
-                "record {} differs after migration",
-                id_hex(&id)
+                "{} holds {} records, {} holds {seen}",
+                dst.display(),
+                reopened.id_count(),
+                src.display()
             )));
         }
-        seen += 1;
-        Ok(())
-    })?;
-    if seen != reopened.id_count() as u64 {
-        return Err(mismatch(format!(
-            "{} holds {} records, {} holds {seen}",
-            dst.display(),
-            reopened.id_count(),
-            src.display()
+        Ok(MigrationReport {
+            records: seen,
+            files_copied,
+            bytes_copied,
+        })
+    })();
+    // Report a close failure even if migration failed too: source preservation
+    // cannot be claimed if restoring its hint failed.
+    source.close()?;
+    result
+}
+
+/// Store file sets must be disjoint before any lock or output is created.
+/// Match the target emptiness rule (any filename prefix), and resolve directory
+/// aliases so `dir/tasks` and `dir/./tasks.new` cannot evade the check.
+fn reject_overlapping_paths(src: &Path, dst: &Path) -> Result<(), DurabilityError> {
+    let (src_dir, src_file) = split(src)?;
+    let (dst_dir, dst_file) = split(dst)?;
+    if std::fs::canonicalize(src_dir)? == std::fs::canonicalize(dst_dir)?
+        && (src_file.starts_with(&dst_file) || dst_file.starts_with(&src_file))
+    {
+        return Err(DurabilityError::InvalidOptions(format!(
+            "migration source {} and destination {} have overlapping store prefixes",
+            src.display(),
+            dst.display()
         )));
     }
-    // Open dropped the active segment's hint, as every open does; a clean
-    // close writes it back, so `src` is left as a clean close left it.
-    source.close()?;
-    Ok(MigrationReport {
-        records: seen,
-        files_copied,
-        bytes_copied,
-    })
+    Ok(())
 }
 
 /// Take `<dst>.lock`, then refuse if any file of `dst` exists other than
