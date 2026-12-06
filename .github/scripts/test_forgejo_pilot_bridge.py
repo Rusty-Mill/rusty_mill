@@ -66,7 +66,27 @@ class ParseQueue(unittest.TestCase):
                 fb.parse_queue(payload(bad))
 
 
+LIVE = {  # a real entry read on Hive 2026-12-05 (PR 2132, AWAITING_CHECKS), single-PR group
+    "state": "AWAITING_CHECKS", "enqueuedAt": "2026-12-05T10:00:00Z",
+    "baseCommit": {"oid": "14fb470c772ed0a2f73ef1e13deeb490546611fe"},
+    "headCommit": {"oid": "a0f06bafebcfae7832bfc807bcbb6f3f027bb9fb", "parents": {"nodes": [
+        {"oid": "14fb470c772ed0a2f73ef1e13deeb490546611fe"}, {"oid": "e8f5c5d07289932c32054a36f369ce140778f7b2"}]}},
+    "pullRequest": {"number": 2132, "headRefOid": "e8f5c5d07289932c32054a36f369ce140778f7b2",
+                    "isCrossRepository": False, "author": {"login": "baileyrd"}},
+}
+
+
 class QueuedHead(unittest.TestCase):
+    def test_live_entry_shape_is_pinned_to_its_group_commit(self) -> None:
+        [e] = fb.parse_queue(payload(LIVE))
+        self.assertEqual((e.pr, e.head_pinned, e.group_sha), (2132, True, "a0f06bafebcfae7832bfc807bcbb6f3f027bb9fb"))
+        self.assertIsNone(fb.exclusion_reason(e, TRUSTED))
+
+    def test_live_entry_with_a_moved_pr_head_is_unverifiable(self) -> None:
+        moved = {**LIVE, "pullRequest": {**LIVE["pullRequest"], "headRefOid": "c" * 40}}  # type: ignore[dict-item]
+        [e] = fb.parse_queue(payload(moved))
+        self.assertEqual(fb.exclusion_reason(e, TRUSTED), "unverifiable")
+
     def one(self, **kwargs: object) -> fb.Enqueue:
         return fb.parse_queue(payload(node(**kwargs)))[0]  # type: ignore[arg-type]
 
