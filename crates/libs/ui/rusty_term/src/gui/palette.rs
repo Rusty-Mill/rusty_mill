@@ -34,6 +34,8 @@ pub(crate) enum Cmd {
     /// Open the workspace explorer panel (gui-design D99).
     Explorer,
     Settings,
+    /// Record a key sequence for the config's `binds` (mux C43, D118).
+    RecordShortcut,
     ReloadConfig,
     TakeOver,
     GiveBack,
@@ -76,6 +78,9 @@ impl Cmd {
             Cmd::Overview => "overview",
             Cmd::Explorer => "explorer",
             Cmd::Settings => "settings",
+            // Not in `ALL`: it captures the user's own keys, so no other
+            // client may start it.
+            Cmd::RecordShortcut => "record-shortcut",
             Cmd::ReloadConfig => "reload-config",
             Cmd::TakeOver => "take-over",
             Cmd::GiveBack => "give-back",

@@ -270,6 +270,12 @@ pub struct Config {
     /// file). A live reload keeps the old value of exactly these
     /// ([`Config::keep_failed_themes`]); a bad profile theme is only a warning.
     pub theme_failed: Vec<ThemeSlot>,
+    /// The Mill Board origin the "let em loose" tab reads (`[lel] board_url`;
+    /// unset: the tab asks the board nothing). The board client checks it.
+    pub lel_board_url: Option<String>,
+    /// The board client the tab runs (`[lel] board_client`; default
+    /// `rusty_mill_board`, found on `PATH`).
+    pub lel_board_client: Option<PathBuf>,
 }
 
 impl Config {
@@ -476,35 +482,27 @@ pub fn open_in_editor(path: &std::path::Path) -> std::io::Result<()> {
         }
         std::fs::write(path, Config::template())?;
     }
-    if let Some(editor) = std::env::var_os("VISUAL").or_else(|| std::env::var_os("EDITOR")) {
-        return std::process::Command::new(editor)
-            .arg(path)
-            .spawn()
-            .map(drop);
-    }
-    #[cfg(windows)]
-    {
+    let mut cmd = match std::env::var_os("VISUAL").or_else(|| std::env::var_os("EDITOR")) {
+        Some(editor) => std::process::Command::new(editor),
         // `start` is a cmd builtin; the empty quoted arg is its title slot.
-        std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(path)
-            .spawn()
-            .map(drop)
-    }
+        #[cfg(windows)]
+        None => {
+            // CREATE_NO_WINDOW: a caller with no console (`rusty-mux-gui`)
+            // would otherwise see one open for cmd (D447).
+            let mut c = std::process::Command::new("cmd");
+            std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+            c.args(["/C", "start", ""]);
+            c
+        }
+        #[cfg(target_os = "macos")]
+        None => std::process::Command::new("open"),
+        #[cfg(all(unix, not(target_os = "macos")))]
+        None => std::process::Command::new("xdg-open"),
+    };
+    crate::child_env::scrub(&mut cmd)
+        .arg(path)
+        .spawn()
+        .map(drop)
 }
 
 /// A double-quoted TOML string literal for `s`, escaping the backslash, quote,
@@ -1002,6 +1000,10 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
                 return Err(format!("{key}: {px} out of range (4-512)"));
             }
             cfg.font_size = Some(px as f32);
+        }
+        ("lel", "board_url") => cfg.lel_board_url = Some(expect_str(key, value)?),
+        ("lel", "board_client") => {
+            cfg.lel_board_client = Some(PathBuf::from(expect_str(key, value)?))
         }
         ("window", "padding") => {
             let px = match value {
@@ -1511,6 +1513,17 @@ color15 = "ffffff"
         let (cfg, warns) = parse("[window]\nfont_size = 14\n");
         assert!(warns.is_empty());
         assert_eq!(cfg.font_size, Some(14.0));
+    }
+
+    #[test]
+    fn lel_section_sets_the_board() {
+        let (cfg, warnings) =
+            parse("[lel]\nboard_url = \"https://board.example\"\nboard_client = \"/opt/mb\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.lel_board_url.as_deref(), Some("https://board.example"));
+        assert_eq!(cfg.lel_board_client, Some(PathBuf::from("/opt/mb")));
+        let (cfg, _) = parse("");
+        assert_eq!((cfg.lel_board_url, cfg.lel_board_client), (None, None));
     }
 
     #[test]

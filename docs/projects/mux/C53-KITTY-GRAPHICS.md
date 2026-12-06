@@ -4,8 +4,8 @@ Capability C53 ([CAPABILITIES.md](CAPABILITIES.md), card #682), arc 2 wave 3. Go
 to the go on waves 2 and 3). **Status: plan only.** No code, no wire change. Every wire shape below is
 *proposed* and goes to Nano on a decision card before its slice is coded.
 
-Ids: handoff D333-D338 and Q92-Q94 are reserved for this work; gui-design D97-D100 are reserved for the look
-(cite them as "gui-design D97", the handoff pack has its own D97-D100). Wire: `Features::IMAGES` = bit 61 (bit 52 went to `AGENT_META`; D396).
+Ids: handoff D333-D338 and Q92-Q94 are reserved for this work; the look rules are gui-design D113-D116
+(cite them as "gui-design D113"; the handoff pack has its own D-numbers). Wire: `Features::IMAGES` = bit 61 (bit 52 went to `AGENT_META`; D396).
 D-rows are written by `rusty-term-expert` when a slice's decision lands, not in this PR.
 
 ## What exists
@@ -48,15 +48,15 @@ and denied callers. Watch-only shares (C14) must get descriptors and blobs exact
 - **Windows.** The ConPTY rollback loses images (D169); the default own host passes them.
 - **No new crate or dependency.** Child cards are made from this table after the plan merges, each tagged `arc2`, `c53`.
 
-## Look (for `rusty-term-design-expert`, rows proposed as gui-design D97-D100, all `[default]`)
+## Look (for `rusty-term-design-expert`, recorded as gui-design D113-D116, all `[default]`)
 
 The pack has no image rule and no frame; existing rules cover most of it (D66 unfocused veil, D62 reconnecting, D61 detached
 chip, D23 zoom, D50 program output is not chrome). No new frame is needed unless Nano picks a placeholder (Q92 in gui-design terms below).
 
-- **D97:** images draw only inside the block's grid area, clipped there, anchored in cell coordinates so they scroll with their cells; veils and zoom apply as to text; never over header, badges or border.
-- **D98:** D50 extends from Kitty animations to GIF, Sixel and iTerm2 animation: they keep playing under reduce motion.
-- **D99:** selection highlights image cells normally; copy yields text cells only.
-- **D100:** an image that cannot be shown (too large, over budget, failed decode) draws nothing; cells show the terminal background; a stale block redraws its images after resync.
+- **D113:** images draw only inside the block's grid area, clipped there, anchored in cell coordinates so they scroll with their cells; veils and zoom apply as to text; never over header, badges or border.
+- **D114:** D50 extends from Kitty animations to GIF, Sixel and iTerm2 animation: they keep playing under reduce motion.
+- **D115:** selection highlights image cells normally; copy yields text cells only.
+- **D116:** an image that cannot be shown (too large, over budget, failed decode) draws nothing; cells show the terminal background; a stale block redraws its images after resync.
 
 ## Questions for Nano
 
@@ -65,4 +65,4 @@ Added to `handoff/OPEN_QUESTIONS.md`. Each has an interim choice, so no slice wa
 - **Q92 (security):** who may read image bytes, and does an owner-only block hide its images? Recommended: follow screen visibility.
 - **Q93 (wire), answered:** Nano chose descriptors on the stream and bytes by `blob_read` (card tap, 2026-11-17T14:13:26Z).
 - **Q94 (budgets):** keep the core caps per block (8 images, 16 Mi pixels), add a 256 MiB server-wide cap with oldest-block eviction, and cap a `blob_read` reply at 16 MiB with paging. (The reply limit was later set to 3,000,000 raw image bytes by D449, because 16 MiB cannot fit the 4 MiB reply budget; the server-wide cap still waits for S2b.)
-- **Look (gui-design, non-blocking):** when an image cannot be shown, show nothing (default D100), a small placeholder line, or a placeholder plus a header badge? Recommended: nothing.
+- **Look (gui-design, non-blocking):** when an image cannot be shown, show nothing (default D116), a small placeholder line, or a placeholder plus a header badge? Recommended: nothing.

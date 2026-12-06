@@ -27,6 +27,9 @@ rusty_uuid = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 platform-windows = { workspace = true }
+# `console::attach` and the std handle slots it replaces: a release build has
+# no console of its own (D446).
+rusty_win32 = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 # Runs a real server in-process, as rusty_mux_tui's tests do. The client

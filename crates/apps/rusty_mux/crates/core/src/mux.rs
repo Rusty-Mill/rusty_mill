@@ -834,6 +834,11 @@ impl Mux {
         self.note(block, Event::Notification { block, title, body })
     }
 
+    /// Announces that the host's key bindings changed (C43).
+    pub fn note_keymap_changed(&mut self, hash: u64, count: u32) {
+        self.events.push(Event::KeymapChanged { hash, count });
+    }
+
     /// Announces that the host read its config again. The model holds no
     /// config; the host that does calls this.
     pub fn note_config_reloaded(&mut self) {

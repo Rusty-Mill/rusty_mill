@@ -3,16 +3,15 @@
 //! End-to-end: serve the LocalAPI over a real Unix socket and drive it with
 //! an HTTP/1.1 client, exactly as `ts-cli` does. A mock backend stands in for
 //! the engine so the test is hermetic.
+//!
+//! The client below is hand-written bytes on purpose: it shares no code with
+//! `rusty_http` (which the server uses), so the test proves wire interop with
+//! a separate implementation rather than `rusty_http` talking to itself.
 
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Mutex;
-use std::task::{Context, Poll, ready};
 
-use http_body_util::{BodyExt, Full};
-use hyper::body::Bytes;
-use hyper::{Method, Request, header};
-use rusty_tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use rusty_tokio::io::{AsyncReadExt, AsyncWriteExt};
 use rusty_tokio::net::UnixStream;
 use ts_localapi::LocalBackend;
 use ts_types::{MaskedPrefs, PingResult, Prefs, Status};
@@ -56,62 +55,56 @@ impl LocalBackend for MockBackend {
     }
 }
 
-/// A `rusty_tokio` stream under hyper's own I/O traits, so the independent
-/// client runs on `rusty_tokio`. Reads go through a stack buffer to stay in
-/// safe code.
-struct HyperIo<T>(T);
-
-impl<T: AsyncRead + Unpin> hyper::rt::Read for HyperIo<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        mut buf: hyper::rt::ReadBufCursor<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        let mut tmp = [0u8; 8192];
-        let len = buf.remaining().min(tmp.len());
-        let mut ours = ReadBuf::new(&mut tmp[..len]);
-        ready!(Pin::new(&mut self.0).poll_read(cx, &mut ours))?;
-        buf.put_slice(ours.filled());
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl<T: AsyncWrite + Unpin> hyper::rt::Write for HyperIo<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
-    }
-}
-
 /// One request/response over a fresh UDS connection (mirrors ts-cli's client).
-async fn request(socket: &PathBuf, method: Method, uri: &str, body: Bytes) -> (u16, Bytes) {
-    let stream = UnixStream::connect(socket).await.unwrap();
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(HyperIo(stream))
-        .await
-        .unwrap();
-    let driver = rusty_tokio::spawn(conn);
-    let req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(header::HOST, "local-tailscaled.sock")
-        .body(Full::new(body))
-        .unwrap();
-    let resp = sender.send_request(req).await.unwrap();
-    let status = resp.status().as_u16();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    driver.abort();
-    (status, bytes)
+///
+/// Sends `Connection: close`, half-closes the write side so the server's
+/// connection loop sees EOF after this one request, and reads to EOF, then checks the body against
+/// the response's `Content-Length`, so a framing bug on the server shows up
+/// as a length mismatch rather than a hang.
+async fn request(socket: &PathBuf, method: &str, uri: &str, body: &[u8]) -> (u16, Vec<u8>) {
+    let mut stream = UnixStream::connect(socket).await.unwrap();
+    let head = format!(
+        "{method} {uri} HTTP/1.1\r\nHost: local-tailscaled.sock\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    stream.flush().await.unwrap();
+    stream.shutdown().await.unwrap();
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    parse_response(&raw)
+}
+
+/// Splits a raw HTTP/1.1 response into its status code and body, asserting
+/// the body matches the declared `Content-Length`.
+fn parse_response(raw: &[u8]) -> (u16, Vec<u8>) {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("response head terminator");
+    let head = std::str::from_utf8(&raw[..split]).expect("ASCII response head");
+    let body = raw[split + 4..].to_vec();
+
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next().expect("status line");
+    let mut parts = status_line.splitn(3, ' ');
+    assert_eq!(parts.next(), Some("HTTP/1.1"), "status line: {status_line}");
+    let code: u16 = parts
+        .next()
+        .expect("status code")
+        .parse()
+        .expect("numeric status");
+
+    let content_length = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .map(|(_, v)| v.trim().parse::<usize>().expect("numeric Content-Length"))
+        .expect("Content-Length header");
+    assert_eq!(body.len(), content_length, "body length vs Content-Length");
+    (code, body)
 }
 
 #[rusty_tokio::test]
@@ -137,7 +130,7 @@ async fn status_prefs_ping_over_uds() {
     }
 
     // GET status → Running.
-    let (code, body) = request(&socket, Method::GET, "/localapi/v0/status", Bytes::new()).await;
+    let (code, body) = request(&socket, "GET", "/localapi/v0/status", b"").await;
     assert_eq!(code, 200);
     let st: Status = serde_json::from_slice(&body).unwrap();
     assert_eq!(st.backend_state, "Running");
@@ -147,28 +140,22 @@ async fn status_prefs_ping_over_uds() {
         want_running: Some(false),
     })
     .unwrap();
-    let (code, body) = request(
-        &socket,
-        Method::PATCH,
-        "/localapi/v0/prefs",
-        Bytes::from(masked),
-    )
-    .await;
+    let (code, body) = request(&socket, "PATCH", "/localapi/v0/prefs", &masked).await;
     assert_eq!(code, 200);
     let prefs: Prefs = serde_json::from_slice(&body).unwrap();
     assert!(!prefs.want_running);
 
     // Status now Stopped.
-    let (_, body) = request(&socket, Method::GET, "/localapi/v0/status", Bytes::new()).await;
+    let (_, body) = request(&socket, "GET", "/localapi/v0/status", b"").await;
     let st: Status = serde_json::from_slice(&body).unwrap();
     assert_eq!(st.backend_state, "Stopped");
 
     // POST ping → PingResult for the queried IP.
     let (code, body) = request(
         &socket,
-        Method::POST,
+        "POST",
         "/localapi/v0/ping?ip=100.64.0.2&type=disco",
-        Bytes::new(),
+        b"",
     )
     .await;
     assert_eq!(code, 200);
@@ -177,7 +164,7 @@ async fn status_prefs_ping_over_uds() {
     assert_eq!(pr.node_name, "mock");
 
     // Unknown route → 404.
-    let (code, _) = request(&socket, Method::GET, "/nope", Bytes::new()).await;
+    let (code, _) = request(&socket, "GET", "/nope", b"").await;
     assert_eq!(code, 404);
 
     let _ = std::fs::remove_dir_all(&dir);

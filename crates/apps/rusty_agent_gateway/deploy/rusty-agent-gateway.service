@@ -1,0 +1,18 @@
+# systemd user unit: rusty_agent_gateway on loopback, serving builders with the host CLI's
+# login (#1412). Install to ~/.config/systemd/user/ (see README.md in this directory). No root.
+[Unit]
+Description=rusty_agent_gateway on 127.0.0.1:18412 with the Claude CLI login
+# A missing or bad credentials file fails at startup (D341); stop retrying after 5 tries in 5 min.
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/agentgateway --host 127.0.0.1 --file %h/.config/rusty-agent-gateway/claude.yaml
+Environment=AGENTGATEWAY_LOG=info
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
