@@ -64,7 +64,7 @@ fn mtls_requirement() -> SecurityRequirement {
 }
 
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -81,7 +81,7 @@ async fn spawn_test_server() -> String {
         .with_auth_verifier(Arc::new(MtlsProxyVerifier))
         .with_mtls_header("ssl-client-verify");
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -93,7 +93,7 @@ async fn without_with_mtls_header_configured_mtls_is_never_satisfiable() {
     // the header a proxy would set must still be rejected, proving the
     // scheme really is inert by default (the behavior documented before
     // this feature existed), not just untested by the happy-path server.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -108,7 +108,7 @@ async fn without_with_mtls_header_configured_mtls_is_never_satisfiable() {
 
     let server = AgentServer::new(card, Arc::new(EchoAgent)).with_auth_verifier(Arc::new(MtlsProxyVerifier));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 

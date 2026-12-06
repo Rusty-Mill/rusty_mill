@@ -102,7 +102,7 @@ fn bearer_scheme() -> SecurityScheme {
 }
 
 async fn spawn_test_server() -> (String, OwnerVerifier) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -125,7 +125,7 @@ async fn spawn_test_server() -> (String, OwnerVerifier) {
     let verifier = OwnerVerifier::default();
     let server = AgentServer::new(card, Arc::new(EchoAgent)).with_auth_verifier(Arc::new(verifier.clone()));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     (base_url, verifier)
@@ -320,7 +320,7 @@ async fn public_agent_without_scheme_declared_still_works_unscoped() {
     // - no verifier at all) doesn't change any prior behavior: a
     // completely public agent's tasks remain reachable by anyone, exactly
     // as before this feature existed.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
     let card = AgentCard::new(
@@ -331,7 +331,7 @@ async fn public_agent_without_scheme_declared_still_works_unscoped() {
     );
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 
