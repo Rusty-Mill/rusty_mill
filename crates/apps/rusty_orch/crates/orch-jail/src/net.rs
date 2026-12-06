@@ -124,6 +124,19 @@ fn keep_only(keep: i32) -> Result<(), String> {
 /// # Errors
 /// Any step, with its context.
 pub fn enter(listen: u16, to_forwarder: &UnixStream) -> Result<(), String> {
+    isolate()?;
+    let listener = TcpListener::bind(("127.0.0.1", listen))
+        .map_err(|e| format!("listening on the jail's 127.0.0.1:{listen}: {e}"))?;
+    hand_over(&listener, to_forwarder, HANDOFF)
+}
+
+/// In the init: a network namespace with only an up loopback and nothing
+/// leading out. Without `net` this is the jail's whole network (D322 item
+/// 6): no internet, no host loopback.
+///
+/// # Errors
+/// Any step, with its context.
+pub fn isolate() -> Result<(), String> {
     unshare(CLONE_NEWNET).map_err(|e| {
         format!(
             "creating the network namespace: {}",
@@ -137,10 +150,7 @@ pub fn enter(listen: u16, to_forwarder: &UnixStream) -> Result<(), String> {
             "bringing up the jail's loopback: {}",
             std::io::Error::from(e)
         )
-    })?;
-    let listener = TcpListener::bind(("127.0.0.1", listen))
-        .map_err(|e| format!("listening on the jail's 127.0.0.1:{listen}: {e}"))?;
-    hand_over(&listener, to_forwarder, HANDOFF)
+    })
 }
 
 /// Sends `listener` to the forwarder and waits up to `within` for its
