@@ -119,9 +119,12 @@ Each slice is one PR with a change fragment.
    makes this step fail, so nothing below runs alongside it. Refuse if `S` holds a `migrating` marker:
    it is an interrupted copy, not a source. Also refuse any file in `S` that is not a known table, a
    `<table>.<suffix>` companion, `lock`, `migration.json` or a retired v1 file (skipped, not copied)
-   (D~lel:1354:migrate-source-check). Before that check, `migrate` runs slice 1's fold if `S` holds
-   the v1 `assignments.mmap`; `rollback` refuses such a source (D~lel:1354:legacy-fold).
-3. Clean-close the source with the opener for its layout, inside the migrate module and never through
+   (D~lel:1354:migrate-source-check). Every name is checked before anything in `S` is written. For
+   `migrate`, the v1 `assignments.mmap` and its unretired companions are accepted as the fold's
+   inputs, only while the v1 main file exists; stray companions without it are refused. `rollback`
+   refuses any v1 file. Only then does `migrate` run slice 1's fold (D~lel:1354:legacy-fold), so a
+   refused source is left exactly as it was.
+3. After the fold, clean-close the source with the opener for its layout, inside the migrate module and never through
    `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
    existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
    recovery. A table with no file is skipped and stays absent in `D` (D~lel:1354:table-list-14). The

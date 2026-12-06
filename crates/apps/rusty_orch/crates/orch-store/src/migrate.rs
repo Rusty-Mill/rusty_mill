@@ -252,11 +252,13 @@ fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Repo
     let _dst_lock = DirLock::acquire(dst, LOCK_FILE)?;
     // Checked again under the lock, so nothing got in after step 1.
     refuse_non_empty(dst)?;
+    // Every name is checked before the fold can write, so a refusal
+    // leaves `src` exactly as it was.
+    let present = classify(src, to)?;
     let folded = match to {
         Layout::Segments => fold_legacy(src, &today())?,
         Layout::Map => None,
     };
-    let present = classify(src)?;
 
     if to == Layout::Segments {
         for t in TABLES.iter().filter(|t| present.contains(&t.file)) {
@@ -371,12 +373,19 @@ fn refuse_non_empty(dst: &Path) -> Result<(), StoreError> {
 }
 
 /// The tables `src` holds. Every other name must be the lock, an earlier
-/// run's record, or a companion file of a table (`<table>.<suffix>`).
-fn classify(src: &Path) -> Result<Vec<&'static str>, StoreError> {
+/// run's record, a retired v1 file, or a companion file of a table
+/// (`<table>.<suffix>`). For `migrate`, the v1 file and its companions are
+/// accepted too, the fold's inputs, but only while the v1 main file exists:
+/// stray companions are refused. Runs before the fold writes anything.
+fn classify(src: &Path, to: Layout) -> Result<Vec<&'static str>, StoreError> {
+    let foldable = to == Layout::Segments && src.join(LEGACY_ASSIGNMENTS_FILE).is_file();
     let mut present = Vec::new();
     for entry in fs::read_dir(src).map_err(io_error)? {
         let name = entry.map_err(io_error)?.file_name();
         let name = name.to_string_lossy();
+        if foldable && is_legacy(&name) {
+            continue;
+        }
         if name == LEGACY_ASSIGNMENTS_FILE {
             return Err(StoreError::MigrationRefused(format!(
                 "{} holds the v1 {LEGACY_ASSIGNMENTS_FILE}, which only \
@@ -403,6 +412,14 @@ fn classify(src: &Path) -> Result<Vec<&'static str>, StoreError> {
         }
     }
     Ok(present)
+}
+
+/// Whether `name` is the v1 file or one of its unretired companions.
+fn is_legacy(name: &str) -> bool {
+    name == LEGACY_ASSIGNMENTS_FILE
+        || name
+            .strip_prefix(LEGACY_ASSIGNMENTS_FILE)
+            .is_some_and(|rest| rest.starts_with('.') && !fold::is_retired(name))
 }
 
 /// Create `path`, write `bytes` and sync the file.

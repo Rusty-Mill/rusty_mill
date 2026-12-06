@@ -88,3 +88,60 @@ fn migrate_folds_the_legacy_table_and_rollback_reads_the_same() {
         before
     );
 }
+
+#[test]
+fn a_refused_source_is_left_unfolded() {
+    use crate::assignments::legacy_record;
+    use crate::record::{ById, Revision};
+    use orch_core::GoalId;
+    use rusty_multimodal_db_engine::generic::GenericMmapStore;
+
+    let root = fresh_temp_dir("orch_store_migrate_refuse_unfolded").expect("temp dir");
+    let (src, dst) = (root.join("map"), root.join("seg"));
+    fs::create_dir_all(&src).expect("src");
+    let v1 = src.join(LEGACY_ASSIGNMENTS_FILE);
+    drop(
+        GenericMmapStore::<_, ById, Revision>::create(
+            vec![legacy_record(GoalId::from_raw(1), 3, 2)],
+            &v1,
+        )
+        .expect("v1"),
+    );
+    drop(Store::open(&src).expect("open"));
+    fs::write(src.join("future.mmap"), b"?").expect("unknown");
+    let v1_bytes = fs::read(&v1).expect("v1 bytes");
+    let v2_bytes = fs::read(src.join(crate::ASSIGNMENTS_FILE)).expect("v2 bytes");
+    let names = |d: &Path| {
+        let mut v: Vec<String> = fs::read_dir(d)
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let before = names(&src);
+
+    let refused = to_segments(&src, &dst);
+    assert!(
+        matches!(&refused, Err(StoreError::MigrationRefused(why)) if why.contains("future.mmap")),
+        "{refused:?}"
+    );
+    assert_eq!(names(&src), before, "nothing renamed");
+    assert_eq!(fs::read(&v1).expect("v1"), v1_bytes, "v1 unchanged");
+    assert_eq!(
+        fs::read(src.join(crate::ASSIGNMENTS_FILE)).expect("v2"),
+        v2_bytes,
+        "v2 unchanged"
+    );
+
+    // A stray v1 companion with no v1 main file is refused too.
+    fs::remove_file(src.join("future.mmap")).expect("rm");
+    fs::rename(&v1, src.join("elsewhere")).expect("move v1");
+    fs::write(src.join("assignments.mmap.blob"), b"stray").expect("stray");
+    fs::remove_file(src.join("elsewhere")).expect("rm");
+    let refused = to_segments(&src, &root.join("seg2"));
+    assert!(
+        matches!(&refused, Err(StoreError::MigrationRefused(why)) if why.contains("assignments.mmap.blob")),
+        "{refused:?}"
+    );
+}
