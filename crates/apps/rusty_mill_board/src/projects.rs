@@ -440,6 +440,35 @@ impl Projects {
         Self::build(self.repos.clone(), projects)
     }
 
+    /// This registry with `repo` the default repository of `project`.
+    ///
+    /// # Errors
+    /// If `project` is not an explicit project or does not touch `repo`.
+    pub fn with_default_repo(&self, project: &str, repo: &str) -> Result<Self, String> {
+        let mut projects = self.explicit();
+        let Some(p) = projects.get_mut(project) else {
+            return Err(format!("projects: no project {project:?} to edit"));
+        };
+        if !p.edges.contains_key(repo) {
+            return Err(format!("projects: {project:?} is not linked to {repo:?}"));
+        }
+        p.default_repo = repo.to_owned();
+        Self::build(self.repos.clone(), projects)
+    }
+
+    /// This registry with repository `repo`'s GitHub slug set to `github`, or cleared if `None`.
+    ///
+    /// # Errors
+    /// If `repo` is not a repository or the slug is not `owner/name`.
+    pub fn with_github(&self, repo: &str, github: Option<&str>) -> Result<Self, String> {
+        let mut repos = self.repos.clone();
+        let Some(info) = repos.get_mut(repo) else {
+            return Err(format!("projects: no repository {repo:?}"));
+        };
+        info.github = github.map(str::to_owned);
+        Self::build(repos, self.explicit())
+    }
+
     /// Read a projects file.
     ///
     /// # Errors
@@ -885,6 +914,35 @@ mod tests {
         assert_eq!(linked.without_link("term", "py").expect("unlink"), p);
         let moved = p.without_link("tooling", "mill").expect("unlink default");
         assert_eq!(moved.repo_of("tooling"), Some("py"));
+    }
+
+    #[test]
+    fn the_default_repository_and_github_slug_can_be_edited() {
+        let p = Projects::parse(SPAN).expect("parse");
+        let linked = p
+            .with_link("term", "py", &["term".to_owned()])
+            .expect("link");
+        let moved = linked.with_default_repo("term", "py").expect("default");
+        assert_eq!(moved.repo_of("term"), Some("py"));
+        assert!(
+            p.with_default_repo("term", "py")
+                .expect_err("unlinked")
+                .contains("not linked")
+        );
+        assert!(
+            p.with_default_repo("nope", "py")
+                .expect_err("unknown")
+                .contains("no project")
+        );
+        let slugged = p.with_github("py", Some("o/py")).expect("slug");
+        assert_eq!(slugged.github_of("py"), Some("o/py"));
+        assert_eq!(slugged.with_github("py", None).expect("clear"), p);
+        assert!(p.with_github("py", Some("bad")).is_err());
+        assert!(
+            p.with_github("nope", None)
+                .expect_err("repo")
+                .contains("no repository")
+        );
     }
 
     #[test]

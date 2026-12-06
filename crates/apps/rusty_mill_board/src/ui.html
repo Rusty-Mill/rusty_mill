@@ -1544,7 +1544,9 @@ function projectsTab(){
       un.title=links.length<2?"A project keeps at least one repository":"";
       save.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,paths:lines(paths.value)}));
       un.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,unlink:true}));
-      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",un);fs.append(row,paths);
+      const mk=el("button","Make default");mk.type="button";mk.disabled=p.default_repo===r;
+      mk.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,make_default:true}));
+      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",links.length>1?mk:"",links.length>1?" ":"",un);fs.append(row,paths);
     }
     const free=repos.filter(r=>!links.includes(r));
     if(free.length){
