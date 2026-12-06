@@ -20,7 +20,7 @@ The lens run ran on 2026-12-04 (UTC). The `lens shadow` report was read and this
 | Calls | 22 attempts, all local: 18 answered and 4 failed. The failures are local-high's HTTP 500 "peg-native format" (transient), local-high's missing `refs`, local-high's empty note, and local's non-JSON reply. 1 job was skipped with no cleared provider |
 | Spend | $0 |
 | Claims | about 5: seed Q (msg 1), seed A (msg 2), inbox fixture A2 (msg 3, escalated irreversible), and lens claims msg 6 and msg 7 |
-| AVC denials | not yet checked (open): the read-back step's sudo prompt timed out |
+| AVC denials | none: `ausearch -m avc -ts 12/04/2026 15:02:00` (local time) printed `<no matches>`, which covers runs 1 to 3 (checked 2026-12-06) |
 
 `rusty_orch lens shadow --task phase-a-2`:
 
@@ -49,7 +49,7 @@ The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported 
 | Spend | $0 |
 | Claims | 5 in all: seed Q (1), seed A (2, dropped at -8 by the lenses), fixture A2 (3, escalated irreversible), and lens candidates 6 (escalated `Stuck` at -2, budget spent) and 7 |
 | Board | `bbp verify` 68 lines, 0 unchained; 0 rejections |
-| AVC denials | not established: the read-back's AVC section is empty, but it searches only the last 10 minutes of a 17-minute run (open) |
+| AVC denials | none: `ausearch -m avc -ts 12/04/2026 15:02:00` (local time) printed `<no matches>`, which covers runs 1 to 3 (checked 2026-12-06) |
 
 `rusty_orch lens shadow --task phase-a-3`:
 
@@ -66,3 +66,35 @@ The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported 
 - The value distribution matches run 1 exactly (p50 600, p80 800, max 1200).
 - local-high failed 14 of its 24 calls (58%). Its 500 format error is now the main reliability problem with the
   local providers.
+
+## Run 3: `phase-a-4` (shadow width 1), run and recorded 2026-12-06
+
+Nano chose this run on the Q89 decision card: run 2's script with `SHADOW=value:1`, so that the shadow is narrower
+than the open claims and has to choose. An agent reported it from Nano's terminal output on BaileyAi.
+
+| Field | Value |
+|---|---|
+| Host | BaileyAi, deploy main `334290cc3` (unchanged) |
+| Task | `phase-a-4`, `sweep v1` brief, as run 2 |
+| Flags | `lens run --max-passes 12 --shadow value:1` (policy `event`), `task_calls` 150 |
+| Run | `5240a6f917557d9bdeb05659af9ebf85`, about 3 minutes, `ended: Halted(Board("post: RefUnresolved: msg:0"))`, exit 1 |
+| Calls | 2 attempts, both answered. local-high's Propose(1) claim cited `refs: [msg:0]`, which does not exist, and the board refused the post |
+| Spend | $0 |
+| Board | 1 rejection |
+| AVC denials | none (see run 1) |
+
+`rusty_orch lens shadow --task phase-a-4`:
+
+```json
+{"task":"phase-a-4","rounds":1,"differ":1,"reordered":0,"only_run":0,"only_shadow":1,"p50":800,"p80":1200,"max":1200}
+```
+
+**Reading.**
+- Not usable. `differ: 1` is not divergence: the run halted before the architect's third job (Rebel) ran, so that
+  job shows only on the shadow side. All three architect jobs were on one claim (msg 1), so `value:1` had nothing
+  to cut. The p80 of 1200 rests on one round.
+- The halt is a bug in orch-lens, not in the run. `partial()` in `orch-lens/src/round.rs` turns every refused post
+  into `Halt::Board`, even when nothing landed, so one bad reference from a model ends the whole run (Q51). In
+  Phase B that would end a paid paired run. It should be fixed before Phase B.
+- Next: rerun as `phase-a-5` with the same flags.
+
