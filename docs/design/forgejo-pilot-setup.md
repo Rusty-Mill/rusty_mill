@@ -11,8 +11,8 @@ the corrections that run needed. Steps 19 and 20 (the bridge credential) ran 202
 **Cleared to install the bridge (section E).** Both prerequisites merged 2026-12-06: the
 bridge with its provenance gate ([PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110))
 and the report that accepts `excluded` records
-([PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133)). Steps 21 to 24 are
-untested on Hive until run; the first pass is a hand-run dry check, the timer comes last.
+([PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133)). Steps 21 to 25: fetch, trusted list,
+non-publishing preflight, a hand-run first live pass, and the timer last.
 
 Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
 reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
@@ -284,7 +284,7 @@ CLI runs as `forgejo`, which cannot enter Nano's home, so every call is wrapped 
     and check it (expect `github: 200`):
     ```bash
     sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .github-token'   # paste, then Ctrl-D
-    sudo -u forgejo-bridge -H sh -c 'cd && curl -s -o /dev/null -w "github: %{http_code}\n" -H "Authorization: Bearer $(cat .github-token)" https://api.github.com/repos/Rusty-Mill/rusty_mill'
+    sudo -u forgejo-bridge -H sh -c 'cd && { printf "header = \"Authorization: Bearer "; tr -d "\n" < .github-token; printf "\"\n"; } | curl -s -K - -o /dev/null -w "github: %{http_code}\n" https://api.github.com/repos/Rusty-Mill/rusty_mill'
     ```
 20. Create the `shadow-bridge` Forgejo user from the CLI, add it in the web UI as a
     collaborator with write access on `rusty-mill/rusty_mill` (repo Settings, Collaborators),
@@ -293,7 +293,7 @@ CLI runs as `forgejo`, which cannot enter Nano's home, so every call is wrapped 
     FJ="sudo -u forgejo -H env XDG_RUNTIME_DIR=/run/user/$(id -u forgejo)"
     $FJ sh -c 'cd; podman exec -u git fp-forgejo forgejo admin user create --username shadow-bridge --email shadow-bridge@hive.invalid --random-password --must-change-password=false'
     $FJ sh -c 'cd; podman exec -u git fp-forgejo forgejo admin user generate-access-token --username shadow-bridge --token-name bridge --scopes write:repository --raw' | sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && cat > .forgejo-token'
-    sudo -u forgejo-bridge -H sh -c 'cd && curl -s -w "\nforgejo: %{http_code}\n" -H "Authorization: token $(cat .forgejo-token)" http://127.0.0.1:3000/api/v1/repos/rusty-mill/rusty_mill | rg -o "\"push\":[a-z]+|forgejo: [0-9]+"'
+    sudo -u forgejo-bridge -H sh -c 'cd && { printf "header = \"Authorization: token "; tr -d "\n" < .forgejo-token; printf "\"\n"; } | curl -s -K - -w "\nforgejo: %{http_code}\n" http://127.0.0.1:3000/api/v1/repos/rusty-mill/rusty_mill | rg -o "\"push\":[a-z]+|forgejo: [0-9]+"'
     ```
     Expect `"push":true` and `forgejo: 200`. `/api/v1/user` answers 403 on purpose: the
     token has no user scope.
@@ -306,7 +306,7 @@ changes what runs on Hive.
 
 21. Fetch the script with the bridge's read-only token, pinned to #2110's merge commit:
     ```bash
-    sudo -u forgejo-bridge -H sh -c 'cd && curl -fsS -H "Authorization: Bearer $(cat .github-token)" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/Rusty-Mill/rusty_mill/contents/.github/scripts/forgejo_pilot_bridge.py?ref=036b0fb2d5eb845b33bdce0cd99020e374f3bf34" -o bridge.py && python3 -I -c "import ast,sys;ast.parse(open(\"bridge.py\").read())" && wc -l bridge.py'
+    sudo -u forgejo-bridge -H sh -c 'cd && { printf "header = \"Authorization: Bearer "; tr -d "\n" < .github-token; printf "\"\n"; } | curl -fsS -K - -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/Rusty-Mill/rusty_mill/contents/.github/scripts/forgejo_pilot_bridge.py?ref=036b0fb2d5eb845b33bdce0cd99020e374f3bf34" -o bridge.py && python3 -I -c "import ast,sys;ast.parse(open(\"bridge.py\").read())" && wc -l bridge.py'
     ```
 22. Write the trusted-author list, one GitHub login per line, outside the repository. Start
     with humans only. An agent that is not listed is excluded as `author` and recorded
@@ -314,17 +314,28 @@ changes what runs on Hive.
     ```bash
     sudo -u forgejo-bridge -H sh -c 'cd && umask 077 && printf "%s\n" baileyrd dottiusmaximus > trusted-authors.txt && cat trusted-authors.txt'
     ```
-23. Dry check, by hand, in the foreground (the first pass clones `main`, so allow minutes).
-    Nothing runs on a timer yet:
+23. Preflight. It reads files and parses arguments only: no network, no push, no state
+    written. It checks that the script parses and shows its options, that both token files
+    exist with mode 600 and that the trusted list is not empty:
+    ```bash
+    sudo -u forgejo-bridge -H sh -c 'cd && python3 -I bridge.py --help >/dev/null && echo "script: ok" && stat -c "%a %n" .github-token .forgejo-token && rg -c . trusted-authors.txt'
+    ```
+    Expect `script: ok`, `600` on both token files and a count of at least 1.
+24. **First live pass, explicitly authorized by Nano.** `--once` has no dry-run mode. It
+    always pushes the mirrored `github/main` and `shadow/main` to Forgejo, and if a trusted
+    entry is in the merge queue it also pushes that PR's head, opens a Forgejo PR and
+    records the attempt. Run it by hand, in the foreground (the first pass clones `main`,
+    so allow minutes). Nothing runs on a timer yet:
     ```bash
     sudo -u forgejo-bridge -H sh -c 'cd && python3 -I bridge.py --once'
-    sudo -u forgejo-bridge -H sh -c 'cd && git -C mirror.git branch -a && ls -l attempts.jsonl attempts.jsonl.observed 2>&1'
+    sudo -u forgejo-bridge -H sh -c 'cd && cat mirror.git/synced-main; ls -l attempts.jsonl attempts.jsonl.observed 2>&1'
     ```
-    Expect `copied N enqueue(s)`, branches `github/main` and `shadow/main`, and a
-    `rusty_mill` repo that is no longer empty in the Forgejo UI. With an empty queue, `N` is 0
-    and no attempt file exists: that is correct. Then set the Forgejo default branch to
-    `shadow/main` (repo Settings, Branches).
-24. Install the timer only after step 23 behaved. A one-minute poll keeps arrival times close
+    Expect `copied N enqueue(s)`. With an empty queue `N` is 0 and no attempt file exists:
+    that is correct. The mirror's own branch list shows only `main`; `github/main` and
+    `shadow/main` live in Forgejo, so check them there, and both should sit at the SHA in
+    `synced-main`. Then set the Forgejo default branch to `shadow/main` (repo Settings,
+    Branches). Ran 2026-12-06 with an empty queue: `copied 0`, both branches pushed.
+25. Install the timer only after step 24 behaved and the PR is cleared to be queued. A one-minute poll keeps arrival times close
     to GitHub's:
 ```bash
 sudo tee /etc/systemd/system/forgejo-pilot-bridge.service >/dev/null <<'EOF'
@@ -335,12 +346,12 @@ After=network-online.target
 [Service]
 Type=oneshot
 User=forgejo-bridge
-WorkingDirectory=/home/forgejo-bridge
-ExecStart=/usr/bin/python3 -I /home/forgejo-bridge/bridge.py --once
+WorkingDirectory=/srv/forgejo-pilot/forgejo-bridge
+ExecStart=/usr/bin/python3 -I /srv/forgejo-pilot/forgejo-bridge/bridge.py --once
 TimeoutStartSec=900
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/home/forgejo-bridge
+ReadWritePaths=/srv/forgejo-pilot/forgejo-bridge
 PrivateTmp=true
 EOF
 sudo tee /etc/systemd/system/forgejo-pilot-bridge.timer >/dev/null <<'EOF'
@@ -382,4 +393,4 @@ shadow queue or record outcomes yet; both wait for the queue-service check.
   ranges are freed. Only the root growth stays. Then delete the two runners in the Forgejo
   UI (they go with the volume anyway) and revoke the GitHub token from step 19.
 
-To stop the bridge: `sudo systemctl disable --now forgejo-pilot-bridge.timer`. Its state files stay in `/home/forgejo-bridge` for the record.
+To stop the bridge: `sudo systemctl disable --now forgejo-pilot-bridge.timer`. Its state files stay in `/srv/forgejo-pilot/forgejo-bridge` for the record.
