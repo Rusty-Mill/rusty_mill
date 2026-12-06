@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 
 import forgejo_pilot_bridge as fb
@@ -13,6 +15,10 @@ A, B = "a" * 40, "b" * 40
 
 
 TRUSTED = frozenset({"baileyrd"})
+
+
+def nosync() -> None:
+    return None
 
 
 def node(pr: int = 1, head: str = A, base: str = B, at: str = "2026-12-04T10:00:00Z",
@@ -80,8 +86,8 @@ class RunOnce(unittest.TestCase):
             published.append(e.pr)
             return 100 + e.pr
         q = self.queue(1, 2)
-        self.assertEqual(len(fb.run_once(lambda: q, publish, self.state, TRUSTED)), 2)
-        self.assertEqual(fb.run_once(lambda: q, publish, self.state, TRUSTED), [])
+        self.assertEqual(len(fb.run_once(nosync, lambda: q, publish, self.state, TRUSTED)), 2)
+        self.assertEqual(fb.run_once(nosync, lambda: q, publish, self.state, TRUSTED), [])
         self.assertEqual(published, [1, 2])
         records = [json.loads(x) for x in self.state.read_text().splitlines()]
         self.assertEqual([r["forgejo_pr"] for r in records], [101, 102])
@@ -93,15 +99,15 @@ class RunOnce(unittest.TestCase):
                 raise RuntimeError("push refused")
             return 1
         with self.assertRaisesRegex(RuntimeError, "push refused"):
-            fb.run_once(lambda: q, flaky, self.state, TRUSTED)
+            fb.run_once(nosync, lambda: q, flaky, self.state, TRUSTED)
         self.assertEqual(fb.load_seen(self.state), {q[0].attempt})
-        self.assertEqual([e.pr for e in fb.run_once(lambda: q, lambda e: 2, self.state, TRUSTED)], [2])
+        self.assertEqual([e.pr for e in fb.run_once(nosync, lambda: q, lambda e: 2, self.state, TRUSTED)], [2])
 
     def test_queue_read_error_propagates(self) -> None:
         def boom() -> list[fb.Enqueue]:
             raise ValueError("GitHub GraphQL errors")
         with self.assertRaises(ValueError):
-            fb.run_once(boom, lambda e: 1, self.state, TRUSTED)
+            fb.run_once(nosync, boom, lambda e: 1, self.state, TRUSTED)
         self.assertFalse(self.state.exists())
 
 
@@ -134,12 +140,12 @@ class Gate(unittest.TestCase):
             def publish(e: fb.Enqueue) -> int:
                 published.append(e.pr)
                 return 9
-            copied = fb.run_once(lambda: q, publish, state, TRUSTED)
+            copied = fb.run_once(nosync, lambda: q, publish, state, TRUSTED)
             self.assertEqual((published, [e.pr for e in copied]), ([1], [1]))
             records = [json.loads(x) for x in state.read_text().splitlines()]
             self.assertEqual([(r["pr"], r.get("outcome"), r.get("reason")) for r in records],
                              [(1, None, None), (2, "excluded", "author"), (3, "excluded", "fork")])
-            self.assertEqual(fb.run_once(lambda: q, publish, state, TRUSTED), [])
+            self.assertEqual(fb.run_once(nosync, lambda: q, publish, state, TRUSTED), [])
             self.assertEqual(published, [1])
 
     def test_trusted_file(self) -> None:
@@ -150,6 +156,151 @@ class Gate(unittest.TestCase):
             p.write_text("# nobody\n")
             with self.assertRaisesRegex(ValueError, "no trusted"):
                 fb.load_trusted(p)
+
+
+def config(url: str = "http://127.0.0.1:3000", repo: str = fb.SHADOW_REPO, cache: Path = Path("/nonexistent")) -> fb.Config:
+    return fb.Config("Rusty-Mill/rusty_mill", "ghtoken", url, "fjtoken", cache, repo)
+
+
+class Destination(unittest.TestCase):
+    def test_local_and_private_origins_pass(self) -> None:
+        for url in ("http://127.0.0.1:3000", "http://localhost:3000", "http://192.168.10.174:3000", "https://10.0.0.5"):
+            with self.subTest(url=url):
+                self.assertEqual(config(url).forgejo_git, f"{url}/rusty-mill/rusty_mill.git")
+
+    def test_github_and_public_hosts_refused(self) -> None:
+        for url in ("https://github.com", "http://8.8.8.8:3000", "http://forge.example.com", "ssh://127.0.0.1",
+                    "http://u:p@127.0.0.1:3000", "http://127.0.0.1:3000/extra", "http://127.0.0.1:3000?x=1", ""):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                config(url)
+
+    def test_only_the_shadow_repo(self) -> None:
+        self.assertIsNotNone(config(repo="Rusty-Mill/Rusty_Mill"))
+        for repo in ("Other/production", "rusty-mill/other", "rusty-mill/rusty_mill/x"):
+            with self.subTest(repo=repo), self.assertRaises(ValueError):
+                config(repo=repo)
+
+
+class FakeGit:
+    """Records git calls; `main` and the PR head resolve to the given shas."""
+
+    def __init__(self, main: str = A, pull: str = A, fail_push: bool = False) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.main, self.pull, self.fail_push = main, pull, fail_push
+
+    def __call__(self, cache: Path, *args: str, header: str | None = None) -> str:
+        self.calls.append(args)
+        if args[0] == "rev-parse":
+            return (self.pull if "pull" in args[1] else self.main) + "\n"
+        if args[0] == "push" and self.fail_push:
+            raise RuntimeError("push refused")
+        return ""
+
+    def pushes(self) -> list[str]:
+        return [a[-1] for a in self.calls if a[0] == "push"]
+
+
+class Sync(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.cfg = config(cache=Path(self.dir.name))
+
+    def test_pushes_both_refs_then_only_when_main_moves(self) -> None:
+        git = FakeGit(main=A)
+        sync = fb.make_sync(self.cfg, git)
+        self.assertTrue(sync())
+        self.assertEqual(git.pushes(), [f"{A}:refs/heads/github/main", f"{A}:refs/heads/shadow/main"])
+        self.assertFalse(sync())
+        self.assertEqual(len(git.pushes()), 2)
+        git.main = B
+        self.assertTrue(sync())
+        self.assertEqual(git.pushes()[2:], [f"{B}:refs/heads/github/main", f"{B}:refs/heads/shadow/main"])
+
+    def test_failed_push_leaves_main_unsynced(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "push refused"):
+            fb.make_sync(self.cfg, FakeGit(fail_push=True))()
+        git = FakeGit()
+        self.assertTrue(fb.make_sync(self.cfg, git)())
+
+    def test_runs_every_pass_even_with_nothing_queued(self) -> None:
+        calls: list[str] = []
+        with tempfile.TemporaryDirectory() as d:
+            fb.run_once(lambda: calls.append("sync"), list, lambda e: 1, Path(d) / "s.jsonl", TRUSTED)
+        self.assertEqual(calls, ["sync"])
+
+    def test_sync_failure_stops_the_pass_before_the_queue_is_read(self) -> None:
+        def boom() -> None:
+            raise RuntimeError("fetch failed")
+        read: list[int] = []
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(RuntimeError, "fetch failed"):
+            fb.run_once(boom, lambda: read.append(1) or [], lambda e: 1, Path(d) / "s.jsonl", TRUSTED)
+        self.assertEqual(read, [])
+
+
+class Publish(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.cfg = config(cache=Path(self.dir.name))
+        [self.entry] = fb.parse_queue(payload(node(5)))
+
+    def pr_http(self, rows: list[dict[str, object]]):  # type: ignore[no-untyped-def]
+        self.posts: list[dict[str, object]] = []
+        def http(url: str, headers: dict[str, str], body: dict[str, object] | None = None) -> object:
+            if body is None:
+                return rows
+            self.posts.append(body)
+            return {"number": 42}
+        return http
+
+    def test_pushes_only_the_exact_queued_head(self) -> None:
+        git = FakeGit(pull=A)
+        number = fb.make_publisher(self.cfg, git, self.pr_http([]))(self.entry)
+        self.assertEqual(number, 42)
+        self.assertEqual(git.pushes(), [f"{A}:refs/heads/shadow-pr/{self.entry.attempt}"])
+        self.assertEqual(self.posts[0]["base"], "shadow/main")
+
+    def test_moved_head_is_superseded_and_never_pushed(self) -> None:
+        git = FakeGit(pull="c" * 40)
+        with self.assertRaises(fb.Superseded):
+            fb.make_publisher(self.cfg, git, self.pr_http([]))(self.entry)
+        self.assertEqual(git.pushes(), [])
+
+    def test_superseded_entry_is_skipped_without_a_record(self) -> None:
+        q = fb.parse_queue(payload(node(1), node(2)))
+        def publish(e: fb.Enqueue) -> int:
+            if e.pr == 1:
+                raise fb.Superseded("head moved")
+            return 7
+        with tempfile.TemporaryDirectory() as d:
+            state = Path(d) / "s.jsonl"
+            self.assertEqual([e.pr for e in fb.run_once(nosync, lambda: q, publish, state, TRUSTED)], [2])
+            self.assertEqual(fb.load_seen(state), {q[1].attempt})
+
+    def test_existing_pr_is_recovered_not_recreated(self) -> None:
+        branch = f"shadow-pr/{self.entry.attempt}"
+        rows = [{"number": 9, "head": {"ref": "other"}, "base": {"ref": "shadow/main"}},
+                {"number": 11, "head": {"ref": branch}, "base": {"ref": "shadow/main"}}]
+        self.assertEqual(fb.open_forgejo_pr(self.cfg, self.entry, branch, self.pr_http(rows)), 11)
+        self.assertEqual(self.posts, [])
+
+    def test_recovery_searches_later_pages(self) -> None:
+        branch = "shadow-pr/x"
+        page1 = [{"number": i, "head": {"ref": f"b{i}"}, "base": {"ref": "shadow/main"}} for i in range(fb.PR_PAGE)]
+        page2 = [{"number": 99, "head": {"ref": branch}, "base": {"ref": "shadow/main"}}]
+        pages = {"page=1": page1, "page=2": page2}
+        def http(url: str, headers: dict[str, str], body: object = None) -> object:
+            return next(v for k, v in pages.items() if k in url)
+        self.assertEqual(fb.find_forgejo_pr(self.cfg, branch, http), 99)
+
+    def test_refused_pr_raises_with_context(self) -> None:
+        def http(url: str, headers: dict[str, str], body: dict[str, object] | None = None) -> object:
+            if body is None:
+                return []
+            raise urllib.error.HTTPError(url, 422, "bad", {}, io.BytesIO(b"nope"))  # type: ignore[arg-type]
+        with self.assertRaisesRegex(RuntimeError, "refused PR"):
+            fb.open_forgejo_pr(self.cfg, self.entry, "shadow-pr/x", http)
 
 
 class Helpers(unittest.TestCase):
