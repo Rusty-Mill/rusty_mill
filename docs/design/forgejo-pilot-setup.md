@@ -8,11 +8,12 @@ host, so nothing below touches Nano's own user, home or sign-ins.
 Steps 1 to 18 were run on Hive on 2026-12-04 and this page records what worked, including
 the corrections that run needed. Steps 19 and 20 (the bridge credential) ran 2026-12-04.
 
-**Cleared to install the bridge (section E).** Both prerequisites merged 2026-12-06: the
+**Section E: both prerequisites are merged, but each live action needs its own fresh approval from Nano.** Both prerequisites merged 2026-12-06: the
 bridge with its provenance gate ([PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110))
 and the report that accepts `excluded` records
 ([PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133)). Steps 21 to 25: fetch, trusted list,
-non-publishing preflight, a hand-run first live pass, and the timer last.
+non-publishing preflight, a hand-run live pass, and the timer last. An approval covers
+only the action it named, once: it does not carry over to another live run or to the timer.
 
 Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
 reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
@@ -321,7 +322,8 @@ changes what runs on Hive.
     sudo -u forgejo-bridge -H sh -c 'cd && python3 -I bridge.py --help >/dev/null && echo "script: ok" && stat -c "%a %n" .github-token .forgejo-token && rg -c . trusted-authors.txt'
     ```
     Expect `script: ok`, `600` on both token files and a count of at least 1.
-24. **First live pass, explicitly authorized by Nano.** `--once` has no dry-run mode. It
+24. **Live pass. Run it only after Nano's explicit approval for this run; an earlier approval
+    does not cover it.** `--once` has no dry-run mode. It
     always pushes the mirrored `github/main` and `shadow/main` to Forgejo, and if a trusted
     entry is in the merge queue it also pushes that PR's head, opens a Forgejo PR and
     records the attempt. Run it by hand, in the foreground (the first pass clones `main`,
@@ -334,9 +336,11 @@ changes what runs on Hive.
     that is correct. The mirror's own branch list shows only `main`; `github/main` and
     `shadow/main` live in Forgejo, so check them there, and both should sit at the SHA in
     `synced-main`. Then set the Forgejo default branch to `shadow/main` (repo Settings,
-    Branches). Ran 2026-12-06 with an empty queue: `copied 0`, both branches pushed.
-25. Install the timer only after step 24 behaved and the PR is cleared to be queued. A one-minute poll keeps arrival times close
-    to GitHub's:
+    Branches). Ran 2026-12-06 with an empty queue under Nano's approval for that one pass: `copied 0`,
+    both branches pushed. Any further run, with a PR queued or not, needs a new approval.
+25. **Timer. Install it only with Nano's separate, explicit approval for the timer**, after a
+    step 24 pass behaved; approving a live pass does not approve the timer. A one-minute
+    poll keeps arrival times close to GitHub's:
 ```bash
 sudo tee /etc/systemd/system/forgejo-pilot-bridge.service >/dev/null <<'EOF'
 [Unit]
