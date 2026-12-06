@@ -745,6 +745,10 @@ impl<R: Rpc> Board for Session<R> {
                 first => first,
             };
             let unsure = matches!(reply, Err(CallError::Lost(_)));
+            let code = match &reply {
+                Ok(text) | Err(CallError::Answered(text)) => rejection(text).map(|r| r.code),
+                Err(CallError::Lost(_)) => None,
+            };
             let error = match answer(reply, "post") {
                 Ok(Response::Posted(id)) => {
                     ids.push(id);
@@ -756,6 +760,7 @@ impl<R: Rpc> Board for Session<R> {
             return Err(PostError {
                 posted: ids,
                 unsure,
+                code,
                 error,
             });
         }
@@ -1580,6 +1585,17 @@ mod tests {
         assert_eq!(err.posted, [MsgId(41)]);
         assert!(!err.unsure, "a rejection is final");
         assert!(err.error.contains("reassigned"), "{err:?}");
+        assert_eq!(err.code, Some(reassigned().code), "the host's code is kept");
+    }
+
+    #[test]
+    fn a_lost_post_carries_no_code() {
+        let fake = Fake::default()
+            .fail("post", "timed out")
+            .fail("post", "timed out");
+        let mut s = Session::new("adversary", fake, "r1");
+        let err = s.post("adversary", &[counter("x")]).expect_err("lost");
+        assert_eq!(err.code, None);
     }
 
     /// The second post's answer is lost twice: only the id the host

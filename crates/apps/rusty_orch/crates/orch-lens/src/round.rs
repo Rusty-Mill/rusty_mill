@@ -13,6 +13,11 @@
 //!   rules ask again once fixed: a task ceiling, a meter that could not be
 //!   saved, a board that refused a post, a lens with no prefix. An
 //!   experiment stop only drops that job: free providers go on.
+//! - A post the board refused for its own content, with nothing landed, is
+//!   the provider's failure, not the runner's (lel:596:refused-post-fails-job):
+//!   the job fails as a permanent provider error and the round goes on,
+//!   until one provider reaches [`REFUSAL_CAP`] in the run ([`Refusals`]):
+//!   that refusal ends the round at once, before any later job.
 //! - A proposal slot that no cleared provider can serve is settled.
 //! - The run [`Policy`] picks which scheduled jobs run, and in what order;
 //!   a shadow policy's pick for the same jobs is reported, not run (#596).
@@ -21,7 +26,7 @@ use std::collections::BTreeMap;
 
 use orch_core::AgentId;
 use orch_dispatch::ClassifiedError;
-use rusty_bbp::{Direction, MsgId};
+use rusty_bbp::{Code, Direction, MsgId};
 
 use crate::ask::{asks, Asked, Gap};
 use crate::call::{call, Ctx, End, Models};
@@ -56,6 +61,9 @@ pub struct PostError {
     pub posted: Vec<MsgId>,
     /// The failing post's answer was lost: it may have landed, unknown.
     pub unsure: bool,
+    /// BBP's rejection code, when the board answered with one; `None` for
+    /// the runner's own refusals and lost or unreadable answers.
+    pub code: Option<Code>,
     pub error: String,
 }
 
@@ -65,9 +73,63 @@ impl PostError {
         Self {
             posted,
             unsure: false,
+            code: None,
             error: error.into(),
         }
     }
+
+    /// The code of a refusal caused by the post's own content, with nothing
+    /// landed and nothing unsure; `None` for anything that should halt.
+    fn content(&self) -> Option<Code> {
+        let code = self.code?;
+        (self.posted.is_empty() && !self.unsure && is_content(code)).then_some(code)
+    }
+}
+
+/// Refusals one provider may cause in a run before the shell halts it
+/// (lel:596:refused-post-details). Frozen with the D307 weights for Phase B.
+pub const REFUSAL_CAP: u32 = 3;
+
+/// Content refusals per provider over a whole run: the shell keeps one for
+/// the run and passes it to every round, so the cap holds mid-round
+/// (lel:596:refused-post-details). In memory only: a resumed run starts
+/// from zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusals(BTreeMap<AgentId, u32>);
+
+impl Refusals {
+    /// Count one refusal by `provider`: the halt once it reaches
+    /// [`REFUSAL_CAP`].
+    fn count(&mut self, r: &Refusal) -> Option<Halt> {
+        let n = self.0.entry(r.provider).or_default();
+        *n += 1;
+        (*n >= REFUSAL_CAP).then(|| Halt::Refused {
+            provider: r.provider,
+            refusals: *n,
+            last: r.error.clone(),
+        })
+    }
+}
+
+/// A rejection caused by what the model wrote, not by the board, the
+/// runner's credential or the task's state (lel:596:refused-post-details).
+fn is_content(code: Code) -> bool {
+    matches!(
+        code,
+        Code::BadClaim
+            | Code::RefUnresolved
+            | Code::WrongKind
+            | Code::RefsRequired
+            | Code::EvidenceRequired
+            | Code::EvidenceUnbound
+            | Code::NotPassed
+            | Code::TestsUnendorsed
+            | Code::BodyTooLong
+            | Code::UnknownKind
+            | Code::BadReplyTo
+            | Code::BadRecipient
+            | Code::DepClosed
+    )
 }
 
 /// One lens's composed prefixes (#723): its frame, and a plan per claim
@@ -133,6 +195,13 @@ pub enum Halt {
     Board(String),
     /// The shell gave no prefix for this lens.
     NoPrefix(String),
+    /// One provider's posts were refused for their content
+    /// [`REFUSAL_CAP`] times in a run; `last` is the latest refusal.
+    Refused {
+        provider: AgentId,
+        refusals: u32,
+        last: String,
+    },
 }
 
 /// What a round did.
@@ -153,7 +222,19 @@ pub struct Report {
     pub shadow: Option<Vec<JobKey>>,
     /// Asks that made a call, in order (lel:596:ask-slot).
     pub asks: Vec<AskEnd>,
+    /// Posts the board refused for their content: the job failed and the
+    /// round went on, unless it was the provider's [`REFUSAL_CAP`]th.
+    pub refused: Vec<Refusal>,
     pub halt: Option<Halt>,
+}
+
+/// A post the board refused for its content (see [`Report::refused`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub key: JobKey,
+    pub provider: AgentId,
+    pub code: Code,
+    pub error: String,
 }
 
 /// Saves a blind review's row before its first post; see [`Review::pending`].
@@ -161,7 +242,7 @@ pub type Ahead<'a> = &'a mut dyn FnMut(&Review) -> Result<(), String>;
 
 /// Run one round over `view`, updating `state` and the meter in `ctx`.
 /// `policies.run` picks which scheduled jobs run; `policies.shadow`'s pick
-/// is only reported.
+/// is only reported. `refusals` is the run's count of content refusals.
 // Each argument is a distinct port or input; bundling them would only
 // rename the list.
 #[allow(clippy::too_many_arguments)]
@@ -174,6 +255,7 @@ pub fn round(
     models: &mut dyn Models,
     board: &mut dyn Board,
     ahead: Ahead<'_>,
+    refusals: &mut Refusals,
 ) -> Report {
     let Ctx {
         task,
@@ -222,6 +304,7 @@ pub fn round(
         trimmed: Vec::new(),
         shadow,
         asks: Vec::new(),
+        refused: Vec::new(),
         halt: None,
     };
     for job in &jobs {
@@ -259,17 +342,30 @@ pub fn round(
         let settled = settle(job, card, &called.end, state, board, &mut *ahead);
         let class = seen(&parts, &called.end, providers);
         if !settled.abandoned {
-            out.asks.extend(ask_end(job, &called.end, &settled.landed));
+            let refused = settled.refused.is_some();
+            out.asks
+                .extend(ask_end(job, &called.end, &settled.landed, refused));
         }
         let Settled {
             row,
             halt: halted,
             landed,
+            refused,
             ..
         } = settled;
+        let refusal = refused.map(|(provider, code, error)| Refusal {
+            key: job.key.clone(),
+            provider,
+            code,
+            error,
+        });
+        let capped = refusal.as_ref().and_then(|r| refusals.count(r));
+        out.refused.extend(refusal);
         out.taints.extend(landed.into_iter().map(|id| (id, class)));
         out.reviews.extend(row);
-        let halt = halted.or_else(|| called.unsaved.clone().map(Halt::Unsaved));
+        let halt = halted
+            .or_else(|| called.unsaved.clone().map(Halt::Unsaved))
+            .or(capped);
         out.ran.push((job.key.clone(), called.end));
         if halt.is_some() {
             out.halt = halt;
@@ -295,13 +391,14 @@ fn only_scheduled(scheduled: &[Job], picked: Vec<Job>) -> Vec<Job> {
 /// The record of a kept ask job that made a call: answered, or failed.
 /// The caller skips an abandoned job (a refused post with nothing landed,
 /// or a write-ahead that failed), so it is asked again; a post whose
-/// answer was lost is kept and recorded, so it is never asked twice.
-fn ask_end(job: &Job, end: &End, landed: &[MsgId]) -> Option<AskEnd> {
+/// answer was lost is kept and recorded, so it is never asked twice. An
+/// answer refused for its content counts as failed.
+fn ask_end(job: &Job, end: &End, landed: &[MsgId], refused: bool) -> Option<AskEnd> {
     let Slot::Ask(gap) = job.key.slot else {
         return None;
     };
     let (provider, answered) = match end {
-        End::Answered { provider, .. } => (*provider, true),
+        End::Answered { provider, .. } => (*provider, !refused),
         End::Failed { provider, .. } => (*provider, false),
         _ => return None,
     };
@@ -422,8 +519,10 @@ fn settle(
     }
 }
 
-/// A post that failed partway. Nothing on the board: the job is abandoned
-/// and asked again. Something landed, or may have (a lost answer): the job
+/// A post that failed partway. Refused for its own content, nothing
+/// landed: the provider's failure, as a permanent one (see
+/// [`Settled::refused`]). Otherwise nothing on the board: the job is
+/// abandoned and asked again. Something landed, or may have (a lost answer): the job
 /// is answered with what landed and never asked again, since a retry would
 /// post fresh evidence beside it. Its row keeps the landed posts and
 /// whether one is unknown.
@@ -435,6 +534,9 @@ fn partial(
     e: PostError,
     state: &mut State,
 ) -> Settled {
+    if let Some(code) = e.content() {
+        return Settled::refused(job, state, (provider, code, e.error));
+    }
     let halt = Some(Halt::Board(e.error));
     if e.posted.is_empty() && !e.unsure {
         state.abandon(job);
@@ -462,6 +564,8 @@ struct Settled {
     halt: Option<Halt>,
     landed: Vec<MsgId>,
     abandoned: bool,
+    /// Refused for its content: the provider, the code and the error.
+    refused: Option<(AgentId, Code, String)>,
 }
 
 impl Settled {
@@ -471,6 +575,22 @@ impl Settled {
             halt,
             landed,
             abandoned: false,
+            refused: None,
+        }
+    }
+
+    /// A post refused for its content, nothing landed: settled like a
+    /// permanent provider failure. The job is failed, not abandoned, so the
+    /// same provider is not asked to repeat it; a blind review keeps its
+    /// row with no items, replacing its write-ahead.
+    fn refused(job: &Job, state: &mut State, refusal: (AgentId, Code, String)) -> Self {
+        state.failed(job);
+        Self {
+            row: review(job, Vec::new()),
+            halt: None,
+            landed: Vec::new(),
+            abandoned: false,
+            refused: Some(refusal),
         }
     }
 
@@ -480,6 +600,7 @@ impl Settled {
             halt,
             landed: Vec::new(),
             abandoned: true,
+            refused: None,
         }
     }
 }
@@ -617,6 +738,10 @@ mod tests {
         ahead_fails: bool,
         /// The first post's answer is lost: it may have landed.
         lost: bool,
+        /// Refuse every post with this BBP code, nothing landed.
+        code: Option<Code>,
+        /// The run's refusals before this round.
+        refusals: Refusals,
     }
 
     impl Board for Posted {
@@ -628,7 +753,16 @@ mod tests {
                 return Err(PostError {
                     posted: Vec::new(),
                     unsure: true,
+                    code: None,
                     error: "reply lost".to_owned(),
+                });
+            }
+            if let Some(code) = self.code {
+                return Err(PostError {
+                    posted: Vec::new(),
+                    unsure: false,
+                    code: Some(code),
+                    error: format!("post: {code:?}: msg:0"),
                 });
             }
             if let Some(n) = self.refuse_after.filter(|n| *n < posts.len()) {
@@ -722,6 +856,7 @@ mod tests {
             save: &mut |_| Ok(()),
         };
         let fails = board.ahead_fails;
+        let mut board_refusals = std::mem::take(&mut board.refusals);
         let mut ahead = Vec::new();
         let mut save_ahead = |r: &Review| {
             if fails {
@@ -739,6 +874,7 @@ mod tests {
             &mut echo,
             &mut board,
             &mut save_ahead,
+            &mut board_refusals,
         );
         Out {
             report,
@@ -792,6 +928,7 @@ mod tests {
             &mut Echo::new(Ok(vec![counter(7)])),
             &mut board,
             &mut |_| Ok(()),
+            &mut Refusals::default(),
         );
         assert_eq!(report.halt, None);
         // Posts land as 100, 101, ... in the board's order; operator's first
@@ -1459,5 +1596,135 @@ mod tests {
         assert_eq!(out.report.asks.len(), 1, "kept, not abandoned");
         assert!(out.report.asks[0].answered);
         assert!(out.report.asks[0].posts.is_empty());
+    }
+
+    #[test]
+    fn a_content_refusal_fails_the_job_and_the_round_goes_on() {
+        let board = Posted {
+            code: Some(Code::RefUnresolved),
+            ..Posted::default()
+        };
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            board,
+        );
+        assert_eq!(out.report.halt, None);
+        assert!(out.report.ran.len() > 1, "later jobs still ran");
+        assert_eq!(out.report.refused.len(), out.report.ran.len());
+        let r = &out.report.refused[0];
+        assert_eq!(r.code, Code::RefUnresolved);
+        assert_eq!(r.key, out.report.ran[0].0);
+        assert!(out.state.in_flight.is_empty());
+        assert!(
+            out.report.reviews.iter().all(|r| r.items.is_empty()),
+            "a blind row is kept, with nothing posted"
+        );
+    }
+
+    #[test]
+    fn a_board_side_rejection_still_halts() {
+        let board = Posted {
+            code: Some(Code::Forbidden),
+            ..Posted::default()
+        };
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            board,
+        );
+        assert!(matches!(out.report.halt, Some(Halt::Board(_))));
+        assert!(out.report.refused.is_empty());
+        assert_eq!(out.report.ran.len(), 1);
+    }
+
+    #[test]
+    fn a_content_refusal_after_a_landed_post_still_halts() {
+        let e = PostError {
+            posted: vec![MsgId(100)],
+            unsure: false,
+            code: Some(Code::RefUnresolved),
+            error: "rejected".to_owned(),
+        };
+        assert_eq!(e.content(), None);
+        let unsure = PostError {
+            posted: Vec::new(),
+            unsure: true,
+            ..e
+        };
+        assert_eq!(unsure.content(), None);
+    }
+
+    #[test]
+    fn an_ask_refused_for_its_content_is_recorded_as_failed() {
+        let refusing = Posted {
+            code: Some(Code::BadClaim),
+            ..Posted::default()
+        };
+        let mut value = ValueDriven::new(std::num::NonZeroUsize::MIN);
+        let out = go_policies(
+            &[plain(7)],
+            (reviewed(), 400, Echo::new(Ok(vec![counter(7)])), refusing),
+            &prefixes(),
+            &BTreeMap::new(),
+            Policies {
+                run: &mut value,
+                shadow: None,
+            },
+        );
+        assert_eq!(out.report.halt, None);
+        assert_eq!(out.report.asks.len(), 1, "kept, so not asked of it again");
+        assert!(!out.report.asks[0].answered);
+        assert!(out.report.asks[0].posts.is_empty());
+    }
+
+    #[test]
+    fn a_providers_capth_refusal_ends_the_round_before_any_later_job() {
+        let first = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            Posted::default(),
+        );
+        assert!(first.report.ran.len() > 1, "the round has later jobs");
+        let provider = first.report.ran[0].0.clone();
+        let mut prior = Refusals::default();
+        let r = Refusal {
+            key: provider,
+            provider: match &first.report.ran[0].1 {
+                End::Answered { provider, .. } => *provider,
+                other => panic!("answered first: {other:?}"),
+            },
+            code: Code::RefUnresolved,
+            error: "earlier".to_owned(),
+        };
+        for _ in 1..REFUSAL_CAP {
+            assert_eq!(prior.count(&r), None);
+        }
+        let board = Posted {
+            code: Some(Code::RefUnresolved),
+            refusals: prior,
+            ..Posted::default()
+        };
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            board,
+        );
+        assert!(
+            matches!(&out.report.halt, Some(Halt::Refused { provider, refusals, .. })
+                if *provider == r.provider && *refusals == REFUSAL_CAP),
+            "{:?}",
+            out.report.halt
+        );
+        assert_eq!(out.report.ran.len(), 1, "no later job was called");
+        assert_eq!(out.report.refused.len(), 1);
     }
 }
