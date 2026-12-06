@@ -15,9 +15,13 @@ enqueue is copied only when its head is in the repository itself (not a fork)
 and its author is on the trusted list, a file outside the repository. Anything
 else, including an entry whose author or fork flag GitHub does not report, is
 recorded as `excluded` with a reason (`fork`, `author`, `unverifiable`) and is
-never pushed. API errors stop the pass instead of passing an entry. If the PR
-head no longer equals the queued head SHA, the entry is skipped unrecorded (the
-queue shows the new head next pass); only the exact queued head is ever pushed.
+never pushed. API errors stop the pass instead of passing an entry.
+
+The PR head is bound to the queue entry's own `headCommit` (GitHub's record of
+what it queued): it must equal that commit or be one of its parents, else the
+entry is `unverifiable`. An entry with no head commit yet is deferred, not
+copied. At publish time the fetched PR ref must still equal that SHA, else the
+entry is skipped unrecorded; only the verified queued head is ever pushed.
 
 Every write goes to one place: a loopback or private-address Forgejo origin and
 the shadow repository, checked when `Config` is built. Nothing can be written
@@ -54,7 +58,7 @@ from pathlib import Path
 GRAPHQL_URL = "https://api.github.com/graphql"
 QUEUE_QUERY = (
     "query($o:String!,$n:String!){repository(owner:$o,name:$n){mergeQueue{"
-    "entries(first:50){nodes{enqueuedAt baseCommit{oid} "
+    "entries(first:50){nodes{enqueuedAt baseCommit{oid} headCommit{oid parents(first:5){nodes{oid}}} "
     "pullRequest{number headRefOid isCrossRepository author{login}}}}}}}"
 )
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -79,6 +83,8 @@ class Enqueue:
     enqueued_at: str
     author: str | None = None
     cross_repo: bool | None = None
+    group_sha: str | None = None  # the queue entry's own head commit, as GitHub recorded it
+    head_pinned: bool | None = None  # True: PR head is that commit or its parent; None: no commit yet
 
     @property
     def attempt(self) -> str:
@@ -103,15 +109,34 @@ def _enqueue(node: dict[str, object]) -> Enqueue:
         head, base = pr["headRefOid"], node["baseCommit"]["oid"]  # type: ignore[index]
         author = (pr.get("author") or {}).get("login")
         cross = pr.get("isCrossRepository")
+        group, pinned = _pinned(node.get("headCommit"), head)
         entry = Enqueue(pr["number"], head, base, node["enqueuedAt"],  # type: ignore[arg-type,index]
                         author if isinstance(author, str) and author else None,
-                        cross if isinstance(cross, bool) else None)
+                        cross if isinstance(cross, bool) else None, group, pinned)
         datetime.fromisoformat(entry.enqueued_at)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"bad queue entry {node!r}: {exc!r}") from exc
     if not (SHA.fullmatch(head) and SHA.fullmatch(base)) or type(entry.pr) is not int or entry.pr <= 0:
         raise ValueError(f"bad queue entry {node!r}")
     return entry
+
+
+def _pinned(commit: object, head: str) -> tuple[str | None, bool | None]:
+    """Bind the PR head to the queue entry's own captured commit.
+
+    `headRefOid` is the PR's *current* head, so it proves nothing about what
+    GitHub queued. The entry's `headCommit` is fixed at enqueue time: the PR
+    head must be that commit or one of its parents (a merge-group commit has the
+    PR head as a parent). No commit yet -> (None, None), retried; present but
+    unrelated -> (oid, False), excluded as unverifiable; malformed -> raises.
+    """
+    if commit is None:
+        return None, None
+    oid = commit["oid"]  # type: ignore[index]
+    parents = [p["oid"] for p in commit["parents"]["nodes"]]  # type: ignore[index]
+    if not all(isinstance(x, str) and SHA.fullmatch(x) for x in [oid, *parents]):
+        raise ValueError(f"bad headCommit {commit!r}")
+    return oid, head == oid or head in parents
 
 
 def load_trusted(path: Path) -> frozenset[str]:
@@ -125,7 +150,7 @@ def load_trusted(path: Path) -> frozenset[str]:
 
 def exclusion_reason(entry: Enqueue, trusted: frozenset[str]) -> str | None:
     """Why `entry` must not run on Hive, or None when it is trusted. Fails closed."""
-    if entry.author is None or entry.cross_repo is None:
+    if entry.author is None or entry.cross_repo is None or entry.head_pinned is False:
         return "unverifiable"
     if entry.cross_repo:
         return "fork"
@@ -152,7 +177,8 @@ def run_once(
     `sync` refreshes the mirrored refs and runs every pass, even with nothing
     new queued. `publish` pushes the exact queued head and opens (or recovers)
     the Forgejo PR, returning its number; it raises `Superseded` when the head
-    moved. A record is appended only after the entry is excluded or `publish`
+    moved. An entry whose queued head commit is not yet known is deferred, never
+    copied. A record is appended only after the entry is excluded or `publish`
     returns, so a failure leaves the enqueue unseen and the next pass retries it.
     """
     sync()
@@ -162,6 +188,9 @@ def run_once(
         if entry.attempt in seen:
             continue
         reason = exclusion_reason(entry, trusted)
+        if reason is None and entry.head_pinned is None:
+            print(f"deferred {entry.attempt}: queue entry has no head commit yet", file=sys.stderr)
+            continue
         try:
             extra = {"outcome": "excluded", "reason": reason} if reason else {"forgejo_pr": publish(entry)}
         except Superseded as moved:

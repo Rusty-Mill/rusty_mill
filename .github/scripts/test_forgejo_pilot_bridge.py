@@ -21,12 +21,21 @@ def nosync() -> None:
     return None
 
 
+GROUP = "d" * 40
+FOLLOW = object()  # headCommit that follows the entry's own head and base
+
+
 def node(pr: int = 1, head: str = A, base: str = B, at: str = "2026-12-04T10:00:00Z",
-         author: str | None = "baileyrd", cross: bool | None = False) -> dict[str, object]:
-    pull: dict[str, object] = {"number": pr, "headRefOid": head, "author": None if author is None else {"login": author}}
+         author: str | None = "baileyrd", cross: bool | None = False,
+         commit: object = FOLLOW, pull_head: str | None = None) -> dict[str, object]:
+    """A queue entry; `commit` is the entry's headCommit, `pull_head` the PR's current head."""
+    pull: dict[str, object] = {"number": pr, "headRefOid": pull_head or head,
+                               "author": None if author is None else {"login": author}}
     if cross is not None:
         pull["isCrossRepository"] = cross
-    return {"enqueuedAt": at, "baseCommit": {"oid": base}, "pullRequest": pull}
+    if commit is FOLLOW:
+        commit = {"oid": GROUP, "parents": {"nodes": [{"oid": base}, {"oid": head}]}}
+    return {"enqueuedAt": at, "baseCommit": {"oid": base}, "headCommit": commit, "pullRequest": pull}
 
 
 def payload(*nodes: dict[str, object]) -> dict[str, object]:
@@ -38,6 +47,7 @@ class ParseQueue(unittest.TestCase):
         [e] = fb.parse_queue(payload(node(7)))
         self.assertEqual((e.pr, e.head_sha, e.base_sha), (7, A, B))
         self.assertEqual((e.author, e.cross_repo), ("baileyrd", False))
+        self.assertEqual((e.group_sha, e.head_pinned), (GROUP, True))
 
     def test_empty_queue(self) -> None:
         self.assertEqual(fb.parse_queue(payload()), [])
@@ -54,6 +64,49 @@ class ParseQueue(unittest.TestCase):
         for bad in (node(head="abc"), node(at="soon"), node(pr=True), {"enqueuedAt": "x"}):  # type: ignore[arg-type]
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 fb.parse_queue(payload(bad))
+
+
+class QueuedHead(unittest.TestCase):
+    def one(self, **kwargs: object) -> fb.Enqueue:
+        return fb.parse_queue(payload(node(**kwargs)))[0]  # type: ignore[arg-type]
+
+    def test_head_that_is_the_entry_commit_is_pinned(self) -> None:
+        self.assertTrue(self.one(commit={"oid": A, "parents": {"nodes": []}}).head_pinned)
+
+    def test_changed_pr_head_is_not_pinned(self) -> None:
+        moved = self.one(pull_head="c" * 40, commit={"oid": GROUP, "parents": {"nodes": [{"oid": B}, {"oid": A}]}})
+        self.assertIs(moved.head_pinned, False)
+        self.assertEqual(fb.exclusion_reason(moved, TRUSTED), "unverifiable")
+
+    def test_missing_entry_commit_is_pending_not_pinned(self) -> None:
+        pending = self.one(commit=None)
+        self.assertIsNone(pending.head_pinned)
+        self.assertIsNone(fb.exclusion_reason(pending, TRUSTED))
+
+    def test_malformed_entry_commit_raises(self) -> None:
+        for bad in ({"oid": "nope", "parents": {"nodes": []}}, {"oid": A}, {"oid": A, "parents": {"nodes": [{"oid": "x"}]}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.one(commit=bad)
+
+    def test_unpinned_entry_is_recorded_excluded_never_published(self) -> None:
+        q = fb.parse_queue(payload(node(1, pull_head="c" * 40)))
+        with tempfile.TemporaryDirectory() as d:
+            state, published = Path(d) / "s.jsonl", []
+            fb.run_once(nosync, lambda: q, lambda e: published.append(e) or 1, state, TRUSTED)
+            [record] = [json.loads(x) for x in state.read_text().splitlines()]
+        self.assertEqual((published, record["outcome"], record["reason"]), ([], "excluded", "unverifiable"))
+
+    def test_pending_entry_is_deferred_then_copied_once_pinned(self) -> None:
+        pending, pinned = (fb.parse_queue(payload(node(1, commit=c)))[0] for c in (None, FOLLOW))
+        with tempfile.TemporaryDirectory() as d:
+            state, published = Path(d) / "s.jsonl", []
+            def publish(e: fb.Enqueue) -> int:
+                published.append(e.attempt)
+                return 3
+            self.assertEqual(fb.run_once(nosync, lambda: [pending], publish, state, TRUSTED), [])
+            self.assertFalse(state.exists())
+            self.assertEqual(len(fb.run_once(nosync, lambda: [pinned], publish, state, TRUSTED)), 1)
+            self.assertEqual(published, [pinned.attempt])
 
 
 class Attempt(unittest.TestCase):
