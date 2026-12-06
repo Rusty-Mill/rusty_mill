@@ -13,6 +13,7 @@ provision the host, the server, the runners and the bridge credentials. The pilo
 run until the provenance gate is implemented and the report accepts `excluded` records; see
 "Pilot status" in the [design note](forgejo-pilot.md) and
 [PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110).
+
 Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
 reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
 SSH tunnel.
