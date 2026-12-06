@@ -91,12 +91,12 @@ GitHub enqueue an attempt id, and the shadow attempt it starts carries the same 
 PR that re-enters the queue on the same head is a new pair. Drafts and PRs that never enter GitHub's queue are not copied.
 
 1. The bridge polls GitHub's merge queue (read-only API) and sees each enqueue event.
-2. **Provenance gate, before anything is pushed.** The runners execute PR code, so only a
-   trusted PR is copied: its head branch is in `rusty_mill` itself (not a fork) **and** its
+2. **Provenance gate, before anything is pushed (a prerequisite, not yet implemented).** The
+   runners execute PR code, so only a trusted PR may be copied: its head branch is in `rusty_mill` itself (not a fork) **and** its
    author is on the trusted list. The list (Nano, `dottiusmaximus`, his agents' GitHub Apps)
    lives in a file in the bridge user's home on Hive, never in the repository, so the PR
-   under test cannot edit it. Every check reads GitHub's own fields; a missing author or
-   fork flag is **unverifiable** and fails closed. A new head SHA is a new attempt and is
+   under test cannot edit it. Every check reads GitHub's own fields for the exact queued
+   head SHA; a missing author or fork flag is **unverifiable** and fails closed. A new head SHA is a new attempt and is
    checked again. An API error stops the pass and is retried, never treated as a pass.
 3. A trusted entry is pushed to Forgejo at that moment and enqueued on the shadow queue,
    so arrival times and order match GitHub's.
@@ -106,8 +106,22 @@ PR that re-enters the queue on the same head is a new pair. Drafts and PRs that 
 5. A pair counts toward the comparison only when both sides tested the same PR, head and
    base SHA. Mismatched pairs are counted and reported, not compared.
 
-**Excluded and unverifiable entries.** An untrusted or unverifiable enqueue is never
-copied and never runs on Hive. It still gets an attempt record (outcome `excluded`, with a
+**Pilot status: blocked on two prerequisites.** The rule above is a requirement, not a
+deployed gate, and the runbook cannot be executed as written until both land:
+
+- [PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110), the bridge, is merged and
+  verifies same-repository and trusted-author against the exact queued head SHA, failing
+  closed on untrusted or unverifiable input, missing fields and API errors. Its open review
+  findings (publication destination confinement, recovery of an already-created shadow PR,
+  refreshing the mirrored `main` on its own) are part of that.
+- A reporting change lets `forgejo_pilot_compare.py` accept `excluded` records (it rejects
+  them today) and keep their reasons. It is a follow-up PR, not yet opened.
+
+Until both are merged, no bridge is installed on Hive, no timer runs and no PR is enqueued.
+
+**Excluded and unverifiable entries (accounting pending the reporting change).** When the
+gate exists, an untrusted or unverifiable enqueue is never copied and never runs on Hive.
+It still gets an attempt record (outcome `excluded`, with a
 reason: `fork`, `author`, or `unverifiable`) and stays in GitHub's attempts, so it counts
 against the 80% pairing coverage below, and the report lists exclusions by reason. If
 exclusions leave coverage under 80% the pilot reports NO DATA, not a pass. The container
@@ -130,7 +144,8 @@ below, which a VM would need in some form too); and it leaves Hive in one piece 
 service users, one volume, one binary, one guard unit).
 
 **Move to a VM instead if** the runners ever run PRs from outside Nano's own agents (the
-provenance gate in the cohort procedure is what prevents that today), hold
+provenance gate in the cohort procedure is what prevents that once implemented; until
+then the pilot does not run), hold
 any secret, or a job is seen escaping its container. Only the runner section of the setup
 changes; the Forgejo server and its data stay.
 

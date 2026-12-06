@@ -7,6 +7,12 @@ host, so nothing below touches Nano's own user, home or sign-ins.
 
 Steps 1 to 18 were run on Hive on 2026-12-04 and this page records what worked, including
 the corrections that run needed. Steps 19 and 20 (the bridge credential) ran 2026-12-04.
+
+**Blocked: do not install the bridge or enqueue any PR on Hive yet.** Steps 1 to 20 only
+provision the host, the server, the runners and the bridge credentials. The pilot may not
+run until the provenance gate is implemented and the report accepts `excluded` records; see
+"Pilot status" in the [design note](forgejo-pilot.md) and
+[PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110).
 Hive's reserved LAN address is `192.168.10.174`; it appears in the base URL, so a DHCP
 reservation is required. Hive is not on the tailnet, so Nano reaches the web UI over an
 SSH tunnel.
