@@ -266,6 +266,76 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         )
         self.assertEqual(scoped, {"mode": "scoped", "base": "1" * 40})
 
+    @unittest.skipUnless(shutil.which("git"), "git is required for checkout fixtures")
+    def test_pr_checkout_scope_follows_proven_merge_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args: str) -> str:
+                return subprocess.check_output(
+                    ["git", *args], cwd=repo, text=True, stderr=subprocess.PIPE
+                ).strip()
+
+            def commit(path: str, contents: str, label: str) -> str:
+                (repo / path).write_text(contents, encoding="utf-8")
+                git("add", path)
+                git("commit", "-m", label)
+                return git("rev-parse", "HEAD")
+
+            git("init", "--initial-branch=main")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "CI fixture")
+            event_base = commit("Cargo.toml", "[workspace]\n", "old main")
+            git("branch", "docs")
+            git("branch", "code")
+            actual_base = commit("Cargo.toml", "[workspace]\nresolver = '2'\n", "new main")
+            git("switch", "docs")
+            pr_head = commit("design.md", "Docs only\n", "docs change")
+            git("switch", "-c", "synthetic", "main")
+            git("merge", "--no-ff", "--no-edit", "docs")
+            merge_sha = git("rev-parse", "HEAD")
+
+            def plan(ref: str, sha: str, head: str, base: str) -> dict[str, str]:
+                output = subprocess.check_output(
+                    [sys.executable, str(PLANNER), "--event", "pull_request",
+                     "--pr-base", base, "--pr-head", head,
+                     "--checkout-ref", ref, "--checkout-sha", sha],
+                    cwd=repo, text=True,
+                )
+                return dict(line.split("=", 1) for line in output.splitlines())
+
+            ref = "refs/pull/2103/merge"
+            self.assertEqual(
+                plan(ref, merge_sha, pr_head, event_base),
+                {"mode": "scoped", "base": actual_base},
+            )
+            self.assertEqual(changed_paths_from_git(event_base, cwd=tmp), ["Cargo.toml", "design.md"])
+            self.assertEqual(changed_paths_from_git(actual_base, cwd=tmp), ["design.md"])
+            for inputs in (
+                ("refs/heads/docs", merge_sha, pr_head, event_base),
+                (ref, event_base, pr_head, event_base),
+                (ref, merge_sha, event_base, event_base),
+                (ref, merge_sha, pr_head, pr_head),
+                (ref, merge_sha, pr_head, "f" * 40),
+            ):
+                with self.subTest(inputs=inputs):
+                    self.assertEqual(plan(*inputs), {"mode": "full", "base": ""})
+            git("switch", "docs")
+            self.assertEqual(plan(ref, pr_head, pr_head, event_base)["mode"], "full")
+
+            # A real manifest change on the PR side must still be in scope.
+            git("switch", "code")
+            code_head = commit("Cargo.toml", "[workspace]\nresolver = '1'\n", "PR manifest change")
+            git("switch", "-c", "code-merge", "main")
+            git("merge", "--no-ff", "-s", "ours", "--no-commit", "code")
+            (repo / "Cargo.toml").write_text("[workspace]\nresolver = '1'\n", encoding="utf-8")
+            git("add", "Cargo.toml")
+            git("commit", "-m", "synthetic merge with manifest diff")
+            code_merge = git("rev-parse", "HEAD")
+            code_plan = plan(ref, code_merge, code_head, event_base)
+            self.assertEqual(code_plan, {"mode": "scoped", "base": actual_base})
+            self.assertIn("Cargo.toml", changed_paths_from_git(code_plan["base"], cwd=tmp))
+
     def test_global_fallback_entrypoint_covers_lock_and_toolchain_inputs(self) -> None:
         for path in (
             "rust-toolchain.toml",
