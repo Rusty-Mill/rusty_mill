@@ -11,6 +11,7 @@
 //! callable is worse than one that was never hidden.
 
 pub mod call_log;
+mod call_logs;
 mod federation;
 mod gate;
 mod glob;
@@ -26,6 +27,7 @@ mod span;
 mod target;
 mod transform;
 
+pub use call_logs::{CallLogs, CallLogsError, MAX_ID, ROUTE_FILE, Unlogged, valid_id};
 pub use federation::{Federation, FederationError, TokenClaims};
 pub use gate::{Authorization, GateError, TargetFilter};
 pub use guardrails::{
@@ -35,7 +37,7 @@ pub use guardrails::{
 };
 pub use header_override::HeaderOverride;
 pub use identity::{Identity, IdentityError};
-pub use lens_policy::{LensPolicies, LensPolicyError, policy_digest};
+pub use lens_policy::{LensDeny, LensPolicies, LensPolicyError, policy_digest};
 pub use naming::{Resolution, ToolNamer};
 pub use rules::{Call, RuleError, RuleSet, Subject};
 pub use skills::{
