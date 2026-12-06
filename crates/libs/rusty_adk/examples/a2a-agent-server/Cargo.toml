@@ -15,4 +15,3 @@ rusty-adk = { path = "../../crates/rusty-adk", features = ["a2a"] }
 adk-a2a.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["full"] }
-axum.workspace = true

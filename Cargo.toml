@@ -836,7 +836,6 @@ rusty_hyper = { path = "crates/libs/net/rusty_hyper" }
 rusty_mcp_middleware = { path = "crates/libs/protocol/rusty_mcp_middleware", default-features = false }
 rusty-mcp-client = { path = "crates/libs/protocol/rusty_mcp/crates/rusty-mcp-client" }
 rmcp = { version = "3.9", default-features = false }
-axum = { version = "0.8", features = ["json"] }
 tower = "0.5"
 prometheus = { version = "0.13", default-features = false }
 wiremock = "0.6"

@@ -1,21 +1,17 @@
 //! Exposes an [`Engine`] over HTTP using the A2A HTTP+JSON/REST protocol
 //! binding (spec Section 11), as an additional binding alongside the
 //! JSON-RPC one in [`super::router`]. Both can be mounted on the same
-//! `axum::Router` and served from a single port; declare both interfaces
+//! `rusty_axum::Router` and served from a single port; declare both interfaces
 //! in your `AgentCard` (see [`crate::types::AgentInterface::http_json`]).
 //!
 //! Unlike the JSON-RPC binding, REST responses use real HTTP status codes
 //! and the [`google.rpc.Status`](https://github.com/googleapis/googleapis/blob/master/google/rpc/status.proto)
 //! JSON shape for errors (spec Section 11.6).
 //!
-//! Prior to axum 0.8 (`matchit` 0.7), the router treated `:` as "start of
-//! a named parameter" *anywhere* it appeared in a route pattern string,
-//! not only at the start of a segment - so `/message:send` couldn't be
-//! registered as a literal route. `matchit` 0.8 (path params now written
-//! `{param}` instead of `:param`) relaxed that, but the message and
-//! per-task-action endpoints below still capture the whole segment with
-//! an ordinary named param and split on `:` inside the handler, kept
-//! unchanged for consistency with every other dynamic-segment route here.
+//! The message and per-task-action endpoints (`/message:send`,
+//! `/tasks/{id}:cancel`) capture the whole path segment with an ordinary
+//! `{param}` and split on `:` inside the handler: the router matches whole
+//! segments only, and refuses a static segment that starts with `:`.
 //!
 //! Every route is registered twice: once as-is, and once again nested
 //! under a `/{tenant}` path prefix (the proto's `additional_bindings`,
@@ -32,23 +28,21 @@
 //!
 //! Each pair of routes (bare and `/{tenant}`-prefixed) shares one `_impl`
 //! function taking an explicit `tenant: Option<String>` - the two thin
-//! `axum` handlers differ only in how many path segments they capture and
+//! handlers differ only in how many path segments they capture and
 //! whether they pass `Some(tenant)` from the path.
 
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request, State};
-use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use futures_core::Stream;
 use futures_util::StreamExt;
+use rusty_axum::extract::Rejection;
+use rusty_axum::response::sse::{Event, KeepAlive, Sse};
+use rusty_axum::routing::{get, post};
+use rusty_axum::{
+    FromRequest, HeaderMap, IntoResponse, Json, Path, Query, Request, Response, Router, State, StatusCode,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -104,13 +98,13 @@ pub(crate) fn build_rest_router(engine: Arc<Engine>) -> Router {
 
 fn a2a_json<T: serde::Serialize>(status: StatusCode, value: &T) -> Response {
     let body = serde_json::to_vec(value).unwrap_or_default();
-    (status, [(axum::http::header::CONTENT_TYPE, A2A_JSON)], body).into_response()
+    Response::new(status, body).with_header("content-type", A2A_JSON)
 }
 
 /// Maps an [`A2aError`] to the `google.rpc.Status` JSON shape (spec
 /// Section 11.6), with the real HTTP status code on the response.
 fn rest_error(err: A2aError) -> Response {
-    let status = StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(err.http_status());
     let reason = err.reason().unwrap_or_else(|| err.grpc_status_name());
     let body = json!({
         "error": {
@@ -138,27 +132,14 @@ const CACHE_CONTROL_VALUE: &str = "public, max-age=300";
 /// `304` - see [`super::router`]'s `agent_card_handler`, which does the
 /// same for the base Agent Card.
 fn rest_ok_cached<T: serde::Serialize>(value: &T, etag: &str, if_none_match: Option<&str>) -> Response {
-    if if_none_match == Some(etag) {
-        return (
-            StatusCode::NOT_MODIFIED,
-            [
-                (axum::http::header::ETAG, etag.to_string()),
-                (axum::http::header::CACHE_CONTROL, CACHE_CONTROL_VALUE.to_string()),
-            ],
-        )
-            .into_response();
-    }
-    let body = serde_json::to_vec(value).unwrap_or_default();
-    (
-        StatusCode::OK,
-        [
-            (axum::http::header::CONTENT_TYPE, A2A_JSON.to_string()),
-            (axum::http::header::ETAG, etag.to_string()),
-            (axum::http::header::CACHE_CONTROL, CACHE_CONTROL_VALUE.to_string()),
-        ],
-        body,
-    )
-        .into_response()
+    let response = if if_none_match == Some(etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        rest_ok(value)
+    };
+    response
+        .with_header("etag", etag)
+        .with_header("cache-control", CACHE_CONTROL_VALUE)
 }
 
 /// Validates the `A2A-Version` header (spec Section 3.2.6 / 3.6.2), then
@@ -167,31 +148,23 @@ fn rest_ok_cached<T: serde::Serialize>(value: &T, etag: &str, if_none_match: Opt
 /// credentials for `AgentCard.securitySchemes` from `headers` (and
 /// `query`, where the route has a meaningful query string) and enforces
 /// `AgentCard.securityRequirements` (spec Section 4.5) against them.
-/// Returns an error [`Response`] (boxed: `clippy::result_large_err` --
-/// `axum::http::Response<axum::body::Body>` is well past the lint's size
-/// threshold) ready to `return *err` on failure.
+/// Returns an error [`Response`] (boxed: `clippy::result_large_err`)
+/// ready to `return *err` on failure.
 async fn require_auth(
     engine: &Engine,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
 ) -> Result<Option<AuthContext>, Box<Response>> {
-    check_version(headers.get("A2A-Version").and_then(|v| v.to_str().ok()))
-        .map_err(|e| Box::new(rest_error(e)))?;
+    check_version(headers.get("A2A-Version")).map_err(|e| Box::new(rest_error(e)))?;
 
-    let declared_extensions =
-        parse_extensions_header(headers.get("A2A-Extensions").and_then(|v| v.to_str().ok()));
+    let declared_extensions = parse_extensions_header(headers.get("A2A-Extensions"));
     engine
         .check_required_extensions(&declared_extensions)
         .map_err(|e| Box::new(rest_error(e)))?;
 
     let credentials = extract_credentials(
         &engine.card().security_schemes,
-        |name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        },
+        |name| headers.get(name).map(str::to_string),
         Some(query),
         engine.mtls_header(),
     );
@@ -201,61 +174,48 @@ async fn require_auth(
         .map_err(|e| Box::new(rest_error(e)))
 }
 
-/// Like [`axum::Json`], but a rejection (malformed JSON, or JSON that
-/// doesn't match `T`'s shape) is reported through [`rest_error`] - the
-/// `google.rpc.Status` JSON shape (spec Section 11.6) - instead of
-/// `axum`'s own plain-text rejection response, which every other error
-/// this binding can produce is deliberately *not* shaped like.
+/// Like [`Json`], but a rejection (malformed JSON, JSON that doesn't
+/// match `T`'s shape, or a non-JSON `Content-Type`) is reported through
+/// [`rest_error`] - the `google.rpc.Status` JSON shape (spec Section
+/// 11.6) - instead of the router's own plain-text rejection response,
+/// which every other error this binding can produce is deliberately
+/// *not* shaped like.
 struct A2aJson<T>(T);
 
-impl<T, S> FromRequest<S> for A2aJson<T>
-where
-    T: serde::de::DeserializeOwned,
-    S: Send + Sync,
-{
+impl<T: serde::de::DeserializeOwned, S> FromRequest<S> for A2aJson<T> {
     type Rejection = Response;
 
-    async fn from_request(req: Request, state: &S) -> std::result::Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(req, state).await {
-            Ok(Json(value)) => Ok(A2aJson(value)),
-            Err(rejection) => Err(rest_error(json_rejection_to_a2a(rejection))),
-        }
+    fn from_request(req: &mut Request, state: &S) -> std::result::Result<Self, Response> {
+        Json::<T>::from_request(req, state)
+            .map(|Json(value)| A2aJson(value))
+            .map_err(rejection_to_rest)
     }
 }
 
-fn json_rejection_to_a2a(rejection: JsonRejection) -> A2aError {
-    A2aError::InvalidParams(rejection.body_text())
-}
-
-/// Like [`axum::extract::Query`], but a rejection (a query parameter that
-/// doesn't parse into `T`'s shape, e.g. `pageSize=notanumber`) is reported
-/// through [`rest_error`] instead of `axum`'s own plain-text rejection
+/// Like [`Query`], but a rejection (a query parameter that doesn't parse
+/// into `T`'s shape, e.g. `pageSize=notanumber`) is reported through
+/// [`rest_error`] instead of the router's own plain-text rejection
 /// response - see [`A2aJson`].
 struct A2aQuery<T>(T);
 
-impl<T, S> FromRequestParts<S> for A2aQuery<T>
-where
-    T: serde::de::DeserializeOwned,
-    S: Send + Sync,
-{
+impl<T: serde::de::DeserializeOwned, S> FromRequest<S> for A2aQuery<T> {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, state: &S) -> std::result::Result<Self, Self::Rejection> {
-        match Query::<T>::from_request_parts(parts, state).await {
-            Ok(Query(value)) => Ok(A2aQuery(value)),
-            Err(rejection) => Err(rest_error(query_rejection_to_a2a(rejection))),
-        }
+    fn from_request(req: &mut Request, state: &S) -> std::result::Result<Self, Response> {
+        Query::<T>::from_request(req, state)
+            .map(|Query(value)| A2aQuery(value))
+            .map_err(rejection_to_rest)
     }
 }
 
-fn query_rejection_to_a2a(rejection: QueryRejection) -> A2aError {
-    A2aError::InvalidParams(rejection.body_text())
+fn rejection_to_rest(rejection: Rejection) -> Response {
+    rest_error(A2aError::InvalidParams(rejection.message().to_string()))
 }
 
 /// SSE for the REST binding carries the raw `StreamResponse` object
 /// directly in `data:` (no JSON-RPC envelope), per spec Section 11.7.
 fn sse_response(stream: Pin<Box<dyn Stream<Item = StreamResponse> + Send>>) -> Response {
-    let sse_stream = stream.map(|item| Event::default().json_data(item));
+    let sse_stream = stream.map(|item| Event::default().json_data(&item));
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -266,10 +226,7 @@ fn sse_response(stream: Pin<Box<dyn Stream<Item = StreamResponse> + Send>>) -> R
 /// manually by any other client) into the sequence number
 /// [`Engine::subscribe_to_task`] should replay events after.
 fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get("Last-Event-ID")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
+    headers.get("Last-Event-ID").and_then(|v| v.parse().ok())
 }
 
 /// Like [`sse_response`], but for the `:subscribe` action: each event's
@@ -278,7 +235,7 @@ fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
 /// `Last-Event-ID` and [`parse_last_event_id`] can resume the replay from
 /// exactly where it left off.
 fn sse_subscribe_response(stream: Pin<Box<dyn Stream<Item = (u64, StreamResponse)> + Send>>) -> Response {
-    let sse_stream = stream.map(|(seq, item)| Event::default().id(seq.to_string()).json_data(item));
+    let sse_stream = stream.map(|(seq, item)| Event::default().id(seq.to_string()).json_data(&item));
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
         .into_response()
@@ -738,33 +695,22 @@ async fn get_extended_agent_card_tenant(
 }
 
 async fn get_extended_agent_card_impl(engine: Arc<Engine>, headers: HeaderMap) -> Response {
-    if let Err(e) = check_version(headers.get("A2A-Version").and_then(|v| v.to_str().ok())) {
+    if let Err(e) = check_version(headers.get("A2A-Version")) {
         return rest_error(e);
     }
-    let declared_extensions =
-        parse_extensions_header(headers.get("A2A-Extensions").and_then(|v| v.to_str().ok()));
+    let declared_extensions = parse_extensions_header(headers.get("A2A-Extensions"));
     if let Err(e) = engine.check_required_extensions(&declared_extensions) {
         return rest_error(e);
     }
     let credentials = extract_credentials(
         &engine.card().security_schemes,
-        |name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        },
+        |name| headers.get(name).map(str::to_string),
         None,
         engine.mtls_header(),
     );
     match engine.get_extended_agent_card(&credentials).await {
         Ok(card) => match engine.extended_card_etag() {
-            Some(etag) => {
-                let if_none_match = headers
-                    .get(axum::http::header::IF_NONE_MATCH)
-                    .and_then(|v| v.to_str().ok());
-                rest_ok_cached(&card, etag, if_none_match)
-            }
+            Some(etag) => rest_ok_cached(&card, etag, headers.get("if-none-match")),
             None => rest_ok(&card),
         },
         Err(e) => rest_error(e),
