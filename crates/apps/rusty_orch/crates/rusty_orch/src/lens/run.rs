@@ -42,9 +42,7 @@ use orch_lens::config::Tools;
 use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
-use orch_lens::round::{
-    round, AskEnd, Board, Composing, Halt, Policies, Refusal, View, REFUSAL_CAP,
-};
+use orch_lens::round::{round, AskEnd, Board, Composing, Halt, Policies, Refusals, View};
 use orch_lens::schedule::{JobKey, State};
 use orch_lens::shadow::ShadowRow;
 use orch_lens::taint::Taints;
@@ -537,7 +535,7 @@ pub fn passes(
     let mut window: Option<Mark> = None;
     // Content refusals per provider, for the whole run like the breaker's
     // window (lel:596:refused-post-details).
-    let mut refusals: BTreeMap<AgentId, u32> = BTreeMap::new();
+    let mut refusals = Refusals::default();
     // Every view filled before the breaker's first mark, so no lens's
     // claims first appear mid-window as progress.
     for (id, seat) in seats.iter_mut() {
@@ -622,6 +620,7 @@ pub fn passes(
                 models,
                 seat.board(),
                 &mut *records.save,
+                &mut refusals,
             );
             // Rows before state: a job kept as done must have its row, and a
             // row saved for a job that then reruns is replaced by its key.
@@ -674,8 +673,7 @@ pub fn passes(
                     r.key.lens, r.key.claim, r.key.slot, r.provider, r.error
                 );
             }
-            let capped = count_refusals(&mut refusals, &report.refused);
-            if let Some(h) = report.halt.or(capped) {
+            if let Some(h) = report.halt {
                 if let Halt::Task(stop) = &h {
                     if let Some(reason) = ceiling_reason(*stop) {
                         let calls = metering.meter.calls(metering.task);
@@ -690,24 +688,6 @@ pub fn passes(
         }
     }
     Ok(Ended::MaxPasses)
-}
-
-/// Add a round's content refusals to the run's per-provider counts; the
-/// first provider to reach [`REFUSAL_CAP`] halts the run.
-fn count_refusals(counts: &mut BTreeMap<AgentId, u32>, refused: &[Refusal]) -> Option<Halt> {
-    let mut halt = None;
-    for r in refused {
-        let n = counts.entry(r.provider).or_default();
-        *n += 1;
-        if *n >= REFUSAL_CAP && halt.is_none() {
-            halt = Some(Halt::Refused {
-                provider: r.provider,
-                refusals: *n,
-                last: r.error.clone(),
-            });
-        }
-    }
-    halt
 }
 
 /// The command's result: the log on a clean end (quiet, the pass cap, a
@@ -2678,7 +2658,7 @@ mod tests {
             Halt::NoPrefix("operator".to_owned()),
             Halt::Refused {
                 provider: AgentId::new("local-high").expect("id"),
-                refusals: REFUSAL_CAP,
+                refusals: orch_lens::round::REFUSAL_CAP,
                 last: "post: RefUnresolved: msg:0".to_owned(),
             },
         ] {
@@ -2686,37 +2666,6 @@ mod tests {
             assert!(err.starts_with("log\n"), "the log is kept: {err}");
             assert!(err.contains(&format!("{h:?}")), "{err}");
         }
-    }
-
-    fn refusal(provider: &str) -> Refusal {
-        Refusal {
-            key: orch_lens::schedule::JobKey {
-                lens: "architect".to_owned(),
-                claim: rusty_bbp::MsgId(1),
-                slot: orch_lens::schedule::Slot::Rebel,
-            },
-            provider: AgentId::new(provider).expect("id"),
-            code: rusty_bbp::Code::RefUnresolved,
-            error: "post: RefUnresolved: msg:0".to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_provider_halts_the_run_at_its_refusal_cap() {
-        let mut counts = BTreeMap::new();
-        let below: Vec<Refusal> = (1..REFUSAL_CAP).map(|_| refusal("local-high")).collect();
-        assert_eq!(count_refusals(&mut counts, &below), None);
-        assert_eq!(
-            count_refusals(&mut counts, &[refusal("local")]),
-            None,
-            "counted per provider"
-        );
-        let halt = count_refusals(&mut counts, &[refusal("local-high")]);
-        assert!(
-            matches!(&halt, Some(Halt::Refused { provider, refusals, .. })
-                if provider.as_str() == "local-high" && *refusals == REFUSAL_CAP),
-            "{halt:?}"
-        );
     }
 
     fn argv(s: &str) -> Vec<String> {

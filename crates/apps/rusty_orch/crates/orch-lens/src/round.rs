@@ -15,8 +15,9 @@
 //!   experiment stop only drops that job: free providers go on.
 //! - A post the board refused for its own content, with nothing landed, is
 //!   the provider's failure, not the runner's (lel:596:refused-post-fails-job):
-//!   the job fails as a permanent provider error and the round goes on. The
-//!   shell caps these per provider ([`REFUSAL_CAP`]).
+//!   the job fails as a permanent provider error and the round goes on,
+//!   until one provider reaches [`REFUSAL_CAP`] in the run ([`Refusals`]):
+//!   that refusal ends the round at once, before any later job.
 //! - A proposal slot that no cleared provider can serve is settled.
 //! - The run [`Policy`] picks which scheduled jobs run, and in what order;
 //!   a shadow policy's pick for the same jobs is reported, not run (#596).
@@ -88,6 +89,27 @@ impl PostError {
 /// Refusals one provider may cause in a run before the shell halts it
 /// (lel:596:refused-post-details). Frozen with the D307 weights for Phase B.
 pub const REFUSAL_CAP: u32 = 3;
+
+/// Content refusals per provider over a whole run: the shell keeps one for
+/// the run and passes it to every round, so the cap holds mid-round
+/// (lel:596:refused-post-details). In memory only: a resumed run starts
+/// from zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusals(BTreeMap<AgentId, u32>);
+
+impl Refusals {
+    /// Count one refusal by `provider`: the halt once it reaches
+    /// [`REFUSAL_CAP`].
+    fn count(&mut self, r: &Refusal) -> Option<Halt> {
+        let n = self.0.entry(r.provider).or_default();
+        *n += 1;
+        (*n >= REFUSAL_CAP).then(|| Halt::Refused {
+            provider: r.provider,
+            refusals: *n,
+            last: r.error.clone(),
+        })
+    }
+}
 
 /// A rejection caused by what the model wrote, not by the board, the
 /// runner's credential or the task's state (lel:596:refused-post-details).
@@ -201,7 +223,7 @@ pub struct Report {
     /// Asks that made a call, in order (lel:596:ask-slot).
     pub asks: Vec<AskEnd>,
     /// Posts the board refused for their content: the job failed and the
-    /// round went on. The shell counts them per provider ([`REFUSAL_CAP`]).
+    /// round went on, unless it was the provider's [`REFUSAL_CAP`]th.
     pub refused: Vec<Refusal>,
     pub halt: Option<Halt>,
 }
@@ -220,7 +242,7 @@ pub type Ahead<'a> = &'a mut dyn FnMut(&Review) -> Result<(), String>;
 
 /// Run one round over `view`, updating `state` and the meter in `ctx`.
 /// `policies.run` picks which scheduled jobs run; `policies.shadow`'s pick
-/// is only reported.
+/// is only reported. `refusals` is the run's count of content refusals.
 // Each argument is a distinct port or input; bundling them would only
 // rename the list.
 #[allow(clippy::too_many_arguments)]
@@ -233,6 +255,7 @@ pub fn round(
     models: &mut dyn Models,
     board: &mut dyn Board,
     ahead: Ahead<'_>,
+    refusals: &mut Refusals,
 ) -> Report {
     let Ctx {
         task,
@@ -330,16 +353,19 @@ pub fn round(
             refused,
             ..
         } = settled;
-        out.refused
-            .extend(refused.map(|(provider, code, error)| Refusal {
-                key: job.key.clone(),
-                provider,
-                code,
-                error,
-            }));
+        let refusal = refused.map(|(provider, code, error)| Refusal {
+            key: job.key.clone(),
+            provider,
+            code,
+            error,
+        });
+        let capped = refusal.as_ref().and_then(|r| refusals.count(r));
+        out.refused.extend(refusal);
         out.taints.extend(landed.into_iter().map(|id| (id, class)));
         out.reviews.extend(row);
-        let halt = halted.or_else(|| called.unsaved.clone().map(Halt::Unsaved));
+        let halt = halted
+            .or_else(|| called.unsaved.clone().map(Halt::Unsaved))
+            .or(capped);
         out.ran.push((job.key.clone(), called.end));
         if halt.is_some() {
             out.halt = halt;
@@ -714,6 +740,8 @@ mod tests {
         lost: bool,
         /// Refuse every post with this BBP code, nothing landed.
         code: Option<Code>,
+        /// The run's refusals before this round.
+        refusals: Refusals,
     }
 
     impl Board for Posted {
@@ -828,6 +856,7 @@ mod tests {
             save: &mut |_| Ok(()),
         };
         let fails = board.ahead_fails;
+        let mut board_refusals = std::mem::take(&mut board.refusals);
         let mut ahead = Vec::new();
         let mut save_ahead = |r: &Review| {
             if fails {
@@ -845,6 +874,7 @@ mod tests {
             &mut echo,
             &mut board,
             &mut save_ahead,
+            &mut board_refusals,
         );
         Out {
             report,
@@ -898,6 +928,7 @@ mod tests {
             &mut Echo::new(Ok(vec![counter(7)])),
             &mut board,
             &mut |_| Ok(()),
+            &mut Refusals::default(),
         );
         assert_eq!(report.halt, None);
         // Posts land as 100, 101, ... in the board's order; operator's first
@@ -1649,5 +1680,51 @@ mod tests {
         assert_eq!(out.report.asks.len(), 1, "kept, so not asked of it again");
         assert!(!out.report.asks[0].answered);
         assert!(out.report.asks[0].posts.is_empty());
+    }
+
+    #[test]
+    fn a_providers_capth_refusal_ends_the_round_before_any_later_job() {
+        let first = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            Posted::default(),
+        );
+        assert!(first.report.ran.len() > 1, "the round has later jobs");
+        let provider = first.report.ran[0].0.clone();
+        let mut prior = Refusals::default();
+        let r = Refusal {
+            key: provider,
+            provider: match &first.report.ran[0].1 {
+                End::Answered { provider, .. } => *provider,
+                other => panic!("answered first: {other:?}"),
+            },
+            code: Code::RefUnresolved,
+            error: "earlier".to_owned(),
+        };
+        for _ in 1..REFUSAL_CAP {
+            assert_eq!(prior.count(&r), None);
+        }
+        let board = Posted {
+            code: Some(Code::RefUnresolved),
+            refusals: prior,
+            ..Posted::default()
+        };
+        let out = go(
+            &[plain(7)],
+            State::default(),
+            400,
+            Echo::new(Ok(vec![counter(7)])),
+            board,
+        );
+        assert!(
+            matches!(&out.report.halt, Some(Halt::Refused { provider, refusals, .. })
+                if *provider == r.provider && *refusals == REFUSAL_CAP),
+            "{:?}",
+            out.report.halt
+        );
+        assert_eq!(out.report.ran.len(), 1, "no later job was called");
+        assert_eq!(out.report.refused.len(), 1);
     }
 }
