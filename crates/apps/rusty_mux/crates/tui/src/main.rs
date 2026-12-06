@@ -145,6 +145,7 @@ mod client {
     use rusty_mux_tui::floats;
     use rusty_mux_tui::follow::Follow;
     use rusty_mux_tui::keys::{Action, Dir, Keys};
+    use rusty_mux_tui::pair::{self, Pair, Settings, Step as PairStep};
     use rusty_mux_tui::predict::{Gate, Overlay, Predictor};
     use rusty_mux_tui::screen::{self, Frame, Passed, View};
     use rusty_mux_tui::{Conn, NoWin32Input, RESTORE, create_private, modes, pass};
@@ -1063,6 +1064,8 @@ mod client {
             browsing: false,
             finding: None,
             exploring: None,
+            pairing: None,
+            pair_env: |name| std::env::var(name).ok(),
             split: None,
             arriving: None,
             cards: shape.cards.into_iter().collect(),
@@ -1728,6 +1731,10 @@ mod client {
         finding: Option<Find>,
         /// The workspace tree is open over the focused block.
         exploring: Option<Exploring>,
+        /// The pairing overlay is open over the focused block (C57).
+        pairing: Option<Pair>,
+        /// Reads the environment for the pairing settings; a test swaps it.
+        pair_env: fn(&str) -> Option<String>,
         /// The pending split, whose new block takes the focus.
         split: Option<u64>,
         /// The split's new block, until the layout shows it.
@@ -1886,6 +1893,7 @@ mod client {
                 Input::Keys(bytes) if bytes.is_empty() => self.end_of_input(),
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
+                Input::Keys(bytes) if self.pairing.is_some() => self.paired(&bytes),
                 Input::Keys(bytes) => {
                     for action in self.keys.feed(&bytes) {
                         self.typed(action);
@@ -2597,10 +2605,14 @@ mod client {
             if let (Some(_), Action::Input(data)) = (&self.exploring, &action) {
                 return self.explored(data);
             }
+            // So are keys batched after the pairing overlay's own shortcut.
+            if let (Some(_), Action::Input(data)) = (&self.pairing, &action) {
+                return self.paired(data);
+            }
             if self.browsing
                 && !matches!(
                     action,
-                    Action::Prompt { .. } | Action::Find | Action::Explorer
+                    Action::Prompt { .. } | Action::Find | Action::Explorer | Action::Pair
                 )
             {
                 self.live();
@@ -2609,6 +2621,7 @@ mod client {
                 Action::Prompt { next } => self.prompt(next),
                 Action::Find => self.find(),
                 Action::Explorer => self.explore(),
+                Action::Pair => self.pair(),
                 Action::Rerun => self.rerun(),
                 Action::Input(data) => {
                     if let Some(pane) = self.panes.get_mut(&focus) {
@@ -2698,6 +2711,46 @@ mod client {
             self.browsing = self.grid(focus).is_some_and(|grid| grid.view_offset > 0);
             self.sync();
             self.draw();
+        }
+
+        /// Opens the pairing overlay over the focused block (C57). It makes
+        /// a token with ctl on this host, so it needs no lease and no call.
+        fn pair(&mut self) {
+            if self.pairing.is_some() || !self.shows(self.focus) {
+                return bell();
+            }
+            let settings = Settings::from_env(self.pair_env);
+            self.pairing = Some(Pair::open(&settings));
+            self.browsing = true;
+            self.sync();
+            self.draw();
+        }
+
+        /// Takes keyboard `bytes` for the pairing overlay; a confirmed
+        /// principal makes the token, which the overlay then shows once.
+        fn paired(&mut self, bytes: &[u8]) {
+            let (cols, rows) = self
+                .visible()
+                .iter()
+                .find(|(block, _)| *block == self.focus)
+                .map_or((0, 0), |(_, r)| {
+                    (usize::from(r.size.cols()), usize::from(r.size.rows()))
+                });
+            let Some(pair) = self.pairing.as_mut() else {
+                return self.live();
+            };
+            match pair.keys(bytes, cols, rows) {
+                PairStep::Leave => self.live(),
+                PairStep::Open => self.draw(),
+                PairStep::Mint(principal) => {
+                    let made = Settings::from_env(self.pair_env)
+                        .and_then(|settings| settings.mint(&principal));
+                    if let Some(pair) = self.pairing.as_mut() {
+                        pair.made(made);
+                    }
+                    self.draw();
+                }
+            }
         }
 
         /// Opens find on the focused block, over its history.
@@ -3089,6 +3142,7 @@ mod client {
         fn live(&mut self) {
             self.browsing = false;
             self.finding = None;
+            self.pairing = None;
             // A tree moved to another block of its card gives the focus back.
             let origin = self.exploring.take().map(|o| o.origin);
             if let Some(origin) = origin.filter(|o| *o != self.focus && self.panes.contains_key(o))
@@ -3528,6 +3582,7 @@ mod client {
                 self.exploring = None;
             }
             self.browsing = self.exploring.is_some()
+                || self.pairing.is_some()
                 || (self.browsing && self.grid(self.focus).is_some_and(|g| g.view_offset > 0));
             let shown = match visible.as_slice() {
                 [(only, _)] if !self.browsing && self.float_of(*only).is_none() => {
@@ -3748,6 +3803,18 @@ mod client {
             frame.panel(*rect, &explorer::render(explorer, cols, rows));
         }
 
+        /// The open pairing overlay, drawn over the focused block.
+        fn paint_pair(&self, frame: &mut Frame, visible: &[(BlockId, Rect)]) {
+            let Some(pair) = &self.pairing else {
+                return;
+            };
+            let Some((_, rect)) = visible.iter().find(|(block, _)| *block == self.focus) else {
+                return;
+            };
+            let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
+            frame.panel(*rect, &pair::render(pair, cols, rows));
+        }
+
         /// The open find bar's matches and prompt, drawn onto `frame`.
         fn paint_find(&self, frame: &mut Frame, visible: &[(BlockId, Rect)]) {
             let (Some(find), Some(grid)) = (&self.finding, self.grid(self.focus)) else {
@@ -3836,6 +3903,7 @@ mod client {
             let mut frame = screen::compose(self.area, &views, self.focus);
             self.paint_find(&mut frame, &visible);
             self.paint_explorer(&mut frame, &visible);
+            self.paint_pair(&mut frame, &visible);
             let mut bytes = screen::render(last.as_ref(), &frame);
             // With no frame before (the layout or focus changed), `render`
             // takes the cursor to have the terminal's own colour; one the
@@ -4298,6 +4366,8 @@ mod client {
                 browsing: false,
                 finding: None,
                 exploring: None,
+                pairing: None,
+                pair_env: |_| None,
                 split: None,
                 arriving: None,
                 cards: HashMap::new(),
@@ -5020,6 +5090,58 @@ mod client {
             app.act(Action::Explorer);
             assert!(app.exploring.is_none(), "no lease");
             assert!(workspace_calls(&sent(&far[1])).is_empty());
+        }
+
+        /// The pairing overlay takes its keys (none reach the program), asks
+        /// before it makes a token, shows the code, and a key drops it.
+        #[cfg(unix)]
+        #[test]
+        fn the_pairing_overlay_takes_its_keys_and_drops_the_token_on_close() {
+            use std::os::unix::fs::PermissionsExt;
+            fn ctl() -> std::path::PathBuf {
+                std::env::temp_dir().join(format!("rusty-mux-tuictl-{}", std::process::id()))
+            }
+            fn env(name: &str) -> Option<String> {
+                let dir = std::env::temp_dir();
+                match name {
+                    "RUSTY_MUX_PAIR_FILE" => Some(dir.join("pairing-tui").display().to_string()),
+                    "RUSTY_MUX_PAIR_ADDRESS" => Some("100.64.0.1:7000".into()),
+                    "RUSTY_MUX_CTL" => Some(ctl().display().to_string()),
+                    _ => None,
+                }
+            }
+            std::fs::write(
+                ctl(),
+                "#!/bin/sh\nprintf 'QR\\nrustymux://pair?t=0\\nvalid until 5, once, for me\\n'\n",
+            )
+            .expect("script");
+            std::fs::set_permissions(ctl(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            // Exec fails with "text file busy" while a fork elsewhere still
+            // holds the script's write descriptor; wait that out.
+            for _ in 0..200 {
+                match std::process::Command::new(ctl()).output() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    _ => break,
+                }
+            }
+            let (mut app, _inbox, far) = app(None);
+            app.pair_env = env;
+            // The shortcut and the principal in one read stay in the overlay.
+            app.take(Input::Keys(b"\x1dPts:carol@example.com\r".to_vec()));
+            assert!(app.pairing.is_some(), "opened and kept the typing");
+            assert!(typed_in(&sent(&far[1])).is_empty(), "nothing typed in");
+            assert!(
+                !app.pairing.as_ref().is_some_and(Pair::holds_token),
+                "asks first"
+            );
+            app.take(Input::Keys(b"y".to_vec()));
+            assert!(app.pairing.as_ref().is_some_and(Pair::holds_token), "made");
+            app.take(Input::Keys(b"q".to_vec()));
+            assert!(app.pairing.is_none(), "closed, token dropped");
+            assert!(typed_in(&sent(&far[1])).is_empty(), "nothing typed in");
+            let _ = std::fs::remove_file(ctl());
         }
 
         /// Keys read together with the command that opens the tree go to the

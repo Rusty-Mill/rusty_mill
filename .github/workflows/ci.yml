@@ -2027,6 +2027,10 @@ jobs:
           cargo test --locked -p orch-bbp --lib --no-run
           cargo test --locked -p rusty_orch --lib --no-run
           cargo test --locked -p orch-jail --test jail --no-run
+          # #1382 4b: the jailed toy agent through the real gateway, and its
+          # MCP fixture (an example, which `--test` alone does not build).
+          cargo test --locked -p lel_e2e --test jailed_agent --no-run
+          cargo build --locked -p lel_e2e --examples
           cargo test --locked -p rusty_bbp_host --test moderator_e2e --test rust_lld_profile --test claims_host --no-run
           cargo test --locked -p rusty_mill_board --test inbox_real_bbp --no-run
       - name: Confined execution, lifecycle and durable pause/adoption recovery
@@ -2058,6 +2062,8 @@ jobs:
           # #1412: lel-jail's own suite under lel-ci. With LEL_TEST_CGROUP set
           # a missing prerequisite fails a test instead of skipping it.
           cargo test --locked -p orch-jail --test jail
+          # #1382 4b: a jailed agent reaches its tools only through the gateway.
+          cargo test --locked -p lel_e2e --test jailed_agent
           python3 .github/scripts/orch_bbp_acceptance.py --output acceptance-results
       - name: Publish each mode's result
         if: always()
