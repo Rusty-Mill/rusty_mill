@@ -1169,7 +1169,7 @@ jobs:
       packages: read
     env:
       NATIVE_CI_IMAGE: ghcr.io/rusty-mill/rusty-mill-ci-native@sha256:2078c9a07f0f18b41965b265216f22a45a33b15bf103c792d89316b51cc98ab3
-      USE_NATIVE_CI_IMAGE: ${{ github.repository == 'Rusty-Mill/rusty_mill' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]')) }}
+      USE_NATIVE_CI_IMAGE: ${{ github.repository == 'Rusty-Mill/rusty_mill' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository)) }}
     defaults:
       run:
         working-directory: crates/apps/ai_env_manager/gui
@@ -1181,7 +1181,8 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      # Fork and Dependabot PRs retain the original package installation and checks.
+      # Same-repository Dependabot PRs use their read-only Actions token.
+      # External forks retain the original package installation and checks.
       - name: Install WebKitGTK (Tauri build dependencies)
         if: env.USE_NATIVE_CI_IMAGE != 'true'
         timeout-minutes: 10
@@ -1205,7 +1206,7 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker --config "$auth" login ghcr.io \
             --username "$GITHUB_ACTOR" --password-stdin
           docker --config "$auth" pull "$NATIVE_CI_IMAGE"
-      - name: Run GUI Clippy and tests (fork / Dependabot)
+      - name: Run GUI Clippy and tests (fork)
         if: env.USE_NATIVE_CI_IMAGE != 'true'
         run: bash ci-check.sh
       - name: Run GUI Clippy and tests (native CI image, no APT)
