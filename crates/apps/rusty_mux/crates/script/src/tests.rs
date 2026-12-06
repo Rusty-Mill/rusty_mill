@@ -499,3 +499,28 @@ fn bad_tables_overlaps_and_client_actions_are_problems() {
         ]
     );
 }
+
+fn hash_of(binds: &str) -> u64 {
+    let text = format!(r#"{{"binds": {binds}}}"#);
+    binds_hash(&parse(&text).expect("valid").binds)
+}
+
+#[test]
+fn the_binds_hash_changes_with_any_field_and_not_with_the_rest() {
+    let base = r#"[{"keys": "ctrl+r", "action": "client:focus-left"}]"#;
+    assert_eq!(hash_of(base), hash_of(base));
+    for other in [
+        r#"[{"keys": "ctrl+t", "action": "client:focus-left"}]"#,
+        r#"[{"keys": "ctrl+r", "action": "client:focus-right"}]"#,
+        r#"[{"keys": "ctrl+r", "keep": true, "table": "t", "action": "client:focus-left"}]"#,
+        "[]",
+    ] {
+        assert_ne!(hash_of(base), hash_of(other), "{other}");
+    }
+    // Config outside `binds` is not part of the keymap.
+    let text = r#"{"binds": [{"keys": "ctrl+r", "action": "client:focus-left"}], "server": {}}"#;
+    assert_eq!(
+        binds_hash(&parse(text).expect("valid").binds),
+        hash_of(base)
+    );
+}

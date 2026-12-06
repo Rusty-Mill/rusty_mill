@@ -148,6 +148,14 @@ pub enum Event {
     PortsChanged {
         block: BlockId,
     },
+    /// The server's key bindings changed (C43): a config reload left other
+    /// `binds` than the last. `hash` fingerprints them (`rusty_mux_script::binds_hash`)
+    /// and `count` is how many there are; the client reads them with its
+    /// own copy of the config. A client's own overrides are not part of it.
+    KeymapChanged {
+        hash: u64,
+        count: u32,
+    },
     /// The session's name changed to `name`.
     SessionRenamed {
         session: SessionId,

@@ -5648,6 +5648,8 @@ dependencies = [
  "orch-jail",
  "orch-token",
  "rusty_axum",
+ "rusty_bbp",
+ "rusty_bbp_host",
  "rusty_hyper",
  "rusty_libc",
  "rusty_mcp_client_native",
@@ -10871,8 +10873,11 @@ dependencies = [
 name = "rusty_mcp_client_native"
 version = "0.1.0"
 dependencies = [
- "axum",
+ "http",
+ "http-body",
  "rmcp",
+ "rusty_axum",
+ "rusty_axum_tokio",
  "rusty_base64",
  "rusty_json",
  "rusty_mcp_proto",
@@ -11063,6 +11068,7 @@ dependencies = [
  "rusty_term",
  "rusty_tokio",
  "rusty_uuid",
+ "rusty_win32",
 ]
 
 [[package]]
@@ -14619,8 +14625,6 @@ dependencies = [
 name = "ts-localapi"
 version = "0.0.1"
 dependencies = [
- "http-body-util",
- "hyper",
  "libc",
  "rusty_http",
  "rusty_log",

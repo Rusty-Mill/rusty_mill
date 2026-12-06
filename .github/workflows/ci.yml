@@ -397,6 +397,9 @@ jobs:
           mapfile -t event_plan < <(python3 .github/scripts/ci_plan.py \
             --event "${{ github.event_name }}" \
             --pr-base "${{ github.event.pull_request.base.sha }}" \
+            --pr-head "${{ github.event.pull_request.head.sha }}" \
+            --checkout-ref "${{ github.ref }}" \
+            --checkout-sha "${{ github.sha }}" \
             --push-before "${{ github.event.before }}" \
             --merge-base "${{ github.event.merge_group.base_sha }}")
           mode="${event_plan[0]#mode=}"
