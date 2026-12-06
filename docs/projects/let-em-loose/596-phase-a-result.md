@@ -34,3 +34,35 @@ The lens run ran on 2026-12-04 (UTC). The `lens shadow` report was read and this
 - With about 5 claims and a shadow width of 3, the policy has almost nothing to choose between. This run
   shows that the shadow path works end to end on a live pipeline. It does not measure divergence.
 - The p80 of 800 rests on a handful of values, so it is not yet a `min_value` candidate (Q89).
+
+## Run 2: `phase-a-3` (`sweep v1` brief), run and recorded 2026-12-06
+
+The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported it from Nano's terminal output on BaileyAi.
+
+| Field | Value |
+|---|---|
+| Host | BaileyAi, deploy main `334290cc3` (unchanged since run 1) |
+| Task | `phase-a-3`, `sweep v1` brief (11 acceptance lines), tree `/srv/lel/toy-a3` |
+| Flags | `lens run --max-passes 12 --shadow value:3` (policy `event`), `task_calls` 150 |
+| Run | `8ec19ab056689988ebbf38923ecdb941`, 16:05:09Z to about 16:22Z, 12 passes, `ended: MaxPasses`, exit 0 |
+| Calls | 29 attempts, all local: 15 answered and 14 failed, all on local-high: 11 HTTP 500 "peg-native format" (transient) and 3 non-JSON replies. Pass 2's second Propose was skipped with no cleared provider |
+| Spend | $0 |
+| Claims | 5 in all: seed Q (1), seed A (2, dropped at -8 by the lenses), fixture A2 (3, escalated irreversible), and lens candidates 6 (escalated `Stuck` at -2, budget spent) and 7 |
+| Board | `bbp verify` 68 lines, 0 unchained; 0 rejections |
+| AVC denials | not established: the read-back's AVC section is empty, but it searches only the last 10 minutes of a 17-minute run (open) |
+
+`rusty_orch lens shadow --task phase-a-3`:
+
+```json
+{"task":"phase-a-3","rounds":36,"differ":0,"reordered":8,"only_run":0,"only_shadow":0,"p50":600,"p80":800,"max":1200}
+```
+
+**Reading.**
+- Again, `value:3` would never have picked a different set of jobs. It would have reordered them in 8 of 36 rounds.
+- The bigger brief did not give the lenses more claims to choose between. Candidates come from the question's
+  three proposal slots (Propose(0), Propose(1), Rebel), and local-high's 500s cost one of them. So the open
+  claims stayed at about 4, against a shadow width of 3. Brief size is not what limits divergence here: a
+  shadow width at or above the open-claim count is.
+- The value distribution matches run 1 exactly (p50 600, p80 800, max 1200).
+- local-high failed 14 of its 24 calls (58%). Its 500 format error is now the main reliability problem with the
+  local providers.

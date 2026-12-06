@@ -338,6 +338,8 @@ Precise contracts used by this guide:
 | D365 | #1382 slice 5: Nano approves both witness carriers: gateway setting `lelPolicy.callLog` (fail closed) and host `finding` notes on a claim in claims mode, non-scoring; a mismatch posts as cited counter evidence | [stated] 2026-12-05 (1382) |
 | D366 | #1382 slice 5 PR A: `callLog` directory, per-token/per-session files, where each allow and deny is logged, reason codes, fail-closed behaviour, head file | [default] 2026-12-05 (1382) |
 | D367 | #1382 slice 5 PR B: addendum C-R13 and host action `Finding`; PR C posts the witness, PR D adds the overlay and exec-log digests | [default] 2026-12-05 (1382) |
+| D~lel:596:phase-a-one-more | #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze | [stated] 2026-12-06 (596) |
+| D~lel:596:phase-a-run-2-brief | #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150 | [default] 2026-12-06 (596) |
 
 ## D1. Lenses, not stages
 
@@ -3661,3 +3663,21 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_a79078fc71c843f2ae5367deac04b070
 **Key.** lel:1382:s5-host-finding
 **Source.** let-em-loose-expert, 2026-12-05, build spec for the #1382 slice 5 thread. D365, D101, D183; addendum C-R1, C-R4, C-R10, C-R12 and § Schema and API changes; `rusty_bbp` `command.rs` `HostAction`, `claims_engine.rs` `post`, `human_answer`, `host`, `engine.rs` `HOST`, `visible`, Command::Host dispatch; `rusty_bbp_host` `admin.rs`, `bin/bbp.rs`; 726-sandbox-design.md §9.6, §11.
+
+## D~lel:596:phase-a-one-more. #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze
+
+**Decision.** Phase A gets one more $0 shadow run on a real-size task (Q89 option a, narrowed from "one or two" to one). `min_value` is not frozen at run 1's p80 of 800. Two questions stay open in Q89 until run 2 reports: whether run 2 then completes Phase A, and which runs the frozen `min_value` and D307 weights come from.
+**Why.** Run 1 (D361) was a toy with about 5 claims at shadow width 3, too small to show divergence or a representative value distribution.
+**Rejected.** Accepting run 1 and freezing `min_value` = 800 now.
+**Tag.** [stated] · remind-me: mem_579644bebf28412d9d5513afc9f5cf18
+**Key.** lel:596:phase-a-one-more
+**Source.** Nano, thread message `cmsg_014AqbZs58L565hMV2pFkCX5TCcKZU3swEkXP2Wb52CSDm` (2026-12-06T13:47:23Z): "One more", replying to agent message `cmsg_014AqbZs58L565hMV2pFkCX5JBBCrKGur894khVnrHrYhQ` ("one or two more $0 shadow runs on a real-size task", or "accept this run and freeze `min_value` at 800"). Partly answers Q89; builds on D361.
+
+## D~lel:596:phase-a-run-2-brief. #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150
+
+**Decision.** Run 2 does not use a Phase B intent. Its brief is a new `sweep v1`, written in the Phase B intent format and to its selection rules: a fuller #1166 `sweep`, with about 10 to 12 acceptance lines over the age rule, dry run, opt-in recursion, exclude globs, symlinks, exit codes, output format and the irreversible `--yes` delete, spread over several domains with mixed stakes. Everything else stays: the same `1166-smoke-run.sh` machinery (toy repo, roster, profiles under `/srv/lel/toy`), local-only, $0, `--policy event --shadow value:3`, and a new task id so `lens shadow` reports it on its own. The caps are `--max-passes 12` and `task_calls` 150. Its result is a new section in `596-phase-a-result.md` (D361).
+**Why.** The Phase B intents are the test set. Tuning `min_value` and the D307 weights on them breaks D36's pre-registration, and a lens run would also leave claims, memory and orch state about those intents before the paired runs. The holdouts themselves stay unmounted either way. A fuller `sweep` reuses machinery and a holdout that already run. Its irreversible action exercises the reversibility weight, and it should give well over 3 eligible claims. D141's 8 passes and 60 calls bound the #1166 run only. Any cap is $0 locally, and a bigger task should end Quiet rather than at a ceiling (Q82).
+**Rejected.** a) A Phase B intent such as `dedup-lite` or `vt-grid` (contaminates Phase B). b) Keeping 8 passes and 60 calls (run 1 already used 7 passes and 22 calls on about 5 claims).
+**Tag.** [default] · remind-me: mem_0bbab32bcd4a4188a5ce3c5f8effa9d1
+**Key.** lel:596:phase-a-run-2-brief
+**Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. `596-phase-b-intents.md` (selection rules, Holdouts); D36, D141, D307, D326, D361, D~lel:596:phase-a-one-more; OPEN_QUESTIONS Q82, Q89.
