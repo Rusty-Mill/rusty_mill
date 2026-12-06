@@ -66,13 +66,22 @@ systemctl --user daemon-reload
 `127.0.0.1:18412` with `claude-gateway.yaml`: one route, `POST /v1/messages`, forwarded to
 `https://api.anthropic.com` with the host CLI's login from `backendAuth.keyFile`, re-read when
 the refresher's CLI rewrites it (#1412, D335, D341, D362). It listens on
-loopback only: `--host 127.0.0.1` matters, because the binary's default is `0.0.0.0`. The route
-checks no caller credential, so any local process on the host can use the login through it.
+loopback only: `--host 127.0.0.1` matters, because the binary's default is `0.0.0.0`.
+
+**Callers.** The route's `jwtAuth` lets through only a builder token orch minted
+(726-sandbox-design §2: ES256, `iss` `lel-orch@<host>`, `aud` `lel-gateway`, short `exp`),
+checked against orch's public key in `~/.config/rusty-agent-gateway/lel-orch.jwks.json`. Any
+other request gets 401 before the login is used, and the caller's token never reaches Anthropic.
+A missing or bad JWKS stops the gateway starting. Limit: under `same_user` (D161) any unjailed
+process running as the login's user can read the signing key, and the credentials file itself;
+the check separates token holders from jailed processes without a token and from other users.
 
 | File | Installed to |
 |---|---|
 | `rusty-agent-gateway.service` | `~/.config/systemd/user/` |
-| `claude-gateway.yaml` | `~/.config/rusty-agent-gateway/claude.yaml`, with `@HOME@` replaced by `$HOME` |
+| `claude-gateway.yaml` | `~/.config/rusty-agent-gateway/claude.yaml`, with `@HOME@` and `@ISSUER@` filled in |
+| `lel-orch-signing-key.sh` | not installed; run once per key: orch's key in `~/.config/lel-orch/keys/`, its JWKS beside the config |
+| `lel-orch-signing-key.test.sh` | not installed; `bash lel-orch-signing-key.test.sh` |
 | `agentgateway` (built from a recorded `main` sha) | `~/.local/bin/agentgateway` |
 
 ## Install (on the host, as the login's user; no root)
@@ -84,8 +93,10 @@ git rev-parse HEAD                                   # record the main sha you b
 cargo build --release -p agentgateway
 install -m 0755 target/release/agentgateway ~/.local/bin/agentgateway
 cd crates/apps/rusty_agent_gateway/deploy
+bash lel-orch-signing-key.sh "orch-$(date +%Y%m%d)"    # waits for Nano's yes (726 §11 signing key)
 mkdir -p ~/.config/rusty-agent-gateway
-sed "s|@HOME@|$HOME|" claude-gateway.yaml >~/.config/rusty-agent-gateway/claude.yaml
+sed -e "s|@HOME@|$HOME|g" -e "s|@ISSUER@|lel-orch@$(uname -n)|" claude-gateway.yaml \
+    >~/.config/rusty-agent-gateway/claude.yaml
 ~/.local/bin/agentgateway --check --file ~/.config/rusty-agent-gateway/claude.yaml
 install -m 0644 rusty-agent-gateway.service ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -100,14 +111,18 @@ ss -ltn 'sport = :18412'                             # must show 127.0.0.1:18412
 journalctl --user -u rusty-agent-gateway --no-pager -n 20
 ```
 
-A client uses it with `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and a placeholder
-`ANTHROPIC_AUTH_TOKEN`, which the gateway replaces. The journal never holds the key.
+A builder uses it with `ANTHROPIC_BASE_URL=http://127.0.0.1:18412` and its orch token as
+`ANTHROPIC_AUTH_TOKEN`, which the gateway checks and then replaces with the login. A request
+without one gets 401. The journal never holds the key or the token.
+
+Rotating the signing key: run `lel-orch-signing-key.sh` with a new kid (the old entry stays),
+point orch at the new key, restart the gateway, and remove the old entry once its tokens expire.
 
 ## Remove
 
 ```sh
 systemctl --user disable --now rusty-agent-gateway.service
 rm ~/.config/systemd/user/rusty-agent-gateway.service ~/.local/bin/agentgateway
-rm -r ~/.config/rusty-agent-gateway
+rm -r ~/.config/rusty-agent-gateway ~/.config/lel-orch/keys
 systemctl --user daemon-reload
 ```

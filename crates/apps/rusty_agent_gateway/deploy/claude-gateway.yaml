@@ -1,7 +1,7 @@
 # rusty_agent_gateway config for builders on the host: one loopback route that forwards
 # Anthropic's native POST /v1/messages with the host Claude CLI's own login (#1412, D335, D341).
-# Installed to ~/.config/rusty-agent-gateway/claude.yaml with @HOME@ replaced by $HOME
-# (the key path must be absolute). The service binds it to 127.0.0.1 only.
+# Installed to ~/.config/rusty-agent-gateway/claude.yaml with @HOME@ replaced by $HOME (paths
+# must be absolute) and @ISSUER@ by lel-orch@$(uname -n). The service binds it to 127.0.0.1 only.
 binds:
   - port: 18412
     listeners:
@@ -11,6 +11,14 @@ binds:
               - path:
                   exact: /v1/messages
             policies:
+              # Only a builder token orch minted gets through (726-sandbox-design §2): any other
+              # caller gets 401 before the login is used. The JWKS holds orch's public key, made by
+              # lel-orch-signing-key.sh; a missing or bad file stops the gateway starting.
+              jwtAuth:
+                issuer: "@ISSUER@"
+                audiences: ["lel-gateway"]
+                jwks:
+                  file: "@HOME@/.config/rusty-agent-gateway/lel-orch.jwks.json"
               urlRewrite:
                 path:
                   full: /v1/messages
