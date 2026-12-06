@@ -1,0 +1,37 @@
+name: Native Linux Valgrind candidate
+# Draft-branch evidence only. Remove this workflow before landing the recipe.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/native-linux-valgrind-candidate.yml'
+      - '.github/ci/native-linux/**'
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: >-
+      github.repository == 'Rusty-Mill/rusty_mill' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'dottius/ci-native-image-valgrind'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build local candidate and smoke-test offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          context=$(mktemp -d)
+          trap 'rm -rf -- "$context"' EXIT
+          cp .github/ci/native-linux/Dockerfile "$context/"
+          cp .github/actions/setup-build-env/native-packages.txt "$context/"
+          docker build --pull --platform linux/amd64 \
+            --build-arg UBUNTU_DIGEST=sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486 \
+            --tag rusty-mill-native-valgrind-candidate "$context"
+          docker run --rm --network none -i rusty-mill-native-valgrind-candidate bash -s \
+            < .github/ci/native-linux/smoke.sh
