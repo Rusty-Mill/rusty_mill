@@ -6,7 +6,8 @@
 //! lens refusal is a deny line, ending the session writes the head file, a
 //! stateless call is refused and logged to `route.jsonl`, a session file
 //! that can't be created refuses the session, arguments never reach a line,
-//! and an untrustworthy directory stops startup.
+//! refusals before MCP (no token, a bad token) go to `route.jsonl` only, and
+//! an untrustworthy directory stops startup.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -21,8 +22,8 @@ use rusty_tokio::sync::CancellationToken;
 use serde_json::{Value, json};
 
 mod common;
-use common::mcp;
 use common::{free_port, yaml_path};
+use common::{http, mcp};
 
 const ISSUER: &str = "https://auth.example.com";
 const KID: &str = "call-log-test-key";
@@ -329,4 +330,62 @@ async fn an_untrustworthy_directory_stops_startup() {
     std::fs::write(broken.join("route.jsonl"), "not a chain\n").expect("write");
     let err = refused(broken).await;
     assert!(err.contains("call log broken"), "got: {err}");
+}
+
+#[rusty_tokio::test]
+async fn refusals_before_mcp_go_to_the_route_file_only() {
+    let gateway = Gateway::start().await;
+    let url = format!("http://127.0.0.1:{}/mcp", gateway.port);
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "sandbox_read", "arguments": { "path": "secret-arg" } }
+    });
+    let client = http::Client::new();
+    let refused = |r: http::Response| assert_eq!(r.status().as_u16(), 401);
+    refused(
+        client
+            .post(&url)
+            .header("Mcp-Session-Id", "spoofed")
+            .json(&body)
+            .send()
+            .await
+            .expect("sent"),
+    );
+    refused(
+        client
+            .post(&url)
+            .bearer_auth("not-a-jwt")
+            .json(&body)
+            .send()
+            .await
+            .expect("sent"),
+    );
+    // A list is not a call, so it is not logged.
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    refused(client.post(&url).json(&list).send().await.expect("sent"));
+
+    let route = std::fs::read_to_string(gateway.log.join("route.jsonl")).expect("route file");
+    assert!(
+        !route.contains("secret-arg"),
+        "arguments never reach a line"
+    );
+    let got: Vec<Value> = route
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("json"))
+        .collect();
+    let reasons: Vec<&str> = got.iter().filter_map(|l| l["reason"].as_str()).collect();
+    assert_eq!(reasons, ["no_token", "bad_token"], "{got:?}");
+    assert!(
+        got.iter()
+            .all(|l| l["session"].is_null() && l["jti"].is_null())
+    );
+    assert!(
+        !gateway.log.join("spoofed").exists()
+            && std::fs::read_dir(&gateway.log)
+                .expect("dir")
+                .filter_map(Result::ok)
+                .all(|e| e.file_name() == "route.jsonl"),
+        "nothing but the route file"
+    );
+    gateway.shutdown.cancel();
 }

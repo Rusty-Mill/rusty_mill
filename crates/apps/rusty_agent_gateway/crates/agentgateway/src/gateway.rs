@@ -25,7 +25,7 @@ use agentgateway_core::{
 };
 use agentgateway_llm::LlmBackend;
 use agentgateway_mcp::Override as McpOverride;
-use agentgateway_mcp::{Federation, TokenClaims};
+use agentgateway_mcp::{CallLogs, Federation, TokenClaims};
 use agentgateway_proxy::{Headers, HostProxy, Rewrite, Scheme};
 use agentgateway_tls::{Passthrough, TlsBinds, TlsTerminator};
 use bytes::Bytes;
@@ -362,6 +362,9 @@ struct RouteState {
     jwt: Option<JwtAuthenticator>,
     /// `lelPolicy.revoked`: checked after `jwt` lets a token through.
     revoked: Option<Arc<RevokedList>>,
+    /// `lelPolicy.callLog`: refusals made here, before MCP, go to its
+    /// `route.jsonl`.
+    call_log: Option<Arc<CallLogs>>,
     ext_authz: Option<ExtAuthz>,
     /// Budget for producing a response on this route.
     timeout: Option<Duration>,
@@ -466,6 +469,7 @@ impl Gateway {
             rate_limit: None,
             jwt: None,
             revoked: None,
+            call_log: None,
             ext_authz: None,
             timeout: None,
             response_headers: None,
@@ -729,6 +733,7 @@ impl Gateway {
                 rate_limit,
                 jwt,
                 revoked,
+                call_log,
                 ext_authz,
                 timeout,
                 response_headers,
@@ -858,6 +863,16 @@ impl Gateway {
                         if let Some(revoked) = &state.revoked
                             && let Err(rejection) = revoked.check(&token.claims)
                         {
+                            if let Some(logs) = &state.call_log {
+                                let reason =
+                                    crate::call_log::revocation_reason(&rejection, &claims.0);
+                                crate::call_log::refused(
+                                    logs,
+                                    request.body(),
+                                    Some(&claims.0),
+                                    reason,
+                                );
+                            }
                             return Ok(with_cors(reject(&rejection), cors_headers));
                         }
                         request.extensions_mut().insert(claims);
@@ -873,7 +888,17 @@ impl Gateway {
                         return Ok(with_cors(failed, cors_headers));
                     }
                 },
-                Err(rejection) => return Ok(with_cors(reject(&rejection), cors_headers)),
+                Err(rejection) => {
+                    if let Some(logs) = &state.call_log {
+                        // No `error` code means no token was presented at all.
+                        let reason = match rejection.error {
+                            None => "no_token",
+                            Some(_) => "bad_token",
+                        };
+                        crate::call_log::refused(logs, request.body(), None, reason);
+                    }
+                    return Ok(with_cors(reject(&rejection), cors_headers));
+                }
             }
         }
 
@@ -936,6 +961,10 @@ impl Gateway {
                     body,
                 } => {
                     rusty_log::info!(route = ?selection.route.name, %status, "external authorization denied");
+                    if let Some(logs) = &state.call_log {
+                        let claims = parts.extensions.get::<TokenClaims>().map(|c| &c.0);
+                        crate::call_log::refused(logs, &body, claims, "ext_authz");
+                    }
                     let mut response = status_bytes(status, Bytes::from(body));
                     response.headers_mut().extend(headers);
                     return Ok(with_cors(response, cors_headers));

@@ -81,8 +81,10 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
      session file with no head file is unsealed.
    - **Reasons.** `ok` (allow); denials `no_session`, `not_permitted` (`mcpAuthorization`),
      `unknown_tool`, `rules`, `no_lens`, `stale_policy`, `lens`, `not_exposed`, `guardrail`, `identity`.
-     HTTP-layer refusals (`no_token`, `bad_token`, `revoked`, `revocation_unavailable`, `no_jti`,
-     `ext_authz`) go to `route.jsonl` in a follow-up PR.
+     Refusals made before MCP go to `route.jsonl` only, with `session` null, one line per `tools/call`
+     in a JSON-RPC body (at most 64 per batch): `no_token`, `bad_token` (identity fields null, as the
+     token wasn't verified), `revoked`, `revocation_unavailable`, `no_jti`, `ext_authz` (identity from
+     the verified token). Other requests (`tools/list`, a body that isn't JSON-RPC) aren't logged.
    - **Fail closed.** An untrustworthy directory or a broken `route.jsonl` stops startup. An allow line
      is flushed before the call is forwarded; a session whose file can't be written is refused from
      then on, and a route whose `route.jsonl` can't be written refuses every call until restart.
