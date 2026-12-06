@@ -83,7 +83,7 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
     use std::time::{Duration, Instant};
 
     const LIMIT: Duration = Duration::from_millis(300);
-    let mut child = Command::new(program)
+    let mut child = crate::child_env::scrub(&mut Command::new(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

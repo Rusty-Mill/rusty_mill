@@ -209,10 +209,7 @@ binds:
                       stdio:
                         cmd: "{bbp}"
                         env:
-                          BBP_SESSION: "yes"
-                          BBP_DIR: "{store}"
-                          BBP_TASK: "{TASK}"
-                          BBP_PRINCIPAL: catalogue
+                          BBP_CATALOGUE: claims
                         session:
                           cmd: "{bbp}"
                           env:

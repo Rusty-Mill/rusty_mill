@@ -9,6 +9,12 @@ re-entering the queue on the same head is a new pair, never merged with an
 earlier one. A duplicate attempt id in one file is an error. A pair counts
 only when both sides tested the same PR, head and base.
 
+An attempt the bridge refused to copy (fork, untrusted author or unverifiable
+provenance) is an `excluded` GitHub record with a reason. It never runs on
+Hive, so it makes no pair and is not "GitHub only", but it stays among GitHub's
+attempts, so it counts against coverage, and the report lists exclusions by
+reason. `excluded` is refused in the Forgejo file.
+
 At least MIN_COVERAGE of GitHub's attempts must be paired. Every mark reports how many pairs were eligible and how many it used. A mark
 passes only when it used at least MIN_SAMPLES pairs and at least
 MIN_COVERAGE of the eligible ones, so entries that never started or never
@@ -48,6 +54,7 @@ class Outcome(Enum):
     WITHDRAWN = "withdrawn"
     SUPERSEDED = "superseded"
     UNFINISHED = "unfinished"
+    EXCLUDED = "excluded"
 
 
 QUEUE_WAIT_RATIO = 0.5
@@ -69,6 +76,7 @@ class Entry:
     outcome: Outcome
     failed_platform: str | None
     linux_check_seconds: float | None
+    reason: str | None = None  # why the bridge refused to copy it; only on `excluded`
 
     @property
     def wait_seconds(self) -> float | None:
@@ -78,7 +86,7 @@ class Entry:
 
     @property
     def terminal(self) -> bool:
-        return self.outcome is not Outcome.UNFINISHED
+        return self.outcome not in (Outcome.UNFINISHED, Outcome.EXCLUDED)
 
     @property
     def linux_ejected(self) -> bool:
@@ -97,6 +105,7 @@ class Pairing:
     mismatch: int
     github_only: int
     forgejo_only: int
+    excluded: dict[str, int]  # reason -> attempts never copied to Forgejo
 
 
 @dataclass(frozen=True)
@@ -128,6 +137,7 @@ def required_text(raw: dict[str, object], key: str) -> str:
 
 PLATFORMS = frozenset({"linux", "windows", "macos"})
 SHADOW_PLATFORMS = frozenset({"linux"})
+EXCLUSION_REASONS = frozenset({"fork", "author", "unverifiable"})
 REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -179,7 +189,25 @@ def platform_of(value: object, outcome: Outcome, allowed: frozenset[str]) -> str
     return str(value)
 
 
-def parse_entry(raw: dict[str, object], platforms: frozenset[str] = PLATFORMS) -> Entry:
+def exclusion(raw: dict[str, object], outcome: Outcome, allowed: bool) -> str | None:
+    """The reason on an `excluded` record; excluded attempts carry no measurements."""
+    reason = raw.get("reason")
+    if outcome is not Outcome.EXCLUDED:
+        if reason is not None:
+            raise ValueError("reason is only valid on an excluded attempt")
+        return None
+    if not allowed:
+        raise ValueError("excluded is only valid in the GitHub file")
+    if reason not in EXCLUSION_REASONS:
+        raise ValueError(f"excluded needs a reason in {sorted(EXCLUSION_REASONS)}, got {reason!r}")
+    for key in ("started_at", "failed_platform", "linux_check_seconds"):
+        if raw.get(key) is not None:
+            raise ValueError(f"an excluded attempt cannot carry {key}")
+    return str(reason)
+
+
+def parse_entry(raw: dict[str, object], platforms: frozenset[str] = PLATFORMS,
+                allow_excluded: bool = True) -> Entry:
     """Build an Entry from one JSON object; raise ValueError on a bad record.
 
     Only well-formed records enter the cohort: exact commit ids (so unknown
@@ -204,17 +232,19 @@ def parse_entry(raw: dict[str, object], platforms: frozenset[str] = PLATFORMS) -
             outcome=outcome,
             failed_platform=platform_of(raw.get("failed_platform"), outcome, platforms),
             linux_check_seconds=duration(raw.get("linux_check_seconds")),
+            reason=exclusion(raw, outcome, allow_excluded),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise ValueError(f"bad queue entry {raw!r}: {err}") from err
 
 
-def load(path: Path, platforms: frozenset[str] = PLATFORMS) -> list[Entry]:
+def load(path: Path, platforms: frozenset[str] = PLATFORMS, allow_excluded: bool = True) -> list[Entry]:
     """Read a JSON Lines file of entries; reject a repeated attempt id.
 
     `platforms` limits failure attribution: the Linux-only shadow passes
     SHADOW_PLATFORMS, so a Windows or macOS failure there is refused rather
-    than counted as a measured non-Linux ejection.
+    than counted as a measured non-Linux ejection. `allow_excluded` is False
+    for the Forgejo file: nothing excluded ever runs there.
     """
     entries: list[Entry] = []
     seen: set[str] = set()
@@ -222,7 +252,7 @@ def load(path: Path, platforms: frozenset[str] = PLATFORMS) -> list[Entry]:
         if not line.strip():
             continue
         try:
-            entry = parse_entry(json.loads(line), platforms)
+            entry = parse_entry(json.loads(line), platforms, allow_excluded)
         except (json.JSONDecodeError, ValueError) as err:
             raise ValueError(f"{path}:{number}: {err}") from err
         if entry.attempt in seen:
@@ -233,12 +263,22 @@ def load(path: Path, platforms: frozenset[str] = PLATFORMS) -> list[Entry]:
 
 
 def pair(github: list[Entry], forgejo: list[Entry]) -> Pairing:
-    """Match by attempt id; keep only pairs that tested the same PR, head and base."""
+    """Match by attempt id; keep only pairs that tested the same PR, head and base.
+
+    An excluded GitHub attempt makes no pair; one that nonetheless ran on
+    Forgejo means the bridge's gate failed, which is an error, not a statistic.
+    """
     by_attempt = {entry.attempt: entry for entry in forgejo}
     pairs: list[Pair] = []
     mismatch = 0
+    excluded: dict[str, int] = {}
     for gh_entry in github:
         fj_entry = by_attempt.get(gh_entry.attempt)
+        if gh_entry.outcome is Outcome.EXCLUDED:
+            if fj_entry is not None:
+                raise ValueError(f"excluded attempt {gh_entry.attempt!r} ran on Forgejo")
+            excluded[str(gh_entry.reason)] = excluded.get(str(gh_entry.reason), 0) + 1
+            continue
         if fj_entry is None:
             continue
         same = (fj_entry.pr, fj_entry.head_sha, fj_entry.base_sha) == (
@@ -247,12 +287,13 @@ def pair(github: list[Entry], forgejo: list[Entry]) -> Pairing:
             mismatch += 1
             continue
         pairs.append(Pair(gh_entry, fj_entry))
-    github_ids = {entry.attempt for entry in github}
+    copyable = {e.attempt for e in github if e.outcome is not Outcome.EXCLUDED}
     return Pairing(
         pairs=pairs,
         mismatch=mismatch,
-        github_only=len(github_ids - by_attempt.keys()),
-        forgejo_only=len(by_attempt.keys() - github_ids),
+        github_only=len(copyable - by_attempt.keys()),
+        forgejo_only=len(by_attempt.keys() - {entry.attempt for entry in github}),
+        excluded=excluded,
     )
 
 
@@ -361,6 +402,8 @@ def report(github: list[Entry], forgejo: list[Entry]) -> tuple[str, bool]:
         f"paired: {len(pairing.pairs)} (needs {MIN_COVERAGE:.0%})",
         f"not compared: PR/head/base mismatch {pairing.mismatch}, "
         f"GitHub only {pairing.github_only}, Forgejo only {pairing.forgejo_only}",
+        f"never copied (counted against coverage): {sum(pairing.excluded.values())}"
+        + "".join(f", {reason} {count}" for reason, count in sorted(pairing.excluded.items())),
         f"gates: at least {MIN_SAMPLES} pairs and {MIN_COVERAGE:.0%} of eligible pairs per mark",
         "",
     ]
@@ -390,11 +433,12 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        github, forgejo = load(Path(argv[1])), load(Path(argv[2]), SHADOW_PLATFORMS)
+        github = load(Path(argv[1]))
+        forgejo = load(Path(argv[2]), SHADOW_PLATFORMS, allow_excluded=False)
+        text, passed = report(github, forgejo)
     except (OSError, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
-    text, passed = report(github, forgejo)
     print(text)
     return 0 if passed else 1
 
