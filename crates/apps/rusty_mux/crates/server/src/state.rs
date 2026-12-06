@@ -145,6 +145,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::ARCHIVE_REPLAY)
     .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
+    .union(Features::KEYMAP)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -595,6 +596,8 @@ pub(crate) struct State {
     stopping: bool,
     /// What `reload-config` reads the file with.
     pub(crate) loader: crate::settings::Loader,
+    /// The keymap in the config file as last read (C43).
+    keymap: Option<crate::settings::Keymap>,
     /// A reload is reading the file; one at a time, so a stalled
     /// filesystem holds one thread at most.
     reloading: bool,
@@ -682,6 +685,7 @@ impl State {
             hosts: Default::default(),
             stopping: false,
             loader: crate::settings::reloader(),
+            keymap: None,
             reloading: false,
             lister: listing::lister(),
             listings: listing::Gate::default(),
@@ -701,6 +705,7 @@ impl State {
     /// the server.
     pub(crate) fn load_config(&mut self) -> Result<(), String> {
         self.config = crate::settings::read(&self.base, crate::settings::When::Start)?;
+        self.keymap = crate::settings::keymap(&self.base);
         Ok(())
     }
 
@@ -732,11 +737,13 @@ impl State {
         let (done, finished) = oneshot::channel();
         let weak = Rc::downgrade(shared);
         rusty_tokio::task::spawn_local(async move {
-            let result = read
+            let (result, keymap) = read
                 .await
-                .unwrap_or_else(|_| Err("reading the config file failed".into()));
+                .unwrap_or_else(|_| (Err("reading the config file failed".into()), None));
             if let Some(shared) = weak.upgrade() {
-                shared.borrow_mut().reloaded(client, &cancel, req, result);
+                shared
+                    .borrow_mut()
+                    .reloaded(client, &cancel, req, result, keymap);
             }
             // The connection may have gone; nothing waits then.
             let _ = done.send(());
@@ -825,11 +832,18 @@ impl State {
         cancel: &Rc<Notify>,
         req: u64,
         result: Result<Config, String>,
+        keymap: Option<crate::settings::Keymap>,
     ) {
         self.reloading = false;
         let answer = match result {
             Ok(config) => {
                 self.config = config;
+                // Only a change is announced, and only a keymap that reads;
+                // `config-reloaded` comes last, so it ends the news.
+                if let Some(new) = keymap.filter(|k| self.keymap != Some(*k)) {
+                    self.keymap = Some(new);
+                    self.mux.note_keymap_changed(new.hash, new.count);
+                }
                 self.mux.note_config_reloaded();
                 Message::Done { req, created: None }
             }
@@ -4341,6 +4355,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         | Event::Notification { .. } => Features::PROGRAM_EVENTS,
         Event::ProcessChanged { .. } => Features::PROCESS,
         Event::PortsChanged { .. } => Features::PORTS,
+        Event::KeymapChanged { .. } => Features::KEYMAP,
         Event::SessionRenamed { .. }
         | Event::WindowRenamed { .. }
         | Event::BlockRenamed { .. }

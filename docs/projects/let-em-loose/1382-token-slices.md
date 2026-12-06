@@ -63,8 +63,8 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    evidence in the `counter` direction, citing the call-log artifact (D183). No BBP schema change; if
    one turns out to be needed, it is ask-first.
 
-   **Call-log contract** (gateway `lelPolicy.callLog`, D~lel:1382:s5-witness-carriers,
-   D~lel:1382:s5-call-log-wiring). orch reads these files with its own verifier (D102):
+   **Call-log contract** (gateway `lelPolicy.callLog`, D365,
+   D366). orch reads these files with its own verifier (D102):
    - **Layout.** `<callLog>/<jti>/<session>.jsonl` per MCP session, created at the session's first
      `tools/call`, mode 0600, never resumed; `<callLog>/<jti>/<session>.head` written when the session
      ends; `<callLog>/route.jsonl` for decisions no proven session owns. `jti` and session ids are

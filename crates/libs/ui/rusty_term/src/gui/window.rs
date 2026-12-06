@@ -50,8 +50,9 @@ use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
+use super::lel_feed;
 use super::lel_tab;
-use super::lel_ui::LelUi;
+use super::lel_ui::{Ask, LelUi};
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -257,6 +258,9 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
+    /// The board's reply to a "let em loose" tab's ask: the window that
+    /// asked, the ask's number, and the reply ([`lel_feed::Board::run`]).
+    Lel(WindowId, u64, lel_feed::Reply),
 }
 
 /// A painted page and its window px.
@@ -2509,7 +2513,8 @@ impl WindowState<'_> {
                 self.close_explorer();
                 self.overview.close();
                 self.end_terminal_modes();
-                self.lel.open();
+                let ask = self.lel.open();
+                self.lel_send(ask);
             }
             Hit::Session => {
                 self.close_overlay();
@@ -6910,9 +6915,40 @@ impl WindowState<'_> {
             Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
             _ => return,
         };
-        if self.lel.key(mapped)
-            && let Some(window) = &self.window
-        {
+        let Some(ask) = self.lel.key(mapped) else {
+            return;
+        };
+        self.lel_send(ask);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Run the tab's board call on a worker thread; the reply comes back as
+    /// [`UserEvent::Lel`]. With no board set, the reply is that, at once.
+    fn lel_send(&mut self, ask: Option<Ask>) {
+        let Some(Ask { seq, call }) = ask else {
+            return;
+        };
+        let (Some(board), Some(id)) =
+            (lel_feed::Board::from_config(&self.config), self.window_id())
+        else {
+            let ask = self
+                .lel
+                .reply(seq, lel_feed::Reply::failed(lel_feed::NO_BOARD));
+            return self.lel_send(ask);
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Lel(id, seq, board.run(&call)));
+        });
+    }
+
+    /// The board answered the tab's ask `seq`.
+    fn lel_replied(&mut self, seq: u64, reply: lel_feed::Reply) {
+        let ask = self.lel.reply(seq, reply);
+        self.lel_send(ask);
+        if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
@@ -8484,6 +8520,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
+            UserEvent::Lel(id, seq, reply) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
+                    w.lel_replied(seq, reply);
+                }
+            }
             UserEvent::Listed(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_listed(ask, listed);
@@ -9080,22 +9121,26 @@ fn quote_remote(path: &str) -> Option<String> {
 fn open_link(link: &link_policy::Link) -> bool {
     let url = link.url.as_str();
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new(
-        std::env::var_os("SystemRoot")
-            .map(|r| {
-                std::path::PathBuf::from(r)
-                    .join("System32")
-                    .join("rundll32.exe")
-            })
-            .unwrap_or_else(|| "rundll32".into()),
-    )
-    .args(["url.dll,FileProtocolHandler", url])
-    .spawn();
+    let mut cmd = {
+        let mut c = std::process::Command::new(
+            std::env::var_os("SystemRoot")
+                .map(|r| {
+                    std::path::PathBuf::from(r)
+                        .join("System32")
+                        .join("rundll32.exe")
+                })
+                .unwrap_or_else(|| "rundll32".into()),
+        );
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
     #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
+    let mut cmd = std::process::Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.is_ok()
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(not(target_os = "windows"))]
+    cmd.arg(url);
+    crate::child_env::scrub(&mut cmd).spawn().is_ok()
 }
 
 /// At start an unreadable directory trusts nothing: every site asks.
@@ -9195,7 +9240,10 @@ fn notify(title: &str, body: &str) {
         c.arg(title).arg(body);
         c
     };
-    let _ = cmd.env("RT_TITLE", title).env("RT_BODY", body).spawn();
+    let _ = crate::child_env::scrub(&mut cmd)
+        .env("RT_TITLE", title)
+        .env("RT_BODY", body)
+        .spawn();
 }
 
 /// Map a winit physical key to a toolkit-free [`crate::keymap::Key`] for binding

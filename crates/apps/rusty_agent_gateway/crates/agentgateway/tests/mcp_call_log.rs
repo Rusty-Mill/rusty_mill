@@ -1,5 +1,5 @@
 //! End-to-end tests for `lelPolicy.callLog` (Let Em Loose #1382 slice 5,
-//! D~lel:1382:s5-call-log-wiring).
+//! D366).
 //!
 //! `agentgateway-mcp` covers the chain and the files. These cover the
 //! wiring: an allowed call's line is on disk under its token and session, a

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import re
 import subprocess
 import sys
 import zipfile
@@ -130,6 +131,33 @@ def event_plan(
             return "full", ""
         return "scoped", push_before
     return "full", ""
+
+
+def pr_checkout_base(
+    ref: str, merge_sha: str, pr_head: str, event_base: str, cwd: str | None = None
+) -> str:
+    """Prove the synthetic PR merge's first parent before narrowing its diff.
+
+    The event's base can be older than the merge checkout after main advances.
+    Do not use the first parent of a plain head checkout, a mismatched merge,
+    or a merge from a diverged base history.
+    """
+    if not re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref):
+        return ""
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (merge_sha, pr_head, event_base)):
+        return ""
+    result = subprocess.run(
+        ["git", "rev-list", "--parents", "-n", "1", "HEAD"],
+        check=False,
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+    )
+    parts = result.stdout.split()
+    if result.returncode or len(parts) != 3 or parts[0] != merge_sha or parts[2] != pr_head:
+        return ""
+    base = parts[1]
+    return base if base_is_ancestor(event_base, base, cwd=cwd) else ""
 
 
 # The artifact a pull-request run leaves behind so the merge queue can tell
@@ -388,6 +416,9 @@ def main() -> None:
     parser.add_argument("--emit-ci-smoke", action="store_true")
     parser.add_argument("--event")
     parser.add_argument("--pr-base", default="")
+    parser.add_argument("--pr-head", default="")
+    parser.add_argument("--checkout-ref", default="")
+    parser.add_argument("--checkout-sha", default="")
     parser.add_argument("--push-before", default="")
     parser.add_argument("--merge-base", default="")
     parser.add_argument("--verify-base")
@@ -428,7 +459,12 @@ def main() -> None:
             print(f"{key}={value}")
         return
     if args.event:
-        mode, base = event_plan(args.event, args.pr_base, args.push_before, args.merge_base)
+        pr_base = (
+            pr_checkout_base(args.checkout_ref, args.checkout_sha, args.pr_head, args.pr_base)
+            if args.event == "pull_request"
+            else ""
+        )
+        mode, base = event_plan(args.event, pr_base, args.push_before, args.merge_base)
         print(f"mode={mode}")
         print(f"base={base}")
         return

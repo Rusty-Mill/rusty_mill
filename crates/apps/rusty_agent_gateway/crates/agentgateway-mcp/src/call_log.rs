@@ -1,4 +1,4 @@
-//! The hash-chained MCP call log (LEL #1382 slice 5, D~lel:1382:s5-call-log-core).
+//! The hash-chained MCP call log (LEL #1382 slice 5, D364).
 //!
 //! One JSON line per `tools/call` decision. Each line's `prev` is the SHA-256
 //! hex of the previous line's exact bytes (without its newline), as BBP's

@@ -1,5 +1,5 @@
 //! Opens a route's `lelPolicy.callLog` (Let Em Loose #1382 slice 5,
-//! D~lel:1382:s5-call-log-wiring).
+//! D366).
 //!
 //! `agentgateway-mcp` checks the directory and writes the files. This adds
 //! the checks that need every route: no two routes share a directory, and
