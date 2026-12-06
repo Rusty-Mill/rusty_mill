@@ -7,9 +7,9 @@ Each run uses the event-driven policy, with the value policy as a report-only sh
 local-only, so they cost $0. Phase A stays open until Q89 is settled. `min_value` for #708 stays unset,
 and the D307 weights stay unchanged and unfrozen.
 
-## Run 1: `phase-a-2` (#1166 smoke toy), 2026-12-04
+## Run 1: `phase-a-2` (#1166 smoke toy), run 2026-12-04, recorded 2026-12-05
 
-The run was reported by an agent from Nano's terminal output on BaileyAi.
+The lens run ran on 2026-12-04 (UTC). The `lens shadow` report was read and this section written on 2026-12-05. An agent reported both from Nano's terminal output on BaileyAi.
 
 | Field | Value |
 |---|---|
@@ -20,7 +20,7 @@ The run was reported by an agent from Nano's terminal output on BaileyAi.
 | Calls | 22 attempts, all local: 18 answered and 4 failed. The failures are local-high's HTTP 500 "peg-native format" (transient), local-high's missing `refs`, local-high's empty note, and local's non-JSON reply. 1 job was skipped with no cleared provider |
 | Spend | $0 |
 | Claims | about 5: seed Q (msg 1), seed A (msg 2), inbox fixture A2 (msg 3, escalated irreversible), and lens claims msg 6 and msg 7 |
-| AVC denials | not yet checked; the read-back step's sudo prompt timed out |
+| AVC denials | not yet checked (open): the read-back step's sudo prompt timed out |
 
 `rusty_orch lens shadow --task phase-a-2`:
 
