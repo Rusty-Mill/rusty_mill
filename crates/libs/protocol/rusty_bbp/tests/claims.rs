@@ -4791,3 +4791,194 @@ mod takeover {
         assert_eq!(again.claims.human_touched, cx.st.claims.human_touched);
     }
 }
+
+fn host_finding(claim: MsgId, text: &str) -> HostAction {
+    HostAction::Finding {
+        claim,
+        text: text.into(),
+        refs: vec![],
+    }
+}
+
+#[test]
+fn cl_115_host_finding_is_not_charged_and_changes_no_claim() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    accept(&mut cx, x);
+    let (score, epoch) = (cx.score(x), cx.rec(x).epoch);
+    let charged = cx.count(|e| matches!(e, Event::Charged { .. }));
+    let id = posted(cx.host(host_finding(x, "call log head abc, 12 lines")));
+    let m = cx.st.message(id).expect("appended");
+    assert_eq!(m.from, pid("host"));
+    assert_eq!(m.draft.kind, MessageKind::Finding);
+    assert_eq!(m.draft.reply_to, Some(x));
+    assert_eq!(m.draft.to, vec![Recipient::All]);
+    assert_eq!(
+        cx.count(|e| matches!(e, Event::Charged { .. })),
+        charged,
+        "not charged"
+    );
+    assert_eq!(cx.status(x), ClaimStatus::Accepted);
+    assert_eq!((cx.score(x), cx.rec(x).epoch), (score, epoch));
+}
+
+#[test]
+fn cl_116_host_finding_is_taken_while_open_or_escalated_only() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    ok(cx.host(HostAction::TaskPaused {
+        reason: PauseReason::Breaker,
+        detail: String::new(),
+    }));
+    assert_eq!(cx.st.state, State::Escalated);
+    posted(cx.host(host_finding(x, "while escalated")));
+    let rev = cx.rev();
+    ok(cx.human(HumanAction::Close { expected_rev: rev }));
+    assert!(cx.st.state.terminal());
+    assert_eq!(
+        rejected(cx.host(host_finding(x, "after close"))),
+        Code::Terminal
+    );
+}
+
+#[test]
+fn cl_117_host_finding_replies_to_a_claim_and_its_refs_resolve() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    let note = posted(cx.host(host_finding(x, "a note")));
+    assert_eq!(
+        rejected(cx.host(host_finding(note, "on a note"))),
+        Code::WrongKind
+    );
+    assert_eq!(
+        rejected(cx.host(host_finding(MsgId(9_999), "nowhere"))),
+        Code::RefUnresolved
+    );
+    assert_eq!(
+        rejected(cx.host(HostAction::Finding {
+            claim: x,
+            text: "bad ref".into(),
+            refs: vec![Ref::Msg(MsgId(9_999))],
+        })),
+        Code::RefUnresolved
+    );
+    posted(cx.host(HostAction::Finding {
+        claim: x,
+        text: "refs the brief".into(),
+        refs: vec![Ref::art(cx.brief)],
+    }));
+    assert_eq!(
+        rejected(cx.host(host_finding(x, &"x".repeat(BODY_CAP + 1)))),
+        Code::BodyTooLong
+    );
+}
+
+#[test]
+fn cl_118_a_scoped_role_reads_host_findings() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    let id = posted(cx.host(host_finding(x, "witness")));
+    let r = cx.agent(
+        "s",
+        AgentAction::Read {
+            after: None,
+            limit: 50,
+        },
+    );
+    let Response::Read { messages, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(messages.iter().any(|m| m.id == id), "host finding visible");
+    assert!(
+        !messages.iter().any(|m| m.id == x),
+        "a's claim still hidden"
+    );
+}
+
+#[test]
+fn cl_121_an_agent_named_host_reads_like_any_agent() {
+    let mut cx = Cx::new();
+    ok(cx.run(Command::Assign {
+        role: RoleId::from("b"),
+        principal: Principal {
+            id: pid("host"),
+            kind: PrincipalKind::Agent {
+                role: RoleId::from("b"),
+                vendor: "test".into(),
+            },
+        },
+    }));
+    let x = posted(cx.claim_with("host", body("x")));
+    let r = cx.agent(
+        "s",
+        AgentAction::Read {
+            after: None,
+            limit: 50,
+        },
+    );
+    let Response::Read { messages, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        !messages.iter().any(|m| m.id == x),
+        "an agent's claim stays hidden from a scoped role"
+    );
+}
+
+#[test]
+fn cl_119_agents_still_may_not_post_findings() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    let d = Draft {
+        kind: MessageKind::Finding,
+        to: vec![Recipient::All],
+        body: Body::Prose("me too".into()),
+        refs: vec![Ref::art(cx.brief)],
+        evidence: vec![Ref::Msg(x)],
+        reply_to: Some(x),
+        yield_to: None,
+        gate: false,
+    };
+    assert_eq!(
+        rejected(cx.agent("a", AgentAction::Post(d))),
+        Code::WrongMode
+    );
+}
+
+#[test]
+fn cl_120_host_finding_replays_and_is_claims_mode_only() {
+    let mut cx = Cx::new();
+    let x = cx.low();
+    let op = cx.op();
+    let cmd = Command::Host {
+        op,
+        action: host_finding(x, "once"),
+    };
+    let first = posted(cx.run(cmd.clone()));
+    assert_eq!(posted(cx.run(cmd)), first, "R15 replay");
+    assert_eq!(
+        cx.count(
+            |e| matches!(e, Event::MessageAppended(m) if m.draft.kind == MessageKind::Finding)
+        ),
+        1
+    );
+
+    let mut st = TaskState::new(TaskId::from("t"));
+    let mut run = |cmd: Command| {
+        let h = handle(&st, &cmd, Time(1_000));
+        for e in &h.events {
+            st.apply(e);
+        }
+        h.response
+    };
+    ok(run(Command::Open(open_task(
+        Mode::Stages,
+        None,
+        stage_roster(),
+    ))));
+    let host = Command::Host {
+        op: OpId("op1".into()),
+        action: host_finding(MsgId(0), "stage"),
+    };
+    assert_eq!(rejected(run(host)), Code::WrongMode);
+}

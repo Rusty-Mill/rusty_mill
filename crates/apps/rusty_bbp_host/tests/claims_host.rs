@@ -3711,3 +3711,39 @@ fn bbp_claims_leaves_a_torn_log_tail_untouched() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------- host findings (#1382 C-R13)
+
+#[test]
+fn a_host_finding_lands_on_the_claim_and_replays() {
+    let dir = tempdir("finding");
+    claims_task(&dir);
+    let c = claim(&dir, "a", "x", true);
+    let b = brief(&dir);
+    let post = || {
+        admin::finding(
+            &dir,
+            &task(),
+            MsgId(c),
+            "call log head abc",
+            vec![rusty_bbp_host::mcp::parse_ref(&format!("art:{b}")).unwrap()],
+            OpId("finding-1".into()),
+        )
+        .unwrap()
+    };
+    let first = post();
+    assert!(matches!(first, Response::Posted(_)), "{first:?}");
+    assert_eq!(post(), first, "the same op replays");
+    let note = admin::finding(
+        &dir,
+        &task(),
+        MsgId(9_999),
+        "nowhere",
+        vec![],
+        OpId("finding-2".into()),
+    )
+    .unwrap();
+    assert!(matches!(note, Response::Rejected(_)), "{note:?}");
+    assert!(rusty_bbp_host::mcp::parse_ref("x:1").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
