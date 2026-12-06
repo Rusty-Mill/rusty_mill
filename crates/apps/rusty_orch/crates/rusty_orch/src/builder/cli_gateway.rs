@@ -94,19 +94,40 @@ fn the_cli_sends_orch_s_token_as_its_bearer_and_no_api_key() {
     );
 
     let heads = heads.lock().expect("heads").clone();
-    let messages: Vec<String> = heads
+    let messages: Vec<&String> = heads
         .iter()
-        .map(|h| h.to_ascii_lowercase())
-        .filter(|h| h.starts_with("post /v1/messages"))
+        .filter(|h| h.to_ascii_lowercase().starts_with("post /v1/messages"))
         .collect();
     assert!(!messages.is_empty(), "no POST /v1/messages: {heads:?}");
-    let bearer = format!("authorization: bearer {}", token.to_ascii_lowercase());
-    for head in &messages {
+    for head in messages {
+        // Header names and the scheme are case-insensitive; the JWT is not.
+        let bearers: Vec<&str> = head.lines().filter_map(bearer).collect();
+        assert!(bearers == [token.as_str()], "not exactly orch's bearer");
         assert!(
-            head.lines().any(|l| l.trim() == bearer),
-            "not orch's bearer"
+            !head.to_ascii_lowercase().contains("x-api-key"),
+            "an API key was sent"
         );
-        assert!(!head.contains("x-api-key"), "an API key was sent");
     }
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The bearer value of an `Authorization` header line, byte for byte.
+fn bearer(line: &str) -> Option<&str> {
+    let (name, value) = line.split_once(':')?;
+    if !name.trim().eq_ignore_ascii_case("authorization") {
+        return None;
+    }
+    let (scheme, credential) = value.trim().split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| credential.trim())
+}
+
+#[test]
+fn bearer_keeps_the_token_s_case() {
+    assert_eq!(bearer("Authorization: Bearer aB.cD.eF"), Some("aB.cD.eF"));
+    assert_eq!(bearer("authorization: bearer aB.cD.eF\r"), Some("aB.cD.eF"));
+    assert_ne!(bearer("authorization: bearer ab.cd.ef"), Some("aB.cD.eF"));
+    assert_eq!(bearer("x-api-key: k"), None);
+    assert_eq!(bearer("Authorization: Basic aB"), None);
 }
