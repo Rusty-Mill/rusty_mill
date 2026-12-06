@@ -333,6 +333,7 @@ Precise contracts used by this guide:
 | D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
 | D361 | #596 Phase A results go in `596-phase-a-result.md`, one section per run; run 1 (toy) keeps Phase A open | [default] 2026-12-05 (596) |
 | D362 | #1412 S4 gate (b): the gateway runs as a loopback-only `systemd --user` service on BaileyAi with the `keyFile` login, admitting only orch-minted builder tokens; the signing-key host write and rollout stay gated; D356 gate (a) met | [stated] 2026-12-05 (1412) |
+| D363 | #1417 O3: the gateway `bbp` target's base child is a catalogue-only `bbp mcp` mode (`BBP_CATALOGUE=claims`); replaces D360's standing-task base child | [stated] 2026-12-05 (1417) |
 
 ## D1. Lenses, not stages
 
@@ -3595,3 +3596,12 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [stated] · remind-me: mem_3b635a67ca164b52990087496088c4e6. Items 1-7's build detail is [default]; Nano's words are the card's question and option A. Item 8 is pending Nano; item 9 follows from items 8 and 6.
 **Key.** lel:1412:gateway-service
 **Source.** Nano, tap on option 0 "Yes, run it as a service", decision card `cmsg_014AqbZs58L565hMV2pFkCX554uwRovGQVqy7wbVfyBpVU` (posted 2026-12-05T04:13:16Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; tap record `cmsg_014AqbZs58L565hMV2pFkCX537gdKndr3ew7VqRwuCyh58`, 2026-12-05T16:38:48Z, `chosen_by` Nano's user id (the same id as D321's and D340's taps). Card and tap read here by let-em-loose-expert. Gate (a) evidence: remind-me mem_da518d84732746d8a164e1e94e10e683 (agent-reported). Clears D356 item 10(b) and the §11 deployment item D335 listed; follows D321, D340, D341, D342, D355, D356; ends D166 as D251 delivers it, on item 6's conditions. 726-sandbox-design.md §2, §9.5, §11. Amendment (items 4, 5, 7-9): review comment 7453750347 on PR #2115 (posted under the shared `baileyrd` login, so a pointer only, not Nano's decision) and the source at dbed18d35, checked by let-em-loose-expert 2026-12-06. Revocation amendment (items 3, 7, 9): Codex review comment 4815722497 on PR #2115 (a review bot, not Nano) and the working-tree source after afd58a4cb (`deploy/claude-gateway.yaml`, `src/gateway.rs`, `src/revocation.rs`, orch `builder/token.rs`), checked by let-em-loose-expert 2026-12-06; caller-reported test results.
+
+## D363. #1417 O3: catalogue-only `bbp mcp` mode for the gateway base child
+
+**Decision.** The per_session `bbp` target's base `stdio` child, which the gateway dials at startup and which answers every `tools/list`, is `bbp mcp` in a new catalogue-only mode: `BBP_CATALOGUE=claims` lists the claims tools, opens no store, holds no credential and refuses every tool call. Nano approves this addition to the bbp launcher contract (the ask-first item D360 left open). It is built in its own slice (about 30 lines plus tests), and the gateway e2e test switches its base child to it. This replaces D360's base child on a standing claims task for production; D360's fixture stands only until that switch. Session calls still go through the D226 `session` launch (D359).
+**Why.** Gateway start then depends on no store state, and the base process holds no credential (the card's stated reason).
+**Rejected.** A standing task with no code: the base child is `bbp mcp` on a long-lived claims task with an unassigned principal, and the gateway fails to start if that task disappears.
+**Tag.** [stated] · remind-me: mem_76bc5f8926104f62a2a3dcdb5b1e7e2f
+**Key.** lel:1417:catalogue-mode
+**Source.** Nano tapped option 0, "Catalogue-only bbp mcp mode", on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE478VtB6Tv9JSL3KvGYtgp5A` ("Which process should answer the bbp tool list when the gateway starts?"), 2026-12-05T16:34:39Z, thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4KqavJjZQSewKS6f3VK79sW` (decide event `cmsg_01WgyiM31RsSnZTgNuPX2VE4R6bBLEqoAsQBEgwViezDvk`, chosen by the same user who approved the design, D359). Supersedes D360's production open question; builds on D358, D359, D226.
