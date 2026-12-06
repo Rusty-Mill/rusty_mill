@@ -259,6 +259,11 @@ fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Repo
         Layout::Segments => fold_legacy(src, &today())?,
         Layout::Map => None,
     };
+    // The fold may have created `assignments-v2.mmap`: copy what is there now.
+    let present = match folded {
+        Some(_) => classify(src, to)?,
+        None => present,
+    };
 
     if to == Layout::Segments {
         for t in TABLES.iter().filter(|t| present.contains(&t.file)) {

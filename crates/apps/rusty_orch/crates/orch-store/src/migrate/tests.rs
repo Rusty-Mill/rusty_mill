@@ -145,3 +145,48 @@ fn a_refused_source_is_left_unfolded() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_v1_only_source_keeps_its_assignments_through_both_directions() {
+    use crate::assignments::legacy_record;
+    use crate::record::{ById, Revision};
+    use orch_core::GoalId;
+    use rusty_multimodal_db_engine::generic::GenericMmapStore;
+
+    let root = fresh_temp_dir("orch_store_migrate_v1_only").expect("temp dir");
+    let (src, seg, back) = (root.join("map"), root.join("seg"), root.join("back"));
+    let goal = GoalId::from_raw(1);
+    fs::create_dir_all(&src).expect("src");
+    // No `Store::open` here: it would create an empty v2. Migrate needs only
+    // the lock file, and v2 must not exist before the fold.
+    fs::write(src.join(LOCK_FILE), b"").expect("lock file");
+    drop(
+        GenericMmapStore::<_, ById, Revision>::create(
+            vec![legacy_record(goal, 3, 2)],
+            &src.join(LEGACY_ASSIGNMENTS_FILE),
+        )
+        .expect("v1"),
+    );
+    assert!(!src.join(crate::ASSIGNMENTS_FILE).exists());
+
+    let report = to_segments(&src, &seg).expect("migrate");
+    assert_eq!(report.folded.as_ref().map(|f| f.copied), Some(1));
+    let row = report
+        .tables
+        .iter()
+        .find(|t| t.file == crate::ASSIGNMENTS_FILE);
+    assert_eq!(
+        row.and_then(|t| t.records),
+        Some(1),
+        "the folded table is copied"
+    );
+    assert!(seg.join(crate::ASSIGNMENTS_FILE).exists());
+
+    to_map(&seg, &back).expect("rollback");
+    let factory = Store::open(&back)
+        .expect("open")
+        .load_factory(goal)
+        .expect("load");
+    let root_assignment = factory.assignment("root").expect("root survives");
+    assert_eq!(root_assignment.generation, 2);
+}
