@@ -651,3 +651,202 @@ fn nonoverlapping_companions_copy_in_both_directions_in_the_same_directory() {
         }
     }
 }
+
+#[test]
+fn migrations_create_missing_destination_parents_in_both_directions() {
+    for to_map in [false, true] {
+        let src = path_in("migrate_missing_parent_source");
+        let oracle = if to_map {
+            clean_segment_source(&src)
+        } else {
+            map_store_with_history(&src)
+        };
+        add_companion(&src, "edges", b"source companion");
+        let before = snapshot(&src);
+        let root = fresh_temp_dir("migrate_missing_parent_target").unwrap();
+        let dst = root.join("new").join("nested").join("tasks");
+        assert!(!dst.parent().unwrap().exists());
+        let report = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        }
+        .unwrap();
+        assert_eq!(report.records, oracle.len() as u64);
+        assert_eq!(report.files_copied, 1);
+        assert_eq!(
+            std::fs::read(with_suffix(&dst, "edges")).unwrap(),
+            b"source companion"
+        );
+        assert!(snapshot(&src) == before, "source bytes and hint changed");
+        if to_map {
+            assert_map_holds(&dst, &oracle);
+            assert_segments_hold(&src, &oracle);
+            assert!(
+                snapshot(&src) == before,
+                "source changed after clean reopen"
+            );
+        } else {
+            assert_segments_hold(&dst, &oracle);
+        }
+    }
+}
+
+#[test]
+fn missing_parent_dotdot_alias_is_refused_without_creating_directories() {
+    for to_map in [false, true] {
+        let src = path_in("migrate_missing_parent_alias");
+        if to_map {
+            clean_segment_source(&src);
+        } else {
+            map_store_with_history(&src);
+        }
+        let before = snapshot(&src);
+        let missing = src.parent().unwrap().join("not-created");
+        let dst = missing.join("..").join("tasks.mmap.new");
+        let result = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        };
+        assert!(
+            matches!(result, Err(DurabilityError::InvalidOptions(_))),
+            "{result:?}"
+        );
+        assert!(!missing.exists());
+        assert!(snapshot(&src) == before, "alias refusal changed source");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_case_aliases_are_refused_before_opening_either_store() {
+    for to_map in [false, true] {
+        for (source_name, target_name) in [
+            ("tasks", "TASKS"),
+            ("tasks", "TASKS.new"),
+            ("tasks.new", "TASKS"),
+            ("tâsks", "TÂSKS.new"),
+        ] {
+            let dir = fresh_temp_dir("migrate_windows_case_alias").unwrap();
+            let src = dir.join(source_name);
+            let dst = dir.join(target_name);
+            let oracle = if to_map {
+                clean_segment_source(&src)
+            } else {
+                map_store_with_history(&src)
+            };
+            add_companion(&src, "edges", b"unchanged source companion");
+            let before = snapshot(&src);
+            let result = if to_map {
+                migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+            } else {
+                migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+            };
+            assert!(
+                matches!(result, Err(DurabilityError::InvalidOptions(_))),
+                "{result:?}"
+            );
+            assert!(
+                snapshot(&src) == before,
+                "case alias refusal changed source"
+            );
+            if to_map {
+                assert_segments_hold(&src, &oracle);
+                assert!(snapshot(&src) == before, "source hint changed on reopen");
+            } else {
+                let actual: Oracle = Map::read_overlaid_records(&src)
+                    .unwrap()
+                    .into_iter()
+                    .map(|record| (record.id, record))
+                    .collect();
+                assert_eq!(actual, oracle);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_target_guard_refuses_case_aliases_but_reuses_stale_locks() {
+    for to_map in [false, true] {
+        let src = path_in("migrate_windows_target_source");
+        let oracle = if to_map {
+            clean_segment_source(&src)
+        } else {
+            map_store_with_history(&src)
+        };
+        add_companion(&src, "edges", b"copied companion");
+        let before = snapshot(&src);
+        let dir = fresh_temp_dir("migrate_windows_nonempty_target").unwrap();
+        let dst = dir.join("target");
+        let occupied = dir.join("TARGET.records");
+        std::fs::write(&occupied, b"someone else's bytes").unwrap();
+        let result = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        };
+        assert!(is_already_exists(result));
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"someone else's bytes");
+        assert!(
+            snapshot(&src) == before,
+            "destination refusal changed source"
+        );
+
+        let dir = fresh_temp_dir("migrate_windows_stale_lock_target").unwrap();
+        let dst = dir.join("target");
+        std::fs::write(dir.join("TARGET.LOCK"), b"").unwrap();
+        let report = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        }
+        .unwrap();
+        assert_eq!(report.files_copied, 1);
+        assert_eq!(
+            std::fs::read(with_suffix(&dst, "edges")).unwrap(),
+            b"copied companion"
+        );
+        assert!(
+            snapshot(&src) == before,
+            "successful migration changed source"
+        );
+        if to_map {
+            assert_map_holds(&dst, &oracle);
+        } else {
+            assert_segments_hold(&dst, &oracle);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_destination_directory_cannot_hide_an_overlapping_prefix() {
+    for to_map in [false, true] {
+        let src = path_in("migrate_symlink_alias_source");
+        if to_map {
+            clean_segment_source(&src);
+        } else {
+            map_store_with_history(&src);
+        }
+        let before = snapshot(&src);
+        let root = fresh_temp_dir("migrate_symlink_alias_target").unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(src.parent().unwrap(), &alias).unwrap();
+        let dst = alias.join("tasks.mmap.new");
+        let result = if to_map {
+            migrate_to_map::<Task, List, Rank>(&src, &dst, small())
+        } else {
+            migrate_to_segments::<Task, List, Rank>(&src, &dst, small())
+        };
+        assert!(
+            matches!(result, Err(DurabilityError::InvalidOptions(_))),
+            "{result:?}"
+        );
+        assert!(
+            snapshot(&src) == before,
+            "symlink alias refusal changed source"
+        );
+    }
+}

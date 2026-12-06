@@ -332,8 +332,11 @@ where
 fn reject_overlapping_paths(src: &Path, dst: &Path) -> Result<(), DurabilityError> {
     let (src_dir, src_file) = split(src)?;
     let (dst_dir, dst_file) = split(dst)?;
-    if std::fs::canonicalize(src_dir)? == std::fs::canonicalize(dst_dir)?
-        && (src_file.starts_with(&dst_file) || dst_file.starts_with(&src_file))
+    let src_dir = resolve_directory(&src_dir)?;
+    let dst_dir = resolve_directory(&dst_dir)?;
+    if same_name(src_dir.as_os_str(), dst_dir.as_os_str())?
+        && (name_starts_with(src_file.as_ref(), dst_file.as_ref())?
+            || name_starts_with(dst_file.as_ref(), src_file.as_ref())?)
     {
         return Err(DurabilityError::InvalidOptions(format!(
             "migration source {} and destination {} have overlapping store prefixes",
@@ -342,6 +345,105 @@ fn reject_overlapping_paths(src: &Path, dst: &Path) -> Result<(), DurabilityErro
         )));
     }
     Ok(())
+}
+
+/// Resolve existing symlinks without making missing destination parents. Walk
+/// components in order so `existing-symlink/..` follows filesystem semantics,
+/// while `missing/../tasks` still resolves to the existing ancestor's `tasks`.
+fn resolve_directory(path: &Path) -> Result<PathBuf, DurabilityError> {
+    use std::path::Component;
+    let mut resolved = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match std::fs::canonicalize(&resolved) {
+                    Ok(existing) => resolved = existing,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(windows))]
+fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> std::io::Result<bool> {
+    Ok(left == right)
+}
+
+#[cfg(not(windows))]
+fn name_starts_with(name: &std::ffi::OsStr, prefix: &std::ffi::OsStr) -> std::io::Result<bool> {
+    Ok(name
+        .as_encoded_bytes()
+        .starts_with(prefix.as_encoded_bytes()))
+}
+
+// Conservatively treat Windows names as case-insensitive even on a directory
+// configured to be case-sensitive. Use the OS uppercase table rather than
+// locale-dependent or ASCII-only folding for aliases of Unicode filenames.
+#[cfg(windows)]
+fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    windows_equal(
+        &left.encode_wide().collect::<Vec<_>>(),
+        &right.encode_wide().collect::<Vec<_>>(),
+    )
+}
+
+#[cfg(windows)]
+fn name_starts_with(name: &std::ffi::OsStr, prefix: &std::ffi::OsStr) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<_> = name.encode_wide().collect();
+    let prefix: Vec<_> = prefix.encode_wide().collect();
+    match name.get(..prefix.len()) {
+        Some(start) => windows_equal(start, &prefix),
+        None => Ok(false),
+    }
+}
+
+#[cfg(windows)]
+fn windows_equal(left: &[u16], right: &[u16]) -> std::io::Result<bool> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CompareStringOrdinal(
+            left: *const u16,
+            left_len: i32,
+            right: *const u16,
+            right_len: i32,
+            ignore_case: i32,
+        ) -> i32;
+    }
+    let length = |units: &[u16]| {
+        i32::try_from(units.len()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "migration path is too long",
+            )
+        })
+    };
+    // SAFETY: both pointers refer to live UTF-16 slices of the supplied lengths;
+    // the API reads them for this call only. 1 is the documented TRUE value.
+    let result = unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            length(left)?,
+            right.as_ptr(),
+            length(right)?,
+            1,
+        )
+    };
+    match result {
+        0 => Err(std::io::Error::last_os_error()),
+        2 => Ok(true), // CSTR_EQUAL
+        _ => Ok(false),
+    }
 }
 
 /// Take `<dst>.lock`, then refuse if any file of `dst` exists other than
@@ -357,7 +459,9 @@ fn lock_empty_target(dst: &Path) -> Result<DirLock, DurabilityError> {
     let lock_name = format!("{file}.lock");
     for entry in read_dir(&dir)? {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&file) && name != lock_name {
+        if name_starts_with(name.as_ref(), file.as_ref())?
+            && !same_name(name.as_ref(), lock_name.as_ref())?
+        {
             return Err(DurabilityError::Io(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!(
