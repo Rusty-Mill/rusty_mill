@@ -65,7 +65,7 @@ systemctl --user daemon-reload
 `rusty-agent-gateway.service` runs the gateway as a `systemd --user` service on
 `127.0.0.1:18412` with `claude-gateway.yaml`: one route, `POST /v1/messages`, forwarded to
 `https://api.anthropic.com` with the host CLI's login from `backendAuth.keyFile`, re-read when
-the refresher's CLI rewrites it (#1412, D335, D341, D361). It listens on
+the refresher's CLI rewrites it (#1412, D335, D341, D~lel:1412:gateway-service). It listens on
 loopback only: `--host 127.0.0.1` matters, because the binary's default is `0.0.0.0`. The route
 checks no caller credential, so any local process on the host can use the login through it.
 
