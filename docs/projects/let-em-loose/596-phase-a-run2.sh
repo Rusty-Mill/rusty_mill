@@ -5,6 +5,7 @@
 #   a run copy of lens-local.json with ceilings.task_calls 150, and `--max-passes 12 --shadow value:3`.
 # Run from ~/phase-a beside the 1166 helper scripts (symlinks), as baileyrd, after the #1092 deploy:
 #   sudo -v && TASK=phase-a-3 LLAMA_SWAP=<llama-swap-host>:<port> bash ~/phase-a/596-phase-a-run2.sh
+# Run 3 (Nano's card, 2026-12-06): the same with SHADOW=value:1 TASK=phase-a-4 (SHADOW defaults to value:3).
 # Then: rusty_orch lens shadow --task phase-a-3 (as orch-runner, from /). Result goes in 596-phase-a-result.md.
 set -euo pipefail
 
@@ -224,7 +225,7 @@ trap 'echo; echo "Interrupted. The lens run keeps running on its own. Do NOT run
 sudo -v   # refresh the sudo timestamp in the foreground: a detached sudo cannot ask for a password
 : >"$OUT/run.out"; : >"$OUT/run.err"
 $R setsid sh -c "timeout 5400 $BIN/rusty_orch lens run $CFG --bbp $BIN/bbp --dir $D --task $TASK \
-  --state /srv/lel/orch-state --experiment $TASK --repo $TOY/repo --max-passes 12 --shadow value:3; echo \"lens run exit=\$?\"" \
+  --state /srv/lel/orch-state --experiment $TASK --repo $TOY/repo --max-passes 12 --shadow ${SHADOW:-value:3}; echo \"lens run exit=\$?\"" \
   >"$OUT/run.out" 2>"$OUT/run.err" </dev/null &
 disown
 sleep 5
