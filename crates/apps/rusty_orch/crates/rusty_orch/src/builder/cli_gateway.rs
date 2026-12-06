@@ -53,7 +53,7 @@ fn minted() -> String {
     let policy = token::policy("builder-rust.toml", POLICY).expect("policy");
     let signer = Signer::new(key, policy, "test-host");
     let seat = Seat {
-        board: "b",
+        project: "t",
         task: "t",
         claim: "1",
         n: 1,

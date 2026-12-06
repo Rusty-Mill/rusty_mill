@@ -213,12 +213,7 @@ impl<'a> Live<'a> {
             return Err("no token signer: the launch needs one (D362)".into());
         };
         let claim = self.session.claim.0.to_string();
-        let seat = TokenSeat {
-            board: &self.board,
-            task: &self.o.task,
-            claim: &claim,
-            n: self.session.n,
-        };
+        let seat = token_seat(&self.o.task, &claim, self.session.n);
         let now = now_ms()? / 1000;
         let minted = token::mint_for(
             signer,
@@ -778,6 +773,18 @@ impl Drop for ClaudeConfig {
                 self.dir.display()
             );
         }
+    }
+}
+
+/// The session's place in its token: the BBP task is its project as well
+/// as its task (D232 item 3), so `sub` is `<task>/<claim>/<lens>/<n>`. The
+/// orch-store board key is a path and never goes in a token.
+pub fn token_seat<'a>(task: &'a str, claim: &'a str, n: u32) -> TokenSeat<'a> {
+    TokenSeat {
+        project: task,
+        task,
+        claim,
+        n,
     }
 }
 
@@ -1419,6 +1426,28 @@ mod tests {
             "kept"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_token_s_project_is_the_task_never_the_store_key() {
+        const PEM: &[u8] = include_bytes!("../../../orch-token/testdata/test-only-p256.pem");
+        let key = orch_token::SigningKey::from_pem(PEM, "orch-1").expect("key");
+        let policy = token::policy(
+            "builder-rust.toml",
+            b"schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n",
+        )
+        .expect("policy");
+        let signer = Signer::new(key, policy, "ai");
+        let mint = |seat| token::mint_for(&signer, seat, [1; 16], 1, Duration::from_secs(60));
+        let minted = mint(token_seat("toy-1318", "7", 2)).expect("mints");
+        assert_eq!(minted.sub, "toy-1318/7/builder-rust/2");
+        // What the seat once carried: the orch-store key, a path.
+        let store_key = "/home/n/toy-1318/bbp\0toy-1318";
+        let seat = TokenSeat {
+            project: store_key,
+            ..token_seat("toy-1318", "7", 2)
+        };
+        assert!(mint(seat).is_err(), "a path is no project");
     }
 
     #[test]

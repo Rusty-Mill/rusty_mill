@@ -14,7 +14,7 @@ use crate::builder::live::{jail_file, JailInputs};
 const PEM: &[u8] = include_bytes!("../../../../orch-token/testdata/test-only-p256.pem");
 const BUILDER: &str = "schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n";
 const SEAT: Seat<'static> = Seat {
-    board: "bbp_factory",
+    project: "bbp_factory",
     task: "t-1382",
     claim: "42",
     n: 3,
