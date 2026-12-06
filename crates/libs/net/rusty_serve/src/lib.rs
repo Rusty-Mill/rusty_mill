@@ -551,6 +551,13 @@ fn wrap_within(
     let Some(deadline) = deadline else {
         return wrap(stream);
     };
+    // A read already blocked when the watchdog shuts the socket down is not
+    // woken on every platform (Windows), so no single read or write may
+    // outlast the deadline either. The idle limits come back afterwards.
+    let idle = (stream.read_timeout()?, stream.write_timeout()?);
+    stream.set_read_timeout(Some(within(idle.0, deadline)))?;
+    stream.set_write_timeout(Some(within(idle.1, deadline)))?;
+    let restore = stream.try_clone()?;
     let watched = stream.try_clone()?;
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::Builder::new()
@@ -573,9 +580,19 @@ fn wrap_within(
             io::ErrorKind::TimedOut,
             "handshake deadline passed",
         )),
-        Ok(r) => r,
+        Ok(Ok(conn)) => {
+            restore.set_read_timeout(idle.0)?;
+            restore.set_write_timeout(idle.1)?;
+            Ok(conn)
+        }
+        Ok(Err(e)) => Err(e),
         Err(panic) => std::panic::resume_unwind(panic),
     }
+}
+
+/// `timeout` capped at `deadline`; unset means no cap of its own.
+fn within(timeout: Option<Duration>, deadline: Duration) -> Duration {
+    timeout.map_or(deadline, |t| t.min(deadline))
 }
 
 /// Best-effort 503 to a connection over the limit.
@@ -1704,6 +1721,47 @@ mod tests {
         let text = String::from_utf8(read_all(&mut stream).unwrap()).unwrap();
         assert_eq!(status(&text), 200, "{text}");
         stop.shutdown();
+    }
+
+    #[test]
+    fn no_single_read_or_write_of_a_wrapper_outlasts_the_deadline() {
+        // A blocked read is not woken by the watchdog on every platform, so
+        // each one must time out by the deadline on its own.
+        let seen = Arc::new(Mutex::new(None));
+        let record = Arc::clone(&seen);
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(Limits {
+            idle_timeout: Duration::from_secs(30),
+            ..Limits::default()
+        })
+        .with_handshake_timeout(Duration::from_millis(200))
+        .with_accept_wrapper(move |stream: TcpStream| {
+            *record.lock().unwrap() = Some((stream.read_timeout()?, stream.write_timeout()?));
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        let raw = exchange(
+            addr,
+            "GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(status(&raw), 200, "{raw}");
+        let bound = Some(Duration::from_millis(200));
+        assert_eq!(*seen.lock().unwrap(), Some((bound, bound)));
+        stop.shutdown();
+    }
+
+    #[test]
+    fn within_caps_a_timeout_at_the_deadline() {
+        let deadline = Duration::from_millis(500);
+        assert_eq!(within(None, deadline), deadline);
+        assert_eq!(within(Some(Duration::from_secs(30)), deadline), deadline);
+        let short = Duration::from_millis(100);
+        assert_eq!(within(Some(short), deadline), short);
     }
 
     #[test]
