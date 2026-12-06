@@ -339,6 +339,7 @@ Precise contracts used by this guide:
 | D~lel:1412:s4-drop-resolver-root | #1412 S4: orch drops D318's resolver read root, since a jail with `net` resolves no names | [default] 2026-12-06 (1412) |
 | D~lel:1412:s4-token-ttl-guard | #1412 S4: no mid-session token refresh; `builder run` refuses a wall clock whose token would outlive the 4 h cap | [default] 2026-12-06 (1412) |
 | D~lel:1412:s4-cli-header-test | #1412 S4: the CLI-against-mock header test runs the real `claude` by hand (`CLAUDE_TEST_BIN`), ignored in CI; first run passed | [default] 2026-12-06 (1412) |
+| D~lel:1412:builder-token-project | #1412 S4: a builder token's `lel.project` (and `sub`'s first part) is the BBP task, not orch-store's board key | [default] 2026-12-06 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -3619,7 +3620,7 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Rejected.** b) "New flag, gateway optional": a run without the four flags gets no network and no login, fit only for fake-agent tests. c) "No flag, gateway required": `127.0.0.1:18412` fixed in code.
 **Tag.** [stated] · remind-me: mem_4191d109bf1e4925aa42b85213f24948
 **Key.** lel:1412:s4-gateway-flag-required
-**Source.** Nano, tap on option 0, decision card `cmsg_014AqbZs58L565hMV2pFkCX581xu2e7MLqyUUjXUrdyoMW` (posted 2026-12-06T14:02:38Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; decide record `cmsg_014AqbZs58L565hMV2pFkCX59tqX686Mm5b92NXnTjV5Uf`, 2026-12-06T14:03:06Z, `chosen_by` Nano's user id (the same id as D362's taps). Card and record read by let-em-loose-expert. The card was the expert's escalation of 2026-12-06. Supersedes D233 in part; clears D199 for `--gateway`; follows D362 item 6. Review: as with D233, dottiusmaximus takes owner decisions in Nano's own words on GitHub, so the S4 PR may need Nano to repeat this choice as a PR comment.
+**Source.** Nano, tap on option 0, decision card `cmsg_014AqbZs58L565hMV2pFkCX581xu2e7MLqyUUjXUrdyoMW` (posted 2026-12-06T14:02:38Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; decide record `cmsg_014AqbZs58L565hMV2pFkCX59tqX686Mm5b92NXnTjV5Uf`, 2026-12-06T14:03:06Z, `chosen_by` Nano's user id (the same id as D362's taps). Card and record read by let-em-loose-expert. The card was the expert's escalation of 2026-12-06. Supersedes D233 in part; clears D199 for `--gateway`; follows D362 item 6. Review: as with D233, dottiusmaximus takes owner decisions in Nano's own words on GitHub, so the S4 PR may need Nano to repeat this choice as a PR comment. **Confirmed** 2026-12-06T14:18:46Z by Nano in his own words in the project chat, message `cmsg_014AqbZs58L565hMV2pFkCX5X3eJ7iDLwMDSfjCuFmDXga` (author Nano, the same user id as the tap): "Yes: --gateway and the token flags are required"; read by let-em-loose-expert. PR #2141 issuecomment-7458887098 under the shared `baileyrd` login is a labelled relay of that message, not proof of authorship.
 
 ## D~lel:1412:s4-jail-net-wiring. #1412 S4: builder `jail.json` gets `net {gateway, listen: 18412}`, `ANTHROPIC_BASE_URL` on that port and the token in `ANTHROPIC_AUTH_TOKEN`; no login in the jail
 
@@ -3661,3 +3662,13 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_5743540a85d948f2aa37e9adbe1afca2
 **Key.** lel:1412:s4-cli-header-test
 **Source.** let-em-loose-expert, 2026-12-06; D335 items 1, 3; D362 item 7; `builder/cli_gateway.rs` at 5ab0450cf; run result from the #1412 builder session, relayed by the coordinator.
+
+## D~lel:1412:builder-token-project. #1412 S4: a builder token's `lel.project` (and `sub`'s first part) is the BBP task, not orch-store's board key
+
+**Decision.** Until a real project identity exists, the builder token's `lel.project` and the first part of `sub` are the BBP task name (`--task`), so `sub` = `<task>/<claim>/<lens>/<n>` and `lel.project` = `lel.task`. orch-store's board key (`lens::run::board`, `"<canonical BBP dir>\0<task>"`) stays the store key only and never reaches `token::mint_for`. `token::Seat.board` is renamed `project` and filled from `--task` (`live.rs` `token_seat`); a unit test mints through `token_seat`, asserts `sub` = `toy-1318/7/builder-rust/2` and that a store-key-shaped project is refused. A task name containing `/` stays refused by orch-token. Built in commit cab746c11.
+**Why.** D232 item 3 set "project = board name", and in rusty_orch "the board" is the BBP task the claim sits on (`builder/live.rs` `run`: "claim … is not on the board"; `token::Seat`: "One session's place on the board"). Slice 2 passed the store key instead, which holds a path, so every minted token was refused. It never showed because the token flags were optional; once S4 made them required (D~lel:1412:s4-gateway-flag-required), the jailed e2e failed with "prepare: token: `lel.project` must not contain `/`" (Orch BBP confined acceptance run 47659692776, job 146115199632). No new flag (D199), and nothing reads `lel.project` yet (orch-token and its tests only; agentgateway-mcp does not), so this is reversible.
+**Rejected.** (a) The BBP dir's last path component: arbitrary (`bbp` in the toy run) and shared across tasks. (c) A constant: carries nothing and collides across deployments. (d) A new `--project` flag: ask-first (D199) with no consumer yet. The `--repo` directory name: closer to the §7 workspace but just as arbitrary (`repo` in the toy run).
+**Edge.** Two BBP dirs on one host with the same task name, claim id and `n` give equal `sub`s for the gateway's `(iss, sub)` session binding (#1375). Accepted for now; runs use distinct task names (the 1318 runbook's `TOY_TASK`). The real project id is Q92.
+**Tag.** [default] · remind-me: mem_4b0f0ab5981a4861901af7c613b497e4
+**Key.** lel:1412:builder-token-project
+**Source.** let-em-loose-expert, 2026-12-06, answering the #1412 S4 build (PR #2141, branch `claude/lel-1412-s4-gateway`); 726-sandbox-design.md §2 (D180) and §7; D232 item 3; `changes/2026-11-28-builder-token-launch.md`; `builder/live.rs`, `builder/token.rs`, `lens/run.rs` `board`; fix commit cab746c11.
