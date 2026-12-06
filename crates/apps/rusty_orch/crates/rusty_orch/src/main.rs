@@ -50,6 +50,10 @@ fn main() -> ExitCode {
             let argv = std::iter::once("dry-run".to_owned()).chain(argv);
             return lens_command(dry_run::USAGE, dry_run::options(argv), dry_run::run);
         }
+        Some("store") => {
+            use rusty_orch::store;
+            return lens_command(store::USAGE, store::options(argv), store::run);
+        }
         Some("consolidate") => {
             use rusty_orch::consolidate;
             return lens_command(
