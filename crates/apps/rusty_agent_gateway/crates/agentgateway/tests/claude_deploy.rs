@@ -93,14 +93,20 @@ fn installed(home: &Path, port: u16, provider_port: u16) -> String {
         assert!(TEMPLATE.contains(needle), "template lost {needle}");
     }
     TEMPLATE
-        .replace("@HOME@", &home.display().to_string())
+        .replace("@HOME@", &yaml_path(home))
         .replace("@ISSUER@", ISSUER)
-        .replace("@REVOKED@", &revoked(home).display().to_string())
+        .replace("@REVOKED@", &yaml_path(&revoked(home)))
         .replace("port: 18412", &format!("port: {port}"))
         .replace(
             "hostOverride: https://api.anthropic.com",
             &format!("hostOverride: http://127.0.0.1:{provider_port}"),
         )
+}
+
+/// A path as the template's double-quoted YAML takes it: Windows backslashes would be read as
+/// escapes (`\U...`), and Windows accepts forward slashes.
+fn yaml_path(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// Where the installed config finds orch's revoked-token list in a test home.
