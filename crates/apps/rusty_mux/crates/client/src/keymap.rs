@@ -162,6 +162,18 @@ pub enum Target {
     },
 }
 
+impl Target {
+    /// What the target is called in a hint.
+    pub fn label(&self) -> String {
+        match self {
+            Target::Client(name) => name.clone(),
+            Target::Enter(table) => format!("mode {table}"),
+            Target::Leave => "leave mode".to_owned(),
+            Target::Run { action, .. } => action.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     table: String,

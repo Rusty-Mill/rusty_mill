@@ -69,7 +69,7 @@ tree.
 | Crate | Used by | Justification |
 |-------|---------|---------------|
 | `serde`, `serde_json` | ts-types, ts-cli | LocalAPI and control protocol payloads are JSON; hand-rolling JSON is not a good use of risk budget. |
-| `hyper` + `http-body-util` (dev-dependency only, `ts-localapi`) | `ts-localapi/tests/roundtrip.rs` | No longer a runtime dependency anywhere (see the `rusty_http` row below) — kept as an independent HTTP/1.1 client in the LocalAPI server's own interop test, proving the migrated server is wire-compatible with a totally separate implementation rather than only ever talking to itself. |
+| ~~`hyper` + `http-body-util`~~ (removed) | — | Was a dev-dependency of `ts-localapi`, kept only as an independent HTTP/1.1 client for `tests/roundtrip.rs`. Replaced by a hand-written client in that test that shares no code with `rusty_http`, so the interop check stays independent without a third-party HTTP stack (Mill Board #1388). |
 | `thiserror` | all | Error ergonomics, zero runtime cost. |
 | `tracing` | daemon/engine | Structured logging; standard. |
 | `x25519-dalek`, `chacha20poly1305`, `blake2`, `hkdf` | ts-control | Noise IK primitives (hand-rolled controlbase); see Phase 2 decisions. |
