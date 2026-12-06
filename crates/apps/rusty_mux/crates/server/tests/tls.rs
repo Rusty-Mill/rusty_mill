@@ -119,6 +119,7 @@ fn try_in(addr: SocketAddr, first: &[u8]) -> Option<Message> {
                 AsyncTlsStream::new(tcp, "localhost", &TrustPolicy::DangerNoVerification).ok()?;
             tls.write_all(first).await.ok()?;
             let hello = Message::Hello {
+                lazy_images: false,
                 version: None,
                 features: Features::CHECKPOINT_V6,
                 resume: None,
@@ -156,6 +157,7 @@ fn closed_after_revoke(addr: SocketAddr, early: bool, revoke: impl FnOnce()) -> 
                 AsyncTlsStream::new(tcp, "localhost", &TrustPolicy::DangerNoVerification).ok()?;
             tls.write_all(&TOKEN).await.ok()?;
             let hello = Message::Hello {
+                lazy_images: false,
                 version: None,
                 features: Features::CHECKPOINT_V6,
                 resume: None,

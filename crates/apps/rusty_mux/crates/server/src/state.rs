@@ -560,6 +560,8 @@ pub(crate) struct State {
     blocks: HashMap<BlockId, BlockRt>,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
+    /// Clients sent checkpoints without image pixels (C53 S2b, D463).
+    lazy_images: std::collections::HashSet<ClientId>,
     /// Polls since the listening ports were last read, below [`PORTS_EVERY`].
     ports_tick: u8,
     /// The open port forwards (C81).
@@ -652,6 +654,10 @@ pub(crate) enum Kept {
     Stale(Lifetimes),
 }
 
+/// Whether a Hello's `lazy_images` is honoured (C53 S2b). Off in a shipped
+/// build until part 2 lands: the wire mode is only a checkpoint format so far,
+/// and live `Output` still carries pixels.
+const LAZY_IMAGES_GRANTED: bool = cfg!(any(test, feature = "lazy-images"));
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
         if let Some(file) = &config.config_file {
@@ -666,6 +672,7 @@ impl State {
             blocks: HashMap::new(),
             clients: HashMap::new(),
             features: HashMap::new(),
+            lazy_images: std::collections::HashSet::new(),
             ports_tick: 0,
             forwards: Forwards::default(),
             reads: HashMap::new(),
@@ -984,6 +991,9 @@ impl State {
     /// client instead: its id, name, attachment and lease stay, and
     /// replacing its outbox closes the old connection. Either way the
     /// client is now reached by `transport`.
+    // Tests use it; the Windows test build has none that do.
+    #[cfg(test)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn connect(
         &mut self,
         outbox: Outbox,
@@ -993,7 +1003,30 @@ impl State {
         resume: Option<Cursor>,
         takeover: Option<Takeover>,
     ) -> ClientId {
+        self.connect_with(
+            outbox, principal, transport, theirs, resume, takeover, false,
+        )
+    }
+
+    /// [`Self::connect`] for a client that may also ask for pixel-free image
+    /// checkpoints (`lazy_images`, C53 S2b): granted only with
+    /// [`Features::IMAGES`] and the server's `lazy-images` feature, and the
+    /// Welcome says so. Part 1 only: no shipped
+    /// client asks yet, because live `Output` still carries pixels and
+    /// placements against stubs wait on part 2.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with(
+        &mut self,
+        outbox: Outbox,
+        principal: Principal,
+        transport: Transport,
+        theirs: Features,
+        resume: Option<Cursor>,
+        takeover: Option<Takeover>,
+        lazy_images: bool,
+    ) -> ClientId {
         let features = theirs.intersection(self.offered());
+        let lazy_images = lazy_images && LAZY_IMAGES_GRANTED && features.contains(Features::IMAGES);
         let who = principal.clone();
         // A takeover must not get a screen its time has run out on (C14).
         self.mux.expire_grants(now_ms());
@@ -1016,6 +1049,11 @@ impl State {
         let released = self.stale.remove(&client).flatten();
         self.clients.insert(client, outbox);
         self.features.insert(client, features);
+        if lazy_images {
+            self.lazy_images.insert(client);
+        } else {
+            self.lazy_images.remove(&client);
+        }
         let token = features.contains(Features::TAKEOVER).then(Uuid::new_v4);
         // Presenting a valid token proves the client holds it, so it stays
         // good until the new one is proven; the token before it retires.
@@ -1033,6 +1071,7 @@ impl State {
         self.send(
             client,
             &Message::Welcome {
+                lazy_images,
                 features,
                 client,
                 cursor,
@@ -1292,6 +1331,7 @@ impl State {
             return;
         }
         self.features.remove(&client);
+        self.lazy_images.remove(&client);
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
@@ -4085,7 +4125,15 @@ impl State {
         }
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
+        let lazy = images && self.lazy_images.contains(&client);
         let encoded = match (split, images) {
+            (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) if lazy => rusty_term_core::checkpoint::encode_lazy(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
             (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,

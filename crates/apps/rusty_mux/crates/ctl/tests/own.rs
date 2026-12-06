@@ -345,6 +345,7 @@ fn ask_for_lease(socket: &Path, block: &str) -> (UnixStream, Message) {
     let mut stream = UnixStream::connect(socket).expect("connect");
     let mut buf = Vec::new();
     let hello = Message::Hello {
+        lazy_images: false,
         version: None,
         features: Features::LEASE_REQUESTS,
         resume: None,
@@ -480,6 +481,7 @@ fn older_server(seen: std::sync::mpsc::Sender<Message>) -> PathBuf {
             .union(Features::PROGRAM_EVENTS)
             .union(Features::INPUT_GATE);
         let welcome = Message::Welcome {
+            lazy_images: false,
             features,
             client: rusty_mux_core::ClientId::from_uuid(rusty_uuid::Uuid::new_v4()),
             cursor: None,

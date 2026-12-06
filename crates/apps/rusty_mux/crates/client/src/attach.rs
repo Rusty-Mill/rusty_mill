@@ -426,6 +426,7 @@ pub fn take_over_with(
     let mut conn = Conn::new(clone(&stream).map_err(retry)?);
     let writer = Conn::new(clone(&stream).map_err(retry)?);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features,
         resume: None,
@@ -532,6 +533,7 @@ pub fn reach_with(
     let mut conn = Conn::new(clone(&stream).map_err(retry)?);
     let writer = Conn::new(clone(&stream).map_err(retry)?);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features,
         resume: None,

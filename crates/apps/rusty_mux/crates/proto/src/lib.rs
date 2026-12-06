@@ -12,9 +12,9 @@
 //! ```
 //! use rusty_mux_proto::{Features, Message, decode, encode};
 //!
-//! let frame = encode(&Message::Hello { features: Features::NONE, resume: None, takeover: None, version: None })?;
+//! let frame = encode(&Message::Hello { features: Features::NONE, resume: None, takeover: None, version: None, lazy_images: false })?;
 //! let (message, used) = decode(&frame)?.expect("a whole frame");
-//! assert_eq!(message, Message::Hello { features: Features::NONE, resume: None, takeover: None, version: None });
+//! assert_eq!(message, Message::Hello { features: Features::NONE, resume: None, takeover: None, version: None, lazy_images: false });
 //! assert_eq!(used, frame.len());
 //! # Ok::<(), rusty_mux_proto::Error>(())
 //! ```

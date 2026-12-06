@@ -27,7 +27,7 @@ mod stamp_tests;
 #[cfg(test)]
 mod trim_tests;
 pub(crate) use placement::Footprint;
-pub use placement::{MAX_PLACEMENTS, Placement};
+pub use placement::{ImageStub, MAX_PLACEMENTS, Placement};
 pub use snapshot::SnapshotError;
 mod find;
 #[cfg(any(test, feature = "gui"))]
@@ -760,6 +760,8 @@ pub struct Grid {
     /// which cells, anchored by serial. Bounded by [`MAX_PLACEMENTS`]; carried
     /// by the checkpoint's optional trailing section. See [`Placement`].
     pub(crate) placements: Vec<Placement>,
+    /// Stored images known by shape only, awaiting their pixels (C53 S2b).
+    pub(crate) image_stubs: Vec<ImageStub>,
     /// [`Grid::stamp`] taken when the stored images or placements last
     /// changed (see [`Grid::image_stamp`]).
     image_stamp: u64,
@@ -1531,6 +1533,7 @@ impl Grid {
             search: None,
             total_scrolled: 0,
             placements: Vec::new(),
+            image_stubs: Vec::new(),
             image_stamp: 0,
             #[cfg(any(test, feature = "gui"))]
             images: Vec::new(),
@@ -2350,6 +2353,7 @@ impl Grid {
         self.next_anim_id = self.next_anim_id.wrapping_add(1);
         im.anim = Some(id);
         self.kitty_images.retain(|img| img.id != id);
+        self.image_stubs.retain(|s| s.id != id);
         self.kitty_images.push(KittyImage {
             id,
             w: width,
@@ -4307,6 +4311,7 @@ impl Grid {
             self.touch_images(); // a reset empties the store too
         }
         self.kitty_images.clear();
+        self.image_stubs.clear();
         self.kitty_virtual.clear();
         self.clear_placements();
         self.report_color_scheme = false;
@@ -4644,12 +4649,26 @@ impl Grid {
             return;
         }
         self.kitty_images.retain(|img| img.id != id);
-        let mut total: usize = self.kitty_images.iter().map(|i| i.pixel_budget()).sum();
-        while (self.kitty_images.len() >= MAX_IMAGES || total + w * h > MAX_STORE_PIXELS)
-            && !self.kitty_images.is_empty()
+        self.image_stubs.retain(|s| s.id != id);
+        // Pending stubs (a pixel-free attach) are images the server still
+        // holds: they count against both caps and, being the oldest, go first.
+        let mut total: usize = self
+            .kitty_images
+            .iter()
+            .map(|i| i.pixel_budget())
+            .sum::<usize>()
+            + self.image_stubs.iter().map(|s| s.w * s.h).sum::<usize>();
+        while self.kitty_images.len() + self.image_stubs.len() >= MAX_IMAGES
+            || total + w * h > MAX_STORE_PIXELS
         {
-            let dropped = self.kitty_images.remove(0);
-            total -= dropped.pixel_budget();
+            if !self.image_stubs.is_empty() {
+                let s = self.image_stubs.remove(0);
+                total -= s.w * s.h;
+            } else if !self.kitty_images.is_empty() {
+                total -= self.kitty_images.remove(0).pixel_budget();
+            } else {
+                break;
+            }
         }
         if w * h > MAX_STORE_PIXELS {
             return;
@@ -4858,10 +4877,12 @@ impl Grid {
         match id {
             Some(id) => {
                 self.kitty_images.retain(|i| i.id != id);
+                self.image_stubs.retain(|s| s.id != id);
                 self.kitty_virtual.retain(|(i, _, _)| *i != id);
             }
             None => {
                 self.kitty_images.clear();
+                self.image_stubs.clear();
                 self.kitty_virtual.clear();
             }
         }
@@ -6016,7 +6037,11 @@ impl Grid {
         crate::checkpoint::Wire::write(&self.bracketed_paste, w)?;
         crate::checkpoint::Wire::write(&self.app_cursor_keys, w)?;
         crate::checkpoint::Wire::write(&self.alt_scroll, w)?;
-        crate::checkpoint::Wire::write(&self.kitty_images, w)?;
+        if w.lazy_images {
+            crate::checkpoint::Wire::write(&Vec::<KittyImage>::new(), w)?;
+        } else {
+            crate::checkpoint::Wire::write(&self.kitty_images, w)?;
+        }
         crate::checkpoint::Wire::write(&self.next_anim_id, w)?;
         crate::checkpoint::Wire::write(&self.kitty_virtual, w)?;
         crate::checkpoint::Wire::write(&self.progress, w)?;

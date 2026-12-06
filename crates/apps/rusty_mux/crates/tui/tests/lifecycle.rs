@@ -713,6 +713,7 @@ fn a_client_the_server_let_go_is_not_brought_back() {
 fn disconnect_everyone(socket: &Path) {
     let mut conn = Conn::new(Stream::connect(socket).expect("connect"));
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: None,
         features: Features::CHECKPOINT_V6
             .union(Features::INSPECT)
@@ -977,6 +978,7 @@ fn a_block_zoomed_away_and_back_is_leased_again_at_once() {
 fn control(socket: &Path) -> Conn<Stream> {
     let mut conn = Conn::new(Stream::connect(socket).expect("connect"));
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: None,
         features: Features::CHECKPOINT_V6
             .union(Features::INSPECT)
