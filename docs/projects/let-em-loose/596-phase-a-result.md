@@ -45,7 +45,7 @@ The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported 
 | Task | `phase-a-3`, `sweep v1` brief (11 acceptance lines), tree `/srv/lel/toy-a3` |
 | Flags | `lens run --max-passes 12 --shadow value:3` (policy `event`), `task_calls` 150 |
 | Run | `8ec19ab056689988ebbf38923ecdb941`, 16:05:09Z to about 16:22Z, 12 passes, `ended: MaxPasses`, exit 0 |
-| Calls | about 36 attempts, all local. 13 failed on local-high: 10 HTTP 500 "peg-native format" (transient) and 3 non-JSON replies. Pass 2's second Propose was skipped with no cleared provider |
+| Calls | 29 attempts, all local: 16 answered and 13 failed, all on local-high: 10 HTTP 500 "peg-native format" (transient) and 3 non-JSON replies. Pass 2's second Propose was skipped with no cleared provider |
 | Spend | $0 |
 | Claims | 5 in all: seed Q (1), seed A (2, dropped at -8 by the lenses), fixture A2 (3, escalated irreversible), and lens candidates 6 (escalated `Stuck` at -2, budget spent) and 7 |
 | Board | `bbp verify` 68 lines, 0 unchained; 0 rejections |
@@ -64,5 +64,5 @@ The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported 
   claims stayed at about 4, against a shadow width of 3. Brief size is not what limits divergence here: a
   shadow width at or above the open-claim count is.
 - The value distribution matches run 1 exactly (p50 600, p80 800, max 1200).
-- local-high failed 13 of about 20 calls. Its 500 format error is now the main reliability problem with the
+- local-high failed 13 of its 22 calls. Its 500 format error is now the main reliability problem with the
   local providers.
