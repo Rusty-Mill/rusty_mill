@@ -26,6 +26,16 @@ fn fake(body: &str) -> String {
     let path = std::env::temp_dir().join(format!("rusty-mux-fakectl-{}-{n}", std::process::id()));
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    // A fork in another test thread can hold the script's write descriptor
+    // open for a moment; exec then fails with "text file busy". Wait it out.
+    for _ in 0..200 {
+        match Command::new(&path).stdin(Stdio::null()).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => break,
+        }
+    }
     path.to_str().expect("utf8").to_owned()
 }
 
@@ -210,4 +220,23 @@ fn ctrl_c_cancels_even_inside_a_batched_read_and_drops_the_rest() {
     // An arrow key (Esc plus more) is not a cancel.
     let mut pair = Pair::open(&Ok(settings("true")));
     assert_eq!(pair.keys(b"\x1b[A", 100, 20), Step::Open);
+}
+
+#[test]
+fn only_a_y_confirms_never_enter_even_repeated_or_batched() {
+    let mut pair = Pair::open(&Ok(settings("true")));
+    // Enter submits the principal; a second Enter, alone or in the same
+    // read, does not admit it.
+    assert_eq!(
+        pair.keys(b"ts:carol@example.com\r\r\n", 100, 20),
+        Step::Open
+    );
+    for key in [&b"\r"[..], b"\n", b"\r\n", b" ", b"yes", b"yy"] {
+        assert_eq!(pair.keys(key, 100, 20), Step::Open, "{key:?}");
+    }
+    assert!(matches!(&pair.stage, Stage::Consent(_)), "still asking");
+    assert_eq!(
+        pair.keys(b"Y", 100, 20),
+        Step::Mint("ts:carol@example.com".into())
+    );
 }

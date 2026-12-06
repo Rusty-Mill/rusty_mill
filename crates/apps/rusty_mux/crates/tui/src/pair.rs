@@ -190,10 +190,10 @@ impl Pair {
                 Step::Open
             }
             Stage::Consent(principal) => match bytes {
-                b"y" | b"Y" | b"\r" | b"\n" if consent_rows(principal, cols).len() + 1 > rows => {
-                    Step::Open
-                }
-                b"y" | b"Y" | b"\r" | b"\n" => Step::Mint(std::mem::take(principal)),
+                // Only a distinct y confirms: Enter already submitted the
+                // principal, so it must not also admit it.
+                b"y" | b"Y" if consent_rows(principal, cols).len() + 1 > rows => Step::Open,
+                b"y" | b"Y" => Step::Mint(std::mem::take(principal)),
                 b"n" | b"N" => Step::Leave,
                 _ => Step::Open,
             },

@@ -5116,6 +5116,16 @@ mod client {
             )
             .expect("script");
             std::fs::set_permissions(ctl(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            // Exec fails with "text file busy" while a fork elsewhere still
+            // holds the script's write descriptor; wait that out.
+            for _ in 0..200 {
+                match std::process::Command::new(ctl()).output() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    _ => break,
+                }
+            }
             let (mut app, _inbox, far) = app(None);
             app.pair_env = env;
             // The shortcut and the principal in one read stay in the overlay.
