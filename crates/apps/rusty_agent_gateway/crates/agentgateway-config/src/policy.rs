@@ -111,7 +111,7 @@ pub struct LelPolicy {
     pub revoked: Option<String>,
 
     /// A directory for the route's hash-chained `tools/call` log (#1382
-    /// slice 5, D~lel:1382:s5-call-log-wiring): `<jti>/<session>.jsonl` per
+    /// slice 5, D366): `<jti>/<session>.jsonl` per
     /// session, sealed with `<session>.head`, and `route.jsonl`. Fails
     /// closed: a directory that is missing, a symlink, unwritable, shared
     /// with another route or inside `dir` or `factory` stops startup, and a

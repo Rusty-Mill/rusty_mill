@@ -1,5 +1,5 @@
 //! A route's call log on disk: `lelPolicy.callLog` (LEL #1382 slice 5,
-//! D~lel:1382:s5-call-log-wiring).
+//! D366).
 //!
 //! Layout under the configured directory:
 //!
