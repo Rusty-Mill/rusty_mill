@@ -340,6 +340,7 @@ Precise contracts used by this guide:
 | D367 | #1382 slice 5 PR B: addendum C-R13 and host action `Finding`; PR C posts the witness, PR D adds the overlay and exec-log digests | [default] 2026-12-05 (1382) |
 | D~lel:596:phase-a-one-more | #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze | [stated] 2026-12-06 (596) |
 | D~lel:596:phase-a-run-2-brief | #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150 | [default] 2026-12-06 (596) |
+| D~lel:596:phase-a-width-1 | #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted | [stated] 2026-12-06 (596) |
 
 ## D1. Lenses, not stages
 
@@ -3681,3 +3682,12 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_0bbab32bcd4a4188a5ce3c5f8effa9d1
 **Key.** lel:596:phase-a-run-2-brief
 **Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. `596-phase-b-intents.md` (selection rules, Holdouts); D36, D141, D307, D326, D361, D~lel:596:phase-a-one-more; OPEN_QUESTIONS Q82, Q89.
+
+## D~lel:596:phase-a-width-1. #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted
+
+**Decision.** After run 2 (phase-a-3: 36 rounds, differ 0, reordered 8, p50 600, p80 800, max 1200), Nano chose one more $0 run with `--shadow value:1`, which forces the value policy to choose. It uses the same `sweep v1` brief, script and caps as run 2 (D~lel:596:phase-a-run-2-brief), and it comes before any `min_value` or D307 weights freeze. This extends D~lel:596:phase-a-one-more, which allowed one run, by one more run. Run 3 (phase-a-4, run `5240a6f917557d9bdeb05659af9ebf85`) halted after 1 round on a board-refused post (`RefUnresolved: msg:0`, Q51) and measured nothing: its `differ 1, only_shadow 1` comes from the halt. So the rerun (phase-a-5) is this same run, not a further one [default]. Closing Phase A and freezing are still Q89.
+**Why.** Runs 1 and 2 showed no divergence only because a width-3 shadow covered every open claim (at most 3 per round). Width 1 measures divergence for $0.
+**Rejected.** "Close it, freeze min_value 800" and "Keep it open for now" (the card's other options).
+**Tag.** [stated] · remind-me: mem_1fa82ba92b10446bad6bed2eb0c66d3c
+**Key.** lel:596:phase-a-width-1
+**Source.** Nano tapped option 1, "One run with shadow width 1", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5ETwka81Y9pwGmePsxGhX5U` ("How should Phase A finish, now that two runs show no divergence?"), with choice record `cmsg_014AqbZs58L565hMV2pFkCX5MJbWxzsTyzZShBqVitGYS1` (2026-12-06T16:25:59Z, `chosen_by` Nano's account) in the #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. The note that a halted run is rerun, not counted, is the expert's [default]. Run 3 is in `596-phase-a-result.md`. Q51, Q89.
