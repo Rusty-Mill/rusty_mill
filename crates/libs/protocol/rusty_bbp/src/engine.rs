@@ -449,8 +449,11 @@ pub(crate) fn visible(st: &TaskState, role: &Role, m: &Message) -> bool {
     if role.read_messages == ReadScope::All {
         return true;
     }
-    // C-R13: host findings read like the human's messages.
-    let from_human = m.from == st.human || m.from.0 == HOST;
+    // C-R13: host findings read like the human's messages. An agent whose
+    // principal id happens to be `host` gains nothing: it has a role.
+    let host_finding =
+        m.from.0 == HOST && m.from_role.is_none() && m.draft.kind == MessageKind::Finding;
+    let from_human = m.from == st.human || host_finding;
     let to_me = m.draft.to.iter().any(|r| match r {
         Recipient::Role(id) => *id == role.id,
         Recipient::All => true,

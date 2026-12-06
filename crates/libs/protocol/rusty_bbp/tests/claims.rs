@@ -4896,6 +4896,36 @@ fn cl_118_a_scoped_role_reads_host_findings() {
 }
 
 #[test]
+fn cl_121_an_agent_named_host_reads_like_any_agent() {
+    let mut cx = Cx::new();
+    ok(cx.run(Command::Assign {
+        role: RoleId::from("b"),
+        principal: Principal {
+            id: pid("host"),
+            kind: PrincipalKind::Agent {
+                role: RoleId::from("b"),
+                vendor: "test".into(),
+            },
+        },
+    }));
+    let x = posted(cx.claim_with("host", body("x")));
+    let r = cx.agent(
+        "s",
+        AgentAction::Read {
+            after: None,
+            limit: 50,
+        },
+    );
+    let Response::Read { messages, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert!(
+        !messages.iter().any(|m| m.id == x),
+        "an agent's claim stays hidden from a scoped role"
+    );
+}
+
+#[test]
 fn cl_119_agents_still_may_not_post_findings() {
     let mut cx = Cx::new();
     let x = cx.low();
