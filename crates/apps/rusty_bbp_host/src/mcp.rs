@@ -18,6 +18,7 @@
 //! one, and is refused with that earlier turn's token, never relabelled with
 //! the new grant, however the requests are timed on the stream.
 
+pub mod catalogue;
 pub mod claims;
 
 use crate::{fresh_op, now, open_driver, response_json};
@@ -226,6 +227,28 @@ impl HangUp {
         let _ = self.0;
         false
     }
+}
+
+/// The `initialize` result: the client's protocol version echoed (else
+/// 2025-06-18), tools as the only capability.
+fn initialize(params: &Value) -> Value {
+    obj(vec![
+        (
+            "protocolVersion",
+            params
+                .get("protocolVersion")
+                .cloned()
+                .unwrap_or_else(|| "2025-06-18".into()),
+        ),
+        ("capabilities", obj(vec![("tools", obj(vec![]))])),
+        (
+            "serverInfo",
+            obj(vec![
+                ("name", "bbp".into()),
+                ("version", env!("CARGO_PKG_VERSION").into()),
+            ]),
+        ),
+    ])
 }
 
 fn obj(pairs: Vec<(&str, Value)>) -> Value {
@@ -1110,23 +1133,7 @@ impl Server {
         let empty = Value::Map(vec![]);
         let params = req.get("params").unwrap_or(&empty);
         let result = match method {
-            "initialize" => Ok(obj(vec![
-                (
-                    "protocolVersion",
-                    params
-                        .get("protocolVersion")
-                        .cloned()
-                        .unwrap_or_else(|| "2025-06-18".into()),
-                ),
-                ("capabilities", obj(vec![("tools", obj(vec![]))])),
-                (
-                    "serverInfo",
-                    obj(vec![
-                        ("name", "bbp".into()),
-                        ("version", env!("CARGO_PKG_VERSION").into()),
-                    ]),
-                ),
-            ])),
+            "initialize" => Ok(initialize(params)),
             "ping" => Ok(obj(vec![])),
             "tools/list" => Ok(obj(vec![(
                 "tools",
