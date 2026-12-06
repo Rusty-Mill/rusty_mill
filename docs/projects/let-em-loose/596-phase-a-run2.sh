@@ -216,10 +216,11 @@ A2=$(sed -n 's/^A2=\([0-9][0-9]*\)$/\1/p' "$OUT/seed-inbox.out" | head -n 1)
 echo "$A2" > "$OUT/a2.id"
 
 # ---- 6. Run (time box 90 minutes). Detached with setsid: closing the terminal or Ctrl-C stops only this script's polling,
-# never the run (run 1 was interrupted that way). If this script is interrupted, 1166-smoke-resume.sh waits for the
-# surviving run and reads back. The exit code is the last line of run.out; a non-zero exit does not stop the read-back.
+# never the run (run 1 was interrupted that way). If this script is interrupted, wait for the surviving run and read
+# back by hand, as the trap below prints (not 1166-smoke-resume.sh). The exit code is the last line of run.out; a non-zero exit does not stop the read-back.
 echo "=== 6. lens run $(date -u +%FT%TZ)"
-trap 'echo; echo "Interrupted. The lens run keeps running on its own. Wait for it and read back with: TASK=$TASK LLAMA_SWAP=$LLAMA_SWAP bash $HERE/1166-smoke-resume.sh"; exit 130' INT TERM
+# Run 2 has no resume path: 1166-smoke-resume.sh starts another lens run with run 1's tree, config and no --shadow.
+trap 'echo; echo "Interrupted. The lens run keeps running on its own. Do NOT run 1166-smoke-resume.sh (it starts a run without --shadow). Wait until no process matches: pgrep -af \"rusty_orch lens run .*--task $TASK\", then read back with: cd / && sudo -H -u orch-runner $BIN/rusty_orch lens shadow --dir $D --task $TASK --state /srv/lel/orch-state"; exit 130' INT TERM
 sudo -v   # refresh the sudo timestamp in the foreground: a detached sudo cannot ask for a password
 : >"$OUT/run.out"; : >"$OUT/run.err"
 $R setsid sh -c "timeout 5400 $BIN/rusty_orch lens run $CFG --bbp $BIN/bbp --dir $D --task $TASK \
