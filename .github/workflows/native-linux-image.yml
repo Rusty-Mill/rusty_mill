@@ -1,0 +1,69 @@
+name: Build native Linux CI image
+# Deliberately independent of pull_request, merge_group, and the merge gate.
+on:
+  workflow_dispatch:
+    inputs:
+      ubuntu_digest:
+        description: 'Verified official Ubuntu base digest (sha256:...)'
+        required: true
+        type: string
+      publish:
+        description: 'Push the smoke-tested image to GHCR'
+        default: false
+        type: boolean
+
+permissions: {}
+concurrency:
+  group: native-linux-ci-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.repository == 'Rusty-Mill/rusty_mill' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build from the pinned Ubuntu base
+        shell: bash
+        env:
+          UBUNTU_DIGEST: ${{ inputs.ubuntu_digest }}
+          IMAGE: ghcr.io/rusty-mill/rusty-mill-ci-native:test-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$UBUNTU_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          context="$(mktemp -d)"
+          trap 'rm -rf "$context"' EXIT
+          cp .github/ci/native-linux/Dockerfile "$context/"
+          cp .github/actions/setup-build-env/native-packages.txt "$context/"
+          docker build --pull --platform linux/amd64 \
+            --build-arg "UBUNTU_DIGEST=$UBUNTU_DIGEST" --tag "$IMAGE" "$context"
+      - name: Verify native tooling without network access
+        shell: bash
+        env:
+          IMAGE: ghcr.io/rusty-mill/rusty-mill-ci-native:test-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -i "$IMAGE" bash -s < .github/ci/native-linux/smoke.sh
+      - name: Publish and record immutable digest
+        if: inputs.publish
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/rusty-mill/rusty-mill-ci-native:test-${{ github.run_id }}-${{ github.run_attempt }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker push "$IMAGE" | tee "$DOCKER_CONFIG/push.log"
+          digest="$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}) .*/\1/p' "$DOCKER_CONFIG/push.log")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Verified image: `ghcr.io/rusty-mill/rusty-mill-ci-native@%s`\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
