@@ -654,6 +654,10 @@ pub(crate) enum Kept {
     Stale(Lifetimes),
 }
 
+/// Whether a Hello's `lazy_images` is honoured (C53 S2b). Off in a shipped
+/// build until part 2 lands: the wire mode is only a checkpoint format so far,
+/// and live `Output` still carries pixels.
+const LAZY_IMAGES_GRANTED: bool = cfg!(any(test, feature = "lazy-images"));
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
         if let Some(file) = &config.config_file {
@@ -1006,7 +1010,8 @@ impl State {
 
     /// [`Self::connect`] for a client that may also ask for pixel-free image
     /// checkpoints (`lazy_images`, C53 S2b): granted only with
-    /// [`Features::IMAGES`], and the Welcome says so. Part 1 only: no shipped
+    /// [`Features::IMAGES`] and the server's `lazy-images` feature, and the
+    /// Welcome says so. Part 1 only: no shipped
     /// client asks yet, because live `Output` still carries pixels and
     /// placements against stubs wait on part 2.
     #[allow(clippy::too_many_arguments)]
@@ -1021,7 +1026,7 @@ impl State {
         lazy_images: bool,
     ) -> ClientId {
         let features = theirs.intersection(self.offered());
-        let lazy_images = lazy_images && features.contains(Features::IMAGES);
+        let lazy_images = lazy_images && LAZY_IMAGES_GRANTED && features.contains(Features::IMAGES);
         let who = principal.clone();
         // A takeover must not get a screen its time has run out on (C14).
         self.mux.expire_grants(now_ms());

@@ -52,6 +52,7 @@ fn placements_ride_with_background_history_too() {
 }
 
 #[test]
+#[cfg(feature = "lazy-images")]
 fn a_lazy_client_gets_shapes_and_placements_without_pixels() {
     let path = start_server();
     let mut a = Client::connect(&path);
@@ -75,6 +76,26 @@ fn a_lazy_client_gets_shapes_and_placements_without_pixels() {
     assert_eq!(lazy.text(block), full.text(block), "same cells");
 }
 
+/// Until negotiation is enabled (C53 S2b part 2), asking for lazy images,
+/// with `IMAGES`, gets the full checkpoint every other client gets.
+#[test]
+#[cfg(not(feature = "lazy-images"))]
+fn a_lazy_ask_gets_the_full_checkpoint_while_negotiation_is_off() {
+    let path = start_server();
+    let mut a = Client::connect(&path);
+    let block = block_for(&mut a);
+    a.input(block, DRAW);
+    a.wait_for(block, "DRAWN2");
+
+    let features = Features::CHECKPOINT_V6.union(Features::IMAGES);
+    let mut asked = Client::connect_lazy(&path, features);
+    assert!(!asked.lazy_images, "not granted");
+    asked.request(|req| Message::Attach { req, block });
+    asked.wait_ready(block);
+    assert_eq!(asked.image_store(block), (1, 0), "pixels ride as always");
+    assert_eq!(asked.placements(block), 1, "IMAGES still gives placements");
+}
+
 #[test]
 fn a_lazy_ask_without_images_is_not_granted_and_changes_nothing() {
     let path = start_server();
@@ -93,6 +114,7 @@ fn a_lazy_ask_without_images_is_not_granted_and_changes_nothing() {
 }
 
 #[test]
+#[cfg(feature = "lazy-images")]
 fn a_lazy_client_with_background_history_decodes_too() {
     let path = start_server();
     let mut a = Client::connect(&path);
