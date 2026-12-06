@@ -331,7 +331,7 @@ Precise contracts used by this guide:
 | D358 | #1417 design defaults: BBP principal = `lel.lens` (no builder bbp target), e2e test home in rusty_bbp_host, "closed epoch" tested as closed/paused task | [default] 2026-12-04 (1417) |
 | D359 | #1417 tool-agents-over-MCP design approved with O1 a (`BBP_CLAIM` pins `bbp mcp` writes to the token's claim) and O2 a (tool-using critics are a new session kind) | [stated] 2026-12-04 (1417) |
 | D360 | #1417 gateway e2e test: the `bbp` target's base stdio child is plain `bbp mcp` on the test's own task with an unassigned principal | [default] 2026-12-04 (1417) |
-| D~lel:596:phase-a-record | #596 Phase A results go in `596-phase-a-result.md`, one section per run; run 1 (toy) keeps Phase A open | [default] 2026-12-05 (596) |
+| D361 | #596 Phase A results go in `596-phase-a-result.md`, one section per run; run 1 (toy) keeps Phase A open | [default] 2026-12-05 (596) |
 
 ## D1. Lenses, not stages
 
@@ -3567,7 +3567,7 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Key.** lel:1417:gateway-test-base-child
 **Source.** let-em-loose-expert, 2026-12-04, #1417 slice 2 build question (gateway base child). Builds on D359, D358, D226.
 
-## D~lel:596:phase-a-record. #596 Phase A results go in `596-phase-a-result.md`, one section per run; run 1 (toy) keeps Phase A open
+## D361. #596 Phase A results go in `596-phase-a-result.md`, one section per run; run 1 (toy) keeps Phase A open
 
 **Decision.** Phase A shadow results are recorded in `docs/projects/let-em-loose/596-phase-a-result.md`, one section per run: host, main commit, task, flags, passes, model calls, spend, claim count, and the raw `rusty_orch lens shadow` JSON. Run 1 (run 2026-12-04 21:02 to about 21:24Z, recorded 2026-12-05; BaileyAi, main 334290cc3, #1166 smoke toy task phase-a-2, `--policy event --shadow value:3`; 7 passes, Quiet, 22 calls, $0, about 5 claims) reported 24 rounds, differ 0, reordered 2, value p50 600, p80 800, max 1200. Until OPEN_QUESTIONS Q89 is answered: Phase A stays open, #708's `TRIGGER.min_value` stays `None` (irreversible claims only, D75), and the D307 weights stay unchanged and unfrozen. Setting `min_value` and freezing the weights each get their own row when they happen.
 **Why.** With about 5 claims and a shadow width of 3, the value policy picks nearly every eligible claim, so zero divergence says little, and a p80 over a handful of values is not the distribution D75 Q1 meant. The design (§4) gives Phase A no size or stopping rule, so how much is enough is open (D48); the interim changes no behaviour.

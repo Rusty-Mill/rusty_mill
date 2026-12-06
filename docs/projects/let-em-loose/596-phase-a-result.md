@@ -1,7 +1,7 @@
 # #596 Phase A results
 
 Card #596 · Phase A, shadow ([596-value-scheduling-design.md](596-value-scheduling-design.md) §4) ·
-record format: D~lel:596:phase-a-record
+record format: D361
 
 Each run uses the event-driven policy, with the value policy as a report-only shadow. All runs here are
 local-only, so they cost $0. Phase A stays open until Q89 is settled. `min_value` for #708 stays unset,
