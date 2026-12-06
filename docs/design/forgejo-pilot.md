@@ -114,8 +114,9 @@ deployed gate, and the runbook cannot be executed as written until both land:
   closed on untrusted or unverifiable input, missing fields and API errors. Its open review
   findings (publication destination confinement, recovery of an already-created shadow PR,
   refreshing the mirrored `main` on its own) are part of that.
-- A reporting change lets `forgejo_pilot_compare.py` accept `excluded` records (it rejects
-  them today) and keep their reasons. It is a follow-up PR, not yet opened.
+- [PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133), the reporting follow-up, lets
+  `forgejo_pilot_compare.py` accept `excluded` records and keep their reasons. Until it lands,
+  the comparator still rejects these records.
 
 Until both are merged, no bridge is installed on Hive, no timer runs and no PR is enqueued.
 
