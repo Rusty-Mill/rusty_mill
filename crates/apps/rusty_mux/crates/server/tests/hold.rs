@@ -557,3 +557,83 @@ fn resume_is_only_for_an_agents_block() {
         "{answer:?}"
     );
 }
+
+/// One `terminal.rerun` try: its answer, and whether the owner was told.
+fn rerun_try(client: &mut Client, block: BlockId, req: u64) -> Message {
+    client.send(&Message::BlockCall {
+        req,
+        block,
+        method: "terminal.rerun".into(),
+        args: Vec::new(),
+    });
+    loop {
+        match client.recv() {
+            m @ (Message::Done { req: r, .. } | Message::Failed { req: r, .. }) if r == req => {
+                return m;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_re_run_is_refused_while_the_owner_is_in_its_takeover_grace() {
+    let socket = start_server();
+    let mut owner = Client::connect_with(
+        &socket,
+        OWNING
+            .union(Features::RERUN_REQUESTS)
+            .union(Features::TAKEOVER),
+        None,
+    );
+    let block = ended_owned_block(&mut owner);
+    owner.request(|req| Message::ReleaseLease { req, block });
+    let mut peer = Client::connect_with(&socket, HOLDING, None);
+    peer.request(|req| Message::Attach { req, block });
+    peer.wait_ready(block);
+    peer.request(|req| Message::AcquireLease { req, block });
+    let takeover = rusty_mux_proto::Takeover {
+        client: owner.id(),
+        token: owner.token.expect("a token"),
+    };
+    drop(owner);
+    // The server notices the hang-up on its own time: until then the owner
+    // still has an outbox, and a request may be told to it in vain.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let mut req = 800;
+    let reason = loop {
+        req += 1;
+        match rerun_try(&mut peer, block, req) {
+            Message::Failed { reason, .. } if reason.contains("can't be asked now") => {
+                break reason;
+            }
+            Message::Failed { reason, .. } if reason.contains("not finished ending") => {}
+            Message::Done { .. } => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(std::time::Instant::now() < deadline, "never refused");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(reason.contains("owner_unreachable"), "{reason}");
+
+    // Back inside the grace, the owner is told again.
+    let mut back = Client::taking_over(
+        &socket,
+        OWNING
+            .union(Features::RERUN_REQUESTS)
+            .union(Features::TAKEOVER),
+        None,
+        Some(takeover),
+    );
+    req += 1;
+    assert!(matches!(
+        rerun_try(&mut peer, block, req),
+        Message::Done { .. }
+    ));
+    loop {
+        if let Message::RerunRequested { block: asked, .. } = back.recv() {
+            assert_eq!(asked, block);
+            break;
+        }
+    }
+}
