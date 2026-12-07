@@ -2,7 +2,7 @@
 
 Design only. No code starts until Nano approves this plan (card #1707 acceptance 5).
 Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
-Intelligence tab" (PT1 to PT7). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
+Intelligence tab" (PT2 to PT7 open; PT1 decided). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
 
 Contracts below were read in `baileyrd/portfolio_intelligence` at `4b9893e` (main,
 2026-12-06): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`, `WORKBENCH.md` and
@@ -40,7 +40,7 @@ ranking, no dormancy threshold, no similarity logic in Wheelhouse. PI's own page
 follows this ("nothing is ranked or decided in the page"), so the tab inherits its
 contract rather than re-deriving it.
 
-| | A. Run the queries via the CLI, draw natively (recommended now) | B. Read the workbench-v2 bundle as JSON (target later) | C. Embed the HTML page | D. Embed a loopback server |
+| | A. Run the queries via the CLI, draw natively (decided) | B. Read the workbench-v2 bundle as JSON (target later) | C. Embed the HTML page | D. Embed a loopback server |
 | --- | --- | --- | --- | --- |
 | Truth | Same queries the workbench embeds | The workbench's own bundle | The workbench | The workbench |
 | PI change needed | None | A JSON-emitting command or flag, needs approval in PI | None | U9 approved and built |
@@ -48,9 +48,9 @@ contract rather than re-deriving it.
 | Freshness | Live against the registry, grant rechecked per call | Snapshot, stale until regenerated | Snapshot | Live |
 | Drift risk | Two renderers of one contract; summary plus evidence only | Lowest | None in content | None in content |
 
-Recommendation: **A for the first slices, written against a `PortfolioSource` port so B
-replaces the adapter when PI offers the bundle as JSON.** C needs a web view for a page that
-is stale by design. D does not exist. Nano decides (PT1).
+**Decided (Nano, 2026-12-07, DECISIONS.md pi-tab-source): A for the first slices, written
+against a `PortfolioSource` port so B replaces the adapter when PI offers the bundle as
+JSON.** C needs a web view for a page that is stale by design. D does not exist.
 
 ## Data it reads
 

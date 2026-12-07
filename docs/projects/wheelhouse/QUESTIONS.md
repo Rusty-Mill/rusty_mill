@@ -10,11 +10,10 @@ Answering them does not start #1704: that still needs Nano's explicit go.
 
 ## Portfolio Intelligence tab (#1707)
 
-Design: [PORTFOLIO-TAB.md](PORTFOLIO-TAB.md). Nothing below has been acted on.
+Design: [PORTFOLIO-TAB.md](PORTFOLIO-TAB.md). Nothing below has been acted on. PT1 was answered on 2026-12-07; see DECISIONS.md pi-tab-source.
 
 | # | Question | Recommendation |
 | --- | --- | --- |
-| PT1 | How does the tab get Portfolio Intelligence's data: run its `agent-query` and `registry-query` through `portfolio-cli` and draw natively, wait for a JSON workbench-v2 bundle, or embed the HTML page? Neither a server nor a JSON bundle exists today. | Run the CLI queries now, behind a port, and swap in the bundle when PI offers it. No web view. |
 | PT2 | Who adds the call/reply path, redraw handle and shown/hidden hook to the tab trait? | This tab's first code PR, for whatever LEL did not need. #1705 stays minimal. |
 | PT3 | Refresh on show (stale after 5 minutes) and on key only, or also a slow poll? | On show and on key. No poll in slice 1; revisit after use. |
 | PT4 | May a refresh ever trigger a Portfolio Intelligence sync or derive? | No. They spend GitHub calls and belong to PI. |
