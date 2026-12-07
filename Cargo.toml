@@ -105,6 +105,7 @@ members = [
     "crates/apps/rusty_fair_play",
     "crates/libs/storage/rusty_fair_play_domain",
     "crates/libs/storage/rusty_multimodal_db_engine",
+    "crates/apps/rusty_mux/crates/block",
     "crates/apps/rusty_mux/crates/client",
     "crates/apps/rusty_mux/crates/core",
     "crates/apps/wheelhouse",
@@ -116,6 +117,7 @@ members = [
     "crates/apps/rusty_mux/crates/status",
     "crates/apps/rusty_mux/crates/transport",
     "crates/apps/rusty_mux/crates/tui",
+    "crates/apps/rusty_mux/crates/web",
     "crates/apps/rusty_hister/crates/rusty-hister-core",
     "crates/apps/rusty_hister/crates/rusty-hister-model",
     "crates/apps/rusty_hister/crates/rusty-hister-extractor",
@@ -603,7 +605,7 @@ rusty_bot = { path = "crates/libs/rusty_bot" }
 rusty_oauth = { path = "crates/libs/net/rusty_oauth" }
 rusty_oauth_server = { path = "crates/libs/net/rusty_oauth_server" }
 rusty_std = { path = "crates/foundation/rusty_std" }
-thiserror = "1"
+thiserror = "2"
 futures-core = "0.3"
 # `sink` is nexus-collab's (WebSocket relay writes); `futures-util`'s
 # default set does not include it.

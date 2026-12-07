@@ -643,6 +643,7 @@ mod tests {
             clients: 2,
             local: true,
             sessions: Vec::new(),
+            hosts: Vec::new(),
             detached: Vec::new(),
             peers: Vec::new(),
             overview: None,
@@ -939,51 +940,6 @@ mod tests {
             let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
             assert!(has(Spot::Hosted), "{width}px: LEL tab");
             assert!(has(Spot::NewWindow), "{width}px: +");
-        }
-    }
-
-    /// Writes dark and light PPMs of the strip over the "let em loose" tab to
-    /// `$LEL_SHOTS` for a look by eye:
-    /// `LEL_SHOTS=/tmp/x cargo test -p rusty_term --features gui lel_shots -- --ignored`.
-    #[test]
-    #[ignore = "writes files for a look by eye"]
-    fn lel_shots() {
-        use crate::core::Theme;
-        use crate::gui::lel_ui::LelUi;
-        let dir = std::env::var("LEL_SHOTS").expect("LEL_SHOTS");
-        let light = Theme {
-            fg: 0x0022_2222,
-            bg: 0x00FA_F8F3,
-            ..Theme::default()
-        };
-        for (name, theme) in [("dark", Theme::default()), ("light", light)] {
-            let (w, h) = (1400usize, 900usize);
-            let chrome = Chrome::from_theme(&theme);
-            let look = Look {
-                chrome,
-                tab: Some(("let em loose", true)),
-                ..look(1.0)
-            };
-            let strip = paint(&session(3), &[], &look, w, &mut font());
-            let mut ui = LelUi::new().expect("font");
-            ui.open();
-            ui.repaint(chrome, 1.0, (w as f32, h as f32));
-            let (view, at) = ui.painted().expect("painted");
-            let mut win = vec![chrome.base; w * h];
-            win[..strip.pixmap.pixels().len()].copy_from_slice(strip.pixmap.pixels());
-            for y in 0..view.height {
-                for x in 0..view.width {
-                    let px = view.pixels()[y * view.width + x];
-                    if px != 0 {
-                        win[(y + at.1) * w + x + at.0] = px & 0x00FF_FFFF;
-                    }
-                }
-            }
-            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-            for p in win {
-                ppm.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
-            }
-            std::fs::write(format!("{dir}/lel-{name}.ppm"), ppm).expect("write");
         }
     }
 }

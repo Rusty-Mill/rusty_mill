@@ -40,6 +40,36 @@ pub fn resolve(name: &str, dir: Option<&Path>) -> Result<Theme, String> {
     preset(name).ok_or_else(|| format!("unknown theme `{name}` (try {})", PRESETS.join(", ")))
 }
 
+/// Every theme name a row can offer: the built-in presets, then the user files
+/// in `dir` (sorted; a file named like a preset replaces it, not repeats it).
+/// Files that cannot be a theme name, or that do not parse, are left out: the
+/// settings page lists only themes that apply.
+pub fn names(dir: Option<&Path>) -> Vec<String> {
+    let ok = |n: &str| resolve(n, dir).is_ok();
+    // A preset whose shadowing file is bad would resolve to an error, so it is
+    // not offered either.
+    let mut out: Vec<String> = PRESETS
+        .iter()
+        .filter(|n| ok(n))
+        .map(|s| (*s).to_string())
+        .collect();
+    let Some(read) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
+        return out;
+    };
+    let mut user: Vec<String> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        // `auto` is the follow-the-system choice, not a file name (config.rs).
+        .filter(|n| is_stem(n) && !n.eq_ignore_ascii_case("auto") && !PRESETS.contains(&n.as_str()))
+        .filter(|n| ok(n))
+        .collect();
+    user.sort();
+    out.extend(user);
+    out
+}
+
 /// Largest theme file read (a real one is under 1 KiB).
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -173,6 +203,27 @@ mod tests {
         std::fs::write(d.join("big.toml"), big).unwrap();
         let e = resolve("big", Some(&d)).unwrap_err();
         assert!(e.contains("too large"), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn names_lists_presets_then_valid_user_files() {
+        let d = scratch("names");
+        std::fs::write(d.join("zeta.toml"), GOOD).unwrap();
+        std::fs::write(d.join("alpha.toml"), GOOD).unwrap();
+        std::fs::write(d.join("nord.toml"), GOOD).unwrap();
+        std::fs::write(d.join("bad.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        std::fs::write(d.join("Auto.toml"), GOOD).unwrap();
+        std::fs::write(d.join("dracula.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        std::fs::write(d.join("notes.txt"), GOOD).unwrap();
+        let n = names(Some(&d));
+        assert!(
+            !n.iter().any(|x| x == "dracula"),
+            "a bad shadow hides the preset"
+        );
+        assert_eq!(&n[n.len() - 2..], ["alpha", "zeta"], "no auto, no bad file");
+        assert_eq!(n.len(), PRESETS.len() - 1 + 2);
+        assert_eq!(names(None).len(), PRESETS.len());
         let _ = std::fs::remove_dir_all(d);
     }
 

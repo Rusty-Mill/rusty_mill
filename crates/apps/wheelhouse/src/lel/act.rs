@@ -6,10 +6,11 @@
 //! re-read, never retried: the escalation may have moved, so the human looks
 //! again. Nothing here launches a build: "Try both builds" only lays the
 //! candidates side by side (Q43 interim, D222).
+#![expect(dead_code)] // wired by the tab in a later slice (#1416)
 
 use rusty_json::Value;
 
-use super::lel::{Claim, Row};
+use super::{Claim, Row};
 
 /// What the human decides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +245,7 @@ pub(crate) fn side_by_side(row: &Row) -> Vec<&Claim> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::lel::parse;
+    use crate::lel::parse;
 
     const FIXTURE: &str = include_str!("testdata/lel_inbox.json");
 
