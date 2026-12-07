@@ -596,6 +596,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai_env_manifest"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
+]
+
+[[package]]
 name = "aisdk"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,13 @@
+[package]
+name = "ai_env_manifest"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Ai Env Manager: the Let Em Loose manifest (lel.manifest.json v1): parser and check. Pure, no I/O."
+license = "MIT OR Apache-2.0"
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[dependencies]
+rusty_json = { path = "../../../../foundation/rusty_json", default-features = false, features = ["std"] }
