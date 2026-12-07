@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use rusty_json::Value;
 
 mod tmux;
+mod zellij;
 
 /// The sources there is a mapper for.
-pub(crate) const SOURCES: &[&str] = &["tmux"];
+pub(crate) const SOURCES: &[&str] = &["tmux", "zellij"];
 
 /// What a mapper made of one file.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,16 @@ impl Mapped {
     fn skip(&mut self, line: usize, words: &[String], why: &str) {
         self.unmapped
             .push(format!("line {line}: {} ({why})", words.join(" ")));
+    }
+
+    /// Adds a bind; a key sequence bound already keeps its first action.
+    fn bind(&mut self, line: usize, keys: String, action: &'static str) {
+        match self.binds.iter().any(|(k, _)| *k == keys) {
+            true => self.unmapped.push(format!(
+                "line {line}: `{keys}` is bound twice, later one dropped"
+            )),
+            false => self.binds.push((keys, action)),
+        }
     }
 
     /// The `config.json` text for these binds.
@@ -64,6 +75,7 @@ fn default_path(from: &str, home: &Path) -> Option<PathBuf> {
             .map(|p| home.join(p))
             .find(|p| p.is_file())
             .or_else(|| Some(home.join(".tmux.conf"))),
+        "zellij" => Some(home.join(".config/zellij/config.kdl")),
         _ => None,
     }
 }
@@ -71,6 +83,7 @@ fn default_path(from: &str, home: &Path) -> Option<PathBuf> {
 fn map(from: &str, text: &str) -> Option<Mapped> {
     match from {
         "tmux" => Some(tmux::map(text)),
+        "zellij" => Some(zellij::map(text)),
         _ => None,
     }
 }

@@ -36,13 +36,7 @@ pub(super) fn map(text: &str) -> Mapped {
             Table::Root => b.keys,
             Table::Prefix => format!("{prefix}>{}", b.keys),
         };
-        if out.binds.iter().any(|(k, _)| *k == keys) {
-            out.unmapped.push(format!(
-                "line {n}: `{keys}` is bound twice, later one dropped"
-            ));
-        } else {
-            out.binds.push((keys, b.action));
-        }
+        out.bind(n, keys, b.action);
     }
     out
 }
