@@ -45,7 +45,14 @@ pub fn resolve(name: &str, dir: Option<&Path>) -> Result<Theme, String> {
 /// Files that cannot be a theme name, or that do not parse, are left out: the
 /// settings page lists only themes that apply.
 pub fn names(dir: Option<&Path>) -> Vec<String> {
-    let mut out: Vec<String> = PRESETS.iter().map(|s| (*s).to_string()).collect();
+    let ok = |n: &str| resolve(n, dir).is_ok();
+    // A preset whose shadowing file is bad would resolve to an error, so it is
+    // not offered either.
+    let mut out: Vec<String> = PRESETS
+        .iter()
+        .filter(|n| ok(n))
+        .map(|s| (*s).to_string())
+        .collect();
     let Some(read) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
         return out;
     };
@@ -54,8 +61,9 @@ pub fn names(dir: Option<&Path>) -> Vec<String> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
-        .filter(|n| is_stem(n) && !out.contains(n))
-        .filter(|n| resolve(n, dir).is_ok())
+        // `auto` is the follow-the-system choice, not a file name (config.rs).
+        .filter(|n| is_stem(n) && !n.eq_ignore_ascii_case("auto") && !PRESETS.contains(&n.as_str()))
+        .filter(|n| ok(n))
         .collect();
     user.sort();
     out.extend(user);
@@ -205,10 +213,16 @@ mod tests {
         std::fs::write(d.join("alpha.toml"), GOOD).unwrap();
         std::fs::write(d.join("nord.toml"), GOOD).unwrap();
         std::fs::write(d.join("bad.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        std::fs::write(d.join("Auto.toml"), GOOD).unwrap();
+        std::fs::write(d.join("dracula.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
         std::fs::write(d.join("notes.txt"), GOOD).unwrap();
         let n = names(Some(&d));
-        assert_eq!(&n[..PRESETS.len()], PRESETS);
-        assert_eq!(&n[PRESETS.len()..], ["alpha", "zeta"]);
+        assert!(
+            !n.iter().any(|x| x == "dracula"),
+            "a bad shadow hides the preset"
+        );
+        assert_eq!(&n[n.len() - 2..], ["alpha", "zeta"], "no auto, no bad file");
+        assert_eq!(n.len(), PRESETS.len() - 1 + 2);
         assert_eq!(names(None).len(), PRESETS.len());
         let _ = std::fs::remove_dir_all(d);
     }

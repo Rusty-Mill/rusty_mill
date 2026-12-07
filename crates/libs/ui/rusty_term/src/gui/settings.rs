@@ -427,17 +427,21 @@ impl Settings {
                 .iter()
                 .position(|n| config::theme_file::resolve(n, dir).as_ref() == Ok(want))
         };
-        let theme_dark = cfg.theme_dark.as_ref().and_then(find).unwrap_or(0);
+        let named = |want: &str| themes.names.iter().position(|n| n == want).unwrap_or(0);
+        let theme_dark = cfg
+            .theme_dark
+            .as_ref()
+            .and_then(find)
+            .unwrap_or_else(|| named("default"));
         let theme_light = cfg
             .theme_light
             .as_ref()
             .and_then(find)
-            .or_else(|| themes.names.iter().position(|n| n == "solarized-light"))
-            .unwrap_or(0);
+            .unwrap_or_else(|| named("solarized-light"));
         let theme = if cfg.theme_auto {
             themes.names.len()
         } else {
-            find(theme).unwrap_or(0)
+            find(theme).unwrap_or_else(|| named("default"))
         };
         // Match the configured shell to a detected one (by friendly name or path).
         let shell = cfg
@@ -825,13 +829,15 @@ impl Settings {
         self.theme == self.themes.names.len()
     }
 
-    /// Index of the built-in light default in `themes` (0 if it were missing).
-    fn default_light(&self) -> usize {
-        self.themes
-            .names
-            .iter()
-            .position(|n| n == "solarized-light")
-            .unwrap_or(0)
+    /// Whether entry `i` colours differ from the built-in preset `builtin`
+    /// that an absent key falls back to (a user file can shadow the preset, so
+    /// the name alone does not tell).
+    fn differs(&self, i: usize, builtin: &str) -> bool {
+        self.resolve_at(i) != config::preset(builtin)
+    }
+
+    fn theme_modified(&self) -> bool {
+        self.theme_is_auto() || self.differs(self.theme, "default")
     }
 
     /// Whether `f`'s value differs from its built-in default — the same
@@ -839,9 +845,9 @@ impl Settings {
     /// "this line lands in the config file" always agree.
     fn is_modified(&self, f: Field) -> bool {
         match f {
-            Field::Theme => self.theme != 0,
-            Field::ThemeDark => self.theme_dark != 0,
-            Field::ThemeLight => self.theme_light != self.default_light(),
+            Field::Theme => self.theme_modified(),
+            Field::ThemeDark => self.differs(self.theme_dark, "default"),
+            Field::ThemeLight => self.differs(self.theme_light, "solarized-light"),
             Field::FontSize => self.font_size != DEFAULT_FONT_PX,
             Field::Ligatures => !self.ligatures,
             Field::Cursor => self.cursor != CursorShape::default(),
@@ -1233,19 +1239,19 @@ impl Settings {
                 section: "",
                 key: "theme",
                 value: Some(config::toml_string(self.theme_name())),
-                insert: self.theme != 0,
+                insert: self.theme_modified(),
             },
             SettingEdit {
                 section: "",
                 key: "theme_dark",
                 value: Some(config::toml_string(&self.themes.names[self.theme_dark])),
-                insert: self.theme_dark != 0,
+                insert: self.differs(self.theme_dark, "default"),
             },
             SettingEdit {
                 section: "",
                 key: "theme_light",
                 value: Some(config::toml_string(&self.themes.names[self.theme_light])),
-                insert: self.theme_light != self.default_light(),
+                insert: self.differs(self.theme_light, "solarized-light"),
             },
             SettingEdit {
                 section: "window",
@@ -1863,6 +1869,33 @@ mod tests {
         assert!(get("theme").insert && get("theme").value.as_deref() == Some("\"auto\""));
         assert!(get("theme_dark").insert && get("theme_light").insert);
         assert!(s.theme_dark_value().is_some() && s.theme_light_value().is_some());
+    }
+
+    #[test]
+    fn a_user_file_shadowing_a_default_is_persisted_by_name() {
+        let d = std::env::temp_dir().join(format!("rt-set-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("default.toml"),
+            "[colors]\nbackground = \"#102030\"\n",
+        )
+        .unwrap();
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            theme_auto: true,
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::ThemeDark);
+        let seeded = s.themes.names[s.theme_dark].clone();
+        s.change(true);
+        s.change(false);
+        assert_eq!(s.themes.names[s.theme_dark], seeded);
+        let edits = s.edits();
+        let dark = edits.iter().find(|e| e.key == "theme_dark").unwrap();
+        assert!(dark.insert, "the shadow differs from the built-in default");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
