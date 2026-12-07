@@ -358,8 +358,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "jsonwebtoken 11.0.0",
- "rand 0.8.8",
+ "jsonwebtoken 12.0.0",
  "rcgen",
  "rsa",
  "rusty_axum",
@@ -416,8 +415,7 @@ version = "0.1.0"
 dependencies = [
  "agentgateway-config",
  "http",
- "jsonwebtoken 11.0.0",
- "rand 0.8.8",
+ "jsonwebtoken 12.0.0",
  "rsa",
  "rusty_base64",
  "rusty_json",
@@ -1412,6 +1410,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -2455,9 +2454,9 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.6"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bb08299a6046833a879ace115697f12fd2bd6c8d3e93c909ffc9e0738e7cae0"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
 dependencies = [
  "cpubits",
  "ctutils",
@@ -2465,6 +2464,7 @@ dependencies = [
  "hybrid-array",
  "num-traits",
  "rand_core 0.10.1",
+ "serdect",
  "subtle",
  "zeroize",
 ]
@@ -2488,6 +2488,16 @@ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "getrandom 0.4.3",
  "hybrid-array",
+ "rand_core 0.10.1",
+]
+
+[[package]]
+name = "crypto-primes"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3633a51a39c69ebbaa4feaa694bd83d241e4093901c84a0963b19d9bb3f0cf8f"
+dependencies = [
+ "crypto-bigint",
  "rand_core 0.10.1",
 ]
 
@@ -2613,9 +2623,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.5"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38d28fb6aa7dd680b3ffd1a3e64e115c177bdba63c0ae7f9cd48129ff05c4fa0"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
  "subtle",
@@ -2646,7 +2656,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
- "digest 0.10.7",
  "fiat-crypto 0.2.9",
  "rustc_version",
  "subtle",
@@ -2900,18 +2909,17 @@ dependencies = [
  "const-oid 0.9.6",
  "der_derive",
  "flagset",
- "pem-rfc7468 0.7.0",
  "zeroize",
 ]
 
 [[package]]
 name = "der"
-version = "0.8.1"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a69dedd701da44b0536442edf09c81a64b0ab97a7a4a5e3d1971f00027cbc63d"
+checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
  "const-oid 0.10.2",
- "pem-rfc7468 1.0.0",
+ "pem-rfc7468",
  "zeroize",
 ]
 
@@ -3017,7 +3025,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
- "const-oid 0.9.6",
  "crypto-common 0.1.6",
  "subtle",
 ]
@@ -3032,6 +3039,7 @@ dependencies = [
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -3282,23 +3290,13 @@ version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
- "der 0.8.1",
+ "der 0.8.3",
  "digest 0.11.3",
  "elliptic-curve",
  "rfc6979",
  "signature 3.0.0",
- "spki 0.8.0",
+ "spki 0.8.1",
  "zeroize",
-]
-
-[[package]]
-name = "ed25519"
-version = "2.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
-dependencies = [
- "pkcs8 0.10.2",
- "signature 2.2.0",
 ]
 
 [[package]]
@@ -3307,21 +3305,8 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29fcf32e6c73d1079f83ab4d782de2d81620346a5f38c6237a86a22f8368980a"
 dependencies = [
+ "pkcs8",
  "signature 3.0.0",
-]
-
-[[package]]
-name = "ed25519-dalek"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
-dependencies = [
- "curve25519-dalek 4.1.3",
- "ed25519 2.2.3",
- "serde",
- "sha2 0.10.9",
- "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -3331,7 +3316,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek 5.1.0",
- "ed25519 3.0.0",
+ "ed25519",
  "sha2 0.11.0",
  "subtle",
  "zeroize",
@@ -3371,8 +3356,8 @@ dependencies = [
  "ff",
  "group",
  "hybrid-array",
- "pem-rfc7468 1.0.0",
- "pkcs8 0.11.0",
+ "pem-rfc7468",
+ "pkcs8",
  "rand_core 0.10.1",
  "sec1",
  "subtle",
@@ -5467,22 +5452,22 @@ dependencies = [
 
 [[package]]
 name = "jsonwebtoken"
-version = "11.0.0"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
 dependencies = [
- "base64 0.22.1",
- "ed25519-dalek 2.2.0",
- "getrandom 0.2.17",
- "hmac 0.12.1",
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
  "js-sys",
  "p256",
  "p384",
- "pem",
- "rand 0.8.8",
+ "pem 4.0.0",
  "rsa",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "signature 2.2.0",
+ "sha2 0.11.0",
  "signature 3.0.0",
  "simple_asn1",
  "zeroize",
@@ -5553,9 +5538,6 @@ name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
-dependencies = [
- "spin",
-]
 
 [[package]]
 name = "lel_e2e"
@@ -6388,22 +6370,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num-bigint-dig"
-version = "0.8.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e661dda6640fad38e827a6d4a310ff4763082116fe217f279885c97f511bb0b7"
-dependencies = [
- "lazy_static",
- "libm",
- "num-integer",
- "num-iter",
- "num-traits",
- "rand 0.8.8",
- "smallvec",
- "zeroize",
-]
-
-[[package]]
 name = "num-complex"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6435,16 +6401,6 @@ version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
 dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "num-iter"
-version = "0.1.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
-dependencies = [
- "num-integer",
  "num-traits",
 ]
 
@@ -7158,7 +7114,7 @@ dependencies = [
 name = "orch-token"
 version = "0.1.0"
 dependencies = [
- "jsonwebtoken 11.0.0",
+ "jsonwebtoken 12.0.0",
  "rusty_hex",
  "rusty_rsa",
  "serde_json",
@@ -7394,12 +7350,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "pem-rfc7468"
-version = "0.7.0"
+name = "pem"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
 dependencies = [
- "base64ct",
+ "base64 0.23.1",
+ "serde_core",
 ]
 
 [[package]]
@@ -7614,23 +7571,12 @@ dependencies = [
 
 [[package]]
 name = "pkcs1"
-version = "0.7.5"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
 dependencies = [
- "der 0.7.10",
- "pkcs8 0.10.2",
- "spki 0.7.3",
-]
-
-[[package]]
-name = "pkcs8"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
-dependencies = [
- "der 0.7.10",
- "spki 0.7.3",
+ "der 0.8.3",
+ "spki 0.8.1",
 ]
 
 [[package]]
@@ -7639,8 +7585,8 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
- "der 0.8.1",
- "spki 0.8.0",
+ "der 0.8.3",
+ "spki 0.8.1",
 ]
 
 [[package]]
@@ -7659,7 +7605,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 name = "platform"
 version = "0.30.0"
 dependencies = [
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -8649,7 +8595,7 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
 dependencies = [
- "pem",
+ "pem 3.0.6",
  "ring",
  "rustls-pki-types",
  "time",
@@ -9281,7 +9227,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures-util",
- "jsonwebtoken 11.0.0",
+ "jsonwebtoken 12.0.0",
  "reqwest 0.13.4",
  "ring",
  "rmcp",
@@ -9307,21 +9253,22 @@ version = "0.1.0"
 
 [[package]]
 name = "rsa"
-version = "0.9.10"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8573f03f5883dcaebdfcf4725caa1ecb9c15b2ef50c43a07b816e06799bb12d"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
 dependencies = [
- "const-oid 0.9.6",
- "digest 0.10.7",
- "num-bigint-dig",
- "num-integer",
- "num-traits",
+ "const-oid 0.10.2",
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "crypto-primes",
+ "digest 0.11.3",
+ "hmac 0.13.0",
  "pkcs1",
- "pkcs8 0.10.2",
- "rand_core 0.6.4",
- "signature 2.2.0",
- "spki 0.7.3",
- "subtle",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sha2 0.11.0",
+ "signature 3.0.0",
+ "spki 0.8.1",
  "zeroize",
 ]
 
@@ -9632,7 +9579,7 @@ dependencies = [
  "rusty_stream",
  "rusty_tokio",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "uuid",
 ]
@@ -10079,7 +10026,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "chrono",
- "ed25519-dalek 3.0.0",
+ "ed25519-dalek",
  "eventsource-stream",
  "futures-core",
  "futures-util",
@@ -10104,7 +10051,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signature 3.0.0",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -10371,7 +10318,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -10382,7 +10329,7 @@ dependencies = [
  "rusty_multimodal_db_engine",
  "serde",
  "sha2 0.10.9",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -10409,7 +10356,7 @@ dependencies = [
  "rusty_percent",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tiny_http",
  "toml 0.8.2",
 ]
@@ -10657,8 +10604,7 @@ dependencies = [
 name = "rusty_mcp_middleware"
 version = "0.13.0"
 dependencies = [
- "jsonwebtoken 11.0.0",
- "rand 0.8.8",
+ "jsonwebtoken 12.0.0",
  "rsa",
  "rusty_base64",
  "rusty_http",
@@ -10782,6 +10728,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_mux_block"
+version = "0.1.0"
+dependencies = [
+ "rusty_wire",
+]
+
+[[package]]
 name = "rusty_mux_client"
 version = "0.1.0"
 dependencies = [
@@ -10817,22 +10770,6 @@ dependencies = [
  "rusty_mux_server",
  "rusty_tokio",
  "rusty_uuid",
-]
-
-[[package]]
-name = "rusty_mux_gui"
-version = "0.1.0"
-dependencies = [
- "platform-windows",
- "rusty_mux_client",
- "rusty_mux_core",
- "rusty_mux_proto",
- "rusty_mux_server",
- "rusty_mux_status",
- "rusty_term",
- "rusty_tokio",
- "rusty_uuid",
- "rusty_win32",
 ]
 
 [[package]]
@@ -10892,6 +10829,7 @@ dependencies = [
  "rusty_mux_status",
  "rusty_mux_transport",
  "rusty_rand",
+ "rusty_sha1",
  "rusty_term_core",
  "rusty_tls",
  "rusty_tokio",
@@ -10934,6 +10872,16 @@ dependencies = [
  "rusty_mux_transport",
  "rusty_term_core",
  "rusty_tokio",
+ "rusty_uuid",
+]
+
+[[package]]
+name = "rusty_mux_web"
+version = "0.1.0"
+dependencies = [
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_term_core",
  "rusty_uuid",
 ]
 
@@ -11225,7 +11173,6 @@ dependencies = [
  "rusty_font",
  "rusty_gpu",
  "rusty_gui",
- "rusty_json",
  "rusty_regx",
  "rusty_sha1",
  "rusty_term_core",
@@ -11602,7 +11549,7 @@ checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
  "base16ct",
  "ctutils",
- "der 0.8.1",
+ "der 0.8.3",
  "hybrid-array",
  "subtle",
  "zeroize",
@@ -11971,7 +11918,7 @@ dependencies = [
  "sessionmgr-protocol",
  "sessionmgr-pty",
  "sessionmgr-tui",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ureq",
 ]
 
@@ -12035,7 +11982,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sessionmgr-protocol",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tui-term",
  "vt100",
 ]
@@ -12153,7 +12100,6 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
- "digest 0.10.7",
  "rand_core 0.6.4",
 ]
 
@@ -12460,12 +12406,12 @@ dependencies = [
 
 [[package]]
 name = "spki"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d9efca8738c78ee9484207732f728b1ef517bbb1833d6fc0879ca898a522f6f"
+checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
- "der 0.8.1",
+ "der 0.8.3",
 ]
 
 [[package]]
@@ -14217,7 +14163,7 @@ dependencies = [
  "rusty_http",
  "rusty_tokio",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
 ]
 
@@ -14234,7 +14180,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-dial",
  "ts-key",
  "ts-types",
@@ -14265,7 +14211,7 @@ dependencies = [
  "rusty_http",
  "rusty_log",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-dial",
  "ts-key",
  "ts-types",
@@ -14278,7 +14224,7 @@ dependencies = [
  "rusty_base64",
  "rusty_tls",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -14286,7 +14232,7 @@ name = "ts-disco"
 version = "0.0.1"
 dependencies = [
  "crypto_box",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-key",
  "ts-types",
 ]
@@ -14297,7 +14243,7 @@ version = "0.0.1"
 dependencies = [
  "rusty_log",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-control",
  "ts-derp",
  "ts-dial",
@@ -14332,7 +14278,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-control",
  "ts-derp",
  "ts-dial",
@@ -14351,7 +14297,7 @@ dependencies = [
  "rusty_hex",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
  "x25519-dalek",
 ]
@@ -14366,7 +14312,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
 ]
 
@@ -14395,7 +14341,7 @@ dependencies = [
  "rusty_log",
  "rusty_tokio",
  "smoltcp",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-engine",
  "ts-hub",
  "ts-key",
@@ -14430,7 +14376,7 @@ version = "0.0.1"
 dependencies = [
  "rand_core 0.6.4",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -14449,7 +14395,7 @@ dependencies = [
  "rusty_hex",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -15609,6 +15555,24 @@ dependencies = [
  "log",
  "raw-window-handle",
  "web-sys",
+]
+
+[[package]]
+name = "wheelhouse"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "platform-windows",
+ "rusty_json",
+ "rusty_mux_client",
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_mux_server",
+ "rusty_mux_status",
+ "rusty_term",
+ "rusty_tokio",
+ "rusty_uuid",
+ "rusty_win32",
 ]
 
 [[package]]

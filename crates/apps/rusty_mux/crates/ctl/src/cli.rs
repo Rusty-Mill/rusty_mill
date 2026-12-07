@@ -71,6 +71,9 @@ pub enum Command {
     Run(Run),
     /// Installs, checks or removes agent setup, or runs its hook.
     Agent(AgentCommand),
+    /// Shows which server this client reaches, and how (C68). The lines
+    /// are filled in once the socket is resolved.
+    Endpoint(Option<crate::endpoint::Endpoint>),
     /// Joins stdin and stdout to the socket, for a client that runs this
     /// over SSH.
     Bridge,
@@ -425,7 +428,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
     };
     match name.as_str() {
         "help" | "--help" | "-h" => help(rest),
-        "api" => api(rest),
+        "api" => api(rest, defaults),
         "events" => events(rest),
         "do" => run_action(rest),
         "config" => config(rest),
@@ -457,6 +460,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "endpoint" if rest.is_empty() => Ok(Command::Endpoint(None)),
+        "endpoint" => Err("endpoint takes no arguments".into()),
         "archive-export" => match rest {
             [id] => Ok(Command::ArchiveExport(id.clone())),
             _ => Err("usage: archive-export ID".into()),
@@ -723,12 +728,15 @@ fn help(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn api(args: &[String]) -> Result<Command, String> {
+fn api(args: &[String], defaults: &Defaults) -> Result<Command, String> {
     match args {
+        [verb] if verb == "history" => {
+            call(&["api-history".to_owned()], defaults).map(|c| Command::Calls(vec![c]))
+        }
         [verb] if verb == "list" => Ok(Command::Api(Api::List)),
         [verb, name] if verb == "describe" => known(name).map(|m| Command::Api(Api::Describe(m))),
         [verb] if verb == "llms" => Ok(Command::Api(Api::Llms)),
-        _ => Err("usage: api list | api describe METHOD | api llms".into()),
+        _ => Err("usage: api list | api describe METHOD | api llms | api history".into()),
     }
 }
 
@@ -1613,6 +1621,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  block under no card)",
     ),
     (
+        "endpoint",
+        "Show which server this client reaches and how (C68): where the choice\n\
+         \x20                  came from, the socket, a host's addresses, and what the server\n\
+         \x20                  takes this client to be. RUSTY_MUX_TRACE=FILE on any client\n\
+         \x20                  appends one line a frame (time, direction, kind, bytes; never\n\
+         \x20                  a payload)",
+    ),
+    (
         "archive-export",
         "Print one archived run as remind-me capture arguments, one JSON\n\
          \x20                  line, for an agent to post: archive-export ID (a\n\
@@ -1632,7 +1648,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "api",
         "List methods, describe one as JSON, or print the whole API as\n\
          \x20                  Markdown for a language model: api list | api describe METHOD |\n\
-         \x20                  api llms",
+         \x20                  api llms | api history",
     ),
     ("help", "Show a command's flags: help COMMAND"),
     (

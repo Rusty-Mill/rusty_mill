@@ -37,11 +37,13 @@ mod jpeg;
 mod kitty;
 #[cfg(any(test, feature = "gui"))]
 mod kitty_diacritics;
+pub mod kitty_lazy;
 mod osc;
 mod parser;
 mod png;
 mod sixel;
 mod style;
+pub mod time;
 mod webp;
 
 #[cfg(feature = "gui")]

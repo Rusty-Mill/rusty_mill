@@ -3,7 +3,7 @@
 //!
 //! The window draws a pane from a [`PaneIo`]: a [`Feed`] of what to show
 //! and a writer for input and size requests: a rusty_mux block, attached
-//! from `rusty_mux_gui` (local mode retired, D159). A window
+//! from `wheelhouse` (local mode retired, D159). A window
 //! ([`super::run_attached`]) takes its panes and their layout from a
 //! [`Source`].
 
@@ -138,6 +138,9 @@ pub struct Session {
     /// Every session on the server, this one included, in order, for the
     /// switcher (gui-design F4, D60).
     pub sessions: Vec<SessionChoice>,
+    /// The other hosts the switcher lists after this server's sessions,
+    /// in order (C58, gui-design D102); empty for a source with one.
+    pub hosts: Vec<HostGroup>,
     /// The shown window's detached blocks (gui-design F6, D61), newest
     /// first; empty when the source can't put one back.
     pub detached: Vec<Detached>,
@@ -224,6 +227,33 @@ pub struct SessionChoice {
     pub can_show: bool,
 }
 
+/// Where a host the switcher lists stands (gui-design D102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostState {
+    /// Connected: its sessions can be picked.
+    Up,
+    /// First connection in progress.
+    Connecting,
+    /// Lost and being dialled again; its sessions stay, not pickable.
+    Reconnecting,
+    /// No address answered; `retrying` while a Retry is in flight.
+    Down { retrying: bool },
+    /// The host rejected this client's token.
+    Refused,
+}
+
+/// One other host in the switcher: its sessions, or why it has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostGroup {
+    /// The source's key for the host.
+    pub key: u64,
+    /// As the group header and the "Can't reach {host}" line name it.
+    pub name: String,
+    pub state: HostState,
+    /// Its sessions; [`SessionChoice::key`] is the host's own.
+    pub sessions: Vec<SessionChoice>,
+}
+
 /// One of a session's windows, as its strip tab shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowTab {
@@ -305,6 +335,16 @@ pub trait Source {
     /// The user picked session `key` in the switcher: show it instead
     /// (gui-design D60). The source answers with its layout and session.
     fn switch(&self, key: u64);
+    /// The user picked session `key` of another host `host` in the
+    /// switcher (C58, gui-design D102): show it instead. A source with one
+    /// host never lists one.
+    fn switch_on(&self, _host: u64, _key: u64) {}
+    /// The switcher opened (`true`) or closed (`false`), told once per
+    /// change (C58): a source with other hosts asks them now, and drops
+    /// answers to a closed one.
+    fn switcher(&self, _open: bool) {}
+    /// The user pressed Retry or Sign in again on host `host` (D102).
+    fn retry_host(&self, _host: u64) {}
     /// The user asked for a new window in the session.
     fn new_window(&self);
     /// The user asked other windows to show session `key` (C64, gui-design
@@ -697,6 +737,12 @@ impl Remote {
     /// Show `session` on the top strip.
     pub fn session(&self, session: Session) -> bool {
         self.0.send_event(UserEvent::Session(session)).is_ok()
+    }
+
+    /// The other hosts the switcher lists, from the session's own `hosts`
+    /// on (C58): shown at once, and in the open switcher.
+    pub fn hosts(&self, hosts: Vec<HostGroup>) -> bool {
+        self.0.send_event(UserEvent::Hosts(hosts)).is_ok()
     }
 
     /// What the session's blocks say, by pane key, for the shown panes'

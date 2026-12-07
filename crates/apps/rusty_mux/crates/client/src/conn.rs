@@ -4,6 +4,8 @@ use std::io::{self, Read, Write};
 
 use rusty_mux_proto::{Message, decode, encode};
 
+use crate::trace::{self, Way};
+
 /// Blocking frame I/O over any byte stream.
 pub struct Conn<S> {
     stream: S,
@@ -40,6 +42,7 @@ impl<S: Read + Write> Conn<S> {
 
     pub fn send(&mut self, message: &Message) -> io::Result<()> {
         let frame = encode(message).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        trace::note(Way::Sent, message, frame.len());
         self.stream.write_all(&frame)
     }
 
@@ -74,6 +77,7 @@ impl<S: Read + Write> Conn<S> {
         let decoded =
             decode(&self.buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         Ok(decoded.map(|(message, used)| {
+            trace::note(Way::Received, &message, used);
             self.buf.drain(..used);
             message
         }))

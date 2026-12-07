@@ -14,7 +14,7 @@ layer = "apps"
 # resolves to 9.3.1. This is the vendored 11.0.0 with the same features
 # agentgateway-auth verifies with, so it adds no package to the lock file
 # (1382-token-slices.md §3).
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # The claims object; already in jsonwebtoken's tree.
 serde_json = { workspace = true }
 # sha256 and hex for `lel.policy`, the same pair the gateway's lens policy

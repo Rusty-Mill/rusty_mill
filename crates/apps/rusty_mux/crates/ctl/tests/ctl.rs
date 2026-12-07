@@ -3852,3 +3852,72 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         })
         .collect()
 }
+
+/// `api history` prints the server's recent calls, one a line, with no
+/// bodies (C67).
+#[cfg(target_os = "linux")]
+#[test]
+fn api_history_lists_recent_calls() {
+    let socket = start_server();
+    ok(&socket, &["list"]);
+    let text = ok(&socket, &["api", "history"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains(&format!(" uid:{uid} List ok ")), "{text}");
+}
+
+/// `endpoint` says where the server came from and who it takes the caller
+/// to be (C68).
+#[cfg(target_os = "linux")]
+#[test]
+fn endpoint_names_the_socket_and_the_servers_view() {
+    let socket = start_server();
+    let text = ok(&socket, &["endpoint"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains("source: --socket"), "{text}");
+    assert!(
+        text.contains(&format!("socket: {}", socket.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("server: uid:{uid} socket")),
+        "{text}"
+    );
+    let json = ok(&socket, &["--json", "endpoint"]);
+    assert!(
+        json.starts_with(r#"{"#) && json.contains(r#""source":"--socket""#),
+        "{json}"
+    );
+}
+
+/// A trace holds each frame's direction, kind and size, and nothing a
+/// frame carried (C68).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_trace_has_kinds_and_sizes_and_no_payload() {
+    let socket = start_server();
+    let file = std::env::temp_dir().join(format!("rusty-mux-trace-{}", std::process::id()));
+    let _fresh = std::fs::remove_file(&file);
+    let output = ctl_command(&socket, &["create-session", "--name", "hunter2-secret"])
+        .env("RUSTY_MUX_TRACE", &file)
+        .output()
+        .expect("run rusty-mux-ctl");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = std::fs::read_to_string(&file).expect("a trace file");
+    assert!(!trace.contains("hunter2"), "{trace}");
+    for line in trace.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words.len(), 4, "{line}");
+        assert!(words[0].parse::<u64>().is_ok(), "{line}");
+        assert!(matches!(words[1], ">" | "<"), "{line}");
+        assert!(words[3].parse::<usize>().is_ok(), "{line}");
+    }
+    assert!(trace.contains(" > Hello "), "{trace}");
+    assert!(trace.contains(" > CreateSession "), "{trace}");
+    assert!(trace.contains(" < Welcome "), "{trace}");
+    let _gone = std::fs::remove_file(&file);
+}

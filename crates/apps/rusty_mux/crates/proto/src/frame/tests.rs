@@ -516,6 +516,12 @@ fn every_message_round_trips() {
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
         },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: true,
+        },
         Message::ClipboardRead {
             block,
             selection: Selection::Primary,
@@ -548,6 +554,7 @@ fn every_message_round_trips() {
             req: 37,
             actions: Vec::new(),
         },
+        Message::ApiHistory { req: 36 },
         Message::ListActions {
             req: 38,
             client: ClientId::from_uuid(Uuid::new_v4()),

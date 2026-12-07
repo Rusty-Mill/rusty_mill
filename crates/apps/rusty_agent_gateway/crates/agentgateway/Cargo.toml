@@ -69,10 +69,9 @@ rusty_mcp_client_native = { workspace = true, features = ["http"] }
 # `tls.rs` speaks TLS itself to put an invented hostname in SNI.
 rusty_tls = { workspace = true, features = ["rusty-tokio"] }
 rusty_prost = { workspace = true }
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 rusty_base64 = { workspace = true }
-rsa = "0.9"
-rand = { workspace = true }
+rsa = "0.10"
 tempfile = { workspace = true }
 rcgen = "0.13"
 # File locking, for the port bands in tests/common. A safe wrapper, which

@@ -127,6 +127,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::OWNERSHIP)
     .union(Features::INPUT_GATE)
     .union(Features::LEASE_REQUESTS)
+    .union(Features::RERUN_REQUESTS)
     .union(Features::SHUTDOWN)
     .union(Features::BACKGROUND_HISTORY)
     .union(Features::AGENT_LAUNCH)
@@ -146,6 +147,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
     .union(Features::KEYMAP)
+    .union(Features::API_HISTORY)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -283,6 +285,9 @@ struct BlockRt {
     live: Option<Live>,
     grid: Grid,
     parser: AnsiParser,
+    /// What serves clients that asked for output without Kitty pixels
+    /// (C53 S2b, D620).
+    lazy: rusty_term_core::kitty_lazy::LazyOutput,
     /// What the program reported with OSC 7501 and the agent's hooks
     /// with `terminal.report-status`.
     status: Status,
@@ -423,6 +428,7 @@ impl BlockRt {
             live: None,
             grid,
             parser,
+            lazy: Default::default(),
             status: Status::default(),
             seen: terminal::Seen::default(),
             foreground: None,
@@ -573,6 +579,8 @@ pub(crate) struct State {
     /// When each client last asked a window to show a session, within
     /// [`SHOW_PERIOD`] (C64).
     shows: HashMap<ClientId, Vec<Instant>>,
+    /// The recent API calls (C67).
+    calls: crate::calls::CallLog,
     /// The actions each client told the server (C44), in its order.
     actions: HashMap<ClientId, Vec<String>>,
     /// Each `TAKEOVER` client's tokens.
@@ -664,6 +672,7 @@ impl State {
             config.protected.path(file.clone());
         }
         let audit = open_audit(&config);
+        let calls = crate::calls::CallLog::new(config.controls.api_history);
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -677,6 +686,7 @@ impl State {
             forwards: Forwards::default(),
             reads: HashMap::new(),
             shows: HashMap::new(),
+            calls,
             actions: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
@@ -1343,6 +1353,42 @@ impl State {
         }
     }
 
+    /// Keeps `kind`'s call in the history ring (C67): its name, caller,
+    /// result and time, nothing of its body.
+    fn note_call(
+        &mut self,
+        client: ClientId,
+        kind: String,
+        began: Instant,
+        outcome: &Result<Outcome, Refusal>,
+    ) {
+        if crate::calls::is_noise(&kind) {
+            return;
+        }
+        let who = self
+            .mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_string());
+        let result = match outcome {
+            Ok(_) => "ok",
+            Err(Refusal { code: None, .. }) => "refused",
+            Err(Refusal {
+                code: Some(code), ..
+            }) => match code {
+                Code::NotFound => "not_found",
+                Code::MethodNotFound => "method_not_found",
+                Code::LimitReached => "limit_reached",
+            },
+        };
+        self.calls.push(crate::calls::Call {
+            at_ms: now_ms(),
+            who,
+            method: kind,
+            result,
+            micros: u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX),
+        });
+    }
+
     /// Applies one request. Returns input for the caller to write to a PTY
     /// after releasing the borrow.
     #[cfg(all(test, unix))]
@@ -1374,7 +1420,10 @@ impl State {
             this.flush();
             return None;
         }
+        let kind = crate::calls::kind_of(&message);
+        let began = Instant::now();
         let (req, outcome) = this.apply(shared, client, message, passed);
+        this.note_call(client, kind, began, &outcome);
         let write = match outcome {
             Ok(Outcome::Done(created)) => {
                 this.send(client, &Message::Done { req, created });
@@ -1666,10 +1715,7 @@ impl State {
             } if method == "terminal.rerun" => (
                 req,
                 self.require(client, Features::BLOCK_CALL.union(Features::HOLD), &method)
-                    .and_then(|()| match args.is_empty() {
-                        true => self.rerun(shared, client, block),
-                        false => Err(String::from("terminal.rerun takes no arguments").into()),
-                    }),
+                    .and_then(|()| self.rerun(shared, client, block, &args)),
             ),
             M::BlockCall {
                 req,
@@ -1690,6 +1736,11 @@ impl State {
                 req,
                 self.require(client, Features::IDENTITY, "whoami")
                     .and_then(|()| self.whoami(client, req)),
+            ),
+            M::ApiHistory { req } => (
+                req,
+                self.require(client, Features::API_HISTORY, "api-history")
+                    .and_then(|()| self.api_history(client, req)),
             ),
             M::Rename { req, target, name } => (
                 req,
@@ -3038,6 +3089,24 @@ impl State {
         reply("list", &messages)
     }
 
+    /// The recent API calls, to the server's own account only: other
+    /// callers' principals and timings are not theirs to read (C67).
+    fn api_history(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
+        let me = self
+            .mux
+            .client(client)
+            .ok_or(rusty_mux_core::Error::UnknownClient(client))?;
+        if !self
+            .account
+            .as_ref()
+            .is_some_and(|a| a.id() == me.principal().id())
+        {
+            return Err("api-history: only the server's own account may read it".into());
+        }
+        let text = self.calls.render();
+        reply("api-history", &[Message::Text { req, text }])
+    }
+
     /// The caller's own client entry.
     fn whoami(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
         let me = self
@@ -3259,8 +3328,15 @@ impl State {
         shared: &Shared,
         client: ClientId,
         block: BlockId,
+        args: &[(String, Value)],
     ) -> Result<Outcome, Refusal> {
         const METHOD: &str = "terminal.rerun";
+        // `resume` (D332) is for an agent's block alone; see below.
+        let resume = match args {
+            [] => None,
+            [(name, Value::Flag(resume))] if name == "resume" => Some(*resume),
+            _ => return Err(format!("{METHOD} takes no arguments but resume").into()),
+        };
         if self.stopping {
             return Err(String::from("the server is stopping").into());
         }
@@ -3298,12 +3374,13 @@ impl State {
             return Err(format!("{METHOD}: the block's last run has not finished ending").into());
         }
         // Not on the launcher's word: what the launch passed is what decides.
+        // Its tokens are scoped and short-lived, so the program is never
+        // replayed: the owner is asked to run it again through its profile.
         if rt.custom || rt.agent.is_some() {
-            return Err(format!(
-                "{METHOD}: a block launched with its own environment, descriptors or \
-                 owner (an agent's, say) is re-run through its launcher"
-            )
-            .into());
+            return self.relay_rerun(client, block, resume.unwrap_or(false));
+        }
+        if resume.is_some() {
+            return Err(format!("{METHOD} takes no arguments").into());
         }
         let target = self
             .mux
@@ -3365,6 +3442,54 @@ impl State {
         if let Some(rt) = self.blocks.get_mut(&block) {
             program.revive(shared, rt);
         }
+        Ok(Outcome::Done(None))
+    }
+
+    /// Passes a re-run of an agent's block on to its owner (D338, card
+    /// #1635): one [`Message::RerunRequested`], to the owner only. Done
+    /// once the owner has been told, which starts nothing: the owner (the
+    /// orchestrator) checks, mints fresh credentials and launches a new
+    /// block. Refused while no owner can be told.
+    fn relay_rerun(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        resume: bool,
+    ) -> Result<Outcome, Refusal> {
+        const HOW: &str = "re-run: an agent's block is re-run by its orchestrator through the \
+                           agent's profile; start the run again from its card";
+        let owner = self
+            .mux
+            .block(block)
+            .and_then(|b| b.owner()?.client())
+            .filter(|o| self.has(*o, Features::RERUN_REQUESTS))
+            .ok_or_else(|| Refusal::from(HOW.to_string()))?;
+        // Gone (in its takeover grace) or too far behind: not told, so not Done.
+        if !self
+            .clients
+            .get(&owner)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT)
+        {
+            return Err(
+                format!("owner_unreachable: block {block}'s owner can't be asked now").into(),
+            );
+        }
+        let principal = self
+            .mux
+            .client(client)
+            .ok_or(Error::UnknownClient(client))?
+            .principal()
+            .clone();
+        self.send(
+            owner,
+            &Message::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+            },
+        );
+        self.flush();
         Ok(Outcome::Done(None))
     }
 
@@ -3932,6 +4057,10 @@ impl State {
         // A mode change, such as echo turned off before a password prompt,
         // goes ahead of the output printed after it.
         self.check_echo(block);
+        let attached = self.attached(block);
+        let (lazy, plain): (Vec<ClientId>, Vec<ClientId>) = attached
+            .into_iter()
+            .partition(|c| self.lazy_images.contains(c));
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
@@ -3939,7 +4068,15 @@ impl State {
             eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
             return Vec::new();
         }
-        rt.parser.advance(&mut rt.grid, data);
+        // A pixel-free client is sent the output with Kitty payloads cut out
+        // and what each command left in the store told after it.
+        let lazy_data = if LAZY_IMAGES_GRANTED {
+            rt.lazy
+                .feed(&mut rt.grid, &mut rt.parser, data, !lazy.is_empty())
+        } else {
+            rt.parser.advance(&mut rt.grid, data);
+            None
+        };
         rt.spill(block);
         rt.unsaved = true;
         let replies = rt.parser.take_responses();
@@ -3976,12 +4113,21 @@ impl State {
             block,
             data: data.to_vec(),
         });
-        let attached = self.attached(block);
-        match frame {
-            Ok(frame) => attached
-                .into_iter()
-                .for_each(|c| self.send_frame(c, frame.clone())),
-            Err(err) => eprintln!("rusty-mux-server: encoding output of block {block}: {err}"),
+        let lazy_frame = lazy_data
+            .map(|data| encode(&Message::Output { block, data }))
+            .transpose();
+        match (frame, lazy_frame) {
+            (Ok(frame), Ok(lazy_frame)) => {
+                let lazy_frame = lazy_frame.unwrap_or_else(|| frame.clone());
+                plain
+                    .into_iter()
+                    .for_each(|c| self.send_frame(c, frame.clone()));
+                lazy.into_iter()
+                    .for_each(|c| self.send_frame(c, lazy_frame.clone()));
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                eprintln!("rusty-mux-server: encoding output of block {block}: {err}")
+            }
         }
         // After the output, so a holder has the bytes (an OSC 52 set before
         // the query) before it is asked.
@@ -4126,6 +4272,9 @@ impl State {
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
         let lazy = images && self.lazy_images.contains(&client);
+        if lazy {
+            rt.lazy.attached(&rt.grid);
+        }
         let encoded = match (split, images) {
             (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
                 &rt.grid,

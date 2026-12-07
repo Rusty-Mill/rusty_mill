@@ -1,0 +1,24 @@
+[package]
+name = "rusty_mux_web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "rusty_mux's web client core (C15 W1): decodes a block's checkpoint and output frames into a cell buffer; built for wasm32 with a plain C ABI, no wasm-bindgen."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[lib]
+# `cdylib` is the wasm module; `rlib` is what the native tests link.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rusty_mux_proto = { workspace = true, features = ["screen"] }
+rusty_term_core = { workspace = true }
+
+[dev-dependencies]
+rusty_mux_core = { workspace = true }
+rusty_uuid = { workspace = true }

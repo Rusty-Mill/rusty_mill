@@ -63,6 +63,7 @@ pub mod cli;
 mod completion;
 mod config;
 mod conn;
+mod endpoint;
 mod export;
 mod hosts;
 mod hub;
@@ -570,6 +571,7 @@ fn run_with(
         | Command::Upload(_)
         | Command::Download(_)
         | Command::Overview
+        | Command::Endpoint(_)
         | Command::ArchiveExport(_)
         | Command::ServerStop => {}
     }
@@ -584,6 +586,10 @@ fn run_with(
         Err((exit, reason)) => return report(err, exit, &reason),
     };
     let socket = &reached.socket;
+    if matches!(invocation.command, Command::Endpoint(_)) {
+        let known = endpoint::Endpoint::of(&invocation, env, socket);
+        invocation.command = Command::Endpoint(Some(known));
+    }
     // A follower also looks at the hosts file between reads.
     let follows = matches!(
         invocation.command,
@@ -863,6 +869,10 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::Endpoint(endpoint) => match endpoint {
+            Some(endpoint) => session.endpoint(endpoint),
+            None => Ok(Exit::Ok),
+        },
         Command::ArchiveExport(id) => session.archive_export(id),
         Command::ServerStop => session.stop_server(),
         Command::Forward(forward) => {

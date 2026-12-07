@@ -21,6 +21,7 @@
 pub use rusty_mux_proto::checkpoint;
 #[cfg(any(target_os = "linux", windows))]
 mod archive;
+mod calls;
 
 mod attribution;
 #[cfg(any(target_os = "linux", windows))]
@@ -80,6 +81,8 @@ mod terminal;
 mod tls;
 mod udp_ports;
 mod upload;
+#[cfg(target_os = "linux")]
+mod ws;
 
 pub use gitbases::GitBases;
 use std::ffi::{OsStr, OsString};

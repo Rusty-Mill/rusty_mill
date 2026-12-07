@@ -15,11 +15,12 @@ use crate::{
     AnsiParser, Grid,
     cell::{Cell, PackedCell},
     style::{CellStyle, GRID_STYLE_BYTES, StyleId, StyleTable},
+    time::Instant,
 };
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Maximum encoded checkpoint bytes (independent of lifetime PTY output).
@@ -1015,6 +1016,10 @@ mod tests {
                 "optional trailing section after the parser (write_placements)",
             ),
             ("image_stamp", "rebuilt image change stamp"),
+            (
+                "accepts_stubs",
+                "client mode: set by the client after decoding (D620)",
+            ),
             (
                 "images",
                 "GUI-only pixel overlays; headless cells/store are encoded",
