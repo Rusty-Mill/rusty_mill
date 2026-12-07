@@ -213,6 +213,40 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         }
         let entries = self.list(features, 1)?;
         let session = self.session_for(&entries, session)?;
+        let mut made = Vec::new();
+        let built = self.build(&shape, name, session, &mut made);
+        let window = match built {
+            Ok(window) => window,
+            Err(failure) => {
+                // No half-built window: close the blocks that were made.
+                let mut req = 1_000;
+                for block in made.into_iter().rev() {
+                    req += 1;
+                    if self.conn.send(&Message::CloseBlock { req, block }).is_ok() {
+                        let _best_effort = self.reply(req, req, "close-block");
+                    }
+                }
+                return Err(failure);
+            }
+        };
+        self.line(&match self.json {
+            true => format!(r#"{{"window":"{window}"}}"#),
+            false => window.to_string(),
+        })?;
+        Ok(Exit::Ok)
+    }
+
+    /// A new window in `session` with `shape`'s panes, every block it makes
+    /// pushed to `made` as it goes so a failure can take them back.
+    fn build(
+        &mut self,
+        shape: &Shape,
+        name: &str,
+        session: Uuid,
+        made: &mut Vec<BlockId>,
+    ) -> Result<Uuid, Failure> {
+        let (cols, rows) = room(shape)?;
+        let size = Size::new(cols, rows).map_err(|e| Failure::Failed(e.to_string()))?;
         let mut req = 1;
         let mut ask = |this: &mut Self, label: &str, message: &dyn Fn(u64) -> Message| {
             req += 1;
@@ -224,25 +258,26 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             session: SessionId::from_uuid(session),
             name: name.to_owned(),
         })?)?;
-        let (cols, rows) = room(&shape)?;
-        let size = Size::new(cols, rows).map_err(|e| Failure::Failed(e.to_string()))?;
         let first = created(ask(self, "create-block", &|req| Message::CreateBlock {
             req,
             window: WindowId::from_uuid(window),
             size,
             launch: Launch::default(),
         })?)?;
-        let mut blocks = vec![BlockId::from_uuid(first)];
-        blocks.resize(shape.panes(), BlockId::from_uuid(first));
+        let first = BlockId::from_uuid(first);
+        made.push(first);
+        let mut blocks = vec![first; shape.panes()];
         for step in shape.steps() {
             let (of, side) = (blocks[step.of], side_of(step.axis));
-            let made = created(ask(self, "split", &|req| Message::Split {
+            let new = created(ask(self, "split", &|req| Message::Split {
                 req,
                 block: of,
                 side,
                 launch: Launch::default(),
             })?)?;
-            blocks[step.new] = BlockId::from_uuid(made);
+            let new = BlockId::from_uuid(new);
+            made.push(new);
+            blocks[step.new] = new;
             ask(self, "resize-split", &|req| Message::ResizeSplit {
                 req,
                 block: of,
@@ -250,11 +285,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
                 share: step.share,
             })?;
         }
-        self.line(&match self.json {
-            true => format!(r#"{{"window":"{window}"}}"#),
-            false => window.to_string(),
-        })?;
-        Ok(Exit::Ok)
+        Ok(window)
     }
 
     /// The session to build in: the one asked for, the one this runs in, or

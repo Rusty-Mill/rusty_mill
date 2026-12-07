@@ -3940,7 +3940,24 @@ fn named_layouts_are_saved_applied_and_deleted() {
     .expect("write the library");
     let made = layout_ok(&socket, &home, None, &["layout", "apply", "chain"]);
     assert_eq!(shape_of(&socket, &home, &made), chain);
-    layout_ok(&socket, &home, None, &["layout", "delete", "chain"]);
-    layout_ok(&socket, &home, None, &["layout", "delete", "wide"]);
+    // Too deep to build is refused before anything is made.
+    let deep = format!("{}_{}", "rows50(_,".repeat(14), ")".repeat(14));
+    std::fs::write(
+        home.join("rusty_mux").join("layouts.txt"),
+        format!("chain {chain}\nwide cols30(_,_)\ndeep {deep}\n"),
+    )
+    .expect("write the library");
+    let listed = |socket: &Path| {
+        let text = ok(socket, &["list"]);
+        let kept = text.lines().filter(|l| !l.starts_with("client "));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let before = listed(&socket);
+    let refused = layout_ctl(&socket, &home, None, &["layout", "apply", "deep"]);
+    assert_ne!(refused.status.code(), Some(0));
+    assert_eq!(listed(&socket), before);
+    for name in ["deep", "chain", "wide"] {
+        layout_ok(&socket, &home, None, &["layout", "delete", name]);
+    }
     assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
 }
