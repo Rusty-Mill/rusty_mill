@@ -151,9 +151,44 @@ fn the_prompt_names_the_claim_and_the_submit_marker() {
         class: DataClass::Internal,
     };
     let p = prompt(&card, Path::new("/wt/7/1"));
+    assert_eq!(p, builder_prompt(&card, &[], false, Path::new("/wt/7/1")));
     assert!(p.contains(&card.text));
     assert!(p.contains("/wt/7/1"));
     assert!(p.contains(SUBMIT));
+    assert!(!p.contains(INTENT), "no INTENT.md, no mention");
+    assert!(!p.contains("depends on"));
+
+    // D352 item 1: INTENT.md when the worktree has it, and the dependencies' texts.
+    let deps = [(MsgId(3), "sweep never follows a symlink".to_owned())];
+    let p = builder_prompt(&card, &deps, true, Path::new("/wt/7/1"));
+    assert!(p.contains(&format!("Read `{INTENT}`")), "{p}");
+    assert!(p.contains("- msg:3: sweep never follows a symlink"), "{p}");
+    assert!(p.contains(SUBMIT));
+
+    // Dependency texts: those on the board, never above the claim's class.
+    let dep = |id: u64, class: DataClass| Card {
+        id: MsgId(id),
+        text: format!("dep {id}"),
+        class,
+        ..card.clone()
+    };
+    let claim = Card {
+        deps: vec![MsgId(3), MsgId(4), MsgId(5), MsgId(6)],
+        ..card.clone()
+    };
+    let board = [
+        dep(3, DataClass::Public),
+        dep(4, DataClass::Internal),
+        dep(5, DataClass::Sensitive),
+    ];
+    assert_eq!(
+        dep_texts(&claim, &board),
+        [
+            (MsgId(3), "dep 3".to_owned()),
+            (MsgId(4), "dep 4".to_owned())
+        ],
+        "msg:5 is above the claim's class and msg:6 is not on the board"
+    );
 }
 
 fn session(n: u32, phase: Phase) -> Session {
@@ -351,6 +386,47 @@ fn an_empty_state_dir_reads_as_no_sessions_and_stays_empty() {
     let r = Reader::new("empty");
     assert_eq!(sessions(&r.o), Ok(String::new()));
     assert!(r.snapshot().is_empty(), "no lock or table was made");
+}
+
+#[test]
+fn a_state_dir_with_only_tokens_reads_as_no_sessions_and_stays_unchanged() {
+    // The gateway's revoked list is there before any store (D362 item 9).
+    let r = Reader::new("tokens-only");
+    std::fs::create_dir(r.o.state.join(super::TOKENS_DIR)).expect("tokens dir");
+    std::fs::write(r.o.state.join(super::TOKENS_DIR).join("revoked.jsonl"), "").expect("list");
+    assert_eq!(sessions(&r.o), Ok(String::new()));
+    let names: Vec<_> = std::fs::read_dir(&r.o.state)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, [super::TOKENS_DIR], "no lock or table was made");
+}
+
+#[test]
+fn a_partial_store_beside_tokens_is_still_refused() {
+    let r = Reader::new("tokens-and-partial");
+    std::fs::create_dir(r.o.state.join(super::TOKENS_DIR)).expect("tokens dir");
+    std::fs::write(r.o.state.join("stray"), "").expect("stray");
+    assert!(sessions(&r.o).is_err());
+}
+
+#[test]
+fn a_tokens_file_is_not_the_tokens_dir() {
+    // A regular file by that name: refused as a store entry, not skipped.
+    let r = Reader::new("tokens-file");
+    std::fs::write(r.o.state.join(super::TOKENS_DIR), "").expect("file");
+    assert!(sessions(&r.o).is_err(), "a file named tokens");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tokens_symlink_is_not_the_tokens_dir() {
+    // A symlink to a directory: not followed, so not the tokens dir.
+    let r = Reader::new("tokens-link");
+    let elsewhere = r.root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("dir");
+    std::os::unix::fs::symlink(&elsewhere, r.o.state.join(super::TOKENS_DIR)).expect("link");
+    assert!(sessions(&r.o).is_err(), "a symlink named tokens");
 }
 
 #[test]

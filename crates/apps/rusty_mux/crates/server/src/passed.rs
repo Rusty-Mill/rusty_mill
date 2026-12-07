@@ -50,6 +50,14 @@ impl Descriptors
 {
 }
 
+#[cfg(target_os = "linux")]
+impl Descriptors
+    for rusty_tokio::io::SplitReadHalf<
+        crate::ws::Ws<rusty_tls::AsyncTlsServerStream<rusty_tokio::io::TcpStream>>,
+    >
+{
+}
+
 /// Which descriptors, if any, belong to the frame at stream offsets
 /// `[start, end)`. The kernel ends a read with the segment that carried
 /// descriptors, and ctl sends a frame and its descriptors in one
