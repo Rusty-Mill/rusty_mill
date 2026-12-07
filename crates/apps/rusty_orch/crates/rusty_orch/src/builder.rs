@@ -273,12 +273,19 @@ pub fn sessions(o: &SessionsOptions) -> Result<String, String> {
     // item 9), there before any store. An unreadable entry counts as a store.
     let has_store = entries
         .into_iter()
-        .any(|e| e.map_or(true, |e| e.file_name() != TOKENS_DIR));
+        .any(|e| e.map_or(true, |e| !is_tokens_dir(&e)));
     if !has_store {
         return Ok(String::new()); // no store yet: known empty
     }
     let rows = read_waiting(&o.state, &board, LOCK_WAIT)?;
     Ok(session_lines(rows, o.claim))
+}
+
+/// Whether `entry` is the `tokens/` directory itself: a real directory, not
+/// a file or a symlink by that name (`DirEntry::file_type` does not follow
+/// links). Anything else by that name counts as a store entry.
+fn is_tokens_dir(entry: &std::fs::DirEntry) -> bool {
+    entry.file_name() == TOKENS_DIR && entry.file_type().is_ok_and(|t| t.is_dir())
 }
 
 /// [`Store::read_builder_sessions`], waiting up to `wait` while another
