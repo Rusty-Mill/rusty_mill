@@ -209,9 +209,10 @@ its published docs, 2026-12-06; none of it is tested on Forgejo 15 yet:
   workflow must trigger on `gitea-mq/**` and on `shadow/main`, and report a commit status
   that matches the required check; Forgejo names statuses `<workflow> / <job> (<event>)`,
   not `required-gate`, so the exact context goes in `GITEA_MQ_REQUIRED_CHECKS`.
-- **Landing** a green PR completes the merge into `shadow/main` as a merge commit. That is
-  harmless because the bridge force-resets `shadow/main` whenever GitHub `main` moves, but it
-  is a race to test: a reset during a queue run must not strand a half-landed PR.
+- **Landing** a green PR completes the merge into `shadow/main` as a merge commit. The bridge
+  force-resets `shadow/main` whenever GitHub `main` moves. A reset during a queue run is an
+  unresolved race, not a harmless one: it can strand a half-landed PR or test a stale target.
+  The spike must show how gitea-mq behaves before the pilot relies on it.
 - **Order and timing** are the bridge's poll order and time, up to a minute after GitHub's.
   Record GitHub's `enqueuedAt` beside it; do not claim equal arrival times.
 - **Defaults to keep:** `GITEA_MQ_BATCH_MAX=1` (no batching; batching needs the token user on
@@ -220,11 +221,20 @@ its published docs, 2026-12-06; none of it is tested on Forgejo 15 yet:
   same PostgreSQL, token for a dedicated `shadow-queue` Forgejo user with `repository` and
   `issue` scopes. The image comes from `ghcr.io`, which the pod's egress rules must allow.
 
-Spike (next, needs Nano's approval): run it against a scratch repo, not
-`rusty-mill/rusty_mill`, and check that the status webhook arrives on Forgejo 15, that the
+**Auto-setup changes the forge.** On startup gitea-mq configures every repository it manages.
+On Gitea it adds `gitea-mq` as a required status check to all existing branch protection rules
+and creates a webhook. On GitHub it enables auto-merge and creates a ruleset. Repositories come
+from `GITEA_MQ_REPOS`, from topic discovery (`GITEA_MQ_TOPIC`) and from GitHub App
+installations. So discovery and auto-setup must only ever reach the disposable scratch repo:
+list it alone, set no topic, and configure no GitHub App. They must never touch the real
+mirror or GitHub.
+
+Spike (next, needs Nano's approval): scratch-only. Run it against a disposable scratch repo,
+not `rusty-mill/rusty_mill` or its mirror, and check that the status webhook arrives on Forgejo 15, that the
 label enqueues, that a push to `gitea-mq/<pr>` starts a Forgejo Actions run, that the required
 context matches, that a red run withdraws the PR, and that a force-reset of the target during
-a run is handled. Sources: [gitea-mq on pkg.go.dev](https://pkg.go.dev/github.com/Mic92/gitea-mq),
+a run is handled. This docs change authorizes nothing: no credentials, no branch protection
+changes and no spike run. Sources: [gitea-mq README, Auto-setup](https://github.com/Mic92/gitea-mq#auto-setup), [gitea-mq on pkg.go.dev](https://pkg.go.dev/github.com/Mic92/gitea-mq),
 [gitea-mq wiki](https://github.com/Mic92/gitea-mq/wiki).
 
 Fallback: **shunt** (MIT, Go, validated end to end on Forgejo 15, merge style defaults to
