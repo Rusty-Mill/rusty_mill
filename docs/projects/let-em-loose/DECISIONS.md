@@ -362,6 +362,7 @@ Precise contracts used by this guide:
 | D391 | #723 slice 4: Factory `domains.json` maps tokens to full knowledge files plus standards; orch dropping knowledge over its 8 KiB cap is a known gap (Q94) | [default] 2026-12-07 (723) |
 | D392 | #723 / Q94: composed lens prompts get Factory knowledge through short digests (8 KB or less) listed beside each full file; no orch change | [stated] 2026-12-07 (723) |
 | D393 | #723: digests at Factory `knowledge/digests/<expert-stem>.md`, frontmatter kept, listed after their full file, 4 KiB cap checked by `tools.check` | [default] 2026-12-07 (723) |
+| D~lel:723:manifest-v1-answers | #723: `lel.manifest.json` v1 answers (PR #2210): bindings stay in `lens.json`, no `tools` field, no context-window check, `ai_env_manifest` crate under Ai Env Manager with orch depending on it, unlisted lens gets no knowledge, repo root only | [stated] 2026-12-07 (723) |
 
 ## D1. Lenses, not stages
 
@@ -3956,3 +3957,19 @@ It does not waive the ADR-0021 runtime gates. Every provider a paired run calls 
 **Tag.** [default] · remind-me: mem_c6bb6cdf13df4dfc8493652780d8bb1e
 **Key.** lel:723:digest-layout-and-size
 **Source.** let-em-loose-expert, 2026-12-07, answering the #723 slice 4 thread. Factory `tools/check.py` (`GENERIC_DIRS`, `catalog_files`, `check_domain_map`), Factory `CLAUDE.md`, and Factory `domains.json` at `92af6a4` (branch `claude/723-domains-map`); `crates/apps/rusty_orch/crates/orch-lens/src/compose.rs` (`Limits`, `Draft::size`, `Draft::fit`); `crates/apps/rusty_agent_gateway/crates/agentgateway-mcp/src/skills.rs` `check_location`.
+
+## D~lel:723:manifest-v1-answers. #723: `lel.manifest.json` v1 answers
+
+**Decision.** Nano confirmed six answers to the open questions in `docs/projects/ai-env-manager/lel-manifest-spec.md` (PR #2210), the manifest piece of D186:
+1. Model bindings stay in Factory `lens.json` only. The manifest has no per-project override of a lens's `models`.
+2. The optional `tools` field is dropped from manifest v1. This narrows D186's "adds tools" until `ToolRequest` has a caller; a later version can add it.
+3. The check does not compare budget `prompt_bytes` with a provider's `context_tokens`.
+4. The shared check crate `ai_env_manifest` lives under Ai Env Manager (`crates/apps/ai_env_manager/crates/`), and `rusty_orch` depends on it. Nano approved this new app-to-app dependency edge (it covers this one edge; other dependencies stay ask-first).
+5. A lens not listed in the manifest gets no knowledge: its lens prompt and `DOMAIN.md` only. This is stricter than today's behaviour.
+6. No manifest-path flag or env var for now; the manifest is read from the repo root only.
+Build shape (a plan, not a decision; review and merge rules still apply): `aienv manifest check` in `ai_env_cli`, and an orch-lens `ManifestSource` port with one confined-file adapter that runs the same check at load and fails closed, in small stacked PRs.
+**Why.** Bindings already live in `lens.json`, so a second place would only duplicate them. `tools` has no consumer yet. The composer already drops sections to fit a window at run time, and bytes per token is a guess. The schema owner is Ai Env Manager, so the parser belongs there. Strict "unlisted gets no knowledge" makes the manifest the single place that grants knowledge. A path option waits for a second consumer.
+**Rejected.** A per-project `models` override in the manifest; keeping the optional `tools` field; a bytes-vs-tokens check; `orch-lens` owning the parser with `aienv` depending on it; letting an unlisted lens keep loading every mapped domain; a flag or env var for the manifest path.
+**Tag.** [stated] · remind-me: mem_01adca48a3dd469a9a17a8bb2366cdd5
+**Key.** lel:723:manifest-v1-answers
+**Source.** Nano, "confirm", Let Em Loose project thread message `cmsg_01WgyiM31RsSnZTgNuPX2VE4CTdcQmrPNFddZUPF1tDp3y`, 2026-12-07T18:50:09Z (author Nano, checked with `read_messages_by_id`), answering the coordinator's list of the six questions in the spec's § Open questions. Ai Env Manager logs the same answers on its side (remind-me `mem_706f352822564180bb17fb905a6e048b`, which cites a different thread message, `cmsg_01RVuCvaAKACFd2E9mQqpo6uDK85g8EZLcKW6CQ8x7DPPP`; both are Nano's answers on 2026-12-07). Amends D186 (item 2); relates to D205, D207, D391 to D393.
