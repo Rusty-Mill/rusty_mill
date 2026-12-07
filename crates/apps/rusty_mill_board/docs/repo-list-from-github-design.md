@@ -64,7 +64,7 @@ Read-only: a fine-grained token with *Metadata: read* only (a classic token need
 ## 8. Open questions for Nano
 
 1. Which owners and orgs does the list cover? (Default: `rusty-mill` plus the user `baileyrd`.)
-2. Token: reuse the existing sync token (it can write issues) or a separate read-only token (recommended)?
+2. ~~Token~~ **Decided (Nano, 2026-12-07, decision card): a separate read-only token.**
 3. Refresh interval. (Recommended: hourly, plus on demand.)
 4. Do private repos appear, and do archived repos show by default or behind a filter?
 5. Retire free-text repo entry now, or keep it for non-GitHub repos?
