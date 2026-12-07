@@ -344,6 +344,11 @@ Precise contracts used by this guide:
 | D371 | #1412 S4: no mid-session token refresh; `builder run` refuses a wall clock whose token would outlive the 4 h cap | [default] 2026-12-06 (1412) |
 | D372 | #1412 S4: the CLI-against-mock header test runs the real `claude` by hand (`CLAUDE_TEST_BIN`), ignored in CI; first run passed | [default] 2026-12-06 (1412) |
 | D373 | #1412 S4: a builder token's `lel.project` (and `sub`'s first part) is the BBP task, not orch-store's board key | [default] 2026-12-06 (1412) |
+| D374 | #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze | [stated] 2026-12-06 (596) |
+| D375 | #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150 | [default] 2026-12-06 (596) |
+| D376 | #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted | [stated] 2026-12-06 (596) |
+| D377 | A board-refused lens post whose content was invalid and that landed nothing fails that job like a provider error; board errors still halt; the run halts once one provider has N refusals | [stated] 2026-12-06 (596) |
+| D378 | Refused-post build: typed `PostError.code`, the content-code allow-list, settle as a permanent failure, N = 3 per provider per run, `Halt::Refused` | [default] 2026-12-06 (596) |
 
 ## D1. Lenses, not stages
 
@@ -3728,3 +3733,52 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_4b0f0ab5981a4861901af7c613b497e4
 **Key.** lel:1412:builder-token-project
 **Source.** let-em-loose-expert, 2026-12-06, answering the #1412 S4 build (PR #2141, branch `claude/lel-1412-s4-gateway`); 726-sandbox-design.md §2 (D180) and §7; D232 item 3; `changes/2026-11-28-builder-token-launch.md`; `builder/live.rs`, `builder/token.rs`, `lens/run.rs` `board`; fix commit cab746c11.
+
+## D374. #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze
+
+**Decision.** Phase A gets one more $0 shadow run on a real-size task (Q89 option a, narrowed from "one or two" to one). `min_value` is not frozen at run 1's p80 of 800. Two questions stay open in Q89 until run 2 reports: whether run 2 then completes Phase A, and which runs the frozen `min_value` and D307 weights come from.
+**Why.** Run 1 (D361) was a toy with about 5 claims at shadow width 3, too small to show divergence or a representative value distribution.
+**Rejected.** Accepting run 1 and freezing `min_value` = 800 now.
+**Tag.** [stated] · remind-me: mem_579644bebf28412d9d5513afc9f5cf18
+**Key.** lel:596:phase-a-one-more
+**Source.** Nano, thread message `cmsg_014AqbZs58L565hMV2pFkCX5TCcKZU3swEkXP2Wb52CSDm` (2026-12-06T13:47:23Z): "One more", replying to agent message `cmsg_014AqbZs58L565hMV2pFkCX5JBBCrKGur894khVnrHrYhQ` ("one or two more $0 shadow runs on a real-size task", or "accept this run and freeze `min_value` at 800"). Partly answers Q89; builds on D361.
+
+## D375. #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150
+
+**Decision.** Run 2 does not use a Phase B intent. Its brief is a new `sweep v1`, written in the Phase B intent format and to its selection rules: a fuller #1166 `sweep`, with about 10 to 12 acceptance lines over the age rule, dry run, opt-in recursion, exclude globs, symlinks, exit codes, output format and the irreversible `--yes` delete, spread over several domains with mixed stakes. Everything else stays: the same `1166-smoke-run.sh` machinery (toy repo, roster, profiles under `/srv/lel/toy`), local-only, $0, `--policy event --shadow value:3`, and a new task id so `lens shadow` reports it on its own. The caps are `--max-passes 12` and `task_calls` 150. Its result is a new section in `596-phase-a-result.md` (D361).
+**Why.** The Phase B intents are the test set. Tuning `min_value` and the D307 weights on them breaks D36's pre-registration, and a lens run would also leave claims, memory and orch state about those intents before the paired runs. The holdouts themselves stay unmounted either way. A fuller `sweep` reuses machinery and a holdout that already run. Its irreversible action exercises the reversibility weight, and it should give well over 3 eligible claims. D141's 8 passes and 60 calls bound the #1166 run only. Any cap is $0 locally, and a bigger task should end Quiet rather than at a ceiling (Q82).
+**Rejected.** a) A Phase B intent such as `dedup-lite` or `vt-grid` (contaminates Phase B). b) Keeping 8 passes and 60 calls (run 1 already used 7 passes and 22 calls on about 5 claims).
+**Tag.** [default] · remind-me: mem_0bbab32bcd4a4188a5ce3c5f8effa9d1
+**Key.** lel:596:phase-a-run-2-brief
+**Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. `596-phase-b-intents.md` (selection rules, Holdouts); D36, D141, D307, D326, D361, D374; OPEN_QUESTIONS Q82, Q89.
+
+## D376. #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted
+
+**Decision.** After run 2 (phase-a-3: 36 rounds, differ 0, reordered 8, p50 600, p80 800, max 1200), Nano chose one more $0 run with `--shadow value:1`, which forces the value policy to choose. It uses the same `sweep v1` brief, script and caps as run 2 (D375), and it comes before any `min_value` or D307 weights freeze. This extends D374, which allowed one run, by one more run. Run 3 (phase-a-4, run `5240a6f917557d9bdeb05659af9ebf85`) halted after 1 round on a board-refused post (`RefUnresolved: msg:0`, Q51) and measured nothing: its `differ 1, only_shadow 1` comes from the halt. So the rerun (phase-a-5) is this same run, not a further one [default]. Closing Phase A and freezing are still Q89.
+**Why.** Runs 1 and 2 showed no divergence only because a width-3 shadow covered every open claim (at most 3 per round). Width 1 measures divergence for $0.
+**Rejected.** "Close it, freeze min_value 800" and "Keep it open for now" (the card's other options).
+**Tag.** [stated] · remind-me: mem_1fa82ba92b10446bad6bed2eb0c66d3c
+**Key.** lel:596:phase-a-width-1
+**Source.** Nano tapped option 1, "One run with shadow width 1", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5ETwka81Y9pwGmePsxGhX5U` ("How should Phase A finish, now that two runs show no divergence?"), with choice record `cmsg_014AqbZs58L565hMV2pFkCX5MJbWxzsTyzZShBqVitGYS1` (2026-12-06T16:25:59Z, `chosen_by` Nano's account) in the #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. The note that a halted run is rerun, not counted, is the expert's [default]. Run 3 is in `596-phase-a-result.md`. Q51, Q89.
+
+## D377. A board-refused lens post whose content was invalid and that landed nothing fails that job like a provider error; board errors still halt; the run halts once one provider has N refusals
+
+**Decision.** When the board refuses a lens post, nothing landed, and the refusal is caused by the model's content (for example `RefUnresolved`), that job fails like a provider error and the run goes on. Board-side errors still halt the run. The run also halts once one provider has N refusals, so a model that keeps citing bad refs can't burn a run. This replaces Q51's interim, which halted on every refusal (`round.rs` `partial` → `Halt::Board`). It is needed before the #596 Phase B paired runs, not before phase-a-5.
+**Why.** In run 3 (phase-a-4), a single bad reference (`RefUnresolved: msg:0`) ended the whole run after 1 round. In Phase B, the same fault would end a paid paired run.
+**Rejected.** a) Keep halting on every refusal. b) Fail only that job, with no cap.
+**Tag.** [stated] · remind-me: mem_9f7abe7d5ffc4f978ce63018b81c41b3
+**Key.** lel:596:refused-post-fails-job
+**Source.** Nano tapped option c, "Fail the job, cap repeats", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5RHRZRQs2jYMyuTBxgxgosX` ("Should a refused post with a bad reference end the whole run?"). Choice record `cmsg_014AqbZs58L565hMV2pFkCX5ExEcqxh1dZcwQ1qbxoKSPf` (2026-12-06T21:21:32Z, `chosen_by` Nano's account), #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. Closes Q51. Narrows D144's "any other refused post still halts the run".
+
+## D378. Refused-post build: typed `PostError.code`, the content-code allow-list, settle as a permanent failure, N = 3 per provider per run, `Halt::Refused`
+
+**Decision.** This builds D377 in orch only, with no BBP change:
+1. **Typed code.** `orch_lens::PostError` gains `code: Option<rusty_bbp::Code>`. `rusty_orch` `lens/bbp.rs` `Session::post` fills it from the answered `Rejection` (the existing `rejection()` helper). Refusals orch makes itself (wrong session, read-only board, Survey's role check) and lost answers carry `None`.
+2. **Content refusals** are an allow-list of claims-mode `post` codes that the post's own body causes: `BadClaim`, `RefUnresolved`, `WrongKind`, `RefsRequired`, `EvidenceRequired`, `EvidenceUnbound`, `NotPassed`, `TestsUnendorsed`, `BodyTooLong`, `UnknownKind`, `BadReplyTo`, `BadRecipient`, `DepClosed`. Every other code still halts with `Halt::Board`: auth and credentials, role, mode, task state, budgets, storage. So do an unreadable answer, `code: None`, any partial post (`posted` not empty) and any `unsure` post.
+3. **Settles as a provider failure.** A content refusal settles like `End::Failed` with a `Permanent` error, not as abandoned. `State::failed(job)` runs, so a proposal slot moves to an unused provider, the rebel spends a try, and a review or ask is scheduled again by the rules. The blind-review row is kept with no items (the write-ahead already ran), and an ask is recorded as `answered: false`.
+4. **Cap.** `Report` gains `refused: Vec<(JobKey, AgentId, Code)>`. `lens run` counts refusals per provider per run, in memory, like the breaker window and the policy flags: no store record. It checks after each round, like the breaker, which is judged between rounds. When one provider reaches `REFUSAL_CAP` = 3 (a named orch-lens constant, a policy parameter frozen with the D307 weights before Phase B), the run ends `Halted(Halt::Refused { provider, refusals, last })`. That is a failing exit in `outcome`, like `Halt::Board`.
+**Why.** The lens already holds the board's `Code`. Matching strings is fragile, and an allow-list fails closed on codes added later. Codes from claims-mode `post` come from `claims_engine.rs` `post`, `check_claim`, `check_evidence`, `claim_of` and `check_executed`, and from `engine.rs` `check_common`. A per-run count needs no schema. Persisted `State` would count across runs instead, and a new store record is ask-first. N = 3 lets a single random bad ref pass (run 3 had one) but stops a model that keeps making them. A separate halt variant tells the operator why the run stopped. The port additions (`PostError.code`, `Report.refused`, `Halt::Refused`) are what option c needs to tell content refusals from board errors and to halt on the cap, so they fall within it. The PR names them.
+**Rejected.** Matching on the error string. Keeping the `Halt::Board` behaviour on a refusal and only counting. Counting per task (needs a store record). Re-asking the same provider (the abandon path), which would loop a model on the same bad content.
+**Tag.** [default] · remind-me: mem_481956597e684997ad43ca6675425fcf
+**Key.** lel:596:refused-post-details
+**Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. D377; D144; D307; lel:596:policy-flags. Code: `crates/apps/rusty_orch/crates/orch-lens/src/round.rs` (`PostError` 54, `Halt` 126, `Report` 140, round loop 259-275, `ask_end` 299, `settle` 370, `partial` 430); `orch-lens/src/schedule.rs` `State::failed` 500 and `abandon` 489; `rusty_orch/src/lens/bbp.rs` `Session::post` 729-760 and `rejection` 822; `rusty_orch/src/lens/run.rs` halt handling 664-672 and `outcome` 690; `crates/libs/protocol/rusty_bbp/src/command.rs` `Code` 300; `claims_engine.rs` `post` 433, `check_claim` 509, `check_evidence` 561, `check_executed` 593, `claim_of` 84; `engine.rs` `check_common` 772.
