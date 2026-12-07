@@ -190,6 +190,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | ai_env_manager | ai_env_cli | Ai Env Manager command line (aienv): list, enable and disable skills per tool, previewing a plan before applying it. |
 | apps | ai_env_manager | ai_env_core | Ai Env Manager core: entry model and link planner. Pure, no I/O, no dependencies. |
 | apps | ai_env_manager | ai_env_fs | Ai Env Manager filesystem adapter: observes a tool folder and applies a link plan (symlink, junction, marked copy). |
+| apps | ai_env_manager | ai_env_manifest | The Let Em Loose manifest (lel.manifest.json, v1): parse and check. Pure, no I/O. Shared by \`aienv manifest check\` and rusty_orch, so CI and runtime cannot disagree. |
 | apps | coreutils | coreutils | Modular pure-Rust implementation of core GNU/POSIX utilities |
 | apps | coreutils-async | coreutils-async | Reference consumer for platform-async: arun, an async port of rustils' rrun. |
 | apps | mill-term | mill-term | Integrated terminal and environment launcher for Rusty Mill (MSYS2/Git Bash replacement) |

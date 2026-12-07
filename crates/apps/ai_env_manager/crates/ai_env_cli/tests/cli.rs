@@ -504,3 +504,67 @@ fn the_editor_temp_folder_is_private_and_never_reused() {
     let dir = fs::read_to_string(&where_).unwrap();
     assert!(!Path::new(dir.trim()).exists(), "temp folder removed");
 }
+
+/// A Factory checkout with one lens and one domain, and a manifest beside it.
+fn factory(t: &Tmp, manifest: &str) -> (PathBuf, PathBuf) {
+    let f = t.0.join("factory");
+    fs::create_dir_all(f.join("knowledge")).unwrap();
+    fs::write(f.join("lens.json"), r#"{"lenses":[{"id":"architect"}]}"#).unwrap();
+    fs::write(
+        f.join("domains.json"),
+        r#"{"rust":{"knowledge":["knowledge/rust.md"]}}"#,
+    )
+    .unwrap();
+    fs::write(f.join("knowledge/rust.md"), "x".repeat(100)).unwrap();
+    let m = t.0.join("lel.manifest.json");
+    fs::write(&m, manifest).unwrap();
+    (f, m)
+}
+
+#[test]
+fn manifest_check_passes_a_good_manifest_against_factory() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, out, err) = run_full(&l, &t.home());
+    assert!(matches!(r, Ok(Outcome::Done)), "{err}");
+    assert!(
+        out.contains("valid (against Factory)") && err.is_empty(),
+        "{out}{err}"
+    );
+}
+
+#[test]
+fn manifest_check_names_the_unknown_domain_and_exits_invalid() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["gpu"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, out, err) = run_full(&l, &t.home());
+    assert!(matches!(r, Ok(Outcome::Refused)));
+    assert!(
+        out.is_empty() && err.contains("\"gpu\" not in domains.json"),
+        "{err}"
+    );
+}
+
+#[test]
+fn manifest_check_without_factory_checks_shape_only_and_reports_bad_json() {
+    let t = Tmp::new();
+    let (_, m) = factory(&t, r#"{"version":1,"lenses":[{"id":"x","domains":["y"]}]}"#);
+    let (r, out, _) = run_full(&format!("manifest check {}", m.display()), &t.home());
+    assert!(matches!(r, Ok(Outcome::Done)) && out.contains("shape and budget only"));
+    fs::write(&m, "{").unwrap();
+    let (r, _, err) = run_full(&format!("manifest check {}", m.display()), &t.home());
+    assert!(
+        matches!(r, Ok(Outcome::Refused)) && err.contains("not JSON"),
+        "{err}"
+    );
+    let (r, _, _) = run_full("manifest check /nonexistent/m.json", &t.home());
+    assert!(r.is_err());
+}

@@ -1,0 +1,87 @@
+//! `aienv manifest check`: read the manifest (and, with `--factory`, Factory's
+//! `lens.json` and `domains.json` and the sizes of the files it maps), then
+//! run [`ai_env_manifest::check`], the same check orch runs at load.
+
+use crate::args::ManifestCheck;
+use crate::run::{Error, Outcome};
+use ai_env_manifest::{check, Facts, Manifest, MAX_BYTES};
+use std::fs;
+use std::io::{Read as _, Write};
+use std::path::Path;
+
+/// Factory's lens config and domain map, at the checkout root.
+const LENS: &str = "lens.json";
+const MAP: &str = "domains.json";
+
+pub(crate) fn manifest(
+    c: &ManifestCheck,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<Outcome, Error> {
+    let text = read(&c.file, MAX_BYTES)?;
+    let facts = c.factory.as_deref().map(facts).transpose()?;
+    let shown = c.file.display();
+    let report = match Manifest::parse(&text) {
+        Ok(m) => check(&m, facts.as_ref()),
+        Err(e) => {
+            writeln!(err, "error: {shown}: {e}")?;
+            return Ok(Outcome::Refused);
+        }
+    };
+    for w in &report.warnings {
+        writeln!(err, "warning: {shown}: {w}")?;
+    }
+    for e in &report.errors {
+        writeln!(err, "error: {shown}: {e}")?;
+    }
+    if !report.ok() {
+        return Ok(Outcome::Refused);
+    }
+    let scope = if facts.is_some() {
+        "against Factory"
+    } else {
+        "shape and budget only"
+    };
+    writeln!(out, "{shown}: valid ({scope})")?;
+    Ok(Outcome::Done)
+}
+
+fn facts(factory: &Path) -> Result<Facts, Error> {
+    let lens = read(&factory.join(LENS), MAX_BYTES)?;
+    let map = read(&factory.join(MAP), MAX_BYTES)?;
+    Facts::parse(&lens, &map, |rel| {
+        fs::metadata(factory.join(rel))
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| usize::try_from(m.len()).ok())
+    })
+    .map_err(|e| {
+        Error::from(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}: {e}", factory.display()),
+        ))
+    })
+}
+
+/// The file's text, refusing one over `cap` bytes.
+fn read(path: &Path, cap: usize) -> Result<String, Error> {
+    let file = fs::File::open(path).map_err(|e| with_path(path, e))?;
+    let mut text = String::new();
+    file.take(cap as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| with_path(path, e))?;
+    if text.len() > cap {
+        return Err(Error::from(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{}: over the {cap}-byte cap", path.display()),
+        )));
+    }
+    Ok(text)
+}
+
+fn with_path(path: &Path, e: std::io::Error) -> Error {
+    Error::from(std::io::Error::new(
+        e.kind(),
+        format!("{}: {e}", path.display()),
+    ))
+}
