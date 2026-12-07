@@ -1,7 +1,6 @@
 # C66: block plugins and a block SDK
 
-Design for card #695 (REX-APP D1 to D4). **Proposed.** Nothing here is built, and no crate
-exists until Nano answers Q130 (the name) and accepts the shape. Ids D600 to D609 and Q130 to
+Design for card #695 (REX-APP D1 to D4). **Accepted in part.** Nano answered Q130 and Q131 (2026-12-07, pack D606, D607): the SDK crate is `rusty_mux_block` and the first version is unsandboxed. Slice 2's SDK, host and sample are built (below); the server wiring (slice 1) is not. Ids D600 to D609 and Q130 to
 Q134 are reserved for this card in the rusty_term pack.
 
 ## What a plugin is
@@ -26,8 +25,7 @@ plugin can be run by hand against a test harness.
 
 ## Protocol (control channel)
 
-Frames reuse `rusty_mux_proto`'s length-prefixed frame and value codec, so there is no new
-serialization and no new dependency. Version byte first; an unknown frame type is skipped, as
+Frames use the same shape as the mux wire (`u32` length, `u8` type, fields) over `rusty_wire`, so there is no new third-party dependency. They are the SDK's own types, not `Message` variants, so the mux wire is untouched until slice 1. Version byte first; an unknown frame type is skipped, as
 in the wire's field rule.
 
 | Direction | Frame | Meaning |
@@ -76,9 +74,11 @@ lines for plugin start, exit and every call (C23 audit log).
 One crate, `rusty_mux_block` (proposed name, Q130): the frame types, a `Plugin` trait
 (`describe`, `call`, `input`, `resize`) and `serve(plugin)`, which runs the loop on stdio.
 It depends only on `rusty_mux_proto` and `rusty_mux_core` (types), no async runtime: a
-plugin is a plain blocking loop, which keeps samples small. The host side lives in
-`rusty_mux_server` as a module (`plugin.rs`), not a crate: it needs server internals and has
-one caller.
+plugin is a plain blocking loop, which keeps samples small. The process side, `Host` (spawn, handshake, calls, deadlines, kill), is in the same crate: it has no server internals, and the crate's tests need it. The server's slice 1 wraps it.
+
+## Built so far (this PR)
+
+`crates/apps/rusty_mux/crates/block`: the frames and codec, `Plugin` and `serve`/`run` (with `--describe`), `Host`, and the `rusty-mux-block-counter` sample. Tests cover every frame's round trip, partial, oversize, empty, unknown and malformed frames, and the host against the sample and against plugins that are silent, exit, send an oversize frame, draw before describing, or never reply. Not yet: the 64-open-call cap and the draw-rate bucket (they need the server's connections), `Launch.block_type`, the `Features` bit, `block types`, `plugin reload`, audit lines.
 
 ## Slices
 
@@ -98,13 +98,15 @@ Each slice is its own PR after the owner's go. Windows: slice 1 and 2 build ther
 - **D602** Methods are declared as C17 catalog entries so every existing front end lists them.
 - **D603** Discovery by config plus `--describe`, no directory scan; `plugin reload` is the hot reload.
 - **D604** No sandbox in v1, stated plainly; limits and audit are enforced.
-- **D605** One new crate (the SDK); host code is a server module.
+- **D605** One new crate (the SDK, now `rusty_mux_block`, D606); the process-running `Host` lives in it, and the server wires it in slice 1.
+- **D606** Crate name `rusty_mux_block` (Q130, Nano).
+- **D607** First version unsandboxed and labelled so (Q131, Nano); Landlock is a later slice.
 
 ## Open questions
 
-- **Q130** (blocks the crate) Name of the SDK crate: `rusty_mux_block` (recommended: matches
+- **Q130** (answered D606) Name of the SDK crate: `rusty_mux_block` (recommended: matches
   `rusty_mux_*`, and the term "block" is already the unit), or `rusty_mux_plugin`.
-- **Q131** Is no sandbox in v1 acceptable, or should slice 1 wait for a Linux Landlock profile?
+- **Q131** (answered D607) Is no sandbox in v1 acceptable, or should slice 1 wait for a Linux Landlock profile?
   Recommended: ship unsandboxed, labelled, add Landlock as a later slice.
 - **Q132** Should a plugin be able to draw something other than VT (a typed cell grid, images)?
   Recommended: no, VT only; C53 graphics already travel as VT.

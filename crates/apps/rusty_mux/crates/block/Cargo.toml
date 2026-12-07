@@ -1,0 +1,19 @@
+[package]
+name = "rusty_mux_block"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "rusty_mux block SDK: the control-channel frames of a block plugin, a blocking serve loop for plugin authors, and the host that runs one. std only."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[dependencies]
+rusty_wire = { workspace = true }
+
+[[bin]]
+name = "rusty-mux-block-counter"
+path = "src/bin/counter.rs"
