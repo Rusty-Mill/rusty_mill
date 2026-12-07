@@ -1350,6 +1350,24 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "close-window",
+        doc: "Close a window and every block in it (D580). Refused, closing nothing, if any \
+              block in it is one the caller may not close.",
+        params: &[required(
+            "window",
+            Ty::Id(Entity::Window),
+            "The window to close.",
+        )],
+        needs: Features::CLOSE_WINDOW,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::CloseWindow {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+            })
+        },
+    },
+    Method {
         name: "archive-block",
         doc: "Archive a held block, then close it (C84): its screen, history, exit status, \
               who and why are saved under the server's state directory, and any secret-like \

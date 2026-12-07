@@ -1,7 +1,7 @@
 //! Native round trip: the bytes a server sends decode to the same screen the
 //! server holds (the wasm module runs this same code).
-use rusty_mux_core::BlockId;
-use rusty_mux_proto::{Message, encode};
+use rusty_mux_core::{BlockId, ClientId};
+use rusty_mux_proto::{Features, Message, decode, encode};
 use rusty_mux_web::{CELL_WORDS, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
@@ -142,6 +142,101 @@ fn the_c_abi_reports_an_error() {
         assert_eq!(ffi::mux_push(std::ptr::null_mut(), bad.as_ptr(), 8), -1);
         ffi::mux_drop(view);
     }
+}
+
+fn welcome(features: Features) -> Vec<u8> {
+    let m = Message::Welcome {
+        features,
+        client: ClientId::from_uuid(Uuid::new_v4()),
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    encode(&m).expect("frame")
+}
+
+fn drain(view: &mut View) -> Vec<Message> {
+    let mut bytes = view.outgoing().to_vec();
+    view.sent();
+    let mut out = Vec::new();
+    while let Some((m, n)) = decode(&bytes).expect("frame") {
+        out.push(m);
+        bytes.drain(..n);
+    }
+    out
+}
+
+#[test]
+fn the_attach_is_hello_then_attach_after_welcome() {
+    let id = Uuid::new_v4();
+    let mut view = View::default();
+    view.start(*id.as_bytes()).expect("start");
+    let sent = drain(&mut view);
+    assert!(
+        matches!(&sent[..], [Message::Hello { features, .. }] if features.contains(Features::CHECKPOINT_V6))
+    );
+    assert!(drain(&mut view).is_empty(), "sent bytes are not repeated");
+    view.push(&welcome(Features::CHECKPOINT_V6))
+        .expect("welcome");
+    let sent = drain(&mut view);
+    assert!(
+        matches!(&sent[..], [Message::Attach { block, .. }] if *block.uuid().as_bytes() == *id.as_bytes())
+    );
+}
+
+#[test]
+fn a_server_without_checkpoints_is_an_error() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    assert!(view.push(&welcome(Features::NONE)).is_err());
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+}
+
+#[test]
+fn a_refused_attach_can_be_retried_with_a_new_request() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    let client = ClientId::from_uuid(Uuid::new_v4());
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6,
+        client,
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    view.push(&encode(&m).expect("frame")).expect("welcome");
+    assert_eq!(view.client(), Some(*client.uuid().as_bytes()));
+    let Some(Message::Attach { req: first, .. }) = drain(&mut view).pop() else {
+        panic!("attach")
+    };
+    let failed = Message::Failed {
+        req: first,
+        reason: "not shared".into(),
+        code: None,
+    };
+    view.push(&encode(&failed).expect("frame"))
+        .expect("a refusal is not fatal");
+    assert_eq!(view.refusal(), Some("not shared"));
+    view.attach().expect("retry");
+    assert_eq!(view.refusal(), None);
+    let Some(Message::Attach { req: second, .. }) = drain(&mut view).pop() else {
+        panic!("attach")
+    };
+    assert_ne!(first, second);
+    let late = Message::Failed {
+        req: first,
+        reason: "stale".into(),
+        code: None,
+    };
+    view.push(&encode(&late).expect("frame")).expect("ignored");
+    assert_eq!(
+        view.refusal(),
+        None,
+        "an old answer does not refuse the retry"
+    );
 }
 
 /// `tests/fixture.bin` is what `tests/wasm_smoke.mjs` pushes through the wasm

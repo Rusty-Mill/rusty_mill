@@ -26,6 +26,7 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ("events", &["--after", "--follow"]),
     ("do", &[]),
     ("config", &["check", "list", "overlay", "set", "reset"]),
+    ("migrate", &["tmux", "zellij", "--write"]),
     (
         "hosts",
         &[
@@ -42,6 +43,18 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
             "--pin-first-use",
             "--replace",
             "--dry-run",
+        ],
+    ),
+    (
+        "layout",
+        &[
+            "list",
+            "show",
+            "delete",
+            "save",
+            "apply",
+            "--window",
+            "--session",
         ],
     ),
     ("token", &["create", "rotate", "revoke", "--file"]),

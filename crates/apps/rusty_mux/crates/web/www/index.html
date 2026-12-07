@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>rusty_mux web</title>
+<style>
+  body { margin: 0; background: #11131a; color: #d8dbe6; font: 14px system-ui, sans-serif; }
+  form { display: flex; gap: 8px; padding: 8px; flex-wrap: wrap; align-items: center; }
+  input { background: #1b1e29; color: inherit; border: 1px solid #3a3f55; padding: 4px 6px; }
+  #status { padding: 0 8px 8px; color: #8d93ad; }
+  canvas { display: block; margin: 0 8px; }
+</style>
+<form id="f">
+  <input id="url" size="34" placeholder="wss://host:port" required>
+  <input id="token" size="30" type="password" placeholder="token (64 hex)" pattern="[0-9a-fA-F]{64}" required autocomplete="off">
+  <input id="block" size="34" placeholder="block uuid" pattern="[0-9a-fA-F\-]{36}" required>
+  <button>Attach</button>
+  <button type="button" id="retry" hidden>Retry attach</button>
+</form>
+<div id="status">Not connected.</div>
+<canvas id="screen"></canvas>
+<script type="module" src="mux.js"></script>

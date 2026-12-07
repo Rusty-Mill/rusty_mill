@@ -335,6 +335,7 @@ fn every_message_round_trips() {
         Message::Zoom { req: 22, block },
         Message::Unzoom { req: 23, window },
         Message::SelectWindow { req: 24, window },
+        Message::CloseWindow { req: 37, window },
         Message::ReloadConfig { req: 25 },
         Message::ResizeSplit {
             req: 26,
