@@ -179,13 +179,6 @@ fn start(
         ),
         None => None,
     };
-    // The other hosts the switcher lists, from the files `rusty-mux-ctl`
-    // reads (C58).
-    let dialer = rusty_mux_gui::dialer::Dialer::from_env();
-    let hosts = Some(rusty_mux_gui::hub::Hosts {
-        names: dialer.names(),
-        dial: std::sync::Arc::new(dialer),
-    });
     Ok(rusty_mux_gui::source::Start {
         first: Launch {
             program,
@@ -193,7 +186,7 @@ fn start(
             ..Launch::default()
         },
         shell,
-        hosts,
+        hosts: None,
     })
 }
 
@@ -235,7 +228,9 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     {
         eprintln!("rusty-mux-gui: {warning}");
     }
-    let attached = attach_with(&socket, block, start(args, &config)?)?;
+    let mut start = start(args, &config)?;
+    start.hosts = Some(hosts(&socket));
+    let attached = attach_with(&socket, block, start)?;
     let events = attached.events;
     rusty_term::gui::run_attached(
         &attached.source,
@@ -245,6 +240,23 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
         |remote| events.follow(remote),
     )
     .map_err(|e| e.to_string())
+}
+
+/// The other hosts the switcher lists (C58): those `rusty-mux-ctl` reads,
+/// and this machine's server, so a window pointed at another host can
+/// come back.
+#[cfg(any(target_os = "linux", windows))]
+fn hosts(socket: &std::path::Path) -> rusty_mux_gui::hub::Hosts {
+    let label = rusty_mux_gui::session::local_host();
+    let dialer = rusty_mux_gui::dialer::Dialer {
+        home: Some((label.clone(), socket.to_owned())),
+        ..rusty_mux_gui::dialer::Dialer::from_env()
+    };
+    rusty_mux_gui::hub::Hosts {
+        names: dialer.names(),
+        current: Some(label),
+        dial: std::sync::Arc::new(dialer),
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

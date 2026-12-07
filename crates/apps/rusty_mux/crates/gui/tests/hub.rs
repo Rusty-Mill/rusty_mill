@@ -73,6 +73,7 @@ fn a_saved_host_lists_its_sessions_and_a_dead_one_is_down() {
         hosts: Some(hosts),
         config: None,
         ssh: None,
+        home: None,
     };
     assert_eq!(dialer.names(), ["here", "gone"]);
     let stop = || Stop::after(PATIENCE);
