@@ -22,7 +22,7 @@
 //!    exists in `dst`. While it exists, [`crate::Store::open`] and every
 //!    static reader refuse `dst`.
 //! 5. Copy each table that has a file in `src`. A table with no file stays
-//!    absent in `dst` (D~lel:1354:table-list-14).
+//!    absent in `dst` (D381).
 //! 6. Sync `dst`, write `<dst>/migration.json`, remove the marker and sync
 //!    `dst` again. That removal is the cutover point.
 //!
@@ -215,7 +215,7 @@ fn close_map<R: OrchRecord>(path: &Path) -> Result<(), DurabilityError> {
     Ok(())
 }
 
-/// Every table of the store (D~lel:1354:table-list-14). A table added to
+/// Every table of the store (D381). A table added to
 /// [`crate::Store`] without a row here makes `src` hold an unknown file,
 /// which [`classify`] refuses, so it is never left behind silently.
 const TABLES: [Table; 14] = [
@@ -236,7 +236,7 @@ const TABLES: [Table; 14] = [
 ];
 
 /// Syncs the directory holding a path; a seam for the marker crash test
-/// (D~lel:1354:marker-sync-fault-seam).
+/// (D380).
 type SyncDir<'a> = &'a dyn Fn(&Path) -> io::Result<()>;
 
 fn run(src: &Path, dst: &Path, to: Layout, sync_dir: SyncDir<'_>) -> Result<Report, StoreError> {

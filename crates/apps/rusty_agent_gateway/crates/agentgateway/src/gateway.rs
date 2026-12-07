@@ -472,6 +472,8 @@ impl Gateway {
             backend: BackendState::Unsupported("route has no backend".into()),
         });
 
+        // Every route's call-log directory, so no two share one.
+        let mut call_log_dirs = std::collections::HashSet::new();
         for route in router.routes() {
             let at = route
                 .name
@@ -492,6 +494,10 @@ impl Gateway {
             // Loaded here for the same reason: a missing or malformed list
             // stops startup rather than refusing every request.
             let revoked = crate::revocation::load(route.policies.lel_policy.as_ref(), &at)?;
+            // And the call log: a directory that can't be trusted stops
+            // startup rather than refusing every call.
+            let call_log =
+                crate::call_log::open(route.policies.lel_policy.as_ref(), &at, &mut call_log_dirs)?;
             // The MCP handler, so the list's watcher can end revoked tokens'
             // sessions.
             let mut mcp_handler: Option<Arc<HttpHandler>> = None;
@@ -532,6 +538,7 @@ impl Gateway {
                         mcp_overrides(&route.policies, &route.matches, mcp, &at)?,
                         backend_timeout,
                         lens_policies(route.policies.lel_policy.as_ref(), &at)?,
+                        call_log.clone(),
                         &at,
                     )
                     .await?;

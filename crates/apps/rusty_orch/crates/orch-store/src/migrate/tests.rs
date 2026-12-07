@@ -1,4 +1,4 @@
-//! The marker's durability (D~lel:1354:marker-sync-fault-seam): if the
+//! The marker's durability (D380): if the
 //! directory sync after writing `migrating` fails, no table file is made.
 
 use std::cell::Cell;

@@ -44,7 +44,7 @@ const HEADER: &[u8; 5] = b"RTCP\x06";
 /// Never carries image placements, so every RTCP v6 reader accepts it; an
 /// image shows as its half-block cells. See [`encode_with_images`].
 pub fn encode(grid: &Grid, parser: &AnsiParser) -> Result<Vec<u8>> {
-    encode_as(grid, parser, false)
+    encode_as(grid, parser, Images::None)
 }
 
 /// [`encode`] plus the optional trailing placements section. A v6 reader that
@@ -52,20 +52,48 @@ pub fn encode(grid: &Grid, parser: &AnsiParser) -> Result<Vec<u8>> {
 /// known to read placements (a peer that negotiated the images feature, or
 /// this build restoring its own checkpoint).
 pub fn encode_with_images(grid: &Grid, parser: &AnsiParser) -> Result<Vec<u8>> {
-    encode_as(grid, parser, true)
+    encode_as(grid, parser, Images::Full)
 }
 
-fn encode_as(grid: &Grid, parser: &AnsiParser, images: bool) -> Result<Vec<u8>> {
+/// [`encode_with_images`] without the stored pixels (C53 S2b, D463): the
+/// store travels as shapes only, and the client fetches pixels with
+/// `terminal.blob-read`. Only for a peer that asked for it; an S2 reader
+/// rejects the extra section.
+pub fn encode_lazy(grid: &Grid, parser: &AnsiParser) -> Result<Vec<u8>> {
+    encode_as(grid, parser, Images::Lazy)
+}
+
+/// What a checkpoint carries of the Kitty images.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Images {
+    /// Cells only.
+    None,
+    /// Placements, and the pixel store in the grid body.
+    Full,
+    /// Placements and shapes; no pixels.
+    Lazy,
+}
+
+impl Images {
+    fn write(self, grid: &Grid, w: &mut Writer) -> Result<()> {
+        match self {
+            Images::None => Ok(()),
+            Images::Full => grid.write_placements(w),
+            Images::Lazy => grid.write_lazy_images(w),
+        }
+    }
+}
+
+fn encode_as(grid: &Grid, parser: &AnsiParser, images: Images) -> Result<Vec<u8>> {
     // Cell style ids are checked per run as the lines are written.
     grid.validate_checkpoint()?;
     parser.validate_checkpoint()?;
     let mut w = Writer::new(MAX_DECODED, Some(grid.styles()));
+    w.lazy_images = images == Images::Lazy;
     w.put(HEADER)?;
     grid.write(&mut w)?;
     parser.write(&mut w)?;
-    if images {
-        grid.write_placements(&mut w)?;
-    }
+    images.write(grid, &mut w)?;
     Ok(w.bytes)
 }
 
@@ -81,6 +109,9 @@ pub fn decode(data: &[u8]) -> Result<(Grid, AnsiParser)> {
     let parser = AnsiParser::read(&mut r)?;
     if !r.bytes.is_empty() {
         grid.read_placements(&mut r)?;
+        if !r.bytes.is_empty() {
+            grid.read_image_stubs(&mut r)?;
+        }
     }
     grid.validate_checkpoint()?;
     grid.validate_placements()?;
@@ -106,7 +137,7 @@ pub fn encode_split(
     parser: &AnsiParser,
     batch_bytes: usize,
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
-    encode_split_as(grid, parser, batch_bytes, false)
+    encode_split_as(grid, parser, batch_bytes, Images::None)
 }
 
 /// [`encode_split`] with the trailing placements section, as
@@ -116,25 +147,33 @@ pub fn encode_split_with_images(
     parser: &AnsiParser,
     batch_bytes: usize,
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
-    encode_split_as(grid, parser, batch_bytes, true)
+    encode_split_as(grid, parser, batch_bytes, Images::Full)
+}
+
+/// [`encode_split`] without stored pixels, as [`encode_lazy`].
+pub fn encode_split_lazy(
+    grid: &Grid,
+    parser: &AnsiParser,
+    batch_bytes: usize,
+) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
+    encode_split_as(grid, parser, batch_bytes, Images::Lazy)
 }
 
 fn encode_split_as(
     grid: &Grid,
     parser: &AnsiParser,
     batch_bytes: usize,
-    images: bool,
+    images: Images,
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     grid.validate_checkpoint()?;
     parser.validate_checkpoint()?;
     let split = grid.history_split();
     let mut w = Writer::new(MAX_DECODED, Some(grid.styles()));
+    w.lazy_images = images == Images::Lazy;
     w.put(HEADER)?;
     grid.write_from(&mut w, split)?;
     parser.write(&mut w)?;
-    if images {
-        grid.write_placements(&mut w)?;
-    }
+    images.write(grid, &mut w)?;
     Ok((w.bytes, grid.history_batches(split, batch_bytes)?))
 }
 
@@ -268,7 +307,7 @@ fn spilled_grid_within(lines: &[&[u8]], like: &Grid, budget: usize) -> Result<Gr
 }
 
 pub(crate) struct Writer<'a> {
-    bytes: Vec<u8>,
+    pub(crate) bytes: Vec<u8>,
     now: Instant,
     budget: usize,
     /// The encoded grid's style table, which `Line` runs resolve through.
@@ -283,6 +322,9 @@ pub(crate) struct Writer<'a> {
     /// hold falls back to `styles`, with the same bytes and charges.
     ids: Vec<u32>,
     ids_max: usize,
+    /// Write the Kitty store as an empty list; its shape goes in the
+    /// trailing section instead ([`encode_lazy`]).
+    pub(crate) lazy_images: bool,
 }
 impl<'a> Writer<'a> {
     pub(crate) fn new(budget: usize, table: Option<&'a StyleTable>) -> Self {
@@ -294,6 +336,7 @@ impl<'a> Writer<'a> {
             styles: HashMap::new(),
             ids: Vec::new(),
             ids_max: IDS_MAX,
+            lazy_images: false,
         }
     }
     /// LEB128 varint: 7 bits per byte, low group first, high bit = more.
@@ -975,6 +1018,10 @@ mod tests {
             (
                 "images",
                 "GUI-only pixel overlays; headless cells/store are encoded",
+            ),
+            (
+                "image_stubs",
+                "pixel-free store shapes; carried by the trailing section (D463)",
             ),
             ("fold_pending_start", "GUI fold state"),
             ("fold_blocks", "GUI fold state"),

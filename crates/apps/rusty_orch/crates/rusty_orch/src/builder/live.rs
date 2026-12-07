@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::net::SocketAddr;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use orch_bbp::acp::{Client, Turn, TurnError};
 use orch_bbp::bounded::output_within;
 use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
-use orch_jail::spec::{FileLimits, FileToken, JailFile, JailSpec};
+use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::LensConfig;
@@ -49,8 +50,6 @@ const TICK: Duration = Duration::from_millis(500);
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
-/// The resolver config glibc reads; on systemd hosts a link into `/run`.
-const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// The builder's memory cap, its cgroup's `memory.max` (D274).
 const MEMORY_MAX: u64 = 16 << 30;
 /// lel-jail's RLIMIT_AS: only a backstop (D274). V8 reserves far more
@@ -63,11 +62,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
     // Before admission, so a bad key or policy admits nothing.
-    let signer = o
-        .token
-        .as_ref()
-        .map(|t| Signer::load(&t.key, &t.kid, &t.policy))
-        .transpose()?;
+    let signer = Signer::load(&o.token.key, &o.token.kid, &o.token.policy)?;
     let base = Repo::open(&o.repo)?;
     let base = rev_parse(base.root(), &o.base)?;
     let board = board(&o.dir, &o.task)?;
@@ -92,6 +87,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         seal::admission(&seal_options(o), &config, &base, &brief)?;
     }
     let limits = config.builders;
+    token_outlives(Duration::from_secs(limits.wall_secs))?;
     let now = now_ms()?;
     let session = with_store(&o.state, |store| {
         let sessions = store
@@ -105,7 +101,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         Ok(admitted)
     })?;
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
-    ports.signer = signer;
+    ports.signer = Some(signer);
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
@@ -152,7 +148,7 @@ struct Live<'a> {
     wall_secs: u64,
     /// The builder block's program exited during the turn.
     exited: bool,
-    /// Signs the session's gateway token; `None` launches token-less (D233).
+    /// Signs the session's gateway token; set by [`run`] before the launch.
     signer: Option<Signer>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
@@ -210,19 +206,14 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// Mint and write the session's token when orch has a signer; the slot
-    /// for `jail.json`. Logs only `jti` and `sub`.
-    fn write_token(&mut self) -> Result<Option<FileToken>, String> {
+    /// Mint and write the session's token; the slot for `jail.json`. Logs
+    /// only `jti` and `sub`.
+    fn write_token(&mut self) -> Result<FileToken, String> {
         let Some(signer) = &self.signer else {
-            return Ok(None);
+            return Err("no token signer: the launch needs one (D362)".into());
         };
         let claim = self.session.claim.0.to_string();
-        let seat = TokenSeat {
-            board: &self.board,
-            task: &self.o.task,
-            claim: &claim,
-            n: self.session.n,
-        };
+        let seat = token_seat(&self.o.task, &claim, self.session.n);
         let now = now_ms()? / 1000;
         let minted = token::mint_for(
             signer,
@@ -239,7 +230,7 @@ impl<'a> Live<'a> {
             "rusty_orch builder: token jti={} sub={}",
             minted.jti, minted.sub
         );
-        Ok(Some(token::slot(file.path())))
+        Ok(token::slot(file.path()))
     }
 
     fn jail_path(&self) -> PathBuf {
@@ -468,17 +459,13 @@ impl Ports for Live<'_> {
         cap_memory(&self.o.cgroup_parent, &self.paths.cgroup, MEMORY_MAX)?;
         let status = self.paths.run.join("status");
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
-        let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_owned())?;
-        let config = self
-            .config
-            .insert(claude_config(&self.paths.run, Path::new(&home))?);
+        let config = self.config.insert(claude_config(&self.paths.run)?);
         let config = config.path().to_owned();
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
             status: &status,
             worktree: &self.paths.worktree,
-            home: Path::new(&home),
             config: &config,
             extra: &self.o.read,
             // CPU seconds: the wall clock across a few cores' worth of build.
@@ -487,6 +474,7 @@ impl Ports for Live<'_> {
                 .into_iter()
                 .collect(),
             token,
+            gateway: self.o.gateway,
         });
         // Also refuses a token file under any root, `--read` ones included.
         JailSpec::validate(file.clone())?;
@@ -674,38 +662,43 @@ pub struct JailInputs<'a> {
     pub cgroup: &'a Path,
     pub status: &'a Path,
     pub worktree: &'a Path,
-    pub home: &'a Path,
     /// The session's own Claude config dir, from [`claude_config`].
     pub config: &'a Path,
     pub extra: &'a [PathBuf],
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
-    /// The token slot, when orch minted one (#1382, D232).
-    pub token: Option<FileToken>,
+    /// The token slot (#1382, D232).
+    pub token: FileToken,
+    /// The gateway the CLI reaches its model through (#1412 S4, D362).
+    pub gateway: SocketAddr,
 }
 
-/// The builder's `jail.json` (D107, D166, D187, D189): the worktree and the
+/// The builder's `jail.json` (D107, D187, D189, D362): the worktree and the
 /// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
-/// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
-/// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
-/// fd 4 so the agent's tools can't reach it. The resolver config's directory is
-/// read too when no root covers it (LEL `lel:1318:jail-reads-resolver-config`,
-/// [`resolver_root`]). Its RLIMIT_AS is only a backstop:
-/// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
+/// roots; the system roots that exist and `extra` are read roots. No
+/// `~/.claude` root and no login (D362 item 6 ends D166): the CLI's only
+/// network is the jail's loopback port to it (`net`, D321, D322),
+/// its base URL points there and the token slot carries orch's token in
+/// [`token::VAR`], which the gateway swaps for the host login (D232, D362
+/// item 7); `sh` puts ACP on the agent's stdio
+/// and closes fd 4 so the agent's tools can't reach it. Its RLIMIT_AS is only
+/// a backstop: the memory cap is the cgroup's `memory.max` (D274,
+/// [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
         .iter()
         .filter(|p| Path::new(p).exists())
         .map(|p| (*p).to_owned())
         .collect();
-    read.push(i.home.join(".claude").display().to_string());
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
-    let resolv = std::fs::canonicalize(RESOLV_CONF).ok();
-    read.extend(resolver_root(resolv.as_deref(), &read));
     let worktree = i.worktree.display().to_string();
     let config = i.config.display().to_string();
     let mut env = i.env.clone();
     env.insert(CONFIG_VAR.to_owned(), config.clone());
+    env.insert(
+        BASE_URL_VAR.to_owned(),
+        format!("http://127.0.0.1:{GATEWAY_PORT}"),
+    );
     JailFile {
         cgroup: i.cgroup.display().to_string(),
         status: i.status.display().to_string(),
@@ -720,10 +713,11 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
             processes: 512,
         },
         env,
-        token: i.token.clone(),
-        // Gateway-only egress waits for the model route (#1412 S4):
-        // without it the CLI couldn't reach its model.
-        net: None,
+        token: Some(i.token.clone()),
+        net: Some(FileNet {
+            gateway: i.gateway.to_string(),
+            listen: GATEWAY_PORT,
+        }),
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
@@ -731,44 +725,33 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
 
 /// Where the Claude CLI keeps its state, read by it from the environment.
 const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
-/// The login file the CLI reads from its config dir.
-const CREDENTIALS: &str = ".credentials.json";
+/// Where the CLI sends its model requests.
+const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
+/// The jail's loopback port that leads to the gateway: the gateway's own
+/// port, so the URL reads the same inside and out (D322 item 1).
+pub const GATEWAY_PORT: u16 = 18412;
 
-/// The session's writable Claude config dir, `<run>/claude` (D251). The CLI
-/// writes its debug log and session state there, never under `~/.claude`,
-/// which stays a read-only root (D166). Holds one symlink to
-/// `~/.claude/.credentials.json`, so the login is read in place and nothing
-/// is copied. Fails when there is no login file to link.
+/// The session's writable Claude config dir, `<run>/claude` (D251): empty,
+/// for the CLI's debug log and session state. It holds no login: the CLI
+/// reaches its model through the gateway with orch's token (D362 item 6).
 ///
 /// The dir lives only as long as the guard: dropping it removes the dir and
-/// whatever the CLI left there, so no login or session state outlives the
-/// session in its retained run dir.
-pub fn claude_config(run: &Path, home: &Path) -> Result<ClaudeConfig, String> {
-    use std::os::unix::fs::{symlink, DirBuilderExt};
+/// whatever the CLI left there, so no session state outlives the session in
+/// its retained run dir.
+pub fn claude_config(run: &Path) -> Result<ClaudeConfig, String> {
+    use std::os::unix::fs::DirBuilderExt;
 
-    let login = home.join(".claude").join(CREDENTIALS);
-    if !login.is_file() {
-        return Err(format!(
-            "{}: no Claude login to read (log in with `claude` first)",
-            login.display()
-        ));
-    }
     let dir = run.join("claude");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    // Guard first, so a failed link still removes the dir.
-    let config = ClaudeConfig { dir };
-    let link = config.dir.join(CREDENTIALS);
-    symlink(&login, &link).map_err(|e| format!("{}: {e}", link.display()))?;
-    Ok(config)
+    Ok(ClaudeConfig { dir })
 }
 
 /// A session's Claude config dir, owned by it alone: [`claude_config`]
 /// created it exclusively, and dropping the guard removes it on every end,
-/// stored, failed or aborted. The removal unlinks the login symlink and never
-/// follows it, so `~/.claude` is untouched. Only an orch that dies without
+/// stored, failed or aborted. Only an orch that dies without
 /// unwinding leaves one behind; a later session never reuses it.
 #[derive(Debug)]
 pub struct ClaudeConfig {
@@ -793,18 +776,31 @@ impl Drop for ClaudeConfig {
     }
 }
 
-/// The read root name resolution needs (LEL
-/// `lel:1318:jail-reads-resolver-config`): the directory of the resolver
-/// config's real path `resolv` when no root in `read` covers it,
-/// else none. The directory, not the file: systemd-resolved replaces its
-/// stub by rename, and a Landlock rule on a file keeps the old inode.
-/// Without it the CLI can't resolve the API's host (`EAI_AGAIN`).
-pub fn resolver_root(resolv: Option<&Path>, read: &[String]) -> Option<String> {
-    let resolv = resolv?;
-    if read.iter().any(|r| resolv.starts_with(r)) {
-        return None;
+/// The session's place in its token: the BBP task is its project as well
+/// as its task (D232 item 3), so `sub` is `<task>/<claim>/<lens>/<n>`. The
+/// orch-store board key is a path and never goes in a token.
+pub fn token_seat<'a>(task: &'a str, claim: &'a str, n: u32) -> TokenSeat<'a> {
+    TokenSeat {
+        project: task,
+        task,
+        claim,
+        n,
     }
-    resolv.parent().map(|d| d.display().to_string())
+}
+
+/// Refuses a session budget the token can't cover: orch mints one token per
+/// session and never refreshes it, and a token lives at most
+/// [`orch_token::MAX_LIFETIME`] (726-sandbox-design §2), so a longer budget
+/// would see the gateway refuse it mid-run.
+pub fn token_outlives(wall: Duration) -> Result<(), String> {
+    match wall.saturating_add(orch_token::GRACE) <= orch_token::MAX_LIFETIME {
+        true => Ok(()),
+        false => Err(format!(
+            "builders.wall_secs {} plus the token's grace is past its {}s lifetime cap",
+            wall.as_secs(),
+            orch_token::MAX_LIFETIME.as_secs()
+        )),
+    }
 }
 
 /// Cap `cgroup`'s real memory at `bytes` (D274): enable the memory
@@ -1313,16 +1309,17 @@ mod tests {
     fn the_jail_file_holds_the_v0_contract() {
         let extra = [PathBuf::from("/opt/node")];
         let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin".to_owned())].into();
+        let token = token::slot(Path::new("/s/tokens/7-1.jwt"));
         let file = jail_file(&JailInputs {
             cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-7-1-10"),
             status: Path::new("/s/builders/7/1/status"),
             worktree: Path::new("/s/wt/7/1"),
-            home: Path::new("/home/nano"),
             config: Path::new("/s/builders/7/1/claude"),
             extra: &extra,
             cpu_secs: 10_800,
             env,
-            token: None,
+            token: token.clone(),
+            gateway: "127.0.0.1:18412".parse().expect("addr"),
         });
         assert_eq!(file.write, ["/s/wt/7/1", "/s/builders/7/1/claude"]);
         assert_eq!(
@@ -1332,56 +1329,91 @@ mod tests {
         );
         assert_eq!(file.env.get("PATH").map(String::as_str), Some("/usr/bin"));
         assert_eq!(file.cwd, "/s/wt/7/1");
-        assert!(file.read.contains(&"/home/nano/.claude".to_owned()));
         assert!(file.read.contains(&"/opt/node".to_owned()));
         assert!(file.read.contains(&"/usr".to_owned()));
-        assert_eq!(file.token, None, "no token without the flags (D187, D233)");
         assert_eq!(file.program, "/bin/sh");
         assert_eq!(file.args[1], "exec claude-code-acp <&4 >&4 4>&-");
         JailSpec::validate(file).expect("lel-jail accepts it");
     }
 
     #[test]
-    fn the_claude_config_links_the_login_and_copies_nothing() {
+    fn the_jail_reaches_the_model_only_through_the_gateway_with_orch_s_token() {
+        let token = token::slot(Path::new("/s/tokens/7-1.jwt"));
+        let file = jail_file(&JailInputs {
+            cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-7-1-10"),
+            status: Path::new("/s/builders/7/1/status"),
+            worktree: Path::new("/s/wt/7/1"),
+            config: Path::new("/s/builders/7/1/claude"),
+            extra: &[],
+            cpu_secs: 60,
+            env: BTreeMap::new(),
+            token: token.clone(),
+            gateway: "10.0.0.5:9000".parse().expect("addr"),
+        });
+        assert_eq!(
+            file.net,
+            Some(FileNet {
+                gateway: "10.0.0.5:9000".to_owned(),
+                listen: GATEWAY_PORT,
+            }),
+            "the jail's one way out is the gateway (D321, D322)"
+        );
+        assert_eq!(
+            file.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("http://127.0.0.1:18412"),
+            "the CLI calls the jail's loopback port"
+        );
+        assert_eq!(file.token, Some(token));
+        assert_eq!(
+            file.token.as_ref().map(|t| t.var.as_str()),
+            Some("ANTHROPIC_AUTH_TOKEN"),
+            "the CLI sends it as a bearer token (D232 item 2)"
+        );
+        assert!(
+            !file.read.iter().any(|r| r.contains(".claude")),
+            "no login root (D362 item 6): {:?}",
+            file.read
+        );
+        assert!(
+            !file.env.keys().any(|k| k == "ANTHROPIC_API_KEY"),
+            "no API key"
+        );
+        JailSpec::validate(file).expect("lel-jail accepts it");
+    }
+
+    #[test]
+    fn the_claude_config_is_an_empty_private_dir() {
         let root = std::env::temp_dir().join(format!("orch-claude-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (home, run) = (root.join("home"), root.join("run"));
+        let run = root.join("run");
         std::fs::create_dir_all(&run).expect("run");
 
-        let e = claude_config(&run, &home).expect_err("no login yet");
-        assert!(e.contains("no Claude login"), "{e}");
-        assert!(!run.join("claude").exists(), "nothing made without a login");
-
-        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
-        let login = home.join(".claude/.credentials.json");
-        std::fs::write(&login, "{}").expect("login");
-        let config = claude_config(&run, &home).expect("config dir");
+        let config = claude_config(&run).expect("config dir");
         let dir = config.path().to_owned();
         assert_eq!(dir, run.join("claude"));
-        let link = dir.join(".credentials.json");
-        assert_eq!(std::fs::read_link(&link).expect("a symlink"), login);
-        let names: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
-        assert_eq!(names.len(), 1, "only the link");
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("dir").count(),
+            0,
+            "no login link (D362 item 6)"
+        );
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
-        assert!(claude_config(&run, &home).is_err(), "never reuses a dir");
+        assert!(claude_config(&run).is_err(), "never reuses a dir");
+        drop(config);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn dropping_the_claude_config_removes_its_state_and_spares_the_login() {
+    fn dropping_the_claude_config_removes_its_state() {
         let root = std::env::temp_dir().join(format!("orch-claude-drop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let (home, run) = (root.join("home"), root.join("run"));
-        std::fs::create_dir_all(home.join(".claude")).expect(".claude");
+        let run = root.join("run");
         std::fs::create_dir_all(&run).expect("run");
-        let login = home.join(".claude/.credentials.json");
-        std::fs::write(&login, "synthetic-login").expect("login");
         std::fs::write(run.join("acp.log"), "kept").expect("acp.log");
 
-        let config = claude_config(&run, &home).expect("config dir");
-        // What the CLI may leave: a debug log, session state, a refreshed login.
+        let config = claude_config(&run).expect("config dir");
+        // What the CLI may leave: a debug log and session state.
         let dir = config.path().to_owned();
         std::fs::create_dir_all(dir.join("debug")).expect("debug");
         std::fs::write(dir.join("debug/s1.txt"), "log").expect("debug log");
@@ -1390,10 +1422,6 @@ mod tests {
 
         assert!(!dir.exists(), "no session state outlives the session");
         assert_eq!(
-            std::fs::read_to_string(&login).expect("login"),
-            "synthetic-login"
-        );
-        assert_eq!(
             std::fs::read_to_string(run.join("acp.log")).expect("acp.log"),
             "kept"
         );
@@ -1401,23 +1429,34 @@ mod tests {
     }
 
     #[test]
-    fn the_resolver_dir_is_read_only_when_no_root_covers_it() {
-        let read = vec!["/usr".to_owned(), "/etc".to_owned()];
-        let stub = Path::new("/run/systemd/resolve/stub-resolv.conf");
-        assert_eq!(
-            resolver_root(Some(stub), &read),
-            Some("/run/systemd/resolve".to_owned()),
-            "the systemd stub's directory, not all of /run"
-        );
-        let plain = Path::new("/etc/resolv.conf");
-        assert_eq!(resolver_root(Some(plain), &read), None, "/etc already read");
-        // A path that only shares a prefix string is not covered.
-        let near = Path::new("/etcetera/resolv.conf");
-        assert_eq!(
-            resolver_root(Some(near), &read),
-            Some("/etcetera".to_owned())
-        );
-        assert_eq!(resolver_root(None, &read), None, "no resolv.conf: nothing");
+    fn the_token_s_project_is_the_task_never_the_store_key() {
+        const PEM: &[u8] = include_bytes!("../../../orch-token/testdata/test-only-p256.pem");
+        let key = orch_token::SigningKey::from_pem(PEM, "orch-1").expect("key");
+        let policy = token::policy(
+            "builder-rust.toml",
+            b"schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n",
+        )
+        .expect("policy");
+        let signer = Signer::new(key, policy, "ai");
+        let mint = |seat| token::mint_for(&signer, seat, [1; 16], 1, Duration::from_secs(60));
+        let minted = mint(token_seat("toy-1318", "7", 2)).expect("mints");
+        assert_eq!(minted.sub, "toy-1318/7/builder-rust/2");
+        // What the seat once carried: the orch-store key, a path.
+        let store_key = "/home/n/toy-1318/bbp\0toy-1318";
+        let seat = TokenSeat {
+            project: store_key,
+            ..token_seat("toy-1318", "7", 2)
+        };
+        assert!(mint(seat).is_err(), "a path is no project");
+    }
+
+    #[test]
+    fn a_budget_past_the_token_s_lifetime_is_refused() {
+        let cap = orch_token::MAX_LIFETIME - orch_token::GRACE;
+        assert!(token_outlives(Duration::from_secs(45 * 60)).is_ok());
+        assert!(token_outlives(cap).is_ok(), "exactly at the cap");
+        let e = token_outlives(cap + Duration::from_secs(1)).expect_err("past the cap");
+        assert!(e.contains("lifetime cap"), "{e}");
     }
 
     #[test]

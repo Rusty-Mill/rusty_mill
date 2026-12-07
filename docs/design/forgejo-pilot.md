@@ -186,11 +186,48 @@ edits, all on a pilot copy under `.forgejo/workflows/`, never in `.github/`:
 
 ## Merge queue
 
-**gitea-mq** (MIT, Go, "stable", most used of the three). It registers itself as a
-required status check, tests each PR on `gitea-mq/<pr>` (batching with bisection optional)
-and lands batches as merge commits, which matches the merge-commit rule. It needs
-PostgreSQL, which runs in the same pod. Its Forgejo support is through Gitea 1.24
-compatibility, so it is checked in week 1.
+**gitea-mq** (MIT, Go, PostgreSQL, container image `ghcr.io/mic92/gitea-mq`). Findings from
+its published docs, 2026-12-06; none of it is tested on Forgejo 15 yet:
+
+- **Forgejo support is inferred.** The docs list Gitea 1.22 or later and say a Forgejo release
+  based on Gitea 1.24 or later gets CI results by commit-status webhook; they name no tested
+  Forgejo version. Sources disagree on maturity ("stable" on the repo page, v0.2.0 on
+  pkg.go.dev), so pin the image by digest.
+- **Enqueue** is the forge's "merge when checks succeed" or a label (default `merge-queue`).
+  There are no commands. The bridge therefore has to enqueue each shadow PR itself. Labelling
+  needs an issue-scoped token; the bridge's token is `write:repository` only. Use a separate
+  `write:issue` token file for this one call so the repository token never widens.
+- **Testing** happens on `gitea-mq/<pr>` (a merge of the PR into the target). The ported
+  workflow must trigger on `gitea-mq/**` and on `shadow/main`, and report a commit status
+  that matches the required check; Forgejo names statuses `<workflow> / <job> (<event>)`,
+  not `required-gate`, so the exact context goes in `GITEA_MQ_REQUIRED_CHECKS`.
+- **Landing** a green PR completes the merge into `shadow/main` as a merge commit. The bridge
+  force-resets `shadow/main` whenever GitHub `main` moves. A reset during a queue run is an
+  unresolved race, not a harmless one: it can strand a half-landed PR or test a stale target.
+  The spike must show how gitea-mq behaves before the pilot relies on it.
+- **Order and timing** are the bridge's poll order and time, up to a minute after GitHub's.
+  Record GitHub's `enqueuedAt` beside it; do not claim equal arrival times.
+- **Defaults to keep:** `GITEA_MQ_BATCH_MAX=1` (no batching; batching needs the token user on
+  the push whitelist and bisects on red), check timeout 1 h, and no issue-dependency use.
+- **Placement:** one container in the existing pod's network, its own database and role in the
+  same PostgreSQL, token for a dedicated `shadow-queue` Forgejo user with `repository` and
+  `issue` scopes. The image comes from `ghcr.io`, which the pod's egress rules must allow.
+
+**Auto-setup changes the forge.** On startup gitea-mq configures every repository it manages.
+On Gitea it adds `gitea-mq` as a required status check to all existing branch protection rules
+and creates a webhook. On GitHub it enables auto-merge and creates a ruleset. Repositories come
+from `GITEA_MQ_REPOS`, from topic discovery (`GITEA_MQ_TOPIC`) and from GitHub App
+installations. So discovery and auto-setup must only ever reach the disposable scratch repo:
+list it alone, set no topic, and configure no GitHub App. They must never touch the real
+mirror or GitHub.
+
+Spike (next, needs Nano's approval): scratch-only. Run it against a disposable scratch repo,
+not `rusty-mill/rusty_mill` or its mirror, and check that the status webhook arrives on Forgejo 15, that the
+label enqueues, that a push to `gitea-mq/<pr>` starts a Forgejo Actions run, that the required
+context matches, that a red run withdraws the PR, and that a force-reset of the target during
+a run is handled. This docs change authorizes nothing: no credentials, no branch protection
+changes and no spike run. Sources: [gitea-mq README, Auto-setup](https://github.com/Mic92/gitea-mq#auto-setup), [gitea-mq on pkg.go.dev](https://pkg.go.dev/github.com/Mic92/gitea-mq),
+[gitea-mq wiki](https://github.com/Mic92/gitea-mq/wiki).
 
 Fallback: **shunt** (MIT, Go, validated end to end on Forgejo 15, merge style defaults to
 `merge`), described by its author as "functional but young". **murasame** (six commits)

@@ -11,6 +11,13 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   resolve, a malformed claim) and nothing landed, only that job fails and the
   run goes on. A provider that is refused 3 times in one run still halts it.
   Board-side refusals (credentials, task state) halt as before.
+## Builders use the gateway, not the host login
+**2026-12-06**
+
+- `rusty_orch builder run` now needs `--gateway <ip:port>` and the three
+  token flags. The agent's only network is a port to the gateway, which
+  checks orch's token and calls the model with the host's login; the jail
+  holds no login. A run without the new flags is refused.
 
 ## orch state can be copied to the new storage layout and back
 **2026-12-05**

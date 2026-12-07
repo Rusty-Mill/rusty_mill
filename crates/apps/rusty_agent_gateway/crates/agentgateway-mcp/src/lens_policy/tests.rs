@@ -284,3 +284,37 @@ fn packs_a_policy_names_but_the_catalog_lacks_are_reported() {
     assert_eq!(p.skills().len(), 1);
     assert!(loaded().skills().is_empty(), "no catalog unless given one");
 }
+
+#[test]
+fn check_names_why_a_call_is_refused_and_agrees_with_permits() {
+    let p = loaded();
+    let critic = token("critic", CRITIC);
+    let check =
+        |claims: Option<&serde_json::Value>, name: &str| p.check(Subject::Tool(name), name, claims);
+    assert_eq!(check(Some(&critic), "sandbox_read"), Ok(()));
+    assert_eq!(
+        check(Some(&critic), "sandbox_exec"),
+        Err(LensDeny::NotGranted)
+    );
+    assert_eq!(check(None, "sandbox_read"), Err(LensDeny::NoLens));
+    assert_eq!(
+        check(Some(&token("nobody", CRITIC)), "sandbox_read"),
+        Err(LensDeny::NoLens)
+    );
+    assert_eq!(
+        check(Some(&token("critic", BUILDER)), "sandbox_read"),
+        Err(LensDeny::StalePolicy)
+    );
+    assert_eq!(
+        p.check(Subject::Prompt("x"), "x", Some(&critic)),
+        Err(LensDeny::NotGranted)
+    );
+    for (claims, name) in [
+        (Some(&critic), "sandbox_read"),
+        (Some(&critic), "sandbox_exec"),
+        (None, "sandbox_read"),
+    ] {
+        assert_eq!(check(claims, name).is_ok(), tool(&p, name, claims));
+    }
+    assert_eq!(LensDeny::StalePolicy.reason(), "stale_policy");
+}

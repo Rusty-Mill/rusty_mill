@@ -92,6 +92,15 @@ fn probe() {
     );
     println!("cwd={}", cwd());
     println!("pid={}", std::process::id());
+    // Without `net`, nothing leads out at all (D322 item 6).
+    let out = "192.0.2.1:80".parse().map_or_else(
+        |_| "bad address".to_owned(),
+        |addr| {
+            std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
+                .map_or_else(|e| format!("{:?}", e.kind()), |_| "ok".into())
+        },
+    );
+    println!("outbound={out}");
     if let Some(port) = std::env::var_os(NET_PORT) {
         net_probe(&port.to_string_lossy());
     }
@@ -397,9 +406,11 @@ fn the_agent_sees_fds_0_to_4_no_mux_and_no_unix_sockets() {
     for ns in NAMESPACES {
         let host = std::fs::read_link(format!("/proc/self/ns/{ns}")).unwrap();
         let line = format!("ns.{ns}={}\n", host.display());
-        // The network stays the host's until gateway-only egress (D290).
-        assert_eq!(stdout.contains(&line), ns == "net", "{ns}: {log}");
+        // Every namespace is the jail's own, the network too: without
+        // `net` it has only a loopback that leads nowhere (D322 item 6).
+        assert!(!stdout.contains(&line), "{ns}: {log}");
     }
+    assert!(stdout.contains("outbound=NetworkUnreachable\n"), "{log}");
     let name = cgroup.file_name().unwrap().to_string_lossy();
     assert!(
         stdout.contains(&format!("/{name}\n")),

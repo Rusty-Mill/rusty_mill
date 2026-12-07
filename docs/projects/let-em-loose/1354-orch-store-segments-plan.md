@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Slices 1 and 2 in draft (D~lel:1354:early-draft-slices).** Nothing has merged, and no migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Slices 1 and 2 in draft (D379).** Nothing has merged, and no migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -13,7 +13,7 @@ inside the design are D333. §8 lists what needs Nano's yes.
 
 Code starts only when all of these are true. Since 2026-12-05, slices 1 and 2 may be built as draft PRs
 before #1649 and #1112 land; nothing merges until they do or Nano says so, and slice 3 stays gated
-(D~lel:1354:early-draft-slices).
+(D379).
 
 | Needs | Card / PR | State 2026-12-05 |
 |---|---|---|
@@ -45,7 +45,7 @@ One directory (`--state`, `RUSTY_ORCH_STATE`; `/srv/lel/orch-state` on BaileyAi,
 | builder sessions | `builder-sessions.mmap` | #600 |
 | settlement seen, shadows, questions (created lazily) | `settlement-seen.mmap`, `shadows.mmap`, `questions.mmap` | #1397, #596 |
 
-That is 14 tables plus the legacy one, not the "three stores" the card names (D~lel:1354:table-list-14;
+That is 14 tables plus the legacy one, not the "three stores" the card names (D381;
 the plan first listed 11). All 14 migrate in one
 command. The legacy table is retired before that (slice 1), so the segment code never sees it.
 
@@ -60,7 +60,7 @@ completion, and releases the lock.
 Each slice is one PR with a change fragment.
 
 1. **Retire the legacy read-through.** Behaviour first:
-   - Built in the fold form while Q79 is open (D~lel:1354:legacy-fold), as a second commit in slice 2's
+   - Built in the fold form while Q79 is open (D383), as a second commit in slice 2's
      draft PR #2118. If Q79 finds no real directory holding the file, the fold simply never runs.
    - The fold. For each goal with a v1 record and no v2 record, write
      `AssignmentRecord::from(v1)` into `assignments-v2`, check that `load_factory` returns the same
@@ -119,15 +119,15 @@ Each slice is one PR with a change fragment.
    makes this step fail, so nothing below runs alongside it. Refuse if `S` holds a `migrating` marker:
    it is an interrupted copy, not a source. Also refuse any file in `S` that is not a known table, a
    `<table>.<suffix>` companion, `lock`, `migration.json` or a retired v1 file (skipped, not copied)
-   (D~lel:1354:migrate-source-check). Every name is checked before anything in `S` is written. For
+   (D382). Every name is checked before anything in `S` is written. For
    `migrate`, the v1 `assignments.mmap` and its unretired companions are accepted as the fold's
    inputs, only while the v1 main file exists; stray companions without it are refused. `rollback`
-   refuses any v1 file. Only then does `migrate` run slice 1's fold (D~lel:1354:legacy-fold), so a
+   refuses any v1 file. Only then does `migrate` run slice 1's fold (D383), so a
    refused source is left exactly as it was.
 3. After the fold, clean-close the source with the opener for its layout, inside the migrate module and never through
    `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
    existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
-   recovery. A table with no file is skipped and stays absent in `D` (D~lel:1354:table-list-14). The
+   recovery. A table with no file is skipped and stays absent in `D` (D381). The
    fold (step 2) and this clean-close are the only writes to `S`. The fold adds v2 records for goals
    that had only v1 ones and renames the v1 files; the clean-close changes no record.
 4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is

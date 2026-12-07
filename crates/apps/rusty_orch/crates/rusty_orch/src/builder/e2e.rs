@@ -46,17 +46,34 @@ def probe():
     except OSError as e:
         out["write_outside"] = "refused: %s" % e
     cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    out["config_empty"] = os.listdir(cfg) == []
     try:
         os.makedirs(os.path.join(cfg, "debug"), exist_ok=True)
         open(os.path.join(cfg, "debug", "s1.txt"), "a").write("log\n"); out["config_write"] = "allowed"
     except OSError as e:
         out["config_write"] = "refused: %s" % e
-    try: out["login"] = open(os.path.join(cfg, ".credentials.json")).read()
-    except OSError as e: out["login"] = "refused: %s" % e
+    try: out["home_login"] = open(os.path.join(os.environ["HOME"], ".claude", ".credentials.json")).read()
+    except OSError as e: out["home_login"] = "refused: %s" % e
+    out["api_key_env"] = "ANTHROPIC_API_KEY" in os.environ
+    # The model route: the base URL is the jail's loopback port to the gateway.
+    url = os.environ.get("ANTHROPIC_BASE_URL", "")
     try:
-        open(os.path.join(cfg, ".credentials.json"), "a").close(); out["login_write"] = "allowed"
+        host, port = url.split("//", 1)[1].rsplit(":", 1)
+        s = socket.create_connection((host, int(port)), timeout=10)
+        body = b"{}"
+        s.sendall(b"POST /v1/messages HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer "
+                  + os.environ.get("ANTHROPIC_AUTH_TOKEN", "").encode()
+                  + b"\r\ncontent-length: 2\r\n\r\n" + body)
+        out["gateway"] = s.recv(64).decode().split(" ")[1]
+        s.close()
+    except Exception as e:
+        out["gateway"] = "failed: %r" % e
+    # Anything else on the host's loopback is out of reach.
+    try:
+        port = int(open(os.path.join(FAKE, "outside_port")).read())
+        socket.create_connection(("127.0.0.1", port), timeout=3).close(); out["outside"] = "allowed"
     except OSError as e:
-        out["login_write"] = "refused: %s" % e
+        out["outside"] = "refused: %s" % e
     try:
         open(os.path.join(os.environ["HOME"], ".claude", "x"), "w").close(); out["claude_write"] = "allowed"
     except OSError as e:
@@ -119,6 +136,9 @@ struct World {
     config: PathBuf,
     fake: PathBuf,
     home: PathBuf,
+    keys: PathBuf,
+    gateway: FakeGateway,
+    _outside: std::net::TcpListener,
     socket: PathBuf,
     server: Option<Process>,
     cgroup_parent: PathBuf,
@@ -126,6 +146,44 @@ struct World {
 }
 
 const TASK: &str = "toy";
+const PEM: &[u8] = include_bytes!("../../../orch-token/testdata/test-only-p256.pem");
+const POLICY: &str = "schema = 1\nlens = \"builder-rust\"\nrole = \"builder\"\n";
+
+/// A stand-in for the gateway on the host: answers every request with 200
+/// and keeps each request's head, so a test sees what crossed the jail's
+/// one way out.
+struct FakeGateway {
+    addr: std::net::SocketAddr,
+    heads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl FakeGateway {
+    fn start() -> Self {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("gateway");
+        let addr = listener.local_addr().expect("addr");
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&heads);
+        std::thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let mut reader = std::io::BufReader::new(&conn);
+                let mut head = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    head.push_str(&line);
+                    line.clear();
+                }
+                seen.lock().expect("heads").push(head);
+                let _ = (&conn).write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+            }
+        });
+        Self { addr, heads }
+    }
+
+    fn heads(&self) -> Vec<String> {
+        self.heads.lock().expect("heads").clone()
+    }
+}
 const LENS_CONFIG: &str = r#"{
   "providers": {
     "codex": {"kind": "codex-cli", "context_tokens": 32768,
@@ -165,8 +223,16 @@ impl World {
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let home = root.join("home");
         std::fs::create_dir_all(home.join(".claude")).expect("home");
-        // A logged-in user: the session's config dir links this (D251).
+        // The host's login: the jail never sees it (D362 item 6).
         std::fs::write(home.join(".claude/.credentials.json"), "fake-login").expect("login");
+        let keys = root.join("keys");
+        std::fs::create_dir_all(&keys).expect("keys");
+        std::fs::write(keys.join("orch.pem"), PEM).expect("key");
+        std::fs::write(keys.join("builder-rust.toml"), POLICY).expect("policy");
+        let gateway = FakeGateway::start();
+        let outside = std::net::TcpListener::bind("127.0.0.1:0").expect("outside");
+        let port = outside.local_addr().expect("addr").port();
+        std::fs::write(fake.join("outside_port"), port.to_string()).expect("port");
         let socket = root.join("mux.sock");
         let scope = run(Command::new(&bbp).args(["cgroup-scope", "--dir"]).arg(&dir));
         let scope = String::from_utf8_lossy(&scope.stdout).trim().to_owned();
@@ -182,6 +248,9 @@ impl World {
             config,
             fake,
             home,
+            keys,
+            gateway,
+            _outside: outside,
             socket,
             server: None,
             cgroup_parent,
@@ -257,6 +326,13 @@ impl World {
             .arg(bin("JAIL_TEST_BIN"))
             .arg("--read")
             .arg(&self.fake)
+            .arg("--token-key")
+            .arg(self.keys.join("orch.pem"))
+            .args(["--token-kid", "orch-1"])
+            .arg("--lens-policy")
+            .arg(self.keys.join("builder-rust.toml"))
+            .arg("--gateway")
+            .arg(self.gateway.addr.to_string())
             .env("PATH", path)
             .env("HOME", &self.home)
             .env_remove("RUSTY_MUX_SOCKET")
@@ -279,7 +355,7 @@ impl World {
     }
 
     /// D251 disposal: the session's Claude config dir is gone with all it
-    /// held, and the host login is unchanged.
+    /// held, and the host login is untouched.
     fn assert_config_disposed(&self) {
         assert!(
             !self.run_dir().join("claude").exists(),
@@ -492,19 +568,35 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     let probe = std::fs::read_to_string(w.worktree().join("probe.json")).expect("probe");
     let probe = Value::parse(&probe).expect("probe json");
     assert_eq!(probe["mux_env"], Value::Bool(false));
-    // D251: the CLI's own config dir is writable and reads the login
-    // through its link; ~/.claude itself stays read-only (D166).
+    // D251: the CLI's own config dir is writable and starts empty; no
+    // login anywhere in the jail (D362 item 6).
     assert_eq!(probe["config_write"], Value::from("allowed"));
-    assert_eq!(probe["login"], Value::from("fake-login"));
+    assert_eq!(probe["config_empty"], Value::Bool(true));
+    assert_eq!(probe["api_key_env"], Value::Bool(false));
     for k in [
         "unix_socket",
         "write_outside",
         "claude_write",
-        "login_write",
+        "home_login",
+        "outside",
     ] {
         let v = probe[k].as_str().unwrap_or("");
         assert!(v.starts_with("refused"), "{k}: {v}");
     }
+
+    // The model route: through the jail's port to the gateway, carrying
+    // orch's token as a bearer and nothing else that authenticates.
+    assert_eq!(probe["gateway"], Value::from("200"), "{probe:?}");
+    let heads = w.gateway.heads();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    let head = heads[0].to_ascii_lowercase();
+    assert!(head.starts_with("post /v1/messages "), "{head}");
+    let bearer = head
+        .lines()
+        .find_map(|l| l.strip_prefix("authorization: bearer "))
+        .expect("a bearer token");
+    assert_eq!(bearer.trim().split('.').count(), 3, "a JWT: {bearer}");
+    assert!(!head.contains("x-api-key"), "{head}");
 
     // BBP stored it under the builder's seat for this claim.
     let card = w.card();

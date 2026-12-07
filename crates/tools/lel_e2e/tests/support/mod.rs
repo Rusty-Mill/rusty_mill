@@ -37,7 +37,7 @@ pub const STALE: &str =
     "schema = 1\nlens = \"builder\"\nrole = \"builder\"\n\n[tools]\nallow = [\"sandbox_*\"]\n";
 
 pub const SEAT: Seat<'static> = Seat {
-    board: "bbp_factory",
+    project: "bbp_factory",
     task: "t1",
     claim: "c1",
     n: 1,
