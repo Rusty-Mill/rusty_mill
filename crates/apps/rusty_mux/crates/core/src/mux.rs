@@ -1587,7 +1587,10 @@ impl Mux {
     /// close would refuse (D580).
     pub fn authorize_close_window(&self, client: ClientId, window: WindowId) -> Result<(), Error> {
         self.authorize_manage(client, EntityId::Window(window))?;
-        let target = self.windows.get(&window).ok_or(Error::UnknownWindow(window))?;
+        let target = self
+            .windows
+            .get(&window)
+            .ok_or(Error::UnknownWindow(window))?;
         target
             .blocks
             .iter()
