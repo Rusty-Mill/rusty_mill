@@ -150,9 +150,18 @@ fn the_prompt_names_the_claim_and_the_submit_marker() {
         current: None,
         class: DataClass::Internal,
     };
-    let p = prompt(&card, Path::new("/wt/7/1"));
+    let p = prompt(&card, &[], false, Path::new("/wt/7/1"));
     assert!(p.contains(&card.text));
     assert!(p.contains("/wt/7/1"));
+    assert!(p.contains(SUBMIT));
+    assert!(!p.contains(INTENT), "no INTENT.md, no mention");
+    assert!(!p.contains("depends on"));
+
+    // D352 item 1: INTENT.md when the worktree has it, and the dependencies' texts.
+    let deps = [(MsgId(3), "sweep never follows a symlink".to_owned())];
+    let p = prompt(&card, &deps, true, Path::new("/wt/7/1"));
+    assert!(p.contains(&format!("Read `{INTENT}`")), "{p}");
+    assert!(p.contains("- msg:3: sweep never follows a symlink"), "{p}");
     assert!(p.contains(SUBMIT));
 }
 

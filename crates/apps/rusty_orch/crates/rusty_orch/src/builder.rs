@@ -303,19 +303,40 @@ fn session_lines(mut rows: Vec<Session>, claim: Option<MsgId>) -> String {
         .collect()
 }
 
-/// The builder's one prompt (D189 item 5).
-pub fn prompt(card: &Card, worktree: &Path) -> String {
-    format!(
-        "You are a builder for design claim {claim}:\n\n{text}\n\n\
-         Build it in this worktree ({wt}), the only place you can write. Build and run the \
+/// The intent file a builder reads first when its base commit has one
+/// (D352 item 1, 600-builder-session-design §4 step 3).
+pub const INTENT: &str = "INTENT.md";
+
+/// The builder's one prompt (D189 item 5): the claim, `INTENT.md` when the
+/// worktree has it, and the texts of the claim's dependencies (D352 item 1).
+pub fn prompt(card: &Card, deps: &[(MsgId, String)], intent: bool, worktree: &Path) -> String {
+    let mut p = format!(
+        "You are a builder for design claim {claim}:\n\n{text}\n\n",
+        claim = card.id,
+        text = card.text,
+    );
+    if intent {
+        p.push_str(&format!(
+            "Read `{INTENT}` in the worktree first: it says what this work is for and states \
+             the rules the claim builds on.\n\n"
+        ));
+    }
+    if !deps.is_empty() {
+        p.push_str("The claim depends on these claims:\n");
+        for (id, text) in deps {
+            p.push_str(&format!("- {id}: {text}\n"));
+        }
+        p.push('\n');
+    }
+    p.push_str(&format!(
+        "Build it in this worktree ({wt}), the only place you can write. Build and run the \
          visible tests as often as you like; those runs cost nothing and are not evidence.\n\n\
          When the change is ready, write the file `{SUBMIT}` (any content) and end your turn: \
          orch then posts your diff as the claim's candidate. If you give up, end your turn \
          without writing it and nothing is posted.",
-        claim = card.id,
-        text = card.text,
         wt = worktree.display(),
-    )
+    ));
+    p
 }
 
 /// The session row as one JSON object, with the notes the run made.
