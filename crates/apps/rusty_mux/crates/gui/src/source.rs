@@ -266,6 +266,7 @@ fn hello(socket: &Path) -> Result<(UnixStream, Conn<UnixStream>), String> {
     let stream = connect(socket)?;
     let mut conn = Conn::new(clone(&stream)?);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: GUI,
         resume: None,
@@ -992,6 +993,7 @@ fn open_session_window(socket: &Path, session: SessionId) -> Result<(), String> 
     let stream = connect(socket)?;
     let mut conn = Conn::new(stream);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: Features::CHECKPOINT_V6.union(Features::INSPECT),
         resume: None,
@@ -1091,6 +1093,7 @@ fn create_window(socket: &Path, session: SessionId, launch: Launch) -> Result<()
     let stream = connect(socket)?;
     let mut conn = Conn::new(stream);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: Features::CHECKPOINT_V6
             .union(Features::ACTIVE_WINDOW)

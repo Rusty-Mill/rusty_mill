@@ -27,7 +27,7 @@ const MAX_DECODED: usize = 16 * 1024 * 1024;
 /// the first chunk; later chunks carry only `m` plus more payload.
 #[derive(Default)]
 pub(crate) struct Transmission {
-    active: bool,
+    pub(crate) active: bool,
     action: u8,
     format: u32,
     width: usize,
@@ -297,13 +297,57 @@ fn parse_u32(v: &[u8]) -> u32 {
     n
 }
 
-crate::checkpoint::fields!(
-    Transmission,
-    [
-        active, action, format, width, height, compressed, id, quiet, cols, rows, virt, frame_x,
-        frame_y, gap_ms, anim_state, delete, payload, truncated
-    ]
-);
+/// A pixel-free checkpoint (C53 S2b) drops a half-received transmission's
+/// payload and marks it truncated, so its last chunk fails instead of
+/// decoding what is missing.
+impl crate::checkpoint::Wire for Transmission {
+    fn write(&self, w: &mut crate::checkpoint::Writer) -> crate::checkpoint::Result<()> {
+        crate::checkpoint::Wire::write(&self.active, w)?;
+        crate::checkpoint::Wire::write(&self.action, w)?;
+        crate::checkpoint::Wire::write(&self.format, w)?;
+        crate::checkpoint::Wire::write(&self.width, w)?;
+        crate::checkpoint::Wire::write(&self.height, w)?;
+        crate::checkpoint::Wire::write(&self.compressed, w)?;
+        crate::checkpoint::Wire::write(&self.id, w)?;
+        crate::checkpoint::Wire::write(&self.quiet, w)?;
+        crate::checkpoint::Wire::write(&self.cols, w)?;
+        crate::checkpoint::Wire::write(&self.rows, w)?;
+        crate::checkpoint::Wire::write(&self.virt, w)?;
+        crate::checkpoint::Wire::write(&self.frame_x, w)?;
+        crate::checkpoint::Wire::write(&self.frame_y, w)?;
+        crate::checkpoint::Wire::write(&self.gap_ms, w)?;
+        crate::checkpoint::Wire::write(&self.anim_state, w)?;
+        crate::checkpoint::Wire::write(&self.delete, w)?;
+        if w.lazy_images && !self.payload.is_empty() {
+            crate::checkpoint::Wire::write(&Vec::<u8>::new(), w)?;
+            return crate::checkpoint::Wire::write(&true, w);
+        }
+        crate::checkpoint::Wire::write(&self.payload, w)?;
+        crate::checkpoint::Wire::write(&self.truncated, w)
+    }
+    fn read(r: &mut crate::checkpoint::Reader<'_>) -> crate::checkpoint::Result<Self> {
+        Ok(Self {
+            active: crate::checkpoint::Wire::read(r)?,
+            action: crate::checkpoint::Wire::read(r)?,
+            format: crate::checkpoint::Wire::read(r)?,
+            width: crate::checkpoint::Wire::read(r)?,
+            height: crate::checkpoint::Wire::read(r)?,
+            compressed: crate::checkpoint::Wire::read(r)?,
+            id: crate::checkpoint::Wire::read(r)?,
+            quiet: crate::checkpoint::Wire::read(r)?,
+            cols: crate::checkpoint::Wire::read(r)?,
+            rows: crate::checkpoint::Wire::read(r)?,
+            virt: crate::checkpoint::Wire::read(r)?,
+            frame_x: crate::checkpoint::Wire::read(r)?,
+            frame_y: crate::checkpoint::Wire::read(r)?,
+            gap_ms: crate::checkpoint::Wire::read(r)?,
+            anim_state: crate::checkpoint::Wire::read(r)?,
+            delete: crate::checkpoint::Wire::read(r)?,
+            payload: crate::checkpoint::Wire::read(r)?,
+            truncated: crate::checkpoint::Wire::read(r)?,
+        })
+    }
+}
 impl Transmission {
     pub(crate) fn validate_checkpoint(&self) -> crate::checkpoint::Result<()> {
         if self.payload.len() > MAX_PAYLOAD

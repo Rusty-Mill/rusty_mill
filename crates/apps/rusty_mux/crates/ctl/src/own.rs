@@ -522,12 +522,14 @@ fn open(
         .union(Features::LEASE_REQUESTS)
         .union(Features::ARCHIVE);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: asked,
         resume,
         takeover,
     })?;
     let Message::Welcome {
+        lazy_images: false,
         version,
         features,
         client,

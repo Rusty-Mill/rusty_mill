@@ -129,6 +129,7 @@ pub fn handshake(stream: Stream, features: Features) -> Conn<Stream> {
     let mut conn = Conn::new(stream);
     assert!(matches!(conn.recv().expect("hello"), Message::Hello { .. }));
     conn.send(&Message::Welcome {
+        lazy_images: false,
         version: None,
         features,
         client: ClientId::from_uuid(Uuid::nil()),

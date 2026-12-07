@@ -197,6 +197,7 @@ impl Peer {
     ) -> (StreamId, rusty_mux_proto::Takeover) {
         let stream = self.assoc.open().expect("a stream");
         let hello = Message::Hello {
+            lazy_images: false,
             version: None,
             features,
             resume: None,
@@ -217,6 +218,7 @@ impl Peer {
     async fn connect(&mut self, features: Features) -> (StreamId, ClientId) {
         let stream = self.assoc.open().expect("a stream");
         let hello = Message::Hello {
+            lazy_images: false,
             version: None,
             features,
             resume: None,
