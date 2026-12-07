@@ -155,18 +155,28 @@ fn merged(mapped: &mut Mapped, file: &Path) -> Result<String, String> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let have = |binds: &[Value], keys: &str| {
-        binds
-            .iter()
-            .any(|b| b.get("keys").and_then(Value::as_str) == Some(keys))
-    };
+    // Root-table sequences taken so far, by their canonical keys: the config's
+    // own, then each one kept. `Ctrl+B>x` and `ctrl+b>x` are one sequence, and
+    // one that begins another overlaps it; the parser refuses both.
+    let mut taken: Vec<String> = binds
+        .iter()
+        .filter(|b| {
+            b.get("table")
+                .and_then(Value::as_str)
+                .is_none_or(|t| t == "root")
+        })
+        .filter_map(|b| b.get("keys").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     let (mut kept, mut skipped) = (Vec::new(), Vec::new());
     for (keys, action) in std::mem::take(&mut mapped.binds) {
-        match have(&binds, &keys) {
-            true => skipped.push(format!(
-                "`{keys}` is already bound in the config, kept as it is"
+        match taken.iter().find(|t| clash(t, &keys)) {
+            Some(other) => skipped.push(format!(
+                "`{keys}` clashes with `{other}`, already in the config, kept as it is"
             )),
-            false => kept.push((keys, action)),
+            None => {
+                taken.push(keys.clone());
+                kept.push((keys, action));
+            }
         }
     }
     mapped.binds = kept;
@@ -179,6 +189,16 @@ fn merged(mapped: &mut Mapped, file: &Path) -> Result<String, String> {
     }
     config.insert("binds", Value::Array(binds));
     Ok(config.to_json_string_pretty())
+}
+
+/// Whether two key sequences are the same or one begins the other, by the
+/// parser's canonical keys; a sequence it cannot canonicalise is compared as written.
+fn clash(a: &str, b: &str) -> bool {
+    let canon = |keys: &str| {
+        rusty_mux_script::canonical_sequence(keys).unwrap_or_else(|| vec![keys.to_owned()])
+    };
+    let (a, b) = (canon(a), canon(b));
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 /// Copies `file` to `file.bak`, or `file.bak.N` when that is taken. A
@@ -297,7 +317,7 @@ mod tests {
         assert!(
             String::from_utf8(err)
                 .expect("utf8")
-                .contains("already bound")
+                .contains("already in the config")
         );
         // A second write backs up again without replacing the first backup.
         run(
@@ -309,6 +329,27 @@ mod tests {
         )
         .expect("again");
         assert!(dir.join("config.json.bak.1").exists());
+        let _gone = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_existing_bind_in_another_spelling_or_overlapping_is_kept_and_the_rest_imported() {
+        let mut mapped =
+            tmux::map("bind x kill-pane\nbind c split-window\nbind z resize-pane -Z\n");
+        let dir =
+            std::env::temp_dir().join(format!("rusty-mux-migrate-canon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("config.json");
+        std::fs::write(
+            &conf,
+            r#"{"binds":[{"keys":"Ctrl+B>x","action":"client:detach"},{"keys":"ctrl+b>c>d","action":"client:detach"}]}"#,
+        )
+        .expect("config");
+        let text = merged(&mut mapped, &conf).expect("merged");
+        let config = rusty_mux_script::parse(&text).expect("valid");
+        let keys: Vec<&str> = config.binds.iter().map(|b| b.keys.as_str()).collect();
+        assert_eq!(keys, ["Ctrl+B>x", "ctrl+b>c>d", "ctrl+b>z"]);
+        assert_eq!(mapped.unmapped.len(), 2, "{:?}", mapped.unmapped);
         let _gone = std::fs::remove_dir_all(dir);
     }
 }
