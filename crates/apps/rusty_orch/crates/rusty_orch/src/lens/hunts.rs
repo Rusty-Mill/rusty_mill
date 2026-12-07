@@ -36,10 +36,11 @@ use super::bbp::{Child, Diffs, Session};
 use super::probes::{Candidate, Dirs, NoNet, SandboxProbes, Toolchain};
 use super::run::{Metering, Options, Seat};
 
-/// The trigger until #596's value score exists (D75 Q1): irreversible
-/// claims only, and so no control sample yet.
+/// The trigger (D75 Q1): irreversible claims, and reversible ones whose
+/// #596 value is at least Phase A's p80 of 800, frozen when Phase A closed
+/// (lel:596:phase-a-closed-freeze); one in ten below it as a control.
 pub const TRIGGER: Trigger = Trigger {
-    min_value: None,
+    min_value: Some(800),
     control_one_in: 10,
 };
 
@@ -98,7 +99,10 @@ pub fn sweep(
     seat.refresh(config).map_err(at)?;
     let prefix = raw_prefix(&seat.brief().map_err(at)?, rules, prompt);
     let Metering { task, meter, save } = metering;
-    for card in seat.cards(config) {
+    let cards = seat.cards(config);
+    // The same score `lens shadow` reports, over the same memory.
+    let worth = orch_lens::value::values(&cards, state);
+    for card in cards {
         let Some(candidate) = card.current else {
             continue;
         };
@@ -107,7 +111,7 @@ pub fn sweep(
             id: card.id,
             rust_candidate: true, // read below, once the rest holds
             reviews_settled: reviews_settled(config, &card, state),
-            value: None,
+            value: worth.get(&card.id).copied(),
             reversible: card.reversible,
             hunted: hunter.hunted(card.id, candidate)?,
         };
@@ -775,10 +779,62 @@ mod tests {
             .contains("alien: claim 7 probe a::f rs-cast: regression"));
     }
 
+    /// Reversible claims are hunted at or over `TRIGGER.min_value`, and
+    /// below it only when the control sample picks them.
+    #[test]
+    fn reversible_claims_are_hunted_by_value_or_as_a_control() {
+        let reversible = |id: u64, stakes: Stakes, score: i64| {
+            let mut c = card(id);
+            c.reversible = true;
+            c.stakes = stakes;
+            c.score = score;
+            c
+        };
+        let cards: Vec<Card> = (1..=12)
+            .map(|id| match id % 3 {
+                0 => reversible(id, Stakes::High, 0),
+                1 => reversible(id, Stakes::Low, 11),
+                _ => reversible(id, Stakes::Medium, 6),
+            })
+            .collect();
+        let state = settled(&cards);
+        let worth = orch_lens::value::values(&cards, &state);
+        let min = TRIGGER.min_value.expect("frozen");
+        let want: Vec<u64> = cards
+            .iter()
+            .filter(|c| {
+                worth[&c.id] >= min || orch_lens::alien::control("t", c.id, TRIGGER.control_one_in)
+            })
+            .map(|c| c.id.0)
+            .collect();
+        assert!(
+            cards.iter().any(|c| worth[&c.id] >= min),
+            "a claim at or over the line: {worth:?}"
+        );
+        assert!(
+            cards
+                .iter()
+                .any(|c| worth[&c.id] < min && !want.contains(&c.id.0)),
+            "a claim under the line, not sampled: {worth:?}"
+        );
+        let mut seat = seat(cards, RS);
+        let mut hunter = FakeHunter {
+            unready: Some("no probes in this test".to_owned()),
+            ..FakeHunter::default()
+        };
+        let mut models = script(&[]);
+        let _ = go(&state, &mut seat, &mut hunter, &mut models, 10);
+        let set_up: Vec<u64> = hunter.set_up.iter().map(|(c, _)| c.0).collect();
+        assert_eq!(set_up, want);
+    }
+
     #[test]
     fn claims_that_are_not_eligible_are_left_unread() {
+        // Under the value line, and not in the control sample.
         let mut reversible = card(1);
         reversible.reversible = true;
+        reversible.stakes = Stakes::Low;
+        reversible.score = 11;
         let mut no_candidate = card(2);
         no_candidate.current = None;
         let hunted = card(3);
