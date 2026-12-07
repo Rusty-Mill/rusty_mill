@@ -4,7 +4,7 @@ Card #596 · Phase A, shadow ([596-value-scheduling-design.md](596-value-schedul
 record format: D361
 
 Each run uses the event-driven policy, with the value policy as a report-only shadow. All runs here are
-local-only, so they cost $0. Phase A is closed (D~lel:596:phase-a-closed-freeze, 2026-12-07). Runs 1, 2 and
+local-only, so they cost $0. Phase A is closed (D385, 2026-12-07). Runs 1, 2 and
 4 are the valid runs; run 3 halted before it measured anything. #708's `min_value` is 800, the p80 of every
 valid run. The Phase B value policy is frozen: the D307 weights unchanged, the `value:1` arm, Q82's aging and
 Q86's gap order and rotation.
@@ -137,4 +137,4 @@ This is the rerun of run 3 (D376), with the same flags, after run 3 halted. It r
   - msg 10 is grounded in lines 10 and 11.
   - That leaves a grounded score of -6 at most, short of the -8 drop line. No action is needed, since this task is never built. Record it as a grounding miss by the lenses.
 
-Nano closed Phase A after this run (2026-12-07, D~lel:596:phase-a-closed-freeze). `min_value` is 800 for #708, and the Phase B value policy is frozen with the `value:1` arm.
+Nano closed Phase A after this run (2026-12-07, D385). `min_value` is 800 for #708, and the Phase B value policy is frozen with the `value:1` arm.
