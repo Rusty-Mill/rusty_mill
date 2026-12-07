@@ -550,8 +550,8 @@ Precise contracts used by this guide:
 | Drop | -8 (10%) |
 | D385 | #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation) | [stated] 2026-12-07 (596, 708) |
 | D386 | #596 Phase B paired runs: Nano's separate spend authorization under D38, within its ceilings; ADR-0021 admission and no-overage checks still apply at launch | [stated] 2026-12-04 (596) |
-| D~lel:1635:builder-session-additive-v1 | #1635: prerequisites may add optional fields to the stored `builder_session` under v1 (superseded by D~lel:1635:builder-launch-sidecar) | [stated] 2026-12-07 (1635) |
-| D~lel:1635:builder-launch-sidecar | #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag; `builder_session` untouched | [stated] 2026-12-07 (1635) |
+| D395 | #1635: prerequisites may add optional fields to the stored `builder_session` under v1 (superseded by D396) | [stated] 2026-12-07 (1635) |
+| D396 | #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag; `builder_session` untouched | [stated] 2026-12-07 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -3972,9 +3972,9 @@ It does not waive the ADR-0021 runtime gates. Every provider a paired run calls 
 **Key.** lel:1412:run-6iii-pass
 **Source.** let-em-loose-expert, 2026-12-07, answering the #1412 builder thread; run facts agent-reported (remind-me fact mem_f8cf5ed104ed4e09b35c1f8327f0a178), not Nano's words. D362 item 6, D387 items 1, 2 and 6, D166, D251, D101, D197 item 1, D351, D352, D389, D390.
 
-## D~lel:1635:builder-session-additive-v1. #1635: prerequisites may add optional fields to the stored `builder_session` under v1
+## D395. #1635: prerequisites may add optional fields to the stored `builder_session` under v1
 
-**Decision.** Asked "May the #1635 prerequisites change the stored builder session format, and how?", Nano chose "Additive optional fields, v1 tag". **Superseded** the same day by D~lel:1635:builder-launch-sidecar: this is technically impossible, because `builder_session` is positional bincode (`orch-store` `builder_sessions.rs`, `record.rs` header), so optional trailing fields under v1 cannot decode old rows.
+**Decision.** Asked "May the #1635 prerequisites change the stored builder session format, and how?", Nano chose "Additive optional fields, v1 tag". **Superseded** the same day by D396: this is technically impossible, because `builder_session` is positional bincode (`orch-store` `builder_sessions.rs`, `record.rs` header), so optional trailing fields under v1 cannot decode old rows.
 
 **Why.** Nano picked the smallest apparent change before the encoding limit was known.
 
@@ -3986,13 +3986,13 @@ It does not waive the ADR-0021 runtime gates. Every provider a paired run calls 
 
 **Source.** Nano, tap on the decision card `cmsg_014f6o52E2iAAAgMm9v8hh1wMFAsoLjLX7Zb1N7CJviQQZ` in the "Build agent block re-run via orchestrator" project thread (member `user_017VLiNhKozoDrKfnzzxWqhg`), 2026-12-07T21:12:30Z. `1635-agent-block-rerun-design.md` § 4 and § 6 step 0b.
 
-## D~lel:1635:builder-launch-sidecar. #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag
+## D396. #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag
 
-**Decision.** Asked "Positional encoding can't take optional fields under v1. Which stored form for the launch fence?", Nano chose "New sidecar table, own v1 tag": a new `builder_launch` table, tag `rusty_orch::BuilderLaunchRecord::v1`, beside `builder_session`, which and whose rows stay untouched; no migration. Supersedes D~lel:1635:builder-session-additive-v1. Design § 4's "no store or schema change" was wrong and is corrected in `1635-agent-block-rerun-design.md`. This is approval of the new table only (D66/D177 item 3 style). It is not approval of the design as a whole or of any paid run (D25).
+**Decision.** Asked "Positional encoding can't take optional fields under v1. Which stored form for the launch fence?", Nano chose "New sidecar table, own v1 tag": a new `builder_launch` table, tag `rusty_orch::BuilderLaunchRecord::v1`, beside `builder_session`, which and whose rows stay untouched; no migration. Supersedes D395. Design § 4's "no store or schema change" was wrong and is corrected in `1635-agent-block-rerun-design.md`. This is approval of the new table only (D66/D177 item 3 style). It is not approval of the design as a whole or of any paid run (D25).
 
 **Why.** Old rows stay readable and nothing migrates, and optional trailing fields are impossible in the table's positional encoding.
 
-**Rejected.** Additive optional fields under the v1 tag (D~lel:1635:builder-session-additive-v1; cannot decode old rows). A `builder_session` tag bump with migration was not chosen.
+**Rejected.** Additive optional fields under the v1 tag (D395; cannot decode old rows). A `builder_session` tag bump with migration was not chosen.
 
 **Tag.** [stated] · remind-me: mem_60e33e803b3746e2b3f0902559663f77
 
