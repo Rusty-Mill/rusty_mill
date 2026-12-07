@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone)]
 struct Seen {
     line: String,
+    headers: String,
 }
 
 /// Serve `(status, body)` pairs in order, one connection each; returns the
@@ -61,6 +62,7 @@ fn mock(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
             let (line, headers) = head.split_once("\r\n").unwrap_or((&head, ""));
             seen.lock().expect("log").push(Seen {
                 line: line.to_owned(),
+                headers: headers.to_lowercase(),
             });
             let reason = if status == 200 { "OK" } else { "Error" };
             let reply = format!(
@@ -165,9 +167,8 @@ fn listing() -> String {
 
 #[test]
 fn a_refresh_lines_the_registry_up_with_github_and_flags_what_changed() {
-    // Reads: the refresher's first (whichever connection comes first), our refresh, then a
-    // renamed repository for id 2 so the rename is told from "gone plus new".
-    let (api, _) = mock(vec![(200, listing()), (200, listing()), (200, listing())]);
+    // Reads: the refresher's first (whichever connection comes first), then ours.
+    let (api, log) = mock(vec![(200, listing()), (200, listing())]);
     let r = rig("lines_up");
     let out = r
         .call(
@@ -203,6 +204,19 @@ fn a_refresh_lines_the_registry_up_with_github_and_flags_what_changed() {
     assert!(states.contains(&RepoState::Unassigned {
         slug: "rusty-mill/fresh".into()
     }));
+
+    // Read-only on the wire: only GETs of the owner's repositories, each with the token.
+    for seen in log.lock().expect("log").iter() {
+        assert!(
+            seen.line.starts_with("GET /orgs/rusty-mill/repos?"),
+            "{}",
+            seen.line
+        );
+        assert!(
+            seen.headers
+                .contains("authorization: bearer read-only-secret")
+        );
+    }
 
     #[cfg(unix)]
     {
