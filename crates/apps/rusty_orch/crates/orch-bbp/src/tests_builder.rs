@@ -9,7 +9,7 @@ use orch_lens::builder::{End, Phase, Session};
 use rusty_bbp::{ArtId, MsgId};
 
 use crate::acp::{StopReason, Turn, Usage};
-use crate::builder::{self, Outcome, Ports, Ran, Refused, GRACE, HOLDER_MARGIN};
+use crate::builder::{self, Outcome, Ports, Ran, Refused, Step, GRACE, HOLDER_MARGIN};
 
 /// Scripted answers, and every call in order.
 struct Fake {
@@ -28,6 +28,10 @@ struct Fake {
     archive: Result<(), String>,
     /// The end each archive was asked for.
     archived: Vec<End>,
+    /// The launch fence refuses this step (#1635).
+    fence_refuses: Option<Step>,
+    /// Every step the fence was asked about.
+    fenced: Vec<Step>,
 }
 
 impl Default for Fake {
@@ -47,6 +51,8 @@ impl Default for Fake {
             kill: Ok(()),
             archive: Ok(()),
             archived: Vec::new(),
+            fence_refuses: None,
+            fenced: Vec::new(),
         }
     }
 }
@@ -62,6 +68,13 @@ fn turn(stop: &str) -> Turn {
 }
 
 impl Ports for Fake {
+    fn fence(&mut self, step: Step) -> Result<(), String> {
+        self.fenced.push(step);
+        match self.fence_refuses == Some(step) {
+            true => Err("launch generation 1 is stale (now 2)".into()),
+            false => Ok(()),
+        }
+    }
     fn now_ms(&mut self) -> u64 {
         5_000
     }
@@ -230,6 +243,47 @@ fn a_refused_launch_ends_failed_and_frees_the_holder() {
     };
     let out = run(&mut fake);
     assert_eq!(out.session.phase, ended(End::Failed));
+    assert!(fake
+        .calls
+        .ends_with(&["release".to_owned(), "save".to_owned()]));
+}
+
+#[test]
+fn every_acquiring_step_is_fenced_in_order() {
+    let mut fake = Fake::default();
+    run(&mut fake);
+    assert_eq!(fake.fenced, [Step::Prepare, Step::Hold, Step::Open]);
+}
+
+#[test]
+fn a_fenced_prepare_or_hold_takes_nothing_and_ends_failed() {
+    let mut fake = Fake {
+        fence_refuses: Some(Step::Prepare),
+        ..Fake::default()
+    };
+    let out = run(&mut fake);
+    assert_eq!(out.session.phase, ended(End::Failed));
+    assert_eq!(fake.calls, ["save"], "nothing prepared");
+    assert!(out.notes[0].contains("stale"), "{:?}", out.notes);
+
+    let mut fake = Fake {
+        fence_refuses: Some(Step::Hold),
+        ..Fake::default()
+    };
+    let out = run(&mut fake);
+    assert_eq!(out.session.phase, ended(End::Failed));
+    assert_eq!(fake.calls, ["prepare", "save"], "no slot taken");
+}
+
+#[test]
+fn a_fenced_open_opens_nothing_and_frees_the_holder() {
+    let mut fake = Fake {
+        fence_refuses: Some(Step::Open),
+        ..Fake::default()
+    };
+    let out = run(&mut fake);
+    assert_eq!(out.session.phase, ended(End::Failed));
+    assert!(!fake.calls.contains(&"open".to_owned()), "{:?}", fake.calls);
     assert!(fake
         .calls
         .ends_with(&["release".to_owned(), "save".to_owned()]));

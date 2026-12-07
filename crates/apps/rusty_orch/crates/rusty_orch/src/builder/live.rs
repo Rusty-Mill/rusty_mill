@@ -17,12 +17,13 @@ use std::time::{Duration, Instant};
 
 use orch_bbp::acp::{Client, Turn, TurnError};
 use orch_bbp::bounded::output_within;
-use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
+use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused, Step};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::config::ProviderKind;
+use orch_lens::launch::{Expect, Launch as LaunchRec};
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
@@ -37,6 +38,11 @@ use crate::lens::run::board;
 use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
+/// How long the steps before the block opens may take (the launch fence's
+/// `launch_by`, #1635); the reconciler aborts a row left admitted past it.
+const LAUNCH_WALL_MS: u64 = 10 * 60 * 1000;
+/// How long opening the block may take once authorized (`open_by`).
+const OPEN_WALL_MS: u64 = 2 * 60 * 1000;
 const STEP_WAIT: Duration = Duration::from_secs(120);
 /// How long orch's own kill waits for the cgroup to empty.
 const KILL_WAIT: Duration = Duration::from_secs(10);
@@ -99,6 +105,15 @@ pub fn run(o: &Options) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
+        // The launch record goes first: a row with none is never fenced, and
+        // a record with no row is harmless.
+        let mut launches = store
+            .load_builder_launches(&board)
+            .map_err(|e| e.to_string())?;
+        launches.push(LaunchRec::new(&admitted, now, LAUNCH_WALL_MS));
+        store
+            .save_builder_launches(&board, &launches)
+            .map_err(|e| e.to_string())?;
         store
             .save_builder_sessions(&board, &replace(sessions, &admitted))
             .map_err(|e| e.to_string())?;
@@ -153,6 +168,9 @@ struct Live<'a> {
     blocks: Vec<String>,
     acp: Option<UnixStream>,
     wall_secs: u64,
+    /// The launch generation this run holds (#1635); the reconciler's abort
+    /// moves the stored one on, which stops this run's next step.
+    generation: u64,
     /// The builder block's program exited during the turn.
     exited: bool,
     /// Signs the session's gateway token; set by [`run`] before the launch.
@@ -213,6 +231,7 @@ impl<'a> Live<'a> {
             blocks: Vec::new(),
             acp: None,
             wall_secs,
+            generation: 1,
             exited: false,
             signer: None,
             model: None,
@@ -443,15 +462,80 @@ impl Ports for Live<'_> {
         now_ms().unwrap_or(0)
     }
 
-    fn save(&mut self, session: &Session) -> Result<(), String> {
-        self.session = session.clone();
+    /// The fence (#1635): generation, phase and `launch_by`, then, for the
+    /// open, the authorization that makes a crash after it a look-up for the
+    /// reconciler and never a plain abort.
+    fn fence(&mut self, step: Step) -> Result<(), String> {
+        let (claim, n, generation) = (self.session.claim, self.session.n, self.generation);
+        let now = now_ms()?;
         with_store(&self.o.state, |store| {
             let sessions = store
                 .load_builder_sessions(&self.board)
                 .map_err(|e| e.to_string())?;
+            let mut launches = store
+                .load_builder_launches(&self.board)
+                .map_err(|e| e.to_string())?;
+            let session = sessions
+                .iter()
+                .find(|s| s.claim == claim && s.n == n)
+                .ok_or("no session row")?;
+            let at = launches
+                .iter()
+                .position(|l| l.claim == claim && l.n == n)
+                .ok_or("no launch record")?;
+            launches[at]
+                .fence(session, generation, Expect::Admitted, true, now)
+                .map_err(|e| e.to_string())?;
+            if step == Step::Open {
+                launches[at] = launches[at].clone().authorize_open(now, OPEN_WALL_MS);
+                store
+                    .save_builder_launches(&self.board, &launches)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
+    /// A compare-and-set (#1635): refused when the reconciler moved the
+    /// generation on or already ended the row, so a late launcher cannot
+    /// write over its abort. A row with no launch record saves as before.
+    fn save(&mut self, session: &Session) -> Result<(), String> {
+        self.session = session.clone();
+        let (generation, block) = (self.generation, self.blocks.first().cloned());
+        with_store(&self.o.state, |store| {
+            let sessions = store
+                .load_builder_sessions(&self.board)
+                .map_err(|e| e.to_string())?;
+            let mut launches = store
+                .load_builder_launches(&self.board)
+                .map_err(|e| e.to_string())?;
+            let at = launches
+                .iter()
+                .position(|l| l.claim == session.claim && l.n == session.n);
+            if let Some(at) = at {
+                let stored = sessions
+                    .iter()
+                    .find(|s| s.claim == session.claim && s.n == session.n);
+                if launches[at].generation != generation || stored.is_some_and(|s| !s.live()) {
+                    return Err(format!(
+                        "fenced: generation {generation} (stored {}), row {}",
+                        launches[at].generation,
+                        stored.map_or("missing", |s| if s.live() { "live" } else { "ended" })
+                    ));
+                }
+            }
             store
                 .save_builder_sessions(&self.board, &replace(sessions, session))
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            match (at, block) {
+                (Some(at), Some(block)) if launches[at].block.is_none() => {
+                    launches[at] = launches[at].clone().bind(block);
+                    store
+                        .save_builder_launches(&self.board, &launches)
+                        .map_err(|e| e.to_string())
+                }
+                _ => Ok(()),
+            }
         })
     }
 
