@@ -12,7 +12,9 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use platform_windows::WindowsUnixListener as StdListener;
-use rusty_mux_server::{Config, ConsoleHost, Controls, serve};
+#[cfg(target_os = "linux")]
+use rusty_mux_server::Controls;
+use rusty_mux_server::{Config, ConsoleHost, serve};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
 #[cfg(unix)]
