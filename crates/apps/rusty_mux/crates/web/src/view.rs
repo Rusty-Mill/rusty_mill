@@ -46,6 +46,10 @@ pub struct View {
     lease: Lease,
     waiting: Vec<u8>,
     typing_refusal: Option<String>,
+    /// The `AcquireLease` request that won the held lease.
+    held_from: u64,
+    /// The last `Input` request sent.
+    last_input: u64,
 }
 
 impl View {
@@ -102,6 +106,7 @@ impl View {
         self.typing_refusal = None;
         if self.lease == Lease::Held {
             let req = self.req();
+            self.last_input = req;
             return self.send(&Message::Input {
                 req,
                 block,
@@ -131,15 +136,22 @@ impl View {
         self.typing_refusal.as_deref()
     }
 
-    fn leased(&mut self) -> Result<(), String> {
+    fn leased(&mut self, req: u64) -> Result<(), String> {
         self.lease = Lease::Held;
+        self.held_from = req;
         let block = self.block.ok_or("lease before start")?;
         let data = std::mem::take(&mut self.waiting);
         if data.is_empty() {
             return Ok(());
         }
         let req = self.req();
+        self.last_input = req;
         self.send(&Message::Input { req, block, data })
+    }
+
+    /// Whether `req` is an `Input` sent under the lease held now.
+    fn input_under_lease(&self, req: u64) -> bool {
+        self.lease == Lease::Held && req > self.held_from && req <= self.last_input
     }
 
     fn send(&mut self, message: &Message) -> Result<(), String> {
@@ -205,8 +217,13 @@ impl View {
                 self.refusal = Some(reason);
                 Ok(())
             }
-            Message::Done { req, .. } if self.lease == Lease::Asking(req) => self.leased(),
-            Message::Failed { reason, .. } => {
+            Message::Done { req, .. } if self.lease == Lease::Asking(req) => self.leased(req),
+            // The lease ask, or typing under the held lease, was refused: the
+            // next typing asks again. Late answers to older requests are
+            // ignored so they cannot wipe a newer ask or its bytes.
+            Message::Failed { req, reason, .. }
+                if self.lease == Lease::Asking(req) || self.input_under_lease(req) =>
+            {
                 self.lease = Lease::None;
                 self.waiting.clear();
                 self.typing_refusal = Some(reason);

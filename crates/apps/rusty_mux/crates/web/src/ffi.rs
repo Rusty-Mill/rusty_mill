@@ -51,9 +51,9 @@ pub unsafe extern "C" fn mux_start(view: *mut View, block: *const u8) -> i32 {
     let (Some(view), Some(block)) = (unsafe { view.as_mut() }, unsafe { block.as_ref() }) else {
         return -1;
     };
-    let bytes: [u8; 16] = unsafe { std::slice::from_raw_parts(block, 16) }
-        .try_into()
-        .expect("16 bytes");
+    let Ok(bytes) = <[u8; 16]>::try_from(unsafe { std::slice::from_raw_parts(block, 16) }) else {
+        return -1;
+    };
     match view.start(bytes) {
         Ok(()) => 0,
         Err(e) => {

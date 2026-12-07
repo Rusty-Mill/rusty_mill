@@ -12,7 +12,7 @@
 <form id="f">
   <input id="url" size="34" placeholder="wss://host:port" required>
   <input id="token" size="30" type="password" placeholder="token (64 hex)" pattern="[0-9a-fA-F]{64}" required autocomplete="off">
-  <input id="block" size="34" placeholder="block uuid" pattern="[0-9a-fA-F\-]{36}" required>
+  <input id="block" size="34" placeholder="block uuid" pattern="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" required>
   <button>Attach</button>
   <button type="button" id="retry" hidden>Retry attach</button>
 </form>

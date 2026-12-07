@@ -375,3 +375,94 @@ fn typing_before_the_screen_is_ignored_and_too_much_waiting_is_refused() {
     assert!(view.input(&vec![b'x'; 64 << 10]).is_ok());
     assert!(view.input(b"y").is_err(), "over the cap while asking");
 }
+
+/// Holds the lease and has typed `a`; returns the `Input` request number.
+fn typed_under_lease(view: &mut View) -> u64 {
+    view.input(b"a").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(view).pop() else {
+        panic!("ask")
+    };
+    answer(view, Message::Done { req, created: None });
+    let Some(Message::Input { req, .. }) = drain(view).pop() else {
+        panic!("input")
+    };
+    req
+}
+
+#[test]
+fn a_late_failure_of_an_old_input_keeps_the_new_ask_and_its_bytes() {
+    let (mut view, block, _) = ready_view();
+    let old = typed_under_lease(&mut view);
+    let other = ClientId::from_uuid(Uuid::new_v4());
+    answer(
+        &mut view,
+        Message::Event {
+            seq: None,
+            event: Event::LeaseChanged {
+                block,
+                holder: Some(other),
+            },
+        },
+    );
+    view.input(b"bc").expect("input");
+    let Some(Message::AcquireLease { req: ask, .. }) = drain(&mut view).pop() else {
+        panic!("ask again")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req: old,
+            reason: "not the holder".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::Asking(ask));
+    assert_eq!(view.typing_refusal(), None);
+    answer(
+        &mut view,
+        Message::Done {
+            req: ask,
+            created: None,
+        },
+    );
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"bc"));
+}
+
+#[test]
+fn a_failure_of_input_under_the_lease_drops_it() {
+    let (mut view, _, _) = ready_view();
+    let req = typed_under_lease(&mut view);
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "input_gated".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::None);
+    assert_eq!(view.typing_refusal(), Some("input_gated"));
+}
+
+#[test]
+fn a_stale_failure_for_no_pending_request_is_ignored() {
+    let (mut view, _, _) = ready_view();
+    view.input(b"abc").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    for stale in [0, req + 7] {
+        answer(
+            &mut view,
+            Message::Failed {
+                req: stale,
+                reason: "stale".into(),
+                code: None,
+            },
+        );
+    }
+    assert_eq!(view.lease(), Lease::Asking(req));
+    assert_eq!(view.typing_refusal(), None);
+    answer(&mut view, Message::Done { req, created: None });
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"abc"));
+}

@@ -9,7 +9,7 @@ const FONT = "16px ui-monospace, Menlo, Consolas, monospace";
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => "#" + (n & 0xffffff).toString(16).padStart(6, "0");
-const bytesOf = (s) => Uint8Array.from(s.replace(/-/g, "").match(/../g), (h) => parseInt(h, 16));
+const bytesOf = (s) => Uint8Array.from(s.replace(/-/g, "").match(/../g) ?? [], (h) => parseInt(h, 16));
 
 const { instance } = await WebAssembly.instantiateStreaming(fetch("rusty_mux_web.wasm"));
 const x = instance.exports;
@@ -118,11 +118,19 @@ $("keys").addEventListener("paste", (e) => {
 
 let retry = () => {};
 let flush = () => {};
+let current = null; // the socket the handlers above belong to
 $("retry").addEventListener("click", () => retry());
 
 $("f").addEventListener("submit", (e) => {
   e.preventDefault();
+  const block = bytesOf($("block").value);
+  if (block.length !== 16) {
+    $("status").textContent = "Error: the block id is not a uuid.";
+    return;
+  }
+  if (current) current.close();
   const ws = new WebSocket($("url").value);
+  current = ws;
   ws.binaryType = "arraybuffer";
   const view = x.mux_new();
   flush = () => {
@@ -138,14 +146,16 @@ $("f").addEventListener("submit", (e) => {
     flush();
   };
   ws.onopen = () => {
+    if (current !== ws) return;
     $("status").textContent = "Connected, attaching…";
     ws.send(bytesOf($("token").value)); // C56: the token is the first 32 bytes
-    const p = put(bytesOf($("block").value));
-    if (x.mux_start(view, p) < 0) return fail(view, ws);
+    const p = put(block), r = x.mux_start(view, p);
     x.mux_free(p, 16);
+    if (r < 0) return fail(view, ws);
     flush();
   };
   ws.onmessage = (m) => {
+    if (current !== ws) return;
     x.mux_now(performance.now()); // wasm32 has no clock of its own (D682)
     const bytes = new Uint8Array(m.data), p = put(bytes);
     const r = x.mux_push(view, p, bytes.length);
@@ -161,8 +171,11 @@ $("f").addEventListener("submit", (e) => {
     }
   };
   ws.onclose = () => {
-    if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
-    typing = retry = flush = () => {}; // the view is about to be freed
+    if (current === ws) {
+      if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
+      typing = retry = flush = () => {}; // the view is about to be freed
+      current = null;
+    }
     x.mux_drop(view);
   };
 });
