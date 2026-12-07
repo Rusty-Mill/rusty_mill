@@ -96,3 +96,77 @@ fn a_ctl_failure_is_shown_not_swallowed() {
     assert_eq!(why, "pairing carol is pending");
     assert!(settings("/no/such/ctl").mint("ts:a").is_err());
 }
+
+#[test]
+fn ssh_settings_need_a_clean_host_and_an_absolute_file() {
+    let base = [
+        ("RUSTY_MUX_PAIR_FILE", "/srv/mux/pairing"),
+        ("RUSTY_MUX_PAIR_ADDRESS", "a:1"),
+    ];
+    let with = |extra: &[(&'static str, &'static str)]| {
+        let all: Vec<_> = base.iter().chain(extra).copied().collect();
+        Settings::from_env(move |k| {
+            all.iter()
+                .rev()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        })
+    };
+    // The directory need not exist here: it is on the other host.
+    let ok = with(&[
+        ("RUSTY_MUX_PAIR_SSH", "me@box"),
+        ("RUSTY_MUX_REMOTE_CTL", "~/bin/ctl"),
+    ])
+    .expect("set");
+    assert_eq!(ok.ctl, "~/bin/ctl");
+    assert_eq!(ok.remote.as_ref().map(|r| r.host.as_str()), Some("me@box"));
+    for bad in ["-oProxyCommand=x", "a b", "h;rm", ""] {
+        assert!(
+            with(&[("RUSTY_MUX_PAIR_SSH", bad)]).is_err() || bad.is_empty(),
+            "{bad}"
+        );
+    }
+    let relative = Settings::from_env(env(&[
+        ("RUSTY_MUX_PAIR_FILE", "pairing"),
+        ("RUSTY_MUX_PAIR_ADDRESS", "a:1"),
+        ("RUSTY_MUX_PAIR_SSH", "box"),
+    ]));
+    assert!(relative.unwrap_err().contains("absolute"));
+}
+
+#[test]
+fn over_ssh_every_word_is_quoted_for_the_remote_shell() {
+    let s = settings("rusty-mux-ctl").on_host("ssh".into(), "box".into());
+    let (program, argv) = s.command(s.args("n", "ts:a'; touch /tmp/x; '"));
+    assert_eq!(program, "ssh");
+    assert_eq!(&argv[..2], ["-T", "-o"]);
+    assert!(argv.contains(&"BatchMode=yes".to_owned()));
+    let at = argv.iter().position(|a| a == "--").expect("host guard");
+    assert_eq!(argv[at + 1], "box");
+    let cmd = &argv[at + 2];
+    assert!(
+        cmd.starts_with("rusty-mux-ctl 'pair' 'n' '--for' 'ts:a'\\''; touch /tmp/x; '\\'''"),
+        "{cmd}"
+    );
+    assert!(cmd.ends_with("'--yes'"), "{cmd}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mint_over_ssh_runs_the_ssh_program_and_returns_the_remote_lines() {
+    let log = std::env::temp_dir().join(format!("rusty-mux-sshargs-{}", std::process::id()));
+    let ssh = fake(&format!(
+        "printf '%s\\n' \"$@\" > {}\nprintf 'QR\\nlink\\nvalid\\n'",
+        log.display()
+    ));
+    let lines = settings("remote-ctl")
+        .on_host(ssh, "box".into())
+        .mint("ts:carol@example.com")
+        .expect("minted");
+    assert_eq!(lines, ["QR", "link", "valid"]);
+    let args = std::fs::read_to_string(&log).expect("args");
+    assert!(
+        args.contains("BatchMode=yes") && args.contains("remote-ctl 'pair'"),
+        "{args}"
+    );
+}

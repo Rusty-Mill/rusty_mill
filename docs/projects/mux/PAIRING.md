@@ -1,6 +1,6 @@
 # Pair a device by QR code (C57, card #686): design note
 
-Status: Slices 1-3 built; slice 4a (shared core) in PR #2181. Nano said "Go" on card #686 on 2026-12-07 (rusty_term D514); card #276's manual tailnet check and Dottius's review still apply. Remote minting (slice 5) runs `rusty-mux-ctl pair` on the server host over ssh/bridge, no new wire message (D515, D229). The GUI modal (slice 4b) is not blocked on C59. PQ1-PQ3 answered.
+Status: Slices 1-3 built; slice 4a (shared core) in PR #2181; slice 5 (remote over ssh, `RUSTY_MUX_PAIR_SSH`) built, stacked on it. Nano said "Go" on card #686 on 2026-12-07 (rusty_term D514); card #276's manual tailnet check and Dottius's review still apply. Remote minting (slice 5) runs `rusty-mux-ctl pair` on the server host over ssh/bridge, no new wire message (D515, D229). The GUI modal (slice 4b) is not blocked on C59. PQ1-PQ3 answered.
 Labels P1-P6 and PQ1-PQ3 below are provisional, not pack
 IDs: other open PRs overlap the numbers D391-D396 and Q112+, so the pack's expert maps them
 to real D and Q IDs when it records Nano's answers, after those PRs land.
