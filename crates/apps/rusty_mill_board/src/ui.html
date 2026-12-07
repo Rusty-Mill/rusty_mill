@@ -265,6 +265,7 @@ dialog{background:var(--card);color:var(--ink);border:1px solid var(--line2);bor
 dialog::backdrop{background:rgb(14 16 19 / .45)}
 dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 dialog h2{margin:0;font-size:18px}
+#dlg .stv{margin:4px 0}
 #dlg .dhead{display:flex;align-items:baseline;gap:10px}
 #dlg .dhead .num{font-size:30px}
 #dlg .dhead .meta{margin:0}
@@ -389,6 +390,9 @@ dialog h2{margin:0;font-size:18px}
   <button class="primary">Sign in</button>
 </form></dialog>
 <div id="toast" role="alert"></div>
+<script>
+/*STRETCHTEXT*/
+</script>
 <script>
 /* The board's columns and the moves between them, as an admin set them (board_columns).
    Until read, the original seven, so the board draws at once. */
@@ -1036,7 +1040,7 @@ function setFields(s){dlg.f.t.value=s.title;dlg.f.b.value=s.body;dlg.f.q.value=s
 
 function show(id){
   const k=cards.find(c=>c.id===id);if(!k)return;
-  const f={t:el("input"),b:el("textarea"),q:el("textarea"),g:el("input"),banner:el("div",null,"banner"),meta:el("div",null,"meta"),cm:el("div"),ci:el("input"),p:el("select"),pr:el("select"),due:el("input"),tr:el("div",null,"trace"),ex:el("div",null,"refs"),ev:el("div",null,"evidence"),ap:el("div",null,"approvals"),ei:el("input"),dp:el("input"),rl:el("input"),sb:el("input"),mv:el("select"),up:el("input","","up"),ms:el("select"),x:{}};
+  const f={t:el("input"),b:el("textarea"),q:el("textarea"),g:el("input"),banner:el("div",null,"banner"),st:el("div",null,"stv"),stL:1,meta:el("div",null,"meta"),cm:el("div"),ci:el("input"),p:el("select"),pr:el("select"),due:el("input"),tr:el("div",null,"trace"),ex:el("div",null,"refs"),ev:el("div",null,"evidence"),ap:el("div",null,"approvals"),ei:el("input"),dp:el("input"),rl:el("input"),sb:el("input"),mv:el("select"),up:el("input","","up"),ms:el("select"),x:{}};
   projects().forEach(p=>f.p.append(new Option(label(p),p)));
   f.p.setAttribute("aria-label","project");
   f.p.onchange=()=>act("card_assign",{id,project:f.p.value});
@@ -1100,7 +1104,7 @@ function show(id){
   const plan=el("div",null,"plan");plan.append(f.pr,el("span","Target","meta"),f.due);
   const links=el("div",null,"plan");links.append(el("span","Parent","meta"),f.up,el("span","Milestone","meta"),f.ms);
   const lists=el("div",null,"plan");lists.append(el("span","Waits on","meta"),f.dp,el("span","Related","meta"),f.rl,el("span","Superseded by","meta"),f.sb);
-  form.append(head,f.tr,f.banner,f.t,...typedRows.slice(0,1),f.b,...typedRows.slice(1),promptRow,f.g,plan,links,lists,evRow,f.ap,f.mv,...(projects().length>1?[f.p]:[]),row,f.ex,f.cm,f.ci);
+  form.append(head,f.tr,f.banner,f.st,f.t,...typedRows.slice(0,1),f.b,...typedRows.slice(1),promptRow,f.g,plan,links,lists,evRow,f.ap,f.mv,...(projects().length>1?[f.p]:[]),row,f.ex,f.cm,f.ci);
   $("dlg").replaceChildren(form);if(!$("dlg").open)$("dlg").showModal();
   syncDialog();
 }
@@ -1158,6 +1162,20 @@ async function save(){
     e=>{if(e.savedRev!=null)d.partial=e.savedRev},
     r=>{if(dlg===d)d.base=snap(r.card)});   // before the refresh, so our own save is not read as theirs; the dialog may have moved on meanwhile
 }
+// The card's text as a StretchText ladder (#765): Title, Summary (state line, summary), Body, Prompt. Read-only; the boxes below edit.
+function stretchRungs(k){
+  const body=[k.body,...[["acceptance","Acceptance"],["scope","Scope"],["why","Why"]].filter(([n])=>k[n]).map(([n,l])=>l+": "+k[n])].filter(Boolean).join("\n\n");
+  return [{label:"Title",text:k.title},
+    {label:"Summary",text:[k.state,k.summary].filter(Boolean).join("\n"),missing:"no state line or summary on this card."},
+    {label:"Body",text:body,missing:"no description."},
+    {label:"Prompt",verbatim:k.prompt,missing:"no prompt."}];
+}
+function syncStretch(k,f){
+  const r=stretchRungs(k),sig=JSON.stringify(r);
+  if(f.stSig===sig)return;
+  f.stSig=sig;
+  f.st.replaceChildren(stretchText(r,{level:f.stL,label:"Card depth",key:"st",onLevel:n=>{f.stL=n}}));
+}
 function syncDialog(){
   if(!dlg||!$("dlg").open)return;
   const k=cards.find(c=>c.id===dlg.id),f=dlg.f;
@@ -1165,7 +1183,7 @@ function syncDialog(){
   // Display-only parts follow the board; the inputs are never rebuilt.
   f.meta.textContent=colLabel(k.column)+(k.archived_ms!=null?" · archived":"")+(k.claim?" · claimed by "+k.claim:"")+" · rev "+k.rev;
   f.ar.hidden=!isDone(k);f.ar.textContent=shelved(k)?"Restore":"Archive";
-  closeState(k,f);
+  closeState(k,f);syncStretch(k,f);
   if(f.p.value!==k.project&&document.activeElement!==f.p)f.p.value=k.project;
   f.cm.replaceChildren(...k.comments.map(c=>{const d=el("div");d.append(el("b",nick(c.by)+": "),el("span",c.text));return d}));
   f.ex.replaceChildren(...refLines(k));
