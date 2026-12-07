@@ -318,15 +318,23 @@ impl LazyOutput {
         if !clients {
             return None;
         }
-        same &= self.forget_dropped(grid, &mut out);
+        // Deletes of the server's own go only between sequences; otherwise
+        // the next span carries them.
+        if parser.is_idle() {
+            same &= self.forget_dropped(grid, &mut out);
+        }
         (!same).then_some(out)
     }
 
     /// Deletes for the images the store dropped without a command of the
-    /// program's (a server-wide budget), empty if there are none.
-    pub fn dropped(&mut self, grid: &Grid) -> Vec<u8> {
+    /// program's (a server-wide budget). Empty if there are none, or while
+    /// `parser` is inside a sequence: they would end it. The next
+    /// [`Self::feed`] or call of this at a boundary sends them.
+    pub fn dropped(&mut self, grid: &Grid, parser: &AnsiParser) -> Vec<u8> {
         let mut out = Vec::new();
-        self.forget_dropped(grid, &mut out);
+        if parser.is_idle() {
+            self.forget_dropped(grid, &mut out);
+        }
         out
     }
 
@@ -517,10 +525,22 @@ mod tests {
         assert_eq!(sg.image_bytes(), 2 * 2 * 4);
         assert!(sg.drop_oldest_image());
         assert_eq!(sg.image_bytes(), 2 * 4);
-        cp.advance(&mut cg, &lazy.dropped(&sg));
+        cp.advance(&mut cg, &lazy.dropped(&sg, &sp));
         same(&sg, &cg);
-        assert!(lazy.dropped(&sg).is_empty());
+        assert!(lazy.dropped(&sg, &sp).is_empty());
         assert!(sg.drop_oldest_image() && !sg.drop_oldest_image());
+    }
+
+    #[test]
+    fn a_budget_drop_waits_for_the_end_of_a_sequence() {
+        let (mut sg, mut sp) = (Grid::new(20, 10), AnsiParser::new());
+        let mut lazy = LazyOutput::default();
+        lazy.feed(&mut sg, &mut sp, &put(1), true);
+        lazy.feed(&mut sg, &mut sp, b"\x1b]0;ti", true);
+        assert!(sg.drop_oldest_image());
+        assert!(lazy.dropped(&sg, &sp).is_empty(), "inside an OSC");
+        let sent = lazy.feed(&mut sg, &mut sp, b"tle\x07", true).unwrap();
+        assert!(sent.ends_with(&delete(1)), "sent after the BEL: {sent:?}");
     }
 
     #[test]

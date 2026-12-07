@@ -4000,9 +4000,6 @@ impl State {
             block,
             data: data.to_vec(),
         });
-        if images_changed {
-            self.enforce_image_cap();
-        }
         let lazy_frame = lazy_data
             .map(|data| encode(&Message::Output { block, data }))
             .transpose();
@@ -4019,6 +4016,11 @@ impl State {
                 eprintln!("rusty-mux-server: encoding output of block {block}: {err}")
             }
         }
+        // After the output the images came with, so a client is not told to
+        // drop an image before it hears of it.
+        if images_changed {
+            self.enforce_image_cap();
+        }
         // After the output, so a holder has the bytes (an OSC 52 set before
         // the query) before it is asked.
         if !reads.is_empty() {
@@ -4033,47 +4035,62 @@ impl State {
     /// of the block what went (D395).
     fn enforce_image_cap(&mut self) {
         let total = |blocks: &HashMap<BlockId, BlockRt>| -> usize {
-            blocks.values().map(|rt| rt.grid.image_bytes()).sum()
+            blocks.values().map(BlockRt::image_bytes).sum()
         };
-        let mut over = total(&self.blocks);
-        if over <= self.image_cap {
+        let mut over = total(&self.blocks).saturating_sub(self.image_cap);
+        if over == 0 {
             return;
         }
         let mut touched = std::collections::BTreeSet::new();
-        while over > self.image_cap {
+        // A block that cannot be woken is left alone rather than retried.
+        let mut stuck = std::collections::HashSet::new();
+        while over > 0 {
             let Some(oldest) = self
                 .blocks
                 .iter()
-                .filter(|(_, rt)| rt.grid.image_bytes() > 0)
+                .filter(|(id, rt)| rt.image_bytes() > 0 && !stuck.contains(*id))
                 .map(|(&id, _)| id)
                 .min()
             else {
                 break;
             };
             let rt = self.blocks.get_mut(&oldest).expect("listed");
+            if let Err(e) = rt.rouse() {
+                eprintln!("rusty-mux-server: block {oldest}: {e}; its images stay");
+                stuck.insert(oldest);
+                continue;
+            }
             let before = rt.grid.image_bytes();
             rt.grid.drop_oldest_image();
-            over -= before - rt.grid.image_bytes();
+            over = over.saturating_sub(before - rt.grid.image_bytes());
+            // A saved screen must forget them too.
+            rt.unsaved = true;
             touched.insert(oldest);
         }
         for id in touched {
-            let Some(rt) = self.blocks.get_mut(&id) else {
-                continue;
-            };
-            let deletes = rt.lazy.dropped(&rt.grid);
-            if deletes.is_empty() {
-                continue;
-            }
-            let Ok(frame) = encode(&Message::Output {
-                block: id,
-                data: deletes,
-            }) else {
-                continue;
-            };
-            for c in self.attached(id) {
-                if self.lazy_images.contains(&c) {
-                    self.send_frame(c, frame.clone());
-                }
+            self.tell_dropped(id);
+        }
+    }
+
+    /// Tells `block`'s pixel-free clients which images the store dropped,
+    /// if its parser is between sequences; else its next output does.
+    fn tell_dropped(&mut self, block: BlockId) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        let deletes = rt.lazy.dropped(&rt.grid, &rt.parser);
+        if deletes.is_empty() {
+            return;
+        }
+        let Ok(frame) = encode(&Message::Output {
+            block,
+            data: deletes,
+        }) else {
+            return;
+        };
+        for c in self.attached(block) {
+            if self.lazy_images.contains(&c) {
+                self.send_frame(c, frame.clone());
             }
         }
     }
@@ -4253,6 +4270,8 @@ impl State {
         {
             self.drop_client(client);
         }
+        // Waking a parked block can bring its images back over the budget.
+        self.enforce_image_cap();
     }
 
     fn send(&mut self, client: ClientId, message: &Message) {
@@ -5029,10 +5048,12 @@ mod regression {
             };
             // One image is 1 x 2 pixels, 8 bytes; room for three.
             state.image_cap = 24;
+            state.blocks.get_mut(&older).unwrap().unsaved = false;
             state.output(older, &put(1));
             state.output(newer, &put(1));
             state.output(newer, &put(2));
             assert_eq!(state.blocks[&older].grid.image_bytes(), 8);
+            state.blocks.get_mut(&older).unwrap().unsaved = false;
             state.output(newer, &put(3));
             let bytes = |state: &State, b| state.blocks[&b].grid.image_bytes();
             assert_eq!((bytes(&state, older), bytes(&state, newer)), (0, 24));
@@ -5044,6 +5065,36 @@ mod regression {
                 .map(|s| s.id)
                 .collect();
             assert_eq!(ids, [2, 3, 4], "then its own oldest");
+            assert!(
+                state.blocks[&older].unsaved,
+                "a saved screen forgets them too"
+            );
+        });
+    }
+
+    /// A parked block's images count, and the block is woken to drop them.
+    #[test]
+    fn parked_images_count_toward_the_budget() {
+        let put =
+            |id: u32| format!("\x1b_Ga=t,f=32,s=1,v=2,i={id};/wAA//8AAP8=\x1b\\").into_bytes();
+        runtime().block_on(async {
+            let (shared, _client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.output(block, &put(1));
+            state.output(block, &put(2));
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            assert_eq!(state.park_idle(Duration::ZERO), 1);
+            assert!(state.blocks[&block].is_parked());
+            assert_eq!(
+                state.blocks[&block].image_bytes(),
+                16,
+                "counted while parked"
+            );
+            state.image_cap = 8;
+            state.enforce_image_cap();
+            assert!(!state.blocks[&block].is_parked(), "woken to drop");
+            assert_eq!(state.blocks[&block].image_bytes(), 8);
         });
     }
 
