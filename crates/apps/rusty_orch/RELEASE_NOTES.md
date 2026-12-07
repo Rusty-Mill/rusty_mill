@@ -4,6 +4,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Builders read INTENT.md and the claim's dependencies
+**2026-12-07**
+
+- A builder's prompt now tells it to read `INTENT.md` first when the worktree
+  has one, and lists the texts of the claims its claim depends on. Before, it
+  had only the claim text, so it had to guess the rules.
 ## `builder sessions` accepts the gateway's state
 **2026-12-07**
 
