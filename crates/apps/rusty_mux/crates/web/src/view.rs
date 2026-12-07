@@ -1,5 +1,7 @@
-use rusty_mux_proto::{Message, checkpoint::Receiver, decode};
+use rusty_mux_core::BlockId;
+use rusty_mux_proto::{Features, Message, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
+use rusty_uuid::Uuid;
 
 /// `u32` words per cell in [`View::cells`]: scalar, foreground, background,
 /// flags. Colours are `0xRRGGBB`; flags are `rusty_term_core::cell` bits.
@@ -22,9 +24,65 @@ pub struct View {
     cells: Vec<u32>,
     failed: Option<String>,
     last_error: String,
+    block: Option<BlockId>,
+    out: Vec<u8>,
+    client: Option<[u8; 16]>,
+    attach_req: u64,
+    refusal: Option<String>,
 }
 
 impl View {
+    /// Start the attach: queue a `Hello` for the page to send. The `Attach`
+    /// for `block` follows once the `Welcome` arrives. The page has already
+    /// sent the 32 token bytes (C56, D540).
+    pub fn start(&mut self, block: [u8; 16]) -> Result<(), String> {
+        self.block = Some(BlockId::from_uuid(Uuid::from_bytes(block)));
+        self.send(&Message::Hello {
+            features: Features::CHECKPOINT_V6,
+            resume: None,
+            takeover: None,
+            version: Some(VERSION.into()),
+            lazy_images: false,
+        })
+    }
+
+    /// Queue an `Attach` for the block given to [`start`](Self::start): at
+    /// the `Welcome`, and again to retry after a refusal (a guest is let in
+    /// once the owner shares a session with it, C14).
+    pub fn attach(&mut self) -> Result<(), String> {
+        let block = self.block.ok_or("attach before start")?;
+        self.attach_req += 1;
+        self.refusal = None;
+        let req = self.attach_req;
+        self.send(&Message::Attach { req, block })
+    }
+
+    /// The server's reason for refusing the last `Attach`, if it did.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    /// This connection's client id, once the `Welcome` is in: what an owner
+    /// names to share a session with it.
+    pub fn client(&self) -> Option<[u8; 16]> {
+        self.client
+    }
+
+    fn send(&mut self, message: &Message) -> Result<(), String> {
+        self.out.extend(encode(message).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    /// Bytes the page must send, in order.
+    pub fn outgoing(&self) -> &[u8] {
+        &self.out
+    }
+
+    /// The page has sent what [`outgoing`](Self::outgoing) held.
+    pub fn sent(&mut self) {
+        self.out.clear();
+    }
+
     /// Feed connection bytes. A frame may arrive in any number of pieces.
     /// An error is sticky: the page reconnects and starts a new `View`.
     pub fn push(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -60,6 +118,19 @@ impl View {
 
     fn apply(&mut self, message: Message) -> Result<(), String> {
         match message {
+            Message::Welcome {
+                features, client, ..
+            } => {
+                if !features.contains(Features::CHECKPOINT_V6) {
+                    return Err("the server cannot send checkpoints".into());
+                }
+                self.client = Some(*client.uuid().as_bytes());
+                self.attach()
+            }
+            Message::Failed { req, reason, .. } if req == self.attach_req => {
+                self.refusal = Some(reason);
+                Ok(())
+            }
             Message::Checkpoint {
                 offset,
                 total,
