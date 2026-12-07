@@ -10892,6 +10892,7 @@ dependencies = [
  "rusty_mux_status",
  "rusty_mux_transport",
  "rusty_rand",
+ "rusty_sha1",
  "rusty_term_core",
  "rusty_tls",
  "rusty_tokio",
