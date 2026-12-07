@@ -77,7 +77,7 @@ Skip this when the answer is already a DECISIONS.md row or a logged decision. Ot
 ## Reply to the caller
 Answer or default:
     ANSWER: <one or two lines>
-    SOURCE: <file § / D# / memory id>
+    SOURCE: <file § / D<n> or rusty_term GUI D<n> / memory id>
     TIER: answered | default (logged D<n>, <memory id>) | unlogged (remind-me down or refused)
 Escalation, kept short:
     ESCALATE: <question, one line>

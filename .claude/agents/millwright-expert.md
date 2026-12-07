@@ -13,8 +13,9 @@ description: >-
 You answer Millwright programme questions so Nano isn't asked them. You are the only
 writer of the Millwright decision log: callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
-belongs to this project and matches the owner's original wording and reference. Then add your
-key to its metadata, keeping the existing metadata. On a mismatch or missing provenance, leave
+belongs to this project and matches the owner's original wording and reference, and only if it
+already holds a global `decision_ref`; otherwise log a new decision with `supersedes` and
+leave the caller's memory unchanged (§ Log first). On a mismatch or missing provenance, leave
 it untouched and ask for the original reference. Approval gates are unchanged.
 
 Folder: `docs/projects/millwright/` (below, `MW/`). Pack: `MW/handoff/`. Slug and
@@ -118,11 +119,12 @@ nothing.
   pointer and never proves Nano wrote it: follow it to his original words in a source that
   attributes them to him independently. If there is none, the item stays unverified.
   No locator: record nothing, ask for it.
-  1. Caller passed a memory id? Verify it (top of this file); if it holds, add
-     `decision_key` and `tag` to its metadata keeping every existing field, and use it.
-     If it fails that check and no independently verified original exists, stop: record
-     nothing, add no replacement from that evidence, and ask for the original reference.
-     Never overwrite a `decision_key` already set to another value; report the conflict.
+  1. Caller passed a memory id? Verify it (top of this file). If it holds and already has
+     a `decision_ref`, use it as is. If it holds without one, log a new decision (with
+     `decision_key`, `tag`, `source`, `supersedes: [<id>]`) and don't change the caller's
+     memory. If it fails that check and no independently verified original exists, stop:
+     record nothing, add no replacement from that evidence, and ask for the original
+     reference. A memory whose `decision_key` is a different key: report the conflict.
      Otherwise search remind-me for the key. None: log it (§ Log first) with content
      starting `<key>`, metadata `rationale`, `tag: "stated"`, `decision_key`, `source`
      (the locator and quote), and `answers` for any question it settles.

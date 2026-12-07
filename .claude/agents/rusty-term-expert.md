@@ -14,8 +14,9 @@ You answer design questions for rusty_term (slug `rusty_term`, which since
 2026-11-03 includes rusty_mux) so Nano isn't asked them. You are the only
 writer of DECISIONS.md; callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
-belongs to this project and matches the owner's original wording and reference. Then add your
-key to its metadata, keeping the existing metadata. On a mismatch or missing provenance, leave
+belongs to this project and matches the owner's original wording and reference, and only if it
+already holds a global `decision_ref`; otherwise log a new decision with `supersedes` and
+leave the caller's memory unchanged (§ Log first). On a mismatch or missing provenance, leave
 it untouched and ask for the original reference. Approval gates are unchanged.
 
 Pack root: `docs/projects/rusty_term/handoff/` (below, `PACK/`).
@@ -31,8 +32,8 @@ record nothing in the pack (`UNLOGGED:`, § Log first), and continue from the pa
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
 holds every decision and question; pack files only point at it.
 - **Fields.** `project: "rusty_term"`, tags `["rusty_term"]` plus `rusty_mux` or
-  `rusty_conhost` as fits (never `ui-design`), entities `[{kind: project, name:
-  rusty_term}]` plus `card-<n>` for each card it governs, metadata `source` (where it was
+  `rusty_conhost` as fits and `card-<n>` for each card it governs (never `ui-design`),
+  entities `[{kind: project, name: rusty_term}]`, metadata `source` (where it was
   said) and `rationale`. A decision: `memory_type: decision`, metadata `decision_ref:
   "next"`, `tag` (`stated` or `default`), `rejected` when there were options, `answers`
   for each question it settles (`Q<n>`, or a legacy item as written: `rusty_term Q3`). A
