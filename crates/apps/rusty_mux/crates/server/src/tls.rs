@@ -23,7 +23,9 @@ use rusty_tls::TlsAcceptor;
 use rusty_tokio::io::{AsyncReadExt, TcpListener};
 
 use crate::login::{read_checked, read_identified};
+use crate::passed::Descriptors;
 use crate::shared::{Allow, Guests};
+use crate::ws::Ws;
 use crate::{conn, pem, state};
 use rusty_mux_script::token::{self, Tokens};
 
@@ -39,6 +41,8 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(250);
 /// The TLS side of a shared server.
 pub struct Tls {
     listener: TcpListener,
+    /// A second port whose peers speak WebSocket (C56), if asked for.
+    ws: Option<TcpListener>,
     acceptor: TlsAcceptor,
     pub(crate) tokens_file: PathBuf,
     /// The private key's file, kept out of downloads.
@@ -70,6 +74,7 @@ impl Tls {
         let (tokens, tokens_id) = read_tokens(&tokens_file)?;
         Ok(Self {
             listener,
+            ws: None,
             acceptor,
             tokens_file,
             key_file,
@@ -78,6 +83,16 @@ impl Tls {
             tokens: Rc::new(RefCell::new(tokens)),
             allow: Rc::default(),
         })
+    }
+}
+
+impl Tls {
+    /// Also serves peers that speak WebSocket on `listener` (C56): the same
+    /// certificate, tokens and allowlist, the upgrade after the handshake.
+    #[must_use]
+    pub fn websocket(mut self, listener: TcpListener) -> Self {
+        self.ws = Some(listener);
+        self
     }
 }
 
@@ -108,32 +123,89 @@ where
     Some((name, presented))
 }
 
-/// One peer: the handshake, the token, then the protocol as a guest.
-async fn serve_peer(
-    acceptor: TlsAcceptor,
+/// The TLS handshake of `stream`, if the peer completes it.
+async fn tls_up(
+    acceptor: &TlsAcceptor,
     stream: rusty_tokio::io::TcpStream,
-    tokens: Rc<RefCell<Tokens>>,
-    allow: Rc<RefCell<Allow>>,
+) -> Option<rusty_tls::AsyncTlsServerStream<rusty_tokio::io::TcpStream>> {
+    let mut tls = acceptor.accept_async(stream).ok()?;
+    tls.complete_handshake().await.ok()?;
+    Some(tls)
+}
+
+/// The peer's token, checked against the tokens and the allowlist: the
+/// stream back with the principal and token it presented, if admitted.
+async fn admit<S>(mut stream: S, tokens: &RefCell<Tokens>, allow: &RefCell<Allow>) -> Seen<S>
+where
+    S: rusty_tokio::io::AsyncRead + Unpin + Send,
+{
+    let admitted = async {
+        let (name, presented) = authenticate(&mut stream, tokens).await?;
+        let principal = Principal::new(format!("token:{name}"), "").ok()?;
+        let listed = allow.borrow().names(&principal);
+        listed.then_some((principal, presented))
+    }
+    .await;
+    Some((stream, admitted))
+}
+
+/// What serving a peer needs besides its own tokens and allowlist.
+#[derive(Clone)]
+struct Serving {
     state: state::Shared,
     guests: Guests,
     pending: Rc<Cell<usize>>,
+}
+
+/// A stream after its token was read: with the principal and token it
+/// presented if it was admitted.
+type Seen<S> = Option<(S, Option<(Principal, [u8; token::LEN])>)>;
+
+/// One peer: the handshake (and, for `ws`, the WebSocket upgrade), the
+/// token, then the protocol as a guest.
+async fn serve_peer(
+    acceptor: TlsAcceptor,
+    stream: rusty_tokio::io::TcpStream,
+    ws: bool,
+    tokens: Rc<RefCell<Tokens>>,
+    allow: Rc<RefCell<Allow>>,
+    serving: Serving,
 ) {
     // The stream comes back with its verdict, so a refusal can hold it.
+    if ws {
+        let seen = rusty_tokio::time::timeout(PATIENCE, async {
+            let tls = tls_up(&acceptor, stream).await?;
+            let sock = Ws::accept(tls).await.ok()?;
+            admit(sock, &tokens, &allow).await
+        })
+        .await
+        .ok()
+        .flatten();
+        return finish(seen, tokens, serving).await;
+    }
     let seen = rusty_tokio::time::timeout(PATIENCE, async {
-        let mut tls = acceptor.accept_async(stream).ok()?;
-        tls.complete_handshake().await.ok()?;
-        let admitted = async {
-            let (name, presented) = authenticate(&mut tls, &tokens).await?;
-            let principal = Principal::new(format!("token:{name}"), "").ok()?;
-            let listed = allow.borrow().names(&principal);
-            listed.then_some((principal, presented))
-        }
-        .await;
-        Some((tls, admitted))
+        let tls = tls_up(&acceptor, stream).await?;
+        admit(tls, &tokens, &allow).await
     })
     .await
     .ok()
     .flatten();
+    finish(seen, tokens, serving).await;
+}
+
+/// Holds a refused peer, or serves an admitted one.
+async fn finish<S>(
+    seen: Seen<S>,
+    tokens: Rc<RefCell<Tokens>>,
+    Serving {
+        state,
+        guests,
+        pending,
+    }: Serving,
+) where
+    S: rusty_tokio::io::AsyncRead + rusty_tokio::io::AsyncWrite + Unpin + Send,
+    rusty_tokio::io::SplitReadHalf<S>: Descriptors,
+{
     let (tls, principal, presented) = match seen {
         Some((tls, Some((principal, presented)))) => (tls, principal, presented),
         refused => {
@@ -166,12 +238,35 @@ async fn serve_peer(
     .await;
 }
 
-/// Serves TLS peers until the server stops.
+/// Serves TLS peers, and WebSocket peers if there is a listener for them,
+/// until the server stops.
 pub(crate) async fn accept_tls(tls: Tls, state: state::Shared, guests: Guests) -> io::Result<()> {
-    let pending = Rc::new(Cell::new(0usize));
+    let serving = &Serving {
+        state,
+        guests,
+        pending: Rc::new(Cell::new(0)),
+    };
+    let tls = &tls;
+    match &tls.ws {
+        Some(wss) => rusty_tokio::select! {
+            r = accept_on(&tls.listener, false, tls, serving) => r,
+            r = accept_on(wss, true, tls, serving) => r,
+        },
+        None => accept_on(&tls.listener, false, tls, serving).await,
+    }
+}
+
+/// Accepts peers on `listener` for ever; `ws` says they speak WebSocket.
+async fn accept_on(
+    listener: &TcpListener,
+    ws: bool,
+    tls: &Tls,
+    serving: &Serving,
+) -> io::Result<()> {
+    let pending = &serving.pending;
     let mut dropped = 0u64;
     loop {
-        let (stream, peer) = match tls.listener.accept().await {
+        let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             Err(err) => {
                 eprintln!("rusty-mux-server: tls: accept: {err}");
@@ -192,11 +287,10 @@ pub(crate) async fn accept_tls(tls: Tls, state: state::Shared, guests: Guests) -
         rusty_tokio::task::spawn_local(serve_peer(
             tls.acceptor.clone(),
             stream,
+            ws,
             tls.tokens.clone(),
             tls.allow.clone(),
-            state.clone(),
-            guests.clone(),
-            pending.clone(),
+            serving.clone(),
         ));
     }
 }

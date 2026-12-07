@@ -10782,6 +10782,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_mux_block"
+version = "0.1.0"
+dependencies = [
+ "rusty_wire",
+]
+
+[[package]]
 name = "rusty_mux_client"
 version = "0.1.0"
 dependencies = [
@@ -10817,22 +10824,6 @@ dependencies = [
  "rusty_mux_server",
  "rusty_tokio",
  "rusty_uuid",
-]
-
-[[package]]
-name = "rusty_mux_gui"
-version = "0.1.0"
-dependencies = [
- "platform-windows",
- "rusty_mux_client",
- "rusty_mux_core",
- "rusty_mux_proto",
- "rusty_mux_server",
- "rusty_mux_status",
- "rusty_term",
- "rusty_tokio",
- "rusty_uuid",
- "rusty_win32",
 ]
 
 [[package]]
@@ -10892,6 +10883,7 @@ dependencies = [
  "rusty_mux_status",
  "rusty_mux_transport",
  "rusty_rand",
+ "rusty_sha1",
  "rusty_term_core",
  "rusty_tls",
  "rusty_tokio",
@@ -10934,6 +10926,16 @@ dependencies = [
  "rusty_mux_transport",
  "rusty_term_core",
  "rusty_tokio",
+ "rusty_uuid",
+]
+
+[[package]]
+name = "rusty_mux_web"
+version = "0.1.0"
+dependencies = [
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_term_core",
  "rusty_uuid",
 ]
 
@@ -11225,7 +11227,6 @@ dependencies = [
  "rusty_font",
  "rusty_gpu",
  "rusty_gui",
- "rusty_json",
  "rusty_regx",
  "rusty_sha1",
  "rusty_term_core",
@@ -15609,6 +15610,24 @@ dependencies = [
  "log",
  "raw-window-handle",
  "web-sys",
+]
+
+[[package]]
+name = "wheelhouse"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "platform-windows",
+ "rusty_json",
+ "rusty_mux_client",
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_mux_server",
+ "rusty_mux_status",
+ "rusty_term",
+ "rusty_tokio",
+ "rusty_uuid",
+ "rusty_win32",
 ]
 
 [[package]]

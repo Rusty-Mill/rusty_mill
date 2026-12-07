@@ -230,13 +230,25 @@ pub fn permission_result(choice: Option<&str>) -> Value {
     }
 }
 
-/// Usage from a prompt result, when reported (`usage.inputTokens` and
-/// `usage.outputTokens`).
+/// Usage from a prompt result, when reported. `tokens_in` is all the input
+/// the model processed: `usage.inputTokens`, which excludes the cache, plus
+/// the optional `cachedReadTokens` and `cachedWriteTokens`, so it does not
+/// swing with the cache hit rate (Nano, 2026-12-07). `tokens_out` is
+/// `usage.outputTokens`. A cache count that is present but not a count makes
+/// the usage unreported rather than a guess.
 pub fn usage_of(result: &Value) -> Option<Usage> {
     let usage = result.get("usage")?;
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let cached = |key: &str| match usage.get(key) {
+        None | Some(Value::Null) => Some(0),
+        Some(v) => v.as_u64(),
+    };
+    let tokens_in = count("inputTokens")?
+        .checked_add(cached("cachedReadTokens")?)?
+        .checked_add(cached("cachedWriteTokens")?)?;
     Some(Usage {
-        tokens_in: usage.get("inputTokens").and_then(Value::as_u64)?,
-        tokens_out: usage.get("outputTokens").and_then(Value::as_u64)?,
+        tokens_in,
+        tokens_out: count("outputTokens")?,
     })
 }
 

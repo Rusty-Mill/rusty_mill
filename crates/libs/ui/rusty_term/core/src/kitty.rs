@@ -67,6 +67,23 @@ pub(crate) fn feed(t: &mut Transmission, apc: &[u8], g: &mut Grid, responses: &m
         None => (body, &body[0..0]),
     };
 
+    // A private shape declaration from a filtering server (C53 S2b): one
+    // chunk, no payload, and never part of a transmission in flight.
+    if !t.active && kv_pairs(control).any(|(k, v)| k == b"a" && v == b"s") {
+        let key = |name: &[u8]| {
+            kv_pairs(control)
+                .find(|(k, _)| *k == name)
+                .map_or(0, |(_, v)| parse_u32(v) as usize)
+        };
+        g.declare_image_stub(crate::grid::ImageStub {
+            id: key(b"i") as u32,
+            w: key(b"s"),
+            h: key(b"v"),
+            frames: key(b"n"),
+        });
+        return;
+    }
+
     let mut more = false;
     if t.active {
         // Continuation chunk: only `m` is meaningful.
@@ -137,7 +154,7 @@ pub(crate) fn feed(t: &mut Transmission, apc: &[u8], g: &mut Grid, responses: &m
                     if t.id != 0 {
                         g.kitty_store(t.id, w, h, px.clone());
                     }
-                    place(t, g, w, h, &px);
+                    place(t, g, w, h, Some(&px));
                     true
                 }
                 None => false,
@@ -150,12 +167,18 @@ pub(crate) fn feed(t: &mut Transmission, apc: &[u8], g: &mut Grid, responses: &m
             }
             None => false,
         },
-        b'p' => match g.kitty_get(t.id) {
-            Some((w, h, px)) => {
-                place(t, g, w, h, &px);
+        b'p' => match (g.kitty_get(t.id), g.stub_shape(t.id)) {
+            (Some((w, h, px)), _) => {
+                place(t, g, w, h, Some(&px));
                 true
             }
-            None => false,
+            // Known by shape only: place it, draw nothing until its pixels
+            // arrive, and move the cursor as the server did.
+            (None, Some((w, h))) => {
+                place(t, g, w, h, None);
+                true
+            }
+            (None, None) => false,
         },
         b'f' => match decode(t) {
             Some((w, h, px)) => g.kitty_add_frame(t.id, w, h, px, t.frame_x, t.frame_y, t.gap_ms),
@@ -209,14 +232,14 @@ fn decode(t: &Transmission) -> Option<(usize, usize, Vec<Option<u32>>)> {
 
 /// Apply a placement: virtual (`U=1`) records the placeholder geometry;
 /// otherwise the image renders at the cursor, honoring `c`/`r`.
-fn place(t: &Transmission, g: &mut Grid, w: usize, h: usize, px: &[Option<u32>]) {
+fn place(t: &Transmission, g: &mut Grid, w: usize, h: usize, px: Option<&[Option<u32>]>) {
     if t.virt {
         g.kitty_virtual_place(t.id, t.cols, t.rows);
         return;
     }
     let c = (t.cols != 0).then_some(t.cols);
     let r = (t.rows != 0).then_some(t.rows);
-    let footprint = g.render_image_sized(w, h, px, c, r, true);
+    let footprint = g.render_image_shape(w, h, px, c, r, true);
     if let (Some(f), true) = (footprint, t.id != 0) {
         g.place_image(t.id, f.serial, f.col, f.cols, f.rows);
     }
@@ -273,7 +296,7 @@ fn respond(responses: &mut Vec<u8>, id: u32, message: &[u8]) {
 }
 
 /// Iterate `key=value` pairs from a comma-separated control string.
-fn kv_pairs(control: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(crate) fn kv_pairs(control: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     control.split(|&b| b == b',').filter_map(|field| {
         if field.is_empty() {
             return None;
@@ -286,7 +309,7 @@ fn kv_pairs(control: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 }
 
 /// Parse a leading run of ASCII digits as `u32` (saturating).
-fn parse_u32(v: &[u8]) -> u32 {
+pub(crate) fn parse_u32(v: &[u8]) -> u32 {
     let mut n = 0u32;
     for &b in v {
         if !b.is_ascii_digit() {

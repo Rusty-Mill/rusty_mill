@@ -265,6 +265,7 @@ fn the_jail_file_with_the_slot_resolves_and_keeps_the_token_out_of_every_root() 
         env: BTreeMap::new(),
         token: slot(&file),
         gateway: "127.0.0.1:18412".parse().expect("addr"),
+        model: "opus".to_owned(),
     });
     let token = jail.token.clone().expect("slot filled");
     assert_eq!(token.var, VAR);
@@ -293,6 +294,7 @@ fn a_read_root_over_the_state_dir_refuses_the_jail() {
         env: BTreeMap::new(),
         token: slot(&file),
         gateway: "127.0.0.1:18412".parse().expect("addr"),
+        model: "opus".to_owned(),
     });
     assert!(
         JailSpec::validate(jail).is_err(),
