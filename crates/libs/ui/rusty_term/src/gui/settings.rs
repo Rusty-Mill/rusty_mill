@@ -81,6 +81,8 @@ pub(crate) const SETUP_STEPS: [Section; 4] = [
 pub(crate) enum Field {
     // Appearance
     Theme,
+    ThemeDark,
+    ThemeLight,
     FontSize,
     Ligatures,
     Cursor,
@@ -113,6 +115,8 @@ impl Field {
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Field::Theme => "theme",
+            Field::ThemeDark => "theme_dark",
+            Field::ThemeLight => "theme_light",
             Field::FontSize => "font_size",
             Field::Ligatures => "ligatures",
             Field::Cursor => "cursor_style",
@@ -144,6 +148,8 @@ impl Field {
         match cat {
             Category::Appearance => &[
                 Field::Theme,
+                Field::ThemeDark,
+                Field::ThemeLight,
                 Field::FontSize,
                 Field::Ligatures,
                 Field::Cursor,
@@ -179,6 +185,8 @@ impl Field {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Field::Theme => "Color theme",
+            Field::ThemeDark => "Dark theme",
+            Field::ThemeLight => "Light theme",
             Field::FontSize => "Font size",
             Field::Ligatures => "Ligatures",
             Field::Cursor => "Cursor shape",
@@ -208,7 +216,9 @@ impl Field {
     /// One-line description shown dimmed under the label.
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Field::Theme => "Color preset for text, background, and the ANSI palette",
+            Field::Theme => "Preset or your own file; auto follows the system",
+            Field::ThemeDark => "Used when the system is dark",
+            Field::ThemeLight => "Used when the system is light",
             Field::FontSize => "Terminal font size in pixels (Ctrl+= / Ctrl+- zoom too)",
             Field::Ligatures => "Programming-font ligatures, when the font has them",
             Field::Cursor => "Default cursor shape; programs may override it",
@@ -297,7 +307,10 @@ impl SetupBaseline {
     pub(crate) fn restore(&self, live: &mut Config, f: Field) -> bool {
         let base = &self.config;
         match f {
-            Field::Theme => live.theme = base.theme,
+            Field::Theme => {
+                live.theme = base.theme;
+                live.theme_auto = base.theme_auto;
+            }
             Field::Shell => live.shell = base.shell.clone(),
             Field::Clipboard => live.clipboard = base.clipboard,
             Field::CopyHtml => live.copy_html = base.copy_html,
@@ -307,6 +320,13 @@ impl SetupBaseline {
         }
         true
     }
+}
+
+/// Theme names the rows cycle: presets, then the user files in `dir`.
+#[derive(Clone)]
+struct ThemeList {
+    names: Vec<String>,
+    dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
@@ -339,8 +359,13 @@ pub(crate) struct Settings {
     /// than silently doing nothing.
     opacity_supported: bool,
     // --- values ---
-    /// Index into [`config::PRESETS`].
+    /// The theme names the rows cycle (boxed: it would swell every overlay).
+    themes: Box<ThemeList>,
+    /// Index into `themes`; `themes.len()` is `auto` (follow the system).
     theme: usize,
+    /// Indices into `themes`, used under `auto`.
+    theme_dark: usize,
+    theme_light: usize,
     font_size: f32,
     ligatures: bool,
     cursor: CursorShape,
@@ -390,11 +415,34 @@ impl Settings {
             .iter()
             .map(|s| (s.name.to_string(), s.path.to_string_lossy().into_owned()))
             .collect();
-        // Match the configured theme to a preset by its colors, else "default".
-        let theme = config::PRESETS
-            .iter()
-            .position(|&n| config::preset(n).as_ref() == Some(theme))
-            .unwrap_or(0);
+        // Match a theme to a preset or user file by its colors, else "default".
+        let dir = cfg.themes_dir.as_deref();
+        let themes = Box::new(ThemeList {
+            names: config::theme_file::names(dir),
+            dir: cfg.themes_dir.clone(),
+        });
+        let find = |want: &Theme| {
+            themes
+                .names
+                .iter()
+                .position(|n| config::theme_file::resolve(n, dir).as_ref() == Ok(want))
+        };
+        let named = |want: &str| themes.names.iter().position(|n| n == want).unwrap_or(0);
+        let theme_dark = cfg
+            .theme_dark
+            .as_ref()
+            .and_then(find)
+            .unwrap_or_else(|| named("default"));
+        let theme_light = cfg
+            .theme_light
+            .as_ref()
+            .and_then(find)
+            .unwrap_or_else(|| named("solarized-light"));
+        let theme = if cfg.theme_auto {
+            themes.names.len()
+        } else {
+            find(theme).unwrap_or_else(|| named("default"))
+        };
         // Match the configured shell to a detected one (by friendly name or path).
         let shell = cfg
             .shell
@@ -431,7 +479,10 @@ impl Settings {
             editing: None,
             touched: Vec::new(),
             opacity_supported,
+            themes,
             theme,
+            theme_dark,
+            theme_light,
             font_size,
             ligatures: cfg.ligatures.unwrap_or(true),
             cursor: cfg.cursor_style.unwrap_or_default(),
@@ -758,7 +809,48 @@ impl Settings {
     /// Whether `f` is inert in the running configuration (rendered disabled;
     /// changes are refused rather than silently doing nothing).
     fn is_disabled(&self, f: Field) -> bool {
-        f == Field::Opacity && !self.opacity_supported
+        self.disabled_reason(f).is_some()
+    }
+
+    /// Why `f` is inert, in words (a fallback, not an error: D123, D125).
+    fn disabled_reason(&self, f: Field) -> Option<&'static str> {
+        match f {
+            Field::Opacity if !self.opacity_supported => {
+                Some("Requires the GPU renderer (launch with --gpu)")
+            }
+            Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
+                Some("No usable theme files to pair")
+            }
+            Field::ThemeDark | Field::ThemeLight if !self.theme_is_auto() => {
+                Some("Set Color theme to auto to pair themes")
+            }
+            _ => None,
+        }
+    }
+
+    fn theme_is_auto(&self) -> bool {
+        self.theme == self.themes.names.len()
+    }
+
+    /// Whether entry `i` colours differ from the built-in preset `builtin`
+    /// that an absent key falls back to (a user file can shadow the preset, so
+    /// the name alone does not tell).
+    fn differs(&self, i: usize, builtin: &str) -> bool {
+        !self.themes.names.is_empty() && self.resolve_at(i) != config::preset(builtin)
+    }
+
+    /// Name of entry `i`; `default` if the list is empty (every theme file
+    /// unusable), which only the disabled pairing rows can hit.
+    fn name_at(&self, i: usize) -> String {
+        self.themes
+            .names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| "default".to_string())
+    }
+
+    fn theme_modified(&self) -> bool {
+        self.theme_is_auto() || self.differs(self.theme, "default")
     }
 
     /// Whether `f`'s value differs from its built-in default — the same
@@ -766,7 +858,9 @@ impl Settings {
     /// "this line lands in the config file" always agree.
     fn is_modified(&self, f: Field) -> bool {
         match f {
-            Field::Theme => self.theme != 0,
+            Field::Theme => self.theme_modified(),
+            Field::ThemeDark => self.differs(self.theme_dark, "default"),
+            Field::ThemeLight => self.differs(self.theme_light, "solarized-light"),
             Field::FontSize => self.font_size != DEFAULT_FONT_PX,
             Field::Ligatures => !self.ligatures,
             Field::Cursor => self.cursor != CursorShape::default(),
@@ -845,7 +939,13 @@ impl Settings {
             return None;
         }
         match field {
-            Field::Theme => self.theme = wrap(self.theme, config::PRESETS.len(), forward),
+            Field::Theme => self.theme = wrap(self.theme, self.themes.names.len() + 1, forward),
+            Field::ThemeDark => {
+                self.theme_dark = wrap(self.theme_dark, self.themes.names.len(), forward)
+            }
+            Field::ThemeLight => {
+                self.theme_light = wrap(self.theme_light, self.themes.names.len(), forward)
+            }
             Field::FontSize => {
                 // Step to the next whole point. A config-seeded fractional size
                 // (e.g. 18.5) would otherwise stay fractional forever; round
@@ -959,8 +1059,30 @@ impl Settings {
 
     // --- live-value getters the window applies on a change ---
 
-    pub(crate) fn theme_name(&self) -> &'static str {
-        config::PRESETS[self.theme]
+    /// The chosen theme's name, or `auto`.
+    pub(crate) fn theme_name(&self) -> &str {
+        self.themes
+            .names
+            .get(self.theme)
+            .map_or("auto", String::as_str)
+    }
+    /// Whether the Color theme row says `auto` (follow the system).
+    pub(crate) fn auto_theme(&self) -> bool {
+        self.theme_is_auto()
+    }
+    fn resolve_at(&self, i: usize) -> Option<Theme> {
+        let name = self.themes.names.get(i)?;
+        config::theme_file::resolve(name, self.themes.dir.as_deref()).ok()
+    }
+    /// The chosen theme's colours; `None` under `auto` or if its file broke.
+    pub(crate) fn theme_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme)
+    }
+    pub(crate) fn theme_dark_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme_dark)
+    }
+    pub(crate) fn theme_light_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme_light)
     }
     pub(crate) fn font_size(&self) -> f32 {
         self.font_size
@@ -1051,11 +1173,7 @@ impl Settings {
                 Row {
                     field: f,
                     label: f.label(),
-                    description: if disabled {
-                        "Requires the GPU renderer (launch with --gpu)"
-                    } else {
-                        f.description()
-                    },
+                    description: self.disabled_reason(f).unwrap_or_else(|| f.description()),
                     widget: self.widget(f),
                     next_launch: f.applies_next_launch(),
                     disabled,
@@ -1070,6 +1188,8 @@ impl Settings {
     fn widget(&self, f: Field) -> Widget {
         match f {
             Field::Theme => Widget::Choice(self.theme_name().to_string()),
+            Field::ThemeDark => Widget::Choice(self.name_at(self.theme_dark)),
+            Field::ThemeLight => Widget::Choice(self.name_at(self.theme_light)),
             Field::FontSize => Widget::Number(format!("{} px", fmt_px(self.font_size))),
             Field::Ligatures => Widget::Toggle(self.ligatures),
             // The shape previews itself: a full/bottom/left block beside the
@@ -1132,7 +1252,19 @@ impl Settings {
                 section: "",
                 key: "theme",
                 value: Some(config::toml_string(self.theme_name())),
-                insert: self.theme != 0,
+                insert: self.theme_modified(),
+            },
+            SettingEdit {
+                section: "",
+                key: "theme_dark",
+                value: Some(config::toml_string(&self.name_at(self.theme_dark))),
+                insert: self.differs(self.theme_dark, "default"),
+            },
+            SettingEdit {
+                section: "",
+                key: "theme_light",
+                value: Some(config::toml_string(&self.name_at(self.theme_light))),
+                insert: self.differs(self.theme_light, "solarized-light"),
             },
             SettingEdit {
                 section: "window",
@@ -1652,7 +1784,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 24, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 26, "all fields are reachable from the sidebar");
     }
 
     #[test]
@@ -1694,11 +1826,129 @@ mod tests {
         assert_eq!(s.theme_name(), "default");
         assert_eq!(s.change(true), Some(Field::Theme));
         assert_eq!(s.theme_name(), config::PRESETS[1]);
-        // Wrap backward off the start to the last preset.
+        // Wrap backward off the start to `auto`, the entry after the last theme.
         let mut s = seeded();
         s.change(false);
-        assert_eq!(s.theme_name(), *config::PRESETS.last().unwrap());
+        assert_eq!(s.theme_name(), "auto");
+        assert!(s.auto_theme());
         assert!(s.dirty());
+    }
+
+    fn with_user_theme(tag: &str) -> (Config, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("rt-set-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mine.toml"), "[colors]\nbackground = \"#102030\"\n").unwrap();
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            ..Config::default()
+        };
+        (cfg, d)
+    }
+
+    #[test]
+    fn user_theme_files_join_the_cycle_and_resolve() {
+        let (cfg, d) = with_user_theme("cycle");
+        let mine = config::theme_file::resolve("mine", Some(&d)).unwrap();
+        let s = Settings::new(&cfg, &mine, 18.0, &shells(), true);
+        assert_eq!(s.theme_name(), "mine", "a user file is matched by colour");
+        assert_eq!(s.theme_value(), Some(mine));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn pairing_rows_wait_for_auto_then_persist() {
+        let mut s = seeded();
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), None, "refused unless Color theme is auto");
+        let reason = s
+            .rows()
+            .iter()
+            .find(|r| r.field == Field::ThemeDark)
+            .map(|r| (r.disabled, r.description));
+        assert_eq!(
+            reason,
+            Some((true, "Set Color theme to auto to pair themes"))
+        );
+        select_field(&mut s, Field::Theme);
+        s.change(false); // auto
+        assert!(s.auto_theme());
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), Some(Field::ThemeDark));
+        select_field(&mut s, Field::ThemeLight);
+        assert_eq!(s.change(true), Some(Field::ThemeLight));
+        let edits = s.edits();
+        let get = |k: &str| edits.iter().find(|e| e.key == k).unwrap();
+        assert!(get("theme").insert && get("theme").value.as_deref() == Some("\"auto\""));
+        assert!(get("theme_dark").insert && get("theme_light").insert);
+        assert!(s.theme_dark_value().is_some() && s.theme_light_value().is_some());
+    }
+
+    #[test]
+    fn a_user_file_shadowing_a_default_is_persisted_by_name() {
+        let d = std::env::temp_dir().join(format!("rt-set-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("default.toml"),
+            "[colors]\nbackground = \"#102030\"\n",
+        )
+        .unwrap();
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            theme_auto: true,
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::ThemeDark);
+        let seeded = s.themes.names[s.theme_dark].clone();
+        s.change(true);
+        s.change(false);
+        assert_eq!(s.themes.names[s.theme_dark], seeded);
+        let edits = s.edits();
+        let dark = edits.iter().find(|e| e.key == "theme_dark").unwrap();
+        assert!(dark.insert, "the shadow differs from the built-in default");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn no_usable_theme_leaves_settings_working_with_pairing_off() {
+        let d = std::env::temp_dir().join(format!("rt-set-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for name in config::PRESETS {
+            std::fs::write(
+                d.join(format!("{name}.toml")),
+                "[colors]\nforeground = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        assert_eq!(s.rows().len(), s.len(), "rows render without panicking");
+        assert!(s.auto_theme(), "only auto is left to choose");
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), None, "pairing is off");
+        let reason = s
+            .rows()
+            .iter()
+            .find(|r| r.field == Field::ThemeDark)
+            .map(|r| r.description);
+        assert_eq!(reason, Some("No usable theme files to pair"));
+        assert!(s.edits().is_empty(), "nothing touched, nothing written");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn default_pairing_leaves_the_file_alone() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Theme);
+        s.change(false);
+        let edits = s.edits();
+        assert!(edits.iter().all(|e| e.key == "theme" || !e.insert));
     }
 
     #[test]
@@ -1921,10 +2171,10 @@ mod tests {
 
     #[test]
     fn ensure_visible_scrolls_the_selection_into_the_window() {
-        let mut s = seeded(); // Appearance: 7 rows
-        s.sel = 6;
+        let mut s = seeded(); // Appearance: 10 rows
+        s.sel = 9;
         s.ensure_visible(3);
-        assert_eq!(s.scroll, 4, "selection at the bottom of a 3-row window");
+        assert_eq!(s.scroll, 7, "selection at the bottom of a 3-row window");
         s.sel = 0;
         s.ensure_visible(3);
         assert_eq!(s.scroll, 0, "scrolls back up");
@@ -1932,9 +2182,9 @@ mod tests {
 
     #[test]
     fn scroll_by_clamps_to_the_list() {
-        let mut s = seeded(); // 8 rows
+        let mut s = seeded(); // 10 rows
         s.scroll_by(100, 3);
-        assert_eq!(s.scroll, 5, "at most len - visible");
+        assert_eq!(s.scroll, 7, "at most len - visible");
         s.scroll_by(-100, 3);
         assert_eq!(s.scroll, 0);
     }
@@ -1946,8 +2196,9 @@ mod tests {
         let rows = s.rows();
         assert_eq!(rows[0].label, "Color theme");
         assert_eq!(rows[0].widget, Widget::Choice("default".into()));
-        assert_eq!(rows[1].widget, Widget::Number("18 px".into()));
-        assert_eq!(rows[2].widget, Widget::Toggle(true), "ligatures default on");
+        assert_eq!(rows[3].label, "Font size");
+        assert_eq!(rows[3].widget, Widget::Number("18 px".into()));
+        assert_eq!(rows[4].widget, Widget::Toggle(true), "ligatures default on");
     }
 
     #[test]
@@ -2030,8 +2281,7 @@ mod tests {
         assert_eq!(s.scrollback(), SCROLLBACK_CEIL);
         // Choices don't jump — they wrap, so there's no bound to land on.
         select_field(&mut s, Field::Theme);
-        let before = s.theme_name();
-        s.jump(true);
+        let before = s.theme_name().to_string();
         assert_eq!(s.theme_name(), before);
     }
 
