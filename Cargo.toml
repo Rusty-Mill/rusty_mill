@@ -107,7 +107,7 @@ members = [
     "crates/libs/storage/rusty_multimodal_db_engine",
     "crates/apps/rusty_mux/crates/client",
     "crates/apps/rusty_mux/crates/core",
-    "crates/apps/rusty_mux/crates/gui",
+    "crates/apps/wheelhouse",
     "crates/apps/rusty_mux/crates/ctl",
     "crates/apps/rusty_mux/crates/mcp",
     "crates/apps/rusty_mux/crates/proto",
@@ -550,7 +550,7 @@ serde = { version = "1", features = ["derive"] }
 # holds events as JSON and round-trips an f64 timestamp through them);
 # serde_json feature unification makes it global anyway, so it is declared
 # here rather than hidden in one member.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # rusty_serde is now a sibling in this same workspace -- plain path
 # dependency (previously a pinned git rev, matching the pattern used for
 # every other pin retired in this series).

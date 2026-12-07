@@ -26,7 +26,7 @@ impl Router {
         match Keymap::load(|name| std::env::var_os(name)) {
             Ok(map) => Router::new(map),
             Err(why) => {
-                eprintln!("rusty-mux-gui: key bindings not used: {why}");
+                eprintln!("wheelhouse: key bindings not used: {why}");
                 None
             }
         }

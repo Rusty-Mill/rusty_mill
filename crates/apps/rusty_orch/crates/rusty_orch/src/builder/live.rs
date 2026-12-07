@@ -25,11 +25,11 @@ use orch_lens::card::Card;
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
-use rusty_bbp::ArtId;
+use rusty_bbp::{ArtId, MsgId};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
-use super::{prompt, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
+use super::{builder_prompt, dep_texts, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
@@ -69,10 +69,11 @@ pub fn run(o: &Options) -> Result<String, String> {
     let child = BbpChild::spawn(&o.bbp, &o.dir, &o.task, AGENT)?;
     let mut seat = Seat::new(AGENT, child, &run_id()?).follow_every_domain();
     seat.refresh(&config)?;
-    let card = seat
-        .cards(&config)
-        .into_iter()
+    let cards = seat.cards(&config);
+    let card = cards
+        .iter()
         .find(|c| c.id == o.claim)
+        .cloned()
         .ok_or_else(|| {
             format!(
                 "claim {} is not on the board in the config's domains",
@@ -100,7 +101,9 @@ pub fn run(o: &Options) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         Ok(admitted)
     })?;
+    let deps = dep_texts(&card, &cards);
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
+    ports.deps = deps;
     ports.signer = Some(signer);
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
@@ -150,6 +153,8 @@ struct Live<'a> {
     exited: bool,
     /// Signs the session's gateway token; set by [`run`] before the launch.
     signer: Option<Signer>,
+    /// The claim's dependencies, for the prompt; set by [`run`].
+    deps: Vec<(MsgId, String)>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
     /// The session's Claude config dir once made; removed when the ports
@@ -204,6 +209,7 @@ impl<'a> Live<'a> {
             wall_secs,
             exited: false,
             signer: None,
+            deps: Vec::new(),
             token: None,
             config: None,
             tmp: None,
@@ -329,7 +335,8 @@ impl<'a> Live<'a> {
         let writer = ours.try_clone().map_err(|e| format!("acp: {e}"))?;
         let log = File::create(self.acp_log()).map_err(|e| format!("acp.log: {e}"))?;
         let cwd = self.paths.worktree.clone();
-        let text = prompt(&self.card, &cwd);
+        let intent = cwd.join(super::INTENT).is_file();
+        let text = builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);

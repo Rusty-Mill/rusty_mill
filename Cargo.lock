@@ -10820,22 +10820,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusty_mux_gui"
-version = "0.1.0"
-dependencies = [
- "platform-windows",
- "rusty_mux_client",
- "rusty_mux_core",
- "rusty_mux_proto",
- "rusty_mux_server",
- "rusty_mux_status",
- "rusty_term",
- "rusty_tokio",
- "rusty_uuid",
- "rusty_win32",
-]
-
-[[package]]
 name = "rusty_mux_mcp"
 version = "0.1.0"
 dependencies = [
@@ -10892,6 +10876,7 @@ dependencies = [
  "rusty_mux_status",
  "rusty_mux_transport",
  "rusty_rand",
+ "rusty_sha1",
  "rusty_term_core",
  "rusty_tls",
  "rusty_tokio",
@@ -11786,10 +11771,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.1",
  "itoa",
  "memchr",
@@ -15608,6 +15594,22 @@ dependencies = [
  "log",
  "raw-window-handle",
  "web-sys",
+]
+
+[[package]]
+name = "wheelhouse"
+version = "0.1.0"
+dependencies = [
+ "platform-windows",
+ "rusty_mux_client",
+ "rusty_mux_core",
+ "rusty_mux_proto",
+ "rusty_mux_server",
+ "rusty_mux_status",
+ "rusty_term",
+ "rusty_tokio",
+ "rusty_uuid",
+ "rusty_win32",
 ]
 
 [[package]]
