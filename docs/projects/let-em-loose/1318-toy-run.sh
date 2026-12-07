@@ -126,7 +126,7 @@ for p in "$(npm prefix -g)" "$(dirname "$(dirname "$(readlink -f "$(command -v n
   case "$p" in ""|/usr|/usr/*|/bin|/lib|/lib64) ;; *) ROOTS+=("$p");; esac
 done
 READ=(); for p in "${ROOTS[@]}"; do READ+=(--read "$p"); done
-# claude-agent-acp needs node 22 or later (D~lel:1412:agent-acp-switch).
+# claude-agent-acp needs node 22 or later (D390).
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "claude-agent-acp needs node 22 or later, have $(node --version)"
 ACP_VERSION=$(timeout 30 npm ls -g --depth=0 </dev/null 2>/dev/null | grep -o 'claude-agent-acp@[^ ]*' || echo unknown)
 echo "$ACP_VERSION; node $(node --version); extra read roots: ${ROOTS[*]:-none}" | tee "$OUT/acp-version.txt"
@@ -287,7 +287,7 @@ cat <<EOF
 === Done. Send Claude $OUT (rows, sessions.jsonl, builder-*.err, builders/*/acp.log, card/why/verify,
 handshake.txt, acp-version.txt, $LOG). Do not rerun without Nano's go.
 EOF
-# D~lel:1412:toy-run-candidate-check: a launch can pass with every builder failed, so say how each ended.
+# D389: a launch can pass with every builder failed, so say how each ended.
 jq -r '"builder \(.n): \(.state), candidate \(.candidate // "none"), tokens \(.tokens_in)/\(.tokens_out)"' \
   "$OUT/sessions.jsonl" 2>/dev/null || true
 stored=$(jq -s '[.[] | select(.candidate != null)] | length' "$OUT/sessions.jsonl" 2>/dev/null || echo 0)
