@@ -18,6 +18,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 - A builder's prompt now tells it to read `INTENT.md` first when the worktree
   has one, and lists the texts of the claims its claim depends on. Before, it
   had only the claim text, so it had to guess the rules.
+## Builders can run shell commands and tests in the jail
+**2026-12-07**
+
+- The jail now has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`
+  and `/dev/urandom`, and nothing else from `/dev`. Each builder session
+  gets its own temp dir as `TMPDIR`, removed when the session ends.
 ## `builder sessions` accepts the gateway's state
 **2026-12-07**
 
