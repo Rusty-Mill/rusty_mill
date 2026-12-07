@@ -101,7 +101,7 @@ pub fn run(o: &Options) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         Ok(admitted)
     })?;
-    let deps = dep_texts(&card, &cards);
+    let deps = super::dep_texts(&card, &cards);
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
     ports.deps = deps;
     ports.signer = Some(signer);
@@ -109,15 +109,6 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
-}
-
-/// The texts of `card`'s dependencies that are on the board (D352 item 1).
-fn dep_texts(card: &Card, cards: &[Card]) -> Vec<(MsgId, String)> {
-    card.deps
-        .iter()
-        .filter_map(|d| cards.iter().find(|c| c.id == *d))
-        .map(|c| (c.id, c.text.clone()))
-        .collect()
 }
 
 /// The seal's view of the builder's flags: `task` is the real task.
@@ -341,7 +332,7 @@ impl<'a> Live<'a> {
         let log = File::create(self.acp_log()).map_err(|e| format!("acp.log: {e}"))?;
         let cwd = self.paths.worktree.clone();
         let intent = cwd.join(super::INTENT).is_file();
-        let text = prompt(&self.card, &self.deps, intent, &cwd);
+        let text = super::builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);

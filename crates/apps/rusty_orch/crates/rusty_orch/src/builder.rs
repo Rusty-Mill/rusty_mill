@@ -307,9 +307,21 @@ fn session_lines(mut rows: Vec<Session>, claim: Option<MsgId>) -> String {
 /// (D352 item 1, 600-builder-session-design §4 step 3).
 pub const INTENT: &str = "INTENT.md";
 
-/// The builder's one prompt (D189 item 5): the claim, `INTENT.md` when the
-/// worktree has it, and the texts of the claim's dependencies (D352 item 1).
-pub fn prompt(card: &Card, deps: &[(MsgId, String)], intent: bool, worktree: &Path) -> String {
+/// The builder's one prompt (D189 item 5): the claim alone, as before D352.
+/// The live builder uses [`builder_prompt`].
+pub fn prompt(card: &Card, worktree: &Path) -> String {
+    builder_prompt(card, &[], false, worktree)
+}
+
+/// The prompt the live builder sends: the claim, `INTENT.md` when the
+/// worktree has it, and the texts of the claim's dependencies from
+/// [`dep_texts`] (D352 item 1).
+pub(crate) fn builder_prompt(
+    card: &Card,
+    deps: &[(MsgId, String)],
+    intent: bool,
+    worktree: &Path,
+) -> String {
     let mut p = format!(
         "You are a builder for design claim {claim}:\n\n{text}\n\n",
         claim = card.id,
@@ -337,6 +349,19 @@ pub fn prompt(card: &Card, deps: &[(MsgId, String)], intent: bool, worktree: &Pa
         wt = worktree.display(),
     ));
     p
+}
+
+/// The texts of `card`'s dependencies that are on the board, in `card.deps`
+/// order (D352 item 1). A dependency whose class is above the claim's own is
+/// left out, so the prompt shows nothing the claim's own routing would not
+/// already allow: whichever provider may see the claim may see these.
+pub(crate) fn dep_texts(card: &Card, cards: &[Card]) -> Vec<(MsgId, String)> {
+    card.deps
+        .iter()
+        .filter_map(|d| cards.iter().find(|c| c.id == *d))
+        .filter(|c| orch_lens::class::admit(c.class, card.class))
+        .map(|c| (c.id, c.text.clone()))
+        .collect()
 }
 
 /// The session row as one JSON object, with the notes the run made.

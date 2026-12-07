@@ -150,7 +150,8 @@ fn the_prompt_names_the_claim_and_the_submit_marker() {
         current: None,
         class: DataClass::Internal,
     };
-    let p = prompt(&card, &[], false, Path::new("/wt/7/1"));
+    let p = prompt(&card, Path::new("/wt/7/1"));
+    assert_eq!(p, builder_prompt(&card, &[], false, Path::new("/wt/7/1")));
     assert!(p.contains(&card.text));
     assert!(p.contains("/wt/7/1"));
     assert!(p.contains(SUBMIT));
@@ -159,10 +160,35 @@ fn the_prompt_names_the_claim_and_the_submit_marker() {
 
     // D352 item 1: INTENT.md when the worktree has it, and the dependencies' texts.
     let deps = [(MsgId(3), "sweep never follows a symlink".to_owned())];
-    let p = prompt(&card, &deps, true, Path::new("/wt/7/1"));
+    let p = builder_prompt(&card, &deps, true, Path::new("/wt/7/1"));
     assert!(p.contains(&format!("Read `{INTENT}`")), "{p}");
     assert!(p.contains("- msg:3: sweep never follows a symlink"), "{p}");
     assert!(p.contains(SUBMIT));
+
+    // Dependency texts: those on the board, never above the claim's class.
+    let dep = |id: u64, class: DataClass| Card {
+        id: MsgId(id),
+        text: format!("dep {id}"),
+        class,
+        ..card.clone()
+    };
+    let claim = Card {
+        deps: vec![MsgId(3), MsgId(4), MsgId(5), MsgId(6)],
+        ..card.clone()
+    };
+    let board = [
+        dep(3, DataClass::Public),
+        dep(4, DataClass::Internal),
+        dep(5, DataClass::Sensitive),
+    ];
+    assert_eq!(
+        dep_texts(&claim, &board),
+        [
+            (MsgId(3), "dep 3".to_owned()),
+            (MsgId(4), "dep 4".to_owned())
+        ],
+        "msg:5 is above the claim's class and msg:6 is not on the board"
+    );
 }
 
 fn session(n: u32, phase: Phase) -> Session {
