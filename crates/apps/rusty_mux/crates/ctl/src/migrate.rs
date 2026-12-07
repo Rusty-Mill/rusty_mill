@@ -250,9 +250,12 @@ mod tests {
             std::env::temp_dir().join(format!("rusty-mux-migrate-write-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let (conf, tmux) = (dir.join("config.json"), dir.join("tmux.conf"));
-        let before =
-            r#"{"binds":[{"keys":"ctrl+b>x","action":"client:detach"}],"server":{"cwd":"/a"}}"#;
-        std::fs::write(&conf, before).expect("config");
+        // `/a` has no drive, so it is not absolute on Windows.
+        let cwd = if cfg!(windows) { "C:/a" } else { "/a" };
+        let before = format!(
+            r#"{{"binds":[{{"keys":"ctrl+b>x","action":"client:detach"}}],"server":{{"cwd":"{cwd}"}}}}"#
+        );
+        std::fs::write(&conf, &before).expect("config");
         std::fs::write(&tmux, "bind x kill-pane\nbind z resize-pane -Z\n").expect("tmux");
         let command = Migrate {
             from: "tmux".into(),
@@ -277,7 +280,7 @@ mod tests {
             keys,
             [("ctrl+b>x", "client:detach"), ("ctrl+b>z", "client:zoom")]
         );
-        assert_eq!(config.server.cwd.as_deref(), Some("/a"));
+        assert_eq!(config.server.cwd.as_deref(), Some(cwd));
         assert!(
             String::from_utf8(err)
                 .expect("utf8")
