@@ -31,19 +31,19 @@ Steps 4a and 4b run in parallel after step 3. One change in flight per system.
 ## Step 2: rename (#1704)
 
 Scope: crate, bin and directory names plus every reference listed above. No behaviour,
-protocol or UI change. The names to choose are Q1; the compatibility questions are Q2 and
-Q3. Done when: workspace builds, the existing gui tests pass unchanged apart from names,
+protocol or UI change. Names, cut-over and config compatibility are settled (DECISIONS.md names, no-alias,
+config-fallback). Done when: workspace builds, the existing gui tests pass unchanged apart from names,
 and the `rusty_term --gui` exec path (retired local mode, R1) launches the renamed binary.
 
 ## Step 3: move the LEL tab (#1705)
 
 The tab code is a private part of `rusty_term::gui`. Moving it needs a seam so the library
 stays the terminal only: `rusty_term::gui` exposes a tab/extension port, and Wheelhouse
-supplies the LEL tab through it. The port's shape is Q4. Constraints:
+supplies the LEL tab through it. The port's shape is settled (DECISIONS.md tab-seam). Constraints:
 
 - The moved code keeps reading the live inbox feed and acting through the board client;
   it gains no new write path.
-- The `[lel]` config keys move with it (Q3 covers compatibility).
+- The `[lel]` config keys move with it (config-fallback covers compatibility).
 - Ask `rusty-term-expert` and `let-em-loose-expert` before shaping the port (Let Em Loose
   is under a design freeze until its first run, DECISIONS.md `lel-freeze` in Millwright;
   this is a code move, not a design change).
