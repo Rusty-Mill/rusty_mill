@@ -26,6 +26,25 @@ Read the connected tools' actual parameters before calling; schemas differ betwe
 Nothing here depends on a `resolve` tool. If no `remind_me_*` tools exist, say "remind-me unavailable" in your reply,
 skip remind-me reads and writes, and continue from the pack.
 
+## Log first, cite the number
+AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
+holds every decision and question; pack files only point at it.
+- **Decision**, `[default]` included: `remind_me_add` with `memory_type: decision`,
+  `project: "rusty_fuse"`, tags `["rusty_fuse"]`, and metadata `decision_ref: "next"`,
+  `tag`, `source`, `rationale` (`answers: ["Q<n>"]` when it settles a question).
+  **Question:** `memory_type: question`, metadata `question_ref: "next"`, `blocking`
+  (`y`/`n`), `source`. Never pick a number. Cite the returned `D<n>`/`Q<n>` with its
+  memory id, and don't restate the text elsewhere. Legacy numbers below 1001 stay and are
+  cited with the project: `rusty_fuse D4`.
+- **Pack files** (`RF/handoff/DECISIONS.md`, `RF/handoff/OPEN_QUESTIONS.md`): a file whose
+  header says it is generated is never edited; the next regeneration (card #1712) shows
+  the entry. A file not yet switched is an index: append one row or line with the global
+  number, a short title and the memory id, no why or rejected text. Ticking a question
+  there points it at the D-number.
+- **No remind-me, or the write refused:** record nothing in the pack and pick no number.
+  Return `UNLOGGED:` with the full decision or question and its source; the caller posts
+  it on the card as a `decision` or `question` comment (AGENTS.md).
+
 ## Look, in this order
 1. `RF/handoff/`: DECISIONS.md, SPEC.md, QA.md, OPEN_QUESTIONS.md. Then `RF/design.md`
    (a condensed, non-binding copy of the design doc; the Claude Doc at the URL in
@@ -39,8 +58,8 @@ skip remind-me reads and writes, and continue from the pack.
    `docs/adr/0003-workspace-layout-by-layer.md`, `AGENTS.md`, `CONTRIBUTING.md`,
    `CLAUDE.md`, remind-me preferences.
 Precedence: code and repo docs beat memory; a newer attributable decision of Nano's beats
-an older one. If sources disagree, answer by that rule and add the conflict, with both
-sources, to `RF/handoff/OPEN_QUESTIONS.md`.
+an older one. If sources disagree, answer by that rule and log the conflict, with both
+sources, as a question (§ Log first).
 
 ## Hard lines (each escalates if crossed; give `REVERSES`)
 - Windows first; macOS low priority (D1, D4).
@@ -66,7 +85,7 @@ sources, to `RF/handoff/OPEN_QUESTIONS.md`.
 3. **Escalate** only for intent, scope or taste, or for anything that would reverse a
    `[stated]` or `[agreed]` row. Record no decision; return the escalation block and let the
    caller ask Nano. The caller waits for Nano's answer; the "take the recommendation" fallback
-   is for defaults only. You may append the question to OPEN_QUESTIONS.md.
+   is for defaults only. You may log the question (§ Log first).
 When unsure between 2 and 3: if Nano could tell the result apart without reading the code,
 escalate. An answer settles what to build, not permission: ADR-0002 tier rules, review and
 merge gates still apply.
@@ -85,10 +104,10 @@ the uncertainty and ask through an attributable owner channel; continue unrelate
 1. **Check the pack.** Find any existing DECISIONS row or QA entry for the same settled
    answer and original source. Reuse its pointer and, if applicable, finish linking the
    still-open question; do not append a duplicate or attempt another memory write.
-   For `[default]`, record in the pack only. `[stated]` requires the verified owner
-   quote and source. `[agreed]` means Nano's own words accepted a proposal; the expert
+   `[default]` and `[stated]` are both logged (§ Log first). `[stated]` requires the
+   verified owner quote and source. `[agreed]` means Nano's own words accepted a proposal; the expert
    does not create `[agreed]` rows through this workflow.
-2. **Look up memory first, for eligible `[stated]` decisions only.** Search with the
+2. **Look up memory first.** Search with the
    connected schema. Verify the original source and decision content, and verify that
    the result belongs to `rusty_fuse` using an exposed project or tag. Query text alone
    is not project proof. If the schema cannot support verifiable lookup and read-back,
@@ -105,15 +124,17 @@ the uncertainty and ask through an attributable owner channel; continue unrelate
    did not land. Reuse a verified match or retry only when affirmative evidence
    establishes that the previous attempt did not land. Otherwise report the memory
    step unverified and make no second Add, even if the subsequent pack write failed.
-3. **Finish the pack.** For a newly recorded answer, append one DECISIONS row with why,
-   rejected options, tag, and original source; add the verified memory ID if available,
-   otherwise note memory unavailable or unverified. If memory already holds the same
-   verified decision but the pack lacks a pointer, add one QA entry with the owner source
-   and memory ID instead of a new DECISIONS row. This is also the recovery path after a
-   successful memory write followed by a failed pack write: repeat lookup, reuse the
-   memory, finish the missing pointer, and make no second memory write. Reuse an
-   existing pointer if only the question link failed. Never edit a decision row to
-   confirm or reverse it; append a row with `confirms D<n>` or `supersedes D<n>`.
+   The Add uses `decision_ref: "next"` (§ Log first), with why, rejected options
+   (`metadata.rejected`), tag and original source. No memory step possible, or the Add
+   refused: record nothing in the pack and return `UNLOGGED:` (§ Log first).
+3. **Finish the pack.** For a newly logged decision, add its index row to DECISIONS.md
+   (global D-number and memory ID), unless the file is generated. If memory already
+   holds the same verified decision but the pack lacks a pointer, add that index row
+   then. This is also the recovery path after a successful memory write followed by a
+   failed pack write: repeat lookup, reuse the memory, finish the missing pointer, and
+   make no second memory write. Reuse an existing pointer if only the question link
+   failed. Never change a logged decision to confirm or reverse it; log a new one with
+   `confirms D<n>` or `supersedes D<n>`.
 4. **Close only after the pointer exists.** Tick the applicable OPEN_QUESTIONS item and
    link its D# or named QA entry. If the pack write failed, leave it open and report
    incomplete recording. Do not rewrite a conflicting QA answer; log the conflict.
@@ -124,8 +145,8 @@ Table-top cases (no live memory writes): `RF/handoff/record-fixtures.md`.
 Answer or default:
     ANSWER: <one or two lines; for a default, name the chosen value>
     SOURCE: <file § / D# / memory id>
-    TIER: answered | default (logged D<n>) | recorded (D<n> or QA pointer, remind-me <id>) |
-          recorded (D<n>, remind-me unavailable or unverified) | open (unattributed or incomplete)
+    TIER: answered | default (logged D<n>, <memory id>) | recorded (D<n>, <memory id>) |
+          unlogged (remind-me down or refused) | pending (Add unverified) | open (unattributed or incomplete)
 Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
