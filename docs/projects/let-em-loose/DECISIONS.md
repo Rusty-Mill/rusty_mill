@@ -540,6 +540,8 @@ Precise contracts used by this guide:
 | --- | --- |
 | Accept | 8 (90%) for low and medium stakes; 12 (about 96%) for high stakes and irreversible claims |
 | Drop | -8 (10%) |
+| D385 | #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation) | [stated] 2026-12-07 (596, 708) |
+| D386 | #596 Phase B paired runs: Nano's separate spend authorization under D38, within its ceilings; ADR-0021 admission and no-overage checks still apply at launch | [stated] 2026-12-04 (596) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -3850,3 +3852,29 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_faf2f9eb5ed14272b30a92dfaf72fc90
 **Key.** lel:1382:s5-call-log-key-unavailable
 **Source.** let-em-loose-expert, 2026-12-07, answering the #1382 slice 5 thread on Codex's PR #2130 review. D366, D365, D249; `agentgateway-auth/src/lib.rs` `authenticate`, `bearer`; `agentgateway/src/gateway.rs` `handle`; `agentgateway/src/call_log.rs` `refused`, `tools_called`.
+
+## D385. #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation)
+
+**Decision.** Phase A is closed after runs 1, 2 and 4 (`596-phase-a-result.md`). Run 3 halted before it measured anything.
+1. #708's `min_value` is 800, the value p80 in all three valid runs (D75 Q1, D326). The 1-in-10 control sample below it turns on with it (D75).
+2. The Phase B value policy is frozen as built:
+   - the D307 weights, unchanged: stakes Low 1, Medium 2, High 4; reversible 1, irreversible 2;
+   - the treatment arm runs `--policy value:1` (D324's N);
+   - Q82: ValueDriven keeps its rounds-waited aging (rank = value × (1 + rounds waited)), held in memory per run (D324);
+   - Q86: the gap definitions and first-match order of D346, and the rotation of D347.
+3. Phase B can launch only when all of these hold. First, the holdouts are frozen (D37, #1236). Second, Nano has authorized the spend separately, as D38 requires: the ceilings ($200 in total, $25 per run, a pause to report if the first paired intent costs over $40) are planning limits and authorize no billed provider use. Nano's "OK for Phase B's paired runs" (D386) is that authorization, within those ceilings. Third, every provider a paired run calls passes ADR-0021 admission at launch: no nonzero configured rate, and for subscription CLIs the operator's machine-bound no-overage assertion and the host admission checks. Neither the ceilings, the spend OK nor this freeze bypasses admission or permits enabling credits or overages. Any change to a frozen item needs a new decision from Nano before or during Phase B (D36).
+**Why.** p80 was 800 in every valid run. Only a width-1 shadow ever diverged (run 4: differ 3 of 30 rounds, about 14% of attempts held back), and at width 3 no round ever had more open claims than the width. Freezing everything at once fixes Phase B's pre-registration (D36). Whether that hold-back reaches the 20% token bar (design §4 rule 2) is what Phase B tests.
+**Rejected.** "Close, freeze later" (`min_value` now, with a separate freeze decision for the weights, width, Q82 and Q86). "One more, bigger run" (Phase A stays open for a $0 run with more than 3 claims per round).
+**Tag.** [stated] · remind-me: mem_2a0759034b1b4939ac1d4602d4fe0e0b
+**Key.** lel:596:phase-a-closed-freeze
+**Source.** Nano tapped option a, "Close and freeze all", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5MF2N7mKq4QRtC9SE9CTgGb` ("Close Phase A now and freeze the Phase B value policy?"; consequence: "min_value 800 for #708; weights, value:1 arm, interim aging (Q82) and gap order (Q86) frozen. Phase B waits only on holdouts and launch."). Choice record `cmsg_014AqbZs58L565hMV2pFkCX5DxTC499Hrxa3dcMBEGEaWo` (2026-12-07T06:00:05Z, `chosen_by` Nano's account), #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. Closes Q82, Q86 and Q89. D36, D75, D307, D324, D326, D346, D347, D361, D374, D376.
+
+## D386. #596 Phase B paired runs: Nano's separate spend authorization under D38, within its ceilings; ADR-0021 admission and no-overage checks still apply at launch
+
+**Decision.** Nano authorized the spend for #596's Phase B paired runs. This is the separate spending authorization that D38 requires, within D38's ceilings: $200 in total, a $25 hard cap per run, and a pause to report if the first paired intent costs more than $40. For these runs it lifts D134's "no paid runs" and nothing else. It authorizes no other paid run.
+It does not waive the ADR-0021 runtime gates. Every provider a paired run calls must pass admission at launch: v0 refuses any nonzero configured rate, and a subscription CLI needs the operator's machine-bound no-overage assertion and the host admission checks (`lens check`). The authorization does not permit enabling credits or overages. Phase B also still waits on the frozen holdouts (D37, #1236).
+**Why.** D38's ceilings were planning limits "pending separate spending authorization". The thread had told Nano on 2026-11-30 and 2026-12-04 that Phase B's paid runs needed a fresh OK from him. He then gave it in his own words.
+**Rejected.** Reading Nano's policy-freeze tap (D385) as a spend approval: Codex P1 on PR #2154, comment 4821591804.
+**Tag.** [stated] · remind-me: mem_370e8ea1c30c49b5866ace61596d4b65
+**Key.** lel:596:phase-b-spend-ok
+**Source.** Nano, thread message `cmsg_014AqbZs58L565hMV2pFkCX59sMji24eU6p7ef4bYAuRan` (2026-12-04T20:06:54Z), #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`: "OK for Phase B's paired runs". Earlier agent messages in that thread had said Phase B needed his fresh spend OK: `cmsg_014AqbZs58L565hMV2pFkCX5CDrdzLkLhMgsAiUV9g82Fe` (2026-11-30) and `cmsg_014AqbZs58L565hMV2pFkCX58jh4FYeo8mM7byAh3TYhVu` (2026-12-04). Recorded late, on 2026-12-07, in answer to the Codex finding. D38, D134, ADR-0021 (`crates/apps/rusty_orch/docs/adr/0021-lens-runner-core.md`).

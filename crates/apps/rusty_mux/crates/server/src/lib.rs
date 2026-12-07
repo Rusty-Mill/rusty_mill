@@ -81,6 +81,8 @@ mod terminal;
 mod tls;
 mod udp_ports;
 mod upload;
+#[cfg(target_os = "linux")]
+mod ws;
 
 pub use gitbases::GitBases;
 use std::ffi::{OsStr, OsString};

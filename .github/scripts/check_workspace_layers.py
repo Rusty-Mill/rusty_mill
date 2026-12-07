@@ -15,6 +15,11 @@ LAYER_ORDER = ("foundation", "platform", "libs", "apps", "tools")
 # docs/adr/0003-workspace-layout-by-layer.md, "libs/ subdirectories" table.
 # Only libs/ groups families by theme; the other four layers place a family
 # directly under the layer (see package_family()).
+# Wheelhouse is the app shell: it hosts other apps' tabs (Wheelhouse decision
+# `names`, docs/projects/wheelhouse/DECISIONS.md), so it may depend on any apps
+# family. Nothing else is exempt, and no other app may depend on it by this rule.
+APP_SHELLS = frozenset({"wheelhouse"})
+
 LIBS_THEMES = frozenset({"ai", "async", "homelab", "net", "protocol", "storage", "ui"})
 
 
@@ -95,7 +100,7 @@ def workspace_layer_violations(metadata: dict) -> list[str]:
         edge = f"{caller['name']} ({caller_layer}) -> {target['name']} ({target_layer})"
         if LAYER_ORDER.index(target_layer) > LAYER_ORDER.index(caller_layer):
             violations.append(f"upward dependency: {edge}")
-        if caller_layer == target_layer == "apps":
+        if caller_layer == target_layer == "apps" and caller["name"] not in APP_SHELLS:
             root = metadata["workspace_root"]
             if package_family(caller, root) != package_family(target, root):
                 violations.append(f"cross-family apps dependency: {edge}")
