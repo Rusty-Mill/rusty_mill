@@ -1,12 +1,17 @@
 # Wheelhouse: Portfolio Intelligence tab (design note, #1707)
 
-Design only. No code starts until Nano approves this plan (card #1707 acceptance 5).
+Design only. The #1707 implementation hold stays: no code PR, server launch or live data
+until Nano lifts it explicitly (card #1707 acceptance 5). The plan approval is recorded in
+DECISIONS.md `pi-tab-plan` as reported, not as direct provenance.
 Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
 Intelligence tab" (PT2 to PT7 open; PT1 decided). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
 
-Contracts below were read in `baileyrd/portfolio_intelligence` at `4b9893e` (main,
-2026-12-06): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`, `WORKBENCH.md` and
-`docs/UI-PROPOSAL.md`. Re-check them at slice 0; PI has its own expert and decisions.
+Contracts below were read in `baileyrd/portfolio_intelligence` at `541a9148` (main,
+2026-12-07, after its #112 and #113): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`,
+`WORKBENCH.md`, `docs/UI-PROPOSAL.md` and `docs/handoff/DECISIONS.md` (D127 to D135). Source
+was read only: nothing was built, launched or run against live data. Re-check at slice 0;
+PI has its own expert and decisions. (The first draft of this note read `4b9893e` and was
+out of date; this revision corrects it.)
 
 ## What the tab is
 
@@ -16,21 +21,32 @@ candidates, capabilities and claimed priorities, each with its evidence. PI keep
 discovery, analysis, recommendations and its store. Wheelhouse owns no data (charter),
 reads through PI's existing CLI only (DECISIONS.md read-via-clients), and acts on nothing.
 
-## What PI actually offers (corrects the card's premise)
+## What PI actually offers
 
-The card assumed an approved workbench-v2 bundle "and its loopback server". Checked:
+Shipped source in PI main (merged is not the same as used: no live use is claimed here):
 
-- **The workbench today is a static page**, not a server: `portfolio-cli workbench ...
-  OUTPUT_HTML` writes one self-contained HTML file with a `portfolio-workbench-v1` JSON
-  bundle embedded. The CLI emits only the HTML, not the JSON.
-- **`portfolio-workbench-v2` is approved as a bundle version (D107) but not built.** Card U1
-  may start; U2 to U8 are not approved.
-- **The loopback server (U9) does not exist and is not approved.** D105: "server later".
-- **What does exist as a read contract:** `portfolio-cli agent-query` and `registry-query`
-  (`DATABASE REGISTRY_ID REQUEST_JSON POLICY_JSON [CONFIG_JSON DERIVED_JSON]`), JSON on
-  stdout, exit 0 complete, 2 valid but partial, 1 error. Reads the committed registry only,
-  rechecks the grant on every call, never writes. The workbench bundle is itself just these
-  queries, run and embedded. There is also `mcp-serve` (stdio MCP over the same queries).
+- **The workbench** is `portfolio-cli workbench ... OUTPUT_HTML`, which writes one
+  self-contained HTML page with the `portfolio-workbench-v2` bundle (D107, D129) embedded.
+  The bundle has optional sections: activity, knowledge, proposals, resume, evidence and
+  whatif. **The bundle exists only embedded in that HTML.** No CLI command emits it as
+  standalone JSON, and no standalone JSON contract is approved.
+- **The loopback server** (U9, D127, D131, D134, D135, PR #113) is `portfolio-cli
+  workbench-serve ... PORT`. It serves the same HTML page on `127.0.0.1`, rebuilt per
+  `GET /`; every other path is 404. It requires a per-launch token (32 random bytes, HTTP
+  Basic password) that the server prints once to stderr and never persists or logs. It is a
+  page server, **not a JSON data API**.
+- **Read CLI commands with JSON on stdout** (exit 0 complete, 2 partial, 1 error): `agent-query`
+  and `registry-query` (`DATABASE REGISTRY_ID REQUEST_JSON POLICY_JSON [CONFIG_JSON
+  DERIVED_JSON]`), plus narrower readers `knowledge-read`, `memory-read`, `evidence-read`,
+  `priorities-report` and `resume`, each over its own contract and policy field. They read
+  committed local state, recheck the grant per call and never write. `POLICY_JSON` is now
+  either the legacy array or the `portfolio-read-policy-v2` object (D115, D116). Whether
+  each counts as a published read contract for #1707 acceptance 2 is a slice 0 check.
+  `mcp-serve` (stdio MCP over the agent queries) also exists.
+
+The card assumed an approved workbench-v2 bundle "and its loopback server". Both are now
+shipped source, but neither is a data contract Wheelhouse can read: one is HTML, the other
+serves HTML.
 
 ## Relation to portfolio-workbench
 
@@ -40,17 +56,19 @@ ranking, no dormancy threshold, no similarity logic in Wheelhouse. PI's own page
 follows this ("nothing is ranked or decided in the page"), so the tab inherits its
 contract rather than re-deriving it.
 
-| | A. Run the queries via the CLI, draw natively (decided) | B. Read the workbench-v2 bundle as JSON (target later) | C. Embed the HTML page | D. Embed a loopback server |
+| | A. Run the read CLI queries, draw natively (decided) | B. Read the v2 bundle as standalone JSON (possible later) | C. Embed the generated HTML page | D. Embed `workbench-serve` |
 | --- | --- | --- | --- | --- |
-| Truth | Same queries the workbench embeds | The workbench's own bundle | The workbench | The workbench |
-| PI change needed | None | A JSON-emitting command or flag, needs approval in PI | None | U9 approved and built |
-| New in Wheelhouse | A subprocess adapter and a draw pass | Same adapter, one call | A web view and a file path | A web view, a supervised server |
-| Freshness | Live against the registry, grant rechecked per call | Snapshot, stale until regenerated | Snapshot | Live |
+| Truth | Same queries the bundle is built from | The workbench's own bundle | The workbench | The workbench |
+| PI change needed | None | A standalone JSON command, which needs its own contract and approval in PI | None | None, but it serves HTML only |
+| New in Wheelhouse | A subprocess adapter and a draw pass | The same adapter, one call | A web view and a file path | A web view, a supervised server, and handling its stderr token (PI tells operators not to capture it) |
+| Freshness | Current with PI's registry, grant rechecked per call | Snapshot, stale until regenerated | Snapshot | Rebuilt per page load |
 | Drift risk | Two renderers of one contract; summary plus evidence only | Lowest | None in content | None in content |
 
 **Decided (Nano, 2026-12-07, DECISIONS.md pi-tab-source): A for the first slices, written
-against a `PortfolioSource` port so B replaces the adapter when PI offers the bundle as
-JSON.** C needs a web view for a page that is stale by design. D does not exist.
+against a `PortfolioSource` port so B replaces the adapter if PI ever approves a standalone
+JSON contract for the bundle.** An embedded v2 bundle is not that contract. C needs a web
+view for a page that is stale by design. D needs a web view and a token handoff PI advises
+against.
 
 ## Data it reads
 
@@ -68,9 +86,11 @@ version fails closed, PI D21) and `registry-query` for the entity list:
 | Priorities | `get_portfolio_priorities` | Claimed objectives only; empty until claims exist |
 | Activity, dormancy | `get_activity_candidates{project?}` | Needs `CONFIG_JSON` and a `DERIVED_JSON` from PI's `derive`; read only |
 
-Not in the first slices: scoring, what-if and the priority report (PI has no CLI or query
-for them, UI-PROPOSAL row 15), the evidence store (row 18), knowledge, proposals and
-resume views. They follow PI's own order (U2 to U8) once PI exposes them.
+Not in the first slices: what-if and the priority report (`priorities-report`), the
+evidence store (`evidence-read`), knowledge and memory (`knowledge-read`, `memory-read`),
+proposals and resume (`resume`). Each now has a PI command, but each needs its own policy
+field or input file (`evidence_scopes`, `knowledge_scopes`, `handoff_repositories`, a saved
+priorities input) and its own slice 0 contract check. Add them one at a time after slice 4.
 
 ### Evidence and wording come from PI
 
@@ -167,11 +187,11 @@ a recommendation stays in PI or the board. The paused city view is out of scope.
 | Slice | What | Gate |
 | --- | --- | --- |
 | 0 | Re-check the contracts with `portfolio-intelligence-expert` and confirm that a Wheelhouse subprocess call to `portfolio-cli` counts as a published read contract or CLI (acceptance 2). Link #1014. | Expert confirms |
-| 1 | `View` model and `PortfolioSource` fake, with tests: happy, empty, error, partial (exit 2), stale, unconfigured, wrong schema version, hidden item, missing evidence, fixed wording. First code slice (acceptance 4). | Nano approves this plan |
+| 1 | `View` model and `PortfolioSource` fake, with tests: happy, empty, error, partial (exit 2), stale, unconfigured, wrong schema version, hidden item, missing evidence, fixed wording. First code slice (acceptance 4). | Nano lifts the #1707 implementation hold |
 | 2 | CLI adapter: fixed argv, timeout, size cap; parse failures surface as `Failed`. Fixture outputs copied from PI's `contracts/v2/examples`. | After 1 |
 | 3 | Draw pass and tab registration through the #1705 seam; refresh key; `[portfolio]` config. | After #1705 merges |
 | 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail, dormancy chip as the tab badge. | After 3 |
-| 5 | Swap in the bundle adapter (B) if PI ships JSON output; later PI views (knowledge, proposals) only as PI exposes them. | PI approves its side |
+| 5 | Further PI views one reader at a time (resume, evidence, what-if, knowledge, proposals). A bundle adapter (B) only if PI approves a standalone JSON contract. | Slice 0 check per reader; PI approves its side |
 
 One card, one PR; docs and code never share a PR.
 
