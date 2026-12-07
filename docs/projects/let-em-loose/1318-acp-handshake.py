@@ -5,8 +5,10 @@ and `session/new`. It never sends `session/prompt`, so no model is asked.
 
 Run inside a delegated user scope (1318-toy-run.sh does it):
   systemd-run --user --scope -p Delegate=yes python3 -I 1318-acp-handshake.py \
-      LEL_JAIL GATEWAY WORKDIR [READ_ROOT]...
+      LEL_JAIL GATEWAY MODEL WORKDIR [READ_ROOT]...
 GATEWAY is the gateway's literal ip:port, as orch's `--gateway` (#1412 S4).
+MODEL is the config's claude-cli model; the session's settings.json names it, as
+orch writes it, and `session/new` must report it as the current model.
 First, in the same jail, it checks the jail's network (D322 item 6): a literal
 outside address is unreachable, and the in-jail gateway port answers an
 unauthenticated POST with 401, refused before the login is used, so no model
@@ -125,11 +127,13 @@ def net_check(jail: str, gateway: str, work: str, own: str, wt: str, cfg: str, e
                          f"unreachable and gateway 401")
 
 
-def claude_config(work: str) -> str:
+def claude_config(work: str, model: str) -> str:
     """The session's own CLAUDE_CONFIG_DIR, as orch makes it (`builder/live.rs`
-    `claude_config`, #1412 S4): empty, with no login in it."""
+    `claude_config` and `write_settings`): no login, only the model setting."""
     cfg = os.path.join(work, "claude")
     os.mkdir(cfg, 0o700)
+    with open(os.path.join(cfg, "settings.json"), "w") as f:
+        json.dump({"model": model}, f)
     return cfg
 
 
@@ -178,12 +182,12 @@ def call(sock: socket.socket, mid: int, method: str, params: dict, buf: bytearra
 
 
 def main() -> None:
-    jail, gateway, work, extra = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+    jail, gateway, model, work, extra = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
     wt, status, spec_path, err_path = (os.path.join(work, n) for n in ("wt", "status", "jail.json", "stderr"))
     os.makedirs(wt, exist_ok=True)
     own = own_cgroup()
     delegate_memory(own)
-    cfg = claude_config(work)
+    cfg = claude_config(work, model)
     try:
         net_check(jail, gateway, work, own, wt, cfg, extra)
     except BaseException:
@@ -219,6 +223,12 @@ def main() -> None:
         if not new.get("sessionId"):
             raise SystemExit("STOP: session/new answered no sessionId")
         print("session/new: sessionId", new["sessionId"])
+        # The 2026-12-07 runs: the adapter ignored ANTHROPIC_MODEL and chose its own
+        # first model, which 404'd. The session must start on the configured one.
+        current = (new.get("models") or {}).get("currentModelId") or ""
+        print("session/new: currentModelId", current or "(none reported)")
+        if model not in current:
+            raise SystemExit(f"STOP: the session's model is {current or 'unreported'!r}, not {model!r}")
         # A clean pass: the agent is still up and its stderr has no abort (the 2026-11-30
         # pass answered both calls, then V8 aborted on wasm in the background).
         time.sleep(CLEAN_WAIT)
