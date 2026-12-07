@@ -588,6 +588,12 @@ pub fn welcomed(message: Message) -> Result<Welcomed, String> {
     }
 }
 
+/// Decodes standard base64 (a blob-read page); `Err` on malformed input.
+pub fn decode_base64(text: &str) -> std::io::Result<Vec<u8>> {
+    rusty_base64::decode_standard(text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BACKOFF, backoff};
@@ -602,9 +608,4 @@ mod tests {
         assert_eq!(backoff(5), BACKOFF);
         assert_eq!(backoff(40), BACKOFF, "no overflow");
     }
-}
-
-/// Decodes standard base64 (a blob-read page); `Err` on malformed input.
-pub fn decode_base64(text: &str) -> Result<Vec<u8>, ()> {
-    rusty_base64::decode_standard(text).map_err(|_| ())
 }

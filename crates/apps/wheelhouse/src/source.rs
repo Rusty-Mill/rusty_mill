@@ -2784,7 +2784,9 @@ fn decode_image(bytes: &[u8]) -> Result<(usize, usize, Vec<Option<u32>>), String
     let n = pixels.ok_or("a bad size")?;
     let rgba = bytes.get(8..8 + n * 4).ok_or("the image is short")?;
     let pixels = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             (p[3] != 0).then(|| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
         })
