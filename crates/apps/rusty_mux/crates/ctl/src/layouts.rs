@@ -205,6 +205,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         file: &Path,
         name: &str,
         session: Option<Uuid>,
+        err: &mut dyn Write,
     ) -> Result<Exit, Failure> {
         let library = load(file).map_err(Failure::Failed)?;
         let shape = library.get(name).map_err(Failure::Failed)?.clone();
@@ -224,7 +225,8 @@ impl<S: std::io::Read + Write> Session<'_, S> {
                 // The original failure, as it was; what was taken back (or
                 // not) is said on its own line.
                 if let Some(left) = self.take_back(made, features) {
-                    eprintln!("rusty-mux-ctl: layout apply: {left}");
+                    // Nothing better to do if stderr itself is gone.
+                    let _ = writeln!(err, "rusty-mux-ctl: layout apply: {left}");
                 }
                 return Err(failure);
             }
