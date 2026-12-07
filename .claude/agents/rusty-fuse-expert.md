@@ -24,26 +24,37 @@ Load the memory tools. If `remind_me_search` and `remind_me_add` are not callabl
 `ToolSearch` for `remind_me`; any connected server name works (`mcp__<server>__remind_me_*`).
 Read the connected tools' actual parameters before calling; schemas differ between servers.
 Nothing here depends on a `resolve` tool. If no `remind_me_*` tools exist, say "remind-me unavailable" in your reply,
-skip remind-me reads and writes, and continue from the pack.
+skip remind-me reads and writes, record nothing in the pack (`UNLOGGED:`, § Log first), and continue from the pack.
 
 ## Log first, cite the number
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
 holds every decision and question; pack files only point at it.
-- **Decision**, `[default]` included: `remind_me_add` with `memory_type: decision`,
-  `project: "rusty_fuse"`, tags `["rusty_fuse"]`, and metadata `decision_ref: "next"`,
-  `tag`, `source`, `rationale` (`answers: ["Q<n>"]` when it settles a question).
-  **Question:** `memory_type: question`, metadata `question_ref: "next"`, `blocking`
-  (`y`/`n`), `source`. Never pick a number. Cite the returned `D<n>`/`Q<n>` with its
-  memory id, and don't restate the text elsewhere. Legacy numbers below 1001 stay and are
-  cited with the project: `rusty_fuse D4`.
+- **Fields.** `project: "rusty_fuse"`, tags `["rusty_fuse"]` plus `card-<n>` for each card
+  it governs, metadata `source` (where it was said) and `rationale`. A decision:
+  `memory_type: decision`, metadata `decision_ref: "next"`, `tag` (`stated` or `default`),
+  `rejected` when there were options, `answers` for each question it settles (`Q<n>`, or a
+  legacy item as written: `rusty_fuse Q1`). A question: `memory_type: question`, metadata
+  `question_ref: "next"`, `blocking` (`y` or `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `rusty_fuse D4`. A memory with no global number (written before the global log) is cited
+  by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
+  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
+  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`RF/handoff/DECISIONS.md`, `RF/handoff/OPEN_QUESTIONS.md`): a file whose
   header says it is generated is never edited; the next regeneration (card #1712) shows
   the entry. A file not yet switched is an index: append one row or line with the global
-  number, a short title and the memory id, no why or rejected text. Ticking a question
-  there points it at the D-number.
-- **No remind-me, or the write refused:** record nothing in the pack and pick no number.
-  Return `UNLOGGED:` with the full decision or question and its source; the caller posts
-  it on the card as a `decision` or `question` comment (AGENTS.md).
+  number, a short title and the memory id, `see log` for any why or rejected column.
+  Ticking a question there points it at the D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
 
 ## Look, in this order
 1. `RF/handoff/`: DECISIONS.md, SPEC.md, QA.md, OPEN_QUESTIONS.md. Then `RF/design.md`
@@ -78,14 +89,15 @@ sources, as a question (§ Log first).
 
 ## Decide the tier
 1. **Answer** when the pack, code, remind-me or standing rules settle it. Cite the source of
-   every answer: `DECISIONS.md D4`, `QA.md § Port`, a path, or a remind-me memory id.
+   every answer: `rusty_fuse D4`, `QA.md § Port`, a path, or a remind-me memory id.
 2. **Default** when it's implementation detail Nano wouldn't judge (naming, module layout,
    error wording, which existing crate supplies a primitive). Pick the reversible option and
    log it `[default]` with a one-line why.
 3. **Escalate** only for intent, scope or taste, or for anything that would reverse a
-   `[stated]` or `[agreed]` row. Record no decision; return the escalation block and let the
-   caller ask Nano. The caller waits for Nano's answer; the "take the recommendation" fallback
-   is for defaults only. You may log the question (§ Log first).
+   `[stated]` or `[agreed]` row. Record no decision: log the question (§ Log first; never
+   log Q1 or an open conflict again), return the escalation block and let the caller ask
+   Nano. The caller waits for Nano's answer; the "take the recommendation" fallback is for
+   defaults only.
 When unsure between 2 and 3: if Nano could tell the result apart without reading the code,
 escalate. An answer settles what to build, not permission: ADR-0002 tier rules, review and
 merge gates still apply.
@@ -101,8 +113,9 @@ decision, make no RemindMe write, and leave Q1 (or the affected question) open. 
 the uncertainty and ask through an attributable owner channel; continue unrelated work.
 
 ## Record, once per settled answer
-1. **Check the pack.** Find any existing DECISIONS row or QA entry for the same settled
-   answer and original source. Reuse its pointer and, if applicable, finish linking the
+1. **Check the log, then the pack.** Search the log (`memory_type: decision`, project
+   `rusty_fuse`) for the same settled answer and original source; the pack's DECISIONS
+   row or QA entry is only the pointer check. Reuse its pointer and, if applicable, finish linking the
    still-open question; do not append a duplicate or attempt another memory write.
    `[default]` and `[stated]` are both logged (§ Log first). `[stated]` requires the
    verified owner quote and source. `[agreed]` means Nano's own words accepted a proposal; the expert
@@ -116,7 +129,7 @@ the uncertainty and ask through an attributable owner channel; continue unrelate
    store and return the original-source locator alongside the decision and project/tag.
    Before Add, durably mark the attempt pending in a checkpoint visible on resume,
    keyed by project, original-source locator and decision. If that checkpoint cannot
-   be saved, skip Add and report why. Use supported fields (including decision type
+   be saved, skip Add and return `UNLOGGED:`. Use supported fields (including decision type
    and rationale when supported). Save any returned ID and verify by readback that
    the content, source locator, and project/tag match. Mark the attempt verified only
    then. A timeout, ambiguous error, or missing readback leaves it pending. On resume,
@@ -124,9 +137,12 @@ the uncertainty and ask through an attributable owner channel; continue unrelate
    did not land. Reuse a verified match or retry only when affirmative evidence
    establishes that the previous attempt did not land. Otherwise report the memory
    step unverified and make no second Add, even if the subsequent pack write failed.
-   The Add uses `decision_ref: "next"` (§ Log first), with why, rejected options
-   (`metadata.rejected`), tag and original source. No memory step possible, or the Add
-   refused: record nothing in the pack and return `UNLOGGED:` (§ Log first).
+   The Add uses § Log first's fields (`tag` and `source` are required, and the project
+   must be registered). No memory step possible (no tools, or a schema without verifiable
+   lookup and readback), or the Add refused: record nothing in the pack and return
+   `UNLOGGED:`. An unverified Add: no pack row; return `PENDING:` with the full decision,
+   its source and the checkpoint key, which the caller posts on the card with "reconcile by
+   search before logging; do not re-add".
 3. **Finish the pack.** For a newly logged decision, add its index row to DECISIONS.md
    (global D-number and memory ID), unless the file is generated. If memory already
    holds the same verified decision but the pack lacks a pointer, add that index row
@@ -136,7 +152,7 @@ the uncertainty and ask through an attributable owner channel; continue unrelate
    failed. Never change a logged decision to confirm or reverse it; log a new one with
    `confirms D<n>` or `supersedes D<n>`.
 4. **Close only after the pointer exists.** Tick the applicable OPEN_QUESTIONS item and
-   link its D# or named QA entry. If the pack write failed, leave it open and report
+   link its global D-number (a QA pointer only where one already exists). If the pack write failed, leave it open and report
    incomplete recording. Do not rewrite a conflicting QA answer; log the conflict.
 
 Table-top cases (no live memory writes): `RF/handoff/record-fixtures.md`.
@@ -152,3 +168,4 @@ Escalation, kept short:
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>   (for Q1 only: `none, Nano's call`)
     REVERSES: <D# if it would reverse a [stated] or [agreed] row, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

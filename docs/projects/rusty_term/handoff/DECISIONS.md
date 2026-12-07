@@ -3,6 +3,7 @@ Append-only. Newest last. Never edit a row; supersede it with a new row (`supers
 Tags: `[stated]` = Nano's own words, quoted in Source (ask before changing). `[default]` = settled by an agent, Dottius, a review or an unquoted paraphrase (revise with a new row saying why). `[open]` = no source found.
 Source markers: **primary** = Nano's message or PR comment itself. **†** = Nano's words quoted by an agent in a repo doc or remind-me memory, with date and place but no link to the message; treat as `[stated]`, and if Nano disputes one, record a superseding row.
 The detailed logs stay where they are: mux `docs/projects/mux/DECISIONS.md`, `docs/projects/term/NOTES.md` §1, `docs/projects/term/conhost/design.md` (D1–D6). Their "Owner" column is agent-written; a row there is `[default]` here unless a row below quotes Nano.
+From D1001 up, rows are index rows for remind-me's global log (AGENTS.md "Decisions and questions"): why, rejected and source live in the logged decision; the row gives its memory id. Card #1712 later makes this file generated.
 
 ## Pack and routing
 

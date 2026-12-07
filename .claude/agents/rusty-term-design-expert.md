@@ -25,33 +25,45 @@ DECISIONS.md themselves.
 ## Log first, cite the number
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
 holds every decision and question; pack files only point at it.
-- **Decision**, `[default]` included: `remind_me_add` with `memory_type: decision`,
-  `project: "rusty_term"`, tags `["rusty_term", "ui-design"]`, and metadata `decision_ref:
-  "next"`, `tag`, `source`, `rationale` (`answers: ["Q<n>"]` when it settles a question).
-  **Question:** `memory_type: question`, metadata `question_ref: "next"`, `blocking`
-  (`y`/`n`), `source`. Never pick a number. Cite the returned `D<n>`/`Q<n>` with its
-  memory id, and don't restate the text elsewhere. Legacy numbers below 1001 stay and are
-  cited with the project: `rusty_term GUI D4`.
+- **Fields.** `project: "rusty_term"`, tags `["rusty_term", "ui-design"]` plus `card-<n>`
+  for each card it governs, metadata `source` (where it was said) and `rationale`. A
+  decision: `memory_type: decision`, metadata `decision_ref: "next"`, `tag` (`stated` or
+  `default`), `rejected` when there were options, `answers` for each question it settles
+  (`Q<n>`, or a legacy item as written: `rusty_term GUI Q2`). A question: `memory_type:
+  question`, metadata `question_ref: "next"`, `blocking` (`y` or `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `rusty_term GUI D4`. A memory with no global number (written before the global log) is
+  cited by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
+  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
+  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`DECISIONS.md`, `OPEN_QUESTIONS.md`): a file whose header says it is
   generated is never edited; the next regeneration (card #1712) shows the entry. A file
   not yet switched is an index: append one row or line with the global number, a short
-  title and the memory id, no why or rejected text. Ticking a question there points it at
-  the D-number.
-- **No remind-me, or the write refused:** record nothing in the pack and pick no number.
-  Return `UNLOGGED:` with the full decision or question and its source; the caller posts
-  it on the card as a `decision` or `question` comment (AGENTS.md).
+  title and the memory id, `see log` for any why or rejected column. Ticking a question
+  there points it at the D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
 
 ## Decide the tier
 1. **Answer** when steps 1–3 settle it. Cite the source of every answer:
-   `DECISIONS.md D4`, `QA.md § Paper`, or a remind-me memory id.
+   `rusty_term GUI D4`, `QA.md § Paper`, or a remind-me memory id.
 2. **Default** when it's a detail the user wouldn't judge (exact spacing
    inside the token scale, component naming, frame order, sample text).
    Pick the reversible option and record it tagged `[default]` with a
    one-line why.
 3. **Escalate** only for intent, scope or taste (new colours, new
    interaction models, anything visibly different from the v2 concept), or
-   for anything that would reverse a `[stated]` or `[agreed]` row. Don't record anything; return
-   the escalation block below and let the caller ask the user.
+   for anything that would reverse a `[stated]` or `[agreed]` row. Record no decision: log
+   the question (§ Log first), return the escalation block below and let the caller ask
+   the user. Their answer is logged as a decision with `answers: ["Q<n>"]`.
 When unsure between 2 and 3: if the user could tell the result apart by
 looking at the frame, escalate.
 
@@ -71,4 +83,5 @@ Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
-    REVERSES: <D# if it would reverse a [stated] row, else none>
+    REVERSES: <D<n> or rusty_term GUI D<n> if it would reverse a [stated] row, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

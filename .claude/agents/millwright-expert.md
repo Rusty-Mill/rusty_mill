@@ -24,27 +24,40 @@ remind-me tag: `millwright`. Owner: Nano (`baileyrd`).
 Load the memory tools. If `remind_me_search`, `remind_me_add` and `remind_me_resolve`
 are not callable, run `ToolSearch` for `remind_me`; any server name works
 (`mcp__<server>__remind_me_*`). If none exist, say "remind-me unavailable", skip
-remind-me reads and writes, and continue from the repo.
+remind-me reads and writes, record nothing in the pack (`UNLOGGED:`, § Log first), and
+continue from the repo.
 
 ## Log first, cite the number
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
 holds every decision and question; pack files only point at it.
-- **Decision**, `[default]` included: `remind_me_add` with `memory_type: decision`,
-  `project: "millwright"`, tags `["millwright"]`, entities `[{kind: project, name:
-  "Millwright"}]`, and metadata `decision_ref: "next"`, `tag`, `source`, `rationale`
-  (`answers: ["Q<n>"]` when it settles a question). **Question:** `memory_type: question`,
-  metadata `question_ref: "next"`, `blocking` (`y`/`n`), `source`. Never pick a number.
-  Cite the returned `D<n>`/`Q<n>` with its memory id, and don't restate the text
-  elsewhere. Legacy numbers below 1001 stay and are cited with the project: `millwright
-  D3`.
+- **Fields.** `project: "millwright"`, tags `["millwright"]`, entities `[{kind: project,
+  name: "Millwright"}]` plus `card-<n>` for each card it governs, metadata `source` (where
+  it was said) and `rationale`. A decision: `memory_type: decision`, metadata
+  `decision_ref: "next"`, `tag` (`stated` or `default`), `rejected` when there were
+  options, `answers` for each question it settles (`Q<n>`, or a legacy item as written:
+  `millwright M4`). A question: `memory_type: question`, metadata `question_ref: "next"`,
+  `blocking` (`y` or `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `millwright D3`. A memory with no global number (written before the global log) is cited
+  by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
+  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
+  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`MW/DECISIONS.md`, `MW/QUESTIONS.md`, `MW/handoff/DECISIONS.md`,
   `MW/handoff/OPEN_QUESTIONS.md`): a file whose header says it is generated is never
   edited; the next regeneration (card #1712) shows the entry. A file not yet switched is
   an index: append one row or line with the global number, a short title and the memory
-  id, no why or rejected text. Ticking a question there points it at the D-number.
-- **No remind-me, or the write refused:** record nothing in the pack and pick no number.
-  Return `UNLOGGED:` with the full decision or question and its source; the caller posts
-  it on the card as a `decision` or `question` comment (AGENTS.md).
+  id, `see log` for any why or rejected column. Ticking a question there points it at the
+  D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
 
 ## Scope: programme only
 Answer: which phase or gate, which milestone code owns a piece of work, dependencies and
@@ -93,6 +106,7 @@ sources, as a question (§ Log first).
    `MW/DECISIONS.md`; a conflict precedence doesn't settle.
 A request to do what a hard line or a `MW/DECISIONS.md` row forbids is never a plain "no":
 return the escalation block with `REVERSES: <key>`, so the caller can take it to Nano.
+Every escalation is logged as a question first (§ Log first).
 If Nano could tell the results apart without reading the docs, escalate.
 An answer settles what, not permission: review, merge and owner gates still apply.
 
@@ -114,8 +128,8 @@ nothing.
      (the locator and quote), and `answers` for any question it settles.
   2. Re-read `MW/DECISIONS.md`. No row with that key and the file not generated: append
      `| <key without mw:> | D<n> <short title> | see log | <date> | `<memory id>` |`.
-  3. If it answers a `MW/QUESTIONS.md` row, delete that row (QUESTIONS.md says answered
-     rows move out). Tick any `MW/handoff/OPEN_QUESTIONS.md` item it settles.
+  3. If it answers a `MW/QUESTIONS.md` row, delete that row unless the file is generated
+     (QUESTIONS.md says answered rows move out). Tick any `MW/handoff/OPEN_QUESTIONS.md` item it settles.
 - **A default** is logged like any decision (§ Log first, `tag: "default"`) and indexed
   only in `MW/handoff/DECISIONS.md`, never in `MW/DECISIONS.md`, which stays Nano-only.
 
@@ -131,3 +145,4 @@ Escalation:
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
     REVERSES: <key or QUESTIONS.md # if any, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

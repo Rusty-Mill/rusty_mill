@@ -24,28 +24,40 @@ Pack root: `docs/projects/rusty_term/handoff/` (below, `PACK/`).
 Load the memory tools. If `remind_me_search`, `remind_me_add` and
 `remind_me_resolve` are not callable, run `ToolSearch` for `remind_me`; any
 connected server name works (`mcp__<server>__remind_me_*`). If none exist, say
-"remind-me unavailable" in your reply, skip remind-me reads and writes, and
-continue from the pack.
+"remind-me unavailable" in your reply, skip remind-me reads and writes,
+record nothing in the pack (`UNLOGGED:`, § Log first), and continue from the pack.
 
 ## Log first, cite the number
 AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
 holds every decision and question; pack files only point at it.
-- **Decision**, `[default]` included: `remind_me_add` with `memory_type: decision`,
-  `project: "rusty_term"`, tags `["rusty_term"]` plus `rusty_mux` or `rusty_conhost` as
-  fits, entities `[{kind: project, name: rusty_term}]`, and metadata `decision_ref:
-  "next"`, `tag`, `source`, `rationale` (`answers: ["Q<n>"]` when it settles a question).
-  **Question:** `memory_type: question`, metadata `question_ref: "next"`, `blocking`
-  (`y`/`n`), `source`. Never pick a number. Cite the returned `D<n>`/`Q<n>` with its
-  memory id, and don't restate the text elsewhere. Legacy numbers below 1001 stay and are
-  cited with the project: `rusty_term D44`.
+- **Fields.** `project: "rusty_term"`, tags `["rusty_term"]` plus `rusty_mux` or
+  `rusty_conhost` as fits (never `ui-design`), entities `[{kind: project, name:
+  rusty_term}]` plus `card-<n>` for each card it governs, metadata `source` (where it was
+  said) and `rationale`. A decision: `memory_type: decision`, metadata `decision_ref:
+  "next"`, `tag` (`stated` or `default`), `rejected` when there were options, `answers`
+  for each question it settles (`Q<n>`, or a legacy item as written: `rusty_term Q3`). A
+  question: `memory_type: question`, metadata `question_ref: "next"`, `blocking` (`y` or
+  `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `rusty_term D44`. A memory with no global number (written before the global log) is
+  cited by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
+  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
+  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`PACK/DECISIONS.md`, `PACK/OPEN_QUESTIONS.md`): a file whose header says
   it is generated is never edited; the next regeneration (card #1712) shows the entry. A
   file not yet switched is an index: append one row or line with the global number, a
-  short title and the memory id, no why or rejected text. Ticking a question there points
-  it at the D-number.
-- **No remind-me, or the write refused:** record nothing in the pack and pick no number.
-  Return `UNLOGGED:` with the full decision or question and its source; the caller posts
-  it on the card as a `decision` or `question` comment (AGENTS.md).
+  short title and the memory id, `see log` for any why or rejected column. Ticking a
+  question there points it at the D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
 
 ## Route first
 GUI **design** (look, layout, visual states, taste) belongs to
@@ -82,7 +94,7 @@ unverified.
 
 ## Decide the tier
 1. **Answer** when the sources settle it. Cite every answer:
-   `DECISIONS.md D44`, `design.md §5.10 V9`, `mux DECISIONS 2026-10-30`, a code
+   `rusty_term D44`, `design.md §5.10 V9`, `mux DECISIONS 2026-10-30`, a code
    path with line, or a remind-me id.
 2. **Default** for implementation detail Nano wouldn't judge: names, module
    layout, error wording, test fixtures, a choice inside an approved row and
@@ -96,7 +108,8 @@ unverified.
      `rusty_tls` changes, writes outside the repo (agent settings, `~/.ssh`,
      remote hosts), anything security-relevant;
    - a conflict the precedence rule doesn't settle.
-   Record nothing for an escalation; return the block below.
+   Record no decision for an escalation: log the question (§ Log first) and return
+   the block below.
 When unsure between 2 and 3: if Nano could tell the results apart without
 reading the code, escalate. If nothing sources an answer and it isn't
 implementation detail, don't guess: escalate if it blocks, otherwise log it as a
@@ -114,7 +127,11 @@ Skip this when a DECISIONS.md row or a logged decision already answers it. Other
   thread message and time, or card comment; a PR comment or remind-me id only as a
   pointer to one of those); quote them in `source`. Without a locator, record nothing and
   ask for it. Never change a logged decision; log a new one that supersedes it.
-- `PACK/DECISIONS.md`: the index row in the matching section, unless the file is generated.
+- `PACK/DECISIONS.md`: the index row in the matching section, unless the file is generated:
+  `| D1004 | <short title> | see log | see log | [tag] | mem_… |`.
+- mux `DECISIONS.md`, `NOTES.md` and `design.md` stay source logs until #1712, not pack
+  files: you don't write them. A new row there (D37's *Proposed* row, written by whoever
+  writes the code) cites the global D-number.
 - `PACK/OPEN_QUESTIONS.md`: tick the item if it was listed and point it at the D-number.
 - `PACK/QA.md`: add the question and answer when it was answered from sources
   rather than by a new decision.
@@ -129,4 +146,5 @@ Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
-    REVERSES: <D# if it would reverse a [stated] row, else none>
+    REVERSES: <rusty_term D<n> or D<n> if it would reverse a [stated] row, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED
