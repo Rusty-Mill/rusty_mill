@@ -13,14 +13,14 @@ Already in `rusty_term`: `theme` presets and `theme_auto/dark/light`, `minimum_c
 | T3 (#1536) | Contrast audit: `minimum_contrast` on CPU and GPU, chrome exempt (D76). Settings row moves to T5 | no | CPU + GPU | nothing |
 | T4a (#1537) | Fonts: fallback chain (list), weight, line height, letter spacing; cell-metric check on both paths | no | CPU + GPU | nothing |
 | T4b (#1538) | Font settings rows on the Terminal page (D30) | yes | CPU + GPU | T4a, frames |
-| T5a (#1539) | Frames: theme picker with preview, light/dark pairing, contrast row | yes (Paper) | n/a | Nano's machine |
+| T5a (#1539) | Frames: theme picker with preview, light/dark pairing, contrast row | yes (artifact canvas, D121) | n/a | nothing |
 | T5b (#1540) | Theme settings UI built from T5a | yes | CPU + GPU | T1, T3, T5a |
 | T6 (#1541) | Materials: opacity plus blur, visible fallback. Scope per Q75 | yes | GPU only, OS-dependent | T5b, frames |
 | T7 (#1542) | Custom post-process shaders, WGSL, safe failure to unshaded | minimal | GPU only | Nano's answer to Q76 |
 
 ## Build order
 
-T1, with T3 and T4a beside it, then T2 and T4b, then T5a and T5b, then T6, then T7 if shipped. Safe to run in parallel now: T1, T3, T4a; T2 once the T1 schema merges. Frames for T5 and T6 are one Paper session.
+T1, with T3 and T4a beside it, then T2 and T4b, then T5a and T5b, then T6, then T7 if shipped. Safe to run in parallel now: T1, T3, T4a; T2 once the T1 schema merges. Frames for T5 and T6 are one canvas session (gui-design D121-D125).
 
 ## Gates
 

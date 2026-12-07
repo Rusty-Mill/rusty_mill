@@ -12,12 +12,28 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   pick a default from, and its built-in one was not found. A config without
   exactly one `claude-cli` provider with a `model` is refused before anything
   starts.
+
+## Alien hunts reach high-value reversible claims
+**2026-12-07**
+
+- With `--alien`, reversible claims whose #596 value is at least 800 are
+  hunted too, plus one in ten below that as a control. Irreversible claims
+  are hunted as before.
+
+## Builders read INTENT.md and the claim's dependencies
+**2026-12-07**
+
+- A builder's prompt now tells it to read `INTENT.md` first when the worktree
+  has one, and lists the texts of the claims its claim depends on. Before, it
+  had only the claim text, so it had to guess the rules.
+
 ## `builder sessions` accepts the gateway's state
 **2026-12-07**
 
 - `rusty_orch builder sessions` no longer fails on a builder orch state that
   holds only the gateway's revoked list (`tokens/`) and no store yet. It
   prints nothing, as it already did for an empty directory.
+
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 

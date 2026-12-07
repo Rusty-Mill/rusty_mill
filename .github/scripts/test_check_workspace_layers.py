@@ -68,6 +68,16 @@ class WorkspaceLayerTests(unittest.TestCase):
             "cross-family apps dependency: cli (apps) -> core (apps)"
         ])
 
+    def test_app_shell_may_depend_on_other_families_but_not_the_reverse(self) -> None:
+        md = metadata([("wheelhouse", "apps", "wheelhouse"),
+                       ("core", "apps", "two")], [("wheelhouse", "core")])
+        self.assertEqual(workspace_layer_violations(md), [])
+        md = metadata([("wheelhouse", "apps", "wheelhouse"),
+                       ("core", "apps", "two")], [("core", "wheelhouse")])
+        self.assertEqual(workspace_layer_violations(md), [
+            "cross-family apps dependency: core (apps) -> wheelhouse (apps)"
+        ])
+
     def test_rusty_boot_to_rush_is_exempt(self) -> None:
         md = metadata([("rusty_boot", "tools", "rusty_boot"),
                        ("rush", "apps", "rush")], [("rusty_boot", "rush")])
