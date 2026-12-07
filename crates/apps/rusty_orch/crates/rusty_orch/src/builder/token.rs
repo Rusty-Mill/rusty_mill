@@ -158,7 +158,7 @@ pub fn mint_for(
 /// the worktree.
 pub fn path(state: &Path, claim: &str, n: u32) -> PathBuf {
     state
-        .join("tokens")
+        .join(super::TOKENS_DIR)
         .join(claim)
         .join(n.to_string())
         .join("token")

@@ -354,6 +354,28 @@ fn an_empty_state_dir_reads_as_no_sessions_and_stays_empty() {
 }
 
 #[test]
+fn a_state_dir_with_only_tokens_reads_as_no_sessions_and_stays_unchanged() {
+    // The gateway's revoked list is there before any store (D362 item 9).
+    let r = Reader::new("tokens-only");
+    std::fs::create_dir(r.o.state.join(super::TOKENS_DIR)).expect("tokens dir");
+    std::fs::write(r.o.state.join(super::TOKENS_DIR).join("revoked.jsonl"), "").expect("list");
+    assert_eq!(sessions(&r.o), Ok(String::new()));
+    let names: Vec<_> = std::fs::read_dir(&r.o.state)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, [super::TOKENS_DIR], "no lock or table was made");
+}
+
+#[test]
+fn a_partial_store_beside_tokens_is_still_refused() {
+    let r = Reader::new("tokens-and-partial");
+    std::fs::create_dir(r.o.state.join(super::TOKENS_DIR)).expect("tokens dir");
+    std::fs::write(r.o.state.join("stray"), "").expect("stray");
+    assert!(sessions(&r.o).is_err());
+}
+
+#[test]
 fn a_missing_state_dir_is_refused_not_created() {
     let r = Reader::new("missing");
     let o = SessionsOptions {
