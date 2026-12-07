@@ -51,6 +51,8 @@ pub enum Command {
     Hosts(HostsCommand),
     /// Makes, replaces or removes an access token of the TLS listener (#506).
     Token(TokenCommand),
+    /// Saves, applies, lists, shows or deletes named layouts (C65).
+    Layout(LayoutCommand),
     /// Pairs a device by QR code, or lists or revokes pairings (C57).
     Pair(PairCommand),
     /// `hosts pull` or `hosts push`: merges saved hosts between this
@@ -442,6 +444,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             _ => hosts(rest).map(Command::Hosts),
         },
         "token" => token(rest).map(Command::Token),
+        "layout" => layout(rest).map(Command::Layout),
         "pair" => pair::parse(rest, false).map(Command::Pair),
         "paired" => pair::parse(rest, true).map(Command::Pair),
         "ssh" => ssh(rest).map(Command::Ssh),
@@ -792,6 +795,63 @@ pub enum HostsCommand {
         name: String,
         addr: String,
     },
+}
+
+/// `layout list | show NAME | delete NAME | save NAME [--window ID] |
+/// apply NAME [--session ID]` (C65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutCommand {
+    List,
+    Show(String),
+    Delete(String),
+    /// The shape of `window`, under `name`.
+    Save {
+        name: String,
+        window: Option<Uuid>,
+    },
+    /// A new window built from `name`, in `session`.
+    Apply {
+        name: String,
+        session: Option<Uuid>,
+    },
+}
+
+const LAYOUT_USAGE: &str = "usage: layout list | layout show NAME | layout delete NAME | \
+     layout save NAME [--window ID] | layout apply NAME [--session ID]";
+
+fn layout(args: &[String]) -> Result<LayoutCommand, String> {
+    let id = |flag: &str, text: &str| {
+        text.parse::<Uuid>()
+            .map_err(|_| format!("layout: --{flag} wants an id, got `{text}`"))
+    };
+    match args {
+        [verb] if verb == "list" => Ok(LayoutCommand::List),
+        [verb, name] if verb == "show" => Ok(LayoutCommand::Show(name.clone())),
+        [verb, name] if verb == "delete" => Ok(LayoutCommand::Delete(name.clone())),
+        [verb, name, rest @ ..] if verb == "save" => {
+            let window = match flags("layout", rest, |_| false)?.as_slice() {
+                [] => None,
+                [("window", text)] => Some(id("window", text)?),
+                _ => return Err(LAYOUT_USAGE.into()),
+            };
+            Ok(LayoutCommand::Save {
+                name: name.clone(),
+                window,
+            })
+        }
+        [verb, name, rest @ ..] if verb == "apply" => {
+            let session = match flags("layout", rest, |_| false)?.as_slice() {
+                [] => None,
+                [("session", text)] => Some(id("session", text)?),
+                _ => return Err(LAYOUT_USAGE.into()),
+            };
+            Ok(LayoutCommand::Apply {
+                name: name.clone(),
+                session,
+            })
+        }
+        _ => Err(LAYOUT_USAGE.into()),
+    }
 }
 
 /// What `token` does to the token named `name` in the token file.
@@ -1505,6 +1565,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  hosts pull|push DEST [--replace] [--dry-run];\n\
          \x20                  list --all-hosts lists every host's entities, one host per\n\
          \x20                  line group, a host that is down shown as unreachable (C58)",
+    ),
+    (
+        "layout",
+        "Named layouts, kept as splits and shares (C65): layout list |\n\
+         \x20                  layout show NAME (a text diagram) | layout delete NAME |\n\
+         \x20                  layout save NAME [--window ID] (the window you run in) |\n\
+         \x20                  layout apply NAME [--session ID] (a new window with blocks;\n\
+         \x20                  prints its id)",
     ),
     (
         "token",
