@@ -44,6 +44,22 @@ fn script(name: &str) -> PathBuf {
     path
 }
 
+/// A plugin of type `x` that describes one method, `ping`, and answers a call
+/// of it with `pong`.
+fn callable(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("rusty-mux-plugin-{}-{name}", std::process::id()));
+    let body = "#!/bin/sh\n\
+         printf '\\000\\000\\000\\013\\001\\001\\000\\000\\000\\001x\\000\\000\\000\\000'\n\
+         printf '\\000\\000\\000\\034\\002\\000\\000\\000\\001x\\000\\000\\000\\000\\000\\001\\000\\000\\000\\004ping\\000\\000\\000\\000\\000\\000\\000\\000'\n\
+         head -c 10 >/dev/null\n\
+         head -c 19 >/dev/null\n\
+         printf '\\000\\000\\000\\016\\004\\000\\000\\000\\000\\001\\000\\000\\000\\004pong'\n\
+         cat >/dev/null\n";
+    std::fs::write(&path, body).expect("write the plugin");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
 fn serving(exec: PathBuf) -> PathBuf {
     start_server_with(Config {
         plugins: Plugins::new(vec![PluginDef {
@@ -99,6 +115,52 @@ fn a_plugin_draws_its_block_and_takes_typing() {
     client.wait_for(block, "hi");
     client.input(block, b"q");
     client.wait_for(block, "typed");
+}
+
+#[test]
+fn a_described_method_is_called_by_the_lease_holder() {
+    let socket = serving(callable("calls"));
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    let call = |client: &mut Client, method: &str| {
+        let method = method.to_owned();
+        client.answer(|req| Message::BlockCall {
+            req,
+            block,
+            method: method.clone(),
+            args: Vec::new(),
+        })
+    };
+
+    // Without the lease the call is refused, and the plugin never sees it.
+    let refused = reason(&call(&mut client, "x.ping"));
+    assert!(
+        refused.contains("lease") || refused.contains("input"),
+        "{refused}"
+    );
+
+    client.request(|req| Message::AcquireLease { req, block });
+    match call(&mut client, "x.ping").as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "pong"),
+        other => panic!("expected pong, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_method_the_plugin_did_not_describe_is_refused() {
+    let socket = serving(callable("unknown"));
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    let answer = client.answer(|req| Message::BlockCall {
+        req,
+        block,
+        method: "x.nope".into(),
+        args: Vec::new(),
+    });
+    assert!(reason(&answer).contains("no method `nope`"), "{answer:?}");
 }
 
 #[test]

@@ -87,7 +87,9 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 - **Running.** The plugin starts on a thread of its own (the server's thread never waits on it); a failure to start, a broken protocol or a silent plugin ends the block with `plugin failed: REASON` on its screen. `Draw` goes through the same path as a PTY's output, so grid, status, clients and the store see it unchanged. Typing and resizes are sent as frames, up to 20 ms late. The plugin's `Exit` ends the block, or leaves it read-only if launched with `hold`. Closing the block, or the server stopping, hangs the plugin up.
 - **Restart.** A plugin block is saved and comes back read-only with its screen, like a block whose program ended; it is not started again, and a server without the plugin still restores it.
 
-**Not yet:** `Call` through `BlockCall` (so `TYPE.verb` methods and the catalog entries from `Describe`), `block types`, events to clients, the 64-open-call cap and the draw-rate bucket, `plugin reload` and `plugin list`, audit lines, `[[plugin]]` in the config file. Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
+**Slice 2:** a `BlockCall` of `TYPE.verb` on a plugin's block runs the plugin's described method, for the lease holder, off the server's thread; a method the plugin did not describe is refused by the host without being sent. Arguments travel as text (a byte argument is refused). The static catalog does not list them yet.
+
+**Not yet:** the catalog entries from `Describe`, `block types`, events to clients, the 64-open-call cap and the draw-rate bucket, `plugin reload` and `plugin list`, audit lines, `[[plugin]]` in the config file. Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
 
 ## Slices
 

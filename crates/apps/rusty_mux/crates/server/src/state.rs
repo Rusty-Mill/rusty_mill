@@ -2462,6 +2462,15 @@ impl State {
             .rouse()
             .map_err(Refusal::from)?;
         let rt = &self.blocks[&block];
+        if let Some(plugin) = rt.plugin.as_ref().filter(|p| {
+            method
+                .strip_prefix(p.ty())
+                .is_some_and(|rest| rest.starts_with('.'))
+        }) {
+            let bare = method[plugin.ty().len() + 1..].to_owned();
+            let caller = plugin.caller();
+            return self.plugin_call(client, block, method, bare, caller, args);
+        }
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
             code: Some(Code::MethodNotFound),
@@ -3670,6 +3679,37 @@ impl State {
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
+    /// `TYPE.verb` on a plugin's block (C66): the plugin's own catalog entry,
+    /// checked by the plugin's Describe, not by the static catalog. It acts
+    /// for the lease holder, like typing does, and runs off the server's
+    /// thread, because the plugin answers when it likes.
+    fn plugin_call(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        full: &str,
+        bare: String,
+        caller: plugin::Caller,
+        args: Vec<(String, Value)>,
+    ) -> Result<Outcome, Refusal> {
+        self.require(
+            client,
+            Features::BLOCK_CALL.union(Features::BLOCK_PLUGINS),
+            full,
+        )?;
+        self.mux
+            .authorize_input(client, block)
+            .map_err(Refusal::from)?;
+        let text = args
+            .into_iter()
+            .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Outcome::Blocking {
+            method: "plugin.call",
+            work: Box::new(move || caller.call(&bare, text)),
+        })
+    }
+
     /// A plugin's block ended, by its own exit or a failure: a held block
     /// stays, read-only, with its screen (C78); another is closed.
     fn plugin_ended(&mut self, block: BlockId) {
@@ -4698,6 +4738,19 @@ enum Outcome {
 
 /// What a [`Outcome::Blocking`] runs.
 type Blocking = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+/// A call argument as the text a plugin takes: its values travel as text.
+fn plugin_arg(value: Value) -> Result<String, &'static str> {
+    Ok(match value {
+        Value::Text(t) => t,
+        Value::Id(id) => id.to_string(),
+        Value::Cells(n) => n.to_string(),
+        Value::Lines(n) => n.to_string(),
+        Value::Flag(b) => b.to_string(),
+        Value::Words(w) => w.join(" "),
+        Value::Bytes(_) => return Err("a plugin takes no byte arguments"),
+    })
+}
 
 /// The line count `param` holds, 0 when left out.
 fn lines(named: &[(&str, Value)], param: &str) -> u32 {

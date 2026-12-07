@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::Duration;
 
 use rusty_mux_block::{Event, Host, Limits};
@@ -80,10 +80,41 @@ impl Plugins {
     }
 }
 
+/// How long a call waits for its answer: the host's own reply limit, plus
+/// room for the thread to get to it.
+const CALL_WAIT: Duration = Duration::from_secs(15);
+
 /// What the server tells a plugin.
 enum Cmd {
     Input(Vec<u8>),
     Resize(u16, u16),
+    /// A call of a described method; the answer goes back on `reply`.
+    Call {
+        method: String,
+        args: Vec<(String, String)>,
+        reply: SyncSender<Result<String, String>>,
+    },
+}
+
+/// A handle that calls a plugin's methods from any thread.
+#[derive(Clone)]
+pub(crate) struct Caller(Sender<Cmd>);
+
+impl Caller {
+    /// Calls `method` and waits for its answer. A plugin that has ended, or
+    /// that does not answer in time, is an `Err`.
+    pub(crate) fn call(&self, method: &str, args: Vec<(String, String)>) -> Result<String, String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        let cmd = Cmd::Call {
+            method: method.into(),
+            args,
+            reply,
+        };
+        self.0.send(cmd).map_err(|_| "the plugin has ended")?;
+        answer
+            .recv_timeout(CALL_WAIT)
+            .map_err(|_| "the plugin did not answer".to_owned())?
+    }
 }
 
 /// What a plugin did, for the server's thread.
@@ -100,6 +131,7 @@ pub(crate) enum Note {
 /// A running plugin, as the server holds it. Dropping it hangs the plugin up.
 pub(crate) struct Running {
     commands: Sender<Cmd>,
+    ty: String,
 }
 
 impl Running {
@@ -118,7 +150,20 @@ impl Running {
         std::thread::Builder::new()
             .name(format!("rusty-mux-plugin-{}", def.name))
             .spawn(move || drive(exec, (cols, rows, owner), inbox, notes))?;
-        Ok(Self { commands })
+        Ok(Self {
+            commands,
+            ty: def.name.clone(),
+        })
+    }
+
+    /// The block type this plugin serves.
+    pub(crate) fn ty(&self) -> &str {
+        &self.ty
+    }
+
+    /// A handle for calling the plugin's methods off the server's thread.
+    pub(crate) fn caller(&self) -> Caller {
+        Caller(self.commands.clone())
     }
 
     /// Typing for the plugin. A plugin that has ended takes none.
@@ -155,6 +200,20 @@ fn drive(
             let sent = match inbox.try_recv() {
                 Ok(Cmd::Input(bytes)) => host.input(&bytes),
                 Ok(Cmd::Resize(c, r)) => host.resize(c, r),
+                Ok(Cmd::Call {
+                    method,
+                    args,
+                    reply,
+                }) => match host.call(&method, &args) {
+                    Ok(result) => {
+                        let _ = reply.send(result);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                        Err(e)
+                    }
+                },
                 Err(TryRecvError::Empty) => break,
                 // The block is gone: hang up.
                 Err(TryRecvError::Disconnected) => return host.close(),
