@@ -72,6 +72,7 @@ mod settings;
 mod shape;
 pub mod source;
 mod strip;
+mod tab;
 mod taskbar;
 mod text;
 mod window;
