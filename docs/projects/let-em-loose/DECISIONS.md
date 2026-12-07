@@ -540,6 +540,7 @@ Precise contracts used by this guide:
 | --- | --- |
 | Accept | 8 (90%) for low and medium stakes; 12 (about 96%) for high stakes and irreversible claims |
 | Drop | -8 (10%) |
+| D~lel:596:phase-a-closed-freeze | #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation) | [stated] 2026-12-07 (596, 708) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -3850,3 +3851,19 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_faf2f9eb5ed14272b30a92dfaf72fc90
 **Key.** lel:1382:s5-call-log-key-unavailable
 **Source.** let-em-loose-expert, 2026-12-07, answering the #1382 slice 5 thread on Codex's PR #2130 review. D366, D365, D249; `agentgateway-auth/src/lib.rs` `authenticate`, `bearer`; `agentgateway/src/gateway.rs` `handle`; `agentgateway/src/call_log.rs` `refused`, `tools_called`.
+
+## D~lel:596:phase-a-closed-freeze. #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation)
+
+**Decision.** Phase A is closed after runs 1, 2 and 4 (`596-phase-a-result.md`). Run 3 halted before it measured anything.
+1. #708's `min_value` is 800, the value p80 in all three valid runs (D75 Q1, D326). The 1-in-10 control sample below it turns on with it (D75).
+2. The Phase B value policy is frozen as built:
+   - the D307 weights, unchanged: stakes Low 1, Medium 2, High 4; reversible 1, irreversible 2;
+   - the treatment arm runs `--policy value:1` (D324's N);
+   - Q82: ValueDriven keeps its rounds-waited aging (rank = value × (1 + rounds waited)), held in memory per run (D324);
+   - Q86: the gap definitions and first-match order of D346, and the rotation of D347.
+3. Phase B now waits only on the frozen holdouts (D37, #1236) and its launch, under the D38 spend authorization. Any change to a frozen item needs a new decision from Nano before or during Phase B (D36).
+**Why.** p80 was 800 in every valid run. Only a width-1 shadow ever diverged (run 4: differ 3 of 30 rounds, about 14% of attempts held back), and at width 3 no round ever had more open claims than the width. Freezing everything at once fixes Phase B's pre-registration (D36). Whether that hold-back reaches the 20% token bar (design §4 rule 2) is what Phase B tests.
+**Rejected.** "Close, freeze later" (`min_value` now, with a separate freeze decision for the weights, width, Q82 and Q86). "One more, bigger run" (Phase A stays open for a $0 run with more than 3 claims per round).
+**Tag.** [stated] · remind-me: mem_2a0759034b1b4939ac1d4602d4fe0e0b
+**Key.** lel:596:phase-a-closed-freeze
+**Source.** Nano tapped option a, "Close and freeze all", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5MF2N7mKq4QRtC9SE9CTgGb` ("Close Phase A now and freeze the Phase B value policy?"; consequence: "min_value 800 for #708; weights, value:1 arm, interim aging (Q82) and gap order (Q86) frozen. Phase B waits only on holdouts and launch."). Choice record `cmsg_014AqbZs58L565hMV2pFkCX5DxTC499Hrxa3dcMBEGEaWo` (2026-12-07T06:00:05Z, `chosen_by` Nano's account), #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. Closes Q82, Q86 and Q89. D36, D75, D307, D324, D326, D346, D347, D361, D374, D376.
