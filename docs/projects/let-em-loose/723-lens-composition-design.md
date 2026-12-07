@@ -50,7 +50,7 @@ The project-expert pack is not composed into prompts; it stays asked on demand (
 ```
 
 File names above are illustrative. The real map is Factory `domains.json` (slice 4, Factory
-PR #6, D~lel:723:domains-json-first-map); its knowledge files exceed the 8 KB per-file cap, so
+PR #6, D391); its knowledge files exceed the 8 KB per-file cap, so
 only standards compose until Q94 is answered. Unknown domain tokens map to nothing (logged once per run, not an error). Files are deduped and
 sorted, so the order of a claim's domains never changes the bytes.
 
