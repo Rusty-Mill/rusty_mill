@@ -25,7 +25,7 @@ impl AgentExecutor for EchoAgent {
 
 /// `AgentCard::new` defaults `defaultInputModes` to `["text/plain"]`.
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -37,7 +37,7 @@ async fn spawn_test_server() -> String {
     );
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -86,7 +86,7 @@ async fn a_part_with_no_media_type_makes_no_claim_and_is_always_accepted() {
 
 #[tokio::test]
 async fn an_agent_with_no_declared_input_modes_accepts_anything() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -99,7 +99,7 @@ async fn an_agent_with_no_declared_input_modes_accepts_anything() {
     card.default_input_modes.clear();
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 

@@ -102,7 +102,7 @@ principal on the server, with no password and no manual allowlist edit.
 
 1. Encoder and `ctl pair` / `pair list|revoke`, the `pairing` state file (pending lines only until slice 2), tests (expiry, single use,
    revoke, bad-token hold, principal mismatch).
-2. Server: an unlisted tailnet peer may send the enrollment preface and is added to the `pairing` state file; admitted peers are unchanged; revocation closes the revoked principal's connections;
+2. Server (built; `rusty-mux-server --shared ALLOW --tailnet ADDR:PORT --pairing FILE`, `server/src/enroll.rs`; the injected-write-error cases are unit tests, the rest of the list is covered by kill-free tests only, so a kill at each rename/sync step is still to check): an unlisted tailnet peer may send the enrollment preface and is added to the `pairing` state file; admitted peers are unchanged; revocation closes the revoked principal's connections;
    tests for concurrent redemption of one token (exactly one admitted) and for a kill at
    each step of the replace (before and after the rename and the directory sync; restart
    never restores a spent token, never leaves a principal admitted without its
@@ -112,7 +112,7 @@ principal on the server, with no password and no manual allowlist edit.
    token and authorization are consistent), and revocation after a failed redemption. Power-loss durability is
    argued from the fsync order and checked on a filesystem that drops unsynced writes,
    not by kill tests alone.
-3. Client QR display in the TUI; GUI QR display once the client overlay (C59) lands.
+3. Client QR display in the TUI (built; Nano chose, 2026-12-05, that the TUI mints it: prefix `P` or `client run pair` opens an overlay that asks for the principal, shows the consent text, then runs `rusty-mux-ctl pair ... --yes` on this host and draws the QR; the token is dropped on close; needs `RUSTY_MUX_PAIR_FILE` and `RUSTY_MUX_PAIR_ADDRESS`, optionally `RUSTY_MUX_PAIR_FINGERPRINT` and `RUSTY_MUX_CTL`; local servers only, so no new wire message and no new ctl surface); GUI QR display once the client overlay (C59) lands.
 
 ## Questions for Nano
 

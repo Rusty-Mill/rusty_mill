@@ -41,6 +41,11 @@ const COMMANDS: [(&[&str], &str); 3] = [
     (&["Enter"], "Run"),
     (&["Esc"], "Close"),
 ];
+const ARCHIVE: [(&[&str], &str); 3] = [
+    (&["Up", "Down"], "Move"),
+    (&["Enter"], "Replay"),
+    (&["Esc"], "Back"),
+];
 const BROWSE: [(&[&str], &str); 5] = [
     (&["Up", "Down"], "Move"),
     (&["Enter"], "Choose"),
@@ -149,7 +154,11 @@ pub(crate) fn paint(
         }
         y += r.h;
     }
-    let keys: &[(&[&str], &str)] = if p.browsing() { &BROWSE } else { &COMMANDS };
+    let keys: &[(&[&str], &str)] = match (p.browsing(), p.archive_open()) {
+        (true, _) => &BROWSE,
+        (_, true) => &ARCHIVE,
+        _ => &COMMANDS,
+    };
     paint_footer(&mut out, panel, y, (c, s), font, keys);
     out.border(panel, RADIUS * s, BORDER * s, c.line);
     Painted {
@@ -203,10 +212,10 @@ fn paint_input(
     let query = p.query();
     let pre = p.preedit();
     if query.is_empty() && pre.is_empty() {
-        let hint = if p.browsing() {
-            "Filter this folder"
-        } else {
-            "Type a command, session or tab"
+        let hint = match (p.browsing(), p.archive_open()) {
+            (true, _) => "Filter this folder",
+            (_, true) => "Filter archived runs",
+            _ => "Type a command, session or tab",
         };
         out.text(font, hint, Weight::Regular, QUERY_PX * s, x, base, c.muted);
         caret(out, x, mid, (c, s));
@@ -495,6 +504,32 @@ impl PaletteUi {
         if let Some(open) = &mut self.open {
             open.palette.listed(ask, listed);
             open.painted = None;
+        }
+    }
+
+    /// The archive listing arrived, at unix seconds `now` (D112).
+    pub(crate) fn archived(&mut self, ask: u64, listed: Listed, now: u64) {
+        if let Some(open) = &mut self.open {
+            open.palette.archived(ask, listed, now);
+            open.painted = None;
+        }
+    }
+
+    /// The replay asked under `ask` was answered: closed once it opened,
+    /// else the refusal shown on the list (D112).
+    pub(crate) fn replayed(&mut self, ask: u64, answer: Result<(), String>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if !open.palette.opening(ask) {
+            return;
+        }
+        match answer {
+            Ok(()) => self.close(),
+            Err(why) => {
+                open.palette.replay_refused(ask, why);
+                open.painted = None;
+            }
         }
     }
 

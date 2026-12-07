@@ -494,10 +494,11 @@ impl<H> Server<H> {
             let handshake_timeout = self.handshake_timeout;
             std::thread::spawn(move || {
                 // Frees the slot however the thread ends, a panic included.
-                let _slot = Slot(&active);
+                let slot = Arc::new(Slot::new(active));
                 let _ = serve_stream(
                     stream,
                     wrapper.as_ref().map(|w| (w, handshake_timeout)),
+                    &slot,
                     &app,
                     limits,
                     &busy,
@@ -509,12 +510,31 @@ impl<H> Server<H> {
     }
 }
 
-/// One of [`Limits::max_connections`], released on drop.
-struct Slot<'a>(&'a AtomicUsize);
+/// One of [`Limits::max_connections`], given back once: when the handshake
+/// deadline cuts the connection, or else when the last holder drops it.
+struct Slot {
+    active: Arc<AtomicUsize>,
+    held: AtomicBool,
+}
 
-impl Drop for Slot<'_> {
+impl Slot {
+    fn new(active: Arc<AtomicUsize>) -> Self {
+        Self {
+            active,
+            held: AtomicBool::new(true),
+        }
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.release();
     }
 }
 
@@ -523,6 +543,7 @@ impl Drop for Slot<'_> {
 fn serve_stream(
     stream: TcpStream,
     wrapper: Option<(&AcceptWrapper, Option<Duration>)>,
+    slot: &Arc<Slot>,
     app: &App,
     limits: Limits,
     busy: &AtomicUsize,
@@ -533,25 +554,28 @@ fn serve_stream(
     match wrapper {
         None => serve_connection(stream, app, limits, busy, stop),
         Some((wrap, deadline)) => {
-            let conn = wrap_within(wrap, stream, deadline)?;
+            let conn = wrap_within(wrap, stream, deadline, slot)?;
             serve_connection(conn, app, limits, busy, stop)
         }
     }
 }
 
-/// Run `wrap`, shutting the socket down if it takes longer than `deadline`
-/// in total. The watchdog is told to stand down when `wrap` returns or
-/// panics. If it had already fired, the result is a timeout error even when
-/// `wrap` returned `Ok`, because the socket is already shut down.
+/// Run `wrap`, shutting the socket down and giving back its `slot` if it
+/// takes longer than `deadline` in total. The watchdog is told to stand down
+/// when `wrap` returns or panics. If it had already fired, the result is a
+/// timeout error even when `wrap` returned `Ok`, because the socket is
+/// already shut down.
 fn wrap_within(
     wrap: &AcceptWrapper,
     stream: TcpStream,
     deadline: Option<Duration>,
+    slot: &Arc<Slot>,
 ) -> io::Result<Box<dyn Conn>> {
     let Some(deadline) = deadline else {
         return wrap(stream);
     };
     let watched = stream.try_clone()?;
+    let cut = Arc::clone(slot);
     let (done, wait) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::Builder::new()
         .name("rusty_serve-handshake-watchdog".into())
@@ -560,6 +584,10 @@ fn wrap_within(
             // down), and only a timeout fires.
             if wait.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 let _ = watched.shutdown(std::net::Shutdown::Both);
+                // The shutdown does not wake a read already blocked on every
+                // platform (Windows), so the wrapper may sit until its idle
+                // timeout; the connection is over, so its slot is not.
+                cut.release();
                 true
             } else {
                 false
@@ -1704,6 +1732,67 @@ mod tests {
         let text = String::from_utf8(read_all(&mut stream).unwrap()).unwrap();
         assert_eq!(status(&text), 200, "{text}");
         stop.shutdown();
+    }
+
+    #[test]
+    fn a_cut_handshake_frees_its_slot_while_the_wrapper_is_still_blocked() {
+        // On Windows a read blocked when the socket is shut down is not woken;
+        // a wrapper that ignores the cut for 3 s stands in for one.
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(Limits {
+            max_connections: 1,
+            ..Limits::default()
+        })
+        .with_handshake_timeout(Duration::from_millis(200))
+        .with_accept_wrapper(|stream: TcpStream| {
+            let mut first = [0u8; 1];
+            stream.peek(&mut first)?;
+            if first[0] == b'S' {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+
+        let mut stuck = TcpStream::connect(addr).unwrap();
+        stuck.write_all(b"S").unwrap();
+        let started = Instant::now();
+        let last = loop {
+            let mut good = TcpStream::connect(addr).unwrap();
+            good.write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let text = String::from_utf8(read_all(&mut good).unwrap_or_default()).unwrap();
+            if text.starts_with("HTTP/1.1 200") || started.elapsed() > Duration::from_secs(2) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            last.starts_with("HTTP/1.1 200"),
+            "slot still held: {last:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(stuck);
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_slot_is_given_back_once() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let slot = Slot::new(Arc::clone(&active));
+        slot.release();
+        slot.release();
+        drop(slot);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -11,15 +11,11 @@
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
 use futures_core::Stream;
 use futures_util::StreamExt;
+use rusty_axum::response::sse::{Event, KeepAlive, Sse};
+use rusty_axum::routing::{get, post};
+use rusty_axum::{HeaderMap, IntoResponse, Json, Response, Router, State, StatusCode};
 use serde_json::{json, Value};
 
 use crate::error::A2aError;
@@ -45,33 +41,17 @@ pub(crate) fn build_router(engine: Arc<Engine>) -> Router {
 /// `If-None-Match` with a bare `304`.
 async fn agent_card_handler(State(engine): State<Arc<Engine>>, headers: HeaderMap) -> Response {
     let etag = engine.agent_card_etag();
-    let cache_control = "public, max-age=300";
-    if headers
-        .get(axum::http::header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        == Some(etag)
-    {
-        return (
-            StatusCode::NOT_MODIFIED,
-            [
-                (axum::http::header::ETAG, etag),
-                (axum::http::header::CACHE_CONTROL, cache_control),
-            ],
-        )
-            .into_response();
-    }
-    (
-        StatusCode::OK,
-        [
-            (axum::http::header::ETAG, etag),
-            (axum::http::header::CACHE_CONTROL, cache_control),
-        ],
-        Json(engine.card().clone()),
-    )
-        .into_response()
+    let response = if headers.get("if-none-match") == Some(etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(engine.card().clone()).into_response()
+    };
+    response
+        .with_header("etag", etag)
+        .with_header("cache-control", "public, max-age=300")
 }
 
-async fn jsonrpc_handler(State(engine): State<Arc<Engine>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn jsonrpc_handler(State(engine): State<Arc<Engine>>, headers: HeaderMap, body: Vec<u8>) -> Response {
     // Spec Section 9.5 distinguishes these: `-32700` ("The server received
     // invalid JSON") is for input that isn't valid JSON at all; `-32600`
     // ("The JSON sent is not a valid Request object") is for
@@ -104,25 +84,19 @@ async fn jsonrpc_handler(State(engine): State<Arc<Engine>>, headers: HeaderMap, 
         }
     };
 
-    let version_header = headers.get("A2A-Version").and_then(|v| v.to_str().ok());
+    let version_header = headers.get("A2A-Version");
     if let Err(version_err) = check_version(version_header) {
         return jsonrpc_error_response(envelope.id, version_err);
     }
 
-    let declared_extensions =
-        parse_extensions_header(headers.get("A2A-Extensions").and_then(|v| v.to_str().ok()));
+    let declared_extensions = parse_extensions_header(headers.get("A2A-Extensions"));
     if let Err(ext_err) = engine.check_required_extensions(&declared_extensions) {
         return jsonrpc_error_response(envelope.id, ext_err);
     }
 
     let credentials = extract_credentials(
         &engine.card().security_schemes,
-        |name| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        },
+        |name| headers.get(name).map(str::to_string),
         None,
         engine.mtls_header(),
     );
@@ -253,7 +227,7 @@ fn sse_response(id: RequestId, stream: Pin<Box<dyn Stream<Item = StreamResponse>
     let sse_stream = stream.map(move |item| {
         let result = serde_json::to_value(&item).unwrap_or(Value::Null);
         let payload = JsonRpcResponse::success(id.clone(), result);
-        Event::default().json_data(payload)
+        Event::default().json_data(&payload)
     });
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())
@@ -265,10 +239,7 @@ fn sse_response(id: RequestId, stream: Pin<Box<dyn Stream<Item = StreamResponse>
 /// manually by any other client) into the sequence number
 /// [`Engine::subscribe_to_task`] should replay events after.
 fn parse_last_event_id(headers: &HeaderMap) -> Option<u64> {
-    headers
-        .get("Last-Event-ID")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
+    headers.get("Last-Event-ID").and_then(|v| v.parse().ok())
 }
 
 /// Like [`sse_response`], but for `SubscribeToTask`: each event's SSE
@@ -283,7 +254,7 @@ fn sse_subscribe_response(
     let sse_stream = stream.map(move |(seq, item)| {
         let result = serde_json::to_value(&item).unwrap_or(Value::Null);
         let payload = JsonRpcResponse::success(id.clone(), result);
-        Event::default().id(seq.to_string()).json_data(payload)
+        Event::default().id(seq.to_string()).json_data(&payload)
     });
     Sse::new(sse_stream)
         .keep_alive(KeepAlive::default())

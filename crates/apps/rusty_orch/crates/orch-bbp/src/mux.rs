@@ -355,6 +355,27 @@ impl Own {
         self.block_op("close", block)
     }
 
+    /// Archive a block whose program has exited, then close it (C84,
+    /// card #1570): `card`, `label` and `why` go on the record, each at
+    /// most 256 bytes with no control character (the server checks).
+    ///
+    /// # Errors
+    /// As [`Own::launch`].
+    pub fn archive(
+        &mut self,
+        block: &str,
+        card: &str,
+        label: &str,
+        why: &str,
+    ) -> Result<(), MuxError> {
+        let mut m = Map::new();
+        m.insert("block".into(), Value::from(block));
+        m.insert("card".into(), Value::from(card));
+        m.insert("label".into(), Value::from(label));
+        m.insert("why".into(), Value::from(why));
+        self.request("archive", m).map(|_| ())
+    }
+
     /// The next owner event, waiting at most `timeout`; `None` if none came.
     ///
     /// # Errors

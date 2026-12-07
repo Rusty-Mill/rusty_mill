@@ -38,6 +38,9 @@ pub enum Fault {
     /// Skip the directory sync after the segment log unlinks a segment:
     /// the unlink is done but not durable, and the call reports it.
     SkipDirSync,
+    /// Make the next checked segment read see a CRC mismatch (paged-records
+    /// design §13, PAGED-T2's read cases).
+    ReadCrc,
 }
 
 #[cfg(feature = "test-support")]

@@ -44,3 +44,35 @@ pub(crate) enum SegmentError {
     #[error("no segment log at {path}")]
     Missing { path: PathBuf },
 }
+
+impl From<SegmentError> for crate::durability::DurabilityError {
+    /// The public face of each segment-log failure (design §14): every
+    /// variant maps onto the `DurabilityError` a segment store reports.
+    fn from(error: SegmentError) -> Self {
+        use crate::durability::DurabilityError;
+        match error {
+            SegmentError::Io { path, op, source } => DurabilityError::Io(std::io::Error::new(
+                source.kind(),
+                format!("{op} at {}: {source}", path.display()),
+            )),
+            SegmentError::Corrupt {
+                path,
+                offset,
+                cause,
+            } => DurabilityError::Corrupt {
+                path,
+                offset,
+                cause,
+            },
+            SegmentError::Foreign { path, cause } => {
+                DurabilityError::ForeignSegment { path, cause }
+            }
+            SegmentError::Poisoned { cause } => DurabilityError::Poisoned { cause },
+            SegmentError::Invalid(cause) => DurabilityError::InvalidOptions(cause),
+            SegmentError::Missing { path } => DurabilityError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("no segment store at {}", path.display()),
+            )),
+        }
+    }
+}

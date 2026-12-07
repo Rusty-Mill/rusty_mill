@@ -10,10 +10,10 @@
 //! from a [`LocalBackend`] the daemon supplies (backed by the engine). The
 //! server never touches the engine directly.
 //!
-//! HTTP/1.1 framing is `rusty_http`'s job, not `hyper`'s, anymore -- see
-//! `DESIGN.md`'s dependency table. `hyper` stays in the dev-dependencies as
-//! an independent client for `tests/roundtrip.rs`, proving real HTTP/1.1
-//! interop rather than just this crate testing itself.
+//! HTTP/1.1 framing is `rusty_http`'s job -- see `DESIGN.md`'s dependency
+//! table. `tests/roundtrip.rs` drives the server with a hand-written client
+//! that shares no code with `rusty_http`, proving real HTTP/1.1 interop
+//! rather than just this crate testing itself.
 
 #![allow(dead_code, unused_imports)]
 

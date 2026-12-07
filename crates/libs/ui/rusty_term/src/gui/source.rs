@@ -321,6 +321,12 @@ pub trait Source {
     /// D104). The source sends it on; the window shows the result when the
     /// source lays it out.
     fn act(&self, act: Act);
+    /// The user's key bindings (mux C43), consulted before the window's own
+    /// prefix; each window asks for its own router. A source with none
+    /// leaves the keys as they are.
+    fn keymap(&self) -> Option<Box<dyn super::keymap::KeyRouter>> {
+        None
+    }
     /// The user asked to try reaching the server again now ("Retry now",
     /// "Retry"; gui-design D62). The source answers with [`Remote::link`].
     fn retry(&self);
@@ -345,6 +351,23 @@ pub trait Source {
     /// when [`Source::lists`] is `false`.
     fn list_dir(&self, _key: u64, _path: Option<String>, done: ListDone) {
         done(Err("this source lists no folders".into()));
+    }
+    /// Whether the source can list and replay the server's archived runs
+    /// (mux C84, gui-design D112). A source that can't hides the row.
+    fn archives(&self) -> bool {
+        false
+    }
+    /// Lists the archived runs and calls `done` once, from any thread,
+    /// with the listing text ([`super::palette::Runs::parse`]) or why the
+    /// server refused. Not called when [`Source::archives`] is `false`.
+    fn archive_list(&self, done: ListDone) {
+        done(Err("this source has no archive".into()));
+    }
+    /// Reopens archived run `id` read-only in the window shown, and calls
+    /// `done` once, from any thread, with empty text once it is open or
+    /// why not. Not called when [`Source::archives`] is `false`.
+    fn archive_replay(&self, _id: String, done: ListDone) {
+        done(Err("this source has no archive".into()));
     }
     /// What the source can show of pane `key`'s workspace tree in the
     /// explorer panel (gui-design D99, card #1573). A source that can't
@@ -458,6 +481,10 @@ pub enum Explore {
 pub enum Explored {
     /// The panel opened: read the workspace root.
     Open,
+    /// The tree moved to another block of its card (gui-design D109): read
+    /// its root for listing only, no change marks or size and age, as the
+    /// TUI reads a card peer (rusty_term D380 (3)).
+    Peek,
     /// The panel closed: drop the tree.
     Close,
     /// A key or click in the panel.

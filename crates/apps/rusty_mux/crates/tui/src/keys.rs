@@ -68,6 +68,8 @@ pub enum Action {
     Find,
     /// Open the workspace tree of the focused block (card #1573).
     Explorer,
+    /// Open the pairing overlay: make a QR code that admits a device (C57).
+    Pair,
     /// Start the focused block's ended command again (D338, card #1569).
     Rerun,
     /// Focus the next block shown, floats last, wrapping: the way to a
@@ -152,7 +154,7 @@ impl Keys {
             .map
             .next(self.matcher.table(), &pending)
             .into_iter()
-            .map(|(key, end)| (key.name().to_owned(), end.map(label)))
+            .map(|(key, end)| (key.name().to_owned(), end.map(Target::label)))
             .collect();
         Some(Hint {
             table: self.matcher.table().to_owned(),
@@ -280,6 +282,7 @@ impl Keys {
             b'D' => Action::DetachBlock,
             b'/' => Action::Find,
             b'e' => Action::Explorer,
+            b'P' => Action::Pair,
             b'r' => Action::Rerun,
             b'n' => Action::Cycle,
             b'f' => Action::Float,
@@ -335,16 +338,6 @@ pub struct Hint {
     pub pending: Vec<String>,
     /// Each key that may come next and, if it ends a sequence, what it does.
     pub next: Vec<(String, Option<String>)>,
-}
-
-/// What a binding's target is called in a hint.
-fn label(target: &Target) -> String {
-    match target {
-        Target::Client(name) => name.clone(),
-        Target::Enter(table) => format!("mode {table}"),
-        Target::Leave => "leave mode".to_owned(),
-        Target::Run { action, .. } => action.clone(),
-    }
 }
 
 /// The client action a `client:NAME` binding names; script checks the
@@ -477,6 +470,7 @@ mod tests {
             (b"\x1dD", Action::DetachBlock),
             (b"\x1d/", Action::Find),
             (b"\x1de", Action::Explorer),
+            (b"\x1dP", Action::Pair),
             (b"\x1dr", Action::Rerun),
             (b"\x1d[", Action::Prompt { next: false }),
             (b"\x1d]", Action::Prompt { next: true }),

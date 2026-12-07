@@ -8,7 +8,7 @@ use std::net::Shutdown;
 use std::path::Path;
 
 use crate::conn;
-use crate::stop::Stop;
+use rusty_mux_client::stop::Stop;
 
 /// The most read and forwarded at a time.
 const CHUNK: usize = 64 * 1024;

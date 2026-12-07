@@ -12,12 +12,16 @@
 //! 3. **Open**: the mux block; the row moves to `running`.
 //! 4. **Run**: one ACP turn, bounded by the wall clock.
 //! 5. **End**: `term`, the grace, orch's own `cgroup.kill` if anything is
-//!    left, then `release` (D104 §2 step 7). The holder's deadline is only
-//!    the backstop for a dead orch.
+//!    left, then the holder is let go (D104 §2 step 7). The holder's
+//!    deadline is only the backstop for a dead orch.
 //! 6. **Submit** (D188): only after an `end_turn`, and only when the agent
 //!    wrote `.lel/submit` and the diff is not empty, does a candidate reach
 //!    BBP; the row ends `stored`. Anything else ends `failed` with nothing
 //!    posted or debited. A lost mux ends it `aborted`.
+//! 7. **Dismiss** (card #1570): a `stored` or `failed` session archives
+//!    its block, which closes it (Nano, 2026-12-04); an `aborted` one, or
+//!    one whose archive is refused, releases its blocks and leaves the
+//!    builder held for a human. Dismissed means archived, never deleted.
 //!
 //! The row is saved after each phase change. A failed save is reported, not
 //! fatal: stopping the agent matters more than the row.
@@ -81,7 +85,13 @@ pub trait Ports {
     fn empty_within(&mut self, grace: Duration) -> Result<bool, String>;
     /// orch's own kill: write `cgroup.kill` and wait for it to empty.
     fn kill(&mut self) -> Result<(), String>;
-    /// `release` the block and let the holder go.
+    /// Let the holder go: it leaves once the cgroup is empty.
+    fn let_go(&mut self) -> Result<(), String>;
+    /// Archive the builder block as having ended `end`, which closes it,
+    /// and close its viewer (card #1570). The mux refuses a block whose
+    /// program has not exited.
+    fn archive(&mut self, end: &End) -> Result<(), String>;
+    /// `release` the blocks still open and end the owner connection.
     fn release(&mut self) -> Result<(), String>;
     /// D188: post the candidate if `.lel/submit` was written and the diff
     /// is not empty; `None` when it was not.
@@ -139,6 +149,7 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
             };
             notes.push(format!("open: {refused:?}"));
             stop(ports, &mut notes);
+            release(ports, &mut notes);
             return finish(ports, session, end, notes);
         }
     };
@@ -150,6 +161,7 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
         (ran, _) => ran,
     };
     let (session, end) = settle(ports, session, ran, stopped.empty, &mut notes);
+    dismiss(ports, &end, stopped.empty, &mut notes);
     finish(ports, session, end, notes)
 }
 
@@ -162,7 +174,8 @@ struct Stopped {
 }
 
 /// The end path: `term`, the grace, orch's kill if anything is left, then
-/// `release`. Each failure is noted and the path goes on.
+/// the holder is let go. The blocks stay open until [`dismiss`] knows how
+/// the session ended. Each failure is noted and the path goes on.
 fn stop<P: Ports>(ports: &mut P, notes: &mut Vec<String>) -> Stopped {
     let lost = match ports.term() {
         Ok(()) => None,
@@ -184,10 +197,38 @@ fn stop<P: Ports>(ports: &mut P, notes: &mut Vec<String>) -> Stopped {
             },
             |()| true,
         );
+    if let Err(e) = ports.let_go() {
+        notes.push(format!("let go: {e}"));
+    }
+    Stopped { lost, empty }
+}
+
+/// Archive a `stored` or `failed` session's block (card #1570); release
+/// what is left either way. Archiving closes the block, so it runs only
+/// when `empty` says no agent process is left; otherwise, like a refused
+/// archive, it is a note: the verdict stands and the builder block stays
+/// held for a human.
+fn dismiss<P: Ports>(ports: &mut P, end: &End, empty: bool, notes: &mut Vec<String>) {
+    if matches!(end, End::Stored(_) | End::Failed) {
+        archive(ports, end, empty, notes);
+    }
+    release(ports, notes);
+}
+
+fn archive<P: Ports>(ports: &mut P, end: &End, empty: bool, notes: &mut Vec<String>) {
+    if !empty {
+        notes.push("archive: the cgroup was not confirmed empty: block left held".into());
+        return;
+    }
+    if let Err(e) = ports.archive(end) {
+        notes.push(format!("archive: {e}"));
+    }
+}
+
+fn release<P: Ports>(ports: &mut P, notes: &mut Vec<String>) {
     if let Err(e) = ports.release() {
         notes.push(format!("release: {e}"));
     }
-    Stopped { lost, empty }
 }
 
 /// How the turn ends the session, with its usage recorded (D188). Submit

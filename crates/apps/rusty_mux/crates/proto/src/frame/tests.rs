@@ -616,6 +616,16 @@ fn every_message_round_trips() {
             size: Size::new(80, 24).expect("size"),
             id: "000000000001-abcdef12".into(),
         },
+        Message::ArchiveLabel {
+            req: 37,
+            id: "000000000001-abcdef12".into(),
+            rating: Some("good".into()),
+        },
+        Message::ArchiveLabel {
+            req: 38,
+            id: "000000000001-abcdef12".into(),
+            rating: None,
+        },
     ];
     for message in messages {
         round_trip(message);
@@ -746,6 +756,10 @@ fn every_event_round_trips() {
             body: "done; ok".into(),
         },
         Event::PortsChanged { block },
+        Event::KeymapChanged {
+            hash: u64::MAX,
+            count: 12,
+        },
         Event::ProcessChanged {
             block,
             pid: u32::MAX,
@@ -1120,6 +1134,37 @@ fn program_event_values_are_checked() {
         invalid(32),
         "a pid wider than 32 bits"
     );
+}
+
+#[test]
+fn the_second_features_word_round_trips_and_a_missing_one_is_empty() {
+    let both = Features::CLIENT_ACTIONS.union(Features::KEYMAP);
+    round_trip(Message::Hello {
+        version: None,
+        features: both,
+        resume: None,
+        takeover: None,
+    });
+    // A peer that sends no second word has none of its features.
+    let first_only = Message::Hello {
+        version: None,
+        features: Features::CLIENT_ACTIONS,
+        resume: None,
+        takeover: None,
+    };
+    let bytes = encode(&first_only).expect("encode");
+    match decode(&bytes).expect("decode").expect("whole frame").0 {
+        Message::Hello { features, .. } => assert!(!features.contains(Features::KEYMAP)),
+        other => panic!("{other:?}"),
+    }
+    // Only the second word is ever the keymap.
+    assert!(!Features::CLIENT_ACTIONS.contains(Features::KEYMAP));
+    assert_eq!(
+        both.intersection(Features::KEYMAP),
+        Features::KEYMAP,
+        "intersection covers both words"
+    );
+    assert_eq!(both.without(Features::KEYMAP), Features::CLIENT_ACTIONS);
 }
 
 #[test]

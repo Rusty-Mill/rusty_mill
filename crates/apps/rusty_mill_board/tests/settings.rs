@@ -245,6 +245,8 @@ fn only_an_admin_may_change_settings() {
         "settings_agent_rotate",
         "settings_projects_set",
         "settings_project_link",
+        "settings_repo_set",
+        "settings_project_adopt",
         "settings_roles_set",
         "settings_role_rename",
         "settings_github_set",
@@ -891,6 +893,29 @@ fn a_project_is_linked_to_a_repository_and_unlinked_again() {
         (422, true),
         "{text}"
     );
+    // Edit: the default repository, and a repository's GitHub slug.
+    let (status, _, text) = f.admin(
+        "settings_project_link",
+        &json!({"project": "tooling", "repo": "py", "make_default": true}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (status, _, text) = f.admin(
+        "settings_repo_set",
+        &json!({"repo": "py", "github": "o/py"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (_, got, _) = f.admin("settings_get", &json!({}));
+    assert_eq!(got["registry"]["repos"]["py"]["github"], "o/py");
+    assert_eq!(got["registry"]["projects"]["tooling"]["default_repo"], "py");
+    assert_eq!(
+        f.admin(
+            "settings_repo_set",
+            &json!({"repo": "py", "github": "nope"})
+        )
+        .0,
+        422
+    );
+    assert_eq!(f.admin("settings_repo_set", &json!({"repo": "py"})).0, 200);
     // The other link can go; the project keeps its last repository.
     let (status, _, text) = f.admin(
         "settings_project_link",
@@ -1798,4 +1823,37 @@ fn history_needs_admin() {
     let token = f.add_agent("watcher", "reviewer");
     let (status, _, _) = call(f.addr, &token, "settings_history", &json!({}));
     assert_eq!(status, 403);
+}
+
+#[test]
+fn a_repository_project_is_given_a_location_and_keeps_its_cards() {
+    let f = start("adopt");
+    let registry = json!({
+        "version": 2,
+        "repos": {"mill": {}, "meshed": {}},
+        "projects": {},
+    });
+    assert_eq!(
+        f.admin("settings_projects_set", &json!({"registry": registry}))
+            .0,
+        200
+    );
+    let (status, _, text) = f.admin("card_add", &json!({"title": "t", "project": "meshed"}));
+    assert_eq!(status, 200, "{text}");
+    let (status, _, text) = f.admin(
+        "settings_project_adopt",
+        &json!({"project": "meshed", "repo": "mill", "paths": ["crates/meshed"]}),
+    );
+    assert_eq!(status, 200, "{text}");
+    let (_, got, _) = f.admin("settings_get", &json!({}));
+    assert_eq!(
+        got["registry"]["projects"]["meshed"]["repos"]["mill"],
+        json!(["crates/meshed"])
+    );
+    assert!(got["registry"]["repos"].get("meshed").is_none());
+    let (status, _, text) = f.admin(
+        "settings_project_adopt",
+        &json!({"project": "mill", "repo": "meshed", "paths": ["x"]}),
+    );
+    assert_eq!(status, 422, "{text}");
 }

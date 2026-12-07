@@ -3,100 +3,18 @@
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-#[cfg(any(unix, windows))]
-use std::path::Path;
 
 #[cfg(windows)]
 use platform_windows::WindowsUnixStream as UnixStream;
 use rusty_mux_proto::{Message, decode, encode};
 
 #[cfg(any(unix, windows))]
-use crate::stop::POLL;
+pub(crate) use rusty_mux_client::dial::connect;
+use rusty_mux_client::stop::{Stop, is_wait};
 
 /// What [`connect`] returns.
 #[cfg(any(unix, windows))]
 pub(crate) type Stream = UnixStream;
-use crate::stop::{Stop, is_wait};
-
-/// A stream to the server at `path`. When `stop` is bounded, connecting
-/// gives up with it too (on Linux; elsewhere only once connected), and the
-/// stream times out every [`POLL`] so [`Conn`] notices a stop. On Windows
-/// a timed-out send leaves the connection unusable, so writes time out
-/// once, at the deadline (see [`write_timeout`]); a stop with no deadline
-/// leaves them unbounded.
-#[cfg(any(unix, windows))]
-pub(crate) fn connect(path: &Path, stop: &Stop) -> io::Result<UnixStream> {
-    rusty_mux_proto::endpoint::check_socket_path(path).map_err(io::Error::other)?;
-    if !stop.is_bounded() {
-        return connect_blocking(path);
-    }
-    let stream = connect_bounded(path, stop)?;
-    stream.set_read_timeout(Some(POLL))?;
-    #[cfg(unix)]
-    stream.set_write_timeout(Some(POLL))?;
-    #[cfg(windows)]
-    stream.set_write_timeout(write_timeout(stop))?;
-    Ok(stream)
-}
-
-/// The Windows write timeout for `stop`: the time left to its deadline,
-/// at least 1 ms (Winsock reads 0 as "never"), or none without a deadline.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn write_timeout(stop: &Stop) -> Option<std::time::Duration> {
-    stop.left()
-        .map(|left| left.max(std::time::Duration::from_millis(1)))
-}
-
-#[cfg(unix)]
-fn connect_blocking(path: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(path)
-}
-
-/// Never `InvalidData`, which would read as a protocol failure (exit 1)
-/// instead of an unreachable server (exit 4).
-#[cfg(windows)]
-fn connect_blocking(path: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(path).map_err(|e| io::Error::other(format!("{e:?}")))
-}
-
-/// Connects without blocking, retrying while the server's accept backlog
-/// is full, which `std`'s connect would wait out for ever.
-#[cfg(target_os = "linux")]
-fn connect_bounded(path: &Path, stop: &Stop) -> io::Result<UnixStream> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    use rusty_libc::Errno;
-    use rusty_libc::socket::{
-        AF_UNIX, SOCK_CLOEXEC, SOCK_NONBLOCK, SOCK_STREAM, SockAddrUn, connect_un, socket,
-    };
-
-    stop.check()?;
-    let addr = SockAddrUn::new(path.as_os_str().as_bytes()).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "socket path too long or empty")
-    })?;
-    let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)?;
-    // SAFETY: `fd` is a socket just opened here and owned by nothing else.
-    let stream = UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    loop {
-        match connect_un(fd, &addr) {
-            Ok(()) => break,
-            Err(Errno::EAGAIN | Errno::EINTR) => {
-                stop.check()?;
-                std::thread::sleep(POLL);
-            }
-            Err(errno) => return Err(errno.into()),
-        }
-    }
-    stream.set_nonblocking(false)?;
-    Ok(stream)
-}
-
-#[cfg(any(windows, all(unix, not(target_os = "linux"))))]
-fn connect_bounded(path: &Path, stop: &Stop) -> io::Result<UnixStream> {
-    stop.check()?;
-    connect_blocking(path)
-}
 
 /// A connection whose reads and writes give up when `stop` says so; the
 /// stream must time out (see [`crate::stop::POLL`]) for a silent server to
@@ -186,22 +104,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    #[test]
-    fn a_write_timeout_needs_a_deadline() {
-        assert_eq!(write_timeout(&Stop::default().or_when(|| false)), None);
-        let left = write_timeout(&Stop::after(Duration::from_secs(5))).expect("a deadline");
-        assert!(left > Duration::from_secs(4) && left <= Duration::from_secs(5));
-    }
-
-    #[test]
-    fn a_passed_deadline_still_times_out() {
-        // 0 would be Winsock's "never", and std refuses it.
-        assert_eq!(
-            write_timeout(&Stop::after(Duration::ZERO)),
-            Some(Duration::from_millis(1))
-        );
-    }
 
     /// A stream whose every write times out, counting the attempts.
     struct Stuck(usize);

@@ -243,5 +243,76 @@ class LoadTest(unittest.TestCase):
             self.assertEqual(fpc.main(["x", str(gh), str(Path(tmp, "missing"))]), 2)
 
 
+def excluded(attempt: str, reason: str = "fork", pr: int = 900) -> dict[str, object]:
+    """A GitHub attempt the bridge refused to copy: no start, check time or failure."""
+    record = raw(attempt, pr, wait=None, outcome="excluded", check=None)
+    record["reason"] = reason
+    return record
+
+
+class ExcludedTest(unittest.TestCase):
+    def test_excluded_needs_a_known_reason(self) -> None:
+        self.assertEqual(fpc.parse_entry(excluded("e1", "author")).reason, "author")
+        for bad in ("", "other", None):
+            with self.subTest(reason=bad), self.assertRaises(ValueError):
+                fpc.parse_entry({**excluded("e1"), "reason": bad})
+
+    def test_excluded_carries_no_measurements(self) -> None:
+        for key, value in (("started_at", "2026-12-03T10:01:00+00:00"), ("linux_check_seconds", 5.0),
+                           ("failed_platform", "linux")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                fpc.parse_entry({**excluded("e1"), key: value})
+
+    def test_reason_only_valid_on_excluded(self) -> None:
+        with self.assertRaises(ValueError):
+            fpc.parse_entry({**raw("a1"), "reason": "fork"})
+
+    def test_forgejo_file_refuses_excluded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write(Path(tmp, "fj.jsonl"), excluded("e1"))
+            self.assertEqual(len(fpc.load(path)), 1)
+            with self.assertRaisesRegex(ValueError, "only valid in the GitHub file"):
+                fpc.load(path, fpc.SHADOW_PLATFORMS, allow_excluded=False)
+
+    def test_excluded_makes_no_pair_and_is_not_github_only(self) -> None:
+        result = fpc.pair(entries(raw("a1"), excluded("e1", "fork"), excluded("e2", "fork"), excluded("e3", "author")),
+                          entries(raw("a1")))
+        self.assertEqual(len(result.pairs), 1)
+        self.assertEqual((result.github_only, result.forgejo_only), (0, 0))
+        self.assertEqual(result.excluded, {"fork": 2, "author": 1})
+
+    def test_excluded_attempt_that_ran_on_forgejo_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, "ran on Forgejo"):
+            fpc.pair(entries(excluded("e1")), entries(raw("e1", 900)))
+
+    def test_exclusions_count_against_coverage(self) -> None:
+        pairs_gh, pairs_fj = cohort(N, wait=600, check=1000), cohort(N, wait=60, check=500)
+        text, passed = fpc.report(pairs_gh, pairs_fj)
+        self.assertTrue(passed, text)
+        extra = entries(*(excluded(f"e{i}", "fork", 1000 + i) for i in range(N)))
+        text, passed = fpc.report(pairs_gh + extra, pairs_fj)
+        self.assertFalse(passed)
+        self.assertIn(f"never copied (counted against coverage): {N}, fork {N}", text)
+        self.assertIn("NO DATA", text)
+
+    def test_few_exclusions_leave_a_pass_standing(self) -> None:
+        gh = cohort(N + 4, wait=600, check=1000) + entries(excluded("e1", "unverifiable"))
+        text, passed = fpc.report(gh, cohort(N + 4, wait=60, check=500))
+        self.assertTrue(passed, text)
+        self.assertIn("never copied (counted against coverage): 1, unverifiable 1", text)
+
+    def test_excluded_does_not_dilute_ejection_context(self) -> None:
+        gh = entries(raw("a1", outcome="ejected", platform="linux"), excluded("e1"), excluded("e2"))
+        self.assertEqual(fpc.context(gh)["ejections per final attempt"], 1.0)
+
+    def test_main_reports_excluded_in_github_file_and_rejects_it_in_forgejo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gh = write(Path(tmp, "gh.jsonl"), raw("a1", 1), excluded("e1"))
+            fj = write(Path(tmp, "fj.jsonl"), raw("a1", 1))
+            bad = write(Path(tmp, "bad.jsonl"), raw("a1", 1), excluded("e1"))
+            self.assertEqual(fpc.main(["x", str(gh), str(fj)]), 1)  # too few pairs: no data, not an input error
+            self.assertEqual(fpc.main(["x", str(gh), str(bad)]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

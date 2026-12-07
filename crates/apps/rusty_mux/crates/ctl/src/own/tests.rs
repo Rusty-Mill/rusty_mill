@@ -201,6 +201,39 @@ fn signals_name_one_of_the_closed_set_and_releases_a_block() {
 }
 
 #[test]
+fn archives_a_block_with_optional_texts_when_the_server_can() {
+    let line = format!(
+        r#"{{"id":12,"op":"archive","block":"{WINDOW}","card":"t/1/2","label":"stored","why":"orch"}}"#
+    );
+    let request = parsed(&line);
+    let Request::Archive {
+        card, label, why, ..
+    } = &request
+    else {
+        panic!("an archive request: {request:?}");
+    };
+    assert_eq!(
+        (card.as_deref(), label.as_deref(), why.as_deref()),
+        (Some("t/1/2"), Some("stored"), Some("orch"))
+    );
+    assert_eq!(request.unsupported(NEEDED), Some(NO_ARCHIVE));
+    assert_eq!(request.unsupported(NEEDED.union(Features::ARCHIVE)), None);
+    let bare = format!(r#"{{"id":13,"op":"archive","block":"{WINDOW}"}}"#);
+    assert!(matches!(
+        parsed(&bare),
+        Request::Archive {
+            card: None,
+            label: None,
+            why: None,
+            ..
+        }
+    ));
+    let bad = format!(r#"{{"id":14,"op":"archive","block":"{WINDOW}","label":1}}"#);
+    assert!(refusal(&bad).1.contains("`label` must be a string"));
+    assert!(refusal(r#"{"id":15,"op":"archive"}"#).1.contains("`block`"));
+}
+
+#[test]
 fn input_is_printed_as_hex() {
     assert_eq!(hex(b"ls\r\x00\xff"), "6c730d00ff");
     assert_eq!(hex(&[]), "");

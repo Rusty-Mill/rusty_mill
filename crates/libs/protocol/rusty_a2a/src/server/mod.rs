@@ -1,4 +1,4 @@
-//! An [`axum`]-based harness for implementing an A2A agent server.
+//! A [`rusty_axum`]-based harness for implementing an A2A agent server.
 //!
 //! Implement [`AgentExecutor`] to define what your agent does, then hand
 //! it (plus an [`crate::types::AgentCard`] describing it) to
@@ -6,7 +6,12 @@
 //! streaming, and Agent Card discovery for free - over the JSON-RPC 2.0
 //! (spec Section 9) and HTTP+JSON/REST (spec Section 11) protocol
 //! bindings at once, from a single [`AgentServer::serve`]/
-//! [`AgentServer::into_router`]. Add the `grpc` feature and call
+//! [`AgentServer::into_router`].
+//!
+//! The HTTP transport runs on a `rusty_tokio` runtime of its own; the
+//! agent (your [`AgentExecutor`], the task store, push delivery) runs on
+//! the application's `tokio` runtime. `serve` starts both sides for you;
+//! a router you mount yourself is told which `tokio` runtime to use. Add the `grpc` feature and call
 //! [`AgentServer::build`] to also serve the same agent state (task store
 //! included) over gRPC (spec Section 10) via the resulting
 //! [`AgentServices`] handle.
@@ -53,6 +58,7 @@ pub mod grpc;
 mod push;
 mod rest;
 mod router;
+pub(crate) mod serving;
 mod store;
 
 pub use auth::{AuthContext, AuthVerifier, Credentials};
@@ -62,14 +68,15 @@ pub use store::{InMemoryTaskStore, TaskStore};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
+use rusty_axum::Router;
+use rusty_axum_tokio::TokioBridge;
 
 use crate::types::AgentCard;
 use engine::Engine;
 
 /// Wires an [`AgentExecutor`] and a [`TaskStore`] up to the A2A JSON-RPC
 /// and HTTP+JSON/REST protocol bindings and produces a ready-to-serve
-/// [`axum::Router`] serving both from one port.
+/// [`rusty_axum::Router`] serving both from one port.
 ///
 /// This is a *builder*: construct it, call the `with_*` setters, then
 /// either use [`AgentServer::into_router`]/[`AgentServer::serve`] directly
@@ -174,7 +181,7 @@ impl AgentServer {
         }
     }
 
-    /// Builds the `axum::Router` serving this agent: `POST /` for
+    /// Builds the [`rusty_axum::Router`] serving this agent: `POST /` for
     /// JSON-RPC calls, the HTTP+JSON/REST routes from spec Section 11.3
     /// (`POST /message:send`, `GET /tasks/{id}`, ...), and
     /// `GET /.well-known/agent-card.json` for discovery - all on one
@@ -182,17 +189,26 @@ impl AgentServer {
     /// clients to be able to discover and choose between them (see
     /// [`crate::types::AgentInterface::json_rpc`] and
     /// [`crate::types::AgentInterface::http_json`]). Mount it yourself
-    /// (e.g. behind TLS termination, or nested under a path) or call
-    /// [`AgentServer::serve`] for a zero-setup default. Shorthand for
-    /// `self.build().router()`.
-    pub fn into_router(self) -> Router {
-        self.build().router()
+    /// (e.g. behind TLS termination, or with routes of your own merged into
+    /// it - see [`AgentServices::router`]) or call [`AgentServer::serve`]
+    /// for a zero-setup default. Shorthand for
+    /// `self.build().router(app)`; see [`AgentServices::router`] for `app`.
+    pub fn into_router(self, app: tokio::runtime::Handle) -> Router {
+        self.build().router(app)
     }
 
-    /// Binds `addr` and serves this agent until the process is
-    /// interrupted.
+    /// Binds `addr` and serves this agent until the returned future is
+    /// dropped. Must be awaited from a `tokio` runtime, which the agent
+    /// runs on.
     pub async fn serve(self, addr: impl Into<SocketAddr>) -> std::io::Result<()> {
         self.build().serve_http(addr).await
+    }
+
+    /// Like [`AgentServer::serve`], on a listener the caller has already
+    /// bound: binding `127.0.0.1:0` first gives the port before serving,
+    /// with no window in which another process can take it.
+    pub async fn serve_on(self, listener: std::net::TcpListener) -> std::io::Result<()> {
+        self.build().serve_http_on(listener).await
     }
 }
 
@@ -207,19 +223,49 @@ pub struct AgentServices {
 }
 
 impl AgentServices {
-    /// Builds the `axum::Router` for the JSON-RPC and HTTP+JSON/REST
-    /// bindings + Agent Card discovery (spec Sections 8.2, 9, 11). Can be
-    /// called more than once; each call builds an independent `Router`
-    /// sharing this handle's state.
-    pub fn router(&self) -> Router {
-        router::build_router(self.engine.clone()).merge(rest::build_rest_router(self.engine.clone()))
+    /// Builds the [`rusty_axum::Router`] for the JSON-RPC and
+    /// HTTP+JSON/REST bindings + Agent Card discovery (spec Sections 8.2,
+    /// 9, 11). Can be called more than once; each call builds an
+    /// independent `Router` sharing this handle's state.
+    ///
+    /// The router is served on `rusty_tokio`; `app` is the application's
+    /// multi-threaded `tokio` runtime, which the agent runs on and which
+    /// must keep running while the router serves. Every request is
+    /// handled with it entered.
+    ///
+    /// That bridge is a layer on the returned router, and
+    /// `rusty_axum::Router::merge` refuses a router with layers. So merge
+    /// your own routes *into* this one, `services.router(app).merge(mine)`,
+    /// not the other way round. Your routes then run with `app` entered
+    /// too, which lets them use `tokio` and costs them nothing otherwise.
+    pub fn router(&self, app: tokio::runtime::Handle) -> Router {
+        router::build_router(self.engine.clone())
+            .merge(rest::build_rest_router(self.engine.clone()))
+            .layer(TokioBridge::new(app))
     }
 
     /// Binds `addr` and serves the JSON-RPC + REST bindings until the
-    /// process is interrupted.
+    /// returned future is dropped. It fails if the address cannot be
+    /// bound, and otherwise does not return.
+    ///
+    /// Must be awaited from a `tokio` runtime, which becomes the one the
+    /// agent runs on. The transport has a runtime of its own, started
+    /// here and stopped when this is dropped.
     pub async fn serve_http(&self, addr: impl Into<SocketAddr>) -> std::io::Result<()> {
-        let listener = tokio::net::TcpListener::bind(addr.into()).await?;
-        axum::serve(listener, self.router()).await
+        self.serve_http_on(std::net::TcpListener::bind(addr.into())?)
+            .await
+    }
+
+    /// Serves the JSON-RPC + REST bindings on a listener the caller has
+    /// already bound, until the returned future is dropped, as
+    /// [`AgentServices::serve_http`] does.
+    pub async fn serve_http_on(&self, listener: std::net::TcpListener) -> std::io::Result<()> {
+        let router = self.router(tokio::runtime::Handle::current());
+        serving::serve_until_dropped(listener, |listener| {
+            rusty_axum::serve(listener, None, rusty_axum::ServeOptions::default(), router)
+                .map(rusty_axum::Server::shutdown)
+        })
+        .await
     }
 
     /// Builds the gRPC service for the `A2AService` binding (spec Section

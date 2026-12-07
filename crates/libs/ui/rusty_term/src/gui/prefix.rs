@@ -65,6 +65,26 @@ pub(crate) fn is_prefix(key: &Key, physical: PhysicalKey, mods: ModifiersState) 
     mods.control_key() && !mods.alt_key() && bracket
 }
 
+/// The command a client action of the user's keymap names (mux C43), or
+/// `None` for one that is not a prefix command (`find`).
+pub(crate) fn client_command(name: &str) -> Option<Command> {
+    Some(match name {
+        "detach" => Command::Detach,
+        "focus-left" => Command::Focus(-1, 0),
+        "focus-right" => Command::Focus(1, 0),
+        "focus-up" => Command::Focus(0, -1),
+        "focus-down" => Command::Focus(0, 1),
+        "zoom" => Command::Zoom,
+        "split-right" => Command::Split(Dir::Vertical),
+        "split-down" => Command::Split(Dir::Horizontal),
+        "close" => Command::Close,
+        "cycle" => Command::Next,
+        "float" => Command::Float,
+        "send-prefix" => Command::Type,
+        _ => return None,
+    })
+}
+
 /// What `key` asks for after `m`: `h j k l` or an arrow moves the focused
 /// float a step; Esc leaves; anything else is dropped.
 pub(crate) fn move_command(key: &Key) -> Command {
@@ -167,6 +187,18 @@ mod tests {
             is_prefix(&layout, bracket, ModifiersState::CONTROL),
             "the key where ] is on a US layout"
         );
+    }
+
+    #[test]
+    fn client_actions_name_prefix_commands() {
+        assert_eq!(
+            client_command("split-right"),
+            Some(Command::Split(Dir::Vertical))
+        );
+        assert_eq!(client_command("focus-up"), Some(Command::Focus(0, -1)));
+        assert_eq!(client_command("send-prefix"), Some(Command::Type));
+        assert_eq!(client_command("find"), None);
+        assert_eq!(client_command("nonsense"), None);
     }
 
     #[test]

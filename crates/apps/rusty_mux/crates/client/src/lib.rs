@@ -21,10 +21,13 @@ pub mod attach;
 pub mod autostart;
 pub mod clipboard;
 pub mod conn;
+pub mod dial;
 pub mod download;
 pub mod forward;
 pub mod keymap;
+pub mod reach;
 pub mod ssh;
+pub mod stop;
 #[cfg(unix)]
 pub mod tls;
 pub mod upload;
