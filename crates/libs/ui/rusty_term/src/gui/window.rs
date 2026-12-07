@@ -389,7 +389,7 @@ enum Overlay {
     /// The `▾` dropdown: a list of menu rows to choose from.
     Menu { items: Vec<MenuItem>, sel: usize },
     /// The settings page.
-    Settings(Settings),
+    Settings(Box<Settings>),
 }
 
 /// One row of the dropdown menu and the action choosing it triggers.
@@ -3611,6 +3611,12 @@ impl WindowState<'_> {
         for w in &warnings {
             eprintln!("rusty_term: {w}");
         }
+        // `theme = "auto"` parses to a flag only: resolve it against the
+        // system appearance and the new pairing, or a save would repaint with
+        // the built-in default.
+        if new.theme_auto {
+            new.theme = self.auto_theme_in(&new, None);
+        }
         for tab in &self.tabs {
             for p in &tab.panes {
                 let mut g = p.grid.lock();
@@ -3639,6 +3645,18 @@ impl WindowState<'_> {
             apply_chrome(window, &self.theme);
             window.request_redraw();
         }
+    }
+}
+
+/// The theme `theme = "auto"` picks for the system appearance: the pairing in
+/// `cfg`, defaulting to the built-in default (dark) and Solarized Light.
+fn paired_theme(cfg: &Config, dark: bool) -> Theme {
+    if dark {
+        cfg.theme_dark.unwrap_or_default()
+    } else {
+        cfg.theme_light
+            .or_else(|| crate::config::preset("solarized-light"))
+            .unwrap_or_default()
     }
 }
 
@@ -3677,7 +3695,7 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         );
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -3698,7 +3716,7 @@ impl WindowState<'_> {
             opacity_supported,
         )
         .into_setup(&self.config, self.theme);
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4111,7 +4129,9 @@ impl WindowState<'_> {
         let Some(Overlay::Settings(s)) = self.overlay.as_ref() else {
             return;
         };
-        let theme = crate::config::preset(s.theme_name());
+        let auto = s.auto_theme();
+        let theme = s.theme_value();
+        let (dark, light) = (s.theme_dark_value(), s.theme_light_value());
         let font_size = s.font_size();
         let cursor = s.cursor();
         let blink = s.blink();
@@ -4137,7 +4157,24 @@ impl WindowState<'_> {
         let rows = s.rows_value();
         match field {
             Field::Theme => {
-                if let Some(t) = theme {
+                self.config.theme_auto = auto;
+                let next = if auto {
+                    Some(self.auto_theme(None))
+                } else {
+                    theme
+                };
+                if let Some(t) = next {
+                    self.apply_theme_live(t);
+                }
+            }
+            Field::ThemeDark | Field::ThemeLight => {
+                if field == Field::ThemeDark {
+                    self.config.theme_dark = dark;
+                } else {
+                    self.config.theme_light = light;
+                }
+                if self.config.theme_auto {
+                    let t = self.auto_theme(None);
                     self.apply_theme_live(t);
                 }
             }
@@ -4266,18 +4303,17 @@ impl WindowState<'_> {
     /// unknown). Presets come from `theme_dark` / `theme_light`, defaulting
     /// to the built-in default (dark) and Solarized Light.
     fn auto_theme(&self, hint: Option<winit::window::Theme>) -> Theme {
+        self.auto_theme_in(&self.config, hint)
+    }
+
+    /// [`Self::auto_theme`] with the pairing taken from `cfg` (a config about
+    /// to replace the live one, on reload).
+    fn auto_theme_in(&self, cfg: &Config, hint: Option<winit::window::Theme>) -> Theme {
         let dark = !matches!(
             hint.or_else(|| self.window.as_ref().and_then(|w| w.theme())),
             Some(winit::window::Theme::Light)
         );
-        if dark {
-            self.config.theme_dark.unwrap_or_default()
-        } else {
-            self.config
-                .theme_light
-                .or_else(|| crate::config::preset("solarized-light"))
-                .unwrap_or_default()
-        }
+        paired_theme(cfg, dark)
     }
 
     /// Push the configured window opacity (`[window] opacity` / `--opacity`)
@@ -4651,7 +4687,7 @@ impl WindowState<'_> {
                     let swatch0 = value_end.saturating_sub(16);
                     if row.field == Field::Theme
                         && swatch0 >= SETTINGS_CARD_X + row.description.chars().count() + 2
-                        && let Some(t) = crate::config::preset(s.theme_name())
+                        && let Some(t) = s.theme_value()
                     {
                         for (k, color) in t.palette16.iter().enumerate() {
                             let mut cell = Cell::blank();
@@ -9384,6 +9420,28 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_picks_the_pairing_for_the_system_appearance() {
+        use super::paired_theme;
+        let (dark, light) = (
+            crate::config::preset("dracula").unwrap(),
+            crate::config::preset("nord").unwrap(),
+        );
+        let cfg = crate::config::Config {
+            theme_dark: Some(dark),
+            theme_light: Some(light),
+            ..Default::default()
+        };
+        assert_eq!(paired_theme(&cfg, true), dark);
+        assert_eq!(paired_theme(&cfg, false), light);
+        let bare = crate::config::Config::default();
+        assert_eq!(paired_theme(&bare, true), crate::core::Theme::default());
+        assert_eq!(
+            Some(paired_theme(&bare, false)),
+            crate::config::preset("solarized-light")
+        );
+    }
+
     #[test]
     fn a_float_held_is_let_go_with_its_button_when_focus_goes() {
         use super::{FloatDrag, Grab, Held, MouseButtonKind, Rect, held_after_focus};
