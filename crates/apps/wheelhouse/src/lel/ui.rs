@@ -134,7 +134,9 @@ impl LelUi {
                         } else {
                             Err(&reply.body)
                         });
-                        if reply.ok {
+                        // `loaded` leaves a note when the body was refused, even after
+                        // a clean exit: keep the last good count then.
+                        if reply.ok && tab.note().is_none() {
                             self.waiting = tab.list().items().len();
                         }
                         None
@@ -350,6 +352,10 @@ mod tests {
         let again = ui.open().expect("read again");
         ui.reply(again.seq, Reply::failed("board down"));
         assert_eq!(ui.waiting(), 3, "a failed read leaves the count alone");
+        ui.close();
+        let again = ui.open().expect("read again");
+        ui.reply(again.seq, ok("not json"));
+        assert_eq!(ui.waiting(), 3, "an unreadable body leaves it alone too");
     }
 
     #[test]
