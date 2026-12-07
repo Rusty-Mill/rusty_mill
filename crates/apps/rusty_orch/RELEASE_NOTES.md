@@ -19,6 +19,16 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   checks orch's token and calls the model with the host's login; the jail
   holds no login. A run without the new flags is refused.
 
+## orch state can be copied to the new storage layout and back
+**2026-12-05**
+
+- `rusty_orch store migrate` copies a stopped orch's state into a fresh
+  directory in the new segment layout, checking every record; `rusty_orch
+  store rollback` copies it back. The original directory's records are
+  never changed, apart from moving old-format assignment records into the
+  current table and renaming the old file. This build still runs on the old layout; the switch is a
+  later, separately approved change.
+
 ## Finished builder runs are archived
 **2026-12-04**
 

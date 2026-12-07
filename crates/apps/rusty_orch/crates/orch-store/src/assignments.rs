@@ -288,6 +288,32 @@ impl From<LegacyAssignmentRecord> for AssignmentRecord {
     }
 }
 
+/// A v1 record of `goal` with one active root assignment, for tests that
+/// need a legacy file (the v1 rows are private).
+#[cfg(test)]
+pub(crate) fn legacy_record(
+    goal: GoalId,
+    revision: i64,
+    generation: u64,
+) -> LegacyAssignmentRecord {
+    LegacyAssignmentRecord {
+        id: key(goal),
+        revision,
+        assignments: vec![LegacyAssignmentRow {
+            id: "root".into(),
+            generation,
+            identity: "orch".into(),
+            target: "rusty_orch run".into(),
+            parent: None,
+            projects: vec![],
+            delegation_budget: 0,
+            call_budget: 4,
+            active: true,
+        }],
+        links: vec![],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
