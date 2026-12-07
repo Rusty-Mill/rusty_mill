@@ -1,4 +1,4 @@
-//! A mux server's side of pixel-free Kitty output (C53 S2b, D463, D511).
+//! A mux server's side of pixel-free Kitty output (C53 S2b, D463, D620).
 //!
 //! A client that asked for `lazy_images` gets the program's output with the
 //! payload of every Kitty graphics command cut out ([`KittySplit`]), so image

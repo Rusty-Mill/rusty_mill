@@ -1017,7 +1017,7 @@ mod tests {
             ("image_stamp", "rebuilt image change stamp"),
             (
                 "accepts_stubs",
-                "client mode: set by the client after decoding (D511)",
+                "client mode: set by the client after decoding (D620)",
             ),
             (
                 "images",

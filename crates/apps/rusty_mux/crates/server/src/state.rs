@@ -284,7 +284,7 @@ struct BlockRt {
     grid: Grid,
     parser: AnsiParser,
     /// What serves clients that asked for output without Kitty pixels
-    /// (C53 S2b, D511).
+    /// (C53 S2b, D620).
     lazy: rusty_term_core::kitty_lazy::LazyOutput,
     /// What the program reported with OSC 7501 and the agent's hooks
     /// with `terminal.report-status`.
