@@ -1545,7 +1545,41 @@ pub(crate) fn host(w: &mut Work, a: &HostAction, now: Time) -> R<Response> {
             sha256,
         } => takeover_input(w, *takeover, *seq, &bytes.0, *sha256, now),
         HostAction::TakeoverEnded { takeover, reason } => takeover_end(w, *takeover, *reason, now),
+        HostAction::Finding { claim, text, refs } => host_finding(w, *claim, text, refs),
     }
+}
+
+/// C-R13 (#1382): the host's `finding` on a claim. Prose to everyone,
+/// replying to a claim on the task, with optional refs. It needs no turn, is
+/// not charged and is not evidence: no claim changes. R2 and R3 (refs and
+/// evidence on an agent's finding) do not apply; R4, R8 and R10 do.
+/// The engine has already refused a terminal task and a stage task.
+fn host_finding(w: &mut Work, claim: MsgId, text: &str, refs: &[Ref]) -> R<Response> {
+    claim_of(&w.st, claim)?;
+    let d = Draft {
+        kind: MessageKind::Finding,
+        to: vec![Recipient::All],
+        body: Body::Prose(text.to_owned()),
+        refs: refs.to_vec(),
+        evidence: vec![],
+        reply_to: Some(claim),
+        yield_to: None,
+        gate: false,
+    };
+    for r in &d.refs {
+        crate::engine::resolve_ref(&w.st, r)?;
+    }
+    if crate::engine::body_len(&d.body)? > BODY_CAP {
+        return Err(rej(Code::BodyTooLong, "body over 1,200 chars"));
+    }
+    let id = w.st.next_msg_id();
+    w.emit(Event::MessageAppended(Message {
+        id,
+        from: PrincipalId(crate::engine::HOST.into()),
+        from_role: None,
+        draft: d,
+    }));
+    Ok(Response::Posted(id))
 }
 
 /// C-R12 (#598): the host pauses an `open` task. It goes `escalated`, so
