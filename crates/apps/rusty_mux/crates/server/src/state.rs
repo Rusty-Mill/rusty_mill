@@ -284,6 +284,9 @@ struct BlockRt {
     live: Option<Live>,
     grid: Grid,
     parser: AnsiParser,
+    /// What serves clients that asked for output without Kitty pixels
+    /// (C53 S2b, D620).
+    lazy: rusty_term_core::kitty_lazy::LazyOutput,
     /// What the program reported with OSC 7501 and the agent's hooks
     /// with `terminal.report-status`.
     status: Status,
@@ -424,6 +427,7 @@ impl BlockRt {
             live: None,
             grid,
             parser,
+            lazy: Default::default(),
             status: Status::default(),
             seen: terminal::Seen::default(),
             foreground: None,
@@ -3986,6 +3990,10 @@ impl State {
         // A mode change, such as echo turned off before a password prompt,
         // goes ahead of the output printed after it.
         self.check_echo(block);
+        let attached = self.attached(block);
+        let (lazy, plain): (Vec<ClientId>, Vec<ClientId>) = attached
+            .into_iter()
+            .partition(|c| self.lazy_images.contains(c));
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
@@ -3993,7 +4001,15 @@ impl State {
             eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
             return Vec::new();
         }
-        rt.parser.advance(&mut rt.grid, data);
+        // A pixel-free client is sent the output with Kitty payloads cut out
+        // and what each command left in the store told after it.
+        let lazy_data = if LAZY_IMAGES_GRANTED {
+            rt.lazy
+                .feed(&mut rt.grid, &mut rt.parser, data, !lazy.is_empty())
+        } else {
+            rt.parser.advance(&mut rt.grid, data);
+            None
+        };
         rt.spill(block);
         rt.unsaved = true;
         let replies = rt.parser.take_responses();
@@ -4030,12 +4046,21 @@ impl State {
             block,
             data: data.to_vec(),
         });
-        let attached = self.attached(block);
-        match frame {
-            Ok(frame) => attached
-                .into_iter()
-                .for_each(|c| self.send_frame(c, frame.clone())),
-            Err(err) => eprintln!("rusty-mux-server: encoding output of block {block}: {err}"),
+        let lazy_frame = lazy_data
+            .map(|data| encode(&Message::Output { block, data }))
+            .transpose();
+        match (frame, lazy_frame) {
+            (Ok(frame), Ok(lazy_frame)) => {
+                let lazy_frame = lazy_frame.unwrap_or_else(|| frame.clone());
+                plain
+                    .into_iter()
+                    .for_each(|c| self.send_frame(c, frame.clone()));
+                lazy.into_iter()
+                    .for_each(|c| self.send_frame(c, lazy_frame.clone()));
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                eprintln!("rusty-mux-server: encoding output of block {block}: {err}")
+            }
         }
         // After the output, so a holder has the bytes (an OSC 52 set before
         // the query) before it is asked.
@@ -4180,6 +4205,9 @@ impl State {
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
         let lazy = images && self.lazy_images.contains(&client);
+        if lazy {
+            rt.lazy.attached(&rt.grid);
+        }
         let encoded = match (split, images) {
             (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
                 &rt.grid,

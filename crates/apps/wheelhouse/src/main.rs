@@ -1,4 +1,4 @@
-//! `rusty-mux-gui [--gpu] [--config <path>] [--profile <name>] [--cwd <dir>]
+//! `wheelhouse [--gpu] [--config <path>] [--profile <name>] [--cwd <dir>]
 //! [--setup] [<socket> [block]] [-- <program> [args...]]`: show a rusty_mux
 //! block's window in rusty_term's native window, starting with that block
 //! focused. Without a socket it uses `$RUSTY_MUX_SOCKET`, else the default
@@ -24,7 +24,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rusty-mux-gui [--gpu] [--config <path>] [--profile <name>] \
+const USAGE: &str = "usage: wheelhouse [--gpu] [--config <path>] [--profile <name>] \
                      [--cwd <dir>] [--setup] [<socket> [block]] [-- <program> [args...]]";
 
 fn main() -> ExitCode {
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// The command line, as `rusty-mux-gui` reads it. `--gpu`, `--config`
+/// The command line, as `wheelhouse` reads it. `--gpu`, `--config`
 /// and `--setup` are read again by rusty_term's window from the process's
 /// arguments; they are checked here so a typo is an error.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -155,7 +155,7 @@ fn default_socket() -> Result<PathBuf, String> {
 fn start(
     args: &Args,
     config: &rusty_term::config::Config,
-) -> Result<rusty_mux_gui::source::Start, String> {
+) -> Result<wheelhouse::source::Start, String> {
     use rusty_mux_proto::{Launch, Program};
     let shell = config
         .shell
@@ -179,7 +179,7 @@ fn start(
         ),
         None => None,
     };
-    Ok(rusty_mux_gui::source::Start {
+    Ok(wheelhouse::source::Start {
         first: Launch {
             program,
             cwd,
@@ -192,7 +192,7 @@ fn start(
 #[cfg(any(target_os = "linux", windows))]
 fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     use rusty_mux_core::BlockId;
-    use rusty_mux_gui::source::attach_with;
+    use wheelhouse::source::attach_with;
 
     let block = match &args.block {
         Some(id) => {
@@ -212,11 +212,11 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     let own = rusty_term::config::own_args(&process);
     let (mut config, warnings) = rusty_term::config::Config::load(own);
     for w in &warnings {
-        eprintln!("rusty-mux-gui: {w}");
+        eprintln!("wheelhouse: {w}");
     }
     if config.grapheme_clustering == Some(true) {
         eprintln!(
-            "rusty-mux-gui: `grapheme_clustering` does not reach mux blocks; set \
+            "wheelhouse: `grapheme_clustering` does not reach mux blocks; set \
              \"grapheme_clustering\": true in the mux config's \"server\" section"
         );
     }
@@ -225,7 +225,7 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
         .as_deref()
         .and_then(|p| config.apply_profile(p))
     {
-        eprintln!("rusty-mux-gui: {warning}");
+        eprintln!("wheelhouse: {warning}");
     }
     let attached = attach_with(&socket, block, start(args, &config)?)?;
     let events = attached.events;

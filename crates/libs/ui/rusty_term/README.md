@@ -77,7 +77,7 @@ reactor (`rusty_tokio::io::AsyncFd`) and takes
 pollable, blocking reader/writer/stdin threads bridge into async channels and a
 timer polls the console size for resizes.
 
-The window is a rusty_mux client: `rusty_term --gui` runs `rusty-mux-gui`
+The window is a rusty_mux client: `rusty_term --gui` runs `wheelhouse`
 (the copy beside `rusty_term`, else the one on `PATH`), which starts a server
 on the default socket when none answers and shows a new session there. It
 passes on `--gpu`, `--setup`, `--config`, `--profile`, `--cwd` and the command
@@ -88,15 +88,15 @@ question 1).
 
 On Windows, `rusty_term` is a console program, so starting it from a shortcut
 or Explorer shows a console while it waits for the window. For a window with no
-console, start `rusty-mux-gui.exe` (a release build) directly; it takes `--cwd`
+console, start `wheelhouse.exe` (a release build) directly; it takes `--cwd`
 and `-- <program>`, not `--starting-directory` or `-e`. A terminal does not wait
 for it, though its messages still print there. Started with no terminal, it
 shows only fatal errors, in a message box: a mistyped config setting falls back
 to its default without a word.
 
 ```sh
-# Native window, CPU renderer (builds rusty-mux-gui and the server too).
-cargo build -p rusty_mux_gui -p rusty_mux_server && cargo run -- --gui
+# Native window, CPU renderer (builds wheelhouse and the server too).
+cargo build -p wheelhouse -p rusty_mux_server && cargo run -- --gui
 
 # Native window, GPU renderer (falls back to CPU if no adapter).
 cargo run --features gui-gpu -- --gui --gpu
@@ -118,7 +118,7 @@ the TUI mode never loads them. If one is missing, `--gui` exits with
 
 | Flag    | Requires    | Effect |
 |---------|-------------|--------|
-| `--gui` | —           | Open the window: runs `rusty-mux-gui` (see above) instead of TUI/passthrough mode. |
+| `--gui` | —           | Open the window: runs `wheelhouse` (see above) instead of TUI/passthrough mode. |
 | `--gpu` | `gui-gpu`   | Use the `wgpu` GPU renderer in the window (CPU fallback on failure). |
 | `--config <path>` | — | Read the configuration file from `<path>` (see below). |
 | `--list-shells` | — | Print the shells detected on this machine and exit. |
@@ -264,7 +264,7 @@ The `[keys]` section rebinds any window shortcut as `action = "chord"`. The
 actions are `copy`, `copy_or_send` (copy if there is a selection, else pass
 the key to the shell), `paste`, `new_tab`, `new_window`, `fold_output`,
 `close_tab`, `next_tab`, `prev_tab`, `open_config`, `open_settings`, `search`,
-`open_links`, `command_palette` (Ctrl+Shift+P, `rusty-mux-gui` only), `copy_mode`, `broadcast`, `split_right`, `split_down`,
+`open_links`, `command_palette` (Ctrl+Shift+P, `wheelhouse` only), `copy_mode`, `broadcast`, `split_right`, `split_down`,
 `focus_next`, `focus_left`, `focus_right`, `focus_up`, `focus_down`,
 `resize_left`, `resize_right`, `resize_up`, `resize_down`, `zoom_pane`,
 `scroll_page_up`, `scroll_page_down`, `scroll_prompt_up`, `scroll_prompt_down`,
@@ -288,7 +288,7 @@ template on first use — edit, save, watch it apply.
 
 #### Window backend controls (`--gui`)
 
-`--gui` runs `rusty-mux-gui`, so the window is a rusty_mux client: its
+`--gui` runs `wheelhouse`, so the window is a rusty_mux client: its
 blocks and their layout come from a mux server, which it starts when none
 runs. The window is borderless and draws its own chrome: a strip across the
 top with the session chip (the session switcher), the session's windows as
