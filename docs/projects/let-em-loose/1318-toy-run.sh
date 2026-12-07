@@ -43,7 +43,7 @@ die() { echo "STOP: $*" >&2; exit 1; }
 echo "=== 0. pre-flight $(date -u +%FT%TZ), commit $SHA"
 [ "$(id -u)" != 0 ] || die "run as baileyrd, not root"
 [ "$(hostname -s | tr A-Z a-z)" = "${LEL_HOST:-baileyai}" ] || die "not on BaileyAi (set LEL_HOST if its short name differs)"
-for c in jq python3 git flock systemd-run systemctl cargo npm node claude claude-code-acp; do
+for c in jq python3 git flock systemd-run systemctl cargo npm node claude claude-agent-acp; do
   command -v "$c" >/dev/null || die "$c is not on PATH"
 done
 [ -z "$(git -C "$REPO_ROOT" status --porcelain)" ] || die "the checkout has local changes"
@@ -116,13 +116,15 @@ ACCOUNT=$(sed -n 's/^claude[[:space:]].*ready if logged in as \([^[:space:]]*\).
 claude auth status 2>&1 | grep -qF "$ACCOUNT" || die "claude is not logged in as the asserted account"
 echo "claude: asserted and logged in"
 
-# Read roots for claude-code-acp and node when they live outside the system roots (the jail reads only those).
+# Read roots for claude-agent-acp and node when they live outside the system roots (the jail reads only those).
 ROOTS=()
 for p in "$(npm prefix -g)" "$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"; do
   case "$p" in ""|/usr|/usr/*|/bin|/lib|/lib64) ;; *) ROOTS+=("$p");; esac
 done
 READ=(); for p in "${ROOTS[@]}"; do READ+=(--read "$p"); done
-ACP_VERSION=$(timeout 30 npm ls -g --depth=0 </dev/null 2>/dev/null | grep -o 'claude-code-acp@[^ ]*' || echo unknown)
+# claude-agent-acp needs node 22 or later (D~lel:1412:agent-acp-switch).
+[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 22 ] || die "claude-agent-acp needs node 22 or later, have $(node --version)"
+ACP_VERSION=$(timeout 30 npm ls -g --depth=0 </dev/null 2>/dev/null | grep -o 'claude-agent-acp@[^ ]*' || echo unknown)
 echo "$ACP_VERSION; node $(node --version); extra read roots: ${ROOTS[*]:-none}" | tee "$OUT/acp-version.txt"
 
 # ---- 3. The run's own mux server in a delegated user unit, so a builder's cgroup can be made below it
@@ -147,7 +149,7 @@ mkdir "$CG/mux"
 for pid in $(cat "$CG/cgroup.procs"); do echo "$pid" >"$CG/mux/cgroup.procs"; done
 echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below $CG: $MEMFIX"
 
-# ---- 4. No-cost handshake: claude-code-acp starts in the jail and answers initialize and session/new.
+# ---- 4. No-cost handshake: claude-agent-acp starts in the jail and answers initialize and session/new.
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
 echo "=== 4. jailed network check and handshake (no token, no prompt)"
 if ! systemd-run --user --quiet --scope -p Delegate=yes \

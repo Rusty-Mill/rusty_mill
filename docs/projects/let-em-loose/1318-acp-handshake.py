@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""#1318 toy run, step 3: a no-cost check that `claude-code-acp` starts under
+"""#1318 toy run, step 3: a no-cost check that `claude-agent-acp` starts under
 `lel-jail` with the builder's read and write roots and answers `initialize`
 and `session/new`. It never sends `session/prompt`, so no model is asked.
 
@@ -163,7 +163,7 @@ def jail_spec(cgroup: str, status: str, gateway: str, wt: str, dirs: tuple, extr
                    "open_files": 4096, "processes": 512},
         "env": env, "token": None, "net": {"gateway": gateway, "listen": GATEWAY_PORT},
         "program": "/bin/sh",
-        "args": ["-c", "exec claude-code-acp <&4 >&4 4>&-"],
+        "args": ["-c", "exec claude-agent-acp <&4 >&4 4>&-"],
     }
 
 
