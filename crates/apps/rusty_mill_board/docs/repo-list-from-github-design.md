@@ -1,6 +1,6 @@
 # Design: the repo list comes from GitHub (card #1716)
 
-- **Status:** Draft, awaiting Nano's answers (section 6). No code until he approves.
+- **Status:** Answered by Nano 2026-12-07 (section 8); slices 1 to 4 built in PR #2202 (section 9). Not deployed.
 - **Scope:** `rusty_mill_board` (`github.rs`, `projects.rs`, `settings.rs`, `syncer.rs`).
 - **Builds on:** `repos-and-agent-permissions-design.md` (repos as their own entity, `RepoInfo.github`), #2144 (repo settings, default repo, slug).
 - **Decision behind it:** Nano, voice, 2026-12-07 (remind-me `mem_1a9e80529bb54907a323746f1a7cfb03`): GitHub owns which repos exist; Mill Board owns projects, their status and the repo each maps to.
@@ -69,3 +69,14 @@ Read-only: a fine-grained token with *Metadata: read* only (a classic token need
 4. Do private repos appear, and do archived repos show by default or behind a filter?
 5. Retire free-text repo entry now, or keep it for non-GitHub repos?
 6. Duplicate spellings: approve the detector and dry-run-only first step?
+
+## 9. As built (PR #2202)
+
+Differences from the plan above, each on purpose:
+
+- **Rename is flagged, not written.** A rename is told by GitHub id, and each repository keeps its `former` slugs across refreshes, so it is still flagged after the next read. The registry slug is not rewritten by a background thread: the flag shows the new slug and an admin applies it with `settings_repo_set`. GitHub owns the fact; the registry changes only by a person's call.
+- **Free-text entry.** Once a list has been read, `settings_repo_set` refuses a slug GitHub does not list for the configured owners. A repository *name* in the registry is still a board name, and repositories with no slug (not on GitHub) are untouched. A picker is not built: the Settings field stays text, validated on save.
+- **Where it lives.** `repos.json` (owners, interval, token; owner-only) and `repos-observed.json` (the last list, with `stale`). `Board` holds the list in memory; `repo_states()` reconciles it with the registry on every read, so a registry edit shows at once.
+- **Surfaces.** `settings_repos_set` (HTTP only: it carries the token), `settings_repos_clear`, `settings_repos_refresh` (also an MCP tool); `settings_get.repo_list`; `board_projects.repo_flags`; `board_project_spellings` (dry run); a "From GitHub" box under Settings > Repositories.
+- **Duplicate spellings.** `board_project_spellings` reports groups with their cards (open, done, archived), status and repositories, and a canonical pick. The merge itself is not built: it waits for Nano's go on a real dry run.
+- **Not done:** the repo flags are not yet drawn on the board, roadmap or card dialog; they are in `board_projects` and the Settings panel.

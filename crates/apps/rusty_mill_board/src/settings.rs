@@ -25,10 +25,12 @@ use crate::agents::Grant;
 use crate::api::{CallError, Identity, Shared, Who, acting};
 use crate::board::{ProjectsSink, Roles};
 use crate::domain::{Actor, BoardError, Capability, MoveRules, ProjectStatus};
-use crate::github::GithubConfig;
+use crate::github::{GithubConfig, GithubRepos};
 use crate::history;
 use crate::identities::{Credentials, read_private};
 use crate::projects::{Projects, Statuses};
+use crate::repo_feed::{self, Feed};
+use crate::repos::Owner;
 use crate::syncer::{MIN_SECS, Syncer};
 use crate::workflow::Workflow;
 
@@ -70,6 +72,10 @@ pub struct Files {
     pub roles: Option<PathBuf>,
     /// The GitHub sync.
     pub github: Option<PathBuf>,
+    /// Where the repository list is read from (owners, token, interval).
+    pub repos: Option<PathBuf>,
+    /// The repository list as last read from GitHub.
+    pub repos_observed: Option<PathBuf>,
     /// Whether card movement rules are enforced.
     pub rules: Option<PathBuf>,
     /// The columns and the moves between them.
@@ -90,6 +96,8 @@ impl Files {
             projects: Some(dir.join("projects.json")),
             roles: Some(dir.join("roles.json")),
             github: Some(dir.join("github.json")),
+            repos: Some(dir.join("repos.json")),
+            repos_observed: Some(dir.join("repos-observed.json")),
             rules: Some(dir.join("rules.json")),
             workflow: Some(dir.join("workflow.json")),
             project_status: Some(dir.join("project-status.json")),
@@ -128,6 +136,60 @@ pub struct GithubFile {
     /// Off by default: the watch then only lists them in `board_metrics`.
     #[serde(default)]
     pub auto_close: bool,
+}
+
+/// Where the repository list is read from. The token is a secret (read-only: Metadata read is
+/// enough): the file is owner-only, and the token is not the sync's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReposFile {
+    /// REST base URL.
+    #[serde(default = "default_api")]
+    pub api: String,
+    /// Whose repositories to list.
+    pub owners: Vec<Owner>,
+    /// Seconds between reads.
+    #[serde(default = "default_repos_secs")]
+    pub interval_secs: u64,
+    /// The read-only access token.
+    pub token: String,
+}
+
+fn default_repos_secs() -> u64 {
+    3600
+}
+
+impl ReposFile {
+    /// The lister this file describes.
+    ///
+    /// # Errors
+    /// If the owners are empty, the interval is too short, or the API base or token is invalid.
+    pub fn source(&self) -> Result<GithubRepos, String> {
+        if self.owners.is_empty() {
+            return Err("name at least one owner".into());
+        }
+        if self.interval_secs < repo_feed::MIN_SECS {
+            return Err(format!(
+                "the interval must be at least {} seconds",
+                repo_feed::MIN_SECS
+            ));
+        }
+        GithubRepos::new(&self.api, &self.token)
+    }
+}
+
+/// The repository list's file, if there is one.
+///
+/// # Errors
+/// If it exists but is group/world-readable, unreadable or invalid.
+pub fn load_repos(path: &Path) -> Result<Option<ReposFile>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let file: ReposFile =
+        serde_json::from_str(&read_private(path)?).map_err(|e| format!("repos: {e}"))?;
+    file.source()?;
+    Ok(Some(file))
 }
 
 fn default_api() -> String {
@@ -441,6 +503,15 @@ struct RepoSet {
 }
 
 #[derive(Deserialize)]
+struct ReposSet {
+    owners: Vec<Owner>,
+    api: Option<String>,
+    interval_secs: Option<u64>,
+    /// Absent or blank: keep the stored token.
+    token: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct RolesSet {
     roles: Roles,
 }
@@ -583,6 +654,12 @@ pub fn tools() -> Vec<SettingsTool> {
             &["repo"],
         ),
         tool(
+            "settings_repos_refresh",
+            "Read the repository list from GitHub now (needs admin): the owners and read-only token set in Settings, answered with the list and how each registry repository stands (linked, unassigned, archived, missing, renamed). A failed read keeps the last list, marked stale.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "settings_roles_set",
             "Replace the roles (needs admin): `{roles: {name: [capabilities]}}`. You can only add capabilities you hold; admin and enrol are never granted through a connector.",
             json!({"roles": {"type": "object"}}),
@@ -669,6 +746,9 @@ pub struct Settings {
     syncer: Syncer,
     /// The sync as configured now (file, or the flags it started from), token included.
     github: Mutex<Option<GithubFile>>,
+    /// The repository list's source as configured now, token included.
+    repos: Mutex<Option<ReposFile>>,
+    feed: Feed,
     /// One change at a time.
     changing: Mutex<()>,
     /// OAuth's provider, once the web layer turns sign-in on.
@@ -686,16 +766,55 @@ impl Settings {
         syncer: Syncer,
         github: Option<GithubFile>,
     ) -> Self {
-        Self {
+        let this = Self {
             board,
             files,
             creds,
             syncer,
             github: Mutex::new(github),
+            repos: Mutex::new(None),
+            feed: Feed::default(),
             changing: Mutex::new(()),
             oauth: OnceLock::new(),
             server: ServerInfo::default(),
+        };
+        this.start_repo_list();
+        this
+    }
+
+    /// Load the saved repository list and start reading it, if configured. A bad file is
+    /// logged and leaves the list off: it is not the board's to refuse to start over.
+    fn start_repo_list(&self) {
+        if let Some(path) = &self.files.repos_observed {
+            match repo_feed::load(path) {
+                Ok(list) => self.board.set_repo_list(list),
+                Err(e) => rusty_log::warn!(error = %e, "saved repository list ignored"),
+            }
         }
+        let Some(path) = &self.files.repos else {
+            return;
+        };
+        match load_repos(path) {
+            Ok(Some(file)) => {
+                if let Err(e) = self.run_repo_feed(&file) {
+                    rusty_log::warn!(error = %e, "repository list not started");
+                }
+                *self.repos.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
+            }
+            Ok(None) => {}
+            Err(e) => rusty_log::warn!(error = %e, "repository list settings ignored"),
+        }
+    }
+
+    fn run_repo_feed(&self, file: &ReposFile) -> Result<(), String> {
+        let source = Arc::new(file.source()?);
+        self.feed.start(
+            Arc::clone(&self.board),
+            source,
+            file.owners.clone(),
+            Duration::from_secs(file.interval_secs),
+            self.files.repos_observed.clone(),
+        )
     }
 
     /// Show how the server was started.
@@ -746,6 +865,9 @@ impl Settings {
             "settings_role_rename" => |s, _, a| s.role_rename(&parse(a)?),
             "settings_github_set" => |s, _, a| s.github_set(&parse(a)?),
             "settings_github_clear" => |s, _, _| s.github_clear(),
+            "settings_repos_set" => |s, _, a| s.repos_set(&parse(a)?),
+            "settings_repos_clear" => |s, _, _| s.repos_clear(),
+            "settings_repos_refresh" => |s, _, _| s.repos_refresh(),
             "settings_rules_set" => |s, by, a| s.rules_set(&by.actor, &parse(a)?),
             "settings_project_status_set" => |s, by, a| s.project_status_set(&by.actor, &parse(a)?),
             "settings_workflow_set" => {
@@ -1152,7 +1274,18 @@ impl Settings {
             json!({ "repo": g.repo, "api": g.api, "interval_secs": g.interval_secs, "auto_close": g.auto_close, "has_token": !g.token.is_empty(),
                     "running": self.syncer.repo().is_some() })
         });
+        let list = self.board.repo_list();
+        let repo_list = json!({
+            "configured": self.repos.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|r| json!({
+                "owners": r.owners, "api": r.api, "interval_secs": r.interval_secs,
+                "has_token": !r.token.is_empty(), "running": self.feed.running() })),
+            "fetched_ms": list.fetched_ms,
+            "stale": list.stale,
+            "count": list.repos.len(),
+            "states": self.board.repo_states(),
+        });
         Ok(json!({
+            "repo_list": repo_list,
             "files": {
                 "agents": self.creds.is_some() && self.files.identities.is_some(),
                 "projects": self.files.projects.is_some(),
@@ -1161,6 +1294,7 @@ impl Settings {
                 "rules": self.files.rules.is_some(),
                 "workflow": self.files.workflow.is_some(),
                 "project_status": self.files.project_status.is_some(),
+                "repos": self.files.repos.is_some(),
             },
             "agents": agents,
             "repos": self.board.projects(),
@@ -1457,6 +1591,16 @@ impl Settings {
     fn repo_set(&self, a: &RepoSet) -> Res {
         let path = self.file(&self.files.projects)?;
         let github = a.github.as_deref().map(str::trim).filter(|g| !g.is_empty());
+        // Once GitHub's list is known, a slug is chosen from it, never typed in (#1716).
+        let list = self.board.repo_list();
+        if let Some(g) = github
+            && !list.repos.is_empty()
+            && !list.repos.iter().any(|r| r.slug.eq_ignore_ascii_case(g))
+        {
+            return Err(refused(format!(
+                "{g} is not a repository GitHub lists for the configured owners; refresh the list or add the owner"
+            )));
+        }
         let new = self
             .board
             .projects()
@@ -1706,6 +1850,82 @@ impl Settings {
             .map_err(|e| refused(format!("saved, but the sync did not start: {e}")))?;
         *self.github.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
         self.get().map(|v| v["github"].clone())
+    }
+
+    fn repos_set(&self, a: &ReposSet) -> Res {
+        let path = self.file(&self.files.repos)?;
+        let current = self
+            .repos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let token = a
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .or_else(|| current.as_ref().map(|c| c.token.clone()))
+            .ok_or_else(|| refused("a read-only GitHub token is required"))?;
+        let file = ReposFile {
+            api: a
+                .api
+                .clone()
+                .filter(|u| !u.trim().is_empty())
+                .or_else(|| current.as_ref().map(|c| c.api.clone()))
+                .unwrap_or_else(default_api),
+            owners: a.owners.clone(),
+            interval_secs: a
+                .interval_secs
+                .or_else(|| current.as_ref().map(|c| c.interval_secs))
+                .unwrap_or_else(default_repos_secs),
+            token,
+        };
+        file.source().map_err(refused)?;
+        let json = serde_json::to_string_pretty(&file).map_err(|e| refused(e.to_string()))?;
+        rusty_atomic_file::write_private(&path, json.as_bytes())
+            .map_err(|e| refused(format!("{}: {e}", path.display())))?;
+        self.run_repo_feed(&file)
+            .map_err(|e| refused(format!("saved, but the refresher did not start: {e}")))?;
+        *self.repos.lock().unwrap_or_else(PoisonError::into_inner) = Some(file);
+        self.get().map(|v| v["repo_list"].clone())
+    }
+
+    fn repos_clear(&self) -> Res {
+        let path = self.file(&self.files.repos)?;
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refused(format!("{}: {e}", path.display()))),
+        }
+        self.feed.stop();
+        *self.repos.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(json!({ "ok": true }))
+    }
+
+    fn repos_refresh(&self) -> Res {
+        let file = self
+            .repos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| {
+                refused("no repository list is configured: set owners and a token first")
+            })?;
+        let source = file.source().map_err(refused)?;
+        repo_feed::refresh(
+            &self.board,
+            &source,
+            &file.owners,
+            self.files.repos_observed.as_deref(),
+        )
+        .map_err(|e| {
+            refused(format!(
+                "GitHub could not be read, the last list is kept: {}",
+                e.0
+            ))
+        })?;
+        self.get().map(|v| v["repo_list"].clone())
     }
 
     fn github_clear(&self) -> Res {

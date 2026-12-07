@@ -516,6 +516,7 @@ fn parse_repos(text: &str) -> Result<Vec<Observed>, SourceError> {
                 default_branch: r.default_branch.unwrap_or_default(),
                 archived: r.archived,
                 private: r.private,
+                former: Vec::new(),
             }),
             _ => Err(SourceError("a repository with a bad name".into())),
         })

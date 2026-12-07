@@ -23,7 +23,9 @@ use crate::inbox::{
 use crate::metrics::{Metrics, metrics};
 use crate::milestones::{MemMilestones, Milestone, MilestoneEdit, MilestoneStore};
 use crate::projects::{Projects, Statuses};
+use crate::repos::{RepoState, Snapshot, reconcile};
 use crate::roadmap::{Roadmap, roadmap};
+use crate::spellings::{Spelling, SpellingGroup, spelling_groups};
 use crate::store::Store;
 use crate::trace::{self, MilestoneView, Trace};
 use crate::workflow::{Kind, Workflow};
@@ -130,6 +132,8 @@ pub struct Board<S> {
     projects_sink: Option<ProjectsSink>,
     /// Each project's status; unlisted projects are active.
     statuses: RwLock<Statuses>,
+    /// The repositories GitHub lists, as last read (card #1716). Empty until a refresh succeeds.
+    repo_list: RwLock<Snapshot>,
     /// Held while numbers are handed out, so this process does not race itself for them.
     /// Uniqueness does not rest on it: the store reserves each number (`Store::reserve_number`).
     numbering: Mutex<Numbering>,
@@ -242,6 +246,7 @@ impl<S: Store> Board<S> {
             projects: RwLock::new(Projects::default()),
             projects_sink: None,
             statuses: RwLock::new(Statuses::default()),
+            repo_list: RwLock::new(Snapshot::default()),
             numbering: Mutex::new(Numbering::default()),
             clock,
             escalations: None,
@@ -317,6 +322,65 @@ impl<S: Store> Board<S> {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = statuses;
         self
+    }
+
+    /// The repository list as last read from GitHub.
+    pub fn repo_list(&self) -> Snapshot {
+        read(&self.repo_list)
+    }
+
+    /// Replace the repository list (the refresher, or a saved one at start).
+    pub fn set_repo_list(&self, list: Snapshot) {
+        *self
+            .repo_list
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    /// How each registry repository with a GitHub slug stands against the list, then the
+    /// repositories on GitHub that none carries. Empty until a list has been read.
+    pub fn repo_states(&self) -> Vec<RepoState> {
+        let list = self.repo_list();
+        if list.repos.is_empty() {
+            return Vec::new();
+        }
+        let projects = self.projects();
+        let registry: Vec<(String, String)> = projects
+            .repos()
+            .filter_map(|(r, _)| Some((r.to_owned(), projects.github_of(r)?.to_owned())))
+            .collect();
+        reconcile(&registry, &list.repos)
+    }
+
+    /// Project names that differ only in spelling (`-`, `.`, space, case), each with what it
+    /// holds: a dry run, nothing changes (card #1716).
+    ///
+    /// # Errors
+    /// On storage failure.
+    pub fn project_spellings(&self) -> Result<Vec<SpellingGroup>, BoardError> {
+        let (projects, statuses) = (self.projects(), self.statuses());
+        let mut seen: std::collections::BTreeMap<String, Spelling> = projects
+            .names()
+            .chain(statuses.names())
+            .map(|n| {
+                let repos = projects.repos_of(n).map(str::to_owned).collect();
+                (
+                    n.to_owned(),
+                    Spelling::new(n, statuses.of(n).as_str(), repos),
+                )
+            })
+            .collect();
+        for c in self.list(None)? {
+            let s = seen.entry(c.project.clone()).or_insert_with(|| {
+                Spelling::new(&c.project, statuses.of(&c.project).as_str(), vec![])
+            });
+            match (c.archived_ms.is_some(), c.done_ms.is_some()) {
+                (true, _) => s.archived += 1,
+                (false, true) => s.done += 1,
+                (false, false) => s.open += 1,
+            }
+        }
+        Ok(spelling_groups(seen.into_values().collect()))
     }
 
     /// A snapshot of the project statuses.

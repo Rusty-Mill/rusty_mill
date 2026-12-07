@@ -1519,9 +1519,31 @@ function registeredAgents(){
 /* Repositories and Projects are two tabs over one registry (cfg.registry, the version 2 form). Each button
    sends one change at once; the server validates the whole registry. */
 const registryWith=edit=>{const r=JSON.parse(JSON.stringify(cfg.registry));edit(r);return setting("settings_projects_set",{registry:r})};
+/* The repository list GitHub owns (#1716): owners and a read-only token in, each repository's state out. */
+function githubListBox(err){
+  const box=el("fieldset"),rl=cfg.repo_list||{},c=rl.configured;box.append(el("legend","From GitHub"));
+  const when=rl.fetched_ms?new Date(rl.fetched_ms).toLocaleString():"never";
+  box.append(el("p",c?(rl.count+" repositories, read "+when+(rl.stale?" (last read failed; this list is stale)":"")+(c.running?"":", not refreshing")):"Not set up: name the owners and a read-only token to list repositories from GitHub.","note"));
+  const owners=field("input",{value:(c?.owners||[]).map(o=>(o.kind==="org"?"org:":"user:")+o.name).join(", "),size:36,placeholder:"org:rusty-mill, user:baileyrd"}),
+        mins=field("input",{type:"number",min:1,value:Math.round((c?.interval_secs||3600)/60),style:"width:5em"}),
+        tok=field("input",{type:"password",size:36,autocomplete:"off",placeholder:c?.has_token?"unchanged (stored)":"fine-grained token, Metadata read only"});
+  const lab=(l,i)=>{const r=el("div",null,"row");r.append(el("label",l),i);return r};
+  const save=el("button","Save and read"),now=el("button","Refresh now"),off=el("button","Turn off");save.type=now.type=off.type="button";
+  save.onclick=guard(err,()=>setting("settings_repos_set",{owners:owners.value.split(",").map(x=>x.trim()).filter(Boolean).map(x=>{const [k,n]=x.split(":");return {kind:k==="org"?"org":"user",name:(n||"").trim()}}),interval_secs:Math.round(Number(mins.value)*60),token:tok.value}));
+  now.onclick=guard(err,()=>setting("settings_repos_refresh",{}));off.onclick=guard(err,()=>setting("settings_repos_clear",{}));
+  const row=el("div",null,"row");row.append(save);if(c)row.append(" ",now," ",off);
+  box.append(lab("Owners",owners),lab("Every (minutes)",mins),lab("Token",tok),row);
+  const states=rl.states||[],un=states.filter(x=>x.state==="unassigned");
+  if(un.length)box.append(el("p","On GitHub, in no repository here: "+un.map(x=>x.slug).join(", "),"note"));
+  box.append(el("p","The token is stored in repos.json, readable only by the account running the board, and is never shown again. Archived, renamed or vanished repositories are flagged, never removed; cards stay.","note"));
+  return box;
+}
+const REPO_FLAG={archived:"archived on GitHub",missing:"not on GitHub any more",renamed:s=>"renamed on GitHub to "+s.to};
 function reposTab(){
   const t=el("div"),err=el("div",null,"err");
   if(!cfg.files.projects)t.append(unwritable("--projects FILE"));
+  if(cfg.files.repos)t.append(githubListBox(err));
+  const flags={};for(const x of (cfg.repo_list?.states||[]))if(x.repo&&x.state!=="linked")flags[x.repo]=x;
   for(const [r,info] of Object.entries(cfg.registry.repos)){
     const fs=el("fieldset");fs.append(el("legend",r));
     const slug=field("input",{value:info.github||"",size:26,placeholder:"owner/name on GitHub (optional)"}),
@@ -1531,6 +1553,7 @@ function reposTab(){
     save.onclick=guard(err,()=>registryWith(x=>{const g=slug.value.trim();if(g)x.repos[r].github=g;else delete x.repos[r].github}));
     rm.onclick=guard(err,()=>registryWith(x=>{delete x.repos[r]}));
     const row=el("div",null,"row");row.append(slug,save);if(r!=="default")row.append(" ",rm);
+    if(flags[r]){const f=REPO_FLAG[flags[r].state],n=el("p","GitHub: "+(typeof f==="function"?f(flags[r]):f),"note");n.style.fontWeight="600";fs.append(n)}
     fs.append(row,el("p",linked.length?"Linked projects: "+linked.join(", "):"No linked projects.","note"));t.append(fs);
   }
   const newr=field("input",{placeholder:"new repository name",size:22}),addr=el("button","+ repository");addr.type="button";
