@@ -235,8 +235,8 @@ main.roadmap{max-width:1500px}
 .tl-mark{position:absolute;top:50%;width:11px;height:11px;margin:-6px 0 0 -6px;padding:0;border:0;border-radius:2px;transform:rotate(45deg);background:var(--cyan-fill);cursor:pointer;box-shadow:0 0 0 2px var(--card)}
 .tl-mark.stone{width:13px;height:13px;margin:-7px 0 0 -7px;background:var(--card);border:2px solid var(--ink);box-shadow:none}
 .tl-mark.stone.done{background:var(--ok);border-color:var(--ok)}.tl-mark.stone.late{border-color:var(--red);background:var(--red-wash)}
-.tl-mlabel{position:absolute;top:50%;transform:translate(10px,-50%);font-size:12px;font-weight:600;white-space:nowrap;pointer-events:none;padding:0 4px;background:color-mix(in srgb,var(--card) 85%,transparent);border-radius:3px}
-.tl-mlabel.left{transform:translate(calc(-100% - 10px),-50%)}
+.tl-mlabel{position:absolute;top:50%;transform:translate(var(--off,10px),-50%);font-size:12px;font-weight:600;white-space:nowrap;pointer-events:none;padding:0 4px;background:color-mix(in srgb,var(--card) 85%,transparent);border-radius:3px}
+.tl-mlabel.left{transform:translate(calc(-100% - var(--off,10px)),-50%)}
 .tl-bar.late{border-style:dashed;border-color:var(--red)}.tl-bar.late .tl-flag{background:var(--red)}
 .tl-ahead{position:absolute;top:0;bottom:0;right:0;background:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--sw) 14%,transparent) 5px 7px);pointer-events:none}
 .rm-head{grid-column:1/-1;display:flex;align-items:center;gap:12px}.rm-head button{margin-left:auto;font-size:13px;font-weight:600}
@@ -372,7 +372,8 @@ dialog h2{margin:0;font-size:18px}
   <button id="signout" type="button" class="icon" hidden title="Sign out" aria-label="sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg></button>
 </header>
 <nav id="nav1" aria-label="projects and agents"></nav>
-<form id="datef" class="datef" aria-label="date filter">
+<form id="datef" class="datef" aria-label="search and date filter">
+  <input id="q" type="search" size="26" placeholder="Search: #12, words, tag:x, by:agent, in:column" title="Terms all must match: #12 or 12 (number), words (title, tags), tag:x, by:agent, in:column" aria-label="search cards">
   <select id="df-field" aria-label="date field"><option value="">Any date</option><option value="created">Created</option><option value="updated">Updated</option><option value="moved">Moved</option></select>
   <input id="df-from" type="date" aria-label="from date"><span aria-hidden="true">to</span><input id="df-to" type="date" aria-label="to date">
   <button id="df-clear" type="button" class="chip" hidden title="Clear the date filter" aria-label="clear date filter"></button>
@@ -409,7 +410,22 @@ const projects=()=>[...new Set(Object.values(repos).flat())];
 /* `default` is the Inbox: where a card that names no project lands (rusty_tick's Inbox list). Shown by that name only. */
 const INBOX="default",label=p=>p===INBOX?"Inbox":p;
 const statusShown=p=>p===sel.project||!statusSel||statusOf(p)===statusSel;
-const shown=k=>(!sel.project||k.project===sel.project)&&(!dateIds||dateIds.has(k.id))&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent);
+/* The search box: terms separated by spaces, all of which must match. `#12` or `12` is a card number; `tag:x`, `by:name`
+   (whoever holds the claim) and `in:column` (id or label) narrow by field; anything else is a word in the title or tags (the board reads summaries, so not the description).
+   Kept in the address (?q=). Local, so it applies at once to the board, archive and roadmap (timeline, lanes); the metrics are the server's and stay whole. */
+let query="";
+const matchTerm=(k,t)=>{
+  const m=/^(tag|by|in):(.*)$/.exec(t);
+  if(m){const[,f,v]=m;
+    if(f==="tag")return k.tags.some(g=>g.toLowerCase().includes(v));
+    if(f==="by")return (k.claim||"").toLowerCase().includes(v);
+    return k.column===v||colLabel(k.column).toLowerCase().includes(v)}
+  if(/^#\d+$/.test(t))return String(k.number??"")===t.slice(1);   // `#12` is the number only
+  if(/^\d+$/.test(t)&&String(k.number??"")===t)return true;   // a bare `12` is the number or a word
+  return k.title.toLowerCase().includes(t)||k.tags.some(g=>g.toLowerCase().includes(t));
+};
+const matches=k=>{const ts=query.toLowerCase().split(/\s+/).filter(Boolean);return ts.every(t=>matchTerm(k,t))};
+const shown=k=>matches(k)&&(!sel.project||k.project===sel.project)&&(!dateIds||dateIds.has(k.id))&&statusShown(k.project)&&(!sel.agent||k.claim===sel.agent);
 /* The date filter: a field (created, updated or moved) and a day range, kept in the address (?date=updated&from=2026-11-01&to=2026-11-25)
    so a reload restores it. The server decides (board_list's created_*, updated_*, moved_*: `moved` lives in its event log, not on the
    card), and only which cards match comes back; the board keeps reading every card once. `to` is the whole day, local time. */
@@ -420,11 +436,13 @@ const validDay=d=>/^\d{4}-\d\d-\d\d$/.test(d)&&!Number.isNaN(dayMs(d));
 const dateOn=()=>dateSel.field&&(dateSel.from||dateSel.to);
 function dateFromUrl(){
   const q=new URLSearchParams(location.search),f=q.get("date")||"",from=q.get("from")||"",to=q.get("to")||"";
+  query=q.get("q")||"";
   if(DATE_FIELDS.includes(f))dateSel={field:f,from:validDay(from)?from:"",to:validDay(to)?to:""};
 }
 function dateToUrl(){
   const q=new URLSearchParams(location.search);
-  for(const k of["date","from","to"])q.delete(k);
+  for(const k of["date","from","to","q"])q.delete(k);
+  if(query.trim())q.set("q",query.trim());
   if(dateOn()){q.set("date",dateSel.field);if(dateSel.from)q.set("from",dateSel.from);if(dateSel.to)q.set("to",dateSel.to)}
   const s=q.toString();
   try{history.replaceState(null,"",location.pathname+(s?"?"+s:""))}catch{}
@@ -687,7 +705,9 @@ const planned=k=>["work","queue","blocked"].includes(kindOf(k.column));
 const overdue=k=>!isDone(k)&&k.target_ms!=null&&k.target_ms<dayStart(Date.now());
 // Milestones as one row: each a diamond at its target, filled once done, late ones in red.
 // Linked cards (#771) add their progress, "2/3", and a flag once all are done.
-const stoneMarks=stones=>stones.map(m=>({at:m.done_ms??m.target_ms,label:m.title+(m.progress?.total?" "+m.progress.done+"/"+m.progress.total:""),
+// The diamond grows with the cards linked to it: sqrt keeps a 40-card milestone from swamping the row.
+const stoneSize=n=>Math.min(28,Math.round(12+3*Math.sqrt(n||0)));
+const stoneMarks=stones=>stones.map(m=>({size:stoneSize(m.progress?.total),at:m.done_ms??m.target_ms,label:m.title+(m.progress?.total?" "+m.progress.done+"/"+m.progress.total:""),
   cls:"stone"+(m.done_ms?" done":m.target_ms<dayStart(Date.now())?" late":""),
   title:m.title+(m.done_ms?" · reached "+day(m.done_ms):" · due "+day(m.target_ms))+(m.progress?.total?" · cards: "+rollText(m.progress):""),open:()=>editStone(m)}));
 function stoneRows(stones){
@@ -727,7 +747,7 @@ function timeline(scoped,focus,w,stones){
       if(r.ahead){const a=el("i",null,"tl-ahead"),from=Math.max(r.start,t0),span=Math.min(r.end,t1)-from;a.style.left=(span>0?(Date.now()-from)/span*100:0)+"%";bar.append(a)}
       bar.append(el("span",r.text,"tl-text"));if(r.flag)bar.append(el("span",r.flag,"tl-flag"));if(r.right)bar.append(el("span",r.right,"tl-pct"));lane.append(bar);
     }
-    for(const m of r.marks??[]){const d=el("button",null,"tl-mark"+(m.cls?" "+m.cls:""));d.style.left=x(m.at);d.title=m.title;if(m.open)d.onclick=m.open;lane.append(d);if(m.label){const t=el("span",m.label,"tl-mlabel");t.style.left=x(m.at);if(parseFloat(x(m.at))>85)t.classList.add("left");lane.append(t)}}
+    for(const m of r.marks??[]){const d=el("button",null,"tl-mark"+(m.cls?" "+m.cls:""));d.style.left=x(m.at);d.title=m.title;if(m.size){d.style.width=d.style.height=m.size+"px";d.style.margin=-m.size/2+"px 0 0 "+-m.size/2+"px"}if(m.open)d.onclick=m.open;lane.append(d);if(m.label){const t=el("span",m.label,"tl-mlabel");t.style.left=x(m.at);if(m.size)t.style.setProperty("--off",Math.round(m.size*.71+4)+"px");if(parseFloat(x(m.at))>85)t.classList.add("left");lane.append(t)}}
     const now=el("i",null,"tl-now");now.style.left=x(Date.now());lane.append(now);
     row.append(lab,lane);s.append(row);
   }
@@ -832,9 +852,9 @@ async function renderRoadmap(){
   if(!map){renderSide();syncDialog();return}
   b.append(el("h4","Lanes","rm-lanes"));
   for(const l of map.lanes){
-    const col=el("section",null,"col");col.dataset.lane=l.lane;
-    const h=el("h2",l.lane[0].toUpperCase()+l.lane.slice(1)+" · "+l.cards.length);h.title=laneHint(l.lane);col.append(h);
-    for(const k of l.cards){
+    const col=el("section",null,"col"),lane=l.cards.filter(matches);col.dataset.lane=l.lane;
+    const h=el("h2",l.lane[0].toUpperCase()+l.lane.slice(1)+" · "+lane.length);h.title=laneHint(l.lane);col.append(h);
+    for(const k of lane){
       const d=el("div",null,"card");d.append(...heading(k));
       const m=el("div",null,"meta");
       if(l.lane==="now")m.append(el("span",colLabel(k.column)));
@@ -1512,7 +1532,12 @@ function projectsTab(){
   const lines=v=>v.split("\n").map(x=>x.trim()).filter(Boolean);
   // A repository's own project is implied: it has a status, and no links to edit (not the Inbox's).
   for(const r of repos)if(r!==INBOX&&!(r in cfg.registry.projects)){
-    const row=el("div",null,"row");row.append(el("span",r+" (repository project)"),statusSelect(r));t.append(row);
+    const row=el("div",null,"row"),others=repos.filter(x=>x!==r),
+          to=field("select",{}),ps=field("input",{size:26,placeholder:"paths there, comma separated"}),mv=el("button","Move into repository");
+    to.setAttribute("aria-label",r+" new repository");ps.setAttribute("aria-label",r+" paths in the new repository");mv.type="button";
+    to.append(new Option("move to another repository…",""),...others.map(x=>new Option(x,x)));to.value="";mv.title="Makes "+r+" an ordinary project at these paths and removes the repository "+r;
+    mv.onclick=guard(err,()=>!to.value?Promise.reject(new Error("choose the repository to move "+r+" into")):setting("settings_project_adopt",{project:r,repo:to.value,paths:ps.value.split(",").map(x=>x.trim()).filter(Boolean)}));
+    row.append(el("span",r+" (repository project, in repository "+r+")"),statusSelect(r),to,ps,mv);t.append(row);
   }
   for(const [name,p] of Object.entries(cfg.registry.projects)){
     const fs=el("fieldset"),head=el("div",null,"row");fs.append(el("legend",name));head.append(statusSelect(name));
@@ -1526,7 +1551,9 @@ function projectsTab(){
       un.title=links.length<2?"A project keeps at least one repository":"";
       save.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,paths:lines(paths.value)}));
       un.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,unlink:true}));
-      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",un);fs.append(row,paths);
+      const mk=el("button","Make default");mk.type="button";mk.disabled=p.default_repo===r;
+      mk.onclick=guard(err,()=>setting("settings_project_link",{project:name,repo:r,make_default:true}));
+      row.append(el("strong",r+(links.length>1&&p.default_repo===r?" (default)":"")),save," ",links.length>1?mk:"",links.length>1?" ":"",un);fs.append(row,paths);
     }
     const free=repos.filter(r=>!links.includes(r));
     if(free.length){
@@ -1736,6 +1763,8 @@ async function loadMeta(){
     // Picking days with no field means "created": the likeliest meaning.
     setDates({field:f||($("df-from").value||$("df-to").value?"created":""),from:$("df-from").value,to:$("df-to").value})};
   for(const id of["df-field","df-from","df-to"])$(id).onchange=dateEdit;
+  $("q").value=query;
+  $("q").oninput=()=>{query=$("q").value;dateToUrl();render()};
   $("df-clear").onclick=()=>setDates({field:"",from:"",to:""});
   $("view").onclick=()=>setView(view==="roadmap"?"board":"roadmap");
   $("metrics").onclick=()=>setView(view==="metrics"?"board":"metrics");pressed();

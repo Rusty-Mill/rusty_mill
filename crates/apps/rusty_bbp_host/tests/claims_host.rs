@@ -180,6 +180,7 @@ fn server_as(dir: &Path, t: &TaskId, who: &str) -> Server {
         turn: None,
         hidden: vec![],
         view: None,
+        claim: None,
     })
     .expect("server")
 }
@@ -303,6 +304,7 @@ fn a_claims_session_posts_with_its_credential_and_never_shows_it() {
         turn: Some(TurnId(1)),
         hidden: vec![],
         view: None,
+        claim: None,
     })
     .is_err());
     let (text, err) = call(&mut s, "wait", "{}");
@@ -321,6 +323,64 @@ fn a_closed_task_refuses_every_session_call() {
     let mut s = server(&dir, "a");
     let (text, err) = call(&mut s, "claim_card", &format!(r#"{{"claim":{c}}}"#));
     assert!(err && text.contains("BadCredential"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn pinned_server(dir: &Path, who: &str, pin: u64) -> Server {
+    Server::new(Binding {
+        dir: dir.to_path_buf(),
+        task: task(),
+        principal: PrincipalId(who.into()),
+        turn: None,
+        hidden: vec![],
+        view: None,
+        claim: Some(MsgId(pin)),
+    })
+    .expect("server")
+}
+
+#[test]
+fn a_pinned_session_writes_only_on_its_claim_and_reads_everything() {
+    let dir = tempdir("pin");
+    claims_task(&dir);
+    let (mine, other) = (
+        claim(&dir, "a", "mine", true),
+        claim(&dir, "a", "other", true),
+    );
+    let b = brief(&dir);
+    let mut s = pinned_server(&dir, "b", mine);
+    let evidence = |op: &str, c: u64| {
+        format!(
+            r#"{{"op":"{op}","kind":"evidence","claim":{c},"direction":"support","evidence_kind":"cited","strength":1,"refs":["art:{b}"],"evidence":["art:{b}"]}}"#
+        )
+    };
+    ok(&mut s, "post", &evidence("e-mine", mine));
+    let refusals = [
+        ("post", evidence("e-other", other)),
+        (
+            "post",
+            format!(
+                r#"{{"op":"c-new","kind":"claim","text":"new","domains":["d"],"stakes":"low","reversible":true,"refs":["art:{b}"]}}"#
+            ),
+        ),
+        (
+            "put_artifact",
+            format!(
+                r#"{{"op":"cand","kind":"candidate","base":"{}","diffs":[],"claim":{other}}}"#,
+                "0".repeat(40)
+            ),
+        ),
+    ];
+    for (tool, args) in refusals {
+        let (text, err) = call(&mut s, tool, &args);
+        assert!(
+            err && text.contains("Forbidden") && text.contains(&format!("claim {mine}")),
+            "{tool}: {text}"
+        );
+    }
+    // Reads stay task-wide; the refusals stored nothing.
+    let card = ok(&mut s, "claim_card", &format!(r#"{{"claim":{other}}}"#));
+    assert!(!card.contains("\"b\""), "{card}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3649,5 +3709,41 @@ fn bbp_claims_leaves_a_torn_log_tail_untouched() {
         bytes,
         "the log is not repaired"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- host findings (#1382 C-R13)
+
+#[test]
+fn a_host_finding_lands_on_the_claim_and_replays() {
+    let dir = tempdir("finding");
+    claims_task(&dir);
+    let c = claim(&dir, "a", "x", true);
+    let b = brief(&dir);
+    let post = || {
+        admin::finding(
+            &dir,
+            &task(),
+            MsgId(c),
+            "call log head abc",
+            vec![rusty_bbp_host::mcp::parse_ref(&format!("art:{b}")).unwrap()],
+            OpId("finding-1".into()),
+        )
+        .unwrap()
+    };
+    let first = post();
+    assert!(matches!(first, Response::Posted(_)), "{first:?}");
+    assert_eq!(post(), first, "the same op replays");
+    let note = admin::finding(
+        &dir,
+        &task(),
+        MsgId(9_999),
+        "nowhere",
+        vec![],
+        OpId("finding-2".into()),
+    )
+    .unwrap();
+    assert!(matches!(note, Response::Rejected(_)), "{note:?}");
+    assert!(rusty_bbp_host::mcp::parse_ref("x:1").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

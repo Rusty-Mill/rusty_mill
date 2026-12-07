@@ -14,8 +14,9 @@ name = "nexus-memory-hub"
 path = "src/main.rs"
 
 [dependencies]
-axum = { workspace = true }
-tokio = { workspace = true }
+# The HTTP server and its runtime: first party, not axum/tokio (#138).
+rusty_axum = { workspace = true }
+rusty_tokio = { workspace = true }
 rusqlite = { workspace = true }
 r2d2 = { workspace = true }
 r2d2_sqlite = { workspace = true }
@@ -30,5 +31,6 @@ clap = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# An independent HTTP client for tests/http.rs, on its own tokio runtime.
 reqwest = { workspace = true }
 tokio = { workspace = true }

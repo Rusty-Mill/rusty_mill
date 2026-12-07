@@ -398,6 +398,28 @@ pub fn pause(
     d.dispatch(&cmd, now()).map_err(|e| format!("{e:?}"))
 }
 
+/// `bbp finding` (#1382 C-R13): a non-scoring host note on a claim, such as
+/// the witness's call-log head. `op` makes a retry a replay (R15).
+pub fn finding(
+    dir: &Path,
+    task: &TaskId,
+    claim: MsgId,
+    text: &str,
+    refs: Vec<Ref>,
+    op: OpId,
+) -> Result<Response, String> {
+    let mut d = open_driver(dir, task)?;
+    let cmd = Command::Host {
+        op,
+        action: HostAction::Finding {
+            claim,
+            text: text.to_owned(),
+            refs,
+        },
+    };
+    d.dispatch(&cmd, now()).map_err(|e| format!("{e:?}"))
+}
+
 /// D104: record one batch of takeover input as the mux delivered it. orch
 /// computes `sha256` with [`rusty_bbp::claims::input_chain`]; the core checks
 /// order, size, expiry and the chain.

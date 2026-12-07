@@ -39,6 +39,8 @@ use rusty_mcp_server::{
 use rusty_tokio::Handle;
 
 use crate::{
+    call_log::{CallRecord, Decision},
+    call_logs::{CallLogs, Unlogged},
     gate::{Authorization, GateError},
     guardrails::{Annotations, CallContext, Guardrails, GuardrailsError, Outcome},
     header_override::HeaderOverride,
@@ -122,6 +124,8 @@ struct Inner {
     rules: RuleSet,
     /// The route's lens policies, when it has `lelPolicy`.
     lens: Option<LensPolicies>,
+    /// `lelPolicy.callLog`: every `tools/call` decision, hash-chained.
+    call_log: Option<Arc<CallLogs>>,
     guardrails: Guardrails,
     /// The route's `requestHeaderModifier`, applied to upstream calls.
     transform: Transform,
@@ -188,6 +192,7 @@ impl Federation {
         overrides: Vec<Override>,
         backend_timeout: Option<Duration>,
         lens: Option<LensPolicies>,
+        call_log: Option<Arc<CallLogs>>,
         at: &str,
     ) -> Result<Self, FederationError> {
         let transform = match request_headers {
@@ -266,6 +271,7 @@ impl Federation {
                 authorization,
                 rules,
                 lens,
+                call_log,
                 guardrails,
                 transform,
                 backend_timeout,
@@ -400,6 +406,36 @@ impl Federation {
 
 fn error(code: ErrorCode, message: impl Into<String>) -> ErrorData {
     ErrorData::new(code, message)
+}
+
+/// The longest tool name a call-log line keeps.
+const MAX_LOGGED_TOOL: usize = 256;
+
+/// The refusal for a call the log could not record.
+fn unlogged() -> ErrorData {
+    error(
+        ErrorCode::INTERNAL_ERROR,
+        "this route's call log could not record the call, so it was refused",
+    )
+}
+
+/// `s` cut to at most `max` bytes, on a character boundary.
+fn cap(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Milliseconds since the Unix epoch; 0 before it.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// What the call being served knows about its caller, in the forms the gate,
@@ -598,8 +634,14 @@ impl ToolSource for Federation {
         Some(self.call_tool(ctx, request))
     }
 
-    /// Close every `per_session` upstream the ended session held.
+    /// Close every `per_session` upstream the ended session held, and seal
+    /// its call log.
     fn session_ended(&self, session: &str) {
+        if let Some(logs) = &self.inner.call_log
+            && let Err(err) = logs.seal(session)
+        {
+            rusty_log::error!(%err, session, "callLog: the session could not be sealed");
+        }
         for target in &self.inner.targets {
             let closed = target.end_session(session);
             if closed > 0 {
@@ -619,46 +661,79 @@ impl Federation {
         let span = span::request(TOOLS_CALL, ctx);
         let who = Who::of(ctx);
 
+        // With a call log, a call nobody can answer for is refused first: a
+        // route whose log failed, or a call with no session to file it under.
+        if let Some(logs) = &self.inner.call_log {
+            if !logs.route_ok() {
+                return Err(unlogged());
+            }
+            if who.session.is_none() {
+                return Err(self.deny(
+                    &who,
+                    &federated,
+                    "no_session",
+                    error(
+                        ErrorCode::INVALID_REQUEST,
+                        "this route logs every tool call, so it needs an MCP session",
+                    ),
+                ));
+            }
+        }
+
         // Authorization is checked here, not only in list_tools. Nothing stops
         // a client from calling a name it was never shown, so filtering the
         // catalogue alone would leave every hidden tool callable.
-        if !self.inner.authorization.permits(&federated) {
-            return Err(error(
+        let not_permitted = || {
+            error(
                 ErrorCode::INVALID_REQUEST,
                 format!("tool `{federated}` is not permitted on this route"),
-            ));
+            )
+        };
+        if !self.inner.authorization.permits(&federated) {
+            return Err(self.deny(&who, &federated, "not_permitted", not_permitted()));
         }
 
         let Some((target, tool)) = self.route(&federated) else {
-            return Err(error(
-                ErrorCode::INVALID_PARAMS,
-                format!("unknown tool `{federated}`"),
+            return Err(self.deny(
+                &who,
+                &federated,
+                "unknown_tool",
+                error(
+                    ErrorCode::INVALID_PARAMS,
+                    format!("unknown tool `{federated}`"),
+                ),
             ));
         };
 
         // Rules are evaluated here rather than on the federated name, because
         // they are written against the tool's own name and its target -- see
         // the module docs on `rules`. Like every other gate this runs on the
-        // call, not only on the listing.
-        if !self.permits(
-            Call {
-                target: &target.name,
-                subject: Subject::Tool(&tool),
-                claims: who.claims(),
-            },
-            &federated,
-        ) {
-            return Err(error(
-                ErrorCode::INVALID_REQUEST,
-                format!("tool `{federated}` is not permitted on this route"),
-            ));
+        // call, not only on the listing. Rules, then the lens policy, as
+        // `permits` does, each with its own reason for the call log.
+        let call = Call {
+            target: &target.name,
+            subject: Subject::Tool(&tool),
+            claims: who.claims(),
+        };
+        if !self.inner.rules.permits(call) {
+            return Err(self.deny(&who, &federated, "rules", not_permitted()));
+        }
+        if let Some(lens) = &self.inner.lens
+            && let Err(refused) = lens.check(call.subject, &federated, call.claims)
+        {
+            return Err(self.deny(&who, &federated, refused.reason(), not_permitted()));
         }
 
         // The target's own filters gate the call too, for the same reason.
         if !target.filter.permits(&tool) {
-            return Err(error(
-                ErrorCode::INVALID_REQUEST,
-                format!("tool `{federated}` is not exposed by this gateway"),
+            return Err(self.deny(
+                &who,
+                &federated,
+                "not_exposed",
+                error(
+                    ErrorCode::INVALID_REQUEST,
+                    format!("tool `{federated}` is not exposed by this gateway"),
+                ),
             ));
         }
 
@@ -696,9 +771,14 @@ impl Federation {
                     // that could not be reached rather than being ignored.
                     None => {
                         rusty_log::warn!("a guardrail rewrote tools/call into something unusable");
-                        return Err(error(
-                            ErrorCode::INTERNAL_ERROR,
-                            "mcpGuardrails returned an unusable request",
+                        return Err(self.deny(
+                            &who,
+                            &federated,
+                            "guardrail",
+                            error(
+                                ErrorCode::INTERNAL_ERROR,
+                                "mcpGuardrails returned an unusable request",
+                            ),
                         ));
                     }
                 },
@@ -706,7 +786,14 @@ impl Federation {
                     code,
                     message,
                     data,
-                } => return Err(refusal(code, message, data)),
+                } => {
+                    return Err(self.deny(
+                        &who,
+                        &federated,
+                        "guardrail",
+                        refusal(code, message, data),
+                    ));
+                }
             }
 
             span::annotate(&span, &decision.annotations);
@@ -728,8 +815,18 @@ impl Federation {
             .apply(&mut params, &mut upstream_headers, who.claims())
         {
             rusty_log::warn!(target = %target.name, tool = %federated, %err, "identity refused the call");
-            return Err(error(ErrorCode::INVALID_REQUEST, err.to_string()));
+            return Err(self.deny(
+                &who,
+                &federated,
+                "identity",
+                error(ErrorCode::INVALID_REQUEST, err.to_string()),
+            ));
         }
+
+        // The allow line is on disk before the call leaves: a call whose
+        // line was not written is never forwarded.
+        self.log(&who, &federated, Decision::Allow, "ok")
+            .map_err(|Unlogged| unlogged())?;
 
         let result = match target.call(&params, &upstream_headers, &who.key()) {
             Ok(result) => result,
@@ -1264,6 +1361,46 @@ impl Federation {
                 self.target(&owner).map(|t| (t, uri.to_string()))
             }
         }
+    }
+
+    /// Append one decision to the route's call log, if it has one.
+    fn log(
+        &self,
+        who: &Who,
+        tool: &str,
+        decision: Decision,
+        reason: &'static str,
+    ) -> Result<(), Unlogged> {
+        let Some(logs) = &self.inner.call_log else {
+            return Ok(());
+        };
+        let claim = |key: &str| {
+            who.claims()
+                .and_then(|c| c.get(key))
+                .and_then(serde_json::Value::as_str)
+        };
+        logs.record(&CallRecord {
+            ts_ms: now_ms(),
+            session: who
+                .session
+                .as_ref()
+                .map(rusty_mcp_server::ClassicSession::id),
+            jti: claim("jti"),
+            sub: claim("sub"),
+            claim: claim("lel.claim"),
+            tool: cap(tool, MAX_LOGGED_TOOL),
+            decision,
+            reason,
+        })
+    }
+
+    /// Log a refusal and return it. A refusal that can't be logged is still
+    /// a refusal, so the caller gets `refused` either way.
+    fn deny(&self, who: &Who, tool: &str, reason: &'static str, refused: ErrorData) -> ErrorData {
+        if self.log(who, tool, Decision::Deny, reason).is_err() {
+            rusty_log::error!(tool, reason, "callLog: a refusal could not be logged");
+        }
+        refused
     }
 
     /// Apply the route's rules to one subject, or produce the refusal.

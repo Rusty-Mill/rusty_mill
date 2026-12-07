@@ -63,6 +63,35 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    evidence in the `counter` direction, citing the call-log artifact (D183). No BBP schema change; if
    one turns out to be needed, it is ask-first.
 
+   **Call-log contract** (gateway `lelPolicy.callLog`, D365,
+   D366, D384). orch reads these files with its own verifier (D102):
+   - **Layout.** `<callLog>/<jti>/<session>.jsonl` per MCP session, created at the session's first
+     `tools/call`, mode 0600, never resumed; `<callLog>/<jti>/<session>.head` written when the session
+     ends; `<callLog>/route.jsonl` for decisions no proven session owns. `jti` and session ids are
+     `[A-Za-z0-9_-]{1,128}`; anything else goes to `route.jsonl`.
+   - **Line.** One JSON object per `tools/call` decision, keys in this order: `prev`, `seq`, `ts_ms`,
+     `session`, `jti`, `sub`, `claim` (`lel.claim`), `tool` (at most 256 bytes), `decision` (`allow` or
+     `deny`), `reason`. `session`, `jti`, `sub` and `claim` are strings or `null`. Never arguments,
+     results or the token.
+   - **Chain.** `prev` is the lowercase SHA-256 hex of the previous line's bytes without its newline;
+     the first line's `prev` is 64 `0`s; `seq` counts from 0. A line without a trailing newline is a
+     torn write and breaks the chain.
+   - **Head file.** `{"count":N,"head":"<hex>"}` and a newline: the number of lines and the SHA-256 of
+     the last one (64 `0`s when empty). Written by temp file and rename after syncing the log. A
+     session file with no head file is unsealed.
+   - **Reasons.** `ok` (allow); denials `no_session`, `not_permitted` (`mcpAuthorization`),
+     `unknown_tool`, `rules`, `no_lens`, `stale_policy`, `lens`, `not_exposed`, `guardrail`, `identity`.
+     Refusals made before MCP go to `route.jsonl` only, with `session` null, one line per `tools/call`
+     in a JSON-RPC body (at most 64 per batch): `no_token`, `bad_token`, `key_unavailable` (the
+     `jwtAuth` signing keys couldn't be fetched, 503) (identity fields null, as the token wasn't
+     verified), `revoked`, `revocation_unavailable`, `no_jti`, `ext_authz` (identity from the verified
+     token). Other requests (`tools/list`, a body that isn't JSON-RPC) aren't logged, and neither are
+     rate-limit refusals (429), bodies over a size limit (413, including `extAuthz.includeBody`) or
+     unreadable verified claims (500).
+   - **Fail closed.** An untrustworthy directory or a broken `route.jsonl` stops startup. An allow line
+     is flushed before the call is forwarded; a session whose file can't be written is refused from
+     then on, and a route whose `route.jsonl` can't be written refuses every call until restart.
+
 ## 3. Deltas from the design
 
 - **Revocation config field** (slice 3): ask-first, not listed in §11. Answered by D249 (fail closed).
@@ -79,3 +108,7 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
   test-only `crates/tools/lel_e2e` (tools layer, since the layer check forbids cross-family apps
   dependencies); 4b adds the jailed toy agent and the egress check after #1412's egress (PR #2013) merges
   and is the card's "Done when".
+- **Slice 4b** (2026-12-05): `lel_e2e`'s `jailed_agent` suite. The real `lel-jail` runs the toy agent
+  (the test binary again) with orch's token slot and `net` at the real gateway; CI's orch BBP acceptance
+  job runs it under `LEL_TEST_CGROUP`, where it can't skip. The suite's one `unsafe` block places fds
+  3 and 4 in `pre_exec` as the mux does, so the crate's `unsafe_code` lint is `deny`, not `forbid`.

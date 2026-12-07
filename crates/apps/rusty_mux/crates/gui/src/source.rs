@@ -266,6 +266,7 @@ fn hello(socket: &Path) -> Result<(UnixStream, Conn<UnixStream>), String> {
     let stream = connect(socket)?;
     let mut conn = Conn::new(clone(&stream)?);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: GUI,
         resume: None,
@@ -633,6 +634,10 @@ impl MuxSource {
 }
 
 impl Source for MuxSource {
+    fn keymap(&self) -> Option<Box<dyn rusty_term::gui::keymap::KeyRouter>> {
+        crate::router::Router::load().map(|r| Box::new(r) as _)
+    }
+
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
         let block = self
             .0
@@ -988,6 +993,7 @@ fn open_session_window(socket: &Path, session: SessionId) -> Result<(), String> 
     let stream = connect(socket)?;
     let mut conn = Conn::new(stream);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: Features::CHECKPOINT_V6.union(Features::INSPECT),
         resume: None,
@@ -1087,6 +1093,7 @@ fn create_window(socket: &Path, session: SessionId, launch: Launch) -> Result<()
     let stream = connect(socket)?;
     let mut conn = Conn::new(stream);
     conn.send(&Message::Hello {
+        lazy_images: false,
         version: Some(rusty_mux_proto::VERSION.into()),
         features: Features::CHECKPOINT_V6
             .union(Features::ACTIVE_WINDOW)

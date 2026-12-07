@@ -8,15 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::extract::State as AxumState;
-use axum::http::StatusCode;
-use axum::routing::post;
 use rusty_a2a::client::A2aClient;
 use rusty_a2a::error::Result;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{
     AgentCard, AgentInterface, Message, SendMessageConfiguration, TaskPushNotificationConfig, TaskState,
 };
+use rusty_axum::routing::post;
+use rusty_axum::{State as AxumState, StatusCode};
+
+#[path = "support/stub_http.rs"]
+mod stub_http;
 
 struct EchoAgent;
 
@@ -34,7 +36,7 @@ impl AgentExecutor for EchoAgent {
 }
 
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -48,7 +50,7 @@ async fn spawn_test_server() -> String {
 
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -73,16 +75,11 @@ async fn spawn_flaky_webhook_receiver(respond: fn(usize) -> StatusCode) -> (Stri
         call_count: call_count.clone(),
         respond,
     };
-    let app = axum::Router::new()
+    let app = rusty_axum::Router::new()
         .route("/webhook", post(handler))
         .with_state(receiver);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let addr = stub_http::serve(app);
     (format!("http://{addr}/webhook"), call_count)
 }
 

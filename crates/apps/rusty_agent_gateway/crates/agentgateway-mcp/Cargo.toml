@@ -52,6 +52,9 @@ rusty_rsa = { workspace = true }
 rusty_hex = { workspace = true }
 
 [dev-dependencies]
+# Already the sibling `agentgateway` crate's dev-dependency: the call-log tests
+# need a real directory.
+tempfile = { workspace = true }
 rusty_mcp_server = { workspace = true, features = ["http"] }
 rusty_serve = { workspace = true }
 # Serves HTTP/2 for the scripted processor in the tests. Dev-only on purpose:

@@ -1,0 +1,100 @@
+# #596 Phase A results
+
+Card #596 · Phase A, shadow ([596-value-scheduling-design.md](596-value-scheduling-design.md) §4) ·
+record format: D361
+
+Each run uses the event-driven policy, with the value policy as a report-only shadow. All runs here are
+local-only, so they cost $0. Phase A stays open until Q89 is settled. `min_value` for #708 stays unset,
+and the D307 weights stay unchanged and unfrozen.
+
+## Run 1: `phase-a-2` (#1166 smoke toy), run 2026-12-04, recorded 2026-12-05
+
+The lens run ran on 2026-12-04 (UTC). The `lens shadow` report was read and this section written on 2026-12-05. An agent reported both from Nano's terminal output on BaileyAi.
+
+| Field | Value |
+|---|---|
+| Host | BaileyAi, deploy `/opt/lel/current` = main `334290cc3` (1092-deploy.sh) |
+| Task | `phase-a-2`, the #1166 smoke toy (`sweep` brief, lens-local.json). `phase-a-1` is an abandoned half-setup with no lens run |
+| Flags | `lens run --max-passes 8 --shadow value:3` (policy `event`), inside the 90-minute box |
+| Run | `3b646da5605974f1f464d650606ba7de`, 21:02:36Z to about 21:24Z, 7 passes, `ended: Quiet`, exit 0 |
+| Calls | 22 attempts, all local: 18 answered and 4 failed. The failures are local-high's HTTP 500 "peg-native format" (transient), local-high's missing `refs`, local-high's empty note, and local's non-JSON reply. 1 job was skipped with no cleared provider |
+| Spend | $0 |
+| Claims | about 5: seed Q (msg 1), seed A (msg 2), inbox fixture A2 (msg 3, escalated irreversible), and lens claims msg 6 and msg 7 |
+| AVC denials | none: `ausearch -m avc -ts 12/04/2026 15:02:00` (local time) printed `<no matches>`, which covers runs 1 to 3 (checked 2026-12-06) |
+
+`rusty_orch lens shadow --task phase-a-2`:
+
+```json
+{"task":"phase-a-2","rounds":24,"differ":0,"reordered":2,"only_run":0,"only_shadow":0,"p50":600,"p80":800,"max":1200}
+```
+
+**Reading.**
+- In no round would `value:3` have picked a different set of jobs. In 2 of 24 rounds it would have run
+  the same jobs in another order.
+- With about 5 claims and a shadow width of 3, the policy has almost nothing to choose between. This run
+  shows that the shadow path works end to end on a live pipeline. It does not measure divergence.
+- The p80 of 800 rests on a handful of values, so it is not yet a `min_value` candidate (Q89).
+
+## Run 2: `phase-a-3` (`sweep v1` brief), run and recorded 2026-12-06
+
+The run used `596-phase-a-run2.sh`, the run-2 brief decision. An agent reported it from Nano's terminal output on BaileyAi.
+
+| Field | Value |
+|---|---|
+| Host | BaileyAi, deploy main `334290cc3` (unchanged since run 1) |
+| Task | `phase-a-3`, `sweep v1` brief (11 acceptance lines), tree `/srv/lel/toy-a3` |
+| Flags | `lens run --max-passes 12 --shadow value:3` (policy `event`), `task_calls` 150 |
+| Run | `8ec19ab056689988ebbf38923ecdb941`, 16:05:09Z to about 16:22Z, 12 passes, `ended: MaxPasses`, exit 0 |
+| Calls | 29 attempts, all local: 15 answered and 14 failed, all on local-high: 11 HTTP 500 "peg-native format" (transient) and 3 non-JSON replies. Pass 2's second Propose was skipped with no cleared provider |
+| Spend | $0 |
+| Claims | 5 in all: seed Q (1), seed A (2, dropped at -8 by the lenses), fixture A2 (3, escalated irreversible), and lens candidates 6 (escalated `Stuck` at -2, budget spent) and 7 |
+| Board | `bbp verify` 68 lines, 0 unchained; 0 rejections |
+| AVC denials | none: `ausearch -m avc -ts 12/04/2026 15:02:00` (local time) printed `<no matches>`, which covers runs 1 to 3 (checked 2026-12-06) |
+
+`rusty_orch lens shadow --task phase-a-3`:
+
+```json
+{"task":"phase-a-3","rounds":36,"differ":0,"reordered":8,"only_run":0,"only_shadow":0,"p50":600,"p80":800,"max":1200}
+```
+
+**Reading.**
+- Again, `value:3` would never have picked a different set of jobs. It would have reordered them in 8 of 36 rounds.
+- The bigger brief did not give the lenses more claims to choose between. Candidates come from the question's
+  three proposal slots (Propose(0), Propose(1), Rebel), and local-high's 500s cost one of them. So the open
+  claims stayed at about 4, against a shadow width of 3. Brief size is not what limits divergence here: a
+  shadow width at or above the open-claim count is.
+- The value distribution matches run 1 exactly (p50 600, p80 800, max 1200).
+- local-high failed 14 of its 24 calls (58%). Its 500 format error is now the main reliability problem with the
+  local providers.
+
+## Run 3: `phase-a-4` (shadow width 1), run and recorded 2026-12-06
+
+Nano chose this run on the Q89 decision card: run 2's script with `SHADOW=value:1`, so that the shadow is narrower
+than the open claims and has to choose. An agent reported it from Nano's terminal output on BaileyAi.
+
+| Field | Value |
+|---|---|
+| Host | BaileyAi, deploy main `334290cc3` (unchanged) |
+| Task | `phase-a-4`, `sweep v1` brief, as run 2 |
+| Flags | `lens run --max-passes 12 --shadow value:1` (policy `event`), `task_calls` 150 |
+| Run | `5240a6f917557d9bdeb05659af9ebf85`, about 3 minutes, `ended: Halted(Board("post: RefUnresolved: msg:0"))`, exit 1 |
+| Calls | 2 attempts, both answered. local-high's Propose(1) claim cited `refs: [msg:0]`, which does not exist, and the board refused the post |
+| Spend | $0 |
+| Board | 1 rejection |
+| AVC denials | none (see run 1) |
+
+`rusty_orch lens shadow --task phase-a-4`:
+
+```json
+{"task":"phase-a-4","rounds":1,"differ":1,"reordered":0,"only_run":0,"only_shadow":1,"p50":800,"p80":1200,"max":1200}
+```
+
+**Reading.**
+- Not usable. `differ: 1` is not divergence: the run halted before the architect's third job (Rebel) ran, so that
+  job shows only on the shadow side. All three architect jobs were on one claim (msg 1), so `value:1` had nothing
+  to cut. The p80 of 1200 rests on one round.
+- The halt is a bug in orch-lens, not in the run. `partial()` in `orch-lens/src/round.rs` turns every refused post
+  into `Halt::Board`, even when nothing landed, so one bad reference from a model ends the whole run (Q51). In
+  Phase B that would end a paid paired run. It should be fixed before Phase B.
+- Next: rerun as `phase-a-5` with the same flags.
+

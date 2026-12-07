@@ -40,6 +40,19 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "allow" # many pre-merge duplicates; revisit after triage
 wildcards = "allow"
+# No workspace crate may depend on axum, hyper or tower directly (#1389, ADR-0002):
+# rusty_axum, rusty_hyper and rusty_request replace them. Only the crates listed in
+# `wrappers` may pull them in; delete an entry when its last wrapper leaves the graph.
+deny = [
+    # #1389: tonic serves gRPC on axum; it leaves with rusty_tonic (#34).
+    { crate = "axum", wrappers = ["tonic"] },
+    # #1389: third-party HTTP clients and tonic; each goes as its user moves to rusty_request.
+    { crate = "hyper", wrappers = ["hyper-rustls", "hyper-timeout", "hyper-tls", "hyper-util", "reqwest", "tonic", "wiremock"] },
+    # #1389: third-party stacks, plus rusty_tonic for its tonic oracle (#34). The wrapper is
+    # package-scoped: it lets rusty_tonic depend on tower in any section, not only
+    # [dev-dependencies]. Today it is dev-only; that is the manifest, not this gate.
+    { crate = "tower", wrappers = ["axum", "reqwest", "rusty_tonic", "tonic", "tower-http"] },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -25,7 +25,7 @@ use agentgateway_core::{
 };
 use agentgateway_llm::LlmBackend;
 use agentgateway_mcp::Override as McpOverride;
-use agentgateway_mcp::{Federation, TokenClaims};
+use agentgateway_mcp::{CallLogs, Federation, TokenClaims};
 use agentgateway_proxy::{Headers, HostProxy, Rewrite, Scheme};
 use agentgateway_tls::{Passthrough, TlsBinds, TlsTerminator};
 use bytes::Bytes;
@@ -362,6 +362,9 @@ struct RouteState {
     jwt: Option<JwtAuthenticator>,
     /// `lelPolicy.revoked`: checked after `jwt` lets a token through.
     revoked: Option<Arc<RevokedList>>,
+    /// `lelPolicy.callLog`: refusals made here, before MCP, go to its
+    /// `route.jsonl`.
+    call_log: Option<Arc<CallLogs>>,
     ext_authz: Option<ExtAuthz>,
     /// Budget for producing a response on this route.
     timeout: Option<Duration>,
@@ -466,12 +469,15 @@ impl Gateway {
             rate_limit: None,
             jwt: None,
             revoked: None,
+            call_log: None,
             ext_authz: None,
             timeout: None,
             response_headers: None,
             backend: BackendState::Unsupported("route has no backend".into()),
         });
 
+        // Every route's call-log directory, so no two share one.
+        let mut call_log_dirs = std::collections::HashSet::new();
         for route in router.routes() {
             let at = route
                 .name
@@ -492,6 +498,10 @@ impl Gateway {
             // Loaded here for the same reason: a missing or malformed list
             // stops startup rather than refusing every request.
             let revoked = crate::revocation::load(route.policies.lel_policy.as_ref(), &at)?;
+            // And the call log: a directory that can't be trusted stops
+            // startup rather than refusing every call.
+            let call_log =
+                crate::call_log::open(route.policies.lel_policy.as_ref(), &at, &mut call_log_dirs)?;
             // The MCP handler, so the list's watcher can end revoked tokens'
             // sessions.
             let mut mcp_handler: Option<Arc<HttpHandler>> = None;
@@ -532,6 +542,7 @@ impl Gateway {
                         mcp_overrides(&route.policies, &route.matches, mcp, &at)?,
                         backend_timeout,
                         lens_policies(route.policies.lel_policy.as_ref(), &at)?,
+                        call_log.clone(),
                         &at,
                     )
                     .await?;
@@ -722,6 +733,7 @@ impl Gateway {
                 rate_limit,
                 jwt,
                 revoked,
+                call_log,
                 ext_authz,
                 timeout,
                 response_headers,
@@ -851,6 +863,16 @@ impl Gateway {
                         if let Some(revoked) = &state.revoked
                             && let Err(rejection) = revoked.check(&token.claims)
                         {
+                            if let Some(logs) = &state.call_log {
+                                let reason =
+                                    crate::call_log::revocation_reason(&rejection, &claims.0);
+                                crate::call_log::refused(
+                                    logs,
+                                    request.body(),
+                                    Some(&claims.0),
+                                    reason,
+                                );
+                            }
                             return Ok(with_cors(reject(&rejection), cors_headers));
                         }
                         request.extensions_mut().insert(claims);
@@ -866,7 +888,21 @@ impl Gateway {
                         return Ok(with_cors(failed, cors_headers));
                     }
                 },
-                Err(rejection) => return Ok(with_cors(reject(&rejection), cors_headers)),
+                Err(rejection) => {
+                    if let Some(logs) = &state.call_log {
+                        // A 503 is a key-service outage, not a missing token:
+                        // `jwtAuth` could not fetch its signing keys. Otherwise
+                        // a 401 with no `error` code means no token was
+                        // presented at all.
+                        let reason = match (rejection.status, &rejection.error) {
+                            (StatusCode::SERVICE_UNAVAILABLE, _) => "key_unavailable",
+                            (StatusCode::UNAUTHORIZED, None) => "no_token",
+                            _ => "bad_token",
+                        };
+                        crate::call_log::refused(logs, request.body(), None, reason);
+                    }
+                    return Ok(with_cors(reject(&rejection), cors_headers));
+                }
             }
         }
 
@@ -926,10 +962,16 @@ impl Gateway {
                 Authorization::Deny {
                     status,
                     headers,
-                    body,
+                    body: denial,
                 } => {
                     rusty_log::info!(route = ?selection.route.name, %status, "external authorization denied");
-                    let mut response = status_bytes(status, Bytes::from(body));
+                    if let Some(logs) = &state.call_log {
+                        // Log the caller's request, not the authorizer's
+                        // answer: `denial` is what goes back to the client.
+                        let claims = parts.extensions.get::<TokenClaims>().map(|c| &c.0);
+                        crate::call_log::refused(logs, &body, claims, "ext_authz");
+                    }
+                    let mut response = status_bytes(status, Bytes::from(denial));
                     response.headers_mut().extend(headers);
                     return Ok(with_cors(response, cors_headers));
                 }

@@ -145,6 +145,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::ARCHIVE_REPLAY)
     .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
+    .union(Features::KEYMAP)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -559,6 +560,8 @@ pub(crate) struct State {
     blocks: HashMap<BlockId, BlockRt>,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
+    /// Clients sent checkpoints without image pixels (C53 S2b, D463).
+    lazy_images: std::collections::HashSet<ClientId>,
     /// Polls since the listening ports were last read, below [`PORTS_EVERY`].
     ports_tick: u8,
     /// The open port forwards (C81).
@@ -595,6 +598,8 @@ pub(crate) struct State {
     stopping: bool,
     /// What `reload-config` reads the file with.
     pub(crate) loader: crate::settings::Loader,
+    /// The keymap in the config file as last read (C43).
+    keymap: Option<crate::settings::Keymap>,
     /// A reload is reading the file; one at a time, so a stalled
     /// filesystem holds one thread at most.
     reloading: bool,
@@ -649,6 +654,10 @@ pub(crate) enum Kept {
     Stale(Lifetimes),
 }
 
+/// Whether a Hello's `lazy_images` is honoured (C53 S2b). Off in a shipped
+/// build until part 2 lands: the wire mode is only a checkpoint format so far,
+/// and live `Output` still carries pixels.
+const LAZY_IMAGES_GRANTED: bool = cfg!(any(test, feature = "lazy-images"));
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
         if let Some(file) = &config.config_file {
@@ -663,6 +672,7 @@ impl State {
             blocks: HashMap::new(),
             clients: HashMap::new(),
             features: HashMap::new(),
+            lazy_images: std::collections::HashSet::new(),
             ports_tick: 0,
             forwards: Forwards::default(),
             reads: HashMap::new(),
@@ -682,6 +692,7 @@ impl State {
             hosts: Default::default(),
             stopping: false,
             loader: crate::settings::reloader(),
+            keymap: None,
             reloading: false,
             lister: listing::lister(),
             listings: listing::Gate::default(),
@@ -701,6 +712,7 @@ impl State {
     /// the server.
     pub(crate) fn load_config(&mut self) -> Result<(), String> {
         self.config = crate::settings::read(&self.base, crate::settings::When::Start)?;
+        self.keymap = crate::settings::keymap(&self.base);
         Ok(())
     }
 
@@ -732,11 +744,13 @@ impl State {
         let (done, finished) = oneshot::channel();
         let weak = Rc::downgrade(shared);
         rusty_tokio::task::spawn_local(async move {
-            let result = read
+            let (result, keymap) = read
                 .await
-                .unwrap_or_else(|_| Err("reading the config file failed".into()));
+                .unwrap_or_else(|_| (Err("reading the config file failed".into()), None));
             if let Some(shared) = weak.upgrade() {
-                shared.borrow_mut().reloaded(client, &cancel, req, result);
+                shared
+                    .borrow_mut()
+                    .reloaded(client, &cancel, req, result, keymap);
             }
             // The connection may have gone; nothing waits then.
             let _ = done.send(());
@@ -825,11 +839,18 @@ impl State {
         cancel: &Rc<Notify>,
         req: u64,
         result: Result<Config, String>,
+        keymap: Option<crate::settings::Keymap>,
     ) {
         self.reloading = false;
         let answer = match result {
             Ok(config) => {
                 self.config = config;
+                // Only a change is announced, and only a keymap that reads;
+                // `config-reloaded` comes last, so it ends the news.
+                if let Some(new) = keymap.filter(|k| self.keymap != Some(*k)) {
+                    self.keymap = Some(new);
+                    self.mux.note_keymap_changed(new.hash, new.count);
+                }
                 self.mux.note_config_reloaded();
                 Message::Done { req, created: None }
             }
@@ -970,6 +991,9 @@ impl State {
     /// client instead: its id, name, attachment and lease stay, and
     /// replacing its outbox closes the old connection. Either way the
     /// client is now reached by `transport`.
+    // Tests use it; the Windows test build has none that do.
+    #[cfg(test)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn connect(
         &mut self,
         outbox: Outbox,
@@ -979,7 +1003,30 @@ impl State {
         resume: Option<Cursor>,
         takeover: Option<Takeover>,
     ) -> ClientId {
+        self.connect_with(
+            outbox, principal, transport, theirs, resume, takeover, false,
+        )
+    }
+
+    /// [`Self::connect`] for a client that may also ask for pixel-free image
+    /// checkpoints (`lazy_images`, C53 S2b): granted only with
+    /// [`Features::IMAGES`] and the server's `lazy-images` feature, and the
+    /// Welcome says so. Part 1 only: no shipped
+    /// client asks yet, because live `Output` still carries pixels and
+    /// placements against stubs wait on part 2.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with(
+        &mut self,
+        outbox: Outbox,
+        principal: Principal,
+        transport: Transport,
+        theirs: Features,
+        resume: Option<Cursor>,
+        takeover: Option<Takeover>,
+        lazy_images: bool,
+    ) -> ClientId {
         let features = theirs.intersection(self.offered());
+        let lazy_images = lazy_images && LAZY_IMAGES_GRANTED && features.contains(Features::IMAGES);
         let who = principal.clone();
         // A takeover must not get a screen its time has run out on (C14).
         self.mux.expire_grants(now_ms());
@@ -1002,6 +1049,11 @@ impl State {
         let released = self.stale.remove(&client).flatten();
         self.clients.insert(client, outbox);
         self.features.insert(client, features);
+        if lazy_images {
+            self.lazy_images.insert(client);
+        } else {
+            self.lazy_images.remove(&client);
+        }
         let token = features.contains(Features::TAKEOVER).then(Uuid::new_v4);
         // Presenting a valid token proves the client holds it, so it stays
         // good until the new one is proven; the token before it retires.
@@ -1019,6 +1071,7 @@ impl State {
         self.send(
             client,
             &Message::Welcome {
+                lazy_images,
                 features,
                 client,
                 cursor,
@@ -1278,6 +1331,7 @@ impl State {
             return;
         }
         self.features.remove(&client);
+        self.lazy_images.remove(&client);
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
@@ -4071,7 +4125,15 @@ impl State {
         }
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
+        let lazy = images && self.lazy_images.contains(&client);
         let encoded = match (split, images) {
+            (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) if lazy => rusty_term_core::checkpoint::encode_lazy(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
             (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
@@ -4341,6 +4403,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         | Event::Notification { .. } => Features::PROGRAM_EVENTS,
         Event::ProcessChanged { .. } => Features::PROCESS,
         Event::PortsChanged { .. } => Features::PORTS,
+        Event::KeymapChanged { .. } => Features::KEYMAP,
         Event::SessionRenamed { .. }
         | Event::WindowRenamed { .. }
         | Event::BlockRenamed { .. }

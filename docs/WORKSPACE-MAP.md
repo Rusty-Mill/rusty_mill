@@ -120,7 +120,6 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_h2 | rusty_h2 | A from-scratch HTTP/2 (RFC 9113) implementation in Rust |
 | libs | rusty_http | rusty_http | One sans-IO HTTP/1.1 message layer and Url type for the rusty ecosystem |
 | libs | rusty_hyper | rusty_hyper | HTTP/2-only client and server packaging over rusty_h2: connect(url) for plain h2c or TLS with ALPN h2, serve(listener, tls, handler), timeouts, keepalive and graceful shutdown. No HTTP/1.1. |
-| libs | rusty_ibm_acp | rusty-ibm-acp | IBM/BeeAI Agent Communication Protocol (ACP) v0.2.0 for Rust (not Zed's Agent Client Protocol): protocol types, an HTTP client, and a server framework for hosting agents. |
 | libs | rusty_journal | rusty_journal | Single-node durable log for RustyMill, built on rusty_wire and rusty_tokio. |
 | libs | rusty_kafka | rusty_kafka | A hand-rolled Kafka wire-protocol client: producer, consumer, and admin APIs, built on rusty_wire and rusty_tokio. |
 | libs | rusty_lines | rusty_lines | A hand-rolled readline alternative: emacs + vi keymaps, kill ring, undo, incremental/prefix history search, bracketed paste, completion/hint/highlight hooks, and a right-side prompt. |
@@ -321,7 +320,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_yirp | sessionmgr-protocol | Wire types shared by the sessionmgr daemon, its workers, and its clients. Serde only, no I/O. |
 | apps | rusty_yirp | sessionmgr-pty | PTY adapter for sessionmgr: hosts a session's process on a real terminal (ConPTY or our own console host on Windows) via rustils' platform Pty capability. |
 | apps | rusty_yirp | sessionmgr-tui | The sessionmgr TUI: a grid of session panes over the daemon's public socket. Depends on sessionmgr-protocol only -- never sessionmgr-proc or sessionmgr-agents -- so a UI that cannot name a process type cannot accidentally spawn one. |
-| tools | lel_e2e | lel_e2e | Let Em Loose #1382 slice 4: end-to-end tests that orch-minted tokens work, and only work, through the real gateway. Test-only; depends on both sides so neither imports the other (D102). |
+| tools | lel_e2e | lel_e2e | Let Em Loose end-to-end tests through the real gateway: orch-minted tokens (#1382 slice 4), including from a jailed agent whose only network is the gateway, and tool agents posting to BBP (#1417). Test-only; depends on both sides so neither imports the other (D102). |
 | tools | lel_treegen | lel_treegen | Seeded synthetic dedup test tree for Let Em Loose #1319: pure plan, manifest and digest |
 | tools | rusty_baseline | rusty_baseline | Per-product baseline: binary size, dependency closure, clean and incremental build, startup, idle and peak RSS |
 | tools | rusty_boot | rusty_boot | A #![no_std] + alloc sovereign bootstrapper demonstrating kernel-to-application execution without Rust std |

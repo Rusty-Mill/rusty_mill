@@ -30,7 +30,7 @@ impl AgentExecutor for EchoAgent {
 }
 
 async fn spawn_test_server(ssrf_protection: bool) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -47,7 +47,7 @@ async fn spawn_test_server(ssrf_protection: bool) -> String {
         server = server.with_webhook_ssrf_protection();
     }
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url

@@ -52,12 +52,14 @@ fn every_message_round_trips() {
             data: vec![1, 2, 3],
         },
         Message::Hello {
+            lazy_images: false,
             version: None,
             features: Features::from_bits(0b101),
             resume: None,
             takeover: None,
         },
         Message::Hello {
+            lazy_images: false,
             version: Some("0.2.0".into()),
             features: Features::EVENT_SEQ,
             resume: Some(Cursor {
@@ -395,6 +397,7 @@ fn every_message_round_trips() {
             name: "fix-login".into(),
         },
         Message::Welcome {
+            lazy_images: false,
             version: None,
             features: Features::NONE,
             client,
@@ -402,6 +405,7 @@ fn every_message_round_trips() {
             token: None,
         },
         Message::Welcome {
+            lazy_images: false,
             version: Some("0.1.0".into()),
             features: Features::EVENT_SEQ,
             client,
@@ -756,6 +760,10 @@ fn every_event_round_trips() {
             body: "done; ok".into(),
         },
         Event::PortsChanged { block },
+        Event::KeymapChanged {
+            hash: u64::MAX,
+            count: 12,
+        },
         Event::ProcessChanged {
             block,
             pid: u32::MAX,
@@ -893,6 +901,7 @@ fn decode_state_is_bounded_by_ids_not_by_field_count() {
     assert_eq!(
         decode(&unknown).unwrap().unwrap().0,
         Message::Hello {
+            lazy_images: false,
             version: None,
             features: Features::NONE,
             resume: None,
@@ -908,6 +917,7 @@ fn decode_state_is_bounded_by_ids_not_by_field_count() {
     assert_eq!(
         decode(&repeated).unwrap().unwrap().0,
         Message::Hello {
+            lazy_images: false,
             version: None,
             features: Features::from_bits(REPEATS),
             resume: None,
@@ -1133,6 +1143,39 @@ fn program_event_values_are_checked() {
 }
 
 #[test]
+fn the_second_features_word_round_trips_and_a_missing_one_is_empty() {
+    let both = Features::CLIENT_ACTIONS.union(Features::KEYMAP);
+    round_trip(Message::Hello {
+        version: None,
+        features: both,
+        resume: None,
+        takeover: None,
+        lazy_images: false,
+    });
+    // A peer that sends no second word has none of its features.
+    let first_only = Message::Hello {
+        version: None,
+        features: Features::CLIENT_ACTIONS,
+        resume: None,
+        takeover: None,
+        lazy_images: false,
+    };
+    let bytes = encode(&first_only).expect("encode");
+    match decode(&bytes).expect("decode").expect("whole frame").0 {
+        Message::Hello { features, .. } => assert!(!features.contains(Features::KEYMAP)),
+        other => panic!("{other:?}"),
+    }
+    // Only the second word is ever the keymap.
+    assert!(!Features::CLIENT_ACTIONS.contains(Features::KEYMAP));
+    assert_eq!(
+        both.intersection(Features::KEYMAP),
+        Features::KEYMAP,
+        "intersection covers both words"
+    );
+    assert_eq!(both.without(Features::KEYMAP), Features::CLIENT_ACTIONS);
+}
+
+#[test]
 fn features_intersect() {
     let ours = Features::from_bits(0b0110);
     let theirs = Features::from_bits(0b0011);
@@ -1157,6 +1200,7 @@ fn near_limit_unknown_and_duplicate_fields_decode_last_value() {
             decode(&frame),
             Ok(Some((
                 Message::Hello {
+                    lazy_images: false,
                     version: None,
                     features: Features::from_bits(42),
                     resume: None,
@@ -1621,6 +1665,7 @@ fn a_version_that_is_not_short_printable_ascii_is_dropped() {
     let long = "1".repeat(65);
     for bad in ["0.1.0\x1b[2J", "", long.as_str()] {
         let frame = encode(&Message::Hello {
+            lazy_images: false,
             version: Some(bad.into()),
             features: Features::NONE,
             resume: None,

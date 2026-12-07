@@ -1,77 +1,142 @@
 # Wheelhouse: Portfolio Intelligence tab (design note, #1707)
 
 Design only. No code starts until Nano approves this plan (card #1707 acceptance 5).
-Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio Intelligence tab".
+Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
+Intelligence tab" (PT1 to PT7). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
+
+Contracts below were read in `baileyrd/portfolio_intelligence` at `4b9893e` (main,
+2026-12-06): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`, `WORKBENCH.md` and
+`docs/UI-PROPOSAL.md`. Re-check them at slice 0; PI has its own expert and decisions.
 
 ## What the tab is
 
 A read-only Wheelhouse tab showing what Portfolio Intelligence (PI) already derives:
-repository inventory, activity, dormancy and consolidation candidates, each with its
-evidence. PI keeps discovery, analysis and recommendations, and its store. Wheelhouse owns
-no data (charter), reads through PI's existing client or API only (DECISIONS.md
-read-via-clients), and acts on nothing.
+projects and repositories, activity and dormancy candidates, duplicate and consolidation
+candidates, capabilities and claimed priorities, each with its evidence. PI keeps
+discovery, analysis, recommendations and its store. Wheelhouse owns no data (charter),
+reads through PI's existing CLI only (DECISIONS.md read-via-clients), and acts on nothing.
 
-**Not verified here.** PI lives in its own repository, outside this session's reach. Every
-statement about its contracts below is an assumption for `portfolio-intelligence-expert` to
-confirm (slice 0). Acceptance 2 forbids assuming a new contract.
+## What PI actually offers (corrects the card's premise)
 
-## Relation to portfolio-workbench-v2
+The card assumed an approved workbench-v2 bundle "and its loopback server". Checked:
 
-The risk is a second, drifting portfolio UI. Drift comes from two places computing or
-deciding what is shown. So the rule is: **PI output is the only source of truth; the tab
-renders it and computes nothing.** No scoring, ranking, dormancy threshold or similarity
-logic in Wheelhouse. Given that, two shapes remain:
+- **The workbench today is a static page**, not a server: `portfolio-cli workbench ...
+  OUTPUT_HTML` writes one self-contained HTML file with a `portfolio-workbench-v1` JSON
+  bundle embedded. The CLI emits only the HTML, not the JSON.
+- **`portfolio-workbench-v2` is approved as a bundle version (D107) but not built.** Card U1
+  may start; U2 to U8 are not approved.
+- **The loopback server (U9) does not exist and is not approved.** D105: "server later".
+- **What does exist as a read contract:** `portfolio-cli agent-query` and `registry-query`
+  (`DATABASE REGISTRY_ID REQUEST_JSON POLICY_JSON [CONFIG_JSON DERIVED_JSON]`), JSON on
+  stdout, exit 0 complete, 2 valid but partial, 1 error. Reads the committed registry only,
+  rechecks the grant on every call, never writes. The workbench bundle is itself just these
+  queries, run and embedded. There is also `mcp-serve` (stdio MCP over the same queries).
 
-| | A. Native tab (recommended) | B. Embed workbench-v2 and its loopback server |
-| --- | --- | --- |
-| Truth | PI read contracts, same as the workbench | Same, through the workbench |
-| UI stack | The existing `gui` draw path; no new dependency | Needs a web view in the GUI; a large new dependency and process |
-| Lifecycle | One pure state machine, as the LEL tab | Wheelhouse must start, supervise and secure a server |
-| Drift risk | Two renderers of one contract; kept small by showing a summary and the evidence, not the workbench's full browsing | None in content; a second UI stays in the workbench |
-| Cost | A view model and a draw pass | Smallest code, largest runtime |
+## Relation to portfolio-workbench
 
-Recommendation: A, scoped to summary plus evidence, with the workbench remaining the place
-for deep exploration. This is a trade-off Nano decides (Q8); it is not obvious.
+Drift comes from two places computing or deciding what is shown. Rule: **PI's query layer
+is the only source of truth; the tab renders its answers and computes nothing.** No
+ranking, no dormancy threshold, no similarity logic in Wheelhouse. PI's own page already
+follows this ("nothing is ranked or decided in the page"), so the tab inherits its
+contract rather than re-deriving it.
+
+| | A. Run the queries via the CLI, draw natively (recommended now) | B. Read the workbench-v2 bundle as JSON (target later) | C. Embed the HTML page | D. Embed a loopback server |
+| --- | --- | --- | --- | --- |
+| Truth | Same queries the workbench embeds | The workbench's own bundle | The workbench | The workbench |
+| PI change needed | None | A JSON-emitting command or flag, needs approval in PI | None | U9 approved and built |
+| New in Wheelhouse | A subprocess adapter and a draw pass | Same adapter, one call | A web view and a file path | A web view, a supervised server |
+| Freshness | Live against the registry, grant rechecked per call | Snapshot, stale until regenerated | Snapshot | Live |
+| Drift risk | Two renderers of one contract; summary plus evidence only | Lowest | None in content | None in content |
+
+Recommendation: **A for the first slices, written against a `PortfolioSource` port so B
+replaces the adapter when PI offers the bundle as JSON.** C needs a web view for a page that
+is stale by design. D does not exist. Nano decides (PT1).
 
 ## Data it reads
 
-Four lists, all read through PI's CLI or its published read contract (assumed names, to
-confirm): repositories (identity, default branch, last sync), activity (last push or
-commit date per repository), dormancy (repositories past PI's own threshold) and
-overlap/consolidation candidates (pairs or groups with the basis for the match).
+All through `portfolio-cli`, as `agent-query` v2 (response `schema_version` 2; any other
+version fails closed, PI D21) and `registry-query` for the entity list:
 
-Every insight row carries its evidence, or it is not shown as an insight:
+| Section | Query | Notes |
+| --- | --- | --- |
+| Inventory | `registry-query entities` (Project, Repository) | Paged, `limit` 1 to 100 |
+| Context | `get_project_context{project}` | Lifecycle, maturity, activity, ownership claims with basis, validity and evidence |
+| Relationships | `explain_project_relationships{project}` | Typed, with applicability and selection |
+| Similar | `find_similar_projects{project}` | Shared contract ids or exact labels; **no score** |
+| Duplicates | `identify_duplicates`, `recommend_consolidation` | Candidates only |
+| Capabilities | `find_existing_capability` | Who provides what |
+| Priorities | `get_portfolio_priorities` | Claimed objectives only; empty until claims exist |
+| Activity, dormancy | `get_activity_candidates{project?}` | Needs `CONFIG_JSON` and a `DERIVED_JSON` from PI's `derive`; read only |
 
-- Evidence is PI's own: dates, commit or manifest references, matched headings. The tab
-  shows what PI returns and synthesises none.
-- Dormancy reads "no activity since <date>", never "abandoned".
-- Overlap reads "similar to <repo> on <basis>", never "duplicate". Wording is fixed in the
-  view model so a renderer cannot upgrade it.
-- A row with no evidence is dropped from the insight lists and counted in a visible "n
-  hidden: no evidence" line, so the gap is seen rather than silent (Q12).
+Not in the first slices: scoring, what-if and the priority report (PI has no CLI or query
+for them, UI-PROPOSAL row 15), the evidence store (row 18), knowledge, proposals and
+resume views. They follow PI's own order (U2 to U8) once PI exposes them.
+
+### Evidence and wording come from PI
+
+PI already marks what must not be overstated; the view model keeps those marks and refuses
+to render around them:
+
+- Duplicate and consolidation rows carry `verified_duplicate: false` and `decision_required:
+  true`. The tab says "candidate", never "duplicate". Similar projects show no score.
+- Dormancy is "observed inactivity for the window, not abandonment" (PI D10). The tab shows
+  "no activity since <date>" and the window. `unknown` and `metadata` are never shown dormant.
+- Activity items carry `basis` (`observed` or `inferred`), `advisory: true` and
+  `snapshot_complete`. Observed, inferred, planned and approved look different, with a text
+  label as well as colour (PI's provenance rule).
+- An item without evidence, or without `advisory`/`decision_required` where PI sets them, is
+  not shown as an insight. It is counted in a visible "n hidden: incomplete" line (PT5).
+- Claims `possibly_superseded` are labelled, never shown as settled.
+
+## Grant and scope
+
+PI's access model is part of the contract. The tab must respect it:
+
+- `POLICY_JSON` is an operator-maintained local read policy. Wheelhouse takes its **path**
+  from config and never generates, edits or widens it. Wheelhouse holds no GitHub token;
+  `derive` and the binding check are token-free by PI's design (D93).
+- A hidden, denied or missing project gives the same empty `missing_or_unavailable` answer.
+  The tab shows it as "not available in this view", never as an error and never as a count.
+- Config (new `[portfolio]` keys, validated at load): `cli` (path to `portfolio-cli`),
+  `database`, `registry_id`, `policy`, and optional `sync_config` and `derived`. Paths
+  only. Unset means the tab shows a setup state naming the missing key (PT6).
+- The data held in the tab is as sensitive as PI's most sensitive source (UI-PROPOSAL
+  option A). It stays in memory, is never written to disk or logs, and is dropped when the
+  tab closes. The tab header shows the knowledge and effective times and the grant size PI
+  reports, so the access scope is visible on every view.
 
 ## Shape: port plus pure view model
 
-Mirror the LEL tab, already a pure state machine (`gui/lel_tab.rs`): it returns the call the
-shell must make, never reads the source itself, and takes the reply back.
+Mirror the LEL tab, already a pure state machine (`gui/lel_tab.rs`): it returns the call
+the shell must make (there `rusty_mill_board --call`), never reads the source itself, and
+takes the reply back. Here the call is a `portfolio-cli` invocation.
 
-- `PortfolioSource` (port): `fetch() -> Result<Snapshot, SourceError>`. Adapter 1 shells out
-  to PI's CLI with a fixed argument list and a timeout; adapter 2 is a test fake. A
-  loopback-API adapter is added only if the CLI cannot serve a field (no abstraction before
-  a second real caller).
-- `View` (pure, no I/O): `Loading | Empty | Failed(reason) | Ready { as_of, stale, lists }`.
-  Illegal states are unrepresentable: a stale `Ready` cannot lose its `as_of`, and `Failed`
-  keeps the last good snapshot only as a labelled, dimmed one.
-- Wheelhouse reads PI's output as PI emits it. It never parses PI's store files.
+- `PortfolioSource` (port): one method per section, each `Result<Page, SourceError>`.
+  Adapter 1 runs `portfolio-cli` with a fixed argument vector (no shell, no string
+  interpolation), a timeout and an output size cap. Adapter 2 is a test fake. The bundle
+  adapter (B) is added when PI offers JSON, which is the second real caller.
+- `View` (pure, no I/O): `Unconfigured | Loading | Empty | Failed(reason) | Ready { scope,
+  lists, partial, truncated }`. A stale `Ready` always carries its `as_of`; `Failed` keeps
+  the last good snapshot only as a labelled, dimmed one.
+- Exit 2 is `Ready` with `partial: true` and a Partial banner, not a failure. Exit 1 is
+  `Failed` with PI's stderr line shown as text (no markup). A derived-file binding mismatch
+  ("run development and derive again") is shown as that instruction.
+- Cursors are PI's opaque tokens, copied unchanged. A changed registry invalidates them:
+  the tab restarts the list from the top. PI's `snapshot` hash tells the tab when nothing
+  changed, so an unchanged answer does not redraw.
 
 ## Refresh
 
-- Fetch on first show and on an explicit refresh key. Re-fetch on show if older than a
-  stale window (default 5 minutes). No timer polling in the first slice (Q10).
-- Refresh reads PI's current output. It never triggers a PI sync, because a sync spends
-  GitHub calls and is PI's job (Q13). If PI is behind, the tab shows "as of <PI's sync
-  time>", amber past the stale window.
-- One call in flight; a reply that does not match is dropped (same rule as LEL, D173).
+- **No N+1.** The workbench builds all views for every project, which is many calls. The tab
+  loads the cheap lists first (entities, duplicates, consolidation, capabilities, activity
+  candidates) and fetches one project's context, relationships, similar and next actions
+  only when it is selected.
+- Fetch on first show and on an explicit refresh key. Re-fetch on show if older than a stale
+  window (default 5 minutes). No timer polling in the first slice (PT3).
+- Each call reads PI's committed registry, so "live" means current with PI's last sync or
+  publish. The tab never triggers a PI sync, which spends GitHub calls and is PI's job (PT4).
+  It shows PI's own `knowledge`, `effective` and `stale_before`, amber past the window.
+- One call in flight per list; a reply that does not match is dropped (LEL's D173 rule).
 - A failure keeps the previous snapshot visible, marked stale, with the error line.
 
 ## Seam needed from #1705
@@ -86,32 +151,32 @@ three it needs:
 3. **A shown/hidden hook**, so stale data refreshes on show instead of on a timer.
 4. A stable tab id and title for the tab strip.
 
-Items 1 to 3 widen the settled shape. Proposal: #1705 ships the trait with LEL's real
-needs only; this tab adds whatever LEL did not need in its own first code PR and does not
-ask #1705 to add anything speculatively (Q11). `rusty-term-expert` is consulted before the
-trait is touched.
+Items 1 to 3 widen the settled shape. Proposal: #1705 ships the trait with LEL's real needs
+only; this tab adds whatever LEL did not need in its own first code PR and asks #1705 to
+add nothing speculatively (PT2). `rusty-term-expert` is consulted before the trait is touched.
 
 ## Read-only scope
 
-Nothing in the tab writes: no sync trigger, no dismiss, no mark, no export, no open-PR. No
-key is bound to an action. A row can show a copyable repository identifier and, if the
-workbench has a stable URL scheme, a link to it (Q9). Acting on a recommendation stays in
-PI or the board. The paused city view is out of scope.
+Nothing in the tab writes: no sync, no derive, no dismiss, no mark, no handoff or proposal,
+no export, no open-PR. No key is bound to an action; advisory items show who decides and
+carry no button, as in PI's page. A row may show a copyable repository identifier. Acting on
+a recommendation stays in PI or the board. The paused city view is out of scope.
 
 ## Slice plan
 
 | Slice | What | Gate |
 | --- | --- | --- |
-| 0 | Confirm PI's read contract and CLI with `portfolio-intelligence-expert`; link roadmap card #1014. Fixes the field list. | Contract confirmed in PI |
-| 1 | `View` model and `PortfolioSource` fake, with tests: happy, empty, error, stale, missing evidence, fixed wording. First code slice (acceptance 4). | Nano approves this plan |
-| 2 | CLI adapter with fixed args, timeout and size cap; parse errors surface as `Failed`. | After 1 |
-| 3 | Draw pass and tab registration through the #1705 seam; refresh key. | After #1705 merges |
-| 4 | Evidence drill-down for one row; header chip with the dormancy count (badge); optional slow poll. | After 3 |
+| 0 | Re-check the contracts with `portfolio-intelligence-expert` and confirm that a Wheelhouse subprocess call to `portfolio-cli` counts as a published read contract or CLI (acceptance 2). Link #1014. | Expert confirms |
+| 1 | `View` model and `PortfolioSource` fake, with tests: happy, empty, error, partial (exit 2), stale, unconfigured, wrong schema version, hidden item, missing evidence, fixed wording. First code slice (acceptance 4). | Nano approves this plan |
+| 2 | CLI adapter: fixed argv, timeout, size cap; parse failures surface as `Failed`. Fixture outputs copied from PI's `contracts/v2/examples`. | After 1 |
+| 3 | Draw pass and tab registration through the #1705 seam; refresh key; `[portfolio]` config. | After #1705 merges |
+| 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail, dormancy chip as the tab badge. | After 3 |
+| 5 | Swap in the bundle adapter (B) if PI ships JSON output; later PI views (knowledge, proposals) only as PI exposes them. | PI approves its side |
 
 One card, one PR; docs and code never share a PR.
 
 ## Out of scope
 
-Changes to PI's contracts or repository, acting on recommendations, any Wheelhouse-side
-scoring, and persistence (the last snapshot lives in memory only), the city view, and a
-second portfolio UI.
+Changes to PI's contracts or repository (a JSON bundle command, if wanted, is a card in PI),
+acting on recommendations, any Wheelhouse-side scoring, persistence beyond memory, the city
+view, an embedded web view, and a second portfolio UI.

@@ -1537,6 +1537,7 @@ impl<S: io::Read + Write> Session<'_, S> {
         resume: Option<Cursor>,
     ) -> Result<(Features, Option<Cursor>), Failure> {
         self.conn.send(&Message::Hello {
+            lazy_images: false,
             version: Some(rusty_mux_proto::VERSION.into()),
             features,
             resume,
@@ -1807,7 +1808,8 @@ impl<S: io::Read + Write> Session<'_, S> {
             .union(Features::LAYOUT_EDIT)
             .union(Features::FOCUS)
             .union(Features::FLOATS)
-            .union(Features::TAILSCALE_STATUS);
+            .union(Features::TAILSCALE_STATUS)
+            .union(Features::KEYMAP);
         let (features, start) = self.hello(wanted, after)?;
         if let Some((kind, _)) = needs.iter().find(|(_, need)| !features.contains(*need)) {
             return Err(Failure::Failed(format!(

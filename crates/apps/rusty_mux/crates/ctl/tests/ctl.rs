@@ -1230,6 +1230,7 @@ fn legacy_server_with(
                 buf.drain(..used);
                 if let Message::Hello { .. } = message {
                     let welcome = Message::Welcome {
+                        lazy_images: false,
                         version: None,
                         features,
                         client: ClientId::from_uuid(rusty_uuid::Uuid::nil()),
@@ -1705,6 +1706,7 @@ fn events_server(features: rusty_mux_proto::Features, version: Option<&str>) -> 
             }
         }
         let welcome = Message::Welcome {
+            lazy_images: false,
             version,
             features,
             client: ClientId::from_uuid(rusty_uuid::Uuid::nil()),
@@ -2469,6 +2471,7 @@ fn bridge_carries_the_protocol_over_stdin_and_stdout() {
         .expect("run rusty-mux-ctl bridge");
     let mut input = bridge.stdin.take().expect("stdin");
     let hello = Message::Hello {
+        lazy_images: false,
         version: None,
         features: Features::SYNC,
         resume: None,

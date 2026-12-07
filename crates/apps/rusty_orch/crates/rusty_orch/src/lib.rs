@@ -18,6 +18,7 @@
 //! - [`run`]: the loop around the dispatcher: wall clock, blocked questions,
 //!   interactive answers.
 //! - [`report`]: text and JSON views of the result.
+//! - [`store`]: `rusty_orch store migrate` and `rollback` (#1354).
 //! - [`cli`]: the entry point over injectable streams; stdout is the report
 //!   only, questions and progress go to stderr.
 
@@ -39,6 +40,7 @@ pub mod maintenance;
 pub mod millboard;
 pub mod report;
 pub mod run;
+pub mod store;
 pub mod watch;
 
 #[cfg(test)]
