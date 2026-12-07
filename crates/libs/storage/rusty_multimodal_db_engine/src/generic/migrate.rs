@@ -408,6 +408,17 @@ fn name_starts_with(name: &std::ffi::OsStr, prefix: &std::ffi::OsStr) -> std::io
     }
 }
 
+/// Compare two UTF-16 names the way NTFS matches them, via `CompareStringOrdinal`.
+///
+/// Why a direct FFI declaration rather than an existing helper: nothing in the
+/// workspace compares names case-insensitively the way the filesystem does.
+/// `platform-windows` and `rusty_win32` expose no string comparison, and Rust's
+/// `eq_ignore_ascii_case` misses non-ASCII aliases while `to_uppercase` is not
+/// the OS's ordinal uppercase table. Taking `windows-sys` (or `platform-windows`)
+/// for one kernel32 function would break this crate's deliberately
+/// dependency-pinned manifest; the crate already declares kernel32 directly in
+/// `benches/gate_support`. `CompareStringOrdinal` with `bIgnoreCase = TRUE` is
+/// the documented API for file-name comparison and does not depend on locale.
 #[cfg(windows)]
 fn windows_equal(left: &[u16], right: &[u16]) -> std::io::Result<bool> {
     #[link(name = "kernel32")]
