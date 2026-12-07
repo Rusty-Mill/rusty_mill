@@ -25,6 +25,7 @@ pub mod dial;
 pub mod download;
 pub mod forward;
 pub mod keymap;
+pub use rusty_mux_script::pair;
 pub mod reach;
 pub mod ssh;
 pub mod stop;

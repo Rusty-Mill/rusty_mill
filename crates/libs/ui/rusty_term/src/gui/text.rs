@@ -18,7 +18,7 @@ const MEDIUM: &[u8] = include_bytes!("../../assets/fonts/InstrumentSans-Medium.t
 
 /// The interface font's two weights (gui-design D46).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Weight {
+pub enum Weight {
     /// 400.
     Regular,
     /// 500.
@@ -32,7 +32,7 @@ pub(crate) struct Placed {
 }
 
 /// The interface font, with a cache of the glyphs drawn so far.
-pub(crate) struct UiText {
+pub struct UiText {
     regular: Font,
     medium: Font,
     /// Keyed by weight, glyph id and size in 1/64 px.
@@ -41,7 +41,7 @@ pub(crate) struct UiText {
 
 impl UiText {
     /// The embedded faces; `None` only if the build embedded a broken file.
-    pub(crate) fn embedded() -> Option<Self> {
+    pub fn embedded() -> Option<Self> {
         Some(Self {
             regular: Font::parse(REGULAR).ok()?,
             medium: Font::parse(MEDIUM).ok()?,
@@ -78,13 +78,13 @@ impl UiText {
     }
 
     /// Width of `s` in px.
-    pub(crate) fn width(&self, s: &str, weight: Weight, px: f32) -> f32 {
+    pub fn width(&self, s: &str, weight: Weight, px: f32) -> f32 {
         self.run(s, weight, px).map(|(_, a)| a).sum()
     }
 
     /// Px from a line's middle down to its baseline, so the capitals sit
     /// centred on it: half the cap height.
-    pub(crate) fn centre_drop(&self, px: f32) -> f32 {
+    pub fn centre_drop(&self, px: f32) -> f32 {
         let face = &self.regular;
         let cap = face
             .glyph_index('H')
@@ -94,7 +94,7 @@ impl UiText {
     }
 
     /// `s` cut to fit `max` px, ending in "…" when it was cut.
-    pub(crate) fn fit(&self, s: &str, weight: Weight, px: f32, max: f32) -> String {
+    pub fn fit(&self, s: &str, weight: Weight, px: f32, max: f32) -> String {
         if self.width(s, weight, px) <= max {
             return s.to_owned();
         }

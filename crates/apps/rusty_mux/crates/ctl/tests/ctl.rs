@@ -3853,6 +3853,18 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `api history` prints the server's recent calls, one a line, with no
+/// bodies (C67).
+#[cfg(target_os = "linux")]
+#[test]
+fn api_history_lists_recent_calls() {
+    let socket = start_server();
+    ok(&socket, &["list"]);
+    let text = ok(&socket, &["api", "history"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains(&format!(" uid:{uid} List ok ")), "{text}");
+}
+
 /// `endpoint` says where the server came from and who it takes the caller
 /// to be (C68).
 #[cfg(target_os = "linux")]
