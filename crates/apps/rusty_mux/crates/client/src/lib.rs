@@ -30,6 +30,7 @@ pub mod ssh;
 pub mod stop;
 #[cfg(unix)]
 pub mod tls;
+pub mod trace;
 pub mod upload;
 pub mod workspace;
 

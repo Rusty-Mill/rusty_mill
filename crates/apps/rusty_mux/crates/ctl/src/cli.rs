@@ -71,6 +71,9 @@ pub enum Command {
     Run(Run),
     /// Installs, checks or removes agent setup, or runs its hook.
     Agent(AgentCommand),
+    /// Shows which server this client reaches, and how (C68). The lines
+    /// are filled in once the socket is resolved.
+    Endpoint(Option<crate::endpoint::Endpoint>),
     /// Joins stdin and stdout to the socket, for a client that runs this
     /// over SSH.
     Bridge,
@@ -457,6 +460,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "endpoint" if rest.is_empty() => Ok(Command::Endpoint(None)),
+        "endpoint" => Err("endpoint takes no arguments".into()),
         "archive-export" => match rest {
             [id] => Ok(Command::ArchiveExport(id.clone())),
             _ => Err("usage: archive-export ID".into()),
@@ -1611,6 +1616,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "endpoint",
+        "Show which server this client reaches and how (C68): where the choice\n\
+         \x20                  came from, the socket, a host's addresses, and what the server\n\
+         \x20                  takes this client to be. RUSTY_MUX_TRACE=FILE on any client\n\
+         \x20                  appends one line a frame (time, direction, kind, bytes; never\n\
+         \x20                  a payload)",
     ),
     (
         "archive-export",
