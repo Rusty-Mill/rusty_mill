@@ -3988,3 +3988,15 @@ fn a_refused_apply_takes_back_its_blocks_and_names_the_empty_window() {
     let listed = ok(&socket, &["list"]);
     assert!(!listed.contains("\nblock "), "{listed}");
 }
+
+/// `api history` prints the server's recent calls, one a line, with no
+/// bodies (C67).
+#[cfg(target_os = "linux")]
+#[test]
+fn api_history_lists_recent_calls() {
+    let socket = start_server();
+    ok(&socket, &["list"]);
+    let text = ok(&socket, &["api", "history"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains(&format!(" uid:{uid} List ok ")), "{text}");
+}

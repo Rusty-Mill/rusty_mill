@@ -86,7 +86,7 @@ moderator's relay and `mcp-broker` path for moderator-launched harnesses stays a
 ## 5. Build (one small PR after approval)
 
 1. A `bbp` target example and a critic lens policy example (docs + gateway test fixtures).
-2. `crates/apps/rusty_bbp_host/tests/gateway_bbp.rs`: the gateway in-process (in-workspace dev-dependency
+2. `crates/tools/lel_e2e/tests/bbp_gateway.rs` (built there in #2099, reusing the D298 `lel_e2e` harness; first planned as `rusty_bbp_host/tests/gateway_bbp.rs`): the gateway in-process (in-workspace dev-dependency
    on `agentgateway`, no third-party crate, no MCP SDK), the real `bbp` via `CARGO_BIN_EXE_bbp`, a test
    JWKS minted with the workspace `jsonwebtoken`. Cases:
    - happy path: a critic principal reads the claim and posts cited evidence; `claim_card` shows it;

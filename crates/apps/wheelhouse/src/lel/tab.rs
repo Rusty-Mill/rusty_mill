@@ -10,10 +10,11 @@
 //! reply that does not match the phase is dropped, so a late read can never
 //! reset a pending decision and a preview can authorize only its own request. Not here: the claims map and spend meter, which need the task's id
 //! (a later slice).
+#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::lel::{Row, parse};
-use super::lel_act::{Act, Answer, Confirm, Request, answer};
-use super::lel_inbox::List;
+use super::act::{Act, Answer, Confirm, Request, answer};
+use super::inbox::List;
+use super::{Row, parse};
 
 /// What the shell must ask the board.
 #[derive(Debug, Clone, PartialEq, Eq)]

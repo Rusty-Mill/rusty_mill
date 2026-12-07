@@ -13,7 +13,7 @@ use winit::window::WindowId;
 
 /// A key the window gives an open tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TabKey {
+pub enum TabKey {
     Up,
     Down,
 }
@@ -21,7 +21,7 @@ pub(crate) enum TabKey {
 /// Where a tab's worker thread sends its result: back to the tab's own
 /// window, as the `payload` of [`ExternalTab::event`].
 #[derive(Clone)]
-pub(crate) struct Poster {
+pub struct Poster {
     proxy: EventLoopProxy<UserEvent>,
     id: WindowId,
 }
@@ -32,13 +32,13 @@ impl Poster {
     }
 
     /// Send `payload` to the tab; lost silently if the loop has ended.
-    pub(crate) fn post(&self, payload: Box<dyn Any + Send>) {
+    pub fn post(&self, payload: Box<dyn Any + Send>) {
         let _ = self.proxy.send_event(UserEvent::Tab(self.id, payload));
     }
 }
 
 /// A tab in the window's strip with a page of its own under it.
-pub(crate) trait ExternalTab {
+pub trait ExternalTab {
     /// The strip label.
     fn title(&self) -> &'static str;
     /// Whether the tab's page is the one shown.

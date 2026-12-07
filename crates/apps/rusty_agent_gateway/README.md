@@ -268,6 +268,54 @@ refused on such a route. **It fails closed:** a missing or malformed list stops
 startup, and one that breaks later answers `503` to every token on the route
 until it reads cleanly again.
 
+#### A lens on the board: the `bbp` target
+
+Let Em Loose tool agents post claims and evidence to the board (BBP) through
+this gateway (#1417, D359, D363). The `bbp` target is `per_session`: its base
+child is a catalogue-only `bbp mcp` that answers `tools/list` and refuses
+every call, and each session's own child is `bbp mcp` launched from the token
+alone:
+
+```yaml
+  - name: bbp
+    mode: per_session
+    stdio:
+      cmd: bbp
+      args: [mcp]
+      env: { BBP_CATALOGUE: claims }          # no store, no credential
+      session:
+        cmd: bbp
+        args: [mcp]
+        env:
+          BBP_SESSION: "yes"
+          BBP_DIR: /srv/lel/bbp
+          BBP_TASK: "{{jwt.lel.task}}"
+          BBP_PRINCIPAL: "{{jwt.lel.lens}}"   # the lens is the BBP principal
+          BBP_CLAIM: "{{jwt.lel.claim}}"      # writes pinned to this claim
+```
+
+A critic's policy lists what it may read and lets it post, but not store
+artifacts:
+
+```toml
+# critic.toml
+schema = 1
+lens = "critic"
+role = "critic"
+
+[tools]
+allow = ["bbp_task_card", "bbp_read", "bbp_get_artifact", "bbp_claims_delta",
+         "bbp_claim_card", "bbp_claim_line", "bbp_post"]
+```
+
+Three checks stack, all server-side. The lens policy decides which `bbp_*`
+tools the session sees and calls. `BBP_CLAIM` refuses evidence or candidates on
+any other claim, and any new claim. BBP then applies the lens's role and the
+task's state: a post the role lacks is `Forbidden`, a paused task answers
+`WrongState`, a closed one `BadCredential`. The child reads the BBP master to
+derive the lens's credential, so the gateway host is trusted with the board.
+`crates/tools/lel_e2e/tests/bbp_gateway.rs` runs all of it end to end.
+
 ### Degraded operation
 
 A target that fails to come up does not take the gateway down. Five targets
