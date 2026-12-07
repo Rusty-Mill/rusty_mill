@@ -147,6 +147,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::CLIENT_ACTIONS)
     .union(Features::KEYMAP)
     .union(Features::API_HISTORY)
+    .union(Features::CLOSE_WINDOW)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -1551,6 +1552,16 @@ impl State {
                 req,
                 self.require(client, Features::ACTIVE_WINDOW, "select-window")
                     .and_then(|()| done(self.mux.select_window(window))),
+            ),
+            M::CloseWindow { req, window } => (
+                req,
+                self.require(client, Features::CLOSE_WINDOW, "close-window")
+                    .and_then(|()| {
+                        self.mux
+                            .authorize_close_window(client, window)
+                            .map_err(Refusal::from)
+                    })
+                    .and_then(|()| done(self.mux.close_window(window))),
             ),
             M::ResizeSplit {
                 req,

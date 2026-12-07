@@ -379,6 +379,10 @@ impl Features {
     /// Bit 1 of the second word.
     pub const API_HISTORY: Self = Self::hi(2);
 
+    /// Removing a window: [`Message::CloseWindow`] (C65, D580). Bit 2 of the
+    /// second word.
+    pub const CLOSE_WINDOW: Self = Self::hi(4);
+
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
     }
@@ -530,6 +534,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
     (Features::KEYMAP, "keymap change events"),
     (Features::API_HISTORY, "recent API calls"),
+    (Features::CLOSE_WINDOW, "closing a window"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -970,6 +975,13 @@ pub enum Message {
     /// Makes `window` its session's active window. Negotiated with
     /// [`Features::ACTIVE_WINDOW`].
     SelectWindow {
+        req: u64,
+        window: WindowId,
+    },
+    /// Closes `window` and its blocks (D580). Every block in it must be one
+    /// the caller may close; otherwise nothing is closed. Negotiated with
+    /// [`Features::CLOSE_WINDOW`].
+    CloseWindow {
         req: u64,
         window: WindowId,
     },
@@ -1574,6 +1586,7 @@ mod ty {
     pub const OPEN_DATAGRAM: u8 = 0x15;
     pub const WHOAMI: u8 = 0x16;
     pub const API_HISTORY: u8 = 0x39;
+    pub const CLOSE_WINDOW: u8 = 0x3a;
     pub const SELECT_WINDOW: u8 = 0x17;
     pub const RELOAD_CONFIG: u8 = 0x18;
     pub const RESIZE_SPLIT: u8 = 0x19;
@@ -1759,6 +1772,10 @@ impl Message {
             M::SelectWindow { req, window } => {
                 out.varint(REQ, *req).uuid(WINDOW, window.uuid());
                 ty::SELECT_WINDOW
+            }
+            M::CloseWindow { req, window } => {
+                out.varint(REQ, *req).uuid(WINDOW, window.uuid());
+                ty::CLOSE_WINDOW
             }
             M::ReloadConfig { req } => {
                 out.varint(REQ, *req);
@@ -2236,6 +2253,10 @@ impl Message {
                 window: window(&f, WINDOW)?,
             },
             ty::SELECT_WINDOW => M::SelectWindow {
+                req: f.varint(REQ)?,
+                window: window(&f, WINDOW)?,
+            },
+            ty::CLOSE_WINDOW => M::CloseWindow {
                 req: f.varint(REQ)?,
                 window: window(&f, WINDOW)?,
             },

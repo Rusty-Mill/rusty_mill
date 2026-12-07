@@ -1582,6 +1582,18 @@ impl Mux {
         Err(refused)
     }
 
+    /// Succeeds when `client` may close `window`: it may manage it and close
+    /// every block in it, so closing a window never closes what a block
+    /// close would refuse (D580).
+    pub fn authorize_close_window(&self, client: ClientId, window: WindowId) -> Result<(), Error> {
+        self.authorize_manage(client, EntityId::Window(window))?;
+        let target = self.windows.get(&window).ok_or(Error::UnknownWindow(window))?;
+        target
+            .blocks
+            .iter()
+            .try_for_each(|&block| self.authorize_close(client, block))
+    }
+
     /// Whether `client` owns any block.
     pub fn owns_any(&self, client: ClientId) -> bool {
         self.blocks
