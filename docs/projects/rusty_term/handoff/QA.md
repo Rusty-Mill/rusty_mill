@@ -131,3 +131,5 @@ Source: D390; D391; D392; `crates/apps/rusty_mux/crates/proto/src/message.rs` `A
 ## C57 remote pairing and the GUI QR: what is decided (card #686)?
 Asked 2026-12-07. Sources only. Slices 1-3 merged (#2065, #2101, #2119). D511 is local-only: the TUI `pair` action wraps `rusty-mux-ctl pair --yes` on the server's host; over SSH or the bridge it waits, because remote ctl on the client's behalf is a new surface (D227). No row decides a remote case, a wire message or a Features bit for it (that would be an owner gate). The GUI QR has no gui-design row; D511 said it waits for C59, whose slice 1 is done with "no GUI page yet" (CAPABILITIES C57, C59). Free ids on 2026-12-07 (main and open PRs): D514-D569, Q136+, Features bit hi(2) (lo 0-63 and hi(1) KEYMAP are used). Tag: answered from sources, remote case escalated.
 Source: D511; D227; D229; PAIRING.md P3, slice 3; CAPABILITIES.md C57, C59.
+
+Update 2026-12-07: the remote case was answered by Nano (D515, tap at 12:44:48Z): run `rusty-mux-ctl pair` on the server host over ssh/bridge (D229), no new wire message. Nano's "Go" at 12:41:02Z is D514. No Q was recorded for the escalation, so none to tick.
