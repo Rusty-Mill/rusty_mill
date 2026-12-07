@@ -355,6 +355,7 @@ Precise contracts used by this guide:
 | D382 | #1354 slice 2: migrate and rollback refuse unknown files, rollback refuses the v1 `assignments.mmap`; `migration.json` contents | [default] 2026-12-05 (1354) |
 | D383 | #1354 slice 1: the legacy fold runs in `store migrate`'s preflight, checks every factory, renames the v1 file main-first; `Store::open` keeps the read-through until slice 3 | [default] 2026-12-05 (1354) |
 | D384 | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
+| D~lel:723:domains-json-first-map | #723 slice 4: Factory `domains.json` maps tokens to full knowledge files plus standards; orch dropping knowledge over its 8 KiB cap is a known gap (Q94) | [default] 2026-12-07 (723) |
 
 ## D1. Lenses, not stages
 
@@ -3850,3 +3851,12 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_faf2f9eb5ed14272b30a92dfaf72fc90
 **Key.** lel:1382:s5-call-log-key-unavailable
 **Source.** let-em-loose-expert, 2026-12-07, answering the #1382 slice 5 thread on Codex's PR #2130 review. D366, D365, D249; `agentgateway-auth/src/lib.rs` `authenticate`, `bearer`; `agentgateway/src/gateway.rs` `handle`; `agentgateway/src/call_log.rs` `refused`, `tools_called`.
+
+## D~lel:723:domains-json-first-map. #723 slice 4: Factory `domains.json` maps tokens to full knowledge files plus standards
+
+**Decision.** The first Factory `domains.json` (#723 slice 4, Factory PR) maps each domain token to the full `knowledge/*-expert.md` files and the matching `standards/*.md`, in the shape of `723-lens-composition-design.md` § Domain map. The slice-4 author picks the token set and the mapping, within these rules: every key is a gateway-valid segment (ASCII letters, digits, `.` `_` `-`; `agentgateway-mcp` `is_segment`), never `*`; every path exists in Factory; tokens that claims already use are covered (for example `ui` beside `gui`, mapped to the same files); an ambiguous token (for example `memory`: agent memory or RAM) maps only to what it means in claims. Known gap, accepted for now: every Factory knowledge file is 18 to 28 KB, over orch's `Limits::default().file_bytes` (8 KiB), and `lens run` always uses `Limits::default()` (`run.rs`), so orch drops every knowledge file from composed prompts (logged) and only standards compose. The gateway serves the full files as skill packs (64 KiB cap). The design's "Per-file cap: 8 KB (default, config)" has no config in the merged code. Whether orch prompts should carry knowledge is Q94.
+**Why.** D271 [stated] makes a gateway pack exactly the files the map lists for a token, so the full files are what the gateway should serve, and they all fit its cap. The design's done check (two claims in different domains get different contexts) still holds through standards. Digests would be new authored Factory content, and a larger cap changes prompt size and cost, which Nano would notice, so that choice is left open rather than taken as a default. The map is plain JSON and reversible.
+**Rejected.** Pointing the map at new short digests now (new content, and the gateway would serve digests instead of the experts). Raising orch's cap in this slice (an orch change to prompt cost; see Q94).
+**Tag.** [default] · remind-me: mem_563c948152d943dea01381320365f6b1
+**Key.** lel:723:domains-json-first-map
+**Source.** let-em-loose-expert, 2026-12-07, answering the #723 slice 4 thread. `723-lens-composition-design.md` § Domain map and § Budget; D205, D207, D271; `crates/apps/rusty_orch/crates/orch-lens/src/compose.rs` `Limits`; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (`Catalog::open(.., Limits::default())`); `crates/apps/rusty_agent_gateway/crates/agentgateway-mcp/src/skills.rs` `MAX_SKILL_FILE_BYTES`, `is_segment`. Factory sizes are as the caller reported them at Factory `cb023b2`.
