@@ -629,6 +629,7 @@ mod tests {
             clients: 2,
             local: true,
             sessions: Vec::new(),
+            hosts: Vec::new(),
             detached: Vec::new(),
             peers: Vec::new(),
             overview: None,

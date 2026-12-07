@@ -412,6 +412,8 @@ impl Model {
             clients: self.clients_of(self.session).max(1),
             // Reached over a local socket: the server runs here.
             local: true,
+            // Other hosts come with the hub (C58).
+            hosts: Vec::new(),
             sessions: self
                 .sessions
                 .iter()
