@@ -3604,6 +3604,12 @@ impl WindowState<'_> {
         for w in &warnings {
             eprintln!("rusty_term: {w}");
         }
+        // `theme = "auto"` parses to a flag only: resolve it against the
+        // system appearance and the new pairing, or a save would repaint with
+        // the built-in default.
+        if new.theme_auto {
+            new.theme = self.auto_theme_in(&new, None);
+        }
         for tab in &self.tabs {
             for p in &tab.panes {
                 let mut g = p.grid.lock();
@@ -3632,6 +3638,18 @@ impl WindowState<'_> {
             apply_chrome(window, &self.theme);
             window.request_redraw();
         }
+    }
+}
+
+/// The theme `theme = "auto"` picks for the system appearance: the pairing in
+/// `cfg`, defaulting to the built-in default (dark) and Solarized Light.
+fn paired_theme(cfg: &Config, dark: bool) -> Theme {
+    if dark {
+        cfg.theme_dark.unwrap_or_default()
+    } else {
+        cfg.theme_light
+            .or_else(|| crate::config::preset("solarized-light"))
+            .unwrap_or_default()
     }
 }
 
@@ -4278,18 +4296,17 @@ impl WindowState<'_> {
     /// unknown). Presets come from `theme_dark` / `theme_light`, defaulting
     /// to the built-in default (dark) and Solarized Light.
     fn auto_theme(&self, hint: Option<winit::window::Theme>) -> Theme {
+        self.auto_theme_in(&self.config, hint)
+    }
+
+    /// [`Self::auto_theme`] with the pairing taken from `cfg` (a config about
+    /// to replace the live one, on reload).
+    fn auto_theme_in(&self, cfg: &Config, hint: Option<winit::window::Theme>) -> Theme {
         let dark = !matches!(
             hint.or_else(|| self.window.as_ref().and_then(|w| w.theme())),
             Some(winit::window::Theme::Light)
         );
-        if dark {
-            self.config.theme_dark.unwrap_or_default()
-        } else {
-            self.config
-                .theme_light
-                .or_else(|| crate::config::preset("solarized-light"))
-                .unwrap_or_default()
-        }
+        paired_theme(cfg, dark)
     }
 
     /// Push the configured window opacity (`[window] opacity` / `--opacity`)
@@ -9381,6 +9398,28 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_picks_the_pairing_for_the_system_appearance() {
+        use super::paired_theme;
+        let (dark, light) = (
+            crate::config::preset("dracula").unwrap(),
+            crate::config::preset("nord").unwrap(),
+        );
+        let cfg = crate::config::Config {
+            theme_dark: Some(dark),
+            theme_light: Some(light),
+            ..Default::default()
+        };
+        assert_eq!(paired_theme(&cfg, true), dark);
+        assert_eq!(paired_theme(&cfg, false), light);
+        let bare = crate::config::Config::default();
+        assert_eq!(paired_theme(&bare, true), crate::core::Theme::default());
+        assert_eq!(
+            Some(paired_theme(&bare, false)),
+            crate::config::preset("solarized-light")
+        );
+    }
+
     #[test]
     fn a_float_held_is_let_go_with_its_button_when_focus_goes() {
         use super::{FloatDrag, Grab, Held, MouseButtonKind, Rect, held_after_focus};
