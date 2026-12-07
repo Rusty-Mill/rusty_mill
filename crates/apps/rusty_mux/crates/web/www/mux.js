@@ -129,6 +129,10 @@ $("f").addEventListener("submit", (e) => {
     return;
   }
   if (current) current.close();
+  // The old connection's view is freed when its socket closes: nothing may
+  // reach it from now on, Retry included.
+  typing = retry = flush = () => {};
+  $("retry").hidden = true;
   const ws = new WebSocket($("url").value);
   current = ws;
   ws.binaryType = "arraybuffer";
