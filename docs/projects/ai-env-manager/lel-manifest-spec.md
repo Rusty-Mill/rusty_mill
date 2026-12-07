@@ -123,8 +123,6 @@ With this file a claim tagged `["rust", "terminal", "gpu"]` composes for `archit
 and `terminal` (digest plus standards each), for `adversary` from `rust` only, and `gpu` loads
 for neither. `research` and `operator`, absent from the file, get the lens prompt and `DOMAIN.md`.
 
-Built: crate `ai_env_manifest` (`parse`, `check`). Next slices: `aienv manifest check`, then orch's load-time check behind `ManifestSource`.
-
 ## Decided (Nano, 2026-12-07)
 
 1. Bindings stay in `lens.json` only; a per-project override is a second call site that does not exist yet.
