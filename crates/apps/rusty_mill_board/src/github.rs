@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn parses_a_page_and_rejects_bad_names_whole() {
         let ok = r#"[{"id":7,"full_name":"a/b","default_branch":"main","archived":true,"private":false}]"#;
-        let got = parse_repos(ok).unwrap();
+        let got = parse_repos(ok).expect("parses");
         assert_eq!(
             (got[0].id, got[0].archived, got[0].default_branch.as_str()),
             (7, true, "main")
@@ -743,7 +743,7 @@ mod tests {
     fn owner_filter_and_token_redaction() {
         assert!(owned_by("Rusty-Mill/x", "rusty-mill"));
         assert!(!owned_by("other/x", "rusty-mill"));
-        let r = GithubRepos::new("https://api.github.com", "hunter2").unwrap();
+        let r = GithubRepos::new("https://api.github.com", "hunter2").expect("client");
         assert!(!format!("{r:?}").contains("hunter2"));
         assert!(GithubRepos::new("https://api.github.com", " ").is_err());
     }
