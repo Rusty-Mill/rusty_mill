@@ -1701,3 +1701,54 @@ fn lel_policy_revoked_is_optional_and_read_when_set() {
         .and_then(|p| p.revoked.clone());
     assert_eq!(revoked.as_deref(), Some("/srv/lel/revoked.jsonl"));
 }
+
+fn call_log_of(yaml: &str) -> (Option<String>, Vec<String>) {
+    let config = Config::from_yaml(yaml).expect("parses");
+    let log = config.binds[0].listeners[0].routes[0]
+        .policies
+        .as_ref()
+        .and_then(|p| p.lel_policy.as_ref())
+        .and_then(|p| p.call_log.clone());
+    (log, config.lint())
+}
+
+#[test]
+fn lel_policy_call_log_is_optional_and_linted() {
+    let (unset, _) = call_log_of(LENS_ROUTE);
+    assert_eq!(unset, None);
+
+    // `/srv/...` has no drive, so it is not absolute on Windows.
+    let root = if cfg!(windows) {
+        "C:/srv/lel"
+    } else {
+        "/srv/lel"
+    };
+    let with = |path: &str| {
+        LENS_ROUTE.replace(
+            "dir: /srv/lel/policies",
+            &format!("dir: {root}/policies\n                callLog: {path}"),
+        )
+    };
+    let calls = format!("{root}/calls");
+    let (set, findings) = call_log_of(&with(&calls));
+    assert_eq!(set.as_deref(), Some(calls.as_str()));
+    assert!(
+        !findings.iter().any(|f| f.contains("callLog")),
+        "{findings:?}"
+    );
+
+    let (_, findings) = call_log_of(&with("calls"));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("callLog") && f.contains("absolute")),
+        "{findings:?}"
+    );
+    let (_, findings) = call_log_of(&with(&format!("{root}/policies/calls")));
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("callLog") && f.contains("inside")),
+        "{findings:?}"
+    );
+}

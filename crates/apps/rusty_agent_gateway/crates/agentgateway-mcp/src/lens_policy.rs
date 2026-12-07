@@ -84,6 +84,29 @@ impl Policy {
     }
 }
 
+/// Why a lens policy refused a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LensDeny {
+    /// The token names no lens this route loaded.
+    NoLens,
+    /// The token's `lel.policy` is not the loaded policy's digest.
+    StalePolicy,
+    /// The policy doesn't grant the tool.
+    NotGranted,
+}
+
+impl LensDeny {
+    /// The call-log reason code.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NoLens => "no_lens",
+            Self::StalePolicy => "stale_policy",
+            Self::NotGranted => "lens",
+        }
+    }
+}
+
 /// Every lens policy of a route, keyed by lens id.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LensPolicies {
@@ -162,6 +185,36 @@ impl LensPolicies {
         };
         self.policy_for(claims)
             .is_some_and(|policy| policy.permits(federated))
+    }
+
+    /// [`Self::permits`] with the reason for a refusal, for the call log.
+    ///
+    /// # Errors
+    /// [`LensDeny::NoLens`] when the token names no loaded lens,
+    /// [`LensDeny::StalePolicy`] when its digest is not that lens's policy,
+    /// [`LensDeny::NotGranted`] when the policy doesn't grant the tool (or
+    /// `subject` is not a tool).
+    pub fn check(
+        &self,
+        subject: Subject<'_>,
+        federated: &str,
+        claims: Option<&serde_json::Value>,
+    ) -> Result<(), LensDeny> {
+        let lens = claims
+            .and_then(|c| c.get("lel.lens"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(|lens| self.by_lens.get(lens))
+            .ok_or(LensDeny::NoLens)?;
+        let digest = claims
+            .and_then(|c| c.get("lel.policy"))
+            .and_then(serde_json::Value::as_str);
+        if digest != Some(lens.digest.as_str()) {
+            return Err(LensDeny::StalePolicy);
+        }
+        match subject {
+            Subject::Tool(_) if lens.permits(federated) => Ok(()),
+            _ => Err(LensDeny::NotGranted),
+        }
     }
 
     /// The skill packs the holder of `claims` may read: none unless its
