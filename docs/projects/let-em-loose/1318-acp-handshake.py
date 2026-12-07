@@ -9,7 +9,8 @@ Run inside a delegated user scope (1318-toy-run.sh does it):
 GATEWAY is the gateway's literal ip:port, as orch's `--gateway` (#1412 S4).
 MODEL is the config's claude-cli model; the session's settings.json names it, as
 orch writes it, and `session/new` must report it as the current model.
-First, in the same jail, it checks the jail's network (D322 item 6): a literal
+First, in the same jail, it runs a login shell (D351 item 3: `/etc/profile`
+needs `/dev/null`) and checks the jail's network (D322 item 6): a literal
 outside address is unreachable, and the in-jail gateway port answers an
 unauthenticated POST with 401, refused before the login is used, so no model
 is asked. It makes a child
@@ -92,16 +93,18 @@ NET_CHECK = (
 )
 
 
-def net_check(jail: str, gateway: str, work: str, own: str, wt: str, cfg: str, extra: list) -> None:
-    """D322 item 6 and #1412 S4, inside the builder's jail: an outside address is
+def net_check(jail: str, gateway: str, work: str, own: str, wt: str, dirs: tuple, extra: list) -> None:
+    """D351 item 3: a login shell runs inside the builder's jail. Then D322 item 6
+    and #1412 S4, inside the same jail: an outside address is
     unreachable (refused, not timed out), and the gateway port answers 401 to a
     request without a token. The gateway refuses it before using the login, so it
     is free."""
     status, spec_path, err_path = (os.path.join(work, n) for n in ("net-status", "net.json", "net-stderr"))
     open(status, "w").close()
     cgroup = capped_cgroup(own, "net-check")
-    spec = jail_spec(cgroup, status, gateway, wt, cfg, extra)
-    spec["args"] = ["-c", 'exec node -e "$0"', NET_CHECK]
+    spec = jail_spec(cgroup, status, gateway, wt, dirs, extra)
+    spec["args"] = ["-c", 'sh -lc "echo ok >/dev/null" || { echo "login shell failed" >&2; exit 97; }; '
+                    'exec node -e "$0"', NET_CHECK]
     with open(spec_path, "w") as f:
         json.dump(spec, f)
     null = os.open(os.devnull, os.O_RDONLY)
@@ -123,29 +126,39 @@ def net_check(jail: str, gateway: str, work: str, own: str, wt: str, cfg: str, e
     err = open(err_path, "rb").read().decode(errors="replace").strip()
     print("net:", err[-500:] or "(no output)")
     if code != 0:
-        raise SystemExit(f"STOP: the jail's network check failed (exit {code}): want outside "
-                         f"unreachable and gateway 401")
+        raise SystemExit(f"STOP: the jail's shell or network check failed (exit {code}): want a "
+                         f"working login shell, outside unreachable and gateway 401")
 
 
-def claude_config(work: str, model: str) -> str:
-    """The session's own CLAUDE_CONFIG_DIR, as orch makes it (`builder/live.rs`
-    `claude_config` and `write_settings`): no login, only the model setting."""
-    cfg = os.path.join(work, "claude")
+def session_dirs(work: str, model: str) -> tuple:
+    """The session's own CLAUDE_CONFIG_DIR and TMPDIR, as orch makes them
+    (`builder/live.rs` `claude_config`, `write_settings`, `session_tmp`): no
+    login, only the model setting, and an empty temp dir (D351 item 2)."""
+    cfg, tmp = os.path.join(work, "claude"), os.path.join(work, "tmp")
     os.mkdir(cfg, 0o700)
+    os.mkdir(tmp, 0o700)
     with open(os.path.join(cfg, "settings.json"), "w") as f:
         json.dump({"model": model}, f)
-    return cfg
+    return cfg, tmp
 
 
-def jail_spec(cgroup: str, status: str, gateway: str, wt: str, cfg: str, extra: list) -> dict:
+def remove_dirs(dirs: tuple) -> None:
+    """D251, D351: the CLI's state and temp files go with the session."""
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def jail_spec(cgroup: str, status: str, gateway: str, wt: str, dirs: tuple, extra: list) -> dict:
     """A jail.json shaped like orch's (`builder/live.rs` `jail_file`), without a
     token: the handshake never asks the model."""
     read = [p for p in SYSTEM if os.path.exists(p)] + extra
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TERM") if k in os.environ}
+    cfg, tmp = dirs
     env["CLAUDE_CONFIG_DIR"] = cfg
+    env["TMPDIR"] = tmp
     env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{GATEWAY_PORT}"
     return {
-        "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg],
+        "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg, tmp],
         "limits": {"cpu_secs": 600, "memory_bytes": ADDRESS_SPACE, "file_bytes": 4 << 30,
                    "open_files": 4096, "processes": 512},
         "env": env, "token": None, "net": {"gateway": gateway, "listen": GATEWAY_PORT},
@@ -187,16 +200,16 @@ def main() -> None:
     os.makedirs(wt, exist_ok=True)
     own = own_cgroup()
     delegate_memory(own)
-    cfg = claude_config(work, model)
+    dirs = session_dirs(work, model)
     try:
-        net_check(jail, gateway, work, own, wt, cfg, extra)
+        net_check(jail, gateway, work, own, wt, dirs, extra)
     except BaseException:
-        shutil.rmtree(cfg, ignore_errors=True)
+        remove_dirs(dirs)
         raise
     cgroup = capped_cgroup(own, "acp-check")
     open(status, "w").close()
     with open(spec_path, "w") as f:
-        json.dump(jail_spec(cgroup, status, gateway, wt, cfg, extra), f)
+        json.dump(jail_spec(cgroup, status, gateway, wt, dirs, extra), f)
     ours, theirs = socket.socketpair()
     # High copies first, so placing them at 3 and 4 can't clobber either.
     slot = os.dup2(os.open(os.devnull, os.O_RDONLY), 40)  # stands in for the slot lock
@@ -252,8 +265,7 @@ def main() -> None:
         if jail_status:
             print("jail status:", jail_status)
         remove_cgroup(cgroup)
-        # D251: the CLI's state goes with the session.
-        shutil.rmtree(cfg, ignore_errors=True)
+        remove_dirs(dirs)
 
 
 if __name__ == "__main__":
