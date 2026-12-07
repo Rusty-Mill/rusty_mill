@@ -28,7 +28,7 @@ unwrap_used = "warn"
 agentgateway-config = { workspace = true }
 rusty_mcp_middleware = { workspace = true, default-features = false, features = ["jwt"] }
 rusty_json = { workspace = true }
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 http = { workspace = true }
 # Calls the `extAuthz` service.
 rusty_request = { workspace = true }
@@ -40,6 +40,5 @@ rusty_log = { workspace = true }
 
 [dev-dependencies]
 rusty_base64 = { workspace = true }
-rsa = "0.9"
-rand = { workspace = true }
+rsa = "0.10"
 tempfile = { workspace = true }

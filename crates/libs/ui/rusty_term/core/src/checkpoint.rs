@@ -15,11 +15,12 @@ use crate::{
     AnsiParser, Grid,
     cell::{Cell, PackedCell},
     style::{CellStyle, GRID_STYLE_BYTES, StyleId, StyleTable},
+    time::Instant,
 };
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Maximum encoded checkpoint bytes (independent of lifetime PTY output).

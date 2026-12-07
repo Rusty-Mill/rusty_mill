@@ -47,15 +47,14 @@ rusty_serve = { workspace = true, optional = true }
 rusty_rand = { workspace = true, optional = true }
 
 [dev-dependencies]
-rand = { workspace = true }
 rusty_mcp_server = { workspace = true, features = ["http"] }
 # The blocking server for `tests/trace_context.rs`'s MCP handler and
 # `tests/jwt_validator.rs`'s mock JWKS endpoint.
 rusty_serve = { workspace = true }
-rsa = "0.9"
+rsa = "0.10"
 # Signs the RS256 test tokens: `rusty_oauth` only verifies RSA signatures.
 # `rust_crypto` keeps the build pure-Rust.
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 # The test client and the raw-socket mocks.
 rusty_request = { workspace = true }
 rusty_tokio = { workspace = true }

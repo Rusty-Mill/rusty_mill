@@ -30,6 +30,8 @@ use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 #[cfg(windows)]
 use platform_windows::{WindowsUnixListener as Listener, WindowsUnixStream as Stream};
 
+use rusty_mux_script::pair::{check_host, shell_quote as quote};
+
 use super::{BATCH, Login, OWNED};
 
 /// The remote `rusty-mux-ctl` when `RUSTY_MUX_REMOTE_CTL` does not name one.
@@ -45,7 +47,7 @@ const CHUNK: usize = 64 * 1024;
 /// and nothing else. `ctl` is shell text for the remote shell, so it may be
 /// `~/.local/bin/rusty-mux-ctl`, which a non-login shell's `PATH` may not
 /// reach; `remote` is quoted as one word. `--` keeps a host that starts
-/// with `-` from reading as an option, and [`check_host`] keeps one out.
+/// with `-` from reading as an option, and [`check_host`](rusty_mux_script::pair::check_host) keeps one out.
 /// `remote` must be absolute, since the remote shell would resolve a
 /// relative path against a directory the user does not choose. Each
 /// connection is its own login, so the config's own forwards are cleared:
@@ -76,28 +78,6 @@ pub fn args(host: &str, ctl: &str, remote: &Path, login: Login) -> Result<Vec<Os
 
 /// The option that drops the config's forwards for every bridge's `ssh`.
 const CLEAR: &str = "ClearAllForwardings=yes";
-
-/// A host name, `user@host` or address, refusing anything else: an option,
-/// whitespace or shell characters. Win32-OpenSSH 9.5 predates OpenSSH
-/// 9.6's own check, and a `ProxyCommand` with `%h` would hand them to a
-/// shell (CVE-2023-51385).
-fn check_host(host: &str) -> Result<(), String> {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || "._-@:[]".contains(c);
-    match host {
-        "" => Err("--ssh needs a host".into()),
-        _ if host.starts_with('-') => Err(format!("{host}: --ssh host may not start with -")),
-        _ if !host.chars().all(allowed) => Err(format!(
-            "{host}: --ssh host may hold only letters, digits and . _ - @ : [ ]"
-        )),
-        _ => Ok(()),
-    }
-}
-
-/// `word` as one POSIX shell word: single quotes, with each `'` closed,
-/// escaped and reopened.
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
 
 /// A local socket whose connections each reach the server through their
 /// own `ssh` running `rusty-mux-ctl bridge`.

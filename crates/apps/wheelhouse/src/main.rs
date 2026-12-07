@@ -179,6 +179,13 @@ fn start(
         ),
         None => None,
     };
+    // The other hosts the switcher lists, from the files `rusty-mux-ctl`
+    // reads (C58).
+    let dialer = wheelhouse::dialer::Dialer::from_env();
+    let hosts = Some(wheelhouse::hub::Hosts {
+        names: dialer.names(),
+        dial: std::sync::Arc::new(dialer),
+    });
     Ok(wheelhouse::source::Start {
         first: Launch {
             program,
@@ -186,6 +193,7 @@ fn start(
             ..Launch::default()
         },
         shell,
+        hosts,
     })
 }
 

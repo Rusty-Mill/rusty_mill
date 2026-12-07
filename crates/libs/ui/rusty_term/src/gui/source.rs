@@ -339,6 +339,10 @@ pub trait Source {
     /// switcher (C58, gui-design D102): show it instead. A source with one
     /// host never lists one.
     fn switch_on(&self, _host: u64, _key: u64) {}
+    /// The switcher opened (`true`) or closed (`false`), told once per
+    /// change (C58): a source with other hosts asks them now, and drops
+    /// answers to a closed one.
+    fn switcher(&self, _open: bool) {}
     /// The user pressed Retry or Sign in again on host `host` (D102).
     fn retry_host(&self, _host: u64) {}
     /// The user asked for a new window in the session.
@@ -712,6 +716,12 @@ impl Remote {
     /// Show `session` on the top strip.
     pub fn session(&self, session: Session) -> bool {
         self.0.send_event(UserEvent::Session(session)).is_ok()
+    }
+
+    /// The other hosts the switcher lists, from the session's own `hosts`
+    /// on (C58): shown at once, and in the open switcher.
+    pub fn hosts(&self, hosts: Vec<HostGroup>) -> bool {
+        self.0.send_event(UserEvent::Hosts(hosts)).is_ok()
     }
 
     /// What the session's blocks say, by pane key, for the shown panes'
