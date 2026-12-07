@@ -4,6 +4,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Builders can run shell commands and tests in the jail
+**2026-12-07**
+
+- The jail now has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`
+  and `/dev/urandom`, and nothing else from `/dev`. Each builder session
+  gets its own temp dir as `TMPDIR`, removed when the session ends.
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 
