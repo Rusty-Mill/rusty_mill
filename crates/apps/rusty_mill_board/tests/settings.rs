@@ -1062,7 +1062,7 @@ fn without_files_settings_can_be_read_but_not_changed() {
         .expect("ok");
     assert_eq!(
         get["files"],
-        json!({"agents": false, "projects": false, "roles": false, "github": false, "rules": false, "workflow": false, "project_status": false})
+        json!({"agents": false, "projects": false, "roles": false, "github": false, "rules": false, "workflow": false, "project_status": false, "repos": false})
     );
     for (op, body) in [
         (
