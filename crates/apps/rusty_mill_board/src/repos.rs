@@ -73,6 +73,7 @@ impl Snapshot {
 /// How one repository stands against GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
+#[allow(missing_docs)] // fields are `repo` (registry name), `slug`, `from`, `to`: see the variant docs
 pub enum RepoState {
     /// On GitHub and in the registry.
     Linked { repo: String, slug: String },
