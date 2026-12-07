@@ -118,7 +118,7 @@ sequence is tested with fakes:
    `jail.json` written with `JailFile`: write root the worktree; read roots the toolchain, the
    mirror root (empty for the toy claim; contents from the task's frozen inputs, design §4.3) and,
    per D166, Nano's `~/.claude` read-only; **no token** (the slot is optional, D107, and the minter
-   is built last in #726, D180; D187); limits from the claim's lease; program `claude-agent-acp` (was `claude-code-acp`; D~lel:1412:agent-acp-switch)
+   is built last in #726, D180; D187); limits from the claim's lease; program `claude-agent-acp` (was `claude-code-acp`; D390)
    from the `claude-builder` agent file (D160–D162). The builder path forces `jail` isolation,
    above the agent file's `same_user` floor. Until 1571's `resolve` (step 2) lands, S5 hardcodes the
    `claude-builder` profile and says so; it switches to `resolve` when that exists.
