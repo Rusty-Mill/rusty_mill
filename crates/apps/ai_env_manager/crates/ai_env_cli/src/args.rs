@@ -309,7 +309,7 @@ mod tests {
         let Command::Manifest(m) = p("manifest check").unwrap() else {
             panic!("not manifest")
         };
-        assert!(m.factory.is_none() && m.file == PathBuf::from("lel.manifest.json"));
+        assert!(m.factory.is_none() && m.file == std::path::Path::new("lel.manifest.json"));
         let Command::Manifest(m) = p("manifest check --factory f x.json").unwrap() else {
             panic!("not manifest")
         };
