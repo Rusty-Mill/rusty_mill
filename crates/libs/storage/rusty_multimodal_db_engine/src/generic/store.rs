@@ -213,12 +213,12 @@ where
 impl<S, R, Marker> Delete<R> for Indexed<S, R, Marker>
 where
     R: IndexedField<Marker>,
-    S: Delete<R> + GetById<R>,
+    S: Delete<R> + TryGetById<R>,
 {
     fn delete(&mut self, id: R::Id) -> Result<(), DeleteError<R::Id>> {
         let value = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| old.indexed_value().clone())
             .ok_or(DeleteError::NotFound(id))?;
         self.inner.delete(id)?;
@@ -238,13 +238,13 @@ where
 impl<S, R, Marker> Replace<R> for Indexed<S, R, Marker>
 where
     R: IndexedField<Marker>,
-    S: Replace<R> + GetById<R>,
+    S: Replace<R> + TryGetById<R>,
 {
     fn replace(&mut self, record: R) -> Result<(), ReplaceError<R::Id>> {
         let id = record.id();
         let old_value = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| old.indexed_value().clone())
             .ok_or(ReplaceError::NotFound(id))?;
         let new_value = record.indexed_value().clone();
@@ -1843,12 +1843,12 @@ impl<S: Compact, R: super::query::NameIndexed> Compact for NameIndex<S, R> {
 // the inner delete succeeded.
 impl<S, R: super::query::NameIndexed> Delete<R> for NameIndex<S, R>
 where
-    S: Delete<R> + GetById<R>,
+    S: Delete<R> + TryGetById<R>,
 {
     fn delete(&mut self, id: R::Id) -> Result<(), DeleteError<R::Id>> {
         let keys: Vec<String> = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| {
                 old.index_keys()
                     .into_iter()
@@ -1885,13 +1885,13 @@ where
 // succeeded. A key both versions share is untouched.
 impl<S, R: super::query::NameIndexed> Replace<R> for NameIndex<S, R>
 where
-    S: Replace<R> + GetById<R>,
+    S: Replace<R> + TryGetById<R>,
 {
     fn replace(&mut self, record: R) -> Result<(), ReplaceError<R::Id>> {
         let id = record.id();
         let old_keys: Vec<String> = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| {
                 old.index_keys()
                     .into_iter()
@@ -2185,12 +2185,12 @@ impl<S, P, C, Marker> Delete<C> for Reversed<S, P, C, Marker>
 where
     P: Record,
     C: ChildOf<Marker, ParentId = P::Id>,
-    S: Delete<C> + GetById<C>,
+    S: Delete<C> + TryGetById<C>,
 {
     fn delete(&mut self, id: C::Id) -> Result<(), DeleteError<C::Id>> {
         let parent = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| old.parent_id())
             .ok_or(DeleteError::NotFound(id))?;
         self.inner.delete(id)?;
@@ -2213,13 +2213,13 @@ impl<S, P, C, Marker> Replace<C> for Reversed<S, P, C, Marker>
 where
     P: Record,
     C: ChildOf<Marker, ParentId = P::Id>,
-    S: Replace<C> + GetById<C>,
+    S: Replace<C> + TryGetById<C>,
 {
     fn replace(&mut self, record: C) -> Result<(), ReplaceError<C::Id>> {
         let id = record.id();
         let old_parent = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| old.parent_id())
             .ok_or(ReplaceError::NotFound(id))?;
         let new_parent = record.parent_id();
@@ -2609,13 +2609,13 @@ impl<S, R, Marker> Replace<R> for Ordered<S, R, Marker>
 where
     R: OrderedField<Marker>,
     R::Id: Ord,
-    S: Replace<R> + GetById<R>,
+    S: Replace<R> + TryGetById<R>,
 {
     fn replace(&mut self, record: R) -> Result<(), ReplaceError<R::Id>> {
         let id = record.id();
         let old = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| (old.order_key(), id))
             .ok_or(ReplaceError::NotFound(id))?;
         let new = (record.order_key(), id);
@@ -2632,12 +2632,12 @@ impl<S, R, Marker> Delete<R> for Ordered<S, R, Marker>
 where
     R: OrderedField<Marker>,
     R::Id: Ord,
-    S: Delete<R> + GetById<R>,
+    S: Delete<R> + TryGetById<R>,
 {
     fn delete(&mut self, id: R::Id) -> Result<(), DeleteError<R::Id>> {
         let old = self
             .inner
-            .get(id)
+            .try_get(id)?
             .map(|old| (old.order_key(), id))
             .ok_or(DeleteError::NotFound(id))?;
         self.inner.delete(id)?;
@@ -2655,19 +2655,28 @@ where
     R::Id: Ord,
     Marker: 'static,
     ScanMarker: 'static,
-    S: UpdateField<R, ScanMarker> + GetById<R>,
+    S: UpdateField<R, ScanMarker> + TryGetById<R>,
 {
+    /// The re-key reads through [`TryGetById`] first. A failed read stops
+    /// the update before anything changes: the slot and the ordering
+    /// index both keep the old key, so they never disagree. `NotFound`
+    /// cannot carry a read error, so it reports the id; the failed read
+    /// has already poisoned a segment store, so its next fallible write
+    /// names the cause (paged-records design §8.4).
     fn update(&mut self, id: R::Id, value: R::ScanValue) -> Result<(), NotFound<R::Id>> {
         let re_key = std::any::TypeId::of::<Marker>() == std::any::TypeId::of::<ScanMarker>();
         let old = if re_key {
-            self.inner.get(id).map(|old| (old.order_key(), id))
+            self.inner
+                .try_get(id)
+                .map_err(|_| NotFound(id))?
+                .map(|old| (old.order_key(), id))
         } else {
             None
         };
         self.inner.update(id, value)?;
         if let Some(old) = old {
-            self.index.remove(&old);
-            if let Some(new) = self.inner.get(id) {
+            if let Some(new) = self.inner.try_get(id).ok().flatten() {
+                self.index.remove(&old);
                 self.index.insert((new.order_key(), id));
             }
         }

@@ -39,7 +39,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod hosts;
+pub mod overlay;
+pub mod pairing;
 mod parse;
+pub mod qr;
 pub mod token;
 
 pub use parse::{parse, parse_declared, parse_server};
@@ -145,14 +148,71 @@ pub struct Call {
     pub params: Vec<(&'static str, String)>,
 }
 
+/// The key table every key starts in (C43).
+pub const ROOT: &str = "root";
+
+/// The client's own actions a binding may name as `client:NAME`; the
+/// terminal and GUI clients run them themselves, never the server.
+pub const CLIENT_ACTIONS: &[&str] = &[
+    "detach",
+    "focus-left",
+    "focus-down",
+    "focus-up",
+    "focus-right",
+    "zoom",
+    "split-right",
+    "split-down",
+    "close",
+    "find",
+    "cycle",
+    "float",
+    "send-prefix",
+];
+
+/// What a binding runs besides a catalog request or an action chain:
+/// the prefix `client:` names one of [`CLIENT_ACTIONS`], and `table:NAME`
+/// enters a key table (`table:` alone leaves it).
+pub const CLIENT_PREFIX: &str = "client:";
+pub const TABLE_PREFIX: &str = "table:";
+
 /// A key chord sequence, such as `ctrl+b>c`, and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bind {
     pub keys: String,
-    /// An action's name or a catalog method.
+    /// The key table the sequence belongs to; [`ROOT`] when not given.
+    pub table: String,
+    /// Stay in `table` after the binding runs (a mode), instead of going
+    /// back to [`ROOT`].
+    pub keep: bool,
+    /// An action's name, a catalog method, `client:NAME` or `table:NAME`.
     pub action: String,
     /// Its arguments or parameters, as text.
     pub args: Vec<(String, String)>,
+}
+
+/// A fingerprint of `binds`, FNV-1a over every field in order, so a change to
+/// any key, table, mode, action or argument gives another one (C43
+/// `keymap-changed`). Not a security hash: it only tells two keymaps apart.
+pub fn binds_hash(binds: &[Bind]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut put = |text: &str| {
+        // A separator no field holds, so `a`,`bc` and `ab`,`c` differ.
+        for byte in text.bytes().chain([0xff]) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for bind in binds {
+        put(&bind.keys);
+        put(&bind.table);
+        put(if bind.keep { "keep" } else { "once" });
+        put(&bind.action);
+        for (name, value) in &bind.args {
+            put(name);
+            put(value);
+        }
+        put("");
+    }
+    hash
 }
 
 /// The event kinds a rule can name, as `rusty-mux-ctl events` prints them,
@@ -201,6 +261,7 @@ pub const EVENTS: &[(&str, &[&str])] = &[
     ),
     ("clipboard-written", &["block", "selection"]),
     ("status-removed", &["block", "id"]),
+    ("keymap-changed", &["hash", "count"]),
     ("config-reloaded", &[]),
     ("tailscale-status-changed", &["state", "node"]),
     ("hosts-changed", &[]),
@@ -314,3 +375,60 @@ fn is_arg_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// A key as the config names it, in its one canonical spelling: modifiers
+/// `ctrl` then `alt`, names in lower case (`Return` is `enter`), and a
+/// control key without case (`ctrl+B` is `ctrl+b`); `None` if it names no
+/// key.
+pub fn canonical_key(name: &str) -> Option<String> {
+    let (mods, key) = match name.rsplit_once('+') {
+        Some((mods, key)) if !key.is_empty() => (mods, key),
+        _ if name == "+" => ("", "+"),
+        Some((mods, _)) => (mods.strip_suffix('+')?, "+"),
+        None => ("", name),
+    };
+    let key = match key.to_ascii_lowercase().as_str() {
+        "return" => "enter".to_owned(),
+        "escape" => "esc".to_owned(),
+        named @ ("enter" | "tab" | "esc" | "space" | "backspace" | "up" | "down" | "left"
+        | "right") => named.to_owned(),
+        _ if key.chars().count() == 1 => key.to_owned(),
+        _ => return None,
+    };
+    let (mut ctrl, mut alt) = (false, false);
+    for m in mods.split('+').filter(|m| !m.is_empty()) {
+        let seen = match m.to_ascii_lowercase().as_str() {
+            "ctrl" => &mut ctrl,
+            "alt" => &mut alt,
+            _ => return None,
+        };
+        if std::mem::replace(seen, true) {
+            return None;
+        }
+    }
+    let mut key = if ctrl { key.to_lowercase() } else { key };
+    // A terminal sends these control keys as the byte of the named key.
+    if ctrl {
+        let named = match key.as_str() {
+            "i" => Some("tab"),
+            "m" => Some("enter"),
+            "h" => Some("backspace"),
+            "[" => Some("esc"),
+            _ => None,
+        };
+        if let Some(named) = named {
+            (ctrl, key) = (false, named.to_owned());
+        }
+    }
+    Some(format!(
+        "{}{}{key}",
+        if ctrl { "ctrl+" } else { "" },
+        if alt { "alt+" } else { "" }
+    ))
+}
+
+/// The chords of a key sequence such as `ctrl+b>c`, canonical; `None` if
+/// any names no key.
+pub fn canonical_sequence(keys: &str) -> Option<Vec<String>> {
+    keys.split('>').map(canonical_key).collect()
+}

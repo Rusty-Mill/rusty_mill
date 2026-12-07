@@ -12,7 +12,7 @@
 //!   [`client::RestClient`] speaks HTTP+JSON/REST; [`client::GrpcClient`]
 //!   (feature `client` + `grpc`) speaks gRPC - all three share the same
 //!   method names and signatures.
-//! - [`server`] (feature `server`): an [`axum`]-based server harness for
+//! - [`server`] (feature `server`): a `rusty_axum`-based server harness for
 //!   implementing an A2A agent: implement [`server::AgentExecutor`] and get
 //!   agent-card discovery, task lifecycle management, and streaming for
 //!   free, over the JSON-RPC and HTTP+JSON/REST protocol bindings at once.
@@ -26,7 +26,7 @@
 //! The A2A specification defines three interoperable protocol bindings:
 //! JSON-RPC 2.0, gRPC, and HTTP+JSON/REST (spec Sections 9-11). This
 //! crate's server implements all three - JSON-RPC and HTTP+JSON/REST from
-//! the same `axum` router/port (`server::AgentServer::into_router`), and
+//! the same `rusty_axum` router/port (`server::AgentServer::into_router`), and
 //! gRPC via `server::AgentServices::grpc_router`/`serve_grpc` (feature
 //! `grpc`, with the messages of the vendored `spec/a2a.proto` written out in [`pb`] on
 //! `rusty_prost`; no `protoc` needed), over a first-party transport (`rusty_tonic`

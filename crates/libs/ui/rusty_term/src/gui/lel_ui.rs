@@ -1,0 +1,238 @@
+//! An attached window's "let em loose" tab (gui-design D103): closed, or
+//! open with its controller and last painting. The window routes the
+//! strip tab, keys and repaints here, runs each [`Ask`] through the board
+//! feed (`lel_feed`) and hands the reply back to [`LelUi::reply`].
+
+use super::chrome::Chrome;
+use super::lel_feed::Reply;
+use super::lel_tab::{Call, Key, Tab};
+use super::lel_view::{Painted, paint};
+use super::paint::Pixmap;
+use super::text::UiText;
+
+/// The strip above the view and the view's inset from it and the sides (D47).
+const STRIP_H: f32 = 52.0;
+const INSET: f32 = 8.0;
+
+/// What a painting was made for: colours, DPI scale and window size.
+type Look = (Chrome, f32, usize, usize);
+
+/// A board call the window must make, numbered so only its own reply lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub(crate) seq: u64,
+    pub(crate) call: Call,
+}
+
+pub(crate) struct LelUi {
+    text: UiText,
+    tab: Option<Tab>,
+    painted: Option<(Look, Painted)>,
+    /// The scale of the last painting, for its place.
+    scale: f32,
+    /// The call out, if any: a reply to anything else is dropped.
+    out: Option<Ask>,
+    /// The last number given to an [`Ask`].
+    seq: u64,
+}
+
+impl LelUi {
+    /// A closed tab; `None` if the interface font is broken.
+    pub(crate) fn new() -> Option<Self> {
+        Some(Self {
+            text: UiText::embedded()?,
+            tab: None,
+            painted: None,
+            scale: 1.0,
+            out: None,
+            seq: 0,
+        })
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.tab.is_some()
+    }
+
+    /// Show the tab and read the inbox; opening again keeps what it has
+    /// and asks nothing.
+    pub(crate) fn open(&mut self) -> Option<Ask> {
+        if self.tab.is_some() {
+            return None;
+        }
+        let mut tab = Tab::default();
+        let call = tab.key(Key::Refresh);
+        self.tab = Some(tab);
+        self.painted = None;
+        self.ask(call)
+    }
+
+    /// Hide the tab. A reply to a call still out is dropped when it comes.
+    pub(crate) fn close(&mut self) {
+        self.tab = None;
+        self.painted = None;
+        self.out = None;
+    }
+
+    /// A key the tab understands: `None` while closed, else the board call
+    /// it asks for, if any.
+    pub(crate) fn key(&mut self, key: Key) -> Option<Option<Ask>> {
+        let tab = self.tab.as_mut()?;
+        let call = tab.key(key);
+        self.painted = None;
+        Some(self.ask(call))
+    }
+
+    /// The board's reply to ask `seq`: dropped unless it is the call out.
+    /// Returns the next call the tab asks for (a re-read after a decision).
+    pub(crate) fn reply(&mut self, seq: u64, reply: Reply) -> Option<Ask> {
+        let call = match (&mut self.tab, self.out.take()) {
+            (Some(tab), Some(out)) if out.seq == seq => {
+                self.painted = None;
+                match out.call {
+                    Call::Inbox => {
+                        tab.loaded(if reply.ok {
+                            Ok(&reply.body)
+                        } else {
+                            Err(&reply.body)
+                        });
+                        None
+                    }
+                    Call::Act(_) => tab.acted(reply.ok, &reply.body),
+                }
+            }
+            (_, out) => {
+                self.out = out;
+                return None;
+            }
+        };
+        self.ask(call)
+    }
+
+    fn ask(&mut self, call: Option<Call>) -> Option<Ask> {
+        let call = call?;
+        self.seq += 1;
+        let ask = Ask {
+            seq: self.seq,
+            call,
+        };
+        self.out = Some(ask.clone());
+        Some(ask)
+    }
+
+    /// Paint for `chrome` at `scale` in a window `view` px wide and high,
+    /// unless the last painting is that.
+    pub(crate) fn repaint(&mut self, chrome: Chrome, scale: f32, view: (f32, f32)) {
+        let Some(tab) = &self.tab else {
+            return;
+        };
+        let look = (chrome, scale, view.0 as usize, view.1 as usize);
+        if matches!(&self.painted, Some((l, _)) if *l == look) {
+            return;
+        }
+        self.scale = scale;
+        let painted = paint(tab, None, (&chrome, scale), &mut self.text, view);
+        self.painted = Some((look, painted));
+    }
+
+    /// The last painting and its place, while open.
+    pub(crate) fn painted(&self) -> Option<(&Pixmap, (usize, usize))> {
+        let (_, painted) = self.painted.as_ref()?;
+        let at = (
+            (INSET * self.scale).round() as usize,
+            ((STRIP_H + INSET) * self.scale).round() as usize,
+        );
+        Some((&painted.pixmap, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Theme;
+
+    fn chrome() -> Chrome {
+        Chrome::from_theme(&Theme::default())
+    }
+
+    #[test]
+    fn closed_paints_nothing() {
+        let mut ui = LelUi::new().expect("font");
+        ui.repaint(chrome(), 1.0, (1400.0, 900.0));
+        assert!(!ui.is_open() && ui.painted().is_none());
+    }
+
+    #[test]
+    fn open_paints_under_the_strip_and_close_drops_it() {
+        let mut ui = LelUi::new().expect("font");
+        ui.open();
+        ui.repaint(chrome(), 2.0, (1400.0, 900.0));
+        let (_, at) = ui.painted().expect("painted");
+        assert_eq!(at, (16, 120));
+        ui.close();
+        assert!(ui.painted().is_none());
+    }
+
+    const INBOX: &str = include_str!("testdata/lel_inbox.json");
+
+    fn ok(body: &str) -> Reply {
+        Reply {
+            ok: true,
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn stepping_needs_the_tab_open() {
+        let mut ui = LelUi::new().expect("font");
+        assert_eq!(ui.key(Key::Down), None);
+        ui.open();
+        assert_eq!(ui.key(Key::Down), Some(None));
+    }
+
+    #[test]
+    fn opening_reads_the_inbox_once() {
+        let mut ui = LelUi::new().expect("font");
+        let ask = ui.open().expect("a read on open");
+        assert_eq!(ask.call, Call::Inbox);
+        assert_eq!(ui.open(), None, "already open: nothing more to ask");
+        assert_eq!(ui.reply(ask.seq, ok(INBOX)), None);
+        assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+    }
+
+    #[test]
+    fn a_failed_read_shows_why() {
+        let mut ui = LelUi::new().expect("font");
+        let ask = ui.open().expect("read");
+        ui.reply(ask.seq, Reply::failed("No board set"));
+        assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("No board set"));
+    }
+
+    #[test]
+    fn a_reply_after_close_never_reaches_a_reopened_tab() {
+        let mut ui = LelUi::new().expect("font");
+        let first = ui.open().expect("read");
+        ui.close();
+        let second = ui.open().expect("read again");
+        assert_ne!(first.seq, second.seq);
+        assert_eq!(ui.reply(first.seq, ok(INBOX)), None);
+        assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(0));
+        ui.reply(second.seq, ok(INBOX));
+        assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+        assert_eq!(ui.reply(second.seq, ok("[]")), None, "answered once");
+        assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+    }
+
+    #[test]
+    fn a_decision_reply_asks_for_a_reread() {
+        let mut ui = LelUi::new().expect("font");
+        let read = ui.open().expect("read");
+        ui.reply(read.seq, ok(INBOX));
+        let Some(Some(act)) = ui.key(Key::Approve) else {
+            panic!("an approve previews");
+        };
+        assert!(matches!(act.call, Call::Act(_)));
+        let stale = Reply::failed("stale_rev: moved on");
+        let again = ui.reply(act.seq, stale).expect("re-read");
+        assert_eq!(again.call, Call::Inbox);
+    }
+}

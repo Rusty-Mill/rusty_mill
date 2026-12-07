@@ -4,6 +4,135 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## One bad model reference no longer ends a lens run
+**2026-12-06**
+
+- When the board refuses a lens post for its content (a ref that doesn't
+  resolve, a malformed claim) and nothing landed, only that job fails and the
+  run goes on. A provider that is refused 3 times in one run still halts it.
+  Board-side refusals (credentials, task state) halt as before.
+
+## Finished builder runs are archived
+**2026-12-04**
+
+- A builder session that ends stored or failed archives its mux block
+  (transcript, exit code, card, end state) instead of leaving it held; the
+  archive can be listed and replayed. A run whose mux was lost, or whose
+  archive the mux refuses, stays held for a human as before.
+
+## Design builders need a sealed baseline
+**2026-11-30**
+
+- With Survey configured, `rusty_orch builder` admits a design builder only
+  on a sealed seed commit whose intent still matches the task's brief. Keep
+  seed tasks open: a closed one can't be re-checked.
+
+## lens seal
+**2026-11-30**
+
+- `rusty_orch lens seal` checks a seed task's coverage, builds and lists its
+  frozen tests in the sandbox, and writes the `seed/<task>` branch. Nothing
+  checks real tasks against it yet.
+
+---
+
+## Calibration report
+**2026-11-30**
+
+- `rusty_orch calibrate` shows how often claims accepted at each line held up
+  after 14 days, by accept line, by the evidence kind that carried the
+  acceptance, and by lens, against the confidence the line promises. With
+  `--propose` it suggests at most one bounded rule change for Nano to approve;
+  it never applies one.
+- orch-store keeps a small insert-only stamp per settlement, because the BBP
+  log has no wall time.
+
+---
+
+## Survey reads the pinned baseline
+**2026-11-30**
+
+- `lens run` now asks BBP for the task's pinned baseline (`bbp profile-set`)
+  before Survey's base-behaviour call; the `--baseline` flag is gone.
+
+## seal core
+**2026-11-30**
+
+- The checks behind the coming `rusty_orch lens seal`: whether every
+  intent line has accepted tests, which diffs make up the seed commit,
+  and which collected test proves which claim. Nothing runs them yet.
+- Known limitations: no command yet; it waits on how orch reads a
+  task's protected paths (Q87).
+
+## lens intent
+**2026-11-30**
+
+- `rusty_orch lens intent` suggests which claims and domains a draft
+  intent revision affects and prints the `bbp human ... intent` command
+  for Nano to run or edit. It posts nothing.
+- Known limitations: the suggestion is not shown in the Mill Board inbox
+  (Q71); the Intent prompt ships in a later slice.
+
+---
+
+## Survey pass in lens run
+**2026-12-01**
+
+- With a `survey` entry in the lens config, `lens run` first seeds one
+  claim per intent line not seeded yet, asking only models that run with
+  no tools.
+- Known limitations: the claims on what the base code already does are
+  held, because cloud models may read only a filtered copy of the code and
+  that copy doesn't exist yet. `--baseline` is typed by the operator until
+  BBP can report it; the Survey prompt ships in a later slice.
+
+---
+
+## The jail can be limited to the gateway
+**2026-11-30**
+
+- `jail.json` can now name a gateway (`net`). The agent then gets a network
+  of its own whose only way out is one port that leads to the gateway.
+- orch doesn't use it yet: builders keep their internet access until the
+  model route through the gateway lands.
+
+---
+
+## Survey lens config and core
+**2026-11-30**
+
+- The lens config takes an optional `survey` entry, and `orch-lens` can
+  list a frozen intent's lines and turn a Survey reply into seed claims,
+  one per intent line plus a capped number about the base code.
+- Known limitations: `lens run` does not run the Survey pass yet; that is
+  the next slice.
+
+---
+
+## The jailed agent gets its own process tree
+**2026-11-30**
+
+- The agent now runs as PID 2 in its own PID namespace, under a small
+  init that cleans up after it. Its process IDs are its own, but `/proc`
+  is still the host's, so a jail that lists `/proc` as a root shows host
+  processes there.
+- `term`, Ctrl-C and hang-ups still reach the agent, and its exit status
+  comes back to the mux as before.
+
+---
+
+## The agent jail shows only its own roots
+**2026-11-30**
+
+- `lel-jail` now runs the agent in its own user, mount, IPC and UTS
+  namespaces. Inside, only the jail's roots exist: the mux socket, the
+  token file and orch's signing key are absent, not just refused.
+- A root swapped after its check refuses the launch.
+- The host must allow unprivileged user namespaces, or `lel-jail` refuses
+  to start (exit 125).
+
+---
+
 ## Lessons from claims tasks
 **2026-11-30**
 

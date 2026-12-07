@@ -12,7 +12,7 @@ use rusty_mux_script::Defaults;
 use crate::Config;
 
 /// The largest config file the server reads.
-const LIMIT: u64 = 1 << 20;
+const LIMIT: u64 = rusty_mux_script::overlay::MAX_BYTES;
 
 /// What a reload reads the config with: [`reloader`], or in tests one that
 /// stalls on cue.
@@ -43,21 +43,44 @@ pub(crate) fn stalled() -> (Loader, std::sync::mpsc::Sender<()>) {
     (loader, go)
 }
 
+/// What a reload read: the new settings, and the keymap beside them.
+pub(crate) type Loaded = (Result<Config, String>, Option<Keymap>);
+
 /// Runs `loader` on `base` on a thread of its own, never joined: a read
 /// stalled on a hung filesystem holds that thread, not the server's one,
 /// and cannot hold up the server's exit. The receiver gets the result.
-pub(crate) fn load_apart(
-    loader: Loader,
-    base: Config,
-) -> io::Result<oneshot::Receiver<Result<Config, String>>> {
+pub(crate) fn load_apart(loader: Loader, base: Config) -> io::Result<oneshot::Receiver<Loaded>> {
     let (tx, rx) = oneshot::channel();
     std::thread::Builder::new()
         .name("rusty-mux-config".into())
         .spawn(move || {
+            let config = loader(&base);
+            let keymap = config.is_ok().then(|| keymap(&base)).flatten();
             // The server may have stopped waiting; nothing is lost.
-            let _ = tx.send(loader(&base));
+            let _ = tx.send((config, keymap));
         })?;
     Ok(rx)
+}
+
+/// The key bindings of the config file, as clients tell them apart (C43).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Keymap {
+    pub hash: u64,
+    pub count: u32,
+}
+
+/// The keymap in `base`'s config file with its overlay, or none when there
+/// is no file or its `binds` are not valid: the server only announces a
+/// keymap a client could read, and a reload is never refused over `binds`
+/// (that is ctl's part of the file).
+pub(crate) fn keymap(base: &Config) -> Option<Keymap> {
+    let path = base.config_file.as_ref()?;
+    let text = layered(path, &bounded(path).ok()?).ok()?;
+    let binds = rusty_mux_script::parse(&text).ok()?.binds;
+    Some(Keymap {
+        hash: rusty_mux_script::binds_hash(&binds),
+        count: u32::try_from(binds.len()).ok()?,
+    })
 }
 
 /// When the file is read, which decides what a missing one means.
@@ -80,11 +103,11 @@ pub(crate) fn read(base: &Config, when: When) -> Result<Config, String> {
     };
     let text = match bounded(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound && when == When::Start => {
-            return Ok(base.clone());
-        }
+        // A missing file at start is an empty one, so an overlay alone still applies.
+        Err(err) if err.kind() == io::ErrorKind::NotFound && when == When::Start => "{}".into(),
         Err(err) => return Err(format!("{}: {err}", path.display())),
     };
+    let text = layered(path, &text)?;
     let defaults = rusty_mux_script::parse_server(&text).map_err(|problems| {
         let lines: Vec<String> = problems
             .iter()
@@ -103,6 +126,21 @@ pub(crate) fn read(base: &Config, when: When) -> Result<Config, String> {
         ));
     }
     Ok(overlay(base, &defaults))
+}
+
+/// `text` of the config at `path` with its overlay (C59) laid over it; the
+/// overlay is read like the file, and a missing one adds nothing.
+fn layered(path: &Path, text: &str) -> Result<String, String> {
+    let Some(file) = rusty_mux_script::overlay::path(|name| std::env::var_os(name), Some(path))
+    else {
+        return Ok(text.to_owned());
+    };
+    let over = match bounded(&file) {
+        Ok(over) => over,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(text.to_owned()),
+        Err(err) => return Err(format!("{}: {err}", file.display())),
+    };
+    rusty_mux_script::overlay::merge(text, &over).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The text of `path`, refused past [`LIMIT`] or when it is not a regular
@@ -170,6 +208,8 @@ mod tests {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: file,
         }
@@ -182,6 +222,38 @@ mod tests {
         ));
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn the_overlay_beside_the_file_wins_and_the_file_is_untouched() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-overlay-{}", std::process::id()));
+        // Two real folders, as JSON strings (a Windows path holds backslashes).
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let json = |p: &Path| format!("\"{}\"", p.to_str().unwrap().replace('\\', "\\\\"));
+        let file = dir.join("config.json");
+        let text = format!(r#"{{"server":{{"command":"zsh","cwd":{}}}}}"#, json(&a));
+        let over = format!(r#"{{"server":{{"cwd":{}}}}}"#, json(&b));
+        std::fs::write(&file, &text).unwrap();
+        // No overlay: the file alone.
+        let alone = read(&base(Some(file.clone())), When::Reload).unwrap();
+        assert_eq!(alone.cwd, a);
+        std::fs::write(dir.join("overlay.json"), &over).unwrap();
+        let both = read(&base(Some(file.clone())), When::Reload).unwrap();
+        assert_eq!(both.cwd, b);
+        assert_eq!(both.program, "zsh");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A missing file at start with an overlay beside it: the overlay applies.
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(read(&base(Some(file.clone())), When::Start).unwrap().cwd, b);
+        assert!(read(&base(Some(file.clone())), When::Reload).is_err());
+        std::fs::write(&file, &text).unwrap();
+        // A bad overlay is refused and names its file.
+        std::fs::write(dir.join("overlay.json"), "{").unwrap();
+        let err = read(&base(Some(file)), When::Reload).unwrap_err();
+        assert!(err.contains("overlay.json"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

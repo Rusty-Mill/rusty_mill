@@ -216,6 +216,7 @@ fn own_launches_signals_and_reports_events() {
     assert_eq!(own.next_event(Duration::from_millis(50)), Ok(None));
     assert_eq!(own.release("B1"), Ok(()));
     assert_eq!(own.close("B1"), Err(MuxError::Refused("not owned".into())));
+    assert_eq!(own.archive("B1", "C1/7/1", "stored", "orch"), Ok(()));
     own.finish();
 
     let sock = d.join("mux.sock").display().to_string();
@@ -230,7 +231,25 @@ fn own_launches_signals_and_reports_events() {
                 .to_owned()
         })
         .collect();
-    assert_eq!(ops, ["launch", "launch", "signal", "release", "close"]);
+    assert_eq!(
+        ops,
+        ["launch", "launch", "signal", "release", "close", "archive"]
+    );
+    let archive = Value::parse(requests.lines().last().unwrap_or("")).expect("json");
+    assert_eq!(
+        (
+            &archive["block"],
+            &archive["card"],
+            &archive["label"],
+            &archive["why"]
+        ),
+        (
+            &Value::from("B1"),
+            &Value::from("C1/7/1"),
+            &Value::from("stored"),
+            &Value::from("orch")
+        )
+    );
     assert_eq!(
         requests.lines().next().map(str::to_owned),
         Some(mux::launch_line(1, &builder_launch()))

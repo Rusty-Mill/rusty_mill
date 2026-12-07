@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 use crate::sync::Mutex;
 use winit::application::ApplicationHandler;
 use winit::event::{
-    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
+    DeviceId, ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, PhysicalKey};
@@ -48,11 +48,16 @@ use super::confirm::{self, Answer, Confirm, ConfirmKey, Subject};
 use super::explorer_view::ExplorerUi;
 use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
+use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
+use super::lel_feed;
+use super::lel_tab;
+use super::lel_ui::{Ask, LelUi};
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
 use super::pace::Pacer;
+use super::paint::Pixmap;
 use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
@@ -220,6 +225,9 @@ pub(crate) enum UserEvent {
     Notice(Option<super::source::Notice>),
     /// Another window asked this one to show a session ([`Remote::shown`]).
     Shown(u64, String),
+    /// Another client asked this window to run an action
+    /// ([`Remote::run_action`]).
+    RunAction(String),
     /// Where taking pane `id`'s owner-only block over stands
     /// ([`super::source::Feed::Take`]).
     Take(u64, super::source::Take),
@@ -232,6 +240,10 @@ pub(crate) enum UserEvent {
     /// A folder listing the palette's browse asked for finished, under
     /// the number the palette gave it (gui-design D78).
     Listed(u64, Listed),
+    /// The archive listing the palette asked for (gui-design D112).
+    Archived(u64, Listed),
+    /// A replay the palette asked for opened, or why not (D112).
+    Replayed(u64, Result<(), String>),
     /// A port forward the source was asked for ([`Source::forward`]).
     /// A forward's answer: the pane and ask it is for, the link and the result.
     Forwarded(u64, u64, super::link_policy::Loopback, Forwarded),
@@ -246,6 +258,18 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
+    /// The board's reply to a "let em loose" tab's ask: the window that
+    /// asked, the ask's number, and the reply ([`lel_feed::Board::run`]).
+    Lel(WindowId, u64, lel_feed::Reply),
+}
+
+/// A painted page and its window px.
+type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
+
+/// The "let em loose" body to show: not while a settings page or shell
+/// menu is up (`no_overlay` false), which take the window.
+fn lel_page(lel: &LelUi, no_overlay: bool) -> Page<'_> {
+    lel.painted().filter(|_| no_overlay)
 }
 
 /// What an attached window draws besides its panes: the strip, the
@@ -257,7 +281,7 @@ fn attached_scene<'a>(
     confirm: Option<&'a Confirm>,
     palette: &'a PaletteUi,
     overview: &'a OverviewUi,
-    explorer: &'a ExplorerUi,
+    (explorer, page): (&'a ExplorerUi, Page<'a>),
 ) -> Scene<'a> {
     let body = body.painted();
     Scene {
@@ -272,6 +296,7 @@ fn attached_scene<'a>(
             .or_else(|| palette.painted())
             .or_else(|| overview.painted())
             .or_else(|| explorer.painted()),
+        page,
     }
 }
 
@@ -307,6 +332,8 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
+    /// The client-local "let em loose" tab (gui-design D103).
+    Lel,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// A control on an attached window's blocks: a zoom button, "Exit
@@ -321,6 +348,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
+            Hit::Lel => Spot::Lel,
             Hit::Detached => Spot::Detached,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
@@ -344,6 +372,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
+            Spot::Lel => Hit::Lel,
             Spot::Detached => Hit::Detached,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
@@ -784,6 +813,14 @@ struct WindowState<'a> {
     /// An attached window's prefix (Ctrl-]) is armed: the next key is a
     /// layout command (gui-design F2, D49).
     armed: bool,
+    /// The user's key bindings, tried before the prefix (mux C43).
+    router: Option<Box<dyn KeyRouter>>,
+    /// The key presses held back for the sequence under way.
+    router_held: HeldKeys<PhysicalKey, (DeviceId, KeyEvent, ModifiersState)>,
+    /// Held presses are being handled as usual: the router stays out.
+    replaying: bool,
+    /// A shortcut is being recorded (gui-design D118).
+    recorder: Option<keymap::Recorder>,
     /// The prefix is armed and `m` came: the next key moves the focused
     /// float (the TUI's keys, mux D325).
     moving: bool,
@@ -814,8 +851,17 @@ struct WindowState<'a> {
     palette_origin: Option<u64>,
     /// The workspace explorer panel's view state (gui-design D99).
     explorer: ExplorerUi,
+    /// The block that had the focus when the explorer opened: `[`/`]` move
+    /// the tree and the focus away from it, closing gives it back (D109).
+    explorer_origin: Option<u64>,
+    /// The source's last explorer snapshot as sent, kept while a card peer
+    /// shows "take over": its holder is read again on each session update,
+    /// which comes over another connection (D109).
+    explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
+    /// The client-local "let em loose" tab (gui-design D103).
+    lel: LelUi,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1439,6 +1485,7 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
+        self.lel.repaint(tokens, scale, view);
         let oy = self.grid_oy();
         // The command dock renders as one more (synthetic, unfocused) pane
         // right of the pane area. Built before the renderer is borrowed and
@@ -1471,7 +1518,7 @@ impl WindowState<'_> {
                 self.confirm.as_ref(),
                 &self.palette,
                 &self.overview,
-                &self.explorer,
+                (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
             );
             renderer.render(
                 &[],
@@ -1654,7 +1701,7 @@ impl WindowState<'_> {
             self.confirm.as_ref(),
             &self.palette,
             &self.overview,
-            &self.explorer,
+            (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
         let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
@@ -1869,6 +1916,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
+            lel_open: self.lel.is_open(),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -1898,7 +1946,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::block),
             pressed: self.pressed.and_then(Hit::block),
         };
-        let armed = self.armed;
+        let armed = (self.armed, self.key_hint());
         let fade_inactive = self
             .config
             .dim_inactive_panes
@@ -1921,7 +1969,7 @@ impl WindowState<'_> {
                 zoomed,
                 float: p.float,
                 header: body.header(id, read_git_branch),
-                badge: number(id).filter(|_| armed),
+                badge: number(id).filter(|_| armed.0),
             })
             .collect();
         let hidden: Vec<u64> = ids
@@ -1971,7 +2019,7 @@ impl WindowState<'_> {
             hover: None,
             pressed: None,
         };
-        let armed = self.armed;
+        let armed = (self.armed, self.key_hint());
         let body = &mut self.body;
         let ended = body.ended().map(str::to_owned);
         if detached == 0 && body.banner().is_none() && ended.is_none() {
@@ -2083,6 +2131,10 @@ impl WindowState<'_> {
         }
         if self.overlay.is_some() {
             return self.overlay_click(x, y);
+        }
+        // The "let em loose" page is the client's own: a click on it reaches no block.
+        if self.lel_owns_body() {
+            return;
         }
         if let Some(spot) = self.body_hit(x, y) {
             return self.on_body_click(spot);
@@ -2448,11 +2500,21 @@ impl WindowState<'_> {
         match hit {
             Hit::Window(key) => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.select(key);
             }
             Hit::NewWindow => {
                 self.close_overlay();
+                self.lel.close();
                 self.source.new_window();
+            }
+            Hit::Lel => {
+                self.close_overlay();
+                self.close_explorer();
+                self.overview.close();
+                self.end_terminal_modes();
+                let ask = self.lel.open();
+                self.lel_send(ask);
             }
             Hit::Session => {
                 self.close_overlay();
@@ -3101,7 +3163,8 @@ impl WindowState<'_> {
         id: Option<u64>,
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
-        if self.mods.shift_key() {
+        // The "let em loose" page hides the panes: they hear nothing (D103).
+        if self.mods.shift_key() || self.lel_owns_body() {
             return false;
         }
         let Some(id) = id else { return false };
@@ -3591,6 +3654,8 @@ impl WindowState<'_> {
     /// Open the in-app settings page over the active tab, seeded from the live
     /// configuration. `Ctrl+,` and the dropdown's *Settings* entry route here.
     fn open_settings(&mut self) {
+        // Opening or closing the page ends a sequence under way (D119).
+        self.reset_keys();
         // Ctrl+, toggles: with the page already open, close (and save) it
         // instead of silently rebuilding it and losing the user's position.
         if matches!(self.overlay, Some(Overlay::Settings(_))) {
@@ -5064,11 +5129,13 @@ impl WindowState<'_> {
         let sync = self.tick_sync();
         let compact = self.tick_compact(now);
         let paced = self.tick_paced(now);
+        let record = self.tick_record(now);
         cursor
             .into_iter()
             .chain(sync)
             .chain(compact)
             .chain(paced)
+            .chain(record)
             .min()
     }
 
@@ -5505,7 +5572,14 @@ impl WindowState<'_> {
     }
 
     /// The explorer panel's newest snapshot arrived.
-    fn show_explorer(&mut self, key: u64, snapshot: super::explorer::Snapshot) {
+    fn show_explorer(&mut self, key: u64, mut snapshot: super::explorer::Snapshot) {
+        let peer = self.explorer_origin.is_some_and(|o| o != key);
+        self.explorer_peer_takeover = (peer && snapshot.state == super::explorer::State::TakeOver)
+            .then(|| (key, snapshot.clone()));
+        if peer {
+            let holder = self.block_holder(key);
+            snapshot.state = snapshot.state.on_peer(holder.as_deref());
+        }
         if !self.explorer.set(key, snapshot) {
             return;
         }
@@ -5517,10 +5591,93 @@ impl WindowState<'_> {
     /// Close the explorer and retire its workspace, if open: what opening
     /// the palette, a popover or the overview does first (D99).
     fn close_explorer(&mut self) {
-        if let Some(key) = self.explorer.block() {
-            self.explorer.close();
-            self.source.explore(key, Explored::Close);
+        let origin = self.explorer_origin.take();
+        self.explorer_peer_takeover = None;
+        let Some(key) = self.explorer.block() else {
+            return;
+        };
+        self.explorer.close();
+        self.source.explore(key, Explored::Close);
+        // A tree walked to another block of its card gives the focus back
+        // to the block it opened on, unless the user focused elsewhere since.
+        let Some(origin) = origin.filter(|&o| o != key) else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.focus == key
+            && (tab.layout.ids().contains(&origin) || self.floats.iter().any(|f| f.key == origin))
+        {
+            tab.focus = origin;
+            self.tell_focus();
         }
+    }
+
+    /// The blocks of the tree's card shown in this window that can show a
+    /// workspace, in walk order (layout, then floats); empty when there is
+    /// no widening (gui-design D109, rusty_term D379).
+    fn explorer_card_blocks(&self) -> Vec<u64> {
+        let Some(key) = self.explorer.block() else {
+            return Vec::new();
+        };
+        let (Some(cards), Some(tab)) = (&self.strip.session().overview, self.tabs.get(self.active))
+        else {
+            return Vec::new();
+        };
+        let shown: Vec<u64> = tab
+            .layout
+            .ids()
+            .into_iter()
+            .chain(self.floats.iter().map(|f| f.key))
+            .filter(|&k| self.source.explores(k) != Explore::No)
+            .collect();
+        super::explorer::card_blocks(cards, &shown, key)
+    }
+
+    /// The client holding block `key`'s input, as the session overview
+    /// tells it (D64 wording's holder).
+    fn block_holder(&self, key: u64) -> Option<String> {
+        let cards = self.strip.session().overview.as_ref()?;
+        cards
+            .iter()
+            .flat_map(|c| &c.tiles)
+            .find(|t| t.key == key)?
+            .holder
+            .clone()
+    }
+
+    /// Tells the panel its card-wide "{i} of {n}", or that there is none.
+    fn rescope_explorer(&mut self) {
+        let blocks = self.explorer_card_blocks();
+        let place = self
+            .explorer
+            .block()
+            .and_then(|k| super::explorer::card_place(&blocks, k));
+        self.explorer.set_scope(place);
+    }
+
+    /// `[` or `]`: moves the tree, and the focus with it, to the previous or
+    /// next block of the card (D109). Off the origin the tree is read for
+    /// listing only (rusty_term D380 (3), as the TUI builds it).
+    fn explorer_card(&mut self, forward: bool) {
+        let Some(from) = self.explorer.block() else {
+            return;
+        };
+        let blocks = self.explorer_card_blocks();
+        let Some(to) = super::explorer::card_step(&blocks, from, forward) else {
+            return;
+        };
+        self.source.explore(from, Explored::Close);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.focus = to;
+        }
+        self.tell_focus();
+        self.explorer.open(to);
+        let ask = match self.explorer_origin == Some(to) {
+            true => Explored::Open,
+            false => Explored::Peek,
+        };
+        self.source.explore(to, ask);
+        self.rescope_explorer();
     }
 
     /// Close the explorer if the block it was opened on is gone from the
@@ -5553,7 +5710,9 @@ impl WindowState<'_> {
             self.palette.close();
             self.overview.close();
             self.explorer.open(key);
+            self.explorer_origin = Some(key);
             self.source.explore(key, Explored::Open);
+            self.rescope_explorer();
         }
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -5574,6 +5733,8 @@ impl WindowState<'_> {
             Key::Named(NamedKey::PageDown) => E::PageDown,
             Key::Named(NamedKey::Escape) => E::Close,
             Key::Character(c) if c.as_str() == "y" => E::Copy,
+            Key::Character(c) if c.as_str() == "[" => E::PrevBlock,
+            Key::Character(c) if c.as_str() == "]" => E::NextBlock,
             _ => return,
         };
         let out = self.explorer.key(mapped);
@@ -5602,6 +5763,7 @@ impl WindowState<'_> {
                 }
             }
             (Some(Out::Close), _) => self.toggle_explorer(),
+            (Some(Out::Card(forward)), _) => self.explorer_card(forward),
             _ => {}
         }
         if let Some(window) = &self.window {
@@ -5687,6 +5849,13 @@ impl WindowState<'_> {
 
     /// The overview's tiles now, while it is open (D60: updates live).
     fn refresh_overview(&mut self) {
+        if self.explorer.is_open() {
+            self.rescope_explorer();
+            // The holder may have changed after the snapshot came (D109).
+            if let Some((key, snap)) = self.explorer_peer_takeover.clone() {
+                self.show_explorer(key, snap);
+            }
+        }
         if !self.overview.is_open() {
             return;
         }
@@ -5994,6 +6163,7 @@ impl WindowState<'_> {
             || self.mouse_button_down.is_some()
             || self.drag.is_live()
             || self.overlay.is_some()
+            || self.lel.is_open()
             || self.popover_open()
             || self.armed
             || self.searching.is_some()
@@ -6077,6 +6247,11 @@ impl WindowState<'_> {
 
     /// Arm or disarm the prefix, redrawing the ribbon and badges.
     fn set_armed(&mut self, armed: bool) {
+        // A click, focus lost or a panel opening ends the prefix and a
+        // binding under way alike (gui-design D119).
+        if !armed {
+            self.reset_keys();
+        }
         if self.armed == armed {
             return;
         }
@@ -6084,6 +6259,225 @@ impl WindowState<'_> {
         self.moving &= armed;
         if let Some(window) = &self.window {
             window.request_redraw();
+        }
+    }
+
+    /// Drops the user's binding under way and the presses held for it.
+    /// What the ribbon shows of the keys: a recording, else the sequence under way.
+    fn key_hint(&self) -> Option<keymap::KeyHint> {
+        match &self.recorder {
+            Some(r) => Some(r.hint()),
+            None => self.router.as_ref().and_then(|r| r.hint()),
+        }
+    }
+
+    /// Start recording a shortcut: every key is taken until Enter, Esc or
+    /// 1.5 s of silence.
+    fn start_recording(&mut self) {
+        self.recorder = Some(keymap::Recorder::default());
+        self.show_notice(Some(super::source::Notice {
+            title: "Recording a shortcut".to_owned(),
+            detail: "Press the keys. Enter ends, Esc cancels.".to_owned(),
+        }));
+        self.redraw_window();
+    }
+
+    /// One key while recording; true when it was taken.
+    fn record_key(&mut self, event: &KeyEvent) -> bool {
+        if self.recorder.is_none() {
+            return false;
+        }
+        self.consumed_keys.consume(event.physical_key);
+        if keymap::is_modifier(&event.logical_key) {
+            return true;
+        }
+        match event.logical_key {
+            Key::Named(winit::keyboard::NamedKey::Escape) => self.end_recording(false),
+            Key::Named(winit::keyboard::NamedKey::Enter) => self.end_recording(true),
+            _ => {
+                let name = keymap::key_name(&event.logical_key, self.mods);
+                if let Some(r) = self.recorder.as_mut() {
+                    r.push(name, Instant::now());
+                }
+                self.redraw_window();
+            }
+        }
+        true
+    }
+
+    /// Leave recording; `keep` puts the sequence on the clipboard and says it.
+    fn end_recording(&mut self, keep: bool) {
+        let Some(r) = self.recorder.take() else {
+            return;
+        };
+        self.show_notice(None);
+        if keep && !r.is_empty() {
+            let copied = self
+                .clipboard
+                .as_mut()
+                .is_some_and(|cb| cb.set_text(r.snippet()).is_ok());
+            self.show_notice(Some(super::source::Notice {
+                title: format!("Recorded {}", r.sequence()),
+                detail: if copied {
+                    format!("Copied {} for the config's binds.", r.snippet())
+                } else {
+                    format!("Add {} to the config's binds.", r.snippet())
+                },
+            }));
+        }
+        self.redraw_window();
+    }
+
+    fn redraw_window(&self) {
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The silence that ends a recording: the next wake deadline.
+    fn tick_record(&mut self, now: Instant) -> Option<Instant> {
+        let at = self.recorder.as_ref()?.deadline()?;
+        if now >= at {
+            self.end_recording(true);
+            return None;
+        }
+        Some(at)
+    }
+
+    fn reset_keys(&mut self) {
+        let held = !self.router_held.take().is_empty();
+        let active = self.router.as_mut().is_some_and(|r| {
+            let active = r.active();
+            r.reset();
+            active
+        });
+        if (held || active)
+            && let Some(window) = &self.window
+        {
+            window.request_redraw();
+        }
+    }
+
+    /// The user's bindings before the built-in prefix (mux C43, gui-design
+    /// D119). Returns whether the press was taken. A press that ends no
+    /// binding is handled as usual, after the presses held for the
+    /// sequence it breaks.
+    fn route_key(&mut self, device_id: DeviceId, event: &KeyEvent) -> bool {
+        if self.replaying || self.armed || self.router.is_none() {
+            return false;
+        }
+        // Anything opened over the block ends a sequence under way, whoever
+        // opened it (gui-design D119).
+        if self.overlay.is_some()
+            || self.popover_open()
+            || self.palette.is_open()
+            || self.confirm.is_some()
+            || self.explorer.owns_keys()
+            || self.overview.is_open()
+            || self.lel.is_open()
+        {
+            self.reset_keys();
+            return false;
+        }
+        // A modifier alone neither starts nor breaks a sequence.
+        if keymap::is_modifier(&event.logical_key) {
+            return false;
+        }
+        // Whoever took a key's first press keeps its repeats: the child's
+        // run is never taken over by a binding, and a held shortcut key does
+        // not feed the sequence again.
+        if event.repeat {
+            return self.router_held.holds(&event.physical_key);
+        }
+        // These always keep their meaning: the prefix, the palette, the
+        // settings and copy/paste chords.
+        let guarded = matches!(
+            self.chord_action(event.physical_key),
+            Some(
+                Action::CommandPalette
+                    | Action::OpenSettings
+                    | Action::Copy
+                    | Action::CopyOrSend
+                    | Action::Paste
+            )
+        );
+        let active = self.router.as_ref().is_some_and(|r| r.active());
+        let prefix = prefix::is_prefix(&event.logical_key, event.physical_key, self.mods);
+        if guarded || (prefix && !active) {
+            return false;
+        }
+        let routed = match keymap::key_name(&event.logical_key, self.mods) {
+            Some(name) => self.router.as_mut().map(|r| r.feed(&name)),
+            None => active.then_some(Routed::Miss),
+        };
+        let Some(routed) = routed else {
+            return false;
+        };
+        let redraw = |window: &Option<Arc<Window>>| {
+            if let Some(window) = window {
+                window.request_redraw();
+            }
+        };
+        match routed {
+            Routed::Pending => {
+                self.router_held
+                    .down(event.physical_key, (device_id, event.clone(), self.mods));
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
+            Routed::Miss => {
+                let held = self.router_held.take();
+                if let Some(router) = self.router.as_mut() {
+                    router.reset();
+                }
+                redraw(&self.window);
+                if held.is_empty() {
+                    return false;
+                }
+                self.replaying = true;
+                // Each press goes back with the modifiers it was typed with.
+                let now = self.mods;
+                for (device_id, event, mods) in held {
+                    self.mods = mods;
+                    self.on_window_event(WindowEvent::KeyboardInput {
+                        device_id,
+                        event,
+                        is_synthetic: false,
+                    });
+                }
+                self.mods = now;
+                self.replaying = false;
+                false
+            }
+            Routed::Taken => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
+            Routed::Client(name) => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                match (prefix::client_command(&name), name.as_str()) {
+                    (Some(command), _) => {
+                        self.run_prefix(command);
+                    }
+                    (None, "find") => {
+                        self.exec_action(Action::Search);
+                    }
+                    // Not a command of the GUI: nothing, as an unknown prefix key.
+                    (None, _) => {}
+                }
+                true
+            }
+            Routed::Unsupported => {
+                self.router_held.clear();
+                self.consumed_keys.consume(event.physical_key);
+                redraw(&self.window);
+                true
+            }
         }
     }
 
@@ -6493,6 +6887,72 @@ impl WindowState<'_> {
         }
     }
 
+    /// Leave search and copy mode, so the "let em loose" page owns the keys
+    /// outright and the prefix is never eaten by a mode behind it.
+    fn end_terminal_modes(&mut self) {
+        if self.searching.take().is_some() {
+            self.grid_clear_search();
+        }
+        if self.copy_mode.take().is_some()
+            && let Some(p) = self.pane()
+        {
+            p.grid.lock().selection = None;
+        }
+    }
+
+    /// Whether the "let em loose" page is what the window shows: open and
+    /// not under a settings page or shell menu.
+    fn lel_owns_body(&self) -> bool {
+        self.lel.is_open() && self.overlay.is_none()
+    }
+
+    /// A key while the "let em loose" tab is open: arrows move the inbox
+    /// selection; the rest is dropped (D105).
+    fn lel_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => lel_tab::Key::Up,
+            Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
+            _ => return,
+        };
+        let Some(ask) = self.lel.key(mapped) else {
+            return;
+        };
+        self.lel_send(ask);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Run the tab's board call on a worker thread; the reply comes back as
+    /// [`UserEvent::Lel`]. With no board set, the reply is that, at once.
+    fn lel_send(&mut self, ask: Option<Ask>) {
+        let Some(Ask { seq, call }) = ask else {
+            return;
+        };
+        let (Some(board), Some(id)) =
+            (lel_feed::Board::from_config(&self.config), self.window_id())
+        else {
+            let ask = self
+                .lel
+                .reply(seq, lel_feed::Reply::failed(lel_feed::NO_BOARD));
+            return self.lel_send(ask);
+        };
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Lel(id, seq, board.run(&call)));
+        });
+    }
+
+    /// The board answered the tab's ask `seq`.
+    fn lel_replied(&mut self, seq: u64, reply: lel_feed::Reply) {
+        let ask = self.lel.reply(seq, reply);
+        self.lel_send(ask);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// Whether a popover is open.
     fn popover_open(&self) -> bool {
         self.popover_kind().is_some()
@@ -6605,6 +7065,7 @@ impl WindowState<'_> {
             act(Cmd::NewWindow, "New window", online),
             act(Cmd::Switcher, "Open switcher", true),
             act(Cmd::Settings, "Settings", true),
+            act(Cmd::RecordShortcut, "Record a shortcut", true),
             act(
                 Cmd::ReloadConfig,
                 "Reload config",
@@ -6628,6 +7089,14 @@ impl WindowState<'_> {
                 .or_else(|| out.iter().position(|e| e.id == Id::Cmd(Cmd::Switcher)))
                 .map_or(out.len(), |i| i + 1);
             out.insert(at, act(Cmd::Explorer, "Workspace explorer", online));
+        }
+        // After the explorer, else the overview, else the switcher (D112).
+        if self.source.archives() {
+            let at = [Cmd::Explorer, Cmd::Overview, Cmd::Switcher]
+                .into_iter()
+                .find_map(|c| out.iter().position(|e| e.id == Id::Cmd(c)))
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, entry(Id::Archive, "Archived runs", online));
         }
         match take {
             Some(super::source::Take::Held) => {
@@ -6724,6 +7193,21 @@ impl WindowState<'_> {
                 self.palette_run(id);
             }
             Some(Out::List { ask, path }) => self.palette_list(ask, path),
+            Some(Out::Archive { ask }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_list(Box::new(move |listed| {
+                    let _ = proxy.send_event(UserEvent::Archived(ask, listed));
+                }));
+            }
+            Some(Out::Replay { ask, id }) => {
+                let proxy = self.proxy.clone();
+                self.source.archive_replay(
+                    id,
+                    Box::new(move |answer| {
+                        let _ = proxy.send_event(UserEvent::Replayed(ask, answer.map(drop)));
+                    }),
+                );
+            }
             Some(Out::Type(text)) => {
                 self.palette.close();
                 self.type_text(&text);
@@ -6733,6 +7217,32 @@ impl WindowState<'_> {
                 self.start_download(path);
             }
         }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Run the palette command another client asked for by `name` (mux
+    /// C44): only one whose row is on, and not under a dialog, which would
+    /// take the action as its own answer.
+    fn run_named(&mut self, name: &str) {
+        let Some(cmd) = Cmd::named(name) else {
+            return;
+        };
+        if self.confirm.is_some() || self.palette.is_open() {
+            return self.show_notice(Some(super::source::Notice {
+                title: format!("Action {name} skipped"),
+                detail: "A dialog is open.".to_owned(),
+            }));
+        }
+        let on = self
+            .palette_entries()
+            .iter()
+            .any(|e| e.id == Id::Cmd(cmd) && e.enabled);
+        if !on {
+            return;
+        }
+        self.palette_run(Id::Cmd(cmd));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -6755,6 +7265,7 @@ impl WindowState<'_> {
             Id::Cmd(Cmd::Overview) => self.toggle_overview(),
             Id::Cmd(Cmd::Explorer) => self.toggle_explorer(),
             Id::Cmd(Cmd::Settings) => self.open_settings(),
+            Id::Cmd(Cmd::RecordShortcut) => self.start_recording(),
             Id::Cmd(Cmd::ReloadConfig) => self.reload_config(),
             Id::Cmd(Cmd::TakeOver) => {
                 if let Some(key) = focus {
@@ -6764,8 +7275,8 @@ impl WindowState<'_> {
             Id::Cmd(Cmd::GiveBack) => self.act_on_source(|key, _| Act::GiveBack(key)),
             Id::Session(key) => self.source.switch(key),
             Id::Window(key) => self.source.select(key),
-            // Browse stays in the palette; it never runs.
-            Id::GoTo | Id::Insert | Id::Download => {}
+            // Browse and the archive stay in the palette; they never run.
+            Id::GoTo | Id::Insert | Id::Download | Id::Archive => {}
         }
     }
 
@@ -6835,11 +7346,30 @@ impl WindowState<'_> {
         }
     }
 
+    /// The archive listing the palette asked for arrived (D112).
+    fn palette_archived(&mut self, ask: u64, listed: Listed) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.palette.archived(ask, listed, now);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// A replay the palette asked for was answered (D112).
+    fn palette_replayed(&mut self, ask: u64, answer: Result<(), String>) {
+        self.palette.replayed(ask, answer);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// A file dropped on the window: typed as a path, or, on a pane whose
     /// host is elsewhere, sent there first (C82).
     fn drop_file(&mut self, path: std::path::PathBuf) {
         // The explorer is read-only: a drop on it is discarded (D99).
-        if self.overview.is_open() || self.explorer.is_open() {
+        if self.overview.is_open() || self.explorer.is_open() || self.lel_owns_body() {
             return;
         }
         if self.start_upload(path.clone()) {
@@ -7047,8 +7577,16 @@ impl WindowState<'_> {
                     window.request_redraw();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput {
+                event, device_id, ..
+            } => {
                 if event.state != ElementState::Pressed {
+                    // A key whose press waits on a sequence waits with its release.
+                    let at = (device_id, event.clone(), self.mods);
+                    if !self.replaying && self.router_held.up(event.physical_key, at).is_ok() {
+                        self.consumed_keys.release(event.physical_key);
+                        return;
+                    }
                     let (app_cursor, kitty_flags, win32_input) = self
                         .pane()
                         .map(|p| {
@@ -7075,6 +7613,9 @@ impl WindowState<'_> {
                     }
                     return;
                 }
+                if self.record_key(&event) {
+                    return;
+                }
                 // The overview still hears the chord that toggles it and the
                 // palette's shortcut, which leaves it (gui-design D97, D98).
                 if self.overview.is_open() && self.overview_passes(&event) {
@@ -7089,6 +7630,18 @@ impl WindowState<'_> {
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
                 {
                     self.explorer_key(&event.logical_key);
+                    self.consumed_keys.consume(event.physical_key);
+                    return;
+                }
+                // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
+                // nothing); the prefix still reaches its handler.
+                if self.lel.is_open()
+                    && self.overlay.is_none()
+                    && !self.popover_open()
+                    && !self.armed
+                    && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
+                {
+                    self.lel_key(&event.logical_key);
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
@@ -7134,6 +7687,10 @@ impl WindowState<'_> {
                 }
                 // Copy mode owns the keyboard while active.
                 if self.copy_mode_key(&event) {
+                    return;
+                }
+                // The user's key bindings come before the prefix (C43).
+                if self.route_key(device_id, &event) {
                     return;
                 }
                 // An attached window's prefix and the key after it never
@@ -7281,7 +7838,7 @@ impl WindowState<'_> {
                         self.palette_out(out);
                         return;
                     }
-                    if self.popover_open() || self.explorer.owns_keys() {
+                    if self.popover_open() || self.explorer.owns_keys() || self.lel.is_open() {
                         return;
                     }
                     // The find bar owns composed text while it's open — mirror
@@ -7486,7 +8043,10 @@ impl WindowState<'_> {
                         // for that click. Left-button only: the resize/chrome/
                         // selection semantics in `on_left_press` are as well.
                         if kind == MouseButtonKind::Left {
-                            if self.mods.control_key() && self.open_link_under_pointer() {
+                            if self.mods.control_key()
+                                && !self.lel_owns_body()
+                                && self.open_link_under_pointer()
+                            {
                                 return;
                             }
                             self.on_left_press();
@@ -7498,6 +8058,9 @@ impl WindowState<'_> {
                             }
                         }
                         if kind == MouseButtonKind::Middle {
+                            if self.lel_owns_body() {
+                                return;
+                            }
                             if self.searching.is_some() {
                                 let text = self.primary_text();
                                 self.paste_into_search(text);
@@ -7561,6 +8124,9 @@ impl WindowState<'_> {
             // Wheel up browses into scrollback history, wheel down back toward
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.lel_owns_body() {
+                    return;
+                }
                 // Accumulate fractional delta across events instead of
                 // rounding each one independently — a high-resolution wheel
                 // or a slow trackpad flick emits many sub-line events, and
@@ -7722,6 +8288,10 @@ impl<'a> App<'a> {
             told: None,
             pinch: 0.0,
             armed: false,
+            router: self.source.keymap(),
+            router_held: HeldKeys::default(),
+            replaying: false,
+            recorder: None,
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
@@ -7731,7 +8301,10 @@ impl<'a> App<'a> {
             palette: PaletteUi::new().ok_or("the interface font failed to parse")?,
             palette_origin: None,
             explorer: ExplorerUi::new().ok_or("the interface font failed to parse")?,
+            explorer_origin: None,
+            explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
+            lel: LelUi::new().ok_or("the interface font failed to parse")?,
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -7947,9 +8520,24 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
+            UserEvent::Lel(id, seq, reply) => {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
+                    w.lel_replied(seq, reply);
+                }
+            }
             UserEvent::Listed(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_listed(ask, listed);
+                }
+            }
+            UserEvent::Archived(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_archived(ask, listed);
+                }
+            }
+            UserEvent::Replayed(ask, answer) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_replayed(ask, answer);
                 }
             }
             UserEvent::Ended(name) => {
@@ -7960,6 +8548,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Shown(key, by) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.on_shown(key, by);
+                }
+            }
+            UserEvent::RunAction(name) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.run_named(&name);
                 }
             }
             UserEvent::Notice(notice) => {
@@ -8528,22 +9121,26 @@ fn quote_remote(path: &str) -> Option<String> {
 fn open_link(link: &link_policy::Link) -> bool {
     let url = link.url.as_str();
     #[cfg(target_os = "windows")]
-    let spawned = std::process::Command::new(
-        std::env::var_os("SystemRoot")
-            .map(|r| {
-                std::path::PathBuf::from(r)
-                    .join("System32")
-                    .join("rundll32.exe")
-            })
-            .unwrap_or_else(|| "rundll32".into()),
-    )
-    .args(["url.dll,FileProtocolHandler", url])
-    .spawn();
+    let mut cmd = {
+        let mut c = std::process::Command::new(
+            std::env::var_os("SystemRoot")
+                .map(|r| {
+                    std::path::PathBuf::from(r)
+                        .join("System32")
+                        .join("rundll32.exe")
+                })
+                .unwrap_or_else(|| "rundll32".into()),
+        );
+        c.args(["url.dll,FileProtocolHandler", url]);
+        c
+    };
     #[cfg(target_os = "macos")]
-    let spawned = std::process::Command::new("open").arg(url).spawn();
+    let mut cmd = std::process::Command::new("open");
     #[cfg(all(unix, not(target_os = "macos")))]
-    let spawned = std::process::Command::new("xdg-open").arg(url).spawn();
-    spawned.is_ok()
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(not(target_os = "windows"))]
+    cmd.arg(url);
+    crate::child_env::scrub(&mut cmd).spawn().is_ok()
 }
 
 /// At start an unreadable directory trusts nothing: every site asks.
@@ -8626,6 +9223,9 @@ fn notify(title: &str, body: &str) {
             "-Command",
             PS,
         ]);
+        // CREATE_NO_WINDOW: `rusty-mux-gui` has no console for a console
+        // program to share, so Windows would open one (D447).
+        std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         c
     };
     #[cfg(target_os = "macos")]
@@ -8640,7 +9240,10 @@ fn notify(title: &str, body: &str) {
         c.arg(title).arg(body);
         c
     };
-    let _ = cmd.env("RT_TITLE", title).env("RT_BODY", body).spawn();
+    let _ = crate::child_env::scrub(&mut cmd)
+        .env("RT_TITLE", title)
+        .env("RT_BODY", body)
+        .spawn();
 }
 
 /// Map a winit physical key to a toolkit-free [`crate::keymap::Key`] for binding

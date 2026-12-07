@@ -36,17 +36,24 @@ mod font;
 #[cfg(feature = "gui-gpu")]
 mod gpu;
 pub(crate) mod input;
+pub mod keymap;
 mod layout;
 #[expect(dead_code)] // wired by the tab in a later slice (#1416)
 mod lel;
 #[expect(dead_code)] // wired by the tab in a later slice (#1416)
 mod lel_act;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
+mod lel_feed;
+#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
 mod lel_inbox;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
+#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
 mod lel_map;
 #[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
 mod lel_spend;
+#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
+mod lel_tab;
+mod lel_ui;
+#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
+mod lel_view;
 mod link_policy;
 mod link_trust;
 mod motion;

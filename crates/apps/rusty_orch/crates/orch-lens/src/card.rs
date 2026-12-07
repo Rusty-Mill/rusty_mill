@@ -13,6 +13,8 @@ use crate::config::LensConfig;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub id: MsgId,
+    /// Who posted the claim; never asked about it (lel:596:gap-routing).
+    pub author: PrincipalId,
     pub text: String,
     pub domains: Vec<String>,
     pub status: ClaimStatus,
@@ -49,6 +51,10 @@ pub struct Item {
     pub kind: EvidenceKind,
     pub delta: i64,
     pub note: String,
+    /// The claim epoch it was posted in, and whether it counts toward the
+    /// score there (lel:596:gap-detection).
+    pub epoch: u32,
+    pub scoring: bool,
     pub class: DataClass,
 }
 
@@ -74,9 +80,14 @@ impl Card {
     /// The card from BBP's view of a claim (which carries its accept line
     /// and each evidence item's note, D77) and the claim's own body
     /// (stakes, reversibility, the question it answers), which the view
-    /// leaves out. The claim's class is the highest of its domains'
-    /// classes; its evidence shares it.
-    pub fn from_view(view: &ClaimView, body: &ClaimBody, config: &LensConfig) -> Self {
+    /// leaves out, and `author`, who posted the claim. The claim's class is
+    /// the highest of its domains' classes; its evidence shares it.
+    pub fn from_view(
+        view: &ClaimView,
+        body: &ClaimBody,
+        author: PrincipalId,
+        config: &LensConfig,
+    ) -> Self {
         let class = view
             .domains
             .iter()
@@ -93,11 +104,14 @@ impl Card {
                 kind: e.kind,
                 delta: e.delta,
                 note: e.note.clone(),
+                epoch: e.epoch,
+                scoring: e.scoring,
                 class,
             })
             .collect();
         Self {
             id: view.id,
+            author,
             text: view.text.clone(),
             domains: view.domains.clone(),
             status: view.status,
@@ -224,6 +238,8 @@ pub(crate) mod fixtures {
                 Direction::Counter => -2,
             },
             note: format!("note {msg}"),
+            epoch: 0,
+            scoring: true,
             class,
         }
     }
@@ -231,6 +247,7 @@ pub(crate) mod fixtures {
     pub fn card(evidence: Vec<Item>) -> Card {
         Card {
             id: MsgId(7),
+            author: PrincipalId("architect".to_owned()),
             text: "Hash by size first".to_owned(),
             domains: vec!["dedup".to_owned()],
             status: ClaimStatus::Open,
@@ -374,6 +391,7 @@ mod tests {
         let got = Card::from_view(
             &view(&["dedup"], 8),
             &body(Stakes::Medium, true),
+            PrincipalId("architect".to_owned()),
             &starter(),
         );
         let mut want = card(vec![item(
@@ -391,6 +409,7 @@ mod tests {
         let task = Card::from_view(
             &view(&["dedup", "real-data"], 20),
             &body(Stakes::High, true),
+            PrincipalId("architect".to_owned()),
             &starter(),
         );
         assert_eq!(
@@ -403,7 +422,12 @@ mod tests {
             .iter()
             .all(|i| i.class == DataClass::Sensitive));
         assert_eq!(task.evidence[0].note, "note 20");
-        let plain = Card::from_view(&view(&[], 8), &body(Stakes::Low, false), &starter());
+        let plain = Card::from_view(
+            &view(&[], 8),
+            &body(Stakes::Low, false),
+            PrincipalId("architect".to_owned()),
+            &starter(),
+        );
         assert_eq!(plain.class, DataClass::Internal);
     }
 

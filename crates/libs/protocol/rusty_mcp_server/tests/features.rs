@@ -272,12 +272,12 @@ fn resources_read_exact_uris_templates_and_misses() {
         "a/b/c.log",
         "{{+path}} keeps its slashes"
     );
-    // `{name}` stops at '/', so this matches neither template: not found.
+    // `{name}` stops at '/', so this matches neither template: not found,
+    // which 2026-07-28 reports as Invalid Params (SEP-2164).
     for id in [4, 5] {
-        let e = reply(&out, id).get("error").unwrap();
         assert_eq!(
-            e["code"].as_i64(),
-            Some(i64::from(ErrorCode::RESOURCE_NOT_FOUND.0)),
+            code(reply(&out, id)),
+            ErrorCode::INVALID_PARAMS.0,
             "id {id}"
         );
     }
@@ -286,6 +286,18 @@ fn resources_read_exact_uris_templates_and_misses() {
         Some("mem://missing")
     );
     assert_eq!(code(reply(&out, 6)), ErrorCode::INVALID_PARAMS.0);
+}
+
+#[test]
+fn classic_revisions_keep_the_old_resource_not_found_code() {
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"mem://missing"}}"#,
+    ]
+    .join("\n");
+    let out = run_with(full_server(), &input);
+    assert_eq!(code(reply(&out, 2)), ErrorCode::RESOURCE_NOT_FOUND.0);
 }
 
 #[test]

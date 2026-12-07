@@ -9,11 +9,13 @@
 //! machine through an OpenSSH socket forward, and [`udp`] moves it onto a
 //! UDP association when the server offers one.
 
+pub mod actions;
 pub mod explorer;
 pub mod find;
 pub mod floats;
 pub mod follow;
 pub mod keys;
+pub mod pair;
 pub mod predict;
 pub mod screen;
 #[cfg(unix)]

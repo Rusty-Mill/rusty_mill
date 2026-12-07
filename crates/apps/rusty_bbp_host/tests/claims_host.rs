@@ -180,6 +180,7 @@ fn server_as(dir: &Path, t: &TaskId, who: &str) -> Server {
         turn: None,
         hidden: vec![],
         view: None,
+        claim: None,
     })
     .expect("server")
 }
@@ -303,6 +304,7 @@ fn a_claims_session_posts_with_its_credential_and_never_shows_it() {
         turn: Some(TurnId(1)),
         hidden: vec![],
         view: None,
+        claim: None,
     })
     .is_err());
     let (text, err) = call(&mut s, "wait", "{}");
@@ -321,6 +323,64 @@ fn a_closed_task_refuses_every_session_call() {
     let mut s = server(&dir, "a");
     let (text, err) = call(&mut s, "claim_card", &format!(r#"{{"claim":{c}}}"#));
     assert!(err && text.contains("BadCredential"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn pinned_server(dir: &Path, who: &str, pin: u64) -> Server {
+    Server::new(Binding {
+        dir: dir.to_path_buf(),
+        task: task(),
+        principal: PrincipalId(who.into()),
+        turn: None,
+        hidden: vec![],
+        view: None,
+        claim: Some(MsgId(pin)),
+    })
+    .expect("server")
+}
+
+#[test]
+fn a_pinned_session_writes_only_on_its_claim_and_reads_everything() {
+    let dir = tempdir("pin");
+    claims_task(&dir);
+    let (mine, other) = (
+        claim(&dir, "a", "mine", true),
+        claim(&dir, "a", "other", true),
+    );
+    let b = brief(&dir);
+    let mut s = pinned_server(&dir, "b", mine);
+    let evidence = |op: &str, c: u64| {
+        format!(
+            r#"{{"op":"{op}","kind":"evidence","claim":{c},"direction":"support","evidence_kind":"cited","strength":1,"refs":["art:{b}"],"evidence":["art:{b}"]}}"#
+        )
+    };
+    ok(&mut s, "post", &evidence("e-mine", mine));
+    let refusals = [
+        ("post", evidence("e-other", other)),
+        (
+            "post",
+            format!(
+                r#"{{"op":"c-new","kind":"claim","text":"new","domains":["d"],"stakes":"low","reversible":true,"refs":["art:{b}"]}}"#
+            ),
+        ),
+        (
+            "put_artifact",
+            format!(
+                r#"{{"op":"cand","kind":"candidate","base":"{}","diffs":[],"claim":{other}}}"#,
+                "0".repeat(40)
+            ),
+        ),
+    ];
+    for (tool, args) in refusals {
+        let (text, err) = call(&mut s, tool, &args);
+        assert!(
+            err && text.contains("Forbidden") && text.contains(&format!("claim {mine}")),
+            "{tool}: {text}"
+        );
+    }
+    // Reads stay task-wide; the refusals stored nothing.
+    let card = ok(&mut s, "claim_card", &format!(r#"{{"claim":{other}}}"#));
+    assert!(!card.contains("\"b\""), "{card}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1059,6 +1119,107 @@ fn a_red_base_refuses_the_open_and_writes_nothing() {
     assert!(!rusty_bbp_host::profiles::path(&dir, &task()).exists());
     assert!(!rusty_bbp_host::baseline::path(&dir, &task()).exists());
     assert!(rusty_bbp_host::baseline::resolve(&repo, "no-such-ref").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1456: `--baseline-skip` leaves red seed profiles out of the base run,
+/// so the open goes ahead, and the stored baseline lists them.
+#[test]
+fn a_skipped_seed_profile_lets_a_red_by_design_base_open() {
+    let dir = tempdir("base-skip");
+    let (repo, _) = repo(&dir);
+    std::fs::create_dir_all(repo.join("tests/frozen")).unwrap();
+    std::fs::write(repo.join("tests/frozen/x.sh"), "exit 1\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "seed"]);
+    let base = rusty_bbp_host::baseline::resolve(&repo, "main").unwrap();
+    let mut set = profiles();
+    set.profiles = vec![
+        rusty_bbp_host::profiles::Profile {
+            name: "build-tests".into(),
+            program: "sh".into(),
+            args: vec!["-c".into(), "true".into()],
+        },
+        rusty_bbp_host::profiles::Profile {
+            name: "suite:intent-x".into(),
+            program: "sh".into(),
+            args: vec!["tests/frozen/x.sh".into()],
+        },
+    ];
+    set.protected = vec!["tests/frozen/**".into()];
+    set.env.push(("SEAL_SECRET".into(), "not-for-orch".into()));
+    let all = runner::isolated_baseline(&Unconfined, &set, None, &repo, &dir.join("w0"), &base)
+        .expect("ran");
+    assert!(!all.green(), "the seed test is red at the base");
+    let (run, skipped) = rusty_bbp_host::baseline::skip(&set, "suite:intent*").unwrap();
+    let b = runner::isolated_baseline(&Unconfined, &run, None, &repo, &dir.join("w1"), &base)
+        .expect("ran");
+    let b = rusty_bbp_host::baseline::Baseline { skipped, ..b };
+    assert!(b.green(), "{b:?}");
+    let opened = admin::open_claims_task(
+        &dir,
+        &task(),
+        "local",
+        b"Make the flag say ok.",
+        &PrincipalId("human".into()),
+        &set,
+        None,
+        vec![lens("a", 0), lens("b", 1)],
+        ClaimsConfig::default(),
+        Some(&b),
+        || Ok(()),
+    )
+    .expect("open");
+    assert!(!matches!(opened, Response::Rejected(_)), "{opened:?}");
+    let stored = std::fs::read_to_string(rusty_bbp_host::baseline::path(&dir, &task())).unwrap();
+    assert!(
+        stored.contains("\"skipped\":[\"suite:intent-x\"]"),
+        "{stored}"
+    );
+    assert_eq!(
+        rusty_bbp_host::profiles::pinned_base(&dir, &task()).unwrap(),
+        Some(base.clone()),
+        "the frozen set keeps every profile and pins the base"
+    );
+    let shown = rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap();
+    assert_eq!(
+        shown,
+        format!(
+            "{{\"baseline\":\"{base}\",\"protected\":[\"tests/frozen/**\"],\"test_paths\":{},\"profiles\":[{{\"name\":\"build-tests\",\"args\":[\"-c\",\"true\"]}},{{\"name\":\"suite:intent-x\",\"args\":[\"tests/frozen/x.sh\"]}}]}}",
+            rusty_serde::json::to_string(&set.test_paths).unwrap()
+        ),
+        "baseline, protected, test paths and profile args only"
+    );
+    for (k, v) in &set.env {
+        assert!(!shown.contains(k.as_str()), "env {k} leaked: {shown}");
+        assert!(
+            !shown.contains(v.as_str()),
+            "env value of {k} leaked: {shown}"
+        );
+    }
+    let master = dir.join("master");
+    std::fs::rename(&master, dir.join("master.away")).unwrap();
+    let log = rusty_bbp::log_path_for(&dir, &task());
+    let before = std::fs::read(&log).unwrap();
+    assert_eq!(
+        rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap(),
+        shown,
+        "no master secret needed"
+    );
+    assert_eq!(
+        std::fs::read(&log).unwrap(),
+        before,
+        "the log is not touched"
+    );
+    std::fs::rename(dir.join("master.away"), &master).unwrap();
+    let unknown = TaskId("no-such-task".into());
+    assert!(rusty_bbp_host::profiles::public_json(&dir, &unknown).is_err());
+    let file = rusty_bbp_host::profiles::path(&dir, &task());
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.push(b' ');
+    std::fs::write(&file, bytes).unwrap();
+    let e = rusty_bbp_host::profiles::public_json(&dir, &task()).unwrap_err();
+    assert!(e.contains("frozen digest"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

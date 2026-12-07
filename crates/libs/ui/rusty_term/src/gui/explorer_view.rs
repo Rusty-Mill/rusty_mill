@@ -25,6 +25,12 @@ const STROKE: f32 = 1.4;
 const CLOSE_W: f32 = 26.0;
 const CLOSE_H: f32 = 24.0;
 const KEYS: [(&[&str], &str); 2] = [(&["y"], "Copy path"), (&["Esc"], "Close")];
+/// The footer's keys while the scope is card-wide (D109).
+const CARD_KEYS: [(&[&str], &str); 3] = [
+    (&["[", "]"], "Block"),
+    (&["y"], "Copy path"),
+    (&["Esc"], "Close"),
+];
 
 /// What a painting was made for: chrome, scale, the panel's height and its
 /// left edge in px (a width-only resize moves the edge).
@@ -90,7 +96,16 @@ impl ExplorerUi {
     }
 
     /// The source's newest snapshot; whether it was for the open block.
-    pub(crate) fn set(&mut self, key: u64, snapshot: Snapshot) -> bool {
+    /// Its note becomes leading lines that scroll with the rows (D108).
+    pub(crate) fn set(&mut self, key: u64, mut snapshot: Snapshot) -> bool {
+        if let Some(note) = snapshot.note.take() {
+            let room = WIDTH - 2.0 * (BORDER + PAD);
+            let lines = wrap(&self.text, &note, room);
+            snapshot.cursor += lines.len();
+            snapshot
+                .rows
+                .splice(0..0, lines.into_iter().map(Row::note_line));
+        }
         let kept = self.panel.set(key, snapshot);
         if kept {
             self.painted = None;
@@ -105,7 +120,16 @@ impl ExplorerUi {
         }
         self.hover = None;
         self.painted = None;
-        Some(self.panel.key(key))
+        self.panel.key(key)
+    }
+
+    /// The tree's place among its card's blocks, or `None` (D109).
+    pub(crate) fn set_scope(&mut self, scope: Option<(usize, usize)>) {
+        let before = self.panel.scope();
+        self.panel.set_scope(scope);
+        if self.panel.scope() != before {
+            self.painted = None;
+        }
     }
 
     /// Whether window px `(x, y)` is on the painted panel.
@@ -216,7 +240,7 @@ fn paint(
         h,
     };
     out.fill(frame, RADIUS * s, c.raised);
-    let close = paint_head(&mut out, frame, (c, s), font);
+    let close = paint_head(&mut out, frame, panel.scope(), (c, s), font);
     let foot_y = h - FOOT_H * s;
     let body = Rect {
         x: BORDER * s,
@@ -233,7 +257,11 @@ fn paint(
             Vec::new()
         }
     };
-    paint_footer(&mut out, frame, foot_y, (c, s), font, &KEYS);
+    let keys: &[(&[&str], &str)] = match panel.scope() {
+        Some(_) => &CARD_KEYS,
+        None => &KEYS,
+    };
+    let keys_end = paint_footer(&mut out, frame, foot_y, (c, s), font, keys);
     // A refusal that leaves the rows standing (a read after the lease was
     // lost) says why in the footer, over the size and age.
     let refusal = match (&snap.state, snap.rows.is_empty()) {
@@ -243,6 +271,8 @@ fn paint(
     if let Some(line) = refusal.or(snap.footer.as_ref()) {
         let px = SMALL_PX * s;
         let room = if refusal.is_some() { w / 2.0 } else { w / 3.0 };
+        // The text gives way to the keys, never the keys to it (D109).
+        let room = room.min(w - PAD * s - keys_end).max(0.0);
         let text = font.fit(line, Weight::Regular, px, room);
         let width = font.width(&text, Weight::Regular, px);
         let base = foot_y + (FOOT_H * s) / 2.0 + font.centre_drop(px);
@@ -264,8 +294,15 @@ fn paint(
     }
 }
 
-/// The header: "Workspace" and the close button, whose box is returned.
-fn paint_head(out: &mut Pixmap, frame: Rect, (c, s): (&Chrome, f32), font: &mut UiText) -> Rect {
+/// The header: "Workspace", the card-wide "{i} of {n}" (D109) and the
+/// close button, whose box is returned.
+fn paint_head(
+    out: &mut Pixmap,
+    frame: Rect,
+    scope: Option<(usize, usize)>,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) -> Rect {
     let head = Rect {
         h: HEAD_H * s,
         ..frame
@@ -299,6 +336,14 @@ fn paint_head(out: &mut Pixmap, frame: Rect, (c, s): (&Chrome, f32), font: &mut 
         STROKE * s,
         c.muted,
     );
+    if let Some((i, n)) = scope {
+        let px = SMALL_PX * s;
+        let text = format!("{i} of {n}");
+        let width = font.width(&text, Weight::Regular, px);
+        let x = close.x - 8.0 * s - width;
+        let base = mid + font.centre_drop(px);
+        out.text(font, &text, Weight::Regular, px, x, base, c.muted);
+    }
     close
 }
 
@@ -321,12 +366,12 @@ fn paint_rows(
             ..body
         };
         let at = panel.top() + n;
-        let (lit, selected) = (hover == Some(n) && !row.summary, at == snap.cursor);
+        let (lit, selected) = (hover == Some(n) && !row.inert(), at == snap.cursor);
         if lit {
             out.fill(r, 0.0, c.hover);
         }
         paint_row(out, row, r, (c, s), font);
-        if selected && !row.summary {
+        if selected && !row.inert() {
             out.border(r, 0.0, RING * s, c.accent);
         }
         boxes.push(r);
@@ -336,6 +381,15 @@ fn paint_rows(
 
 fn paint_row(out: &mut Pixmap, row: &Row, r: Rect, (c, s): (&Chrome, f32), font: &mut UiText) {
     let mid = r.y + r.h / 2.0;
+    if row.note {
+        // The state style (D99, D108): slate, 12 px regular, padded 0 12.
+        let px = SMALL_PX * s;
+        let base = mid + font.centre_drop(px);
+        let x = r.x + PAD * s;
+        let text = font.fit(&row.name, Weight::Regular, px, r.x + r.w - PAD * s - x);
+        out.text(font, &text, Weight::Regular, px, x, base, c.muted);
+        return;
+    }
     let icon_y = mid - ICON * s / 2.0;
     let mut x = r.x + (PAD + f32::from(row.depth) * INDENT) * s;
     let mut right = r.x + r.w - PAD * s;
@@ -380,6 +434,31 @@ fn paint_row(out: &mut Pixmap, row: &Row, r: Rect, (c, s): (&Chrome, f32), font:
     out.text(font, &text, Weight::Regular, px, x, base, ink);
 }
 
+/// `text` broken at spaces into lines of at most `room` logical px at the
+/// state size; a word longer than a line stands alone (and is cut when
+/// drawn). The ratio of width to size holds at every scale.
+fn wrap(font: &UiText, text: &str, room: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let wider = format!("{line} {word}");
+        let candidate = if line.is_empty() {
+            word
+        } else {
+            wider.as_str()
+        };
+        if line.is_empty() || font.width(candidate, Weight::Regular, SMALL_PX) <= room {
+            line = candidate.to_owned();
+        } else {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 /// Files and directories are bone; only a summary is slate.
 fn is_plain(row: &Row) -> bool {
     !row.summary
@@ -398,6 +477,7 @@ fn paint_state(
         State::Empty => ("Empty folder".to_owned(), false),
         State::Refused(why) => (why.clone(), false),
         State::TakeOver => ("Take over first".to_owned(), false),
+        State::LeasedElsewhere(holder) => (format!("Leased elsewhere, {holder} has input"), false),
         State::Tree => return,
     };
     let mut x = body.x + PAD * s;
@@ -440,6 +520,7 @@ mod tests {
             open,
             mark,
             summary: false,
+            note: false,
         }
     }
 
@@ -460,6 +541,7 @@ mod tests {
             cursor: 2,
             path: "src/main.rs".into(),
             footer: Some("4.2 KiB, 3 h ago".into()),
+            note: None,
         }
     }
 
@@ -519,6 +601,38 @@ mod tests {
     }
 
     #[test]
+    fn a_note_wraps_above_the_rows_and_is_never_selected() {
+        let note = "marks: this block's changes since HEAD (launcher label, unverified)";
+        let mut ui = open(
+            Snapshot {
+                note: Some(note.into()),
+                ..tree()
+            },
+            1.0,
+            &Theme::default(),
+        );
+        let rows = &ui.panel.snapshot().rows;
+        let lines = rows.iter().take_while(|r| r.note).count();
+        assert!(lines >= 2, "the sentence does not fit one 360 px line");
+        let words: Vec<&str> = rows[..lines].iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(words.join(" "), note, "wrapped at spaces, nothing lost");
+        assert_eq!(
+            ui.panel.snapshot().cursor,
+            2 + lines,
+            "the cursor follows its row"
+        );
+        let at = ui.painted().map(|(_, a)| a).expect("painted");
+        let row_y = |n: usize| at.1 as f64 + 39.0 + n as f64 * 28.0 + 5.0;
+        let x = at.0 as f64 + 100.0;
+        assert_eq!(ui.click(x, row_y(0)), (None, true), "a note line");
+        // The tree's second row, under the note: asked by the source's count.
+        assert_eq!(
+            ui.click(x, row_y(lines + 1)),
+            (Some(Out::Ask(Intent::Select(1))), true)
+        );
+    }
+
+    #[test]
     fn the_close_button_closes() {
         let mut ui = open(tree(), 1.0, &Theme::default());
         let at = ui.painted().map(|(_, a)| a).expect("painted");
@@ -559,6 +673,28 @@ mod tests {
         assert!(ui.painted().is_none(), "dropped until the next repaint");
         ui.repaint(Chrome::from_theme(&Theme::default()), 1.0, VIEW, BAND);
         assert_ne!(first.as_ref(), ui.painted().map(|(p, _)| p));
+    }
+
+    /// A card-wide scope draws its counter and footer keys (D109): the
+    /// header and footer change, and the card keys ask only while scoped.
+    #[test]
+    fn a_card_scope_repaints_and_arms_the_card_keys() {
+        let chrome = Chrome::from_theme(&Theme::default());
+        let mut ui = open(tree(), 1.0, &Theme::default());
+        assert_eq!(ui.key(Key::NextBlock), None, "inert unscoped");
+        ui.repaint(chrome, 1.0, VIEW, BAND);
+        let plain = ui.painted().map(|(p, _)| p.clone());
+        ui.set_scope(Some((2, 3)));
+        assert!(ui.painted().is_none(), "dropped until the next repaint");
+        ui.repaint(chrome, 1.0, VIEW, BAND);
+        assert_ne!(plain.as_ref(), ui.painted().map(|(p, _)| p));
+        assert_eq!(ui.key(Key::PrevBlock), Some(Out::Card(false)));
+        ui.repaint(chrome, 1.0, VIEW, BAND);
+        ui.set_scope(Some((2, 3)));
+        assert!(ui.painted().is_some(), "the same scope keeps the painting");
+        ui.set_scope(None);
+        ui.repaint(chrome, 1.0, VIEW, BAND);
+        assert_eq!(plain.as_ref(), ui.painted().map(|(p, _)| p));
     }
 
     #[test]

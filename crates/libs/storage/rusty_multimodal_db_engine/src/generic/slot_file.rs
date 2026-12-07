@@ -86,6 +86,22 @@ pub fn check_header(path: &Path) -> Result<(), DurabilityError> {
     validate_header(&header)
 }
 
+/// Whether the file at `path` lacks a slot file's header entirely
+/// (empty, short or wrong magic), as a create interrupted before its
+/// header landed leaves it. A schema-version mismatch is a whole slot
+/// file from another build, so it is not torn.
+///
+/// # Errors
+///
+/// [`DurabilityError::Io`] if `path` can't be read.
+pub(crate) fn slot_header_is_torn(path: &Path) -> Result<bool, DurabilityError> {
+    match check_header(path) {
+        Ok(()) | Err(DurabilityError::SchemaVersionMismatch { .. }) => Ok(false),
+        Err(DurabilityError::InvalidMagic) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 /// The header rule shared by [`SlotFile::open`] and [`check_header`].
 fn validate_header(bytes: &[u8]) -> Result<(), DurabilityError> {
     if bytes.len() < HEADER_LEN || bytes[0..MAGIC.len()] != MAGIC {
@@ -244,11 +260,6 @@ where
     pub fn clear_marker(&mut self, position: usize) {
         let marker_offset = Self::slot_offset(position) + Id::BYTE_WIDTH + V::BYTE_WIDTH;
         self.mmap[marker_offset] = 0;
-    }
-
-    fn is_committed(mmap: &MmapMut, position: usize) -> bool {
-        let marker_offset = Self::slot_offset(position) + Id::BYTE_WIDTH + V::BYTE_WIDTH;
-        mmap[marker_offset] == COMMITTED
     }
 
     /// Atomically append one fully-formed, already-committed slot — id,
@@ -426,17 +437,40 @@ where
     /// torn id/value pair to a caller. A trailing partial slot is likewise
     /// never read (it isn't a slot at all — [`Self::slot_count`]).
     pub fn committed_pairs(&self) -> HashMap<Id, (usize, V)> {
+        Self::parse_committed(&self.mmap)
+    }
+
+    /// [`Self::committed_pairs`] of the slot file at `path`, read without
+    /// mapping it or opening it for writing, after the same header check
+    /// [`check_header`] makes: for a reader that must change nothing on
+    /// disk, such as `migrate_to_segments` reading its source (paged-records
+    /// design §11 step 2).
+    ///
+    /// # Errors
+    ///
+    /// [`DurabilityError::Io`] if `path` can't be read, else
+    /// [`DurabilityError::InvalidMagic`] or
+    /// [`DurabilityError::SchemaVersionMismatch`].
+    pub fn read_committed_pairs(path: &Path) -> Result<HashMap<Id, (usize, V)>, DurabilityError> {
+        let bytes = std::fs::read(path)?;
+        validate_header(&bytes)?;
+        Ok(Self::parse_committed(&bytes))
+    }
+
+    /// Every committed slot in `bytes` (a whole slot file, header
+    /// included), keyed by id; a later slot of the same id wins.
+    fn parse_committed(bytes: &[u8]) -> HashMap<Id, (usize, V)> {
         let id_width = Id::BYTE_WIDTH;
         let value_width = V::BYTE_WIDTH;
-        let slot_count = self.slot_count();
+        let slot_count = bytes.len().saturating_sub(HEADER_LEN) / Self::slot_width();
         let mut persisted = HashMap::with_capacity(slot_count);
         for position in 0..slot_count {
-            if !Self::is_committed(&self.mmap, position) {
+            let start = Self::slot_offset(position);
+            if bytes[start + id_width + value_width] != COMMITTED {
                 continue;
             }
-            let start = Self::slot_offset(position);
-            let id = Id::read_le(&self.mmap[start..start + id_width]);
-            let value = V::read_le(&self.mmap[start + id_width..start + id_width + value_width]);
+            let id = Id::read_le(&bytes[start..start + id_width]);
+            let value = V::read_le(&bytes[start + id_width..start + id_width + value_width]);
             persisted.insert(id, (position, value));
         }
         persisted

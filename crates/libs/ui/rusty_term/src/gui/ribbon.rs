@@ -7,6 +7,7 @@
 //! are the pack's logical px times the DPI scale, never the terminal zoom.
 
 use super::chrome::Chrome;
+use super::keymap::KeyHint;
 use super::paint::{Pixmap, Rect};
 use super::source::Link;
 use super::text::{UiText, Weight};
@@ -44,6 +45,8 @@ pub(crate) struct Ribbon {
     pub shell: Option<String>,
     /// The prefix is armed (F2).
     pub armed: bool,
+    /// A binding of the user's under way (mux C43, gui-design D117).
+    pub keys: Option<KeyHint>,
     /// How the window reaches its server: the dot and the first words
     /// (gui-design D62).
     pub link: Link,
@@ -51,42 +54,78 @@ pub(crate) struct Ribbon {
 
 /// One hint: its keys and what they do.
 struct Hint {
-    keys: &'static [&'static str],
-    label: &'static str,
+    keys: Vec<String>,
+    label: String,
     /// Lit while armed; `Esc` stays plain.
     lit: bool,
 }
 
-const fn hint(keys: &'static [&'static str], label: &'static str) -> Hint {
+fn hint(keys: &[&str], label: &str) -> Hint {
     Hint {
-        keys,
-        label,
+        keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+        label: label.to_owned(),
         lit: true,
     }
 }
 
-/// The hints at rest (F1), and while the prefix is armed (F2).
-const REST: [Hint; 5] = [
-    hint(&["Ctrl-]"], "then"),
-    hint(&["|"], "Split right"),
-    hint(&["-"], "Split down"),
-    hint(&["z"], "Zoom"),
-    hint(&["d"], "Detach"),
-];
-const ARMED: [Hint; 8] = [
-    hint(&["Ctrl-]"], "then"),
-    hint(&["h", "j", "k", "l"], "Move focus"),
-    hint(&["1-9"], "Jump"),
-    hint(&["|"], "Split right"),
-    hint(&["-"], "Split down"),
-    hint(&["z"], "Zoom"),
-    hint(&["d"], "Detach"),
+fn escape() -> Hint {
     Hint {
-        keys: &["Esc"],
-        label: "to cancel",
         lit: false,
-    },
-];
+        ..hint(&["Esc"], "to cancel")
+    }
+}
+
+/// The hints at rest (F1), and while the prefix is armed (F2).
+fn rest() -> Vec<Hint> {
+    vec![
+        hint(&["Ctrl-]"], "then"),
+        hint(&["|"], "Split right"),
+        hint(&["-"], "Split down"),
+        hint(&["z"], "Zoom"),
+        hint(&["d"], "Detach"),
+    ]
+}
+
+fn armed() -> Vec<Hint> {
+    vec![
+        hint(&["Ctrl-]"], "then"),
+        hint(&["h", "j", "k", "l"], "Move focus"),
+        hint(&["1-9"], "Jump"),
+        hint(&["|"], "Split right"),
+        hint(&["-"], "Split down"),
+        hint(&["z"], "Zoom"),
+        hint(&["d"], "Detach"),
+        escape(),
+    ]
+}
+
+/// The hints for a binding of the user's under way (gui-design D117): the
+/// keys typed so far, then each key that may come next with what it does
+/// (`…` where it goes on), then `Esc`.
+fn user_hints(keys: &KeyHint) -> Vec<Hint> {
+    let mut hints = Vec::new();
+    if !keys.pending.is_empty() {
+        hints.push(Hint {
+            keys: keys.pending.clone(),
+            label: "then".to_owned(),
+            lit: false,
+        });
+    }
+    for (key, label) in &keys.next {
+        hints.push(hint(&[key], label.as_deref().unwrap_or("…")));
+    }
+    hints.push(escape());
+    hints
+}
+
+/// The mode a binding of the user's is in, if not the root table.
+fn mode(ribbon: &Ribbon) -> Option<&str> {
+    ribbon
+        .keys
+        .as_ref()
+        .map(|k| k.table.as_str())
+        .filter(|t| *t != "root")
+}
 
 /// The ribbon's height in px at `scale`.
 pub(crate) fn height(scale: f32) -> usize {
@@ -163,7 +202,12 @@ fn left_texts(ribbon: &Ribbon) -> Vec<String> {
 
 fn hint_width(h: &Hint, s: f32, font: &UiText) -> f32 {
     let keys: f32 = h.keys.iter().map(|k| keycap_width(k, s, font)).sum();
-    keys + h.keys.len() as f32 * KEY_GAP * s + font.width(h.label, Weight::Regular, TEXT_PX * s)
+    keys + h.keys.len() as f32 * KEY_GAP * s + font.width(&h.label, Weight::Regular, TEXT_PX * s)
+}
+
+/// A chip's width in px for `label`: a keycap's frame around text.
+fn chip_width(label: &str, s: f32, font: &UiText) -> f32 {
+    font.width(label, Weight::Regular, TEXT_PX * s) + 2.0 * KEY_PAD * s
 }
 
 fn row_width(widths: impl Iterator<Item = f32>, gap: f32) -> f32 {
@@ -197,17 +241,27 @@ pub(crate) fn paint(
     );
     let mid = y + RULE * s + (HEIGHT - RULE) * s / 2.0;
     let base = mid + font.centre_drop(TEXT_PX * s);
-    let hints: &[Hint] = if ribbon.armed { &ARMED } else { &REST };
+    let hints: Vec<Hint> = match (&ribbon.keys, ribbon.armed) {
+        (Some(keys), _) => user_hints(keys),
+        (None, true) => armed(),
+        (None, false) => rest(),
+    };
+    let lit_on = ribbon.armed || ribbon.keys.is_some();
+    let chip = mode(ribbon).map(str::to_owned);
+    let chip_w = chip
+        .as_deref()
+        .map_or(0.0, |m| chip_width(m, s, font) + LEFT_GAP * s);
     let room = width - (PAD.0 + PAD.1) * s;
     let lead = (DOT + DOT) * s;
     let mut left = left_texts(ribbon);
     let left_w = |texts: &[String], font: &UiText| {
-        lead + row_width(
-            texts
-                .iter()
-                .map(|t| font.width(t, Weight::Regular, TEXT_PX * s)),
-            LEFT_GAP * s,
-        )
+        lead + chip_w
+            + row_width(
+                texts
+                    .iter()
+                    .map(|t| font.width(t, Weight::Regular, TEXT_PX * s)),
+                LEFT_GAP * s,
+            )
     };
     let mut shown = hints.len();
     let right_w = |n: usize, font: &UiText| {
@@ -242,19 +296,39 @@ pub(crate) fn paint(
     };
     out.fill(dot, DOT * s / 2.0, dot_ink);
     x += lead;
-    for t in &left {
+    for (i, t) in left.iter().enumerate() {
         x += out.text(font, t, Weight::Regular, TEXT_PX * s, x, base, c.muted) + LEFT_GAP * s;
+        if let (0, Some(mode)) = (i, &chip) {
+            let w = chip_width(mode, s, font);
+            let r = Rect {
+                x,
+                y: mid - KEY_H * s / 2.0,
+                w,
+                h: KEY_H * s,
+            };
+            out.border(r, KEY_R * s, BORDER * s, c.accent);
+            out.text(
+                font,
+                mode,
+                Weight::Regular,
+                TEXT_PX * s,
+                x + KEY_PAD * s,
+                base,
+                c.text,
+            );
+            x += w + LEFT_GAP * s;
+        }
     }
 
     let mut x = width - PAD.1 * s - right_w(shown, font);
     for h in &hints[..shown] {
-        let lit = ribbon.armed && h.lit;
+        let lit = lit_on && h.lit;
         let cap = if lit { Cap::Lit } else { Cap::Plain };
-        for k in h.keys {
+        for k in &h.keys {
             x += keycap(out, font, k, (x, mid), cap, (c, s)) + KEY_GAP * s;
         }
         let ink = if lit { c.text } else { c.muted };
-        x += out.text(font, h.label, Weight::Regular, TEXT_PX * s, x, base, ink) + RIGHT_GAP * s;
+        x += out.text(font, &h.label, Weight::Regular, TEXT_PX * s, x, base, ink) + RIGHT_GAP * s;
     }
 }
 
@@ -273,6 +347,7 @@ mod tests {
             detached: 0,
             shell: Some("zsh".into()),
             armed: false,
+            keys: None,
             link: Link::Up,
         }
     }
@@ -356,6 +431,78 @@ mod tests {
         let accent = |p: &Pixmap| p.pixels().iter().filter(|&&px| near(px)).count();
         assert_eq!(accent(&rest), 0);
         assert!(accent(&armed) > 0, "lit keycaps have accent borders");
+    }
+
+    fn under_way(table: &str, pending: &[&str]) -> KeyHint {
+        KeyHint {
+            table: table.into(),
+            pending: pending.iter().map(|k| (*k).into()).collect(),
+            next: vec![("c".into(), Some("New window".into())), ("g".into(), None)],
+        }
+    }
+
+    #[test]
+    fn a_binding_under_way_shows_its_next_keys_then_esc() {
+        let hints = user_hints(&under_way("root", &["ctrl+b"]));
+        let said: Vec<_> = hints
+            .iter()
+            .map(|h| (h.keys.clone(), h.label.as_str(), h.lit))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (vec!["ctrl+b".to_owned()], "then", false),
+                (vec!["c".to_owned()], "New window", true),
+                (vec!["g".to_owned()], "…", true),
+                (vec!["Esc".to_owned()], "to cancel", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_mode_gets_a_chip() {
+        let at = |table| {
+            mode(&Ribbon {
+                keys: Some(under_way(table, &[])),
+                ..ribbon()
+            })
+            .map(str::to_owned)
+        };
+        assert_eq!(at("root"), None);
+        assert_eq!(at("resize").as_deref(), Some("resize"));
+        assert_eq!(mode(&ribbon()), None);
+    }
+
+    #[test]
+    fn a_mode_lights_the_hints_and_draws_its_chip() {
+        let c = chrome();
+        let mut font = UiText::embedded().expect("the embedded faces parse");
+        let mut rest = Pixmap::new(1600, 34, c.frame);
+        paint(&mut rest, 0.0, &ribbon(), (&c, 1.0), &mut font);
+        let mut moded = Pixmap::new(1600, 34, c.frame);
+        let on = Ribbon {
+            keys: Some(under_way("resize", &[])),
+            ..ribbon()
+        };
+        paint(&mut moded, 0.0, &on, (&c, 1.0), &mut font);
+        let near = |px: u32| {
+            (0..3).all(|i| {
+                let (a, b) = ((px >> (8 * i)) & 0xFF, (c.accent >> (8 * i)) & 0xFF);
+                a.abs_diff(b) < 48
+            })
+        };
+        let accent = |p: &Pixmap, x: std::ops::Range<usize>| {
+            (0..34)
+                .flat_map(|y| x.clone().map(move |x| (x, y)))
+                .filter(|&(x, y)| near(p.pixels()[y * p.width + x]))
+                .count()
+        };
+        assert_eq!(accent(&rest, 0..800), 0);
+        assert!(
+            accent(&moded, 0..800) > 0,
+            "the chip sits in the left group"
+        );
+        assert!(accent(&moded, 800..1600) > 0, "the next keys are lit");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use rusty_json::Value;
 use rusty_mcp_proto::lifecycle::{self, DiscoverParams, InitializeParams, InitializeResult};
 use rusty_mcp_proto::notify::{self, CancelledParams, ProgressParams};
 use rusty_mcp_proto::rpc::params as decode_params;
-use rusty_mcp_proto::{completion, prompt, resource, subscribe, task, tool};
+use rusty_mcp_proto::{completion, prompt, resource, skill, subscribe, task, tool};
 use rusty_mcp_proto::{
     ClientCapabilities, DiscoverResult, ErrorCode, ErrorData, Implementation, Message,
     PromptsCapability, ProtocolVersion, RequestId, RequestMeta, ResourcesCapability,
@@ -490,6 +490,19 @@ impl Connection {
         }
     }
 
+    /// The extensions this server declares, or `None` for none.
+    fn extensions(&self) -> Option<Value> {
+        let s = &self.server;
+        let mut e = Value::object();
+        if s.has_task_tools() {
+            e.insert(task::EXTENSION_ID, Value::object());
+        }
+        if !s.skills.is_empty() {
+            e.insert(skill::EXTENSION_ID, Value::object());
+        }
+        e.as_object().is_some_and(|m| !m.is_empty()).then_some(e)
+    }
+
     pub(crate) fn capabilities(&self) -> ServerCapabilities {
         let s = &self.server;
         let kinds = s.changes.as_ref().map(|(_, k)| *k).unwrap_or_default();
@@ -506,11 +519,7 @@ impl Connection {
                 list_changed: flag(kinds.resources_list),
             }),
             completions: s.completer.is_some().then(Value::object),
-            extensions: s.has_task_tools().then(|| {
-                let mut e = Value::object();
-                e.insert(task::EXTENSION_ID, Value::object());
-                e
-            }),
+            extensions: self.extensions(),
             ..ServerCapabilities::default()
         }
     }
@@ -571,6 +580,8 @@ impl Connection {
             resource::method::READ => self.resources_read(id, params, token),
             completion::method::COMPLETE => self.complete(id, params, token),
             subscribe::method::LISTEN => self.listen(id, params, token),
+            skill::method::LIST => self.skills_list(params),
+            skill::method::GET => self.skills_get(params),
             task::method::GET => self.tasks_get(params),
             task::method::UPDATE => self.tasks_update(params),
             task::method::CANCEL => self.tasks_cancel(params),

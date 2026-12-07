@@ -37,6 +37,13 @@ providers and posts.
   intent gives it.
 - The reply protocol is one JSON object `{"posts": [...]}` with the fields
   of the host's `post` tool, strictly checked.
+- **Policies (#596, D36).** A round's jobs pass through a run `Policy`
+  after the rules above: `EventDriven` runs them all in schedule order,
+  `ValueDriven` runs only the jobs of the top N claims by the integer
+  value score (`orch_lens::value`), aged by rounds waited so none
+  starves, and never a claim worth 0. `round` drops any picked job that
+  was not scheduled, so a policy cannot bypass a rule. An optional shadow
+  policy's pick is reported, not run.
 
 ## Consequences
 
@@ -44,3 +51,29 @@ providers and posts.
 - Persisting runner state and reservations, the breaker (observe-only,
   #598 Q4), lessons (#599) and the `task_paused` host write wait for the
   shell and the #598 host changes.
+- The value score reads only the card and the runner's in-flight jobs; a
+  claim counts as unbuilt while `Card::current` is `None`, which is also
+  what a lens that cannot read the candidate sees. The in-flight term is 0
+  while `round` runs one job at a time. The shadow report carries job
+  keys only; per-claim values for weight tuning come with the shadow
+  records.
+- `lens run --policy`/`--shadow` take `event` or `value:<N>` (lel:596:policy-flags); one
+  instance of each lives for the run, so a value policy's aging is shared
+  by every lens and forgotten at exit, like the breaker's window. With a
+  shadow, each round saves a `ShadowRecord::v1` row (lel:596:shadow-record: what ran, what
+  the shadow picked, every card's value) before the lens state, and a
+  failed save ends the run. `lens shadow` reads them back as one JSON line
+  of divergence counts and value percentiles (lel:596:lens-shadow-report). Question records
+  come with "the board asks" (lel:596:question-records-slice-2).
+- The board asks (#596 slice 2). `orch_lens::ask::gap` reads one gap per open
+  claim from current-epoch scoring evidence, checked in a fixed order, first match
+  wins (lel:596:gap-detection). `asks` routes it to a lens that lists the gap,
+  follows the domain, did not author the claim, has done its blind pass and is not
+  busy on it, rotating gaps per lens and moving providers that already answered
+  that gap last (lel:596:gap-routing). An ask is an informed job in `Slot::Ask`,
+  offered only to a policy whose `asks()` is true, and `round` still drops any job
+  outside the offered set (lel:596:ask-slot). Each finished ask is saved as a
+  `QuestionRecord::v1` row in `questions.mmap` after the round, and a failed save
+  ends the run (lel:596:question-record). An ask is never repeated for the same
+  claim, epoch, gap and lens (lel:596:asks-scope). The rotation needs every lens,
+  so `View` carries the whole config beside the round's one-lens config.

@@ -75,3 +75,11 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
   features = ["rust_crypto", "use_pem"] }`, exactly as `agentgateway-auth` and `rusty_mcp_middleware`
   do. That adds no new package to the lock file. Changing the workspace entry is a dependency bump, so
   it is left alone here.
+- **Slice 4 split** (D298, [default]): 4a, the gateway/token end-to-end without the jail, lands now in the
+  test-only `crates/tools/lel_e2e` (tools layer, since the layer check forbids cross-family apps
+  dependencies); 4b adds the jailed toy agent and the egress check after #1412's egress (PR #2013) merges
+  and is the card's "Done when".
+- **Slice 4b** (2026-12-05): `lel_e2e`'s `jailed_agent` suite. The real `lel-jail` runs the toy agent
+  (the test binary again) with orch's token slot and `net` at the real gateway; CI's orch BBP acceptance
+  job runs it under `LEL_TEST_CGROUP`, where it can't skip. The suite's one `unsafe` block places fds
+  3 and 4 in `pre_exec` as the mux does, so the crate's `unsafe_code` lint is `deny`, not `forbid`.

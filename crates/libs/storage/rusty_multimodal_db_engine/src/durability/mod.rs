@@ -98,6 +98,45 @@ pub enum DurabilityError {
         body_len: usize,
         slot_width: usize,
     },
+    /// Paged-records phase 3 (design §8.3, §8.4): a sealed segment holds a
+    /// bad entry, or a read found bytes that are not the record the key
+    /// directory expected (a CRC, identity or `seq` mismatch). Remedy:
+    /// restore from backup (ADR-0065/0070). A read that returns this also
+    /// poisons the store.
+    #[error("corrupt segment {path} at offset {offset}: {cause}")]
+    Corrupt {
+        path: std::path::PathBuf,
+        offset: u64,
+        cause: String,
+    },
+    /// A truncate or `sync_data` failed, or an earlier read found
+    /// corruption, so the outcome of the write in flight is **unknown**:
+    /// its bytes may be intact and survive a reopen. The store refuses
+    /// writes until it is reopened; reads keep working (design §8.1).
+    #[error("store poisoned, outcome unknown; reopen the store: {cause}")]
+    Poisoned { cause: String },
+    /// `open_segments` found an old-layout (map) store at `path`; it must
+    /// be migrated first (`migrate_to_segments`, design §11).
+    #[error("{path} holds the map layout; migrate it before opening it as segments")]
+    NeedsMigration { path: std::path::PathBuf },
+    /// `open`/`open_portable` found a segment store at `path`; open it with
+    /// `open_segments` instead (design §7.2).
+    #[error("{path} holds the segment layout; open it with open_segments")]
+    LayoutMismatch { path: std::path::PathBuf },
+    /// A segment or hint whose magic, version, schema tag or store UUID is
+    /// not this store's (design §7.4).
+    #[error("foreign segment {path}: {cause}")]
+    ForeignSegment {
+        path: std::path::PathBuf,
+        cause: String,
+    },
+    /// Options out of range, such as `HeapOptions::segment_bytes`.
+    #[error("invalid options: {0}")]
+    InvalidOptions(String),
+    /// Another store, in this process or another, holds `<path>.lock`
+    /// (design §7.2).
+    #[error("{path} is locked by another open store")]
+    Locked { path: std::path::PathBuf },
 }
 
 /// `fsync` the directory holding `path`, so a rename or create just made

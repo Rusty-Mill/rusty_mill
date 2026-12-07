@@ -227,7 +227,7 @@ pub fn render(explorer: &Explorer, width: usize, height: usize) -> Vec<String> {
     // Shown whenever attributed marks are, beside a warning or pending status.
     let cue = explorer
         .attributed()
-        .then_some("marks: this block's changes since HEAD (launcher label, unverified)");
+        .then_some(rusty_mux_client::workspace::ATTRIBUTED_NOTE);
     let foot =
         usize::from(status.is_some()) + usize::from(stat.is_some()) + usize::from(cue.is_some());
     let room = height.saturating_sub(1 + foot);

@@ -19,7 +19,7 @@ use orch_bbp::bounded::output_within;
 use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileToken, JailFile, JailSpec};
-use orch_lens::builder::{self as lens_builder, Session};
+use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
@@ -31,6 +31,7 @@ use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::{prompt, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
+use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 const STEP_WAIT: Duration = Duration::from_secs(120);
@@ -44,8 +45,12 @@ const HOLDER_WAIT: Duration = Duration::from_secs(10);
 const VERDICT_WAIT: Duration = Duration::from_secs(30);
 /// How often the turn's wait looks at the mux and the clock.
 const TICK: Duration = Duration::from_millis(500);
+/// How long the dismiss waits for the mux to see the builder exit.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// System read roots, kept when they exist.
 const SYSTEM: [&str; 5] = ["/usr", "/bin", "/lib", "/lib64", "/etc"];
+/// The resolver config glibc reads; on systemd hosts a link into `/run`.
+const RESOLV_CONF: &str = "/etc/resolv.conf";
 /// The builder's memory cap, its cgroup's `memory.max` (D274).
 const MEMORY_MAX: u64 = 16 << 30;
 /// lel-jail's RLIMIT_AS: only a backstop (D274). V8 reserves far more
@@ -79,6 +84,13 @@ pub fn run(o: &Options) -> Result<String, String> {
                 o.claim
             )
         })?;
+    if seal::gated(&config, &card.domains) {
+        // The recompute's scratch lives under the state dir, which a fresh
+        // `--state` has not created yet (#2049 review).
+        std::fs::create_dir_all(&o.state).map_err(|e| format!("{}: {e}", o.state.display()))?;
+        let brief = seat.brief()?;
+        seal::admission(&seal_options(o), &config, &base, &brief)?;
+    }
     let limits = config.builders;
     let now = now_ms()?;
     let session = with_store(&o.state, |store| {
@@ -98,6 +110,18 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
+}
+
+/// The seal's view of the builder's flags: `task` is the real task.
+fn seal_options(o: &Options) -> seal::Options {
+    seal::Options {
+        bbp: o.bbp.clone(),
+        dir: o.dir.clone(),
+        task: o.task.clone(),
+        config: o.config.clone(),
+        repo: o.repo.clone(),
+        state: o.state.clone(),
+    }
 }
 
 /// Where one session's files live.
@@ -236,14 +260,35 @@ impl<'a> Live<'a> {
             fds: 2,
             hold: true,
             owner_only: true,
-            meta: Some([
-                AGENT.to_owned(),
-                "builder".to_owned(),
-                format!(
-                    "{}/{}/{}",
-                    self.o.task, self.session.claim.0, self.session.n
-                ),
-            ]),
+            meta: Some([AGENT.to_owned(), "builder".to_owned(), self.card_ref()]),
+        }
+    }
+
+    /// The card the builder block carries: `<task>/<claim>/<n>`.
+    fn card_ref(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.o.task, self.session.claim.0, self.session.n
+        )
+    }
+
+    /// Wait up to [`EXIT_WAIT`] for the mux to report `builder`'s program
+    /// exited, which the archive needs; the archive's refusal says why
+    /// when it never comes.
+    fn await_exit(&mut self, builder: &str) {
+        let Some(own) = self.own.as_mut().filter(|_| !self.exited) else {
+            return;
+        };
+        let until = Instant::now() + EXIT_WAIT;
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            match own.next_event(left) {
+                Ok(Some(line)) if exits(&line, Some(builder)) => {
+                    self.exited = true;
+                    return;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return,
+            }
         }
     }
 
@@ -536,21 +581,42 @@ impl Ports for Live<'_> {
         }
     }
 
+    fn let_go(&mut self) -> Result<(), String> {
+        self.holder.take().map_or(Ok(()), let_go)
+    }
+
+    /// Archives the builder block once the mux has seen its program exit,
+    /// then closes the viewer (card #1570, LEL D357).
+    fn archive(&mut self, end: &End) -> Result<(), String> {
+        let Some(builder) = self.blocks.first().cloned() else {
+            return Err("no builder block".into());
+        };
+        self.await_exit(&builder);
+        let card = self.card_ref();
+        let Some(own) = self.own.as_mut() else {
+            return Err("no owner connection".into());
+        };
+        let (label, why) = dismissal(end);
+        own.archive(&builder, &card, label, &why)
+            .map_err(|e| e.to_string())?;
+        for viewer in self.blocks.drain(..).skip(1) {
+            if let Err(e) = own.close(&viewer) {
+                eprintln!("rusty_orch builder: close viewer {viewer}: {e}");
+            }
+        }
+        Ok(())
+    }
+
     fn release(&mut self) -> Result<(), String> {
-        let mut errors = Vec::new();
-        if let Some(mut own) = self.own.take() {
-            for block in &self.blocks {
-                if let Err(e) = own.release(block) {
-                    errors.push(format!("release {block}: {e}"));
-                }
-            }
-            own.finish();
-        }
-        if let Some(holder) = self.holder.take() {
-            if let Err(e) = let_go(holder) {
-                errors.push(e);
-            }
-        }
+        let Some(mut own) = self.own.take() else {
+            return Ok(());
+        };
+        let errors: Vec<String> = self
+            .blocks
+            .drain(..)
+            .filter_map(|b| own.release(&b).err().map(|e| format!("release {b}: {e}")))
+            .collect();
+        own.finish();
         match errors.is_empty() {
             true => Ok(()),
             false => Err(errors.join("; ")),
@@ -559,6 +625,17 @@ impl Ports for Live<'_> {
 
     fn submit(&mut self) -> Result<Option<ArtId>, String> {
         self.post()
+    }
+}
+
+/// The archive record's label and why for a session that ended `end`
+/// (LEL D357): the end state, and the candidate when
+/// one was stored.
+fn dismissal(end: &End) -> (&'static str, String) {
+    match end {
+        End::Stored(candidate) => ("stored", format!("orch builder: candidate {}", candidate.0)),
+        End::Failed => ("failed", "orch builder: no candidate".into()),
+        End::Aborted => ("aborted", "orch builder: aborted".into()),
     }
 }
 
@@ -611,7 +688,9 @@ pub struct JailInputs<'a> {
 /// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
 /// roots; the system roots that exist, `~/.claude` and `extra` are read roots; the token slot only when orch minted one (D232, D233;
 /// none otherwise, as D187 had it); `sh` puts ACP on the agent's stdio and closes
-/// fd 4 so the agent's tools can't reach it. Its RLIMIT_AS is only a backstop:
+/// fd 4 so the agent's tools can't reach it. The resolver config's directory is
+/// read too when no root covers it (LEL `lel:1318:jail-reads-resolver-config`,
+/// [`resolver_root`]). Its RLIMIT_AS is only a backstop:
 /// the memory cap is the cgroup's `memory.max` (D274, [`cap_memory`]).
 pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut read: Vec<String> = SYSTEM
@@ -621,6 +700,8 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         .collect();
     read.push(i.home.join(".claude").display().to_string());
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
+    let resolv = std::fs::canonicalize(RESOLV_CONF).ok();
+    read.extend(resolver_root(resolv.as_deref(), &read));
     let worktree = i.worktree.display().to_string();
     let config = i.config.display().to_string();
     let mut env = i.env.clone();
@@ -640,6 +721,9 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         },
         env,
         token: i.token.clone(),
+        // Gateway-only egress waits for the model route (#1412 S4):
+        // without it the CLI couldn't reach its model.
+        net: None,
         program: "/bin/sh".into(),
         args: vec!["-c".into(), format!("exec {PROGRAM} <&4 >&4 4>&-")],
     }
@@ -707,6 +791,20 @@ impl Drop for ClaudeConfig {
             );
         }
     }
+}
+
+/// The read root name resolution needs (LEL
+/// `lel:1318:jail-reads-resolver-config`): the directory of the resolver
+/// config's real path `resolv` when no root in `read` covers it,
+/// else none. The directory, not the file: systemd-resolved replaces its
+/// stub by rename, and a Landlock rule on a file keeps the old inode.
+/// Without it the CLI can't resolve the API's host (`EAI_AGAIN`).
+pub fn resolver_root(resolv: Option<&Path>, read: &[String]) -> Option<String> {
+    let resolv = resolv?;
+    if read.iter().any(|r| resolv.starts_with(r)) {
+        return None;
+    }
+    resolv.parent().map(|d| d.display().to_string())
 }
 
 /// Cap `cgroup`'s real memory at `bytes` (D274): enable the memory
@@ -1020,6 +1118,24 @@ fn bbp(bin: &Path, args: &[&str], dir: &Path, path: &Path) -> Result<(), String>
 mod tests {
     use super::*;
 
+    /// The record says how the session ended and names a stored candidate,
+    /// within the mux's 256-byte, no-control-character limit.
+    #[test]
+    fn a_dismissal_names_the_end_and_the_candidate() {
+        assert_eq!(
+            dismissal(&End::Stored(ArtId(42))),
+            ("stored", "orch builder: candidate 42".to_owned())
+        );
+        assert_eq!(dismissal(&End::Failed).0, "failed");
+        for end in [End::Stored(ArtId(u64::MAX)), End::Failed, End::Aborted] {
+            let (label, why) = dismissal(&end);
+            assert!(
+                why.len() <= 256 && !why.chars().any(char::is_control),
+                "{label}"
+            );
+        }
+    }
+
     fn sh(dir: &Path, script: &str) {
         let ok = StdCommand::new("sh")
             .args(["-c", script])
@@ -1282,6 +1398,26 @@ mod tests {
             "kept"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_resolver_dir_is_read_only_when_no_root_covers_it() {
+        let read = vec!["/usr".to_owned(), "/etc".to_owned()];
+        let stub = Path::new("/run/systemd/resolve/stub-resolv.conf");
+        assert_eq!(
+            resolver_root(Some(stub), &read),
+            Some("/run/systemd/resolve".to_owned()),
+            "the systemd stub's directory, not all of /run"
+        );
+        let plain = Path::new("/etc/resolv.conf");
+        assert_eq!(resolver_root(Some(plain), &read), None, "/etc already read");
+        // A path that only shares a prefix string is not covered.
+        let near = Path::new("/etcetera/resolv.conf");
+        assert_eq!(
+            resolver_root(Some(near), &read),
+            Some("/etcetera".to_owned())
+        );
+        assert_eq!(resolver_root(None, &read), None, "no resolv.conf: nothing");
     }
 
     #[test]

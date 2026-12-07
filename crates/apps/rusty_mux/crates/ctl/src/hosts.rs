@@ -14,105 +14,40 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use rusty_json::Value;
-use rusty_mux_script::Problem;
+use rusty_mux_client::reach::{self, Files, Kind, Refused};
+pub(crate) use rusty_mux_client::reach::{Known, Reached, default_path, load, load_declared};
 use rusty_mux_script::hosts::{self, Address, Declared, Host};
 
 use crate::cli::HostsCommand;
 use crate::{Env, Exit, Stop};
 
-/// How long `--host` waits for one socket address to connect.
-pub(crate) const SOCKET_PATIENCE: Duration = Duration::from_secs(2);
+/// The files `env` names, for the shared resolver.
+fn files(env: &Env) -> Files<'_> {
+    Files {
+        hosts: env.hosts.as_deref(),
+        config: env.config.as_deref(),
+        ssh: env.ssh.as_deref(),
+    }
+}
+
+/// The socket of the first of host `name`'s addresses that connects (see
+/// [`reach::resolve`]); the error carries the exit code.
+pub(crate) fn resolve(name: &str, env: &Env, stop: &Stop) -> Result<Reached, (Exit, String)> {
+    reach::resolve(name, &files(env), stop).map_err(|Refused { kind, reason }| {
+        let exit = match kind {
+            Kind::Usage => Exit::Usage,
+            Kind::Failed => Exit::Failed,
+            Kind::Unreachable => Exit::Unreachable,
+        };
+        (exit, reason)
+    })
+}
 
 /// How often `events --follow` and `watch` look at the hosts file.
 pub(crate) const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// The kind `events --follow` and `watch` print when the hosts change.
 pub(crate) const CHANGED: &str = "hosts-changed";
-
-/// How long `--host` waits for one ssh address's forward to come up: a
-/// login with a key or an agent, never a prompt (term pack D178).
-#[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) const SSH_PATIENCE: Duration = Duration::from_secs(10);
-
-/// Why an `ssh` address is skipped where ctl cannot reach one.
-#[cfg_attr(unix, allow(dead_code))]
-const NO_SSH: &str = "ssh addresses need Unix";
-
-/// The address of a host that answered: the socket to use and, for an ssh
-/// address, the forward that reaches it, which must live while the socket
-/// is used. Dropping it stops the forward.
-pub(crate) struct Reached {
-    pub(crate) socket: PathBuf,
-    #[cfg(unix)]
-    _forward: Option<rusty_mux_client::ssh::Forward>,
-    #[cfg(unix)]
-    _relay: Option<rusty_mux_client::tls::Relay>,
-}
-
-impl Reached {
-    /// A socket on this machine.
-    pub(crate) fn local(socket: PathBuf) -> Self {
-        Self {
-            socket,
-            #[cfg(unix)]
-            _forward: None,
-            #[cfg(unix)]
-            _relay: None,
-        }
-    }
-}
-
-/// The hosts file, as [`hosts::hosts_path`] finds it.
-pub(crate) fn default_path() -> Option<PathBuf> {
-    hosts::hosts_path(|name| std::env::var_os(name))
-}
-
-/// The hosts at `path`; none when the file does not exist. The error names
-/// the file and lists every problem, one per line.
-pub(crate) fn load(path: &Path) -> Result<Vec<Host>, String> {
-    match read(path)? {
-        None => Ok(Vec::new()),
-        Some(text) => hosts::parse_hosts(&text).map_err(|p| named(path, &p)),
-    }
-}
-
-/// The hosts the config at `path` declares; none without a config file.
-/// Only `hosts` and `home` are checked, so an unrelated typo in the config
-/// never stops `--host`.
-pub(crate) fn load_declared(path: Option<&Path>) -> Result<Declared, String> {
-    let Some(path) = path else {
-        return Ok(Declared::default());
-    };
-    match read(path)? {
-        None => Ok(Declared::default()),
-        Some(text) => rusty_mux_script::parse_declared(&text).map_err(|p| named(path, &p)),
-    }
-}
-
-/// The text at `path`; `None` when there is no file.
-fn read(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-/// Every problem, one per line, each naming the file.
-fn named(path: &Path, problems: &[Problem]) -> String {
-    let lines: Vec<String> = problems
-        .iter()
-        .map(|p| format!("{}: {p}", path.display()))
-        .collect();
-    lines.join("\n")
-}
-
-/// Every host ctl knows: the config's, then the hosts file's.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Known {
-    pub(crate) declared: Declared,
-    pub(crate) saved: Vec<Host>,
-}
 
 /// One host as `hosts list` shows it.
 struct Entry<'a> {
@@ -125,54 +60,33 @@ struct Entry<'a> {
     home: bool,
 }
 
-impl Known {
-    /// The hosts of the files at `hosts` and `config`; a missing file has
-    /// none.
-    pub(crate) fn load(hosts: Option<&Path>, config: Option<&Path>) -> Result<Self, String> {
-        let declared = load_declared(config)?;
-        let saved = match hosts {
-            Some(path) => load(path)?,
-            None => Vec::new(),
-        };
-        Ok(Self { declared, saved })
-    }
+/// Declared hosts, then saved ones, each marked.
+fn entries(known: &Known) -> Vec<Entry<'_>> {
+    let home = known.declared.home.as_deref();
+    let declared = known.declared.hosts.iter().map(|host| (host, true, false));
+    let saved = known
+        .saved
+        .iter()
+        .map(|host| (host, false, known.declared.host(&host.name).is_some()));
+    declared
+        .chain(saved)
+        .map(|(host, config, shadowed)| Entry {
+            host,
+            config,
+            shadowed,
+            home: !shadowed && home == Some(host.name.as_str()),
+        })
+        .collect()
+}
 
-    /// The host `--host name` uses: the declared one, else the saved one.
-    pub(crate) fn find(&self, name: &str) -> Option<&Host> {
-        self.declared
-            .host(name)
-            .or_else(|| self.saved.iter().find(|h| h.name == name))
-    }
-
-    /// Declared hosts, then saved ones, each marked.
-    fn entries(&self) -> Vec<Entry<'_>> {
-        let home = self.declared.home.as_deref();
-        let declared = self.declared.hosts.iter().map(|host| (host, true, false));
-        let saved = self
-            .saved
-            .iter()
-            .map(|host| (host, false, self.declared.host(&host.name).is_some()));
-        declared
-            .chain(saved)
-            .map(|(host, config, shadowed)| Entry {
-                host,
-                config,
-                shadowed,
-                home: !shadowed && home == Some(host.name.as_str()),
-            })
-            .collect()
-    }
-
-    /// What `--host` can reach, and the home: what `hosts-changed` watches.
-    fn view(&self) -> (Vec<Host>, Option<String>) {
-        let hosts = self
-            .entries()
-            .into_iter()
-            .filter(|e| !e.shadowed)
-            .map(|e| e.host.clone())
-            .collect();
-        (hosts, self.declared.home.clone())
-    }
+/// What `--host` can reach, and the home: what `hosts-changed` watches.
+fn view(known: &Known) -> (Vec<Host>, Option<String>) {
+    let hosts = entries(known)
+        .into_iter()
+        .filter(|e| !e.shadowed)
+        .map(|e| e.host.clone())
+        .collect();
+    (hosts, known.declared.home.clone())
 }
 
 /// Why `config check` refuses `declared`'s home, if it does: it must name
@@ -363,7 +277,7 @@ fn first_use(_: &str, _: &mut dyn Write) -> Result<Address, String> {
 /// hides `(saved, hidden by config)`; or the hosts as a JSON array, each
 /// with its `source` and, when true, `home` and `shadowed`.
 fn listing(known: &Known, json: bool) -> String {
-    let entries = known.entries();
+    let entries = entries(known);
     if json {
         let all: Vec<Value> = entries.iter().map(entry_value).collect();
         return Value::from(all).to_json_string();
@@ -405,181 +319,6 @@ fn entry_value(entry: &Entry<'_>) -> Value {
     value
 }
 
-/// The socket of the first of host `name`'s addresses that connects, each
-/// given [`SOCKET_PATIENCE`] within `stop`. An unknown host is a usage
-/// error, a bad hosts file a failure, and no address connecting leaves the
-/// host unreachable, with each address's reason.
-#[cfg(any(unix, windows))]
-pub(crate) fn resolve(name: &str, env: &Env, stop: &Stop) -> Result<Reached, (Exit, String)> {
-    let files: Vec<String> = [&env.config, &env.hosts]
-        .into_iter()
-        .flatten()
-        .map(|p| p.display().to_string())
-        .collect();
-    if files.is_empty() {
-        return Err((
-            Exit::Usage,
-            "--host needs a hosts file: set XDG_CONFIG_HOME or HOME".to_owned(),
-        ));
-    }
-    let known =
-        Known::load(env.hosts.as_deref(), env.config.as_deref()).map_err(|e| (Exit::Failed, e))?;
-    let host = known.find(name).ok_or_else(|| {
-        (
-            Exit::Usage,
-            format!("no host `{name}` in {}", files.join(" or ")),
-        )
-    })?;
-    let mut reasons = Vec::new();
-    for address in &host.addresses {
-        match reach(name, address, env, stop) {
-            Ok(reached) => return Ok(reached),
-            // A changed certificate is no reason to try the next address:
-            // that would hide an interception behind a working fallback.
-            Err(Refusal::Pinned(why)) => {
-                return Err((Exit::Failed, format!("host `{name}`: {why}")));
-            }
-            Err(Refusal::Other(reason)) => {
-                reasons.push(format!("  {}: {reason}", address.describe()));
-            }
-        }
-    }
-    Err((
-        Exit::Unreachable,
-        format!("host `{name}`: no address answered\n{}", reasons.join("\n")),
-    ))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn resolve(_: &str, _: &Env, _: &Stop) -> Result<Reached, (Exit, String)> {
-    Err((
-        Exit::Unreachable,
-        "rusty-mux-ctl needs Unix sockets".to_owned(),
-    ))
-}
-
-/// The socket `address` reaches: a local one once a connection to it
-/// succeeds, an ssh one once its forward is up.
-#[cfg(any(unix, windows))]
-fn reach(name: &str, address: &Address, env: &Env, stop: &Stop) -> Result<Reached, Refusal> {
-    match address {
-        Address::Tls { addr, pin } => relay(name, addr, pin, env),
-        Address::Socket { socket } => Ok(probe(PathBuf::from(socket), stop).map(Reached::local)?),
-        Address::Ssh { dest, socket, .. } => Ok(forward(dest, Path::new(socket), env, stop)?),
-    }
-}
-
-/// Why an address was not reached.
-#[cfg(any(unix, windows))]
-enum Refusal {
-    /// The server's certificate is not the pinned one: no other address.
-    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix relay pins
-    Pinned(String),
-    /// Not reachable: the next address may be.
-    Other(String),
-}
-
-#[cfg(any(unix, windows))]
-impl From<&str> for Refusal {
-    fn from(why: &str) -> Self {
-        Self::Other(why.to_owned())
-    }
-}
-
-#[cfg(any(unix, windows))]
-impl From<String> for Refusal {
-    fn from(why: String) -> Self {
-        Self::Other(why)
-    }
-}
-
-/// `socket`, once a connection to it succeeds within [`SOCKET_PATIENCE`].
-#[cfg(any(unix, windows))]
-fn probe(socket: PathBuf, stop: &Stop) -> Result<PathBuf, String> {
-    let within = stop.sooner(Instant::now() + SOCKET_PATIENCE);
-    match crate::conn::connect(&socket, &within) {
-        Ok(_probe) => Ok(socket),
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => Err("no answer within 2 s".into()),
-        Err(e) => Err(crate::unreachable(&socket, &e)),
-    }
-}
-
-/// `remote` on `dest`, through an OpenSSH forward (`$RUSTY_MUX_SSH`, else
-/// `ssh`) that logs in without asking, once it is up within
-/// [`SSH_PATIENCE`] and `stop`'s deadline. The connection itself is not
-/// probed: the first one through the forward is the call's.
-#[cfg(unix)]
-fn forward(dest: &str, remote: &Path, env: &Env, stop: &Stop) -> Result<Reached, String> {
-    use rusty_mux_client::ssh::{Forward, Login};
-
-    let program = env.ssh.clone().unwrap_or_else(|| "ssh".into());
-    let mut forward = Forward::start(&program, dest, remote, Login::Batch)?;
-    let patience = stop
-        .left()
-        .map_or(SSH_PATIENCE, |left| left.min(SSH_PATIENCE));
-    forward.wait_ready(patience, || stop.is_cancelled())?;
-    Ok(Reached {
-        socket: forward.socket().to_path_buf(),
-        _forward: Some(forward),
-        _relay: None,
-    })
-}
-
-/// The relay to the TLS listener at `addr`, once its certificate is the
-/// pinned one. The token is the file `tokens/NAME` next to the hosts file,
-/// readable by its owner alone; it is never in the hosts file.
-#[cfg(unix)]
-fn relay(name: &str, addr: &str, pin: &str, env: &Env) -> Result<Reached, Refusal> {
-    use rusty_mux_client::tls::{Relay, StartError, TOKEN_LEN, unhex};
-
-    let pin = unhex::<32>(pin).ok_or("the pin is not 64 hex digits")?;
-    let file = env
-        .hosts
-        .as_deref()
-        .and_then(Path::parent)
-        .ok_or("no hosts file: set XDG_CONFIG_HOME or HOME")?
-        .join("tokens")
-        .join(name);
-    let token = unhex::<TOKEN_LEN>(&read_token(&file)?)
-        .ok_or_else(|| format!("{}: not 64 hex digits", file.display()))?;
-    let relay = Relay::start(addr, pin, token).map_err(|e| match e {
-        StartError::Changed(why) => Refusal::Pinned(why),
-        StartError::Failed(why) => Refusal::Other(why),
-    })?;
-    Ok(Reached {
-        socket: relay.socket().to_path_buf(),
-        _forward: None,
-        _relay: Some(relay),
-    })
-}
-
-/// The token file's text, refused unless it is a regular file that only
-/// its owner can read (as the server's key and token files are).
-#[cfg(unix)]
-fn read_token(file: &Path) -> Result<String, String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let shown = file.display();
-    let meta = std::fs::metadata(file)
-        .map_err(|e| format!("{shown}: {e} (put the host's token there, mode 0600)"))?;
-    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
-        return Err(format!(
-            "{shown}: must be a regular file only its owner can access (chmod 600)"
-        ));
-    }
-    std::fs::read_to_string(file).map_err(|e| format!("{shown}: {e}"))
-}
-
-#[cfg(not(unix))]
-fn relay(_: &str, _: &str, _: &str, _: &Env) -> Result<Reached, Refusal> {
-    Err(Refusal::Other("TLS hosts need Unix".to_owned()))
-}
-
-#[cfg(windows)]
-fn forward(_: &str, _: &Path, _: &Env, _: &Stop) -> Result<Reached, String> {
-    Err(NO_SSH.to_owned())
-}
-
 /// Watches the hosts file and the config for `events --follow` and
 /// `watch`: the hosts `--host` can reach and the home are read at the
 /// start, then at most every [`CHECK_EVERY`], parsed again only when a
@@ -612,7 +351,7 @@ impl Tracker {
     pub(crate) fn new(hosts: Option<PathBuf>, config: Option<PathBuf>) -> Self {
         let stamps = stamps(&hosts, &config);
         let (view, broken) = match Known::load(hosts.as_deref(), config.as_deref()) {
-            Ok(known) => (known.view(), None),
+            Ok(known) => (view(&known), None),
             Err(reason) => ((Vec::new(), None), Some(reason)),
         };
         Self {
@@ -644,7 +383,7 @@ impl Tracker {
         match Known::load(self.hosts.as_deref(), self.config.as_deref()) {
             Ok(known) => {
                 self.warned = false;
-                let view = known.view();
+                let view = view(&known);
                 match view == self.view {
                     true => Change::None,
                     false => {
@@ -686,6 +425,29 @@ pub(crate) fn changed_line(json: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn declared_hosts_take_the_overlay_over_the_file() {
+        let dir = std::env::temp_dir().join(format!("rusty-mux-declared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        std::fs::write(&file, r#"{"home":"a"}"#).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("a")
+        );
+        std::fs::write(dir.join("overlay.json"), r#"{"home":"b"}"#).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("b")
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            load_declared(Some(&file)).unwrap().home.as_deref(),
+            Some("b")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -783,27 +545,6 @@ mod tests {
         tracker.next = Instant::now();
         assert_eq!(tracker.check(), Change::Changed, "fixed");
         let _gone = std::fs::remove_dir_all(dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_token_file_others_can_read_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir =
-            std::env::temp_dir().join(format!("rusty-mux-ctl-token-file-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let file = dir.join("box");
-        std::fs::write(&file, "ab\n").expect("token");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
-        assert!(read_token(&file).unwrap_err().contains("only its owner"));
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
-        assert_eq!(read_token(&file).as_deref(), Ok("ab\n"));
-        assert!(
-            read_token(&dir.join("none"))
-                .unwrap_err()
-                .contains("mode 0600")
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

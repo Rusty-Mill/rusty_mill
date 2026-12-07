@@ -42,6 +42,11 @@ pub struct JailFile {
     /// `Launch` or in this file.
     #[rusty_serde(default)]
     pub token: Option<FileToken>,
+    /// Gateway-only egress (#1412). With it, the agent's only
+    /// network is a loopback whose one open port leads to the gateway;
+    /// without it, v0's IPv4/IPv6 egress (D107) until the model route lands.
+    #[rusty_serde(default)]
+    pub net: Option<FileNet>,
     /// The program to exec (looked up on the environment's `PATH`).
     pub program: String,
     /// Its arguments.
@@ -74,6 +79,25 @@ pub struct FileToken {
     pub var: String,
 }
 
+/// The `net` object of `jail.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[rusty_serde(deny_unknown_fields)]
+pub struct FileNet {
+    /// The gateway, as a literal `ip:port`: no name to resolve.
+    pub gateway: String,
+    /// The port the agent reaches it on, at `127.0.0.1` inside the jail.
+    pub listen: u16,
+}
+
+/// Gateway-only egress, validated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Net {
+    /// Where the launcher's forwarder connects, outside the jail.
+    pub gateway: std::net::SocketAddr,
+    /// The jail's loopback port it accepts on.
+    pub listen: u16,
+}
+
 /// A token the launcher reads and hands over in one variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
@@ -94,12 +118,28 @@ pub struct Resolved {
     pub handle: PathBuf,
 }
 
-/// The handles [`JailSpec::resolve`] produced, in the sandbox's order.
+/// A root or the cwd as the jail's mount namespace shows it (#1412): the
+/// object pinned through `handle`, mounted at `real`, which is where it was
+/// when checked. `asked` is the name the spec gave it; where that differs,
+/// the namespace links it to `real`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bind {
+    /// The path as `jail.json` spelled it.
+    pub asked: PathBuf,
+    /// Where it resolved to when checked.
+    pub real: PathBuf,
+    /// The pinned object.
+    pub handle: PathBuf,
+}
+
+/// The handles [`JailSpec::resolve`] produced, in the sandbox's order, and
+/// what the mount namespace binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Handles {
     read: Vec<PathBuf>,
     write: Vec<PathBuf>,
-    cwd: PathBuf,
+    binds: Vec<Bind>,
+    cwd: Bind,
 }
 
 /// A validated jail spec.
@@ -109,7 +149,11 @@ pub struct JailSpec {
     status: PathBuf,
     sandbox: SandboxSpec,
     handles: Option<Handles>,
+    /// The cwd's handle inside the namespace, once [`JailSpec::with_cwd`]
+    /// set it.
+    cwd: Option<PathBuf>,
     token: Option<Token>,
+    net: Option<Net>,
     program: OsString,
     args: Vec<OsString>,
 }
@@ -161,12 +205,15 @@ impl JailSpec {
         )
         .map_err(|e| format!("sandbox: {e}"))?;
         let token = file.token.map(|t| token(&sandbox, t)).transpose()?;
+        let net = file.net.map(net).transpose()?;
         Ok(Self {
             cgroup,
             status,
             sandbox,
             handles: None,
+            cwd: None,
             token,
+            net,
             program: file.program.into(),
             args: file.args.into_iter().map(Into::into).collect(),
         })
@@ -197,12 +244,40 @@ impl JailSpec {
         &self,
         real: impl Fn(&Path) -> Result<Resolved, String>,
     ) -> Result<Self, String> {
-        let all = |roots: &[PathBuf]| roots.iter().map(|r| real(r)).collect::<Result<Vec<_>, _>>();
+        self.resolve_roots(&real, &real)
+    }
+
+    /// [`Self::resolve`], resolving read roots with `read` and everything
+    /// else (write roots, `cwd`, the token) with `real`.
+    ///
+    /// # Errors
+    /// As [`Self::resolve`].
+    pub fn resolve_roots(
+        &self,
+        real: impl Fn(&Path) -> Result<Resolved, String>,
+        read: impl Fn(&Path) -> Result<Resolved, String>,
+    ) -> Result<Self, String> {
+        let all = |roots: &[PathBuf], f: &dyn Fn(&Path) -> Result<Resolved, String>| {
+            roots.iter().map(|r| f(r)).collect::<Result<Vec<_>, _>>()
+        };
         let (read, write, cwd) = (
-            all(self.sandbox.read_roots())?,
-            all(self.sandbox.write_roots())?,
+            all(self.sandbox.read_roots(), &read)?,
+            all(self.sandbox.write_roots(), &real)?,
             real(self.sandbox.cwd())?,
         );
+        let binds = bind_all(&[
+            (self.sandbox.read_roots(), read.as_slice()),
+            (self.sandbox.write_roots(), write.as_slice()),
+            (
+                std::slice::from_ref(self.sandbox.cwd()),
+                std::slice::from_ref(&cwd),
+            ),
+        ]);
+        let cwd_bind = Bind {
+            asked: self.sandbox.cwd().clone(),
+            real: cwd.real.clone(),
+            handle: cwd.handle.clone(),
+        };
         let reals = |r: &[Resolved]| r.iter().map(|r| r.real.clone()).collect::<Vec<_>>();
         let handles = |r: &[Resolved]| r.iter().map(|r| r.handle.clone()).collect::<Vec<_>>();
         let sandbox = SandboxSpec::new(
@@ -223,11 +298,49 @@ impl JailSpec {
             handles: Some(Handles {
                 read: handles(&read),
                 write: handles(&write),
-                cwd: cwd.handle,
+                binds,
+                cwd: cwd_bind,
             }),
             token,
             ..self.clone()
         })
+    }
+
+    /// What the mount namespace binds: every root and the cwd, empty
+    /// before [`JailSpec::resolve`].
+    #[must_use]
+    pub fn binds(&self) -> &[Bind] {
+        self.handles.as_ref().map_or(&[], |h| &h.binds)
+    }
+
+    /// The cwd as pinned, `None` before [`JailSpec::resolve`].
+    #[must_use]
+    pub fn cwd_pin(&self) -> Option<&Bind> {
+        self.handles.as_ref().map(|h| &h.cwd)
+    }
+
+    /// The same spec with the agent's cwd entered through `cwd`, a handle
+    /// to the pinned directory opened inside the namespace, rather than by
+    /// its name, which a rename on the host could move.
+    #[must_use]
+    pub fn with_cwd(self, cwd: PathBuf) -> Self {
+        Self {
+            cwd: Some(cwd),
+            ..self
+        }
+    }
+
+    /// The same spec with setup errors going to `status`, a name for the
+    /// status file that still reaches it once the namespace hides its path.
+    #[must_use]
+    pub fn with_status(self, status: PathBuf) -> Self {
+        Self { status, ..self }
+    }
+
+    /// Gateway-only egress, if the spec asks for it.
+    #[must_use]
+    pub fn net(&self) -> Option<Net> {
+        self.net
     }
 
     /// The token reference, if the session has one.
@@ -246,17 +359,21 @@ impl JailSpec {
         if let (Some(token), Some(value)) = (&self.token, token_value) {
             env.push((token.var.clone(), value));
         }
-        let (read, write, cwd) = match &self.handles {
-            Some(h) => (h.read.clone(), h.write.clone(), h.cwd.clone()),
+        // The cwd goes by the handle `with_cwd` gave, opened inside the
+        // namespace, so `getcwd` names it there; else by name.
+        let (read, write) = match &self.handles {
+            Some(h) => (h.read.clone(), h.write.clone()),
             None => (
                 self.sandbox.read_roots().to_vec(),
                 self.sandbox.write_roots().to_vec(),
-                self.sandbox.cwd().clone(),
             ),
         };
         HelperRequest {
             status: self.status.clone(),
-            cwd,
+            cwd: self
+                .cwd
+                .clone()
+                .unwrap_or_else(|| self.sandbox.cwd().clone()),
             cpu_secs: limits.cpu().as_secs(),
             memory_bytes: limits.memory_bytes(),
             file_bytes: limits.file_bytes(),
@@ -270,6 +387,33 @@ impl JailSpec {
             args: self.args.clone(),
         }
     }
+}
+
+/// Pairs each asked path with what it resolved to.
+fn bind_all(groups: &[(&[PathBuf], &[Resolved])]) -> Vec<Bind> {
+    groups
+        .iter()
+        .flat_map(|(asked, resolved)| asked.iter().zip(resolved.iter()))
+        .map(|(asked, r)| Bind {
+            asked: asked.clone(),
+            real: r.real.clone(),
+            handle: r.handle.clone(),
+        })
+        .collect()
+}
+
+fn net(raw: FileNet) -> Result<Net, String> {
+    let gateway = raw
+        .gateway
+        .parse::<std::net::SocketAddr>()
+        .map_err(|_| format!("net.gateway: {:?} is not a literal ip:port", raw.gateway))?;
+    if gateway.port() == 0 || raw.listen == 0 {
+        return Err("net: a port of 0".into());
+    }
+    Ok(Net {
+        gateway,
+        listen: raw.listen,
+    })
 }
 
 fn paths(field: &str, raw: &[String]) -> Result<Vec<PathBuf>, String> {
@@ -382,6 +526,40 @@ mod tests {
     }
 
     #[test]
+    fn net_takes_a_literal_gateway_and_nonzero_ports_only() {
+        let at = r#""program""#;
+        let ok = with(
+            at,
+            r#""net": {"gateway": "10.0.0.2:8443", "listen": 9000}, "program""#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.net(),
+            Some(Net {
+                gateway: "10.0.0.2:8443".parse().unwrap(),
+                listen: 9000
+            })
+        );
+        assert_eq!(JailSpec::parse(&good()).unwrap().net(), None, "optional");
+        for (bad, field) in [
+            (
+                r#"{"gateway": "gw.lan:8443", "listen": 9000}"#,
+                "net.gateway",
+            ),
+            (r#"{"gateway": "10.0.0.2", "listen": 9000}"#, "net.gateway"),
+            (r#"{"gateway": "10.0.0.2:0", "listen": 9000}"#, "port of 0"),
+            (r#"{"gateway": "10.0.0.2:8443", "listen": 0}"#, "port of 0"),
+            (
+                r#"{"gateway": "10.0.0.2:8443", "listen": 9000, "internet": true}"#,
+                "internet",
+            ),
+        ] {
+            let err = with(at, &format!(r#""net": {bad}, "program""#)).unwrap_err();
+            assert!(err.contains(field), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn an_unknown_field_is_refused() {
         let err = with(r#""program""#, r#""sockets": "internet", "program""#).unwrap_err();
         assert!(err.contains("jail.json"), "{err}");
@@ -475,7 +653,7 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_is_given_the_handles_not_the_names() {
+    fn the_helper_is_given_the_handles_and_the_namespace_every_bind() {
         let spec = JailSpec::parse(&good()).unwrap();
         let n = std::cell::Cell::new(10);
         let pinned = spec
@@ -491,8 +669,32 @@ mod tests {
         let fd = |n: u32| PathBuf::from(format!("/proc/self/fd/{n}"));
         assert_eq!(req.read, [fd(11), fd(12)]);
         assert_eq!(req.write, [fd(13)]);
-        assert_eq!(req.cwd, fd(14));
+        assert_eq!(req.cwd, Path::new("/srv/wt/c"), "the bind's name");
         assert_eq!(pinned.token().unwrap().file, fd(15));
+        let binds: Vec<_> = pinned
+            .binds()
+            .iter()
+            .map(|b| (b.asked.as_path(), b.handle.clone()))
+            .collect();
+        assert_eq!(
+            binds,
+            [
+                (Path::new("/usr"), fd(11)),
+                (Path::new("/lib"), fd(12)),
+                (Path::new("/srv/wt/c"), fd(13)),
+                (Path::new("/srv/wt/c"), fd(14)),
+            ]
+        );
+        assert!(spec.binds().is_empty(), "nothing to bind before resolve");
+        let moved = pinned.with_status(fd(16));
+        assert_eq!(moved.helper_request(None).status, fd(16));
+        assert_eq!(moved.cwd_pin().map(|b| b.handle.clone()), Some(fd(14)));
+        let entered = moved.with_cwd(fd(17));
+        assert_eq!(
+            entered.helper_request(None).cwd,
+            fd(17),
+            "the handle once given"
+        );
     }
 
     #[test]

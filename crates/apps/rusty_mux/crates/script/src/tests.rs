@@ -457,3 +457,70 @@ fn bad_declared_hosts_are_reported() {
     assert!(parse_declared("[]").is_err());
     assert!(parse_declared("not json").is_err());
 }
+
+#[test]
+fn bindings_name_tables_modes_and_client_actions() {
+    let config = parse(
+        r#"{"binds": [
+          {"keys": "ctrl+r", "action": "table:resize"},
+          {"keys": "h", "table": "resize", "keep": true, "action": "client:focus-left"},
+          {"keys": "esc", "table": "resize", "action": "table:"}
+        ]}"#,
+    )
+    .expect("valid");
+    assert_eq!(config.binds[0].table, "root");
+    assert!(!config.binds[0].keep);
+    assert_eq!(config.binds[1].table, "resize");
+    assert!(config.binds[1].keep);
+}
+
+#[test]
+fn bad_tables_overlaps_and_client_actions_are_problems() {
+    let text = r#"{"binds": [
+      {"keys": "ctrl+b", "action": "table:t"},
+      {"keys": "ctrl+b>c", "action": "client:close"},
+      {"keys": "ctrl+b>c", "table": "t", "action": "client:close"},
+      {"keys": "x", "table": "t", "action": "client:nope"},
+      {"keys": "y", "table": "a b", "action": "table:"},
+      {"keys": "z", "action": "client:close", "args": {"a": "b"}},
+      {"keys": "Ctrl+B>x", "action": "client:close"},
+      {"keys": "return", "action": "client:close"},
+      {"keys": "Enter", "action": "client:close"}
+    ]}"#;
+    assert_eq!(
+        problems(text),
+        [
+            "binds[1]: `ctrl+b` and `ctrl+b>c` overlap",
+            "binds[3]: `client:nope` is not a client action",
+            "binds[4]: `a b` is not a table name",
+            "binds[5]: `client:close` takes no arguments",
+            "binds[6]: `ctrl+b` and `Ctrl+B>x` overlap",
+            "binds[8]: `Enter` is bound twice",
+        ]
+    );
+}
+
+fn hash_of(binds: &str) -> u64 {
+    let text = format!(r#"{{"binds": {binds}}}"#);
+    binds_hash(&parse(&text).expect("valid").binds)
+}
+
+#[test]
+fn the_binds_hash_changes_with_any_field_and_not_with_the_rest() {
+    let base = r#"[{"keys": "ctrl+r", "action": "client:focus-left"}]"#;
+    assert_eq!(hash_of(base), hash_of(base));
+    for other in [
+        r#"[{"keys": "ctrl+t", "action": "client:focus-left"}]"#,
+        r#"[{"keys": "ctrl+r", "action": "client:focus-right"}]"#,
+        r#"[{"keys": "ctrl+r", "keep": true, "table": "t", "action": "client:focus-left"}]"#,
+        "[]",
+    ] {
+        assert_ne!(hash_of(base), hash_of(other), "{other}");
+    }
+    // Config outside `binds` is not part of the keymap.
+    let text = r#"{"binds": [{"keys": "ctrl+r", "action": "client:focus-left"}], "server": {}}"#;
+    assert_eq!(
+        binds_hash(&parse(text).expect("valid").binds),
+        hash_of(base)
+    );
+}

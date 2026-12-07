@@ -25,7 +25,7 @@ const PATH_FLAGS: &[&str] = &["--socket", "--cwd", "--dir", "--file"];
 const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ("events", &["--after", "--follow"]),
     ("do", &[]),
-    ("config", &["check", "list"]),
+    ("config", &["check", "list", "overlay", "set", "reset"]),
     (
         "hosts",
         &[
@@ -45,6 +45,20 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
         ],
     ),
     ("token", &["create", "rotate", "revoke", "--file"]),
+    (
+        "pair",
+        &[
+            "list",
+            "revoke",
+            "--for",
+            "--address",
+            "--file",
+            "--ttl",
+            "--fingerprint",
+            "--yes",
+        ],
+    ),
+    ("paired", &["list", "revoke", "--file"]),
     (
         "ssh",
         &[
@@ -98,6 +112,8 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ("bridge", &[]),
     ("own", &[]),
     ("overview", &[]),
+    ("archive-export", &[]),
+    ("client", &["actions", "run"]),
     ("server", &["stop"]),
     ("api", &["list", "describe", "llms"]),
     ("help", &[]),

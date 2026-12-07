@@ -13,6 +13,10 @@
 //! size, idle time and connection count keep a slow or hostile client
 //! from holding resources.
 //!
+//! TLS is not here: [`Server::with_accept_wrapper`] lets the caller wrap each
+//! accepted [`TcpStream`](std::net::TcpStream) (in a TLS stream, say) before
+//! any HTTP is parsed, so this crate stays free of a TLS dependency.
+//!
 //! Paths outside `/api`, `/health` and any [`Server::with_handler_paths`]
 //! serve the built web UI from a directory when one is set
 //! ([`Server::with_web_dir`]), with a strict
@@ -28,7 +32,7 @@ use rusty_http::{Method, StatusCode, TransportError, TransportResult, Version};
 /// Re-exported so a handler can name the header type without depending on
 /// `rusty_http` itself.
 pub use rusty_http::HeaderMap;
-use std::io;
+use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -267,6 +271,17 @@ impl<S: SharedHandler> Dispatch for Unlocked<S> {
     }
 }
 
+/// A connection the server can speak HTTP over: anything readable, writable
+/// and sendable to the connection's thread. A plain [`TcpStream`] is one; so
+/// is a TLS stream a [`Server::with_accept_wrapper`] closure builds around it.
+pub trait Conn: Read + Write + Send {}
+
+impl<T: Read + Write + Send> Conn for T {}
+
+/// Wraps each accepted [`TcpStream`] before any HTTP is parsed; see
+/// [`Server::with_accept_wrapper`].
+pub type AcceptWrapper = Arc<dyn Fn(TcpStream) -> io::Result<Box<dyn Conn>> + Send + Sync>;
+
 struct App {
     handler: Box<dyn Dispatch>,
     /// Built web UI to serve at `/`, if any.
@@ -284,6 +299,8 @@ pub struct Server<H = ()> {
     /// Requests being served now, from the head read to the last byte written.
     busy: Arc<AtomicUsize>,
     limits: Limits,
+    wrapper: Option<AcceptWrapper>,
+    handshake_timeout: Option<Duration>,
     handler: PhantomData<fn() -> H>,
 }
 
@@ -368,6 +385,8 @@ impl<H> Server<H> {
             stop: Arc::new(AtomicBool::new(false)),
             busy: Arc::new(AtomicUsize::new(0)),
             limits: Limits::default(),
+            wrapper: None,
+            handshake_timeout: None,
             handler: PhantomData,
         })
     }
@@ -403,6 +422,47 @@ impl<H> Server<H> {
         self
     }
 
+    /// Wrap every accepted connection with `wrapper` before HTTP is parsed:
+    /// the seam for TLS (`rusty_serve` itself knows no TLS). Without it the
+    /// connection is the bare [`TcpStream`], as before.
+    ///
+    /// The wrapper runs on the connection's own thread, not the accept loop,
+    /// after the idle timeout is set as the socket's read and write timeout,
+    /// so a client that stalls mid-handshake is cut off at the idle limit
+    /// and holds no other connection up. A handshake should be completed
+    /// inside the wrapper so that its failure is an `Err` here. On `Err`
+    /// (or a panic) the connection is dropped, closing the socket, and its
+    /// slot in [`Limits::max_connections`] is freed; no response is sent.
+    /// A connection refused for being over that limit is never wrapped: it
+    /// is closed with a plain `503` on the raw socket, which a TLS client
+    /// sees as a failed handshake.
+    #[must_use]
+    pub fn with_accept_wrapper(
+        mut self,
+        wrapper: impl Fn(TcpStream) -> io::Result<Box<dyn Conn>> + Send + Sync + 'static,
+    ) -> Self {
+        self.wrapper = Some(Arc::new(wrapper));
+        self
+    }
+
+    /// Bound the whole accept wrapper (a TLS handshake, say) to `timeout`
+    /// in total. [`Limits::idle_timeout`] bounds each single read, so a
+    /// client dripping a byte at a time could otherwise hold a connection
+    /// slot indefinitely. A watchdog shuts the socket down at the deadline,
+    /// which fails the wrapper's blocked read or write; the connection is
+    /// then closed and its slot freed. Applies only with
+    /// [`Server::with_accept_wrapper`]; unset by default (no total bound).
+    /// A wrapper that returns `Ok` after the deadline has fired is treated
+    /// as timed out and the connection is closed, so the outcome does not
+    /// depend on which side won the race. Once the wrapper has returned in
+    /// time, the deadline no longer applies. A `timeout` under 1 ms is
+    /// raised to 1 ms, so a zero timeout cannot be set.
+    #[must_use]
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = Some(timeout.max(Duration::from_millis(1)));
+        self
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
@@ -430,12 +490,119 @@ impl<H> Server<H> {
             active.fetch_add(1, Ordering::SeqCst);
             let (app, active, limits) = (Arc::clone(&self.app), Arc::clone(&active), self.limits);
             let (busy, stop) = (Arc::clone(&self.busy), Arc::clone(&self.stop));
+            let wrapper = self.wrapper.clone();
+            let handshake_timeout = self.handshake_timeout;
             std::thread::spawn(move || {
-                let _ = serve_connection(stream, &app, limits, &busy, &stop);
-                active.fetch_sub(1, Ordering::SeqCst);
+                // Frees the slot however the thread ends, a panic included.
+                let slot = Arc::new(Slot::new(active));
+                let _ = serve_stream(
+                    stream,
+                    wrapper.as_ref().map(|w| (w, handshake_timeout)),
+                    &slot,
+                    &app,
+                    limits,
+                    &busy,
+                    &stop,
+                );
             });
         }
         Ok(())
+    }
+}
+
+/// One of [`Limits::max_connections`], given back once: when the handshake
+/// deadline cuts the connection, or else when the last holder drops it.
+struct Slot {
+    active: Arc<AtomicUsize>,
+    held: AtomicBool,
+}
+
+impl Slot {
+    fn new(active: Arc<AtomicUsize>) -> Self {
+        Self {
+            active,
+            held: AtomicBool::new(true),
+        }
+    }
+
+    fn release(&self) {
+        if self.held.swap(false, Ordering::SeqCst) {
+            self.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Set the idle limits on the socket, then serve it: bare, or wrapped first.
+/// The timeouts come first so they also bound a wrapper's handshake.
+fn serve_stream(
+    stream: TcpStream,
+    wrapper: Option<(&AcceptWrapper, Option<Duration>)>,
+    slot: &Arc<Slot>,
+    app: &App,
+    limits: Limits,
+    busy: &AtomicUsize,
+    stop: &AtomicBool,
+) -> TransportResult<()> {
+    stream.set_read_timeout(Some(limits.idle_timeout))?;
+    stream.set_write_timeout(Some(limits.idle_timeout))?;
+    match wrapper {
+        None => serve_connection(stream, app, limits, busy, stop),
+        Some((wrap, deadline)) => {
+            let conn = wrap_within(wrap, stream, deadline, slot)?;
+            serve_connection(conn, app, limits, busy, stop)
+        }
+    }
+}
+
+/// Run `wrap`, shutting the socket down and giving back its `slot` if it
+/// takes longer than `deadline` in total. The watchdog is told to stand down
+/// when `wrap` returns or panics. If it had already fired, the result is a
+/// timeout error even when `wrap` returned `Ok`, because the socket is
+/// already shut down.
+fn wrap_within(
+    wrap: &AcceptWrapper,
+    stream: TcpStream,
+    deadline: Option<Duration>,
+    slot: &Arc<Slot>,
+) -> io::Result<Box<dyn Conn>> {
+    let Some(deadline) = deadline else {
+        return wrap(stream);
+    };
+    let watched = stream.try_clone()?;
+    let cut = Arc::clone(slot);
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::Builder::new()
+        .name("rusty_serve-handshake-watchdog".into())
+        .spawn(move || {
+            // Nothing is ever sent: a dropped `done` is a disconnect (stand
+            // down), and only a timeout fires.
+            if wait.recv_timeout(deadline) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _ = watched.shutdown(std::net::Shutdown::Both);
+                // The shutdown does not wake a read already blocked on every
+                // platform (Windows), so the wrapper may sit until its idle
+                // timeout; the connection is over, so its slot is not.
+                cut.release();
+                true
+            } else {
+                false
+            }
+        })?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wrap(stream)));
+    drop(done);
+    let fired = watchdog.join().unwrap_or(false);
+    match result {
+        Ok(Ok(_)) if fired => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "handshake deadline passed",
+        )),
+        Ok(r) => r,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -451,15 +618,13 @@ fn refuse(stream: TcpStream) {
     );
 }
 
-fn serve_connection(
-    stream: TcpStream,
+fn serve_connection<T: Read + Write>(
+    stream: T,
     app: &App,
     limits: Limits,
     busy: &AtomicUsize,
     stop: &AtomicBool,
 ) -> TransportResult<()> {
-    stream.set_read_timeout(Some(limits.idle_timeout))?;
-    stream.set_write_timeout(Some(limits.idle_timeout))?;
     let mut transport = SyncTransport::new(stream);
     loop {
         let head = match transport.read_request_head(MAX_HEAD_BYTES) {
@@ -583,8 +748,8 @@ fn stay_open(wanted: bool, stop: &AtomicBool) -> bool {
 /// iterator item, ending the body when the iterator does. Nothing is
 /// buffered: each chunk reaches the socket before the next is pulled, so
 /// a client sees events as the handler's producer emits them.
-fn write_stream(
-    transport: &mut SyncTransport<TcpStream>,
+fn write_stream<T: Read + Write>(
+    transport: &mut SyncTransport<T>,
     status: StatusCode,
     content_type: &'static str,
     chunks: Box<dyn Iterator<Item = Vec<u8>> + Send>,
@@ -644,8 +809,8 @@ fn overlay(headers: &mut HeaderMap, extra: &HeaderMap) {
     }
 }
 
-fn write_response(
-    transport: &mut SyncTransport<TcpStream>,
+fn write_response<T: Read + Write>(
+    transport: &mut SyncTransport<T>,
     status: StatusCode,
     body: &[u8],
     keep_alive: bool,
@@ -681,8 +846,8 @@ fn write_response(
 
 /// Send a static asset. Pages get a strict CSP; nothing is cached so a
 /// rebuilt UI shows up on reload.
-fn write_asset(
-    transport: &mut SyncTransport<TcpStream>,
+fn write_asset<T: Read + Write>(
+    transport: &mut SyncTransport<T>,
     asset: &static_files::Asset,
     keep_alive: bool,
 ) -> TransportResult<()> {
@@ -1303,6 +1468,344 @@ mod tests {
             dropped.load(Ordering::SeqCst),
             "the stream was never dropped"
         );
+        stop.shutdown();
+    }
+
+    // ---- accept wrapper ----------------------------------------------------
+
+    /// A toy "cipher": every byte is XORed with a key in both directions,
+    /// after a one-byte hello the wrapper must read first (the "handshake").
+    struct Xor(TcpStream);
+
+    const HELLO: u8 = 0xA5;
+    const KEY: u8 = 0x5A;
+
+    impl Read for Xor {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.0.read(buf)?;
+            buf[..n].iter_mut().for_each(|b| *b ^= KEY);
+            Ok(n)
+        }
+    }
+
+    impl Write for Xor {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let masked: Vec<u8> = buf.iter().map(|b| b ^ KEY).collect();
+            self.0.write_all(&masked)?;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    fn handshake(mut stream: TcpStream) -> io::Result<Box<dyn Conn>> {
+        let mut hello = [0u8; 1];
+        stream.read_exact(&mut hello)?;
+        if hello[0] != HELLO {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad hello"));
+        }
+        Ok(Box::new(Xor(stream)))
+    }
+
+    fn start_wrapped(
+        limits: Limits,
+        wrapper: impl Fn(TcpStream) -> io::Result<Box<dyn Conn>> + Send + Sync + 'static,
+    ) -> (SocketAddr, ShutdownHandle) {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(limits)
+        .with_accept_wrapper(wrapper);
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        (addr, stop)
+    }
+
+    /// Read until the server closes, or the timeout; returns what arrived.
+    fn read_all(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut out = Vec::new();
+        stream.read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn a_wrapped_connection_serves_http_over_the_wrapper() {
+        let (addr, stop) = start_wrapped(Limits::default(), handshake);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let request = b"POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+        let mut wire = vec![HELLO];
+        wire.extend(request.iter().map(|b| b ^ KEY));
+        stream.write_all(&wire).unwrap();
+        let raw = read_all(&mut stream).unwrap();
+        let text = String::from_utf8(raw.iter().map(|b| b ^ KEY).collect()).unwrap();
+        assert_eq!(status(&text), 200, "{text}");
+        assert!(text.ends_with("hello"), "{text}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_failed_or_panicking_wrapper_closes_the_connection_and_frees_its_slot() {
+        // One slot: if a failed handshake kept it, nothing after would be served.
+        let limits = Limits {
+            max_connections: 1,
+            ..Limits::default()
+        };
+        let (addr, stop) = start_wrapped(limits, |stream| {
+            let mut peek = [0u8; 1];
+            stream.peek(&mut peek)?;
+            if peek[0] == b'!' {
+                panic!("wrapper panics on purpose");
+            }
+            handshake(stream)
+        });
+        for bad in *b"?!" {
+            for _ in 0..3 {
+                let mut stream = TcpStream::connect(addr).unwrap();
+                stream.write_all(&[bad]).unwrap();
+                // Closed, with no bytes (a reset when unread input was left).
+                assert!(
+                    read_all(&mut stream).map_or(true, |bytes| bytes.is_empty()),
+                    "a refused handshake gets no bytes, only a close"
+                );
+            }
+        }
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let mut wire = vec![HELLO];
+        wire.extend(
+            b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"
+                .iter()
+                .map(|b| b ^ KEY),
+        );
+        stream.write_all(&wire).unwrap();
+        let raw = read_all(&mut stream).unwrap();
+        let text = String::from_utf8(raw.iter().map(|b| b ^ KEY).collect()).unwrap();
+        assert_eq!(status(&text), 200, "{text}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_stalled_handshake_is_cut_off_at_the_idle_timeout() {
+        let limits = Limits {
+            idle_timeout: Duration::from_millis(200),
+            ..Limits::default()
+        };
+        let (addr, stop) = start_wrapped(limits, handshake);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let started = Instant::now();
+        // Say nothing: the wrapper's read must time out and close the socket.
+        assert!(read_all(&mut stream).unwrap().is_empty());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_dripping_handshake_is_cut_off_at_the_total_deadline_and_frees_its_slot() {
+        // Per-read idle time is long, so only the total deadline can cut this.
+        let limits = Limits {
+            max_connections: 1,
+            idle_timeout: Duration::from_secs(30),
+            ..Limits::default()
+        };
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(limits)
+        .with_handshake_timeout(Duration::from_millis(500))
+        .with_accept_wrapper(|mut stream: TcpStream| {
+            // A "handshake" needing 20 bytes, each read well inside idle time.
+            let mut hello = [0u8; 20];
+            stream.read_exact(&mut hello)?;
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let started = Instant::now();
+        let mut closed = false;
+        // Drip one byte per ~100 ms (20 bytes would take 2 s) until cut off.
+        for _ in 0..50 {
+            if stream.write_all(&[0]).is_err() {
+                closed = true;
+                break;
+            }
+            let mut b = [0u8; 1];
+            match stream.read(&mut b) {
+                Ok(0) => {
+                    closed = true;
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {
+                    closed = true;
+                    break;
+                }
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let elapsed = started.elapsed();
+        assert!(closed, "the dripping client was never cut off");
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1800),
+            "cut at the 500 ms deadline, not earlier or at 20 drips: {elapsed:?}"
+        );
+        // The single slot is free again: a normal client is served.
+        // The cut thread may still be unwinding, so poll for up to 2 s.
+        let polling = Instant::now();
+        let last = loop {
+            let mut good = TcpStream::connect(addr).unwrap();
+            let mut wire = vec![0u8; 20];
+            wire.extend_from_slice(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+            good.write_all(&wire).unwrap();
+            let text = String::from_utf8(read_all(&mut good).unwrap_or_default()).unwrap();
+            if text.starts_with("HTTP/1.1 200") || polling.elapsed() > Duration::from_secs(2) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status(&last), 200, "{last}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_wrapper_that_returns_ok_after_the_deadline_is_closed_deterministically() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::from_millis(100))
+        .with_accept_wrapper(|stream| {
+            // Ignores the shutdown and finishes late, successfully.
+            std::thread::sleep(Duration::from_millis(500));
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let _ = stream.write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n");
+        let raw = read_all(&mut stream).unwrap_or_default();
+        assert!(raw.is_empty(), "late wrapper must not serve: {raw:?}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_zero_handshake_timeout_is_raised_to_one_millisecond() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |_: &Request<'_>| {
+            Response::json(StatusCode::OK, Vec::new())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::ZERO);
+        assert_eq!(server.handshake_timeout, Some(Duration::from_millis(1)));
+    }
+
+    fn handshake_ok(stream: TcpStream) -> io::Result<Box<dyn Conn>> {
+        Ok(Box::new(stream))
+    }
+
+    #[test]
+    fn a_wrapper_that_finishes_in_time_is_unaffected_by_the_deadline() {
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_handshake_timeout(Duration::from_millis(200))
+        .with_accept_wrapper(handshake_ok);
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+        // Idle well past the deadline after the wrapper returned.
+        let mut stream = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        stream
+            .write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let text = String::from_utf8(read_all(&mut stream).unwrap()).unwrap();
+        assert_eq!(status(&text), 200, "{text}");
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_cut_handshake_frees_its_slot_while_the_wrapper_is_still_blocked() {
+        // On Windows a read blocked when the socket is shut down is not woken;
+        // a wrapper that ignores the cut for 3 s stands in for one.
+        let server = Server::bind_shared("127.0.0.1:0".parse().unwrap(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        })
+        .unwrap()
+        .with_limits(Limits {
+            max_connections: 1,
+            ..Limits::default()
+        })
+        .with_handshake_timeout(Duration::from_millis(200))
+        .with_accept_wrapper(|stream: TcpStream| {
+            let mut first = [0u8; 1];
+            stream.peek(&mut first)?;
+            if first[0] == b'S' {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            handshake_ok(stream)
+        });
+        let addr = server.local_addr().unwrap();
+        let stop = server.shutdown_handle().unwrap();
+        std::thread::spawn(move || server.run().unwrap());
+
+        let mut stuck = TcpStream::connect(addr).unwrap();
+        stuck.write_all(b"S").unwrap();
+        let started = Instant::now();
+        let last = loop {
+            let mut good = TcpStream::connect(addr).unwrap();
+            good.write_all(b"GET /x HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let text = String::from_utf8(read_all(&mut good).unwrap_or_default()).unwrap();
+            if text.starts_with("HTTP/1.1 200") || started.elapsed() > Duration::from_secs(2) {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(
+            last.starts_with("HTTP/1.1 200"),
+            "slot still held: {last:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        drop(stuck);
+        stop.shutdown();
+    }
+
+    #[test]
+    fn a_slot_is_given_back_once() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let slot = Slot::new(Arc::clone(&active));
+        slot.release();
+        slot.release();
+        drop(slot);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn without_a_wrapper_the_connection_is_the_bare_socket() {
+        let (addr, stop) = start_with(Limits::default(), |r: &Request<'_>| {
+            Response::json(StatusCode::OK, r.body.to_vec())
+        });
+        let raw = exchange(
+            addr,
+            "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        );
+        assert_eq!(status(&raw), 200, "{raw}");
+        assert!(raw.ends_with("hello"));
         stop.shutdown();
     }
 }

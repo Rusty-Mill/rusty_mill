@@ -1,6 +1,7 @@
 //! #1318 S5: the builder sequence against fake ports: the end-path order,
 //! a refused fd hand-off, a lost mux, the wall clock, the D188 submit rule
-//! and the rows saved at each step.
+//! and the rows saved at each step, and the dismiss that archives a
+//! stored or failed session's block (card #1570).
 
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ struct Fake {
     turn_deadline: Option<u64>,
     term: Result<(), Refused>,
     kill: Result<(), String>,
+    archive: Result<(), String>,
+    /// The end each archive was asked for.
+    archived: Vec<End>,
 }
 
 impl Default for Fake {
@@ -41,6 +45,8 @@ impl Default for Fake {
             turn_deadline: None,
             term: Ok(()),
             kill: Ok(()),
+            archive: Ok(()),
+            archived: Vec::new(),
         }
     }
 }
@@ -95,6 +101,15 @@ impl Ports for Fake {
         self.calls.push("kill".into());
         self.kill.clone()
     }
+    fn let_go(&mut self) -> Result<(), String> {
+        self.calls.push("let_go".into());
+        Ok(())
+    }
+    fn archive(&mut self, end: &End) -> Result<(), String> {
+        self.calls.push("archive".into());
+        self.archived.push(*end);
+        self.archive.clone()
+    }
     fn release(&mut self) -> Result<(), String> {
         self.calls.push("release".into());
         Ok(())
@@ -136,8 +151,12 @@ fn a_submitted_candidate_ends_stored_after_the_end_path() {
     assert!(out.notes.is_empty(), "{:?}", out.notes);
     assert_eq!(
         fake.calls,
-        ["prepare", "hold", "open", "save", "turn", "term", "grace", "release", "submit", "save"]
+        [
+            "prepare", "hold", "open", "save", "turn", "term", "grace", "let_go", "submit",
+            "archive", "release", "save"
+        ]
     );
+    assert_eq!(fake.archived, [End::Stored(ArtId(9))]);
     assert_eq!(fake.saved, [Phase::Running, ended(End::Stored(ArtId(9)))]);
     // orch ends at the wall; the holder's kill waits past orch's grace.
     assert_eq!(fake.turn_deadline, Some(3_000));
@@ -146,14 +165,14 @@ fn a_submitted_candidate_ends_stored_after_the_end_path() {
 }
 
 #[test]
-fn a_block_left_after_the_grace_is_killed_by_orch_before_release() {
+fn a_block_left_after_the_grace_is_killed_by_orch_before_the_holder_goes() {
     let mut fake = Fake {
         empty: false,
         ..Fake::default()
     };
     run(&mut fake);
     let end: Vec<&str> = fake.calls[5..9].iter().map(String::as_str).collect();
-    assert_eq!(end, ["term", "grace", "kill", "release"]);
+    assert_eq!(end, ["term", "grace", "kill", "let_go"]);
 }
 
 #[test]
@@ -189,6 +208,7 @@ fn a_lost_mux_ends_aborted_and_posts_nothing() {
     assert_eq!(out.session.phase, ended(End::Aborted));
     assert!(!fake.calls.contains(&"submit".to_owned()));
     assert!(fake.calls.contains(&"release".to_owned()));
+    assert!(fake.archived.is_empty(), "an aborted block stays held");
 
     let mut fake = Fake {
         open: Err(Refused::Lost("reconnect failed".into())),
@@ -198,7 +218,7 @@ fn a_lost_mux_ends_aborted_and_posts_nothing() {
     assert_eq!(out.session.phase, ended(End::Aborted));
     assert_eq!(
         fake.calls,
-        ["prepare", "hold", "open", "term", "grace", "release", "save"]
+        ["prepare", "hold", "open", "term", "grace", "let_go", "release", "save"]
     );
 }
 
@@ -326,4 +346,52 @@ fn a_failed_kill_after_end_turn_submits_nothing() {
         "{:?}",
         out.notes
     );
+    // A block that may still hold an agent process is not archived.
+    assert!(fake.archived.is_empty(), "{:?}", fake.calls);
+    assert!(
+        out.notes.iter().any(|n| n.contains("block left held")),
+        "{:?}",
+        out.notes
+    );
+}
+
+#[test]
+fn a_failed_session_archives_its_block_as_failed() {
+    let mut fake = Fake {
+        ran: Ran::Wall,
+        ..Fake::default()
+    };
+    run(&mut fake);
+    assert_eq!(fake.archived, [End::Failed]);
+    assert!(fake.calls.ends_with(&[
+        "archive".to_owned(),
+        "release".to_owned(),
+        "save".to_owned()
+    ]));
+}
+
+#[test]
+fn a_refused_launch_archives_nothing() {
+    let mut fake = Fake {
+        open: Err(Refused::Failed("no window".into())),
+        ..Fake::default()
+    };
+    run(&mut fake);
+    assert!(fake.archived.is_empty(), "no block to archive");
+}
+
+#[test]
+fn a_refused_archive_is_noted_and_the_verdict_stands() {
+    let mut fake = Fake {
+        archive: Err("the server cannot archive a block".into()),
+        ..Fake::default()
+    };
+    let out = run(&mut fake);
+    assert_eq!(out.session.phase, ended(End::Stored(ArtId(9))));
+    assert_eq!(out.notes, ["archive: the server cannot archive a block"]);
+    assert!(fake.calls.ends_with(&[
+        "archive".to_owned(),
+        "release".to_owned(),
+        "save".to_owned()
+    ]));
 }

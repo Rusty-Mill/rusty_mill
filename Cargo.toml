@@ -57,7 +57,6 @@ members = [
     "crates/libs/async/rusty_tokio",
     "crates/libs/async/rusty_tokio/rusty_tokio-macros",
     "crates/foundation/rusty_libc",
-    "crates/libs/protocol/rusty_ibm_acp",
     "crates/libs/net/rusty_tls",
     "crates/foundation/rusty_serde/rusty_serde",
     "crates/foundation/rusty_serde/rusty_serde_derive",
@@ -102,6 +101,7 @@ members = [
     "crates/apps/rusty_fedora_agent",
     "crates/apps/rusty_multimodal_db",
     "crates/apps/rusty_tick",
+    "crates/apps/rusty_token_broker",
     "crates/apps/rusty_fair_play",
     "crates/libs/storage/rusty_fair_play_domain",
     "crates/libs/storage/rusty_multimodal_db_engine",
@@ -194,6 +194,7 @@ members = [
     "crates/tools/rusty_baseline",
     "crates/tools/rusty_erosion",
     "crates/tools/lel_treegen",
+    "crates/tools/lel_e2e",
     "crates/libs/ai/rusty_whisper",
     "crates/libs/net/rusty_rdp",
     "crates/apps/rusty_voice",
@@ -442,6 +443,7 @@ ignored = [
     "rustyline",
     "seccompiler",
     "semver",
+    "serde_norway",
     "streaming-iterator",
     "tauri-plugin-dialog",
     "tokio-tungstenite",
@@ -702,7 +704,7 @@ reqwest = { version = "0.13", default-features = false, features = [
     # reqwest 0.13 renamed the 0.12-era "rustls-tls"/"rustls-tls-native-roots"
     # features to a single "rustls" feature (native-cert loading is no
     # longer a separate opt-in); the workspace's other direct 0.13
-    # consumers (agentgateway*, rusty_ibm_acp, rusty_mcp_middleware) already use this name.
+    # consumers (agentgateway*, rusty_mcp_middleware) already use this name.
     "rustls",
     "http2",
     # 0.13 also split RequestBuilder::query()/form() out from the
@@ -772,7 +774,6 @@ rusty_axum = { path = "crates/libs/net/rusty_axum" }
 rusty_axum_tokio = { path = "crates/libs/net/rusty_axum_tokio" }
 rusty_crypto_key = { path = "crates/foundation/rusty_crypto_key" }
 rusty_ansi = { path = "crates/libs/ui/rusty_ansi" }
-hyper = { version = "1", default-features = false }
 http-body-util = "0.1"
 bytes = "1"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
@@ -835,7 +836,6 @@ rusty_hyper = { path = "crates/libs/net/rusty_hyper" }
 rusty_mcp_middleware = { path = "crates/libs/protocol/rusty_mcp_middleware", default-features = false }
 rusty-mcp-client = { path = "crates/libs/protocol/rusty_mcp/crates/rusty-mcp-client" }
 rmcp = { version = "3.9", default-features = false }
-axum = { version = "0.8", features = ["json"] }
 tower = "0.5"
 prometheus = { version = "0.13", default-features = false }
 wiremock = "0.6"

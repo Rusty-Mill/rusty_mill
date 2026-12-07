@@ -33,9 +33,11 @@
 //! **Resumable replies** (off unless [`HttpConfig::resume_buffer`] is set; see
 //! `replay.rs`). Every answer to a request is an event stream opening with a
 //! priming event, each frame has an id, and `GET` with `Last-Event-ID` and no
-//! session replays what the client missed and follows the stream live. The
-//! request keeps running when the connection drops and is cancelled only if
-//! no reader returns within [`HttpConfig::resume_grace`].
+//! session replays what the client missed and follows the stream live. A
+//! stream is bound to the principal whose request opened it, as a session is:
+//! any other principal, or none, resuming it gets `404` "unknown or expired
+//! stream". The request keeps running when the connection drops and is
+//! cancelled only if no reader returns within [`HttpConfig::resume_grace`].
 //!
 //! **Push.** A classic session can open the standalone server-to-client stream
 //! with `GET` (`Accept: text/event-stream`, `Mcp-Session-Id`): list changes and
@@ -52,10 +54,11 @@ use crate::server::Server;
 use rusty_base64::decode_standard;
 use rusty_http::{Method, StatusCode};
 use rusty_json::Value;
+use rusty_mcp_proto::header::base64_payload;
 use rusty_mcp_proto::lifecycle::InitializeParams;
 use rusty_mcp_proto::{
-    CancelledParams, ClientCapabilities, ErrorCode, ErrorData, Implementation, Message,
-    ProtocolVersion, RequestId, RequestMeta, Wire,
+    CancelledParams, ClientCapabilities, ErrorCode, ErrorData, HeaderParam, Implementation,
+    Message, ProtocolVersion, RequestId, RequestMeta, Wire,
 };
 use rusty_serve::{HeaderMap, Limits, Request, Response, SharedHandler};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -67,10 +70,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The revision assumed when a request names none, per the 2025-06-18 spec.
 const FALLBACK_VERSION: &str = ProtocolVersion::V_2025_03_26;
-
-/// The `Mcp-Name` sentinel for a value that is not safe as a header.
-const BASE64_PREFIX: &str = "=?base64?";
-const BASE64_SUFFIX: &str = "?=";
 
 /// What the transport accepts and how it answers.
 #[derive(Clone, Debug)]
@@ -272,12 +271,10 @@ fn host_allowed(host: &str, allowed: &[String]) -> bool {
             .any(|a| a.eq_ignore_ascii_case(host) || a.eq_ignore_ascii_case(host_only(host)))
 }
 
-/// An `Mcp-Name` value, undoing the `=?base64?...?=` wrapper.
+/// An `Mcp-Name` or `Mcp-Param-*` value, undoing the `=?base64?...?=`
+/// wrapper.
 fn decode_header_value(raw: &str) -> Option<String> {
-    match raw
-        .strip_prefix(BASE64_PREFIX)
-        .and_then(|r| r.strip_suffix(BASE64_SUFFIX))
-    {
+    match base64_payload(raw) {
         Some(encoded) => String::from_utf8(decode_standard(encoded).ok()?).ok(),
         None => Some(raw.to_owned()),
     }
@@ -324,6 +321,35 @@ fn check_standard_headers(
             "Mcp-Name header `{decoded}` does not match body value `{expected}`"
         ))
     }
+}
+
+/// 2026-07-28 (SEP-2243): each argument of a `tools/call` that the tool
+/// marks with `x-mcp-header` must come as `Mcp-Param-{Name}` too, with the
+/// same value. An absent or `null` argument needs no header.
+fn check_param_headers(
+    headers: &HeaderMap,
+    tool_params: &[HeaderParam],
+    params: Option<&Value>,
+) -> Result<(), String> {
+    let arguments = params.and_then(|p| p.get("arguments"));
+    for p in tool_params {
+        let Some(body) = p.argument(arguments) else {
+            continue;
+        };
+        let name = p.header_name();
+        let raw = headers
+            .get(&name)
+            .ok_or_else(|| format!("missing required {name} header"))?;
+        let decoded =
+            decode_header_value(raw).ok_or_else(|| format!("{name} header is not valid Base64"))?;
+        if !p.matches(&decoded, body) {
+            return Err(format!(
+                "{name} header `{decoded}` does not match body value `{}`",
+                body.to_json_string()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Modern (stateless) requests get HTTP statuses that mirror the error;
@@ -756,7 +782,7 @@ impl HttpHandler {
     fn open_push_stream(&self, headers: &HeaderMap, who: &Who) -> Result<Response, Response> {
         if let (Some(replay), Some(id)) = (&self.replay, headers.get("last-event-id")) {
             if id.starts_with('s') {
-                return self.resume(replay, headers, id);
+                return self.resume(replay, headers, id, who);
             }
         }
         let not_offered = || {
@@ -805,7 +831,14 @@ impl HttpHandler {
 
     /// `GET` with the id of an event of a resumable reply: the frames after
     /// it, then the rest of the stream as it happens.
-    fn resume(&self, replay: &Replay, headers: &HeaderMap, id: &str) -> Result<Response, Response> {
+    /// Only the principal that opened the stream finds it.
+    fn resume(
+        &self,
+        replay: &Replay,
+        headers: &HeaderMap,
+        id: &str,
+        who: &Who,
+    ) -> Result<Response, Response> {
         if !headers
             .get("accept")
             .is_some_and(|a| a.contains("text/event-stream"))
@@ -816,7 +849,7 @@ impl HttpHandler {
                 "the client must accept text/event-stream",
             ));
         }
-        let Some((shared, n)) = replay.find(id) else {
+        let Some((shared, n)) = replay.find(id, who.owner.as_deref()) else {
             return Err(reject(
                 StatusCode::NOT_FOUND,
                 ErrorCode::INVALID_REQUEST,
@@ -830,15 +863,15 @@ impl HttpHandler {
     }
 
     /// An answer that is already known, as a resumable event stream.
-    fn replayed(&self, replay: &Replay, reply: &Message) -> Result<Response, Response> {
-        let shared = self.start_replay(replay)?;
+    fn replayed(&self, replay: &Replay, reply: &Message, who: &Who) -> Result<Response, Response> {
+        let shared = self.start_replay(replay, who)?;
         shared.push(reply);
         shared.finish();
         Ok(self.replay_response(&shared))
     }
 
-    fn start_replay(&self, replay: &Replay) -> Result<Arc<Shared>, Response> {
-        replay.start().ok_or_else(|| {
+    fn start_replay(&self, replay: &Replay, who: &Who) -> Result<Arc<Shared>, Response> {
+        replay.start(who.owner.clone()).ok_or_else(|| {
             reject(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ErrorCode::INTERNAL_ERROR,
@@ -862,8 +895,9 @@ impl HttpHandler {
         replay: &Replay,
         events: Receiver<Event>,
         cancel: CancelToken,
+        who: &Who,
     ) -> Result<Response, Response> {
-        let shared = self.start_replay(replay)?;
+        let shared = self.start_replay(replay, who)?;
         let response = self.replay_response(&shared);
         let grace = replay.grace();
         let pumped = Arc::clone(&shared);
@@ -1144,6 +1178,16 @@ impl HttpHandler {
             if let Err(why) = check_standard_headers(headers, method, params.as_ref()) {
                 return mismatch(why);
             }
+            let tool = params
+                .as_ref()
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str);
+            if let Some(tool) = tool.filter(|_| method == "tools/call") {
+                let annotated = self.server.header_params_of(tool);
+                if let Err(why) = check_param_headers(headers, annotated, params.as_ref()) {
+                    return mismatch(why);
+                }
+            }
         }
         Ok(modern)
     }
@@ -1211,7 +1255,9 @@ impl HttpHandler {
             Started::Done(Some(reply)) => {
                 let status = status_of(modern, &reply);
                 let mut response = match &self.replay {
-                    Some(replay) if status == StatusCode::OK => self.replayed(replay, &reply)?,
+                    Some(replay) if status == StatusCode::OK => {
+                        self.replayed(replay, &reply, who)?
+                    }
                     _ => json_reply(status, &reply),
                 };
                 if is_initialize && !modern {
@@ -1249,7 +1295,7 @@ impl HttpHandler {
                     ));
                 }
                 match &self.replay {
-                    Some(replay) => self.replayed_run(replay, events, cancel),
+                    Some(replay) => self.replayed_run(replay, events, cancel, who),
                     None => Ok(self.await_reply(events, cancel, modern)),
                 }
             }
@@ -1572,5 +1618,104 @@ mod owner_tests {
         assert_ne!(with_sub, shifted, "the issuer's length is part of the key");
         let no_sub = owner_of(claims(r#"{"iss":"a"}"#).as_ref()).unwrap();
         assert!(with_sub.starts_with("sub:") && no_sub.starts_with("claims:"));
+    }
+
+    /// Resumable streams are bound like sessions (#1625).
+    mod streams {
+        use super::*;
+        use rusty_serve::Body;
+
+        const CALL: &str = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"noop","arguments":{}}}"#;
+
+        fn resumable() -> HttpHandler {
+            let server = Server::builder("streams", "1")
+                .tool(
+                    Tool::new(
+                        "noop",
+                        Value::from_json_str(r#"{"type":"object"}"#).unwrap(),
+                    ),
+                    |_c, _p| Ok(CallToolResult::default()),
+                )
+                .build()
+                .unwrap();
+            let config = HttpConfig {
+                resume_buffer: 1 << 16,
+                ..HttpConfig::default()
+            };
+            HttpHandler::new(Arc::new(server), config)
+        }
+
+        fn first_chunk(response: Response) -> String {
+            let Body::Stream { mut chunks, .. } = response.body else {
+                panic!("not a stream");
+            };
+            String::from_utf8(chunks.next().unwrap()).unwrap()
+        }
+
+        /// Call `noop` as `principal`; the priming event's id.
+        fn opened(h: &HttpHandler, principal: Option<Value>) -> String {
+            let priming = first_chunk(send(h, Method::Post, None, CALL, principal));
+            let line = priming.lines().next().unwrap();
+            line.strip_prefix("id: ").unwrap().to_owned()
+        }
+
+        fn resume(h: &HttpHandler, id: &str, principal: Option<Value>) -> Response {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", "localhost").unwrap();
+            headers.insert("accept", "text/event-stream").unwrap();
+            headers.insert("last-event-id", id).unwrap();
+            let request = Request {
+                method: &Method::Get,
+                target: "/mcp",
+                authorization: None,
+                if_match: None,
+                headers: &headers,
+                body: b"",
+            };
+            h.handle_with(&request, principal)
+        }
+
+        fn refused(response: Response) -> String {
+            assert_eq!(response.status.as_u16(), 404);
+            let Body::Json(body) = response.body else {
+                panic!("not json");
+            };
+            String::from_utf8(body).unwrap()
+        }
+
+        #[test]
+        fn the_owner_resumes_its_stream_even_with_a_refreshed_token() {
+            let h = resumable();
+            let id = opened(&h, claims(A));
+            assert_eq!(resume(&h, &id, claims(A)).status.as_u16(), 200);
+            let replayed = first_chunk(resume(&h, &id, claims(REFRESHED)));
+            assert!(replayed.contains("\"result\""), "{replayed}");
+        }
+
+        #[test]
+        fn another_principal_or_none_gets_the_unknown_stream_404() {
+            let h = resumable();
+            let id = opened(&h, claims(A));
+            let unknown = refused(resume(&h, "s0000000000000000-0", claims(A)));
+            assert!(unknown.contains("unknown or expired stream"));
+            let other_sub = r#"{"iss":"orch","sub":"p/c/lens/2"}"#;
+            let other_iss = r#"{"iss":"elsewhere","sub":"p/c/lens/1"}"#;
+            assert_eq!(refused(resume(&h, &id, claims(other_sub))), unknown);
+            assert_eq!(refused(resume(&h, &id, claims(other_iss))), unknown);
+            assert_eq!(refused(resume(&h, &id, None)), unknown, "no token at all");
+            assert_eq!(
+                resume(&h, &id, claims(A)).status.as_u16(),
+                200,
+                "the owner is unaffected"
+            );
+        }
+
+        #[test]
+        fn an_unauthenticated_stream_stays_unauthenticated() {
+            let h = resumable();
+            let id = opened(&h, None);
+            assert_eq!(resume(&h, &id, None).status.as_u16(), 200);
+            refused(resume(&h, &id, claims(A)));
+        }
     }
 }

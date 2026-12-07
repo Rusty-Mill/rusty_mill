@@ -21,12 +21,27 @@
 //! a bad one stops the server before it starts. `reload-config` reads it
 //! again, keeping what it had if the file has gone bad.
 //!
+//! `--park-after SECS` (off unless given; `0` off) parks a block left idle that long
+//! (C22): its screen is encoded and dropped from memory, and rebuilt on its
+//! next use.
+//!
 //! Each `--git-base DIR` names a directory whose repositories a workspace's own
 //! repository may borrow objects from through `objects/info/alternates`, which
 //! `terminal.workspace-touched-by` then reads (absolute alternates only, read
 //! without following links). Each base is opened once at start and read through
 //! that descriptor; a bad one stops the server. Without one, a repository that
 //! borrows is refused.
+//!
+//! Production limits (C23), each 0 for none: `--max-blocks` (default 1024),
+//! `--max-blocks-per-principal` (256, counted over the sessions a principal
+//! created), `--max-sessions` (256), `--max-sessions-per-principal` (64),
+//! `--input-rate` (bytes a client may type per second, 4 MiB; a refusal says
+//! how long to wait) and `--scrollback` (lines a new block keeps in memory,
+//! at most 10,000). A refusal is a failure with code `LimitReached`. With a
+//! state directory the server writes `audit/audit.log` there (owner-only, one
+//! JSON line per connect, attach, takeover, lease, grant, share, block and
+//! refusal; never terminal contents), rotated at 8 MiB; `--no-audit` turns
+//! it off.
 //!
 //! With `--udp` the server also listens for UDP on `ADDR`, port 60001 unless
 //! given, and offers each client an association there to move its
@@ -42,7 +57,10 @@
 //! `rusty-mux-server --shared ALLOW [--config FILE] [--state DIR | --no-state]
 //! <socket>` (Linux) is one server that also serves the users `ALLOW` lists
 //! (C26 shared mode); its socket is open to every local user, and the list
-//! decides. SIGHUP reads the list again. See `shared.rs`.
+//! decides. SIGHUP reads the list again. See `shared.rs`. With `--tailnet`,
+//! `--pairing FILE` also admits an unlisted tailnet peer that sends a live
+//! pairing token first (C57, docs/projects/mux/PAIRING.md); `rusty-mux-ctl pair`
+//! makes the tokens in `FILE`, and the server keeps the paired peers there.
 //!
 //! `rusty-mux-server --hub --listen ADDR:PORT [...]` runs the mesh hub
 //! (coordination, DERP relay and STUN) instead of a mux server: no sessions,
@@ -87,17 +105,22 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use rusty_mux_proto::endpoint;
-use rusty_mux_server::{Config, ConsoleHost, Udp, UdpPorts, serve_until, serve_until_idle};
+use rusty_mux_server::{
+    Config, ConsoleHost, Controls, Udp, UdpPorts, serve_until, serve_until_idle,
+};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
 
 const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
-                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--git-base DIR]... [<socket>]
+                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]...
+                        [--max-blocks N] [--max-blocks-per-principal N] [--max-sessions N]
+                        [--max-sessions-per-principal N] [--input-rate BYTES] [--scrollback LINES]
+                        [--no-audit] [<socket>]
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
        rusty-mux-server --hub --listen ADDR:PORT [more hub flags; `--hub --help` lists them]
-       rusty-mux-server --shared ALLOW [--tailnet ADDR:PORT] [--config FILE]
+       rusty-mux-server --shared ALLOW [--tailnet ADDR:PORT [--pairing FILE]] [--config FILE]
                         [--tls ADDR:PORT --tls-cert PEM --tls-key PEM --tokens FILE]
                         [--state DIR | --no-state] <socket>";
 /// The PAM service `--pam` names unless told otherwise (`/etc/pam.d/rusty-mux`).
@@ -124,6 +147,10 @@ struct Args {
     idle_exit: Option<Duration>,
     /// Each `--git-base`, as given.
     git_bases: Vec<PathBuf>,
+    /// The C23 limits and audit switch, as the flags set them.
+    controls: Controls,
+    /// `--park-after`: how long a block idles before it is parked; `None` is off.
+    park_after: Option<Duration>,
 }
 
 /// Where sessions are saved across restarts.
@@ -158,7 +185,13 @@ enum Mode {
     },
     /// One server that also serves the users this allowlist names (C26),
     /// and the tailnet peers it names, on `--tailnet`'s address (C27).
-    Shared(PathBuf, Option<SocketAddr>, Option<TlsArgs>),
+    /// `--pairing` names the file of device pairings (C57).
+    Shared(
+        PathBuf,
+        Option<SocketAddr>,
+        Option<TlsArgs>,
+        Option<PathBuf>,
+    ),
 }
 
 /// `--tls`: the address and the files of the TLS listener (#506).
@@ -239,10 +272,14 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut life = None;
     let mut shared = None;
     let mut tailnet = None;
+    let mut pairing = None;
     let (mut tls, mut tls_cert, mut tls_key, mut tokens) = (None, None, None, None);
     let mut state = StateDir::Default;
     let mut idle_exit = None;
     let mut git_bases = Vec::new();
+    let mut park_after = None;
+    let mut controls = Controls::default();
+    let mut limited = false;
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| {
             args.next()
@@ -270,6 +307,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--login") => login = Some(PathBuf::from(value("--login")?)),
             Some("--shared") => shared = Some(PathBuf::from(value("--shared")?)),
             Some("--tailnet") => tailnet = Some(tailnet_addr(&value("--tailnet")?)?),
+            Some("--pairing") => pairing = Some(PathBuf::from(value("--pairing")?)),
             Some("--tls") => {
                 let text = value("--tls")?;
                 let addr = text
@@ -289,7 +327,31 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 forwarded_by = Some(parsed);
             }
             Some("--udp-idle") => idle = seconds("--udp-idle", &value("--udp-idle")?)?,
+            Some("--park-after") => park_after = park_flag(&value("--park-after")?)?,
             Some("--git-base") => git_bases.push(PathBuf::from(value("--git-base")?)),
+            Some(
+                flag @ ("--max-blocks"
+                | "--max-blocks-per-principal"
+                | "--max-sessions"
+                | "--max-sessions-per-principal"
+                | "--input-rate"
+                | "--scrollback"),
+            ) => {
+                let n = count(flag, &value(flag)?)?;
+                limited = true;
+                match flag {
+                    "--max-blocks" => controls.blocks = n as usize,
+                    "--max-blocks-per-principal" => controls.blocks_per_principal = n as usize,
+                    "--max-sessions" => controls.sessions = n as usize,
+                    "--max-sessions-per-principal" => controls.sessions_per_principal = n as usize,
+                    "--input-rate" => controls.input_rate = n,
+                    _ => controls.scrollback = n as usize,
+                }
+            }
+            Some("--no-audit") => {
+                controls.audit = false;
+                limited = true;
+            }
             Some("--idle-exit") => {
                 idle_exit = Some(seconds("--idle-exit", &value("--idle-exit")?)?)
             }
@@ -317,6 +379,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             return Err("shared mode runs on Linux only".into());
         }
         let tls = tls_args(tls, tls_cert, tls_key, tokens)?;
+        if pairing.is_some() && tailnet.is_none() {
+            return Err("--pairing needs --tailnet: only tailnet peers pair".into());
+        }
         return Ok(Args {
             socket,
             udp,
@@ -324,10 +389,15 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             life,
             config,
             state,
-            mode: Mode::Shared(allow, tailnet, tls),
+            mode: Mode::Shared(allow, tailnet, tls, pairing),
             idle_exit,
             git_bases,
+            park_after,
+            controls,
         });
+    }
+    if pairing.is_some() {
+        return Err("--pairing needs --shared: the allowlist decides who is served".into());
     }
     if tailnet.is_some() && login.is_none() {
         return Err("--tailnet needs --shared or --login: a list decides who is served".into());
@@ -349,6 +419,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         (Some(map), runtime, None) => {
             if !git_bases.is_empty() {
                 return Err("the front door takes no --git-base".into());
+            }
+            if limited {
+                return Err("the front door takes no limit flags or --no-audit".into());
             }
             if udp.is_some() || config.is_some() || state != StateDir::Default {
                 return Err(
@@ -384,6 +457,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         mode,
         idle_exit,
         git_bases,
+        park_after,
+        controls,
     })
 }
 
@@ -400,7 +475,21 @@ fn pam_service(name: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
+/// `--park-after SECS`: `0` turns parking off.
+fn park_flag(secs: &str) -> Result<Option<Duration>, String> {
+    let secs: u64 = secs
+        .parse()
+        .map_err(|_| format!("--park-after {secs}: not a whole number of seconds"))?;
+    Ok((secs > 0).then(|| Duration::from_secs(secs)))
+}
+
 /// A whole, positive number of seconds for `flag`.
+/// A whole number for a limit flag; 0 is no limit.
+fn count(flag: &str, text: &str) -> Result<u64, String> {
+    text.parse()
+        .map_err(|_| format!("{flag} {text}: not a whole number (0 is no limit)"))
+}
+
 fn seconds(flag: &str, secs: &str) -> Result<Duration, String> {
     secs.parse()
         .ok()
@@ -505,14 +594,22 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         .or_else(|| rusty_mux_script::default_path(|name| std::env::var_os(name)));
     let mut config = default_config(console_host, config_file);
     config.git_bases = rusty_mux_server::GitBases::open(&args.git_bases)?;
+    config.park_after = args.park_after;
+    config.controls = args.controls;
     config.state_dir = match args.state {
         StateDir::Off => None,
         StateDir::At(dir) => Some(dir),
         StateDir::Default => default_state_dir(&socket, |name| std::env::var_os(name)),
     };
     #[cfg(target_os = "linux")]
-    if let Mode::Shared(allow, tailnet, tls) = &args.mode {
-        return run_shared(&socket, allow.clone(), *tailnet, tls.clone(), config);
+    if let Mode::Shared(allow, tailnet, tls, pairing) = &args.mode {
+        let shared = Shared {
+            allow: allow.clone(),
+            tailnet: *tailnet,
+            tls: tls.clone(),
+            pairing: pairing.clone(),
+        };
+        return run_shared(&socket, shared, config);
     }
     // Before the runtime starts a thread: binding sets the umask, and the
     // activation variables are read and removed. No authentication in
@@ -681,16 +778,26 @@ async fn bind_tailnet(
     rusty_mux_server::Tailnet::new(listener, whois).map(Some)
 }
 
-/// A shared server (C26): its socket is open to every local user and the
-/// allowlist decides who is served. SIGHUP reads the list again.
+/// What `--shared` serves: the allowlist, the optional tailnet and TLS
+/// listeners, and the pairing file.
 #[cfg(target_os = "linux")]
-fn run_shared(
-    socket: &std::path::Path,
+struct Shared {
     allow: PathBuf,
     tailnet: Option<SocketAddr>,
     tls: Option<TlsArgs>,
-    config: Config,
-) -> std::io::Result<()> {
+    pairing: Option<PathBuf>,
+}
+
+/// A shared server (C26): its socket is open to every local user and the
+/// allowlist decides who is served. SIGHUP reads the list again.
+#[cfg(target_os = "linux")]
+fn run_shared(socket: &std::path::Path, shared: Shared, config: Config) -> std::io::Result<()> {
+    let Shared {
+        allow,
+        tailnet,
+        tls,
+        pairing,
+    } = shared;
     use rusty_tokio::signal::unix::{SignalKind, signal};
 
     // Before the runtime starts a thread: binding sets the umask.
@@ -710,6 +817,10 @@ fn run_shared(
             }
         });
         let tailnet = bind_tailnet(tailnet).await?;
+        let tailnet = match pairing {
+            Some(file) => tailnet.map(|t| t.pairing(file)),
+            None => tailnet,
+        };
         let tls = match tls {
             None => None,
             Some(args) => {
@@ -782,6 +893,8 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
+        controls: Default::default(),
     }
 }
 
@@ -797,6 +910,8 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         state_dir: None,
         protected: Default::default(),
         git_bases: Default::default(),
+        park_after: None,
+        controls: Default::default(),
     }
 }
 
@@ -817,6 +932,27 @@ mod tests {
         );
         assert!(parse_str(&["--git-base"]).is_err());
         assert!(parse_str(&["--login", "m", "--git-base", "/srv/a", "s.sock"]).is_err());
+    }
+
+    #[test]
+    fn limits_take_numbers_and_not_for_the_front_door() {
+        let none = parse_str(&["s.sock"]).unwrap();
+        assert_eq!(none.controls, Controls::default());
+        let set = parse_str(&[
+            "--max-blocks",
+            "5",
+            "--input-rate",
+            "0",
+            "--no-audit",
+            "s.sock",
+        ])
+        .unwrap();
+        assert_eq!(set.controls.blocks, 5);
+        assert_eq!(set.controls.input_rate, 0);
+        assert!(!set.controls.audit);
+        assert!(parse_str(&["--max-blocks", "many", "s.sock"]).is_err());
+        assert!(parse_str(&["--max-sessions"]).is_err());
+        assert!(parse_str(&["--login", "m", "--max-blocks", "5", "s.sock"]).is_err());
     }
 
     #[test]
@@ -932,7 +1068,7 @@ mod tests {
         let shared = parse_str(&["--shared", "allow", "--no-state", "s.sock"]).unwrap();
         assert_eq!(
             shared.mode,
-            Mode::Shared(PathBuf::from("allow"), None, None)
+            Mode::Shared(PathBuf::from("allow"), None, None, None)
         );
         assert_eq!(shared.socket, Some(PathBuf::from("s.sock")));
         assert_eq!(shared.state, StateDir::Off);
@@ -966,7 +1102,7 @@ mod tests {
             "s",
         ];
         let ok = parse_str(&all).unwrap();
-        let Mode::Shared(_, None, Some(tls)) = ok.mode else {
+        let Mode::Shared(_, None, Some(tls), None) = ok.mode else {
             panic!("no tls");
         };
         assert_eq!(tls.addr, "0.0.0.0:7001".parse().unwrap());
@@ -1020,6 +1156,7 @@ mod tests {
             Mode::Shared(
                 PathBuf::from("a"),
                 Some("100.64.0.7:7000".parse().unwrap()),
+                None,
                 None
             )
         );
@@ -1030,6 +1167,41 @@ mod tests {
             &["--shared", "a", "--tailnet", "192.168.1.2:7000", "s"],
             &["--shared", "a", "--tailnet", "100.64.0.7", "s"],
             &["--shared", "a", "--tailnet"],
+        ] {
+            assert!(parse_str(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pairing_needs_shared_mode_and_the_tailnet() {
+        let ok = parse_str(&[
+            "--shared",
+            "a",
+            "--tailnet",
+            "100.64.0.7:7000",
+            "--pairing",
+            "p",
+            "s",
+        ])
+        .unwrap();
+        let Mode::Shared(_, Some(_), None, Some(file)) = ok.mode else {
+            panic!("not shared with pairing");
+        };
+        assert_eq!(file, PathBuf::from("p"));
+        for bad in [
+            &["--shared", "a", "--pairing", "p", "s"][..],
+            &[
+                "--login",
+                "m",
+                "--tailnet",
+                "100.64.0.7:7000",
+                "--pairing",
+                "p",
+                "s",
+            ],
+            &["--pairing", "p", "s"],
+            &["--shared", "a", "--tailnet", "100.64.0.7:7000", "--pairing"],
         ] {
             assert!(parse_str(bad).is_err(), "{bad:?}");
         }

@@ -12,6 +12,8 @@ use rusty_mux_proto::schema::{self, CallError, Entity, Method, Presence, Ty, Val
 use rusty_mux_script::hosts::Address;
 use rusty_uuid::Uuid;
 
+use crate::pair::{self, PairCommand};
+
 /// A parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Invocation {
@@ -49,6 +51,8 @@ pub enum Command {
     Hosts(HostsCommand),
     /// Makes, replaces or removes an access token of the TLS listener (#506).
     Token(TokenCommand),
+    /// Pairs a device by QR code, or lists or revokes pairings (C57).
+    Pair(PairCommand),
     /// `hosts pull` or `hosts push`: merges saved hosts between this
     /// machine and another, per name (C49b).
     Sync(Sync),
@@ -86,6 +90,12 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// One archived run as a remind-me capture, one JSON line (C84,
+    /// rusty_term D510).
+    ArchiveExport(String),
+    /// `list --all-hosts`: every known host's entities, one group per host,
+    /// a host that does not answer reported and skipped (C58).
+    ListAll,
 }
 
 /// `agent`: each verb but `hook` and `skill` acts on the chosen agents in
@@ -218,8 +228,14 @@ pub struct Run {
 pub enum ConfigCommand {
     /// Checks a config, the given file or the usual one, without running it.
     Check(Option<PathBuf>),
-    /// Lists the configured actions, bindings and rules.
+    /// Lists the configured actions, bindings and rules, then the overlay's keys.
     List,
+    /// Prints the overlay (C59): the keys a client changed over the file.
+    Overlay,
+    /// Sets a dotted `key` to a JSON `value` in the overlay.
+    Set { key: String, value: String },
+    /// Drops `key` from the overlay, or every key: back to the file.
+    Reset(Option<String>),
 }
 
 /// `terminfo VERB DEST`: our terminfo entry on the SSH host `dest`.
@@ -423,6 +439,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             _ => hosts(rest).map(Command::Hosts),
         },
         "token" => token(rest).map(Command::Token),
+        "pair" => pair::parse(rest, false).map(Command::Pair),
+        "paired" => pair::parse(rest, true).map(Command::Pair),
         "ssh" => ssh(rest).map(Command::Ssh),
         "terminfo" => terminfo(rest).map(Command::Terminfo),
         "watch" => watch(rest),
@@ -439,6 +457,12 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "own" => Err("own takes no arguments".into()),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "archive-export" => match rest {
+            [id] => Ok(Command::ArchiveExport(id.clone())),
+            _ => Err("usage: archive-export ID".into()),
+        },
+        "client" => client(rest, defaults),
+        "list" if rest == ["--all-hosts"] => Ok(Command::ListAll),
         "server" => match rest {
             [verb] if verb == "stop" => Ok(Command::ServerStop),
             _ => Err("usage: server stop".into()),
@@ -453,6 +477,25 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             .collect::<Result<_, _>>()
             .map(Command::Calls),
     }
+}
+
+/// `client actions CLIENT` and `client run CLIENT ACTION` (C44): the
+/// catalog's `client-actions` and `run-client-action`, with the client and
+/// the action as operands.
+fn client(args: &[String], defaults: &Defaults) -> Result<Command, String> {
+    let words = |method: &str, client: &String, rest: &[&str]| {
+        let mut call = vec![method.to_owned(), "--client".into(), client.clone()];
+        call.extend(rest.iter().map(|w| (*w).to_owned()));
+        call
+    };
+    let line = match args {
+        [verb, client] if verb == "actions" => words("client-actions", client, &[]),
+        [verb, client, action] if verb == "run" => {
+            words("run-client-action", client, &["--action", action])
+        }
+        _ => return Err("usage: client actions CLIENT | client run CLIENT ACTION".into()),
+    };
+    call(&line, defaults).map(|c| Command::Calls(vec![c]))
 }
 
 /// `forward`: the ports to listen on, and the requests that attach to the
@@ -710,7 +753,16 @@ fn config(args: &[String]) -> Result<Command, String> {
             Ok(Command::Config(ConfigCommand::Check(Some(path.into()))))
         }
         [verb] if verb == "list" => Ok(Command::Config(ConfigCommand::List)),
-        _ => Err("usage: config check [PATH] | config list".into()),
+        [verb] if verb == "overlay" => Ok(Command::Config(ConfigCommand::Overlay)),
+        [verb, key, value] if verb == "set" => Ok(Command::Config(ConfigCommand::Set {
+            key: key.clone(),
+            value: value.clone(),
+        })),
+        [verb] if verb == "reset" => Ok(Command::Config(ConfigCommand::Reset(None))),
+        [verb, key] if verb == "reset" => {
+            Ok(Command::Config(ConfigCommand::Reset(Some(key.clone()))))
+        }
+        _ => Err("usage: config check [PATH] | list | overlay | set KEY JSON | reset [KEY]".into()),
     }
 }
 
@@ -1380,7 +1432,7 @@ fn call(args: &[String], defaults: &Defaults) -> Result<Call, String> {
 
 /// `--flag=value` or `--flag value` pairs after `command`, in order. A
 /// `--flag` alone that `bare` admits is `--flag=true`.
-fn flags<'a>(
+pub(crate) fn flags<'a>(
     command: &str,
     mut rest: &'a [String],
     bare: impl Fn(&str) -> bool,
@@ -1431,7 +1483,9 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("do", "Run a configured action: do ACTION [--ARG VALUE]..."),
     (
         "config",
-        "Check or list the config: config check [PATH] | config list",
+        "Check or list the config, or change its overlay (the file is never\n\
+         \x20                  written): config check [PATH] | config list | config overlay |\n\
+         \x20                  config set KEY JSON | config reset [KEY]",
     ),
     (
         "hosts",
@@ -1440,12 +1494,26 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  hosts add NAME --ssh DEST --socket PATH [--udp-host HOST] |\n\
          \x20                  hosts add NAME --tls HOST:PORT --pin HEX|--pin-first-use |\n\
          \x20                  hosts remove NAME |\n\
-         \x20                  hosts pull|push DEST [--replace] [--dry-run]",
+         \x20                  hosts pull|push DEST [--replace] [--dry-run];\n\
+         \x20                  list --all-hosts lists every host's entities, one host per\n\
+         \x20                  line group, a host that is down shown as unreachable (C58)",
     ),
     (
         "token",
         "Manage TLS listener tokens (the token is shown once):\n\
          \x20                  token create|rotate|revoke NAME --file TOKENS",
+    ),
+    (
+        "pair",
+        "Pair a device by QR code; the token is shown once, for one tailnet peer:\n\
+         \x20                  pair NAME --for ts:LOGIN|ts-node:NAME --address HOST:PORT --file PAIRING\n\
+         \x20                       [--ttl 5m] [--fingerprint HEX] --yes |\n\
+         \x20                  pair list|revoke [NAME] --file PAIRING",
+    ),
+    (
+        "paired",
+        "List or revoke the peers a pairing admitted:\n\
+         \x20                  paired list|revoke [PRINCIPAL] --file PAIRING",
     ),
     (
         "ssh",
@@ -1543,6 +1611,17 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "archive-export",
+        "Print one archived run as remind-me capture arguments, one JSON\n\
+         \x20                  line, for an agent to post: archive-export ID (a\n\
+         \x20                  sensitive run gives its header, never its transcript)",
+    ),
+    (
+        "client",
+        "List a client's actions, or ask it to run one (a window of the same\n\
+         \x20                  account): client actions CLIENT | client run CLIENT ACTION",
     ),
     (
         "server",

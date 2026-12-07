@@ -301,6 +301,13 @@ fn describe(event: &Event) -> (&'static str, Vec<(&'static str, Field)>) {
                 ("window", window.map_or(Field::Absent, |w| Id(w.uuid()))),
             ],
         ),
+        E::KeymapChanged { hash, count } => (
+            "keymap-changed",
+            vec![
+                ("hash", Field::Text(format!("{hash:016x}"))),
+                ("count", Field::Num(i64::from(count))),
+            ],
+        ),
         E::ConfigReloaded => ("config-reloaded", vec![]),
         E::TailscaleStatusChanged { state, ref node } => (
             "tailscale-status-changed",
@@ -741,6 +748,10 @@ mod tests {
             Event::StatusRemoved {
                 block,
                 id: "build".into(),
+            },
+            Event::KeymapChanged {
+                hash: 0xab,
+                count: 3,
             },
             Event::ConfigReloaded,
             Event::TailscaleStatusChanged {
