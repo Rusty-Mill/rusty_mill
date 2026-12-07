@@ -1579,7 +1579,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     (
         "migrate",
         "Print another tool's config as ours, the rest on stderr; with --write add\n\
-         \x20                  its binds to the config file after a .bak copy: migrate tmux [PATH] [--write]",
+         \x20                  its binds to the config file after a .bak copy: migrate tmux|zellij [PATH] [--write]",
     ),
     (
         "hosts",

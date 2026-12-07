@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use rusty_json::Value;
 
 mod tmux;
+mod zellij;
 
 /// The sources there is a mapper for.
-pub(crate) const SOURCES: &[&str] = &["tmux"];
+pub(crate) const SOURCES: &[&str] = &["tmux", "zellij"];
 
 /// What a mapper made of one file.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,16 @@ impl Mapped {
     fn skip(&mut self, line: usize, words: &[String], why: &str) {
         self.unmapped
             .push(format!("line {line}: {} ({why})", words.join(" ")));
+    }
+
+    /// Adds a bind; a key sequence bound already keeps its first action.
+    fn bind(&mut self, line: usize, keys: String, action: &'static str) {
+        match self.binds.iter().any(|(k, _)| *k == keys) {
+            true => self.unmapped.push(format!(
+                "line {line}: `{keys}` is bound twice, later one dropped"
+            )),
+            false => self.binds.push((keys, action)),
+        }
     }
 
     /// The `config.json` text for these binds.
@@ -64,6 +75,7 @@ fn default_path(from: &str, home: &Path) -> Option<PathBuf> {
             .map(|p| home.join(p))
             .find(|p| p.is_file())
             .or_else(|| Some(home.join(".tmux.conf"))),
+        "zellij" => Some(home.join(".config/zellij/config.kdl")),
         _ => None,
     }
 }
@@ -71,6 +83,7 @@ fn default_path(from: &str, home: &Path) -> Option<PathBuf> {
 fn map(from: &str, text: &str) -> Option<Mapped> {
     match from {
         "tmux" => Some(tmux::map(text)),
+        "zellij" => Some(zellij::map(text)),
         _ => None,
     }
 }
@@ -142,18 +155,28 @@ fn merged(mapped: &mut Mapped, file: &Path) -> Result<String, String> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let have = |binds: &[Value], keys: &str| {
-        binds
-            .iter()
-            .any(|b| b.get("keys").and_then(Value::as_str) == Some(keys))
-    };
+    // Root-table sequences taken so far, by their canonical keys: the config's
+    // own, then each one kept. `Ctrl+B>x` and `ctrl+b>x` are one sequence, and
+    // one that begins another overlaps it; the parser refuses both.
+    let mut taken: Vec<String> = binds
+        .iter()
+        .filter(|b| {
+            b.get("table")
+                .and_then(Value::as_str)
+                .is_none_or(|t| t == "root")
+        })
+        .filter_map(|b| b.get("keys").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     let (mut kept, mut skipped) = (Vec::new(), Vec::new());
     for (keys, action) in std::mem::take(&mut mapped.binds) {
-        match have(&binds, &keys) {
-            true => skipped.push(format!(
-                "`{keys}` is already bound in the config, kept as it is"
+        match taken.iter().find(|t| clash(t, &keys)) {
+            Some(other) => skipped.push(format!(
+                "`{keys}` clashes with `{other}`, already in the config, kept as it is"
             )),
-            false => kept.push((keys, action)),
+            None => {
+                taken.push(keys.clone());
+                kept.push((keys, action));
+            }
         }
     }
     mapped.binds = kept;
@@ -166,6 +189,16 @@ fn merged(mapped: &mut Mapped, file: &Path) -> Result<String, String> {
     }
     config.insert("binds", Value::Array(binds));
     Ok(config.to_json_string_pretty())
+}
+
+/// Whether two key sequences are the same or one begins the other, by the
+/// parser's canonical keys; a sequence it cannot canonicalise is compared as written.
+fn clash(a: &str, b: &str) -> bool {
+    let canon = |keys: &str| {
+        rusty_mux_script::canonical_sequence(keys).unwrap_or_else(|| vec![keys.to_owned()])
+    };
+    let (a, b) = (canon(a), canon(b));
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 /// Copies `file` to `file.bak`, or `file.bak.N` when that is taken. A
@@ -284,7 +317,7 @@ mod tests {
         assert!(
             String::from_utf8(err)
                 .expect("utf8")
-                .contains("already bound")
+                .contains("already in the config")
         );
         // A second write backs up again without replacing the first backup.
         run(
@@ -296,6 +329,27 @@ mod tests {
         )
         .expect("again");
         assert!(dir.join("config.json.bak.1").exists());
+        let _gone = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_existing_bind_in_another_spelling_or_overlapping_is_kept_and_the_rest_imported() {
+        let mut mapped =
+            tmux::map("bind x kill-pane\nbind c split-window\nbind z resize-pane -Z\n");
+        let dir =
+            std::env::temp_dir().join(format!("rusty-mux-migrate-canon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let conf = dir.join("config.json");
+        std::fs::write(
+            &conf,
+            r#"{"binds":[{"keys":"Ctrl+B>x","action":"client:detach"},{"keys":"ctrl+b>c>d","action":"client:detach"}]}"#,
+        )
+        .expect("config");
+        let text = merged(&mut mapped, &conf).expect("merged");
+        let config = rusty_mux_script::parse(&text).expect("valid");
+        let keys: Vec<&str> = config.binds.iter().map(|b| b.keys.as_str()).collect();
+        assert_eq!(keys, ["Ctrl+B>x", "ctrl+b>c>d", "ctrl+b>z"]);
+        assert_eq!(mapped.unmapped.len(), 2, "{:?}", mapped.unmapped);
         let _gone = std::fs::remove_dir_all(dir);
     }
 }
