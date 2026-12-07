@@ -323,7 +323,6 @@ members = [
 # library's own zero-dependency build.
 exclude = [
     # Temporary, pinned upstream dependency patches; not first-party members.
-    "vendor/jsonwebtoken",
     "vendor/sqlx-sqlite",
     "crates/libs/ui/rusty_term/fuzz",
     "crates/libs/ui/rusty_conhost/fuzz",
@@ -847,7 +846,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ring = "0.17"
 regex = "1"
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 eventsource-stream = "0.2"
 
 # Hoisted from rusty_yirp's own former `[workspace.dependencies]`. Its
@@ -1049,8 +1048,6 @@ unsafe_code = "warn"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
-# RUSTSEC-2026-0387: pinned source patch, provenance/removal in vendor/README.md.
 [patch.crates-io]
-jsonwebtoken = { path = "vendor/jsonwebtoken" }
 # Temporary manifest-only compatibility patch for RUSTSEC-2026-0459.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
