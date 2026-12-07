@@ -355,7 +355,7 @@ pub(crate) fn builder_prompt(
 /// order (D352 item 1). A dependency whose class is above the claim's own is
 /// left out, so the prompt shows nothing the claim's own routing would not
 /// already allow: whichever provider may see the claim may see these.
-pub(crate) fn dep_texts(card: &Card, cards: &[Card]) -> Vec<(MsgId, String)> {
+pub fn dep_texts(card: &Card, cards: &[Card]) -> Vec<(MsgId, String)> {
     card.deps
         .iter()
         .filter_map(|d| cards.iter().find(|c| c.id == *d))

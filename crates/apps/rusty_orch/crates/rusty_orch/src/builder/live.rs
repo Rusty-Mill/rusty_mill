@@ -29,7 +29,7 @@ use rusty_bbp::{ArtId, MsgId};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
-use super::{prompt, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
+use super::{builder_prompt, dep_texts, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
@@ -101,7 +101,7 @@ pub fn run(o: &Options) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         Ok(admitted)
     })?;
-    let deps = super::dep_texts(&card, &cards);
+    let deps = dep_texts(&card, &cards);
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
     ports.deps = deps;
     ports.signer = Some(signer);
@@ -332,7 +332,7 @@ impl<'a> Live<'a> {
         let log = File::create(self.acp_log()).map_err(|e| format!("acp.log: {e}"))?;
         let cwd = self.paths.worktree.clone();
         let intent = cwd.join(super::INTENT).is_file();
-        let text = super::builder_prompt(&self.card, &self.deps, intent, &cwd);
+        let text = builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);
