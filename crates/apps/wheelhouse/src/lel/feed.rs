@@ -77,28 +77,45 @@ impl Board {
 
     /// The client's arguments for `call`.
     pub(crate) fn args(&self, call: &Call) -> Vec<String> {
-        let mut args = vec!["--call".to_owned()];
         match call {
-            Call::Inbox => args.push("inbox_list".to_owned()),
-            Call::Act(json) => {
-                args.push("inbox_act".to_owned());
-                args.push("--call-args".to_owned());
-                args.push(json.clone());
-            }
+            Call::Inbox => self.argv("inbox_list", None),
+            Call::Act(json) => self.argv("inbox_act", Some(json)),
         }
-        args.push("--board-url".to_owned());
-        args.push(self.url.clone());
-        args
+    }
+
+    /// The client's arguments for operation `op` with optional JSON `args`.
+    fn argv(&self, op: &str, args: Option<&str>) -> Vec<String> {
+        let mut argv = vec!["--call".to_owned(), op.to_owned()];
+        if let Some(json) = args {
+            argv.push("--call-args".to_owned());
+            argv.push(json.to_owned());
+        }
+        argv.push("--board-url".to_owned());
+        argv.push(self.url.clone());
+        argv
     }
 
     /// Runs `call` and waits for the reply, at most [`LIMIT`].
     pub(crate) fn run(&self, call: &Call) -> Reply {
-        self.run_within(call, LIMIT)
+        self.exec(self.args(call), LIMIT)
     }
 
+    /// Runs a Mill Board tab read, at most [`LIMIT`]. Same client, limits and
+    /// token handling as [`Board::run`]; the closed [`Read`] enum is what
+    /// keeps this to reads.
+    #[expect(dead_code)] // wired by the tab shell in S2 (#1706)
+    pub(crate) fn run_read(&self, read: &crate::board::Read) -> Reply {
+        self.exec(self.argv(read.op(), read.args().as_deref()), LIMIT)
+    }
+
+    #[cfg(test)]
     fn run_within(&self, call: &Call, limit: Duration) -> Reply {
+        self.exec(self.args(call), limit)
+    }
+
+    fn exec(&self, argv: Vec<String>, limit: Duration) -> Reply {
         let mut cmd = Command::new(&self.client);
-        cmd.args(self.args(call))
+        cmd.args(argv)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -440,6 +457,35 @@ mod tests {
             !r.ok && r.body.starts_with("The board client"),
             "{}",
             r.body
+        );
+    }
+
+    #[test]
+    fn a_tab_read_names_its_operation_and_arguments() {
+        use crate::board::Read;
+        let b = board("rusty_mill_board");
+        assert_eq!(
+            b.argv(Read::Columns.op(), Read::Columns.args().as_deref()),
+            [
+                "--call",
+                "board_columns",
+                "--board-url",
+                "https://board.example"
+            ]
+        );
+        let m = Read::Milestones {
+            project: "w".into(),
+        };
+        assert_eq!(
+            b.argv(m.op(), m.args().as_deref()),
+            [
+                "--call",
+                "board_milestones",
+                "--call-args",
+                r#"{"project":"w"}"#,
+                "--board-url",
+                "https://board.example"
+            ]
         );
     }
 
