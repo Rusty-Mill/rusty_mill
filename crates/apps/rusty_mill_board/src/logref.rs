@@ -295,20 +295,52 @@ impl RemindMeLog {
     /// # Errors
     /// An unusable URL, a token over insecure http, or no HTTP client.
     pub fn new(base: &str, token: &str) -> Result<Self, String> {
-        let base = base.trim_end_matches('/').to_owned();
-        let insecure = base.starts_with("http://")
-            && !["localhost", "127.0.0.1", "[::1]"]
-                .iter()
-                .any(|h| base["http://".len()..].starts_with(h));
-        if !base.starts_with("http") || insecure {
-            return Err("--remind-me-url must be https, or http to a loopback host".into());
-        }
         Ok(Self {
-            http: Http::new(Duration::from_secs(2))?,
-            base,
+            // No redirects: a redirect could carry the bearer to a host this check never saw.
+            http: Http::without_redirects(Duration::from_secs(2))?,
+            base: checked_base(base)?,
             token: token.to_owned(),
         })
     }
+}
+
+/// `base` with its trailing `/` dropped, once its host is known to be safe for the bearer:
+/// `https` to any host, `http` only when the host is exactly a loopback name or address
+/// (parsed out of the authority, never matched as a prefix, so `127.0.0.1.evil.example`
+/// and `localhost@evil.example` are refused). No user info, query or fragment.
+fn checked_base(base: &str) -> Result<String, String> {
+    const MUST: &str = "--remind-me-url must be https, or http to a loopback host";
+    const NO_HOST: &str = "--remind-me-url has no usable host";
+    let base = base.trim_end_matches('/');
+    let (tls, rest) = match base.split_once("://") {
+        Some(("https", r)) => (true, r),
+        Some(("http", r)) => (false, r),
+        _ => return Err(MUST.to_owned()),
+    };
+    if rest.contains(['@', '?', '#', '\\']) {
+        return Err("--remind-me-url must have no user, query or fragment".to_owned());
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    // `host` and, after a `:`, `port`; a bracketed IPv6 host may be followed by nothing else.
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, "")) => (h, None),
+            Some((h, after)) => (h, Some(after.strip_prefix(':').ok_or(NO_HOST)?)),
+            None => return Err(NO_HOST.to_owned()),
+        },
+        None => match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        },
+    };
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    if host.is_empty() || !port_ok {
+        return Err(NO_HOST.to_owned());
+    }
+    if !tls && !crate::client::loopback(host) {
+        return Err(MUST.to_owned());
+    }
+    Ok(base.to_owned())
 }
 
 impl DecisionLog for RemindMeLog {
@@ -383,12 +415,16 @@ pub struct FakeLog(pub Mutex<HashMap<LogRef, Found>>);
 
 impl FakeLog {
     /// Make `r` answer `found`.
-    pub fn set(&self, r: &str, found: Found) {
-        let r = LogRef::parse(r).expect("test ref");
+    ///
+    /// # Errors
+    /// If `r` is not a log ref.
+    pub fn set(&self, r: &str, found: Found) -> Result<(), String> {
+        let r = LogRef::parse(r)?;
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(r, found);
+        Ok(())
     }
 }
 
@@ -550,5 +586,51 @@ mod tests {
         assert!(RemindMeLog::new("http://example.com", "t").is_err());
         assert!(RemindMeLog::new("http://127.0.0.1:9", "t").is_ok());
         assert!(RemindMeLog::new("https://remind.example", "t").is_ok());
+    }
+
+    #[test]
+    fn loopback_and_https_bases_are_accepted() {
+        for base in [
+            "http://127.0.0.1",
+            "http://127.0.0.1:8080/",
+            "http://localhost:8080",
+            "http://127.4.5.6:1/remind",
+            "http://[::1]",
+            "http://[::1]:8080",
+            "https://remind.example",
+            "https://remind.example:8443/prefix/",
+        ] {
+            assert!(checked_base(base).is_ok(), "{base}");
+        }
+        assert_eq!(
+            checked_base("http://127.0.0.1:9/").as_deref(),
+            Ok("http://127.0.0.1:9")
+        );
+    }
+
+    #[test]
+    fn a_host_that_only_starts_like_loopback_gets_no_token() {
+        for base in [
+            "http://127.0.0.1.evil.example",
+            "http://127.0.0.1.evil.example:80",
+            "http://localhost.evil.example",
+            "http://localhostevil.example",
+            "http://127.0.0.1@evil.example",
+            "http://localhost:80@evil.example",
+            "http://[::1].evil.example",
+            "http://[::1]x",
+            "http://127.0.0.1:80x.evil.example",
+            "http://[2001:db8::1]",
+            "http://10.0.0.5",
+            "http://evil.example/127.0.0.1",
+            "http://evil.example?h=127.0.0.1",
+            "httpx://127.0.0.1",
+            "ftp://127.0.0.1",
+            "127.0.0.1",
+            "http://",
+            "http://:80",
+        ] {
+            assert!(checked_base(base).is_err(), "{base}");
+        }
     }
 }

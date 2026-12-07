@@ -43,7 +43,7 @@ fn point(b: &Board<MemStore>, who: &Actor, c: &Card, refs: &[&str]) -> Result<Ca
 #[test]
 fn a_card_stores_the_pointer_and_shows_the_live_text() {
     let (b, fake, nano, card) = setup();
-    fake.set("D1004", Ok(Some(entry("use REST"))));
+    fake.set("D1004", Ok(Some(entry("use REST")))).expect("ref");
     let c = point(&b, &nano, &card, &["D1004"]).expect("point");
     assert_eq!(c.log_refs.len(), 1);
     let json = serde_json::to_string(&c).expect("json");
@@ -69,7 +69,7 @@ fn a_superseded_decision_names_its_successor() {
     let mut old = entry("old");
     old.live = false;
     old.superseded_by = Some("D1005".into());
-    fake.set("D1004", Ok(Some(old)));
+    fake.set("D1004", Ok(Some(old))).expect("ref");
     let c = point(&b, &nano, &card, &["D1004"]).expect("point");
     let shown = &b.resolve_logs(&c)[0];
     assert_eq!(
@@ -81,7 +81,8 @@ fn a_superseded_decision_names_its_successor() {
 #[test]
 fn an_unreachable_log_is_shown_not_dropped() {
     let (b, fake, nano, card) = setup();
-    fake.set("D1004", Err("remind-me: connection refused".into()));
+    fake.set("D1004", Err("remind-me: connection refused".into()))
+        .expect("ref");
     let c = point(&b, &nano, &card, &["D1004", "rusty_term D44"]).expect("point");
     let shown = b.resolve_logs(&c);
     assert_eq!(shown.len(), 2);
@@ -118,7 +119,7 @@ fn an_open_blocking_question_flags_the_card_once_looked_up() {
     let (b, fake, nano, card) = setup();
     let mut q = entry("which store?");
     q.blocking = true;
-    fake.set("Q1007", Ok(Some(q.clone())));
+    fake.set("Q1007", Ok(Some(q.clone()))).expect("ref");
     let c = point(&b, &nano, &card, &["Q1007"]).expect("point");
     assert!(
         !b.log_blocked(&c),
@@ -127,7 +128,7 @@ fn an_open_blocking_question_flags_the_card_once_looked_up() {
     assert_eq!(b.resolve_logs(&c)[0]["status"], "open");
     assert!(b.log_blocked(&c));
     q.answered_by = Some("D1008".into());
-    fake.set("Q1007", Ok(Some(q)));
+    fake.set("Q1007", Ok(Some(q))).expect("ref");
     let other = Cached::new(Arc::clone(&fake), Duration::from_secs(60));
     assert!(!rusty_mill_board::logref::is_open_blocker(
         &c.log_refs[0],

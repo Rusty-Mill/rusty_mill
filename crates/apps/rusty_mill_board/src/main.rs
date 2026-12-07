@@ -265,8 +265,6 @@ struct Cli {
     bbp_anchor_secs: u64,
 }
 
-/// The claim-log anchor timer (#1551), when `--bbp-anchor-secs` is set: one pass per
-/// period on its own thread, each failure logged, never fatal.
 /// The decision log behind a short cache, when `--remind-me-url` is given.
 fn open_log(cli: &Cli) -> Result<Option<Arc<dyn DecisionLog>>, String> {
     let Some(url) = &cli.remind_me_url else {
@@ -300,6 +298,8 @@ fn start_log_refresh(board: &Arc<Shared>, log: Arc<dyn DecisionLog>, every: Dura
     });
 }
 
+/// The claim-log anchor timer (#1551), when `--bbp-anchor-secs` is set: one pass per
+/// period on its own thread, each failure logged, never fatal.
 fn start_anchoring(board: &Arc<Shared>, cli: &Cli) -> Result<(), String> {
     if cli.bbp_anchor_secs == 0 {
         return Ok(());
