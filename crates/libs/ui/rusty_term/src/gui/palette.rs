@@ -110,6 +110,9 @@ pub(crate) enum Id {
     /// "Archived runs" (D112, card #1570): list the server's archive, then
     /// replay a run.
     Archive,
+    /// "Pair a device" (mux C57): ask for a principal, say what admitting it
+    /// grants, then show a one-time QR code.
+    Pair,
 }
 
 /// A row's group, in the order the palette lists them (D77).
@@ -154,7 +157,7 @@ pub(crate) struct Entry {
 impl Entry {
     fn group(&self) -> Group {
         match self.id {
-            Id::Cmd(_) | Id::Archive => Group::Actions,
+            Id::Cmd(_) | Id::Archive | Id::Pair => Group::Actions,
             Id::Session(_) => Group::Sessions,
             Id::Window(_) => Group::Windows,
             Id::GoTo | Id::Insert | Id::Download => Group::Folders,
@@ -341,6 +344,51 @@ pub(crate) enum Line {
     /// A line that says something and picks nothing: the empty states,
     /// "Reading", "{n} more not shown".
     Note(Note),
+    /// A pairing QR code, drawn dark on light (C57).
+    Qr(Code),
+}
+
+/// A QR code as its modules, quiet zone included, dark when `true`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Code(pub Vec<Vec<bool>>);
+
+/// A module's side in logical px: 61 modules (the largest code, with its
+/// quiet zone) still fit the list's height beside the note under it.
+pub(crate) const QR_CELL: f32 = 4.0;
+/// The least side of a code read: version 1's 21 modules and no quiet zone.
+const MIN_SIDE: usize = 21;
+
+impl Code {
+    /// Reads the half-block text `rusty-mux-ctl pair` prints (mux `qr`: a
+    /// space is two dark modules, `▄` dark over light, `▀` light over dark,
+    /// `█` two light) into modules. `None` when a line is not one, or the
+    /// lines are not a square.
+    fn parse(lines: &[&str]) -> Option<Code> {
+        let mut rows = Vec::new();
+        for line in lines {
+            let (mut top, mut bottom) = (Vec::new(), Vec::new());
+            for c in line.chars() {
+                let (a, b) = match c {
+                    ' ' => (true, true),
+                    '\u{2584}' => (true, false),
+                    '\u{2580}' => (false, true),
+                    '\u{2588}' => (false, false),
+                    _ => return None,
+                };
+                top.push(a);
+                bottom.push(b);
+            }
+            rows.push(top);
+            rows.push(bottom);
+        }
+        let side = rows.first()?.len();
+        // An odd symbol leaves its last line's lower half as padding.
+        while rows.len() > side {
+            rows.pop();
+        }
+        let square = rows.len() == side && rows.iter().all(|r| r.len() == side);
+        (square && side >= MIN_SIDE).then_some(Code(rows))
+    }
 }
 
 /// A row that picks something.
@@ -390,6 +438,7 @@ impl Line {
             Line::Item(_) => 40.0,
             Line::Note(n) if n.hint.is_some() => 58.0,
             Line::Note(_) => 40.0,
+            Line::Qr(code) => code.0.len() as f32 * QR_CELL,
         }
     }
 
@@ -420,6 +469,12 @@ pub(crate) enum Out {
     /// Replay archived run `id`: the window asks its source, closes the
     /// palette once it opened, else answers [`Palette::replay_refused`].
     Replay { ask: u64, id: String },
+    /// The principal was typed: the window asks its source what admitting
+    /// it grants and answers [`Palette::consent`] (C57).
+    PairConsent(String),
+    /// Make a token for `principal`, which was confirmed: the window asks
+    /// its source and answers [`Palette::paired`] under `ask` (C57).
+    Pair { ask: u64, principal: String },
 }
 
 /// A key the palette reads, as the window maps it.
@@ -567,9 +622,34 @@ struct Archive {
     refused: Option<String>,
 }
 
+/// Where "Pair a device" stands (C57).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PairStage {
+    /// Typing the principal; `refused` is why the last one was not taken.
+    Ask {
+        refused: Option<String>,
+    },
+    /// What admitting `principal` grants, waiting for a `y`.
+    Consent {
+        principal: String,
+        text: String,
+    },
+    /// The token asked under this number is being made.
+    Making {
+        ask: u64,
+    },
+    /// The code, and the lines under it (when it is valid until).
+    Shown {
+        code: Code,
+        notes: Vec<String>,
+    },
+    Failed(String),
+}
+
 /// An open palette.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Palette {
+    pair: Option<PairStage>,
     entries: Vec<Entry>,
     query: String,
     browse: Option<Browse>,
@@ -636,6 +716,11 @@ impl Palette {
         self.archive.is_some()
     }
 
+    /// Whether the list is "Pair a device" (footer and hint).
+    pub(crate) fn pair_open(&self) -> bool {
+        self.pair.is_some()
+    }
+
     /// The first line shown.
     #[cfg(test)]
     pub(crate) fn top(&self) -> usize {
@@ -654,7 +739,7 @@ impl Palette {
         }
         let kept = self.pick();
         self.entries = entries;
-        if self.browse.is_some() || self.archive.is_some() {
+        if self.browse.is_some() || self.archive.is_some() || self.pair.is_some() {
             return;
         }
         let lines = self.lines();
@@ -669,6 +754,9 @@ impl Palette {
 
     /// The lines the list shows now.
     pub(crate) fn lines(&self) -> Vec<Line> {
+        if let Some(stage) = &self.pair {
+            return pair_lines(stage);
+        }
         if let Some(a) = &self.archive {
             return self.archive_lines(a);
         }
@@ -980,6 +1068,9 @@ impl Palette {
 
     /// A key; the window carries out what it asks.
     pub(crate) fn key(&mut self, key: Key) -> Out {
+        if self.pair.is_some() {
+            return self.pair_key(key);
+        }
         match key {
             Key::Esc if self.archive.is_some() => self.leave_archive(),
             Key::Esc => Out::Close,
@@ -1031,6 +1122,7 @@ impl Palette {
         let Some(b) = &self.browse else {
             return match pick {
                 Pick::Run(Id::Archive) => self.start_archive(),
+                Pick::Run(Id::Pair) => self.start_pair(),
                 Pick::Run(Id::GoTo) => self.start_browse(Mode::Go),
                 Pick::Run(Id::Insert) => self.start_browse(Mode::Insert),
                 Pick::Run(Id::Download) => self.start_browse(Mode::Download),
@@ -1138,6 +1230,105 @@ impl Palette {
         Out::Archive { ask }
     }
 
+    /// Opens "Pair a device" on its principal prompt (C57).
+    fn start_pair(&mut self) -> Out {
+        self.query.clear();
+        self.pair = Some(PairStage::Ask { refused: None });
+        self.reset();
+        Out::Stay
+    }
+
+    /// A key while pairing: text and Backspace edit the principal, Enter
+    /// asks what it grants, `y` alone confirms (Enter already submitted the
+    /// principal, so it must not also admit it), Esc leaves and drops the
+    /// code.
+    fn pair_key(&mut self, key: Key) -> Out {
+        let Some(stage) = self.pair.take() else {
+            return Out::Stay;
+        };
+        match (stage, key) {
+            (_, Key::Esc) => {
+                self.query.clear();
+                self.reset();
+                Out::Stay
+            }
+            (PairStage::Ask { .. }, Key::Char(text)) => {
+                self.query.push_str(&text);
+                self.pair = Some(PairStage::Ask { refused: None });
+                Out::Stay
+            }
+            (PairStage::Ask { .. }, Key::Backspace) => {
+                self.query.pop();
+                self.pair = Some(PairStage::Ask { refused: None });
+                Out::Stay
+            }
+            (stage @ PairStage::Ask { .. }, Key::Enter) => {
+                let principal = self.query.trim().to_owned();
+                self.pair = Some(stage);
+                match principal.is_empty() {
+                    true => Out::Stay,
+                    false => Out::PairConsent(principal),
+                }
+            }
+            (PairStage::Consent { principal, .. }, Key::Char(c)) if c == "y" || c == "Y" => {
+                self.asks += 1;
+                let ask = self.asks;
+                self.query.clear();
+                self.pair = Some(PairStage::Making { ask });
+                Out::Pair { ask, principal }
+            }
+            (PairStage::Consent { .. }, Key::Char(c)) if c == "n" || c == "N" => {
+                self.query.clear();
+                self.reset();
+                Out::Stay
+            }
+            (stage, _) => {
+                self.pair = Some(stage);
+                Out::Stay
+            }
+        }
+    }
+
+    /// The source's answer to [`Out::PairConsent`]: what admitting the
+    /// principal grants, or why it can't be paired.
+    pub(crate) fn consent(&mut self, answer: Result<String, String>) {
+        if !matches!(self.pair, Some(PairStage::Ask { .. })) {
+            return;
+        }
+        let principal = self.query.trim().to_owned();
+        self.pair = Some(match answer {
+            Ok(text) => PairStage::Consent { principal, text },
+            Err(why) => PairStage::Ask { refused: Some(why) },
+        });
+    }
+
+    /// The answer to a [`Out::Pair`]: the ctl's lines, the QR code first;
+    /// an old one is ignored.
+    pub(crate) fn paired(&mut self, ask: u64, listed: Listed) {
+        if self.pair != Some(PairStage::Making { ask }) {
+            return;
+        }
+        self.pair = Some(match listed {
+            Err(why) => PairStage::Failed(why),
+            Ok(text) => {
+                let lines: Vec<&str> = text.lines().collect();
+                // The code is every line but the link and the expiry; the
+                // link is not shown, it is far longer than the panel.
+                let parsed = lines
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|n| Some((Code::parse(&lines[..n])?, lines[n + 1])));
+                match parsed {
+                    Some((code, expiry)) => PairStage::Shown {
+                        code,
+                        notes: vec![expiry.to_owned()],
+                    },
+                    None => PairStage::Failed("the pairing code could not be read".into()),
+                }
+            }
+        });
+    }
+
     /// Esc on the archived runs: back to the actions (D84).
     fn leave_archive(&mut self) -> Out {
         self.archive = None;
@@ -1211,6 +1402,67 @@ fn first(lines: &[Line]) -> usize {
 fn fits(lines: &[Line], from: usize, to: usize) -> bool {
     let used: f32 = lines[from..=to].iter().map(Line::height).sum();
     used <= PAGE as f32 * 40.0
+}
+
+/// `text` in lines of at most `width` characters, broken at spaces.
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(l) if l.chars().count() + 1 + word.chars().count() <= width => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
+/// The list "Pair a device" shows at `stage` (C57).
+fn pair_lines(stage: &PairStage) -> Vec<Line> {
+    let note = |title: String, hint: Option<&str>, alert: bool, spinner: bool| {
+        Line::Note(Note {
+            title,
+            hint: hint.map(str::to_owned),
+            alert,
+            spinner,
+        })
+    };
+    let mut lines = vec![Line::Head("Pair a device".into())];
+    match stage {
+        PairStage::Ask { refused } => {
+            if let Some(why) = refused {
+                lines.push(note(why.clone(), None, true, false));
+            }
+            lines.push(note(
+                "Type the principal to admit".into(),
+                Some("ts:LOGIN or ts-node:NAME, then Enter"),
+                false,
+                false,
+            ));
+        }
+        PairStage::Consent { text, .. } => {
+            lines.extend(
+                wrap_text(text, 56)
+                    .into_iter()
+                    .map(|l| note(l, None, false, false)),
+            );
+            lines.push(note(
+                "Make a 5 minute, one-use token? Press Y".into(),
+                Some("N or Esc cancels"),
+                false,
+                false,
+            ));
+        }
+        PairStage::Making { .. } => lines.push(note("Making the token".into(), None, false, true)),
+        PairStage::Shown { code, notes } => {
+            lines.push(Line::Qr(code.clone()));
+            lines.extend(notes.iter().map(|n| note(n.clone(), None, false, false)));
+        }
+        PairStage::Failed(why) => lines.push(note(why.clone(), None, true, false)),
+    }
+    lines
 }
 
 /// Whether `path` is a Windows path: a drive (`X:` then a separator or
@@ -1836,6 +2088,145 @@ mod tests {
         assert!(p.top() > 0);
         p.key(Key::PageUp);
         assert!(p.visible(&p.lines()).contains(&p.selected_line()));
+    }
+
+    /// "Pair a device" (C57), opened on its row.
+    fn pair_palette() -> Palette {
+        let entries = vec![Entry {
+            id: Id::Pair,
+            label: "Pair a device".into(),
+            detail: String::new(),
+            enabled: true,
+            current: false,
+        }];
+        let mut p = Palette::open(entries, 0);
+        assert_eq!(p.key(Key::Enter), Out::Stay);
+        assert!(p.pair_open());
+        p
+    }
+
+    fn press(p: &mut Palette, text: &str) -> Out {
+        p.key(Key::Char(text.into()))
+    }
+
+    /// A 22 x 22 code the way ctl prints it, in 11 lines: the module at
+    /// (x, y) is dark when x == y.
+    fn tiny() -> String {
+        let mut text = String::new();
+        for line in 0..11 {
+            for x in 0..22 {
+                text.push(match (x == 2 * line, x == 2 * line + 1) {
+                    (true, _) => '\u{2584}',
+                    (_, true) => '\u{2580}',
+                    _ => '\u{2588}',
+                });
+            }
+            text.push('\n');
+        }
+        text
+    }
+
+    #[test]
+    fn pairing_asks_then_confirms_then_shows_the_code() {
+        let mut p = pair_palette();
+        assert_eq!(p.key(Key::Enter), Out::Stay, "nothing typed, nothing asked");
+        press(&mut p, "ts:carol@example.com");
+        let Out::PairConsent(who) = p.key(Key::Enter) else {
+            panic!("Enter asks what it grants");
+        };
+        assert_eq!(who, "ts:carol@example.com");
+        p.consent(Ok(
+            "admits ts:carol@example.com (all devices of this login)".into(),
+        ));
+        assert!(matches!(p.lines()[1], Line::Note(ref n) if n.title.starts_with("admits")));
+        // Enter, Esc-less typing and other letters never confirm.
+        assert_eq!(p.key(Key::Enter), Out::Stay);
+        assert_eq!(press(&mut p, "x"), Out::Stay);
+        let Out::Pair { ask, principal } = press(&mut p, "y") else {
+            panic!("y confirms");
+        };
+        assert_eq!(principal, "ts:carol@example.com");
+        assert!(matches!(&p.lines()[..], [_, Line::Note(n)] if n.spinner));
+        p.paired(ask + 1, Ok("old".into()));
+        assert!(
+            matches!(&p.lines()[..], [_, Line::Note(n)] if n.spinner),
+            "an old answer is ignored"
+        );
+        p.paired(
+            ask,
+            Ok(format!(
+                "{}rustymux://pair?x\nvalid until 5, once, for me",
+                tiny()
+            )),
+        );
+        let lines = p.lines();
+        let Line::Qr(code) = &lines[1] else {
+            panic!("the code is shown");
+        };
+        assert_eq!(code.0.len(), 22);
+        assert!((0..22).all(|y| (0..22).all(|x| code.0[y][x] == (x == y))));
+        assert!(matches!(&lines[2], Line::Note(n) if n.title.starts_with("valid until")));
+    }
+
+    #[test]
+    fn a_refused_principal_asks_again_and_a_failure_shows_why() {
+        let mut p = pair_palette();
+        press(&mut p, "carol");
+        p.key(Key::Enter);
+        p.consent(Err("use ts:LOGIN".into()));
+        assert!(matches!(&p.lines()[1], Line::Note(n) if n.alert && n.title == "use ts:LOGIN"));
+        press(&mut p, "x");
+        assert!(
+            matches!(&p.lines()[1], Line::Note(n) if !n.alert),
+            "typing clears the refusal"
+        );
+        p.consent(Ok("ok".into()));
+        let Out::Pair { ask, .. } = press(&mut p, "y") else {
+            panic!();
+        };
+        p.paired(ask, Err("ctl: no such file".into()));
+        assert!(
+            matches!(&p.lines()[1], Line::Note(n) if n.alert && n.title == "ctl: no such file")
+        );
+    }
+
+    #[test]
+    fn a_garbled_or_short_answer_is_a_failure_not_a_panic() {
+        for text in [
+            "",
+            "one line",
+            "abc\nlink\nexpiry",
+            "\u{2584}\nlink\nexpiry",
+        ] {
+            let mut p = pair_palette();
+            press(&mut p, "ts:a");
+            p.key(Key::Enter);
+            p.consent(Ok("ok".into()));
+            let Out::Pair { ask, .. } = press(&mut p, "y") else {
+                panic!();
+            };
+            p.paired(ask, Ok(text.into()));
+            assert!(
+                matches!(&p.lines()[1], Line::Note(n) if n.alert),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn esc_leaves_pairing_and_drops_the_code() {
+        let mut p = pair_palette();
+        press(&mut p, "ts:a");
+        p.key(Key::Enter);
+        p.consent(Ok("ok".into()));
+        let Out::Pair { ask, .. } = press(&mut p, "y") else {
+            panic!();
+        };
+        p.paired(ask, Ok(format!("{}link\nvalid", tiny())));
+        assert_eq!(p.key(Key::Esc), Out::Stay);
+        assert!(!p.pair_open());
+        assert!(p.lines().iter().all(|l| !matches!(l, Line::Qr(_))));
+        assert_eq!(p.key(Key::Esc), Out::Close);
     }
 
     /// The archive row (D112), and a palette opened on it.
