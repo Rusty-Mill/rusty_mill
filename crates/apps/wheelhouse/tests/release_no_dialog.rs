@@ -5,8 +5,8 @@
 //! does not make, so they are `#[ignore]`d:
 //!
 //! ```text
-//! cargo build --release -p rusty_mux_gui
-//! cargo test --release -p rusty_mux_gui --test release_no_dialog -- --ignored
+//! cargo build --release -p wheelhouse
+//! cargo test --release -p wheelhouse --test release_no_dialog -- --ignored
 //! ```
 #![cfg(windows)]
 
@@ -81,10 +81,10 @@ fn exe() -> PathBuf {
     let path = std::env::var_os("RUSTY_MUX_GUI_EXE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_BIN_EXE_rusty-mux-gui"))
+            PathBuf::from(env!("CARGO_BIN_EXE_wheelhouse"))
                 .parent()
                 .and_then(|p| p.parent())
-                .map(|p| p.join("release").join("rusty-mux-gui.exe"))
+                .map(|p| p.join("release").join("wheelhouse.exe"))
                 .expect("target dir")
         });
     assert!(path.exists(), "build it first: {}", path.display());
@@ -174,7 +174,7 @@ fn a_bad_flag_with_piped_stdout_and_no_stderr_exits_2_without_a_box() {
 fn cmd_redirection_keeps_the_error_in_the_file() {
     let path = exe();
     assert_gui_subsystem(&path);
-    let dir = std::env::temp_dir().join(format!("rusty-mux-gui-redirect-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("wheelhouse-redirect-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     // `cmd` gets a console of its own, with no window, to be attached to.
     let mut cmd = Command::new("cmd.exe")

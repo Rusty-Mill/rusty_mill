@@ -23,6 +23,7 @@ use crate::core::{CursorShape, Theme};
 use crate::keymap::{Keymap, parse_action, parse_chord};
 
 pub mod theme_file;
+pub mod theme_import;
 
 /// Initial window state (`--maximized` / `--fullscreen`, or a `[window]
 /// launch_mode` config key); `None` is the normal windowed default.
@@ -470,6 +471,19 @@ fn resolve_path(args: &[String]) -> (Option<(PathBuf, bool)>, Vec<String>) {
     (p.exists().then_some((p, false)), warnings)
 }
 
+/// Where `--import-theme` writes: `themes/` beside the config file the other
+/// flags would load (explicit path, else the platform default even if absent).
+pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+    let (found, _) = resolve_path(args);
+    let path = match found {
+        Some((p, _)) => p,
+        None => rusty_dirs::config_root()?
+            .join("rusty_term")
+            .join("config.toml"),
+    };
+    theme_file::dir_of(&path)
+}
+
 /// Open the config file in the user's editor (the `Ctrl+Shift+,` shortcut),
 /// creating it with the commented [`Config::template`] first if it doesn't
 /// exist. Detached — the editor is not a child we wait on. `$VISUAL`/`$EDITOR`
@@ -487,7 +501,7 @@ pub fn open_in_editor(path: &std::path::Path) -> std::io::Result<()> {
         // `start` is a cmd builtin; the empty quoted arg is its title slot.
         #[cfg(windows)]
         None => {
-            // CREATE_NO_WINDOW: a caller with no console (`rusty-mux-gui`)
+            // CREATE_NO_WINDOW: a caller with no console (`wheelhouse`)
             // would otherwise see one open for cmd (D447).
             let mut c = std::process::Command::new("cmd");
             std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
