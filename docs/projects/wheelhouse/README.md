@@ -36,7 +36,7 @@ the owning system's own interface.
 - Docs: `docs/projects/wheelhouse/`.
 - Work: Mill Board project `wheelhouse`, owning `docs/projects/wheelhouse` only. Code
   paths are deliberately not owned by the board project yet; they stay with their current
-  owners until #1704 settles them (Q1).
+  owners until #1704 lands (DECISIONS.md board-owns-code).
 
 ## Rules
 
