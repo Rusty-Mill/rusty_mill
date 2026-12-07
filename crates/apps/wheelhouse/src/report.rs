@@ -1,4 +1,4 @@
-//! Where `rusty-mux-gui`'s messages go (D444-D446). A release build on
+//! Where `wheelhouse`'s messages go (D444-D446). A release build on
 //! Windows is a GUI program with no console of its own, so it borrows the
 //! launching terminal's. Started with no terminal at all (a shortcut,
 //! Explorer), only a fatal error is shown, in a message box.
@@ -32,7 +32,7 @@ impl Report {
     /// Prints `message`, which ends the program, and shows it in a box when
     /// nothing would print it.
     pub fn fatal(self, message: &str) {
-        eprintln!("rusty-mux-gui: {message}");
+        eprintln!("wheelhouse: {message}");
         if self.dialog {
             message_box(message);
         }
@@ -61,7 +61,7 @@ fn no_terminal() -> bool {
             // SAFETY: the handle this process was started with, which the
             // attach unslots but does not close, and nothing else closes.
             if let Err(e) = unsafe { rusty_win32::handle::set_std_handle(slot, handle) } {
-                eprintln!("rusty-mux-gui: redirected output is lost: {e}");
+                eprintln!("wheelhouse: redirected output is lost: {e}");
             }
         }
     }
@@ -95,7 +95,7 @@ fn message_box(message: &str) {
     }
 
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, caption) = (wide(message), wide("rusty-mux-gui"));
+    let (text, caption) = (wide(message), wide("wheelhouse"));
     // SAFETY: both strings are NUL-terminated UTF-16 that outlives the
     // call, and a null owner window is allowed.
     unsafe {

@@ -947,7 +947,7 @@ impl Source for MuxSource {
         true
     }
 
-    /// Opens session `key` in a window of its own: another `rusty-mux-gui`
+    /// Opens session `key` in a window of its own: another `wheelhouse`
     /// on that session's first block (C64).
     fn open_window(&self, key: u64) -> bool {
         let Some(session) = self.0.shown().sessions.id(key) else {
@@ -958,10 +958,10 @@ impl Source for MuxSource {
             .name("mux-open-window".into())
             .spawn(move || {
                 if let Err(e) = open_session_window(&socket, session) {
-                    eprintln!("rusty-mux-gui: open in new window: {e}");
+                    eprintln!("wheelhouse: open in new window: {e}");
                 }
             })
-            .map_err(|e| eprintln!("rusty-mux-gui: open in new window: {e}"))
+            .map_err(|e| eprintln!("wheelhouse: open in new window: {e}"))
             .is_ok()
     }
 
@@ -978,16 +978,16 @@ impl Source for MuxSource {
             .name("mux-new-window".into())
             .spawn(move || {
                 if let Err(e) = create_window(&socket, session, launch) {
-                    eprintln!("rusty-mux-gui: new window: {e}");
+                    eprintln!("wheelhouse: new window: {e}");
                 }
             });
         if let Err(e) = spawned {
-            eprintln!("rusty-mux-gui: new window: {e}");
+            eprintln!("wheelhouse: new window: {e}");
         }
     }
 }
 
-/// Starts a `rusty-mux-gui` on the first block of `session`'s first window
+/// Starts a `wheelhouse` on the first block of `session`'s first window
 /// (C64), with the options this one runs with.
 fn open_session_window(socket: &Path, session: SessionId) -> Result<(), String> {
     let stream = connect(socket)?;
@@ -1414,7 +1414,7 @@ impl Events {
             }
             match self.attach_anew() {
                 Ok(()) => return self.back(false, out),
-                Err(why) => eprintln!("rusty-mux-gui: reconnecting: {why}"),
+                Err(why) => eprintln!("wheelhouse: reconnecting: {why}"),
             }
         }
     }
@@ -2350,7 +2350,7 @@ impl Block {
                     Box::new(move |refused| told.refused(refused)),
                 );
                 if let forward::Ended::Lost(e) = ended {
-                    eprintln!("rusty-mux-gui: block {}: forwards ended: {e}", block.block);
+                    eprintln!("wheelhouse: block {}: forwards ended: {e}", block.block);
                 }
                 // Not a newer run of the same block.
                 let mut current = lock(&block.forwarder);
@@ -2362,10 +2362,7 @@ impl Block {
                 }
             });
         if let Err(e) = spawned {
-            eprintln!(
-                "rusty-mux-gui: block {}: starting forwards: {e}",
-                self.block
-            );
+            eprintln!("wheelhouse: block {}: starting forwards: {e}", self.block);
         }
         Forwarder {
             id,
@@ -2415,7 +2412,7 @@ impl Block {
         // The reader never waits: a run that cannot keep up is ended, and
         // the next click starts a fresh one.
         if let Err(TrySendError::Full(_)) = run.frames.try_send(message) {
-            eprintln!("rusty-mux-gui: block {}: forwards fell behind", self.block);
+            eprintln!("wheelhouse: block {}: forwards fell behind", self.block);
             // Dropped, not stopped: its frames end, so the run closes its
             // tunnels on the server while its writer still works.
             forwarder.take();
@@ -2532,7 +2529,7 @@ impl Block {
                 } if b == block => {
                     let pushed = checkpoint.as_mut().map(|c| c.push(offset, total, &data));
                     if !matches!(pushed, Some(Ok(()))) {
-                        eprintln!("rusty-mux-gui: block {block}: a bad checkpoint");
+                        eprintln!("wheelhouse: block {block}: a bad checkpoint");
                         return Read::Ended;
                     }
                     continue;
@@ -2541,7 +2538,7 @@ impl Block {
                     match checkpoint.take().map(Receiver::finish) {
                         Some(Ok((grid, parser))) => Feed::Screen(Box::new(grid), Box::new(parser)),
                         _ => {
-                            eprintln!("rusty-mux-gui: block {block}: a bad checkpoint");
+                            eprintln!("wheelhouse: block {block}: a bad checkpoint");
                             return Read::Ended;
                         }
                     }
@@ -2560,7 +2557,7 @@ impl Block {
                         Ok(None) => continue,
                         Err(err) => {
                             // The screen stands; only older history is lost.
-                            eprintln!("rusty-mux-gui: block {block}: bad history: {err}");
+                            eprintln!("wheelhouse: block {block}: bad history: {err}");
                             history = None;
                             continue;
                         }
@@ -2715,7 +2712,7 @@ impl BackendHandle for PaneWriter {
             let fits = d.len() <= MAX_CLIPBOARD;
             if !fits {
                 eprintln!(
-                    "rusty-mux-gui: clipboard answer of {} bytes denied (over the limit)",
+                    "wheelhouse: clipboard answer of {} bytes denied (over the limit)",
                     d.len()
                 );
             }
@@ -2774,7 +2771,7 @@ mod tests {
     fn a_host_is_the_resolved_destination_and_none_where_it_cannot_be_pinned() {
         use super::host_id;
         use std::os::unix::ffi::OsStrExt;
-        let dir = std::env::temp_dir().join(format!("rusty-mux-gui-host-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wheelhouse-host-{}", std::process::id()));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("dir");
         let dir = dir.canonicalize().expect("canonical dir");
@@ -2820,7 +2817,7 @@ mod tests {
 
     #[test]
     fn a_taken_name_gets_a_number_and_nothing_is_replaced() {
-        let dir = std::env::temp_dir().join(format!("rusty-mux-gui-uniq-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("wheelhouse-uniq-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let (_, first) = create_unique(&dir, "f.txt").expect("first");
         std::fs::write(&first, b"keep").expect("write");
