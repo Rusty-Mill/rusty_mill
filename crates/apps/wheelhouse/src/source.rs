@@ -626,6 +626,38 @@ impl Cell {
     }
 }
 
+/// Reaches host `name` and attaches to its `block` for pick `serial`: the
+/// state the window moves to, or `None` once a newer pick has begun.
+fn reattach(
+    cell: &Cell,
+    dial: &dyn hub::Dial,
+    name: &str,
+    block: BlockId,
+    serial: u64,
+) -> Result<Option<Attached>, String> {
+    let stop = rusty_mux_client::stop::Stop::after(hub::PATIENCE);
+    let Ok(reached) = dial.reach(name, &stop) else {
+        return Err(format!(
+            "Check the network and that rusty_mux is running on {name}."
+        ));
+    };
+    // A newer pick finished or began meanwhile: this one is stale.
+    if cell.latest.load(Ordering::SeqCst) != serial {
+        return Ok(None);
+    }
+    let start = lock(&cell.start).clone();
+    let home = start.hosts.as_ref().and_then(|h| h.current.clone());
+    let far = home.as_deref() != Some(name);
+    let at = At {
+        base: serial << 32,
+        far: far.then(|| name.to_owned()),
+        keep: Some(reached.keep),
+        hub: Arc::clone(&cell.current().hub),
+    };
+    let attached = attach_at(&reached.socket, Some(block), &start, at)?;
+    Ok((cell.latest.load(Ordering::SeqCst) == serial).then_some(attached))
+}
+
 impl MuxSource {
     /// The state in use now.
     fn s(&self) -> Arc<State> {
@@ -1055,38 +1087,12 @@ impl Source for MuxSource {
                     }));
                 }
             };
-            let stop = rusty_mux_client::stop::Stop::after(hub::PATIENCE);
-            let reached = match dial.reach(&name, &stop) {
-                Ok(reached) => reached,
-                Err(_) => {
-                    return told(format!(
-                        "Check the network and that rusty_mux is running on {name}."
-                    ));
-                }
+            let attached = match reattach(&cell, dial.as_ref(), &name, block, serial) {
+                Ok(Some(attached)) => attached,
+                Ok(None) => return,
+                Err(why) => return told(why),
             };
-            // A newer pick finished or began meanwhile: this one is stale.
-            if cell.latest.load(Ordering::SeqCst) != serial {
-                return;
-            }
-            let start = lock(&cell.start).clone();
-            let home = start.hosts.as_ref().and_then(|h| h.current.clone());
-            let far = home.as_deref() != Some(name.as_str());
             let old = cell.current();
-            let at = At {
-                base: serial << 32,
-                far: far.then(|| name.clone()),
-                keep: Some(reached.keep),
-                hub: Arc::clone(&old.hub),
-            };
-            let attached = match attach_at(&reached.socket, Some(block), &start, at) {
-                Ok(attached) => attached,
-                Err(why) => {
-                    return told(why);
-                }
-            };
-            if cell.latest.load(Ordering::SeqCst) != serial {
-                return;
-            }
             let Some(remote) = lock(&old.remote).clone() else {
                 return;
             };
@@ -1096,7 +1102,7 @@ impl Source for MuxSource {
             let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
             *lock(&cell.cur) = new;
             if let Some(hub) = old.hub.get() {
-                hub.show(far.then_some(name).or(home));
+                hub.show(Some(name));
             }
             remote.layout(Some(attached.first), Vec::new());
             remote.focus(attached.focus);
@@ -3262,5 +3268,174 @@ mod tests {
         let b = blocks();
         assert_eq!(anchor(&[], Some(b[0])), None, "floats alone");
         assert_eq!(anchor(&[], None), None);
+    }
+
+    /// Switching to a session of another host (C58 3c) against real servers.
+    #[cfg(target_os = "linux")]
+    mod switch_on {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        use rusty_mux_client::stop::Stop;
+        use rusty_mux_server::{Config, ConsoleHost, serve};
+        use rusty_term::gui::source::Source;
+        use rusty_tokio::io::UnixListener;
+        use rusty_tokio::{Builder, LocalOptions};
+
+        use super::super::{Attached, Start, attach, attach_with, reattach};
+        use crate::hub::{Dial, Fail, Hosts, Listed, Reach};
+
+        const PATIENCE: Duration = Duration::from_secs(20);
+
+        /// Starts a server running `/bin/sh` on a fresh socket.
+        fn start_server() -> PathBuf {
+            use std::sync::atomic::AtomicUsize;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("wheelhouse-switch-{}-{n}.sock", std::process::id()));
+            let config = Config {
+                program: "/bin/sh".into(),
+                args: Vec::new(),
+                cwd: "/".into(),
+                console_host: ConsoleHost::default(),
+                state_dir: None,
+                protected: Default::default(),
+                git_bases: Default::default(),
+                park_after: None,
+                controls: Default::default(),
+                grapheme_clustering: false,
+                config_file: None,
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let bind = path.clone();
+            std::thread::spawn(move || {
+                let runtime = Builder::new_current_thread()
+                    .build_local(&LocalOptions::default())
+                    .expect("runtime");
+                runtime.block_on(async move {
+                    let listener = UnixListener::bind(&bind).expect("bind");
+                    ready_tx.send(()).expect("ready");
+                    serve(listener, config).await.expect("serve");
+                });
+            });
+            ready_rx.recv_timeout(PATIENCE).expect("server bound");
+            path
+        }
+
+        /// Reaches the hosts it knows by their sockets; any other is down.
+        struct Known(HashMap<String, PathBuf>);
+
+        impl Dial for Known {
+            fn list(&self, _: &str, _: &Stop) -> Result<Vec<Listed>, Fail> {
+                Ok(Vec::new())
+            }
+
+            fn reach(&self, name: &str, _: &Stop) -> Result<Reach, Fail> {
+                let socket = self.0.get(name).cloned().ok_or(Fail::Down)?;
+                Ok(Reach {
+                    socket,
+                    keep: Box::new(()),
+                })
+            }
+        }
+
+        /// A window on `home`, listing `home` and `far` as hosts.
+        fn window(home: &Path, far: &Path) -> (Attached, Arc<dyn Dial>) {
+            let dial: Arc<dyn Dial> = Arc::new(Known(HashMap::from([
+                ("home".to_owned(), home.to_path_buf()),
+                ("far".to_owned(), far.to_path_buf()),
+            ])));
+            let start = Start {
+                hosts: Some(Hosts {
+                    names: vec!["home".into(), "far".into()],
+                    current: Some("home".into()),
+                    dial: Arc::clone(&dial),
+                }),
+                ..Start::default()
+            };
+            let attached = attach_with(home, None, start).expect("attach home");
+            (attached, dial)
+        }
+
+        /// A new pick's serial, as `switch_on` takes one.
+        fn pick(attached: &Attached) -> u64 {
+            attached.source.0.latest.fetch_add(1, Ordering::SeqCst) + 1
+        }
+
+        #[test]
+        fn a_session_of_another_host_is_attached_there_past_the_keys_given_out() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, dial) = window(&home, &far);
+            let serial = pick(&here);
+            let moved = reattach(&here.source.0, dial.as_ref(), "far", there.block, serial)
+                .expect("far answers")
+                .expect("the newest pick");
+            assert_eq!(moved.block, there.block);
+            assert!(moved.focus >= serial << 32, "keys start past the old ones");
+            let state = moved.source.s();
+            assert!(state.far, "another host's folders are not checked here");
+            assert!(Arc::ptr_eq(&state.hub, &here.source.s().hub), "one hub");
+        }
+
+        #[test]
+        fn the_host_the_window_started_on_is_not_far() {
+            let (home, far) = (start_server(), start_server());
+            let (here, dial) = window(&home, &far);
+            let serial = pick(&here);
+            let back = reattach(&here.source.0, dial.as_ref(), "home", here.block, serial)
+                .expect("home answers")
+                .expect("the newest pick");
+            assert_eq!(back.block, here.block);
+            assert!(!back.source.s().far);
+        }
+
+        #[test]
+        fn an_unknown_host_or_block_is_told_and_a_stale_pick_is_dropped() {
+            let (home, far) = (start_server(), start_server());
+            let (here, dial) = window(&home, &far);
+            let gone = reattach(
+                &here.source.0,
+                dial.as_ref(),
+                "nowhere",
+                here.block,
+                pick(&here),
+            );
+            assert!(
+                matches!(&gone, Err(why) if why.contains("nowhere")),
+                "{:?}",
+                gone.as_ref().map(Option::is_some)
+            );
+            // far is up, but the block is home's: it has no such block.
+            let missing = reattach(
+                &here.source.0,
+                dial.as_ref(),
+                "far",
+                here.block,
+                pick(&here),
+            );
+            assert!(missing.is_err());
+            // A newer pick began meanwhile: the older one attaches nothing.
+            let stale = pick(&here);
+            pick(&here);
+            let dropped = reattach(&here.source.0, dial.as_ref(), "home", here.block, stale);
+            assert!(matches!(dropped, Ok(None)));
+        }
+
+        #[test]
+        fn a_pick_of_no_listed_host_starts_nothing() {
+            let (home, far) = (start_server(), start_server());
+            let (here, _) = window(&home, &far);
+            here.source.switch_on(9, 9);
+            // No hub at all: nothing to pick from.
+            let bare = attach(&far, None).expect("attach far");
+            bare.source.switch_on(0, 0);
+            assert_eq!(here.source.0.latest.load(Ordering::SeqCst), 0);
+            assert_eq!(bare.source.0.latest.load(Ordering::SeqCst), 0);
+        }
     }
 }
