@@ -3935,7 +3935,7 @@ fn named_layouts_are_saved_applied_and_deleted() {
     let chain = "rows50(_,rows50(_,rows50(_,rows50(_,_))))";
     std::fs::write(
         home.join("rusty_mux").join("layouts.txt"),
-        format!("chain {chain}\n"),
+        format!("chain {chain}\nwide cols30(_,_)\n"),
     )
     .expect("write the library");
     let made = layout_ok(&socket, &home, None, &["layout", "apply", "chain"]);
