@@ -14,7 +14,7 @@
 //! - [`pace`] — paces output-driven repaints to the display refresh.
 //! - [`settings`] — the in-app settings page model (values + persistence).
 //! - [`source`] — the session-source port: where a pane's terminal comes
-//!   from (a local shell, or a mux block from `rusty_mux_gui`).
+//!   from (a local shell, or a mux block from `wheelhouse`).
 //! - [`gpu`] — wgpu glyph-atlas renderer (behind `gui-gpu`).
 //! - [`input`] — native key encoding (winit key → terminal bytes).
 //! - [`window`] — the `winit` event loop + window tying it together.
@@ -38,22 +38,6 @@ mod gpu;
 pub(crate) mod input;
 pub mod keymap;
 mod layout;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
-mod lel;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
-mod lel_act;
-mod lel_feed;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_inbox;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_map;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_spend;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
-mod lel_tab;
-mod lel_ui;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
-mod lel_view;
 mod link_policy;
 mod link_trust;
 mod motion;
@@ -72,8 +56,13 @@ mod settings;
 mod shape;
 pub mod source;
 mod strip;
+mod tab;
 mod taskbar;
 mod text;
 mod window;
 
+pub use chrome::Chrome;
+pub use paint::{Pixmap, Rect, icons};
+pub use tab::{ExternalTab, Poster, TabKey};
+pub use text::{UiText, Weight};
 pub use window::run_attached;

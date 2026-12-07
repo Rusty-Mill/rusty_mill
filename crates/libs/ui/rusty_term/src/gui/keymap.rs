@@ -3,7 +3,7 @@
 //! window's own prefix, and the name a key event goes by.
 //!
 //! Pure: no window and no config in here, so the router lives with the
-//! source that reads the config (`rusty_mux_gui`), and the window only
+//! source that reads the config (`wheelhouse`), and the window only
 //! asks it what a key means.
 
 use winit::keyboard::{Key, ModifiersState, NamedKey};

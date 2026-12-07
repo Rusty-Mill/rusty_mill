@@ -1,0 +1,43 @@
+[package]
+name = "wheelhouse"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "MIT"
+description = "GUI client for rusty_mux: shows a server window's split layout of blocks in rusty_term's native window."
+repository = "https://github.com/Rusty-Mill/rusty_mill"
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[[bin]]
+name = "wheelhouse"
+path = "src/main.rs"
+
+[dependencies]
+# The one mux crate that links the rusty_term front end (pack D96).
+rusty_term = { workspace = true, features = ["gui"] }
+rusty_mux_client = { workspace = true, features = ["screen"] }
+rusty_mux_core = { workspace = true }
+rusty_mux_proto = { workspace = true }
+# Reads the blocks' OSC 7501 reports for their headers (gui-design D48).
+rusty_mux_status = { workspace = true }
+rusty_json = { workspace = true }
+rusty_uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# The board feed waits on its client's pipe with poll(2).
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+platform-windows = { workspace = true }
+# `console::attach` and the std handle slots it replaces: a release build has
+# no console of its own (D446).
+rusty_win32 = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# Runs a real server in-process, as rusty_mux_tui's tests do. The client
+# itself never links the server.
+rusty_mux_server = { workspace = true }
+rusty_tokio = { workspace = true }

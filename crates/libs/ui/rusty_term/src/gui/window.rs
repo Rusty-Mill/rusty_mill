@@ -50,9 +50,6 @@ use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
-use super::lel_feed;
-use super::lel_tab;
-use super::lel_ui::{Ask, LelUi};
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -70,6 +67,7 @@ use super::source::{
     Show, Source, Tree, Uploaded,
 };
 use super::strip::{self, Spot, StripState};
+use super::tab::{ExternalTab, Poster, TabKey};
 use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
@@ -260,18 +258,18 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
-    /// The board's reply to a "let em loose" tab's ask: the window that
-    /// asked, the ask's number, and the reply ([`lel_feed::Board::run`]).
-    Lel(WindowId, u64, lel_feed::Reply),
+    /// What a hosted tab's worker thread posted ([`Poster::post`]): the
+    /// window that asked and the payload for [`ExternalTab::event`].
+    Tab(WindowId, Box<dyn std::any::Any + Send>),
 }
 
 /// A painted page and its window px.
 type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
 
-/// The "let em loose" body to show: not while a settings page or shell
+/// The hosted tab's body to show: not while a settings page or shell
 /// menu is up (`no_overlay` false), which take the window.
-fn lel_page(lel: &LelUi, no_overlay: bool) -> Page<'_> {
-    lel.painted().filter(|_| no_overlay)
+fn tab_page(tab: Option<&dyn ExternalTab>, no_overlay: bool) -> Page<'_> {
+    tab?.painted().filter(|_| no_overlay)
 }
 
 /// What an attached window draws besides its panes: the strip, the
@@ -334,8 +332,8 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
-    /// The client-local "let em loose" tab (gui-design D103).
-    Lel,
+    /// The hosted tab beside the session tabs (gui-design D103).
+    Hosted,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// A control on an attached window's blocks: a zoom button, "Exit
@@ -350,7 +348,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
-            Hit::Lel => Spot::Lel,
+            Hit::Hosted => Spot::Hosted,
             Hit::Detached => Spot::Detached,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
@@ -374,7 +372,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
-            Spot::Lel => Hit::Lel,
+            Spot::Hosted => Hit::Hosted,
             Spot::Detached => Hit::Detached,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
@@ -391,7 +389,7 @@ enum Overlay {
     /// The `▾` dropdown: a list of menu rows to choose from.
     Menu { items: Vec<MenuItem>, sel: usize },
     /// The settings page.
-    Settings(Settings),
+    Settings(Box<Settings>),
 }
 
 /// One row of the dropdown menu and the action choosing it triggers.
@@ -571,14 +569,15 @@ impl Tab {
 /// handed to `on_start` before the window opens. It opens no local shells.
 /// Setup opens on `--setup`, or on a first run.
 /// Blocks until the window closes or the source's window is gone.
-pub fn run_attached(
-    source: &dyn Source,
+pub fn run_attached<'a>(
+    source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     first: Tree,
     focus: u64,
     config: &Config,
     on_start: impl FnOnce(Remote),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    launch(source, config, |window, args| {
+    launch(source, tab, config, |window, args| {
         on_start(Remote(window.proxy.clone()));
         window.told = Some(focus);
         window.show_tree(Some(first));
@@ -593,6 +592,7 @@ pub fn run_attached(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -624,6 +624,7 @@ fn launch<'a>(
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
     let mut app = App {
         source,
+        tab,
         config: config.clone(),
         config_path,
         profile_override,
@@ -864,8 +865,8 @@ struct WindowState<'a> {
     explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
-    /// The client-local "let em loose" tab (gui-design D103).
-    lel: LelUi,
+    /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
+    tab: Option<Box<dyn ExternalTab>>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1490,7 +1491,9 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
-        self.lel.repaint(tokens, scale, view);
+        if let Some(tab) = &mut self.tab {
+            tab.repaint(tokens, scale, view);
+        }
         let oy = self.grid_oy();
         // The command dock renders as one more (synthetic, unfocused) pane
         // right of the pane area. Built before the renderer is borrowed and
@@ -1523,7 +1526,10 @@ impl WindowState<'_> {
                 self.confirm.as_ref(),
                 &self.palette,
                 &self.overview,
-                (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
+                (
+                    &self.explorer,
+                    tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                ),
             );
             renderer.render(
                 &[],
@@ -1706,7 +1712,10 @@ impl WindowState<'_> {
             self.confirm.as_ref(),
             &self.palette,
             &self.overview,
-            (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
+            (
+                &self.explorer,
+                tab_page(self.tab.as_deref(), self.overlay.is_none()),
+            ),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
         let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
@@ -1921,7 +1930,7 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
-            lel_open: self.lel.is_open(),
+            tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2138,7 +2147,7 @@ impl WindowState<'_> {
             return self.overlay_click(x, y);
         }
         // The "let em loose" page is the client's own: a click on it reaches no block.
-        if self.lel_owns_body() {
+        if self.tab_owns_body() {
             return;
         }
         if let Some(spot) = self.body_hit(x, y) {
@@ -2505,21 +2514,20 @@ impl WindowState<'_> {
         match hit {
             Hit::Window(key) => {
                 self.close_overlay();
-                self.lel.close();
+                self.tab_close();
                 self.source.select(key);
             }
             Hit::NewWindow => {
                 self.close_overlay();
-                self.lel.close();
+                self.tab_close();
                 self.source.new_window();
             }
-            Hit::Lel => {
+            Hit::Hosted => {
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
                 self.end_terminal_modes();
-                let ask = self.lel.open();
-                self.lel_send(ask);
+                self.tab_open_page();
             }
             Hit::Session => {
                 self.close_overlay();
@@ -3169,7 +3177,7 @@ impl WindowState<'_> {
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
         // The "let em loose" page hides the panes: they hear nothing (D103).
-        if self.mods.shift_key() || self.lel_owns_body() {
+        if self.mods.shift_key() || self.tab_owns_body() {
             return false;
         }
         let Some(id) = id else { return false };
@@ -3609,6 +3617,12 @@ impl WindowState<'_> {
         for w in &warnings {
             eprintln!("rusty_term: {w}");
         }
+        // `theme = "auto"` parses to a flag only: resolve it against the
+        // system appearance and the new pairing, or a save would repaint with
+        // the built-in default.
+        if new.theme_auto {
+            new.theme = self.auto_theme_in(&new, None);
+        }
         for tab in &self.tabs {
             for p in &tab.panes {
                 let mut g = p.grid.lock();
@@ -3637,6 +3651,18 @@ impl WindowState<'_> {
             apply_chrome(window, &self.theme);
             window.request_redraw();
         }
+    }
+}
+
+/// The theme `theme = "auto"` picks for the system appearance: the pairing in
+/// `cfg`, defaulting to the built-in default (dark) and Solarized Light.
+fn paired_theme(cfg: &Config, dark: bool) -> Theme {
+    if dark {
+        cfg.theme_dark.unwrap_or_default()
+    } else {
+        cfg.theme_light
+            .or_else(|| crate::config::preset("solarized-light"))
+            .unwrap_or_default()
     }
 }
 
@@ -3675,7 +3701,7 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         );
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -3696,7 +3722,7 @@ impl WindowState<'_> {
             opacity_supported,
         )
         .into_setup(&self.config, self.theme);
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4109,7 +4135,9 @@ impl WindowState<'_> {
         let Some(Overlay::Settings(s)) = self.overlay.as_ref() else {
             return;
         };
-        let theme = crate::config::preset(s.theme_name());
+        let auto = s.auto_theme();
+        let theme = s.theme_value();
+        let (dark, light) = (s.theme_dark_value(), s.theme_light_value());
         let font_size = s.font_size();
         let cursor = s.cursor();
         let blink = s.blink();
@@ -4135,7 +4163,24 @@ impl WindowState<'_> {
         let rows = s.rows_value();
         match field {
             Field::Theme => {
-                if let Some(t) = theme {
+                self.config.theme_auto = auto;
+                let next = if auto {
+                    Some(self.auto_theme(None))
+                } else {
+                    theme
+                };
+                if let Some(t) = next {
+                    self.apply_theme_live(t);
+                }
+            }
+            Field::ThemeDark | Field::ThemeLight => {
+                if field == Field::ThemeDark {
+                    self.config.theme_dark = dark;
+                } else {
+                    self.config.theme_light = light;
+                }
+                if self.config.theme_auto {
+                    let t = self.auto_theme(None);
                     self.apply_theme_live(t);
                 }
             }
@@ -4264,18 +4309,17 @@ impl WindowState<'_> {
     /// unknown). Presets come from `theme_dark` / `theme_light`, defaulting
     /// to the built-in default (dark) and Solarized Light.
     fn auto_theme(&self, hint: Option<winit::window::Theme>) -> Theme {
+        self.auto_theme_in(&self.config, hint)
+    }
+
+    /// [`Self::auto_theme`] with the pairing taken from `cfg` (a config about
+    /// to replace the live one, on reload).
+    fn auto_theme_in(&self, cfg: &Config, hint: Option<winit::window::Theme>) -> Theme {
         let dark = !matches!(
             hint.or_else(|| self.window.as_ref().and_then(|w| w.theme())),
             Some(winit::window::Theme::Light)
         );
-        if dark {
-            self.config.theme_dark.unwrap_or_default()
-        } else {
-            self.config
-                .theme_light
-                .or_else(|| crate::config::preset("solarized-light"))
-                .unwrap_or_default()
-        }
+        paired_theme(cfg, dark)
     }
 
     /// Push the configured window opacity (`[window] opacity` / `--opacity`)
@@ -4649,7 +4693,7 @@ impl WindowState<'_> {
                     let swatch0 = value_end.saturating_sub(16);
                     if row.field == Field::Theme
                         && swatch0 >= SETTINGS_CARD_X + row.description.chars().count() + 2
-                        && let Some(t) = crate::config::preset(s.theme_name())
+                        && let Some(t) = s.theme_value()
                     {
                         for (k, color) in t.palette16.iter().enumerate() {
                             let mut cell = Cell::blank();
@@ -6189,7 +6233,7 @@ impl WindowState<'_> {
             || self.mouse_button_down.is_some()
             || self.drag.is_live()
             || self.overlay.is_some()
-            || self.lel.is_open()
+            || self.tab_open()
             || self.popover_open()
             || self.armed
             || self.searching.is_some()
@@ -6400,7 +6444,7 @@ impl WindowState<'_> {
             || self.confirm.is_some()
             || self.explorer.owns_keys()
             || self.overview.is_open()
-            || self.lel.is_open()
+            || self.tab_open()
         {
             self.reset_keys();
             return false;
@@ -6929,54 +6973,66 @@ impl WindowState<'_> {
         }
     }
 
-    /// Whether the "let em loose" page is what the window shows: open and
-    /// not under a settings page or shell menu.
-    fn lel_owns_body(&self) -> bool {
-        self.lel.is_open() && self.overlay.is_none()
+    /// Whether the hosted tab's page is shown at all.
+    fn tab_open(&self) -> bool {
+        self.tab.as_ref().is_some_and(|t| t.is_open())
     }
 
-    /// A key while the "let em loose" tab is open: arrows move the inbox
-    /// selection; the rest is dropped (D105).
-    fn lel_key(&mut self, key: &Key) {
-        use winit::keyboard::NamedKey;
-        let mapped = match key {
-            Key::Named(NamedKey::ArrowUp) => lel_tab::Key::Up,
-            Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
-            _ => return,
-        };
-        let Some(ask) = self.lel.key(mapped) else {
+    /// Whether the hosted tab's page is what the window shows: open and
+    /// not under a settings page or shell menu.
+    fn tab_owns_body(&self) -> bool {
+        self.tab_open() && self.overlay.is_none()
+    }
+
+    fn tab_close(&mut self) {
+        if let Some(tab) = &mut self.tab {
+            tab.close();
+        }
+    }
+
+    /// Where the hosted tab's worker threads post to.
+    fn poster(&self) -> Option<Poster> {
+        Some(Poster::new(self.proxy.clone(), self.window_id()?))
+    }
+
+    /// Show the hosted tab's page.
+    fn tab_open_page(&mut self) {
+        let Some(poster) = self.poster() else {
             return;
         };
-        self.lel_send(ask);
+        if let Some(tab) = &mut self.tab {
+            tab.open(&poster);
+        }
+    }
+
+    /// A key while the hosted tab is open: arrows move its selection; the
+    /// rest is dropped ("let em loose", D105).
+    fn tab_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => TabKey::Up,
+            Key::Named(NamedKey::ArrowDown) => TabKey::Down,
+            _ => return,
+        };
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.key(mapped, &poster);
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
-    /// Run the tab's board call on a worker thread; the reply comes back as
-    /// [`UserEvent::Lel`]. With no board set, the reply is that, at once.
-    fn lel_send(&mut self, ask: Option<Ask>) {
-        let Some(Ask { seq, call }) = ask else {
+    /// A hosted tab's worker posted `payload`.
+    fn tab_event(&mut self, payload: Box<dyn std::any::Any + Send>) {
+        let Some(poster) = self.poster() else {
             return;
         };
-        let (Some(board), Some(id)) =
-            (lel_feed::Board::from_config(&self.config), self.window_id())
-        else {
-            let ask = self
-                .lel
-                .reply(seq, lel_feed::Reply::failed(lel_feed::NO_BOARD));
-            return self.lel_send(ask);
-        };
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let _ = proxy.send_event(UserEvent::Lel(id, seq, board.run(&call)));
-        });
-    }
-
-    /// The board answered the tab's ask `seq`.
-    fn lel_replied(&mut self, seq: u64, reply: lel_feed::Reply) {
-        let ask = self.lel.reply(seq, reply);
-        self.lel_send(ask);
+        if let Some(tab) = &mut self.tab {
+            tab.event(payload, &poster);
+        }
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -7398,7 +7454,7 @@ impl WindowState<'_> {
     /// host is elsewhere, sent there first (C82).
     fn drop_file(&mut self, path: std::path::PathBuf) {
         // The explorer is read-only: a drop on it is discarded (D99).
-        if self.overview.is_open() || self.explorer.is_open() || self.lel_owns_body() {
+        if self.overview.is_open() || self.explorer.is_open() || self.tab_owns_body() {
             return;
         }
         if self.start_upload(path.clone()) {
@@ -7664,13 +7720,13 @@ impl WindowState<'_> {
                 }
                 // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
                 // nothing); the prefix still reaches its handler.
-                if self.lel.is_open()
+                if self.tab_open()
                     && self.overlay.is_none()
                     && !self.popover_open()
                     && !self.armed
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
                 {
-                    self.lel_key(&event.logical_key);
+                    self.tab_key(&event.logical_key);
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
@@ -7867,7 +7923,7 @@ impl WindowState<'_> {
                         self.palette_out(out);
                         return;
                     }
-                    if self.popover_open() || self.explorer.owns_keys() || self.lel.is_open() {
+                    if self.popover_open() || self.explorer.owns_keys() || self.tab_open() {
                         return;
                     }
                     // The find bar owns composed text while it's open — mirror
@@ -8073,7 +8129,7 @@ impl WindowState<'_> {
                         // selection semantics in `on_left_press` are as well.
                         if kind == MouseButtonKind::Left {
                             if self.mods.control_key()
-                                && !self.lel_owns_body()
+                                && !self.tab_owns_body()
                                 && self.open_link_under_pointer()
                             {
                                 return;
@@ -8087,7 +8143,7 @@ impl WindowState<'_> {
                             }
                         }
                         if kind == MouseButtonKind::Middle {
-                            if self.lel_owns_body() {
+                            if self.tab_owns_body() {
                                 return;
                             }
                             if self.searching.is_some() {
@@ -8153,7 +8209,7 @@ impl WindowState<'_> {
             // Wheel up browses into scrollback history, wheel down back toward
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.lel_owns_body() {
+                if self.tab_owns_body() {
                     return;
                 }
                 // Accumulate fractional delta across events instead of
@@ -8287,6 +8343,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
+    /// Makes each window's hosted tab (`None`: the window has none).
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8334,7 +8392,7 @@ impl<'a> App<'a> {
             explorer_origin: None,
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
-            lel: LelUi::new().ok_or("the interface font failed to parse")?,
+            tab: (self.tab)(),
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -8555,9 +8613,9 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
-            UserEvent::Lel(id, seq, reply) => {
+            UserEvent::Tab(id, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
-                    w.lel_replied(seq, reply);
+                    w.tab_event(payload);
                 }
             }
             UserEvent::Listed(ask, listed) => {
@@ -9258,7 +9316,7 @@ fn notify(title: &str, body: &str) {
             "-Command",
             PS,
         ]);
-        // CREATE_NO_WINDOW: `rusty-mux-gui` has no console for a console
+        // CREATE_NO_WINDOW: `wheelhouse` has no console for a console
         // program to share, so Windows would open one (D447).
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         c
@@ -9397,6 +9455,28 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auto_picks_the_pairing_for_the_system_appearance() {
+        use super::paired_theme;
+        let (dark, light) = (
+            crate::config::preset("dracula").unwrap(),
+            crate::config::preset("nord").unwrap(),
+        );
+        let cfg = crate::config::Config {
+            theme_dark: Some(dark),
+            theme_light: Some(light),
+            ..Default::default()
+        };
+        assert_eq!(paired_theme(&cfg, true), dark);
+        assert_eq!(paired_theme(&cfg, false), light);
+        let bare = crate::config::Config::default();
+        assert_eq!(paired_theme(&bare, true), crate::core::Theme::default());
+        assert_eq!(
+            Some(paired_theme(&bare, false)),
+            crate::config::preset("solarized-light")
+        );
+    }
+
     #[test]
     fn a_float_held_is_let_go_with_its_button_when_focus_goes() {
         use super::{FloatDrag, Grab, Held, MouseButtonKind, Rect, held_after_focus};
