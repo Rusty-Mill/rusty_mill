@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use agentgateway_config::Config;
 use orch_token::{AUDIENCE, Claims, PolicyDigest, Scope, SigningKey};
 use rusty_bbp::{
-    ArtifactKind, ClaimsConfig, MessageKind, PrincipalId, Response, Role, RoleId, TaskId,
+    ArtifactKind, ClaimsConfig, MessageKind, OpId, PauseReason, PrincipalId, Response, Role,
+    RoleId, TaskId,
 };
 use rusty_bbp_host::admin;
 use rusty_bbp_host::mcp::{Binding, Server};
@@ -45,12 +46,20 @@ fn key() -> SigningKey {
     SigningKey::from_pem(PEM, KID).expect("test key parses")
 }
 
-/// The token orch mints for a critic session on `claim`.
-fn token_for(claim: u64) -> String {
-    let now = SystemTime::now()
+fn now() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock should be after the epoch")
-        .as_secs();
+        .as_secs()
+}
+
+/// The token orch mints for a critic session on `claim`.
+fn token_for(claim: u64) -> String {
+    token_at(claim, now())
+}
+
+/// A critic token on `claim`, issued at `issued` (Unix seconds), valid 600 s.
+fn token_at(claim: u64, issued: u64) -> String {
     let scope = Scope::new(
         "rusty_mill",
         TASK,
@@ -67,7 +76,7 @@ fn token_for(claim: u64) -> String {
         policy,
         vec![],
         [7; 16],
-        now,
+        issued,
         Duration::from_secs(600),
     )
     .expect("claims");
@@ -97,7 +106,7 @@ fn lens(id: &str, order: u16) -> Role {
 
 /// A claims task with lenses `architect` and `critic`, and two claims by
 /// `architect`: their message ids.
-fn board(dir: &Path) -> (u64, u64) {
+fn board(dir: &Path, critic: Role) -> (u64, u64) {
     let task = TaskId(TASK.into());
     let mut set = ProfileSet::shell("test", "sh ./test.sh");
     set.test_paths = vec!["tests/**".into()];
@@ -110,7 +119,7 @@ fn board(dir: &Path) -> (u64, u64) {
         &PrincipalId("human".into()),
         &set,
         None,
-        vec![lens("architect", 0), lens("critic", 1)],
+        vec![lens("architect", 0), critic],
         ClaimsConfig::default(),
         None,
         || Ok(()),
@@ -276,11 +285,16 @@ impl Harness {
 
 /// A store with the task and two claims, a policy dir, and their temp dir.
 fn setup() -> (tempfile::TempDir, (u64, u64)) {
+    setup_with(lens("critic", 1))
+}
+
+/// [`setup`] with the critic's BBP role given.
+fn setup_with(critic: Role) -> (tempfile::TempDir, (u64, u64)) {
     let dir = tempfile::tempdir().expect("should create a temp dir");
     std::fs::create_dir(dir.path().join("store")).expect("mkdir");
     std::fs::create_dir(dir.path().join("lenses")).expect("mkdir");
     std::fs::write(dir.path().join("lenses").join("critic.toml"), CRITIC).expect("write");
-    let claims = board(&dir.path().join("store"));
+    let claims = board(&dir.path().join("store"), critic);
     (dir, claims)
 }
 
@@ -396,6 +410,95 @@ async fn a_closed_task_refuses_the_session() {
     assert!(
         matches!(&refused, Err(e) if e.contains("BadCredential"))
             || matches!(&refused, Ok((t, true)) if t.contains("BadCredential")),
+        "{refused:?}"
+    );
+    h.stop().await;
+}
+
+/// Refusals at the gateway's door: no `tools/list`, no child started.
+async fn refused_at_the_door(bearer: &str) {
+    let (dir, _) = setup();
+    let started = start(
+        &dir.path().join("store"),
+        &dir.path().join("lenses"),
+        AUDIENCE,
+        bearer,
+    )
+    .await;
+    assert!(started.is_err(), "the gateway must refuse this token");
+}
+
+#[rusty_tokio::test]
+async fn a_token_with_a_bad_signature_reaches_nothing() {
+    let (_, (mine, _)) = setup();
+    let token = token_for(mine);
+    // Flip one character of the signature segment; header and claims stay valid.
+    let (head, sig) = token.rsplit_once('.').expect("a JWT has three segments");
+    let flipped = if sig.starts_with('A') { 'B' } else { 'A' };
+    let forged = format!("{head}.{flipped}{}", &sig[1..]);
+    refused_at_the_door(&forged).await;
+}
+
+#[rusty_tokio::test]
+async fn an_expired_token_reaches_nothing() {
+    let (_, (mine, _)) = setup();
+    // Issued two hours ago with a 600 s lifetime: well past any clock leeway.
+    refused_at_the_door(&token_at(mine, now() - 7200)).await;
+}
+
+#[rusty_tokio::test]
+async fn bbp_refuses_a_post_the_lens_role_lacks() {
+    // Here the critic's BBP role posts claims only. The policy lets it call
+    // bbp_post and the pin passes evidence on its own claim, so the refusal
+    // is BBP's role check.
+    let critic = Role::new("critic", 1)
+        .post(&[MessageKind::Claim])
+        .read_artifacts(&[ArtifactKind::Brief]);
+    let (dir, (mine, _)) = setup_with(critic);
+    let store = dir.path().join("store");
+    let b = brief(&store);
+    let h = start(
+        &store,
+        &dir.path().join("lenses"),
+        AUDIENCE,
+        &token_for(mine),
+    )
+    .await
+    .expect("handshake");
+    let (text, err) = h
+        .call("bbp_post", &evidence("e-norole", mine, b))
+        .await
+        .expect("call");
+    assert!(err && text.contains("Forbidden"), "{text}");
+    h.stop().await;
+}
+
+#[rusty_tokio::test]
+async fn a_paused_task_refuses_the_session() {
+    let (dir, (mine, _)) = setup();
+    let store = dir.path().join("store");
+    let b = brief(&store);
+    let paused = admin::pause(
+        &store,
+        &TaskId(TASK.into()),
+        PauseReason::SpendCeiling,
+        "test",
+        OpId("p-1".into()),
+    )
+    .expect("pause");
+    assert!(!matches!(paused, Response::Rejected(_)), "{paused:?}");
+    let h = start(
+        &store,
+        &dir.path().join("lenses"),
+        AUDIENCE,
+        &token_for(mine),
+    )
+    .await
+    .expect("handshake");
+    let refused = h.call("bbp_post", &evidence("e-paused", mine, b)).await;
+    assert!(
+        matches!(&refused, Err(e) if e.contains("WrongState"))
+            || matches!(&refused, Ok((t, true)) if t.contains("WrongState")),
         "{refused:?}"
     );
     h.stop().await;
