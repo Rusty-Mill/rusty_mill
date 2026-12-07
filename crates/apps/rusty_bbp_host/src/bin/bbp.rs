@@ -14,6 +14,7 @@
 //!                                          [--golden DIR] adds a signed golden set (MANIFEST + SIGNOFF, else bad_golden) as a golden: profile; inside the holdout root, or alone as the whole suite
 //! bbp holdout --dir D --task T --holdout-profiles FILE --holdout-root DIR [--golden DIR]   adopt a new holdout suite version: pure additions are written as holdout_extended, anything else needs `bbp human holdout-updated DIGEST`
 //! bbp pause   --dir D --task T --reason spend_ceiling|call_ceiling|breaker --op OP [--detail TEXT]   #598: the host pauses an open claims task (task_paused); prints the response JSON, a refusal included; the same OP replays
+//! bbp finding --dir D --task T --claim N --op OP --text TEXT [--refs art:N,msg:N]   #1382 C-R13: a non-scoring host note replying to claim N; prints the response JSON, a refusal included; the same OP replays
 //! bbp takeover-input --dir D --task T --takeover N --seq S --sha256 HEX   D104: one batch of takeover input, the raw bytes on stdin, at most 4096; HEX chains it to the last batch
 //! bbp takeover-ended --dir D --task T --takeover N --reason released|expired|revoked|turn-ended|mux-lost   D104: orch ends a takeover (`released` only after `bbp human takeover-release N`)
 //! bbp golden-run DIR                        the golden: profile's case runner: checks the sign-off, runs each case in the current directory, prints verdicts only
@@ -405,6 +406,20 @@ fn run() -> Result<String, String> {
             &task,
             admin::pause_reason(a.flag("reason")?)?,
             a.flags.get("detail").map_or("", String::as_str),
+            OpId(a.flag("op")?.to_owned()),
+        )?,
+        "finding" => admin::finding(
+            &dir,
+            &task,
+            MsgId(
+                a.flag("claim")?
+                    .parse()
+                    .map_err(|_| "--claim must be a message number")?,
+            ),
+            a.flag("text")?,
+            a.flags.get("refs").map_or(Ok(vec![]), |v| {
+                v.split(',').map(rusty_bbp_host::mcp::parse_ref).collect()
+            })?,
             OpId(a.flag("op")?.to_owned()),
         )?,
         // D104: orch records takeover input (text on stdin) and ends takeovers.

@@ -157,6 +157,8 @@ pub struct Client {
     pub events: Vec<(Option<u64>, Event)>,
     /// The takeover token the Welcome gave, with `TAKEOVER`.
     pub token: Option<rusty_uuid::Uuid>,
+    /// Whether the Welcome granted pixel-free image checkpoints.
+    pub lazy_images: bool,
     /// Every `EchoAck` and `EchoMode`, each with how many bytes of its
     /// block's output since attach had arrived before it.
     pub echoes: Vec<(usize, Message)>,
@@ -178,6 +180,21 @@ impl Client {
         resume: Option<Cursor>,
         takeover: Option<Takeover>,
     ) -> Self {
+        Self::dial(path, features, resume, takeover, false)
+    }
+
+    /// Connects asking for pixel-free image checkpoints (C53 S2b).
+    pub fn connect_lazy(path: &Path, features: Features) -> Self {
+        Self::dial(path, features, None, None, true)
+    }
+
+    fn dial(
+        path: &Path,
+        features: Features,
+        resume: Option<Cursor>,
+        takeover: Option<Takeover>,
+        lazy_images: bool,
+    ) -> Self {
         let stream = connect(path).expect("connect");
         stream.set_read_timeout(Some(PATIENCE)).expect("timeout");
         let mut client = Self {
@@ -194,11 +211,13 @@ impl Client {
             parse: true,
             cursor: None,
             features: Features::NONE,
+            lazy_images: false,
             events: Vec::new(),
             token: None,
             echoes: Vec::new(),
         };
         client.send(&Message::Hello {
+            lazy_images,
             version: None,
             features,
             resume,
@@ -206,6 +225,7 @@ impl Client {
         });
         match client.recv() {
             Message::Welcome {
+                lazy_images: lazy,
                 version: _,
                 client: id,
                 cursor,
@@ -213,6 +233,7 @@ impl Client {
                 token,
             } => {
                 (client.id, client.cursor, client.features) = (id, cursor, granted);
+                client.lazy_images = lazy;
                 client.token = token;
             }
             other => panic!("expected Welcome, got {other:?}"),
@@ -530,6 +551,12 @@ impl Client {
             .map_while(|n| grid.line_text(n))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// `(stored images, image shapes awaiting pixels)` in `block`'s terminal.
+    pub fn image_store(&self, block: BlockId) -> (usize, usize) {
+        let grid = &self.terms[&block].0;
+        (grid.kitty_images.len(), grid.image_stubs().len())
     }
 
     /// How many image placements `block`'s terminal holds.

@@ -35,9 +35,10 @@ pub(crate) async fn run<R, W>(
     let mut frames = Frames::default();
 
     // Descriptors sent with the Hello are closed with it.
-    let (features, resume, takeover) = match frames.next(&mut rd).await {
+    let (features, resume, takeover, lazy_images) = match frames.next(&mut rd).await {
         Ok(Some((
             Message::Hello {
+                lazy_images,
                 features,
                 resume,
                 takeover,
@@ -46,7 +47,7 @@ pub(crate) async fn run<R, W>(
                 version: _,
             },
             _,
-        ))) => (features, resume, takeover),
+        ))) => (features, resume, takeover, lazy_images),
         Ok(Some((other, _))) => {
             return eprintln!("rusty-mux-server: expected Hello, got {other:?}");
         }
@@ -54,9 +55,15 @@ pub(crate) async fn run<R, W>(
         Err(err) => return eprintln!("rusty-mux-server: handshake: {err}"),
     };
     let (out, inbox, cancel) = outbox();
-    let client = state
-        .borrow_mut()
-        .connect(out, principal, transport, features, resume, takeover);
+    let client = state.borrow_mut().connect_with(
+        out,
+        principal,
+        transport,
+        features,
+        resume,
+        takeover,
+        lazy_images,
+    );
     on_client(client, &cancel);
     // One owning future races both halves and eviction. Dropping the losing
     // futures closes both socket halves and discards the receiver/backlog,
@@ -310,6 +317,7 @@ mod regression {
             let (peer, server) = UnixStream::pair().unwrap();
             peer.write_all(
                 &encode(&Message::Hello {
+                    lazy_images: false,
                     version: None,
                     features: Features::CHECKPOINT_V6,
                     resume: None,
@@ -423,6 +431,7 @@ mod tests {
             ));
             let features = Features::CHECKPOINT_V6.union(Features::TAKEOVER);
             let hello = Message::Hello {
+                lazy_images: false,
                 version: None,
                 features,
                 resume: None,
@@ -522,6 +531,7 @@ mod tests {
                 |_, _| {},
             ));
             let hello = Message::Hello {
+                lazy_images: false,
                 version: None,
                 features: Features::CONFIG_RELOAD,
                 resume: None,

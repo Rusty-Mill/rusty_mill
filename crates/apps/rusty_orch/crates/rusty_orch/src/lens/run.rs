@@ -42,7 +42,7 @@ use orch_lens::config::Tools;
 use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
-use orch_lens::round::{round, AskEnd, Board, Composing, Halt, Policies, View};
+use orch_lens::round::{round, AskEnd, Board, Composing, Halt, Policies, Refusals, View};
 use orch_lens::schedule::{JobKey, State};
 use orch_lens::shadow::ShadowRow;
 use orch_lens::taint::Taints;
@@ -533,6 +533,9 @@ pub fn passes(
     let mut shadow = scheduling.shadow.map(PolicySpec::build);
     let mut prefixes = Prefixes::default();
     let mut window: Option<Mark> = None;
+    // Content refusals per provider, for the whole run like the breaker's
+    // window (lel:596:refused-post-details).
+    let mut refusals = Refusals::default();
     // Every view filled before the breaker's first mark, so no lens's
     // claims first appear mid-window as progress.
     for (id, seat) in seats.iter_mut() {
@@ -617,6 +620,7 @@ pub fn passes(
                 models,
                 seat.board(),
                 &mut *records.save,
+                &mut refusals,
             );
             // Rows before state: a job kept as done must have its row, and a
             // row saved for a job that then reruns is replaced by its key.
@@ -662,6 +666,13 @@ pub fn passes(
                     s.key.lens, s.key.claim, s.key.slot, s.reason
                 );
             }
+            for r in &report.refused {
+                let _ = writeln!(
+                    log,
+                    "pass {pass} {} {} {:?} {}: refused, {}",
+                    r.key.lens, r.key.claim, r.key.slot, r.provider, r.error
+                );
+            }
             if let Some(h) = report.halt {
                 if let Halt::Task(stop) = &h {
                     if let Some(reason) = ceiling_reason(*stop) {
@@ -683,11 +694,13 @@ pub fn passes(
 /// task ceiling or an enforced breaker trip, which pause the task by
 /// design), an error carrying the
 /// log when the runner itself failed (an unsaved meter, a refused post, a
-/// lens with no prefix).
+/// lens with no prefix) or a provider reached its refusal cap.
 pub fn outcome(ended: &Ended, mut log: String) -> Result<String, String> {
     let _ = writeln!(log, "ended: {ended:?}");
     match ended {
-        Ended::Halted(Halt::Unsaved(_) | Halt::Board(_) | Halt::NoPrefix(_)) => Err(log),
+        Ended::Halted(
+            Halt::Unsaved(_) | Halt::Board(_) | Halt::NoPrefix(_) | Halt::Refused { .. },
+        ) => Err(log),
         Ended::Quiet | Ended::MaxPasses | Ended::Halted(Halt::Task(_)) | Ended::Paused(_) => {
             Ok(log)
         }
@@ -2643,6 +2656,11 @@ mod tests {
             Halt::Unsaved("disk full".to_owned()),
             Halt::Board("refused".to_owned()),
             Halt::NoPrefix("operator".to_owned()),
+            Halt::Refused {
+                provider: AgentId::new("local-high").expect("id"),
+                refusals: orch_lens::round::REFUSAL_CAP,
+                last: "post: RefUnresolved: msg:0".to_owned(),
+            },
         ] {
             let err = ok(Ended::Halted(h.clone())).expect_err("a failure");
             assert!(err.starts_with("log\n"), "the log is kept: {err}");

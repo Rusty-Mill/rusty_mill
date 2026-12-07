@@ -466,7 +466,16 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
         job = self.workflow[start:end]
         self.assertIn("needs.plan.outputs.ai_env_gui == 'true'", job)
         self.assertIn("working-directory: crates/apps/ai_env_manager/gui", job)
-        self.assertIn("cargo test --locked", job)
+        self.assertEqual(job.count("bash ci-check.sh"), 2)
+        self.assertIn("if: env.USE_NATIVE_CI_IMAGE != 'true'\n        run: bash ci-check.sh", job)
+        self.assertIn("if: env.USE_NATIVE_CI_IMAGE == 'true'", job)
+        self.assertIn("docker run --rm --pull=never", job)
+        checks = (REPO / "crates/apps/ai_env_manager/gui/ci-check.sh").read_text(encoding="utf-8")
+        commands = [line for line in checks.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(
+            commands,
+            ["set -euo pipefail", "cargo clippy --locked --all-targets -- -D warnings", "cargo test --locked"],
+        )
         self.assertIn("      - ai-env-gui\n", self.workflow)
 
     def test_shallow_clone_becomes_narrowable_after_history_is_complete(self) -> None:

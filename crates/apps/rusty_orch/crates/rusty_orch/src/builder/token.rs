@@ -24,8 +24,9 @@ use orch_jail::spec::FileToken;
 use orch_token::{mint, policy_digest, Claims, PolicyDigest, Role, Scope, SigningKey};
 use rusty_codec::toml::TomlValue;
 
-/// The variable the agent receives the token in.
-pub const VAR: &str = "LEL_TOKEN";
+/// The variable the agent receives the token in: the one the Claude CLI
+/// sends as `Authorization: Bearer`, which the gateway checks (D232 item 2).
+pub const VAR: &str = "ANTHROPIC_AUTH_TOKEN";
 
 /// The revoked-token list's name, in `<state>/tokens/`.
 pub const REVOKED: &str = "revoked.jsonl";
@@ -96,10 +97,11 @@ impl Signer {
     }
 }
 
-/// One session's place on the board.
+/// One session's place: its project (the BBP task, D232 item 3; never the
+/// orch-store board key, which holds a path), task, claim and number.
 #[derive(Debug, Clone, Copy)]
 pub struct Seat<'a> {
-    pub board: &'a str,
+    pub project: &'a str,
     pub task: &'a str,
     pub claim: &'a str,
     pub n: u32,
@@ -125,7 +127,7 @@ pub fn mint_for(
     wall: Duration,
 ) -> Result<Minted, String> {
     let scope = Scope::new(
-        seat.board,
+        seat.project,
         seat.task,
         seat.claim,
         &signer.policy.lens,

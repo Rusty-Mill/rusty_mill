@@ -53,9 +53,10 @@ const LAUNCHER_IGNORES: [i32; 4] = [SIGINT, SIGQUIT, SIGTERM, SIGTSTP];
 /// hang-up to its session leader; `kill` gives `SI_USER` (0) instead.
 const SI_KERNEL: i32 = 0x80;
 
-/// With `net` (and the forwarder's socketpair end, from
-/// [`crate::net::spawn`]), the init moves into the jail's network namespace
-/// first and hands its listener to the forwarder.
+/// The init moves into the jail's own network namespace first. With `net`
+/// (and the forwarder's socketpair end, from [`crate::net::spawn`]) it hands
+/// its listener to the forwarder; without, the namespace's loopback is all
+/// there is (D322 item 6).
 ///
 /// Returns in the agent only. The launcher and the init exit here with the
 /// agent's status: its exit code, or 128 plus the signal that killed it.
@@ -86,8 +87,9 @@ pub fn split(net: Option<(Net, UnixStream)>) -> Result<(), String> {
     sigprocmask(SIG_SETMASK, mask).map_err(errno("restoring the signal mask"))?;
     drop(launcher);
     tie_to_launcher(&init_end)?;
-    if let Some((net, to_forwarder)) = net {
-        crate::net::enter(net.listen, &to_forwarder)?;
+    match net {
+        Some((net, to_forwarder)) => crate::net::enter(net.listen, &to_forwarder)?,
+        None => crate::net::isolate()?,
     }
     let agent = fork("the agent")?;
     if agent != 0 {
