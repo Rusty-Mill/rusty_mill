@@ -1,6 +1,6 @@
 # LEL manifest: format spec (v1)
 
-Status: proposal, docs only. Unblocks the manifest piece of Let Em Loose #723 (D186: the
+Status: proposal, docs only; checked against baileyrd/Factory `domains.json`, `lens.json` and `knowledge/digests/` (2026-12-07). Unblocks the manifest piece of Let Em Loose #723 (D186: the
 composition's project layer is `DOMAIN.md` plus the Ai Env Manager manifest). Choices are
 `[default]` until logged through `ai-env-manager-expert` and `let-em-loose-expert`.
 
@@ -104,7 +104,7 @@ file, byte cap). It runs once at `Catalog::open`, so a bad manifest fails before
 
 ## 6. Example
 
-Two lenses, two domains (tokens as in the orch fixture catalog; the real Factory map has 34).
+Two lenses, two domains. Checked against baileyrd/Factory `domains.json` (34 tokens): `rust` and `terminal` exist, and the example's worst-case in-cap sum for `architect` is about 10 KB (digests 4040 and 3963 bytes, `standards/rust.md` 1985), well under 32 KiB.
 
 ```json
 {
@@ -147,6 +147,3 @@ for neither. `research` and `operator`, absent from the file, get the lens promp
    should an unlisted lens keep loading every mapped domain?
 6. **Manifest location for multi-repo work.** Repo root only here. A path set by flag or env var
    is left out until a second consumer needs it.
-7. **Factory not read.** This session could not open baileyrd/Factory; domain tokens and the
-   digest layout come from D391-D393 and the orch fixtures. Re-check against the real
-   `domains.json` before building `check`.
