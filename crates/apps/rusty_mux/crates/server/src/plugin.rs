@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::Duration;
 
@@ -96,21 +98,45 @@ enum Cmd {
     },
 }
 
+/// The most calls a plugin may have open at once.
+pub(crate) const MAX_OPEN_CALLS: usize = 64;
+
 /// A handle that calls a plugin's methods from any thread.
 #[derive(Clone)]
-pub(crate) struct Caller(Sender<Cmd>);
+pub(crate) struct Caller {
+    commands: Sender<Cmd>,
+    open: Arc<AtomicUsize>,
+}
+
+/// Counts a call as open until dropped.
+struct Open<'a>(&'a AtomicUsize);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 impl Caller {
+    /// Whether the plugin is at its [`MAX_OPEN_CALLS`].
+    pub(crate) fn full(&self) -> bool {
+        self.open.load(Ordering::Acquire) >= MAX_OPEN_CALLS
+    }
+
     /// Calls `method` and waits for its answer. A plugin that has ended, or
     /// that does not answer in time, is an `Err`.
     pub(crate) fn call(&self, method: &str, args: Vec<(String, String)>) -> Result<String, String> {
+        self.open.fetch_add(1, Ordering::AcqRel);
+        let _open = Open(&self.open);
         let (reply, answer) = mpsc::sync_channel(1);
         let cmd = Cmd::Call {
             method: method.into(),
             args,
             reply,
         };
-        self.0.send(cmd).map_err(|_| "the plugin has ended")?;
+        self.commands
+            .send(cmd)
+            .map_err(|_| "the plugin has ended")?;
         answer
             .recv_timeout(CALL_WAIT)
             .map_err(|_| "the plugin did not answer".to_owned())?
@@ -131,6 +157,7 @@ pub(crate) enum Note {
 /// A running plugin, as the server holds it. Dropping it hangs the plugin up.
 pub(crate) struct Running {
     commands: Sender<Cmd>,
+    open: Arc<AtomicUsize>,
     ty: String,
 }
 
@@ -152,6 +179,7 @@ impl Running {
             .spawn(move || drive(exec, (cols, rows, owner), inbox, notes))?;
         Ok(Self {
             commands,
+            open: Arc::default(),
             ty: def.name.clone(),
         })
     }
@@ -163,7 +191,10 @@ impl Running {
 
     /// A handle for calling the plugin's methods off the server's thread.
     pub(crate) fn caller(&self) -> Caller {
-        Caller(self.commands.clone())
+        Caller {
+            commands: self.commands.clone(),
+            open: self.open.clone(),
+        }
     }
 
     /// Typing for the plugin. A plugin that has ended takes none.
@@ -262,6 +293,25 @@ mod tests {
         ] {
             assert!(PluginDef::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn calls_are_counted_while_open_and_capped() {
+        let (commands, inbox) = mpsc::channel();
+        let caller = Caller {
+            commands,
+            open: Arc::default(),
+        };
+        assert!(!caller.full());
+        // Nothing answers, so each call waits out its own thread; count by hand.
+        caller.open.store(MAX_OPEN_CALLS, Ordering::Release);
+        assert!(caller.full());
+        caller.open.store(MAX_OPEN_CALLS - 1, Ordering::Release);
+        assert!(!caller.full());
+        // A plugin that has ended answers `Err`, and the count returns.
+        drop(inbox);
+        assert!(caller.call("m", Vec::new()).is_err());
+        assert_eq!(caller.open.load(Ordering::Acquire), MAX_OPEN_CALLS - 1);
     }
 
     #[test]

@@ -118,6 +118,30 @@ fn a_plugin_draws_its_block_and_takes_typing() {
 }
 
 #[test]
+fn a_plugin_that_draws_past_the_rate_limit_is_ended() {
+    // A 4-byte budget: `hi` fits, the 5 bytes of `typed` do not.
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: script("rate"),
+        }])
+        .expect("plugins"),
+        controls: rusty_mux_server::Controls {
+            input_rate: 1,
+            ..Default::default()
+        },
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    client.wait_for(block, "hi");
+    client.input(block, b"q");
+    client.wait_for(block, "faster than the rate limit");
+}
+
+#[test]
 fn a_described_method_is_called_by_the_lease_holder() {
     let socket = serving(callable("calls"));
     let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);

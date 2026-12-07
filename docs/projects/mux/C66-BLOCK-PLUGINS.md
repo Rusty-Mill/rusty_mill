@@ -89,7 +89,9 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 2:** a `BlockCall` of `TYPE.verb` on a plugin's block runs the plugin's described method, for the lease holder, off the server's thread; a method the plugin did not describe is refused by the host without being sent. Arguments travel as text (a byte argument is refused). The static catalog does not list them yet.
 
-**Not yet:** the catalog entries from `Describe`, `block types`, events to clients, the 64-open-call cap and the draw-rate bucket, `plugin reload` and `plugin list`, audit lines, `[[plugin]]` in the config file. Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
+**Slice 3:** at most 64 open calls per block (past that, `limit_reached` and an audit line `plugin-calls`), and a plugin that draws faster than the input-rate budget (C23, one bucket per block) is ended with `plugin failed: it draws faster than the rate limit`: ended, not slowed, since its notes queue without bound.
+
+**Not yet:** the catalog entries from `Describe`, `block types`, events to clients, `plugin reload` and `plugin list`, audit lines, `[[plugin]]` in the config file. Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
 
 ## Slices
 

@@ -3700,6 +3700,14 @@ impl State {
         self.mux
             .authorize_input(client, block)
             .map_err(Refusal::from)?;
+        if caller.full() {
+            let max = plugin::MAX_OPEN_CALLS as u64;
+            let limit = crate::controls::Limit {
+                what: "plugin-calls",
+                max,
+            };
+            return Err(self.limited(client, limit));
+        }
         let text = args
             .into_iter()
             .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
@@ -4951,8 +4959,18 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
 
 /// Feeds a plugin's drawing to its block until it ends (C66).
 async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+    // A plugin draws on the same budget as a client types (C23): one that
+    // outruns it is ended, not slowed, since its notes queue without bound.
+    let controls = shared.borrow().config.controls;
+    let mut budget = crate::controls::Bucket::new(&controls, Instant::now());
     while let Some(note) = notes.recv().await {
         match note {
+            Note::Draw(bytes) if budget.take(&controls, Instant::now(), bytes.len()).is_err() => {
+                let line =
+                    "\r\n\x1b[31mplugin failed: it draws faster than the rate limit\x1b[0m\r\n";
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                break;
+            }
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
             Note::Exit => break,
             Note::Failed(why) => {
