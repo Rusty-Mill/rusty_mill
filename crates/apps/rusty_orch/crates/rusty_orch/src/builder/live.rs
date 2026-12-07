@@ -22,10 +22,12 @@ use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
+use orch_lens::config::ProviderKind;
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
 use rusty_bbp::ArtId;
+use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
@@ -61,8 +63,9 @@ pub fn run(o: &Options) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    // Before admission, so a bad key or policy admits nothing.
+    // Before admission, so a bad key, policy or model admits nothing.
     let signer = Signer::load(&o.token.key, &o.token.kid, &o.token.policy)?;
+    let model = builder_model(&config)?;
     let base = Repo::open(&o.repo)?;
     let base = rev_parse(base.root(), &o.base)?;
     let board = board(&o.dir, &o.task)?;
@@ -102,6 +105,7 @@ pub fn run(o: &Options) -> Result<String, String> {
     })?;
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
     ports.signer = Some(signer);
+    ports.model = Some(model);
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
@@ -150,6 +154,8 @@ struct Live<'a> {
     exited: bool,
     /// Signs the session's gateway token; set by [`run`] before the launch.
     signer: Option<Signer>,
+    /// The CLI's model, from [`builder_model`]; set by [`run`] before the launch.
+    model: Option<String>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
     /// The session's Claude config dir once made; removed when the ports
@@ -201,6 +207,7 @@ impl<'a> Live<'a> {
             wall_secs,
             exited: false,
             signer: None,
+            model: None,
             token: None,
             config: None,
         }
@@ -461,6 +468,11 @@ impl Ports for Live<'_> {
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let config = self.config.insert(claude_config(&self.paths.run)?);
         let config = config.path().to_owned();
+        let model = self
+            .model
+            .clone()
+            .ok_or("no builder model: the launch needs one (D~lel:1412:builder-model)")?;
+        write_settings(&config, &model)?;
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
@@ -475,6 +487,7 @@ impl Ports for Live<'_> {
                 .collect(),
             token,
             gateway: self.o.gateway,
+            model,
         });
         // Also refuses a token file under any root, `--read` ones included.
         JailSpec::validate(file.clone())?;
@@ -671,6 +684,8 @@ pub struct JailInputs<'a> {
     pub token: FileToken,
     /// The gateway the CLI reaches its model through (#1412 S4, D362).
     pub gateway: SocketAddr,
+    /// The model the CLI asks for, in [`MODEL_VAR`] ([`builder_model`]).
+    pub model: String,
 }
 
 /// The builder's `jail.json` (D107, D187, D189, D362): the worktree and the
@@ -699,6 +714,7 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         BASE_URL_VAR.to_owned(),
         format!("http://127.0.0.1:{GATEWAY_PORT}"),
     );
+    env.insert(MODEL_VAR.to_owned(), i.model.clone());
     JailFile {
         cgroup: i.cgroup.display().to_string(),
         status: i.status.display().to_string(),
@@ -727,9 +743,62 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
 const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// Where the CLI sends its model requests.
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
+/// The model the CLI asks for. Without a login it has no account default,
+/// and its built-in one is not served (the 2026-12-07 gateway run).
+pub const MODEL_VAR: &str = "ANTHROPIC_MODEL";
+
+/// The builder's model (D~lel:1412:builder-model): the `model` of the
+/// config's one `claude-cli` provider, the same value its lenses use.
+///
+/// # Errors
+///
+/// When the config has no `claude-cli` provider, more than one, or one
+/// without a non-empty `model`.
+pub fn builder_model(config: &LensConfig) -> Result<String, String> {
+    let mut cli = config
+        .providers
+        .iter()
+        .filter(|(_, p)| p.kind == ProviderKind::ClaudeCli);
+    let Some((id, provider)) = cli.next() else {
+        return Err(
+            "the config has no claude-cli provider to take the builder's model from".into(),
+        );
+    };
+    if let Some((other, _)) = cli.next() {
+        return Err(format!(
+            "the config has more than one claude-cli provider ({id}, {other}): the builder's model is ambiguous"
+        ));
+    }
+    provider
+        .settings
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("claude-cli provider {id} has no `model` for the builder"))
+}
 /// The jail's loopback port that leads to the gateway: the gateway's own
 /// port, so the URL reads the same inside and out (D322 item 1).
 pub const GATEWAY_PORT: u16 = 18412;
+
+/// The CLI's settings file in the session's config dir.
+pub const SETTINGS: &str = "settings.json";
+
+/// Write `{"model": model}` as the session's [`SETTINGS`]. `claude-code-acp`
+/// picks the session's model from its settings, not from [`MODEL_VAR`]: with
+/// only the variable it chose its own first model, which 404'd through the
+/// gateway (toy-1412c, 2026-12-07).
+///
+/// # Errors
+///
+/// When the file can't be written.
+pub fn write_settings(config: &Path, model: &str) -> Result<(), String> {
+    let mut m = Map::new();
+    m.insert("model".into(), Value::from(model));
+    let path = config.join(SETTINGS);
+    std::fs::write(&path, Value::Object(m).to_json_string())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
 
 /// The session's writable Claude config dir, `<run>/claude` (D251): empty,
 /// for the CLI's debug log and session state. It holds no login: the CLI
@@ -1320,6 +1389,7 @@ mod tests {
             env,
             token: token.clone(),
             gateway: "127.0.0.1:18412".parse().expect("addr"),
+            model: "opus".to_owned(),
         });
         assert_eq!(file.write, ["/s/wt/7/1", "/s/builders/7/1/claude"]);
         assert_eq!(
@@ -1336,6 +1406,38 @@ mod tests {
         JailSpec::validate(file).expect("lel-jail accepts it");
     }
 
+    fn lens_config(providers: &str) -> LensConfig {
+        let text = format!(
+            r#"{{"providers": {{{providers}}},
+  "ceilings": {{"experiment_usd": 0, "task_usd": 0, "task_calls": 2}},
+  "lenses": [{{"id": "architect", "prompt": "p", "domains": ["*"], "may_post": {{"claim": true}},
+    "models": {{"routine": ["claude"], "contested": ["claude"]}}}}]}}"#
+        );
+        LensConfig::parse(&text).expect("config parses")
+    }
+
+    const CLAUDE: &str = r#""claude": {"kind": "claude-cli", "model": "opus", "context_tokens": 200000,
+        "price": {"input": 0, "output": 0, "cached_input": 0}}"#;
+
+    #[test]
+    fn the_builder_model_is_the_claude_cli_provider_s() {
+        assert_eq!(builder_model(&lens_config(CLAUDE)), Ok("opus".to_owned()));
+    }
+
+    #[test]
+    fn a_config_without_one_claude_cli_model_is_refused() {
+        let no_model = CLAUDE.replace(r#""model": "opus", "#, "");
+        let two = format!(
+            "{CLAUDE}, {}",
+            CLAUDE.replace(r#""claude""#, r#""claude2""#)
+        );
+        let codex = CLAUDE.replace("claude-cli", "codex-cli");
+        for providers in [no_model, two, codex] {
+            let err = builder_model(&lens_config(&providers)).expect_err(&providers);
+            assert!(err.contains("claude-cli"), "{err}");
+        }
+    }
+
     #[test]
     fn the_jail_reaches_the_model_only_through_the_gateway_with_orch_s_token() {
         let token = token::slot(Path::new("/s/tokens/7-1.jwt"));
@@ -1349,6 +1451,7 @@ mod tests {
             env: BTreeMap::new(),
             token: token.clone(),
             gateway: "10.0.0.5:9000".parse().expect("addr"),
+            model: "opus".to_owned(),
         });
         assert_eq!(
             file.net,
@@ -1362,6 +1465,11 @@ mod tests {
             file.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://127.0.0.1:18412"),
             "the CLI calls the jail's loopback port"
+        );
+        assert_eq!(
+            file.env.get(MODEL_VAR).map(String::as_str),
+            Some("opus"),
+            "the CLI asks for the config's model, not its own default"
         );
         assert_eq!(file.token, Some(token));
         assert_eq!(
@@ -1401,6 +1509,20 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
         assert!(claude_config(&run).is_err(), "never reuses a dir");
         drop(config);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_settings_name_the_builder_model() {
+        let root =
+            std::env::temp_dir().join(format!("orch-claude-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        write_settings(&root, "opus").expect("writes");
+        let text = std::fs::read_to_string(root.join(SETTINGS)).expect("read");
+        let v = Value::parse(&text).expect("json");
+        assert_eq!(v.get("model").and_then(Value::as_str), Some("opus"));
+        assert!(write_settings(&root.join("missing"), "opus").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
