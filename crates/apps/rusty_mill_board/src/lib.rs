@@ -48,6 +48,7 @@ pub mod milestones;
 pub mod page;
 pub mod projects;
 pub mod receipts;
+pub mod repos;
 pub mod retag;
 pub mod roadmap;
 pub mod settings;
