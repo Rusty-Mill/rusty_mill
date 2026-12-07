@@ -40,10 +40,10 @@ Not consumers: `rusty_term`'s `l13` (2024-11-05), `rusty_bbp_host` and
 
 | Repository | Pin | MCP crates | Status |
 |---|---|---|---|
-| `Rusty-Mill/rusty-remind-me` | `libs-2026.10.0` | `rusty_mcp_server` | Bump pending a `libs-2026.12.*` tag. Builds on `main` after one fix in remind-me: `rusty_oauth_server`'s `ClientSummary`/`RevokeSummary` no longer derive serde. |
+| `Rusty-Mill/rusty-remind-me` | `libs-2026.10.0` | `rusty_mcp_server` | Moving to `libs-2026.12.0` in rusty-remind-me #505. It needed one fix there: `rusty_oauth_server`'s `ClientSummary`/`RevokeSummary` no longer derive serde. |
 | `Rusty-Mill/rusty_attest` | `libs-2026.11.0` | `rusty_mcp_server` | Waits: its board project is paused. |
 
-Neither tag has #2081/#2082 (`libs-2026.11.0` is 2026-11-18).
+`libs-2026.12.0` (2026-12-07, `07ee36ee`) is the first tag with #2081/#2082.
 
 ## Routine for each release
 
