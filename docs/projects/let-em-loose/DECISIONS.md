@@ -549,6 +549,8 @@ Precise contracts used by this guide:
 | Drop | -8 (10%) |
 | D385 | #596 Phase A closed: #708 `min_value` 800; Phase B value policy frozen (D307 weights, `value:1` arm, Q82 aging, Q86 gap order and rotation) | [stated] 2026-12-07 (596, 708) |
 | D386 | #596 Phase B paired runs: Nano's separate spend authorization under D38, within its ceilings; ADR-0021 admission and no-overage checks still apply at launch | [stated] 2026-12-04 (596) |
+| D~lel:1635:builder-session-additive-v1 | #1635: prerequisites may add optional fields to the stored `builder_session` under v1 (superseded by D~lel:1635:builder-launch-sidecar) | [stated] 2026-12-07 (1635) |
+| D~lel:1635:builder-launch-sidecar | #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag; `builder_session` untouched | [stated] 2026-12-07 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -3956,3 +3958,31 @@ It does not waive the ADR-0021 runtime gates. Every provider a paired run calls 
 **Tag.** [default] · remind-me: mem_c6bb6cdf13df4dfc8493652780d8bb1e
 **Key.** lel:723:digest-layout-and-size
 **Source.** let-em-loose-expert, 2026-12-07, answering the #723 slice 4 thread. Factory `tools/check.py` (`GENERIC_DIRS`, `catalog_files`, `check_domain_map`), Factory `CLAUDE.md`, and Factory `domains.json` at `92af6a4` (branch `claude/723-domains-map`); `crates/apps/rusty_orch/crates/orch-lens/src/compose.rs` (`Limits`, `Draft::size`, `Draft::fit`); `crates/apps/rusty_agent_gateway/crates/agentgateway-mcp/src/skills.rs` `check_location`.
+
+## D~lel:1635:builder-session-additive-v1. #1635: prerequisites may add optional fields to the stored `builder_session` under v1
+
+**Decision.** Asked "May the #1635 prerequisites change the stored builder session format, and how?", Nano chose "Additive optional fields, v1 tag". **Superseded** the same day by D~lel:1635:builder-launch-sidecar: this is technically impossible, because `builder_session` is positional bincode (`orch-store` `builder_sessions.rs`, `record.rs` header), so optional trailing fields under v1 cannot decode old rows.
+
+**Why.** Nano picked the smallest apparent change before the encoding limit was known.
+
+**Rejected.** Not applicable (superseded).
+
+**Tag.** [stated] · remind-me: mem_918a35bb65574db1be281ce956f5101c
+
+**Key.** lel:1635:builder-session-additive-v1
+
+**Source.** Nano, tap on the decision card `cmsg_014f6o52E2iAAAgMm9v8hh1wMFAsoLjLX7Zb1N7CJviQQZ` in the "Build agent block re-run via orchestrator" project thread (member `user_017VLiNhKozoDrKfnzzxWqhg`), 2026-12-07T21:12:30Z. `1635-agent-block-rerun-design.md` § 4 and § 6 step 0b.
+
+## D~lel:1635:builder-launch-sidecar. #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag
+
+**Decision.** Asked "Positional encoding can't take optional fields under v1. Which stored form for the launch fence?", Nano chose "New sidecar table, own v1 tag": a new `builder_launch` table, tag `rusty_orch::BuilderLaunchRecord::v1`, beside `builder_session`, which and whose rows stay untouched; no migration. Supersedes D~lel:1635:builder-session-additive-v1. Design § 4's "no store or schema change" was wrong and is corrected in `1635-agent-block-rerun-design.md`. This is approval of the new table only (D66/D177 item 3 style). It is not approval of the design as a whole or of any paid run (D25).
+
+**Why.** Old rows stay readable and nothing migrates, and optional trailing fields are impossible in the table's positional encoding.
+
+**Rejected.** Additive optional fields under the v1 tag (D~lel:1635:builder-session-additive-v1; cannot decode old rows). A `builder_session` tag bump with migration was not chosen.
+
+**Tag.** [stated] · remind-me: mem_60e33e803b3746e2b3f0902559663f77
+
+**Key.** lel:1635:builder-launch-sidecar
+
+**Source.** Nano, tap on the decision card `cmsg_014f6o52E2iAAAgMm9v8hh1wRMMYQwxnAdTuyU7XT8xjKF` in the "Build agent block re-run via orchestrator" project thread (member `user_017VLiNhKozoDrKfnzzxWqhg`), 2026-12-07T21:16:19Z. D66, D177; D332; `1635-agent-block-rerun-design.md` § 4, § 6 step 0b.
