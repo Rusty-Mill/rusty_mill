@@ -3964,11 +3964,11 @@ fn named_layouts_are_saved_applied_and_deleted() {
     assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
 }
 
-/// A server that refuses a block part way through `layout apply` leaves no
-/// block behind, and the error names the empty window that stays (C65).
+/// A server that refuses a block part way through `layout apply` is taken
+/// back whole: no block and no window is left behind (C65, D580).
 #[cfg(target_os = "linux")]
 #[test]
-fn a_refused_apply_takes_back_its_blocks_and_names_the_empty_window() {
+fn a_refused_apply_takes_back_its_blocks_and_its_window() {
     let socket = start_server_with(Config {
         controls: Controls {
             blocks: 2,
@@ -3984,9 +3984,10 @@ fn a_refused_apply_takes_back_its_blocks_and_names_the_empty_window() {
     let refused = layout_ctl(&socket, &home, None, &["layout", "apply", "three"]);
     assert_ne!(refused.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("was left empty"), "{stderr}");
+    assert!(!stderr.contains("was left"), "{stderr}");
     let listed = ok(&socket, &["list"]);
     assert!(!listed.contains("\nblock "), "{listed}");
+    assert!(!listed.contains("\nwindow "), "{listed}");
 }
 
 /// `api history` prints the server's recent calls, one a line, with no
