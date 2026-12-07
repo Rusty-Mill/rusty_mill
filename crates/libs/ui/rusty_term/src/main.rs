@@ -55,6 +55,7 @@ const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--gpu", false),
     ("--single-instance", false),
     ("--setup", false),
+    ("--import-theme", true),
 ];
 
 fn print_help() {
@@ -83,6 +84,8 @@ fn print_help() {
     println!("        --gpu                     Use the wgpu GPU renderer (with --gui)");
     println!("        --single-instance         Ignored since local mode retired");
     println!("        --setup                   Open first-run setup (with --gui)");
+    println!("        --import-theme <file>     Import a Ghostty or .itermcolors theme into");
+    println!("                                  themes/ beside the config, then exit");
     println!();
     println!("Anything after `--`, `-e`, or `--command` is run as the child command,");
     println!("replacing the configured shell, e.g. `rusty_term -- htop`.");
@@ -325,6 +328,23 @@ fn main() -> Result<(), std::io::Error> {
     // loading so a broken config can't get in the way of the diagnostic.
     if args.iter().any(|a| a == "--list-shells") {
         shells::print_detected();
+        return Ok(());
+    }
+
+    // `--import-theme <file>`: convert a Ghostty or iTerm2 scheme into a theme
+    // file and exit, before any config load (C61 T2).
+    if let Some(src) = flag_value(args, "--import-theme") {
+        let Some(dir) = config::import_dir(args) else {
+            eprintln!("rusty_term: no config directory to import into");
+            std::process::exit(1);
+        };
+        match config::theme_import::import_file(std::path::Path::new(src), &dir) {
+            Ok(p) => println!("wrote {}", p.display()),
+            Err(e) => {
+                eprintln!("rusty_term: {e}");
+                std::process::exit(1);
+            }
+        }
         return Ok(());
     }
 

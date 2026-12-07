@@ -23,6 +23,7 @@ use crate::core::{CursorShape, Theme};
 use crate::keymap::{Keymap, parse_action, parse_chord};
 
 pub mod theme_file;
+pub mod theme_import;
 
 /// Initial window state (`--maximized` / `--fullscreen`, or a `[window]
 /// launch_mode` config key); `None` is the normal windowed default.
@@ -468,6 +469,19 @@ fn resolve_path(args: &[String]) -> (Option<(PathBuf, bool)>, Vec<String>) {
     };
     let p = base.join("rusty_term").join("config.toml");
     (p.exists().then_some((p, false)), warnings)
+}
+
+/// Where `--import-theme` writes: `themes/` beside the config file the other
+/// flags would load (explicit path, else the platform default even if absent).
+pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+    let (found, _) = resolve_path(args);
+    let path = match found {
+        Some((p, _)) => p,
+        None => rusty_dirs::config_root()?
+            .join("rusty_term")
+            .join("config.toml"),
+    };
+    theme_file::dir_of(&path)
 }
 
 /// Open the config file in the user's editor (the `Ctrl+Shift+,` shortcut),
