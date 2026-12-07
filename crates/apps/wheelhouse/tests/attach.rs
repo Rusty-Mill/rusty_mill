@@ -18,12 +18,12 @@ use std::time::{Duration, Instant};
 use rusty_mux_client::Conn;
 use rusty_mux_client::attach::{CONTROL, Requests};
 use rusty_mux_core::{BlockId, InputMode, Side, Size};
-use rusty_mux_gui::source::{Out, attach};
 use rusty_mux_proto::{Entry, Features, Launch, Message};
 use rusty_mux_server::{Config, ConsoleHost, serve};
 use rusty_term::gui::source::{Act, Dir, Feed, Link, PaneIo, Show, Source, Take, Tree};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
+use wheelhouse::source::{Out, attach};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -37,7 +37,7 @@ fn start_server_in(state_dir: Option<PathBuf>) -> PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("rusty-mux-gui-{}-{n}.sock", std::process::id()));
+    let path = std::env::temp_dir().join(format!("wheelhouse-{}-{n}.sock", std::process::id()));
     let config = Config {
         program: "/bin/sh".into(),
         args: Vec::new(),
@@ -989,7 +989,7 @@ fn a_folder_is_listed_over_the_blocks_connection_once_it_holds_the_lease() {
     };
     let here = ask(None).expect("the block's folder");
     assert_eq!(here.lines().next(), Some("/"), "{here}");
-    let tmp = std::env::temp_dir().join(format!("rusty-mux-gui-list-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("wheelhouse-list-{}", std::process::id()));
     std::fs::create_dir_all(tmp.join("sub")).expect("mkdir");
     std::fs::write(tmp.join("a.txt"), b"x").expect("write");
     let listed = ask(tmp.to_str()).expect("a folder");
@@ -1110,8 +1110,8 @@ fn a_clipboard_read_reaches_the_window_and_its_answer_reaches_the_program() {
 /// Splits the window of `attached` and returns the pane keys `(first, new)`,
 /// with the events of the run on `outs`.
 fn split_window(
-    attached: rusty_mux_gui::source::Attached,
-) -> (u64, u64, Receiver<Out>, rusty_mux_gui::source::MuxSource) {
+    attached: wheelhouse::source::Attached,
+) -> (u64, u64, Receiver<Out>, wheelhouse::source::MuxSource) {
     let Tree::Pane(first) = attached.first else {
         panic!("one block first: {:?}", attached.first);
     };
@@ -1543,7 +1543,7 @@ fn another_client_lists_the_windows_actions_and_asks_it_to_run_one() {
 
 #[test]
 fn a_file_is_sent_to_the_blocks_host_once_the_pane_holds_the_lease() {
-    let state = std::env::temp_dir().join(format!("rusty-mux-gui-up-{}", std::process::id()));
+    let state = std::env::temp_dir().join(format!("wheelhouse-up-{}", std::process::id()));
     std::fs::create_dir_all(&state).expect("mkdir");
     let socket = start_server_in(Some(state.clone()));
     let attached = attach(&socket, None).expect("attached");
@@ -1628,7 +1628,7 @@ fn a_re_run_is_asked_of_the_host_and_its_refusal_is_told() {
 
 #[test]
 fn a_file_of_the_blocks_host_is_saved_in_the_downloads_folder() {
-    let state = std::env::temp_dir().join(format!("rusty-mux-gui-down-{}", std::process::id()));
+    let state = std::env::temp_dir().join(format!("wheelhouse-down-{}", std::process::id()));
     std::fs::create_dir_all(&state).expect("mkdir");
     let socket = start_server_in(Some(state.join("state")));
     let attached = attach(&socket, None).expect("attached");
@@ -1646,7 +1646,7 @@ fn a_file_of_the_blocks_host_is_saved_in_the_downloads_folder() {
     let downloads = home.join("Downloads");
     let made = !downloads.exists();
     std::fs::create_dir_all(&downloads).expect("Downloads");
-    let name = format!("rusty-mux-gui-down-{}.bin", std::process::id());
+    let name = format!("wheelhouse-down-{}.bin", std::process::id());
     let remote = state.join(&name);
     let body: Vec<u8> = (0..(400 << 10) + 7).map(|i| i as u8).collect();
     std::fs::write(&remote, &body).expect("write");

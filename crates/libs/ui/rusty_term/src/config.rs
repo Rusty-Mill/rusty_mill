@@ -501,7 +501,7 @@ pub fn open_in_editor(path: &std::path::Path) -> std::io::Result<()> {
         // `start` is a cmd builtin; the empty quoted arg is its title slot.
         #[cfg(windows)]
         None => {
-            // CREATE_NO_WINDOW: a caller with no console (`rusty-mux-gui`)
+            // CREATE_NO_WINDOW: a caller with no console (`wheelhouse`)
             // would otherwise see one open for cmd (D447).
             let mut c = std::process::Command::new("cmd");
             std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
