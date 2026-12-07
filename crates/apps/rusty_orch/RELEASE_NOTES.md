@@ -4,6 +4,13 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## One bad model reference no longer ends a lens run
+**2026-12-06**
+
+- When the board refuses a lens post for its content (a ref that doesn't
+  resolve, a malformed claim) and nothing landed, only that job fails and the
+  run goes on. A provider that is refused 3 times in one run still halts it.
+  Board-side refusals (credentials, task state) halt as before.
 ## Builders use the gateway, not the host login
 **2026-12-06**
 

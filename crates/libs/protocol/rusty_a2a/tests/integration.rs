@@ -54,7 +54,7 @@ impl AgentExecutor for TestAgent {
 }
 
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -69,7 +69,7 @@ async fn spawn_test_server() -> String {
 
     let server = AgentServer::new(card, Arc::new(TestAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
 
     // Give the listener a moment to start accepting.
