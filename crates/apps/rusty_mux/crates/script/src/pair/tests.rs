@@ -1,7 +1,5 @@
 use super::*;
 
-/// Used by the tests that run a stand-in ctl, which are Unix only.
-#[cfg(unix)]
 fn settings(ctl: &str) -> Settings {
     Settings::new(
         ctl.into(),
