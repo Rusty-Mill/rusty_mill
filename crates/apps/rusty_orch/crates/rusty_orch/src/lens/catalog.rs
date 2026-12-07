@@ -18,9 +18,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
 
+use super::port::{self as manifest, ManifestSource};
 use ai_env_manifest::{check, Facts, FileFact, Manifest, Pack};
 use orch_lens::compose::{self, Composed, DomainMap, Limits, Plan, Selection, Text};
-use orch_lens::manifest::{self, ManifestSource};
 
 /// The domain map's file name, at the catalog root.
 pub const MAP: &str = "domains.json";
@@ -124,8 +124,15 @@ impl Catalog {
         manifest::allowed(self.manifest.as_ref(), lens, domains)
     }
 
-    /// Compose `lens_prompt` for a question touching `domains`.
-    pub fn build(
+    /// Compose `lens_prompt` for a question touching `domains`, for no
+    /// particular lens: with a manifest, that is a lens it does not list.
+    pub fn build(&self, lens_prompt: &str, domains: &[String]) -> Result<Built, String> {
+        self.build_for("", lens_prompt, domains)
+    }
+
+    /// As [`Catalog::build`] for `lens`, limited to the domains its manifest
+    /// entry allows.
+    pub fn build_for(
         &self,
         lens: &str,
         lens_prompt: &str,
@@ -150,7 +157,18 @@ impl Catalog {
     /// The unrendered composition for `domains` ([`compose::Plan`]), so a
     /// caller can fit each provider's window without cutting the card and
     /// render only the prefix it picks.
-    pub fn plan(&self, lens: &str, lens_prompt: &str, domains: &[String]) -> Result<Plan, String> {
+    pub fn plan(&self, lens_prompt: &str, domains: &[String]) -> Result<Plan, String> {
+        self.plan_for("", lens_prompt, domains)
+    }
+
+    /// As [`Catalog::plan`] for `lens`, limited to the domains its manifest
+    /// entry allows.
+    pub fn plan_for(
+        &self,
+        lens: &str,
+        lens_prompt: &str,
+        domains: &[String],
+    ) -> Result<Plan, String> {
         let (selection, _) = compose::select(&self.map, &self.allowed(lens, domains));
         Plan::new(
             lens_prompt,
@@ -244,7 +262,7 @@ pub(super) fn read(root: &Path, rel: &str, cap: usize, need: Need) -> Result<Opt
         Err(e) => return Err(format!("cannot open {shown}: {e}")),
     };
     let mut bytes = Vec::new();
-    file.take(cap as u64 + 1)
+    file.take((cap as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("cannot read {shown}: {e}"))?;
     if bytes.len() > cap {
@@ -297,11 +315,9 @@ mod tests {
         let repo = scratch("two-repo");
         write(&repo, DOMAIN_PACK, "Dedup 20 TB.");
         let c = Catalog::open(&f, &repo, Limits::default()).expect("opens");
-        let rust = c
-            .build("architect", "find faults", &doms(&["rust"]))
-            .expect("builds");
+        let rust = c.build("find faults", &doms(&["rust"])).expect("builds");
         let term = c
-            .build("architect", "find faults", &doms(&["terminal", "gui"]))
+            .build("find faults", &doms(&["terminal", "gui"]))
             .expect("builds");
         assert_ne!(rust.composed.prompt, term.composed.prompt);
         assert_ne!(rust.selection, term.selection);
@@ -314,9 +330,7 @@ mod tests {
     fn an_empty_catalog_and_repo_leave_the_prompt_flat() {
         let c = Catalog::open(&scratch("empty"), &scratch("empty-repo"), Limits::default())
             .expect("opens");
-        let b = c
-            .build("architect", "find faults", &doms(&["rust"]))
-            .expect("builds");
+        let b = c.build("find faults", &doms(&["rust"])).expect("builds");
         assert_eq!(b.composed.prompt, "find faults");
     }
 
@@ -344,16 +358,14 @@ mod tests {
         };
         let c = Catalog::open(&f, &repo, limits).expect("over-cap files do not fail open");
         let term = c
-            .build("architect", "find faults", &doms(&["terminal"]))
+            .build("find faults", &doms(&["terminal"]))
             .expect("builds");
         assert_eq!(term.composed.dropped, vec![DOMAIN_PACK.to_owned()]);
         assert_eq!(
             term.composed.prompt,
             "find faults\n\n# Knowledge\n## knowledge/terminal.md\nVT is a state machine.\n"
         );
-        let rust = c
-            .build("architect", "find faults", &doms(&["rust"]))
-            .expect("builds");
+        let rust = c.build("find faults", &doms(&["rust"])).expect("builds");
         assert_eq!(
             rust.composed.dropped,
             vec![DOMAIN_PACK.to_owned(), "standards/rust.md".to_owned()]
@@ -434,18 +446,14 @@ mod tests {
         let repo = scratch("gone-repo");
         write(&repo, DOMAIN_PACK, "Dedup 20 TB.");
         let c = Catalog::open(&gone, &repo, Limits::default()).expect("no factory is no map");
-        let b = c
-            .build("architect", "find faults", &doms(&["rust"]))
-            .expect("builds");
+        let b = c.build("find faults", &doms(&["rust"])).expect("builds");
         assert_eq!(
             b.composed.prompt,
             "find faults\n\n# Project\nDedup 20 TB.\n"
         );
         let c = Catalog::open(&factory("gone-f"), &gone, Limits::default())
             .expect("no repo is no pack");
-        let b = c
-            .build("architect", "find faults", &doms(&["rust"]))
-            .expect("builds");
+        let b = c.build("find faults", &doms(&["rust"])).expect("builds");
         assert!(!b.composed.prompt.contains("# Project"));
         assert!(b.composed.prompt.contains("MUST: no unwrap."));
     }
@@ -486,11 +494,15 @@ mod tests {
         let c =
             Catalog::open_with_manifest(&f, &repo, &manifest(ARCH_RUST), &lenses()).expect("opens");
         let both = doms(&["rust", "terminal"]);
-        let arch = c.build("architect", "find faults", &both).expect("builds");
+        let arch = c
+            .build_for("architect", "find faults", &both)
+            .expect("builds");
         assert!(arch.composed.prompt.contains("Ownership first."));
         assert!(!arch.composed.prompt.contains("VT is a state machine."));
         // Not listed: the prompt alone, no knowledge, no standards.
-        let other = c.build("research", "find faults", &both).expect("builds");
+        let other = c
+            .build_for("research", "find faults", &both)
+            .expect("builds");
         assert!(!other.composed.prompt.contains("Ownership first."));
         assert!(!other.composed.prompt.contains("no unwrap"));
     }
@@ -501,7 +513,7 @@ mod tests {
         let repo = scratch("m-none-repo");
         let c = Catalog::open_with_manifest(&f, &repo, &Fixed(Ok(None)), &lenses()).expect("opens");
         let b = c
-            .build("research", "p", &doms(&["rust", "terminal"]))
+            .build_for("research", "p", &doms(&["rust", "terminal"]))
             .expect("builds");
         assert!(
             b.composed.prompt.contains("Ownership first.") && b.composed.prompt.contains("VT is")
@@ -540,5 +552,22 @@ mod tests {
         // knowledge/rust.md is 16 bytes, terminal.md 22 (over 20): warned, no digest.
         assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
         assert!(c.warnings()[0].contains("knowledge/terminal.md"));
+    }
+
+    #[test]
+    fn an_enormous_budget_does_not_overflow_the_read_cap() {
+        let (f, repo) = (factory("m-huge"), scratch("m-huge-repo"));
+        write(&repo, DOMAIN_PACK, "Dedup 20 TB.");
+        let max = u64::MAX;
+        let text = format!(
+            r#"{{"version":1,"budget":{{"prompt_bytes":{max},"file_bytes":{max}}},
+                "lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+        );
+        let c = Catalog::open_with_manifest(&f, &repo, &manifest(&text), &lenses()).expect("opens");
+        let b = c
+            .build_for("architect", "p", &doms(&["rust"]))
+            .expect("builds");
+        assert!(b.composed.prompt.contains("Ownership first."));
+        assert!(b.composed.prompt.contains("Dedup 20 TB."));
     }
 }

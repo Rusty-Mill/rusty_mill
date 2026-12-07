@@ -25,7 +25,6 @@ APP_SHELLS = frozenset({"wheelhouse"})
 # and orch runs its check at load so CI and runtime cannot disagree (Nano,
 # 2026-12-07, Ai Env Manager D56).
 APPROVED_APP_EDGES = frozenset({
-    ("orch-lens", "ai_env_manifest"),
     ("rusty_orch", "ai_env_manifest"),
 })
 

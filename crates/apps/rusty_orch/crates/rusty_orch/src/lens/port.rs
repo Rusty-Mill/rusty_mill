@@ -1,9 +1,10 @@
-//! The LEL manifest port (#723, spec `lel-manifest-spec.md`): which Factory
+//! The LEL manifest port (#723, spec `lel-manifest-spec.md`), kept in
+//! `rusty_orch` so orch has one `ai_env_manifest` edge (D56): which Factory
 //! domains each lens may load. Pure: an adapter reads the file, the check is
 //! `ai_env_manifest`'s, and this module only applies the result.
 
-use crate::compose::Limits;
-pub use ai_env_manifest::Manifest;
+use ai_env_manifest::Manifest;
+use orch_lens::compose::Limits;
 
 /// Where the manifest comes from. `Ok(None)` is no manifest: today's
 /// behaviour, every lens loads every mapped domain.

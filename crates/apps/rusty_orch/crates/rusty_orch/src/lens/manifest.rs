@@ -4,9 +4,9 @@
 //! other failure is an error, so the run stops before any call (fail closed).
 
 use super::catalog::{read, Need};
+use super::port::ManifestSource;
 use ai_env_manifest::{Manifest, FILE, MAX_BYTES};
 use orch_lens::compose::Text;
-use orch_lens::manifest::ManifestSource;
 use std::path::PathBuf;
 
 /// `repo/lel.manifest.json`.

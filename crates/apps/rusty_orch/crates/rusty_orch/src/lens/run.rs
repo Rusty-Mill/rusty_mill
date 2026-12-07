@@ -400,7 +400,7 @@ impl Prefixes {
             if plans.contains_key(&set) {
                 continue;
             }
-            let plan = catalog.plan(lens, prompt, &set)?;
+            let plan = catalog.plan_for(lens, prompt, &set)?;
             for d in plan.dropped() {
                 let _ = writeln!(log, "{lens} [{}]: {d} left out to fit", set.join(", "));
             }
@@ -767,6 +767,21 @@ pub fn run(o: &Options) -> Result<String, String> {
         None => String::new(),
     };
     let mut log = String::new();
+    // A bad manifest refuses the run before the store is opened or locked.
+    let catalog = if config.compose {
+        let c = Catalog::open_with_manifest(
+            &base,
+            &o.repo,
+            &FileManifest::new(&o.repo),
+            &lens_ids(&config),
+        )?;
+        for w in c.warnings() {
+            let _ = writeln!(log, "manifest warning: {w}");
+        }
+        Some(c)
+    } else {
+        None
+    };
     let grants = match assertions::load(&o.assertions) {
         Ok(g) => g,
         Err(e) => {
@@ -787,20 +802,6 @@ pub fn run(o: &Options) -> Result<String, String> {
         None => Meter::new(config.ceilings, 0),
     };
     let mut seats: BTreeMap<String, Box<dyn Seat>> = BTreeMap::new();
-    let catalog = if config.compose {
-        let c = Catalog::open_with_manifest(
-            &base,
-            &o.repo,
-            &FileManifest::new(&o.repo),
-            &lens_ids(&config),
-        )?;
-        for w in c.warnings() {
-            let _ = writeln!(log, "manifest warning: {w}");
-        }
-        Some(c)
-    } else {
-        None
-    };
     let mut prompts = Prompts {
         rules,
         lens: BTreeMap::new(),
