@@ -36,7 +36,8 @@
 //! `--max-blocks-per-principal` (256, counted over the sessions a principal
 //! created), `--max-sessions` (256), `--max-sessions-per-principal` (64),
 //! `--input-rate` (bytes a client may type per second, 4 MiB; a refusal says
-//! how long to wait) and `--scrollback` (lines a new block keeps in memory,
+//! how long to wait), `--api-history` (recent API calls kept for
+//! `rusty-mux-ctl api history`, 256, 0 keeps none; C67) and `--scrollback` (lines a new block keeps in memory,
 //! at most 10,000). A refusal is a failure with code `LimitReached`. With a
 //! state directory the server writes `audit/audit.log` there (owner-only, one
 //! JSON line per connect, attach, takeover, lease, grant, share, block and
@@ -115,7 +116,7 @@ const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
                         [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]...
                         [--max-blocks N] [--max-blocks-per-principal N] [--max-sessions N]
-                        [--max-sessions-per-principal N] [--input-rate BYTES] [--scrollback LINES]
+                        [--max-sessions-per-principal N] [--input-rate BYTES] [--api-history CALLS] [--scrollback LINES]
                         [--no-audit] [<socket>]
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
@@ -344,6 +345,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 | "--max-sessions"
                 | "--max-sessions-per-principal"
                 | "--input-rate"
+                | "--api-history"
                 | "--scrollback"),
             ) => {
                 let n = count(flag, &value(flag)?)?;
@@ -354,6 +356,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                     "--max-sessions" => controls.sessions = n as usize,
                     "--max-sessions-per-principal" => controls.sessions_per_principal = n as usize,
                     "--input-rate" => controls.input_rate = n,
+                    "--api-history" => controls.api_history = n as usize,
                     _ => controls.scrollback = n as usize,
                 }
             }

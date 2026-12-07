@@ -23,7 +23,12 @@ rusty_mux_core = { workspace = true }
 rusty_mux_proto = { workspace = true }
 # Reads the blocks' OSC 7501 reports for their headers (gui-design D48).
 rusty_mux_status = { workspace = true }
+rusty_json = { workspace = true }
 rusty_uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+# The board feed waits on its client's pipe with poll(2).
+libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 platform-windows = { workspace = true }

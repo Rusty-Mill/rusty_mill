@@ -28,7 +28,7 @@ C56's WebSocket (card #685, an owner gate of its own) and passes the Phase 4 con
 3. W3 input and lease: keys, IME, lease ask and re-ask.
 4. W4 reconnect and convergence test against TUI and GUI.
 
-W1 can start before C56; W2 onwards waits on #685.
+W1 can start before C56; W2 onwards waits on #685. W1 is built as `rusty_mux_web` (D680, D681); C56 has merged, so W2 is next.
 
 ## Needs Nano (Q113, non-blocking until the build)
 

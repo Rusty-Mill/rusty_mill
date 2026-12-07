@@ -427,7 +427,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
     };
     match name.as_str() {
         "help" | "--help" | "-h" => help(rest),
-        "api" => api(rest),
+        "api" => api(rest, defaults),
         "events" => events(rest),
         "do" => run_action(rest),
         "config" => config(rest),
@@ -726,12 +726,15 @@ fn help(args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn api(args: &[String]) -> Result<Command, String> {
+fn api(args: &[String], defaults: &Defaults) -> Result<Command, String> {
     match args {
+        [verb] if verb == "history" => {
+            call(&["api-history".to_owned()], defaults).map(|c| Command::Calls(vec![c]))
+        }
         [verb] if verb == "list" => Ok(Command::Api(Api::List)),
         [verb, name] if verb == "describe" => known(name).map(|m| Command::Api(Api::Describe(m))),
         [verb] if verb == "llms" => Ok(Command::Api(Api::Llms)),
-        _ => Err("usage: api list | api describe METHOD | api llms".into()),
+        _ => Err("usage: api list | api describe METHOD | api llms | api history".into()),
     }
 }
 
@@ -1658,7 +1661,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "api",
         "List methods, describe one as JSON, or print the whole API as\n\
          \x20                  Markdown for a language model: api list | api describe METHOD |\n\
-         \x20                  api llms",
+         \x20                  api llms | api history",
     ),
     ("help", "Show a command's flags: help COMMAND"),
     (

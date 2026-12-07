@@ -27,6 +27,9 @@ pub struct Controls {
     pub scrollback: usize,
     /// Whether the audit log is written, in the state directory.
     pub audit: bool,
+    /// Recent API calls the server keeps for `api-history` (C67); 0 keeps
+    /// none.
+    pub api_history: usize,
 }
 
 /// How many seconds of [`Controls::input_rate`] a client may save up.
@@ -42,6 +45,7 @@ impl Default for Controls {
             input_rate: 4 << 20,
             scrollback: rusty_term_core::SCROLLBACK_MAX,
             audit: true,
+            api_history: 256,
         }
     }
 }
