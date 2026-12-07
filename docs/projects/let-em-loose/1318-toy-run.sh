@@ -53,6 +53,11 @@ git -C "$REPO_ROOT" merge-base --is-ancestor HEAD origin/main || die "HEAD $SHA 
 systemctl --user is-active -q rusty-agent-gateway || die "the gateway service is not active (D362 item 5)"
 [ -f "$KEY" ] || die "no orch signing key $KEY (D362 item 8)"
 [ -f "$STATE/tokens/revoked.jsonl" ] || die "no $STATE/tokens/revoked.jsonl: the gateway would not start (D362 item 9)"
+# The gateway watches the one list its config names; a builder's revocation goes to $STATE's.
+GWCFG=$HOME/.config/rusty-agent-gateway/claude.yaml
+WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
+[ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
+  || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl"
 # Builder dirs are keyed by claim number alone, so a second run's claim could land on the first's.
 [ ! -e "$STATE/builders" ] || die "$STATE holds an earlier run's builders: move them aside first"
 grep -qw landlock /sys/kernel/security/lsm || die "Landlock is not active"
