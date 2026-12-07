@@ -81,6 +81,8 @@ PACKAGE_JOB_NAMES = {
     # The mesh hub's direct-path test (two Linux NATs). Reverse dependents of
     # ts-engine, ts-magicsock, ts-derp, ts-control and ts-dial all end in one of these.
     "mesh_nat": frozenset({"ts-net", "ts-hub", "ts-daemon"}),
+    # The web client core builds for wasm32 (C15, D440); no other job targets it.
+    "mux_web": frozenset({"rusty_mux_web"}),
 }
 
 SPECIALIZED_JOB_NAMES = tuple(
