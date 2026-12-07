@@ -17,6 +17,7 @@
 //! A missing file is not an error — every setting has a built-in default and
 //! the file only overrides what it names.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::core::{CursorShape, Theme};
@@ -271,15 +272,19 @@ pub struct Config {
     /// file). A live reload keeps the old value of exactly these
     /// ([`Config::keep_failed_themes`]); a bad profile theme is only a warning.
     pub theme_failed: Vec<ThemeSlot>,
-    /// The Mill Board origin the "let em loose" tab reads (`[lel] board_url`;
-    /// unset: the tab asks the board nothing). The board client checks it.
-    pub lel_board_url: Option<String>,
-    /// The board client the tab runs (`[lel] board_client`; default
-    /// `rusty_mill_board`, found on `PATH`).
-    pub lel_board_client: Option<PathBuf>,
+    /// Keys of sections this crate has no use for, kept for a tab the window
+    /// hosts (`[lel]` for "let em loose"): (section, key) to the quoted
+    /// string, in a name-sorted map. Read them with [`Config::hosted`].
+    pub hosted: BTreeMap<(String, String), String>,
 }
 
 impl Config {
+    /// The string a hosted tab's `[section] key` holds, if the file sets it.
+    pub fn hosted(&self, section: &str, key: &str) -> Option<&str> {
+        let at = (section.to_owned(), key.to_owned());
+        self.hosted.get(&at).map(String::as_str)
+    }
+
     /// Load the config: resolve the path (CLI flag > env var > platform
     /// default), read it, parse it. Returns the config plus human-readable
     /// warnings for anything skipped. A missing file yields pure defaults and
@@ -896,6 +901,13 @@ fn parse_value(s: &str) -> Result<Value, String> {
 
 /// Route one parsed key/value into the config. Unknown sections/keys and
 /// type mismatches return a warning message.
+/// Whether `[section]` holds settings of this crate (the rest are a hosted
+/// tab's).
+fn is_own_section(section: &str) -> bool {
+    matches!(section, "" | "colors" | "console" | "keys" | "window")
+        || section.starts_with("profile.")
+}
+
 fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(), String> {
     match (section, key) {
         ("", "shell") => cfg.shell = Some(expect_str(key, value)?),
@@ -1015,10 +1027,6 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
             cfg.font_size = Some(px as f32);
         }
-        ("lel", "board_url") => cfg.lel_board_url = Some(expect_str(key, value)?),
-        ("lel", "board_client") => {
-            cfg.lel_board_client = Some(PathBuf::from(expect_str(key, value)?))
-        }
         ("window", "padding") => {
             let px = match value {
                 Value::Int(i) => i,
@@ -1118,6 +1126,12 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
         }
         ("", k) => return Err(format!("unknown key `{k}`")),
+        // A section none of this crate's own settings live in belongs to a
+        // tab the window hosts: kept for it, not warned about.
+        (s, k) if !is_own_section(s) => {
+            cfg.hosted
+                .insert((s.to_owned(), k.to_owned()), expect_str(key, value)?);
+        }
         (s, k) => return Err(format!("unknown key `{k}` in [{s}]")),
     }
     Ok(())
@@ -1530,14 +1544,25 @@ color15 = "ffffff"
     }
 
     #[test]
-    fn lel_section_sets_the_board() {
+    fn a_section_of_a_hosted_tab_is_kept_without_a_warning() {
         let (cfg, warnings) =
             parse("[lel]\nboard_url = \"https://board.example\"\nboard_client = \"/opt/mb\"\n");
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(cfg.lel_board_url.as_deref(), Some("https://board.example"));
-        assert_eq!(cfg.lel_board_client, Some(PathBuf::from("/opt/mb")));
+        assert_eq!(
+            cfg.hosted("lel", "board_url"),
+            Some("https://board.example")
+        );
+        assert_eq!(cfg.hosted("lel", "board_client"), Some("/opt/mb"));
         let (cfg, _) = parse("");
-        assert_eq!((cfg.lel_board_url, cfg.lel_board_client), (None, None));
+        assert_eq!(cfg.hosted("lel", "board_url"), None);
+    }
+
+    #[test]
+    fn a_typo_in_a_section_of_ours_still_warns() {
+        let (cfg, warnings) = parse("[window]\nbogus = \"x\"\n[lel]\nboard_url = 3\n");
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(cfg.hosted("window", "bogus"), None);
+        assert_eq!(cfg.hosted("lel", "board_url"), None);
     }
 
     #[test]
@@ -1704,7 +1729,12 @@ color15 = "ffffff"
         assert_eq!(cfg.shell.as_deref(), Some("sh"));
         assert_eq!(warns.len(), 2);
         assert!(warns[0].contains("unknown key `bogus`"));
-        assert!(warns[1].contains("[weird]"));
+        // A section of no setting of ours is a hosted tab's: only a value that
+        // is not a quoted string is refused.
+        assert!(
+            warns[1].contains("x: expected a quoted string"),
+            "{warns:?}"
+        );
     }
 
     #[test]
