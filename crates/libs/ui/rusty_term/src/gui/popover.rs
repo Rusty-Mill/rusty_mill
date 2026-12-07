@@ -1257,6 +1257,25 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_another_hosts_session_or_its_retry_row_picks_it() {
+        let mut pop = Popover::new().expect("the embedded faces parse");
+        pop.open(hubbed(), (0, 0));
+        pop.repaint(chrome(), 1.0);
+        let (pixels, _) = pop.painted().expect("painted");
+        assert_eq!(pixels.width, 360);
+        // Rows stack under the 30 px header: the current session (44),
+        // then "box"'s header (6 + 29), its session, then "nas"'s header
+        // and its down row.
+        let y = |top: f32| f64::from(top);
+        let box_session = 30.0 + 44.0 + 1.0 + 35.0 + 22.0;
+        assert_eq!(pop.hit(100.0, y(box_session)).0, Some(Pick::Remote(1, 10)));
+        let nas_row = box_session + 22.0 + 1.0 + 35.0 + 22.0;
+        assert_eq!(pop.hit(100.0, y(nas_row)).0, Some(Pick::Retry(2)));
+        // A header is on the panel but asks for nothing.
+        assert_eq!(pop.hit(100.0, y(30.0 + 44.0 + 10.0)), (None, true));
+    }
+
+    #[test]
     fn a_retry_in_flight_is_dimmed_and_the_header_says_connecting() {
         let rows = groups(
             &[host(2, "nas", HostState::Down { retrying: true }, vec![])],
