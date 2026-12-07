@@ -380,7 +380,7 @@ impl Features {
     /// is passed on as [`Message::RerunRequested`] instead of refused. The
     /// owner (the orchestrator, through `rusty-mux-ctl own`) decides and
     /// starts the new run; the server starts nothing.
-    pub const RERUN_REQUESTS: Self = Self::hi(3);
+    pub const RERUN_REQUESTS: Self = Self::hi(1 << 3);
 
     /// The server's recent API calls: [`Message::ApiHistory`] (C67, D570).
     /// Bit 1 of the second word.
@@ -3626,6 +3626,28 @@ impl Echo {
             2 => Self::Hidden,
             3 => Self::Program,
             _ => Self::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod feature_bits {
+    use super::{Features, NAMES};
+
+    /// `hi`/`lo` take a mask, not a bit number: `hi(3)` would be two bits
+    /// that other features own. Every named feature is one bit, its own.
+    #[test]
+    fn every_named_feature_is_one_bit_no_other_has() {
+        let mut seen = Features::default();
+        for (feature, name) in NAMES {
+            let ones = feature.bits().count_ones() + feature.high_bits().count_ones();
+            assert_eq!(ones, 1, "{name} is not a single bit");
+            assert_eq!(
+                seen.intersection(*feature),
+                Features::default(),
+                "{name} reuses a bit"
+            );
+            seen = seen.union(*feature);
         }
     }
 }
