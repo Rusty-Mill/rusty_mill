@@ -116,6 +116,7 @@ members = [
     "crates/apps/rusty_mux/crates/status",
     "crates/apps/rusty_mux/crates/transport",
     "crates/apps/rusty_mux/crates/tui",
+    "crates/apps/rusty_mux/crates/web",
     "crates/apps/rusty_hister/crates/rusty-hister-core",
     "crates/apps/rusty_hister/crates/rusty-hister-model",
     "crates/apps/rusty_hister/crates/rusty-hister-extractor",
