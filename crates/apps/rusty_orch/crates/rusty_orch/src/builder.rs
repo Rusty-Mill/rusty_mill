@@ -25,6 +25,8 @@ use rusty_json::{Map, Value};
 use crate::args::ArgsError;
 
 #[cfg(target_os = "linux")]
+pub mod fence;
+#[cfg(target_os = "linux")]
 pub mod live;
 #[cfg(target_os = "linux")]
 pub mod token;

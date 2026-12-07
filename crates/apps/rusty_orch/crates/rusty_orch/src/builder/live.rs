@@ -23,7 +23,6 @@ use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
 use orch_lens::config::ProviderKind;
-use orch_lens::launch::{Expect, Launch as LaunchRec};
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
@@ -32,7 +31,9 @@ use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
-use super::{builder_prompt, dep_texts, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
+use super::{
+    builder_prompt, dep_texts, fence, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT,
+};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
@@ -106,14 +107,8 @@ pub fn run(o: &Options) -> Result<String, String> {
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
         // The launch record goes first: a row with none is never fenced, and
-        // a record with no row is harmless.
-        let mut launches = store
-            .load_builder_launches(&board)
-            .map_err(|e| e.to_string())?;
-        launches.push(LaunchRec::new(&admitted, now, LAUNCH_WALL_MS));
-        store
-            .save_builder_launches(&board, &launches)
-            .map_err(|e| e.to_string())?;
+        // a record with no row is harmless (the next admission replaces it).
+        fence::record(store, &board, &admitted, now, LAUNCH_WALL_MS)?;
         store
             .save_builder_sessions(&board, &replace(sessions, &admitted))
             .map_err(|e| e.to_string())?;
@@ -462,80 +457,28 @@ impl Ports for Live<'_> {
         now_ms().unwrap_or(0)
     }
 
-    /// The fence (#1635): generation, phase and `launch_by`, then, for the
-    /// open, the authorization that makes a crash after it a look-up for the
-    /// reconciler and never a plain abort.
+    /// The fence (#1635), under the store lock with the clock read inside it.
     fn fence(&mut self, step: Step) -> Result<(), String> {
-        let (claim, n, generation) = (self.session.claim, self.session.n, self.generation);
-        let now = now_ms()?;
+        let (id, generation) = ((self.session.claim, self.session.n), self.generation);
         with_store(&self.o.state, |store| {
-            let sessions = store
-                .load_builder_sessions(&self.board)
-                .map_err(|e| e.to_string())?;
-            let mut launches = store
-                .load_builder_launches(&self.board)
-                .map_err(|e| e.to_string())?;
-            let session = sessions
-                .iter()
-                .find(|s| s.claim == claim && s.n == n)
-                .ok_or("no session row")?;
-            let at = launches
-                .iter()
-                .position(|l| l.claim == claim && l.n == n)
-                .ok_or("no launch record")?;
-            launches[at]
-                .fence(session, generation, Expect::Admitted, true, now)
-                .map_err(|e| e.to_string())?;
-            if step == Step::Open {
-                launches[at] = launches[at].clone().authorize_open(now, OPEN_WALL_MS);
-                store
-                    .save_builder_launches(&self.board, &launches)
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(())
+            fence::step(
+                store,
+                &self.board,
+                id,
+                generation,
+                step,
+                OPEN_WALL_MS,
+                now_ms,
+            )
         })
     }
 
-    /// A compare-and-set (#1635): refused when the reconciler moved the
-    /// generation on or already ended the row, so a late launcher cannot
-    /// write over its abort. A row with no launch record saves as before.
+    /// A compare-and-set (#1635); see [`fence::save`].
     fn save(&mut self, session: &Session) -> Result<(), String> {
         self.session = session.clone();
         let (generation, block) = (self.generation, self.blocks.first().cloned());
         with_store(&self.o.state, |store| {
-            let sessions = store
-                .load_builder_sessions(&self.board)
-                .map_err(|e| e.to_string())?;
-            let mut launches = store
-                .load_builder_launches(&self.board)
-                .map_err(|e| e.to_string())?;
-            let at = launches
-                .iter()
-                .position(|l| l.claim == session.claim && l.n == session.n);
-            if let Some(at) = at {
-                let stored = sessions
-                    .iter()
-                    .find(|s| s.claim == session.claim && s.n == session.n);
-                if launches[at].generation != generation || stored.is_some_and(|s| !s.live()) {
-                    return Err(format!(
-                        "fenced: generation {generation} (stored {}), row {}",
-                        launches[at].generation,
-                        stored.map_or("missing", |s| if s.live() { "live" } else { "ended" })
-                    ));
-                }
-            }
-            store
-                .save_builder_sessions(&self.board, &replace(sessions, session))
-                .map_err(|e| e.to_string())?;
-            match (at, block) {
-                (Some(at), Some(block)) if launches[at].block.is_none() => {
-                    launches[at] = launches[at].clone().bind(block);
-                    store
-                        .save_builder_launches(&self.board, &launches)
-                        .map_err(|e| e.to_string())
-                }
-                _ => Ok(()),
-            }
+            fence::save(store, &self.board, session, generation, block)
         })
     }
 
