@@ -351,6 +351,7 @@ jobs:
       crypto_ct: ${{ steps.plan.outputs.crypto_ct }}
       rand_platforms: ${{ steps.plan.outputs.rand_platforms }}
       mesh_nat: ${{ steps.plan.outputs.mesh_nat }}
+      mux_web: ${{ steps.plan.outputs.mux_web }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
@@ -1470,6 +1471,24 @@ jobs:
             --target-base "$RUNNER_TEMP/msrv"
           test "$(sha256sum Cargo.lock)" = "$lock_before"
 
+  rusty-mux-web-wasm:
+    concurrency:
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
+      queue: max
+      cancel-in-progress: false
+    name: rusty_mux_web wasm32 build
+    needs: plan
+    if: needs.plan.outputs.mux_web == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
+        run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
+
   rusty-config-no-std-check:
     concurrency:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-config-no-std-check
@@ -2234,6 +2253,7 @@ jobs:
       - multimodal-db-msrv
       - msrv-compile
       - rusty-config-no-std-check
+      - rusty-mux-web-wasm
       - rusty-tls-engine
       - rusty-tls-engine-native
       - rusty-tls-fuzz
