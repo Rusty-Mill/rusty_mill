@@ -834,7 +834,7 @@ impl Source for MuxSource {
     }
 
     fn pairs(&self) -> bool {
-        self.0.pair.is_some()
+        self.s().pair.is_some()
     }
 
     fn pair_consent(&self, principal: &str) -> Result<String, String> {
@@ -848,7 +848,7 @@ impl Source for MuxSource {
     /// Runs ctl on its own thread, since it waits on the pairing file (or
     /// on ssh); the token is in the answer only and is never logged.
     fn pair(&self, principal: String, done: ListDone) {
-        let Some(settings) = self.0.pair.clone() else {
+        let Some(settings) = self.s().pair.clone() else {
             return done(Err("pairing is not set up: set RUSTY_MUX_PAIR_FILE".into()));
         };
         let slot = Arc::new(Mutex::new(Some(done)));
