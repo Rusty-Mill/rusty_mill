@@ -1,5 +1,5 @@
 ---
-category: Documentation
+category: Added
 changelog: Records Nano's confirmation of the LEL manifest v1 answers and the ai_env_manifest dependency edge in the decision logs.
 ---
 ## 2026-12-07 - LEL manifest decisions logged
