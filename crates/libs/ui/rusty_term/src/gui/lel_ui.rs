@@ -3,11 +3,14 @@
 //! strip tab, keys and repaints here, runs each [`Ask`] through the board
 //! feed (`lel_feed`) and hands the reply back to [`LelUi::reply`].
 
+use std::any::Any;
+
 use super::chrome::Chrome;
-use super::lel_feed::Reply;
+use super::lel_feed::{Board, NO_BOARD, Reply};
 use super::lel_tab::{Call, Key, Tab};
 use super::lel_view::{Painted, paint};
 use super::paint::Pixmap;
+use super::tab::{ExternalTab, Poster, TabKey};
 use super::text::UiText;
 
 /// The strip above the view and the view's inset from it and the sides (D47).
@@ -142,6 +145,85 @@ impl LelUi {
             ((STRIP_H + INSET) * self.scale).round() as usize,
         );
         Some((&painted.pixmap, at))
+    }
+}
+
+/// The tab as the window hosts it: the controller and painting
+/// ([`LelUi`]) plus the board its calls go to, each run on a worker thread
+/// whose reply comes back as an [`ExternalTab::event`] payload.
+pub(crate) struct LelHost {
+    ui: LelUi,
+    board: Option<Board>,
+}
+
+impl LelHost {
+    /// A closed tab for `board` (`None`: every call fails with
+    /// [`NO_BOARD`]); `None` if the interface font is broken.
+    pub(crate) fn new(board: Option<Board>) -> Option<Self> {
+        Some(Self {
+            ui: LelUi::new()?,
+            board,
+        })
+    }
+
+    /// Run `ask` on a worker thread. With no board set, the reply is that,
+    /// at once, and whatever it asks next runs the same way.
+    fn send(&mut self, mut ask: Option<Ask>, poster: &Poster) {
+        while let Some(Ask { seq, call }) = ask {
+            let Some(board) = self.board.clone() else {
+                ask = self.ui.reply(seq, Reply::failed(NO_BOARD));
+                continue;
+            };
+            let poster = poster.clone();
+            std::thread::spawn(move || poster.post(Box::new((seq, board.run(&call)))));
+            return;
+        }
+    }
+}
+
+impl ExternalTab for LelHost {
+    fn title(&self) -> &'static str {
+        "let em loose"
+    }
+
+    fn is_open(&self) -> bool {
+        self.ui.is_open()
+    }
+
+    fn open(&mut self, poster: &Poster) {
+        let ask = self.ui.open();
+        self.send(ask, poster);
+    }
+
+    fn close(&mut self) {
+        self.ui.close();
+    }
+
+    fn key(&mut self, key: TabKey, poster: &Poster) {
+        let key = match key {
+            TabKey::Up => Key::Up,
+            TabKey::Down => Key::Down,
+        };
+        if let Some(ask) = self.ui.key(key) {
+            self.send(ask, poster);
+        }
+    }
+
+    fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
+        let Ok(reply) = payload.downcast::<(u64, Reply)>() else {
+            return;
+        };
+        let (seq, reply) = *reply;
+        let ask = self.ui.reply(seq, reply);
+        self.send(ask, poster);
+    }
+
+    fn repaint(&mut self, chrome: Chrome, scale: f32, view: (f32, f32)) {
+        self.ui.repaint(chrome, scale, view);
+    }
+
+    fn painted(&self) -> Option<(&Pixmap, (usize, usize))> {
+        self.ui.painted()
     }
 }
 

@@ -10782,6 +10782,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_mux_block"
+version = "0.1.0"
+dependencies = [
+ "rusty_wire",
+]
+
+[[package]]
 name = "rusty_mux_client"
 version = "0.1.0"
 dependencies = [
