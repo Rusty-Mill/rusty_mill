@@ -40,6 +40,28 @@ pub fn resolve(name: &str, dir: Option<&Path>) -> Result<Theme, String> {
     preset(name).ok_or_else(|| format!("unknown theme `{name}` (try {})", PRESETS.join(", ")))
 }
 
+/// Every theme name a row can offer: the built-in presets, then the user files
+/// in `dir` (sorted; a file named like a preset replaces it, not repeats it).
+/// Files that cannot be a theme name, or that do not parse, are left out: the
+/// settings page lists only themes that apply.
+pub fn names(dir: Option<&Path>) -> Vec<String> {
+    let mut out: Vec<String> = PRESETS.iter().map(|s| (*s).to_string()).collect();
+    let Some(read) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
+        return out;
+    };
+    let mut user: Vec<String> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        .filter(|n| is_stem(n) && !out.contains(n))
+        .filter(|n| resolve(n, dir).is_ok())
+        .collect();
+    user.sort();
+    out.extend(user);
+    out
+}
+
 /// Largest theme file read (a real one is under 1 KiB).
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -173,6 +195,21 @@ mod tests {
         std::fs::write(d.join("big.toml"), big).unwrap();
         let e = resolve("big", Some(&d)).unwrap_err();
         assert!(e.contains("too large"), "{e}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn names_lists_presets_then_valid_user_files() {
+        let d = scratch("names");
+        std::fs::write(d.join("zeta.toml"), GOOD).unwrap();
+        std::fs::write(d.join("alpha.toml"), GOOD).unwrap();
+        std::fs::write(d.join("nord.toml"), GOOD).unwrap();
+        std::fs::write(d.join("bad.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        std::fs::write(d.join("notes.txt"), GOOD).unwrap();
+        let n = names(Some(&d));
+        assert_eq!(&n[..PRESETS.len()], PRESETS);
+        assert_eq!(&n[PRESETS.len()..], ["alpha", "zeta"]);
+        assert_eq!(names(None).len(), PRESETS.len());
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -389,7 +389,7 @@ enum Overlay {
     /// The `▾` dropdown: a list of menu rows to choose from.
     Menu { items: Vec<MenuItem>, sel: usize },
     /// The settings page.
-    Settings(Settings),
+    Settings(Box<Settings>),
 }
 
 /// One row of the dropdown menu and the action choosing it triggers.
@@ -3670,7 +3670,7 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         );
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -3691,7 +3691,7 @@ impl WindowState<'_> {
             opacity_supported,
         )
         .into_setup(&self.config, self.theme);
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -4104,7 +4104,9 @@ impl WindowState<'_> {
         let Some(Overlay::Settings(s)) = self.overlay.as_ref() else {
             return;
         };
-        let theme = crate::config::preset(s.theme_name());
+        let auto = s.auto_theme();
+        let theme = s.theme_value();
+        let (dark, light) = (s.theme_dark_value(), s.theme_light_value());
         let font_size = s.font_size();
         let cursor = s.cursor();
         let blink = s.blink();
@@ -4130,7 +4132,24 @@ impl WindowState<'_> {
         let rows = s.rows_value();
         match field {
             Field::Theme => {
-                if let Some(t) = theme {
+                self.config.theme_auto = auto;
+                let next = if auto {
+                    Some(self.auto_theme(None))
+                } else {
+                    theme
+                };
+                if let Some(t) = next {
+                    self.apply_theme_live(t);
+                }
+            }
+            Field::ThemeDark | Field::ThemeLight => {
+                if field == Field::ThemeDark {
+                    self.config.theme_dark = dark;
+                } else {
+                    self.config.theme_light = light;
+                }
+                if self.config.theme_auto {
+                    let t = self.auto_theme(None);
                     self.apply_theme_live(t);
                 }
             }
@@ -4644,7 +4663,7 @@ impl WindowState<'_> {
                     let swatch0 = value_end.saturating_sub(16);
                     if row.field == Field::Theme
                         && swatch0 >= SETTINGS_CARD_X + row.description.chars().count() + 2
-                        && let Some(t) = crate::config::preset(s.theme_name())
+                        && let Some(t) = s.theme_value()
                     {
                         for (k, color) in t.palette16.iter().enumerate() {
                             let mut cell = Cell::blank();
