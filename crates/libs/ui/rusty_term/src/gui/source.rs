@@ -3,7 +3,7 @@
 //!
 //! The window draws a pane from a [`PaneIo`]: a [`Feed`] of what to show
 //! and a writer for input and size requests: a rusty_mux block, attached
-//! from `rusty_mux_gui` (local mode retired, D159). A window
+//! from `wheelhouse` (local mode retired, D159). A window
 //! ([`super::run_attached`]) takes its panes and their layout from a
 //! [`Source`].
 

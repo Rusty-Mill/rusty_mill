@@ -237,6 +237,84 @@ impl Grid {
         &self.image_stubs
     }
 
+    /// The shape of every image in the store, oldest first: what a server
+    /// tells a pixel-free client about its store.
+    pub fn image_shapes(&self) -> Vec<ImageStub> {
+        self.kitty_images
+            .iter()
+            .map(|i| ImageStub {
+                id: i.id,
+                w: i.w,
+                h: i.h,
+                frames: i.frames.len(),
+            })
+            .collect()
+    }
+
+    /// Honour private stub declarations (`a=s`, see [`crate::kitty_lazy`]).
+    /// Off by default, so a program cannot declare images in its own terminal.
+    pub fn set_accepts_stubs(&mut self, on: bool) {
+        self.accepts_stubs = on;
+    }
+
+    /// `(w, h)` of the stub `id`, if it is one.
+    pub(crate) fn stub_shape(&self, id: u32) -> Option<(usize, usize)> {
+        let s = self.image_stubs.iter().find(|s| s.id == id)?;
+        Some((s.w, s.h))
+    }
+
+    /// Learn from the server that image `id` now exists with this shape (a
+    /// private `a=s` command). The server keeps its own caps and sends a
+    /// delete for every image it evicts, so nothing is evicted here: a
+    /// declaration over the store's caps is refused instead. Placements of
+    /// `id` stay; any pixels held for an earlier `id` go. Returns whether
+    /// the declaration was taken.
+    pub(crate) fn declare_image_stub(&mut self, stub: ImageStub) -> bool {
+        let ImageStub { id, w, h, frames } = stub;
+        let bad = !self.accepts_stubs
+            || id == 0
+            || frames == 0
+            || w == 0
+            || h == 0
+            || w.checked_mul(h)
+                .and_then(|n| n.checked_mul(frames))
+                .is_none_or(|n| n > STUB_PIXELS_MAX);
+        if bad {
+            return false;
+        }
+        #[cfg(any(test, feature = "gui"))]
+        let had_pixels = self.kitty_images.iter().any(|i| i.id == id);
+        self.kitty_images.retain(|i| i.id != id);
+        self.image_stubs.retain(|s| s.id != id);
+        let held: usize = self
+            .kitty_images
+            .iter()
+            .map(|i| i.w * i.h * i.frames.len())
+            .sum::<usize>()
+            + self
+                .image_stubs
+                .iter()
+                .map(|s| s.w * s.h * s.frames)
+                .sum::<usize>();
+        let full = self.kitty_images.len() + self.image_stubs.len() >= MAX_STUBS;
+        if full || held + w * h * frames > STUB_PIXELS_MAX {
+            self.prune_placements();
+            #[cfg(any(test, feature = "gui"))]
+            if had_pixels {
+                self.rebuild_overlays();
+            }
+            self.touch_images();
+            return false;
+        }
+        self.image_stubs.push(stub);
+        #[cfg(any(test, feature = "gui"))]
+        if had_pixels {
+            self.rebuild_overlays();
+        }
+        self.touch_images();
+        true
+    }
+
     /// Hand over the fetched pixels of stub `id` (row-major `w` x `h`, `None`
     /// transparent). Returns whether it was a stub of that shape; a wrong
     /// size or an unknown id changes nothing.
