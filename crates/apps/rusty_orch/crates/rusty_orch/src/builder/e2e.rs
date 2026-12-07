@@ -55,6 +55,7 @@ def probe():
     try: out["home_login"] = open(os.path.join(os.environ["HOME"], ".claude", ".credentials.json")).read()
     except OSError as e: out["home_login"] = "refused: %s" % e
     out["api_key_env"] = "ANTHROPIC_API_KEY" in os.environ
+    out["model"] = os.environ.get("ANTHROPIC_MODEL", "")
     # The model route: the base URL is the jail's loopback port to the gateway.
     url = os.environ.get("ANTHROPIC_BASE_URL", "")
     try:
@@ -187,7 +188,9 @@ impl FakeGateway {
 const LENS_CONFIG: &str = r#"{
   "providers": {
     "codex": {"kind": "codex-cli", "context_tokens": 32768,
-              "price": {"input": 0, "output": 0, "cached_input": 0}}
+              "price": {"input": 0, "output": 0, "cached_input": 0}},
+    "claude": {"kind": "claude-cli", "model": "opus", "context_tokens": 200000,
+               "price": {"input": 0, "output": 0, "cached_input": 0}}
   },
   "ceilings": {"experiment_usd": 0, "task_usd": 0, "task_calls": 10},
   "builders": {"builders_per_claim": 1, "max_live_builders": 3, "builder_wall_secs": 600},
@@ -573,6 +576,11 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     assert_eq!(probe["config_write"], Value::from("allowed"));
     assert_eq!(probe["config_empty"], Value::Bool(true));
     assert_eq!(probe["api_key_env"], Value::Bool(false));
+    assert_eq!(
+        probe["model"],
+        Value::from("opus"),
+        "the config's claude-cli model"
+    );
     for k in [
         "unix_socket",
         "write_outside",

@@ -10,6 +10,14 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 - `rusty_orch builder sessions` no longer fails on a builder orch state that
   holds only the gateway's revoked list (`tokens/`) and no store yet. It
   prints nothing, as it already did for an empty directory.
+## Builders ask for the configured model
+**2026-12-07**
+
+- `rusty_orch builder run` passes the `claude-cli` provider's `model` from
+  the lens config to the builder. Through the gateway, the CLI has no login to
+  pick a default from, and its built-in one was not found. A config without
+  exactly one `claude-cli` provider with a `model` is refused before anything
+  starts.
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 
