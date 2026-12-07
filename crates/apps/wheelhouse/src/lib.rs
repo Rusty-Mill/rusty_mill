@@ -16,6 +16,7 @@ pub mod hub;
 pub mod keys;
 pub mod lease;
 pub mod lel;
+pub mod portfolio;
 pub mod router;
 pub mod session;
 #[cfg(any(target_os = "linux", windows))]
