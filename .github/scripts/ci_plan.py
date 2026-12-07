@@ -75,8 +75,8 @@ PACKAGE_JOB_NAMES = {
     "crypto_ct": frozenset(
         {"rusty_ct_check", "rusty_sha2", "rusty_pk", "rusty_aead", "rusty_crypto_key"}
     ),
-    # rusty_rand's per-OS backends that no other job compiles or runs: macOS (the
-    # Unix /dev/urandom path) and the Linux targets the default runner is not.
+    # rusty_rand's per-OS backends that no other job compiles: the Linux targets
+    # the default runner is not (aarch64, and riscv64 for the /dev/random path).
     "rand_platforms": frozenset({"rusty_rand"}),
     # The mesh hub's direct-path test (two Linux NATs). Reverse dependents of
     # ts-engine, ts-magicsock, ts-derp, ts-control and ts-dial all end in one of these.
@@ -171,10 +171,12 @@ TESTED_RECORD_FILE = "tested-tree.txt"
 def platform_outputs(event: str, linux_tested: bool = False) -> dict[str, str]:
     """Return the runner platforms this event's run covers.
 
-    A pull request runs on Linux only. The merge queue runs Windows and macOS,
-    and Linux too unless ``linux_tested``: a green pull-request run already
+    A pull request runs on Linux only. The merge queue runs Windows, and Linux
+    too unless ``linux_tested``: a green pull-request run already
     tested the queue entry's exact tree on the same first parent. Every other
-    event (manual, scheduled) runs all three. Each tree is therefore tested once
+    event (manual, scheduled) runs both. There is no macOS leg: the project does
+    not run CI on macOS, and a macOS job only waits for a runner that never comes.
+    Each tree is therefore tested once
     per platform before it merges.
 
     Clippy is the exception: a pull request also lints on Windows, because
@@ -184,11 +186,11 @@ def platform_outputs(event: str, linux_tested: bool = False) -> dict[str, str]:
     others = event != "pull_request"
     rust_os = [os for os, on in (("ubuntu-latest", linux), ("windows-latest", others)) if on]
     clippy_os = [os for os, on in (("ubuntu-latest", linux), ("windows-latest", True)) if on]
-    rand_os = [os for os, on in (("ubuntu-latest", linux), ("macos-latest", others)) if on]
+    # Never empty (an empty matrix is an error); the job itself is skipped when Linux is.
+    rand_os = ["ubuntu-latest"]
     return {
         "linux": str(linux).lower(),
         "windows": str(others).lower(),
-        "macos": str(others).lower(),
         "rust_os": json.dumps(rust_os, separators=(",", ":")),
         "clippy_os": json.dumps(clippy_os, separators=(",", ":")),
         "rand_os": json.dumps(rand_os, separators=(",", ":")),
