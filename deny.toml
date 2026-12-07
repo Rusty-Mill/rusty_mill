@@ -48,7 +48,9 @@ deny = [
     { crate = "axum", wrappers = ["tonic"] },
     # #1389: third-party HTTP clients and tonic; each goes as its user moves to rusty_request.
     { crate = "hyper", wrappers = ["hyper-rustls", "hyper-timeout", "hyper-tls", "hyper-util", "reqwest", "tonic", "wiremock"] },
-    # #1389: third-party stacks, plus rusty_tonic's dev-only tonic oracle (#34).
+    # #1389: third-party stacks, plus rusty_tonic for its tonic oracle (#34). The wrapper is
+    # package-scoped: it lets rusty_tonic depend on tower in any section, not only
+    # [dev-dependencies]. Today it is dev-only; that is the manifest, not this gate.
     { crate = "tower", wrappers = ["axum", "reqwest", "rusty_tonic", "tonic", "tower-http"] },
 ]
 
