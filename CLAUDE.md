@@ -26,12 +26,12 @@ the paths. Until `rusty-term-design-expert.md` lands, GUI visual-design question
 - ANSWER: act on it; the source is cited. An answer settles what to build, not permission: review,
   merge and owner gates still apply.
 - ESCALATE: ask Nano exactly that block: question, options, recommendation. Nothing more.
-- When Nano answers, anyone may capture it in remind-me (`remind_me_add`, `memory_type: decision`)
-  after checking his original words in a source that distinguishes him from his agents (below).
+- When Nano answers, anyone may capture it in remind-me (`remind_me_add`, `memory_type: decision`,
+  `decision_ref: "next"`; AGENTS.md "Decisions and questions") after checking his original words in a source that distinguishes him from his agents (below).
   Then pass it to the expert with his words, where he said them and the memory id, so the expert
   can verify and reuse that memory. Only the expert writes the pack's DECISIONS.md.
-- Non-blocking *default*? Take the expert's recommendation, keep going, and let the expert add the
-  question to the pack's OPEN_QUESTIONS.md. This never applies to an ESCALATE, or to anything that
+- Non-blocking *default*? Take the expert's recommendation, keep going, and let the expert log the
+  question (`question_ref: "next"`) and cite its Q-number in the pack. This never applies to an ESCALATE, or to anything that
   reverses a `[stated]`/`[agreed]` row: those wait for Nano. Verify the original owner-authored
   wording in a source that distinguishes Nano from his agents. A bare relay, a link, or
   the shared `baileyrd` GitHub login alone is not proof. If authorship is ambiguous, leave the
