@@ -807,6 +807,33 @@ fn shell_spec(fx: &Fixture, cgroup: &Path, script: &str) -> PathBuf {
     spec
 }
 
+/// D351: the five device nodes work as on the host, `/dev/random` and
+/// `/dev/urandom` read-only, and nothing else under `/dev` exists. Each
+/// failed check exits with its own code.
+#[test]
+fn the_agent_gets_the_device_nodes_and_no_others() {
+    let _serial = serial();
+    let mut fx = Fixture::new("devices");
+    let cgroup = match fx.make_cgroup() {
+        Ok(cgroup) => cgroup,
+        Err(why) => return skip(&format!("no writable cgroup: {why}")),
+    };
+    let script = "echo x >/dev/null || exit 10; \
+        [ \"$(head -c 8 /dev/zero | wc -c)\" = 8 ] || exit 11; \
+        [ \"$(head -c 8 /dev/urandom | wc -c)\" = 8 ] || exit 12; \
+        head -c 8 /dev/random >/dev/null || exit 13; \
+        (echo x >/dev/full) 2>/dev/null && exit 14; \
+        (echo x >/dev/urandom) 2>/dev/null && exit 15; \
+        [ -e /dev/tty ] && exit 16; \
+        [ -e /dev/shm ] && exit 17; \
+        exit 0";
+    let spec = shell_spec(&fx, &cgroup, script);
+    let slot = File::create(fx.root.join("slot.lock")).unwrap();
+    let (acp, _orch) = UnixStream::pair().unwrap();
+    let out = run_jail(&spec, &[slot.as_raw_fd(), acp.as_raw_fd()]);
+    assert_eq!(out.status.code(), Some(0), "{:?} {}", out, fx.status());
+}
+
 /// Waits up to five seconds for `cgroup` to hold no process.
 fn emptied(cgroup: &Path) -> Result<(), String> {
     let procs = cgroup.join("cgroup.procs");

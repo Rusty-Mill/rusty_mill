@@ -127,6 +127,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::OWNERSHIP)
     .union(Features::INPUT_GATE)
     .union(Features::LEASE_REQUESTS)
+    .union(Features::RERUN_REQUESTS)
     .union(Features::SHUTDOWN)
     .union(Features::BACKGROUND_HISTORY)
     .union(Features::AGENT_LAUNCH)
@@ -1714,10 +1715,7 @@ impl State {
             } if method == "terminal.rerun" => (
                 req,
                 self.require(client, Features::BLOCK_CALL.union(Features::HOLD), &method)
-                    .and_then(|()| match args.is_empty() {
-                        true => self.rerun(shared, client, block),
-                        false => Err(String::from("terminal.rerun takes no arguments").into()),
-                    }),
+                    .and_then(|()| self.rerun(shared, client, block, &args)),
             ),
             M::BlockCall {
                 req,
@@ -3330,8 +3328,15 @@ impl State {
         shared: &Shared,
         client: ClientId,
         block: BlockId,
+        args: &[(String, Value)],
     ) -> Result<Outcome, Refusal> {
         const METHOD: &str = "terminal.rerun";
+        // `resume` (D332) is for an agent's block alone; see below.
+        let resume = match args {
+            [] => None,
+            [(name, Value::Flag(resume))] if name == "resume" => Some(*resume),
+            _ => return Err(format!("{METHOD} takes no arguments but resume").into()),
+        };
         if self.stopping {
             return Err(String::from("the server is stopping").into());
         }
@@ -3369,12 +3374,13 @@ impl State {
             return Err(format!("{METHOD}: the block's last run has not finished ending").into());
         }
         // Not on the launcher's word: what the launch passed is what decides.
+        // Its tokens are scoped and short-lived, so the program is never
+        // replayed: the owner is asked to run it again through its profile.
         if rt.custom || rt.agent.is_some() {
-            return Err(format!(
-                "{METHOD}: a block launched with its own environment, descriptors or \
-                 owner (an agent's, say) is re-run through its launcher"
-            )
-            .into());
+            return self.relay_rerun(client, block, resume.unwrap_or(false));
+        }
+        if resume.is_some() {
+            return Err(format!("{METHOD} takes no arguments").into());
         }
         let target = self
             .mux
@@ -3436,6 +3442,54 @@ impl State {
         if let Some(rt) = self.blocks.get_mut(&block) {
             program.revive(shared, rt);
         }
+        Ok(Outcome::Done(None))
+    }
+
+    /// Passes a re-run of an agent's block on to its owner (D338, card
+    /// #1635): one [`Message::RerunRequested`], to the owner only. Done
+    /// once the owner has been told, which starts nothing: the owner (the
+    /// orchestrator) checks, mints fresh credentials and launches a new
+    /// block. Refused while no owner can be told.
+    fn relay_rerun(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        resume: bool,
+    ) -> Result<Outcome, Refusal> {
+        const HOW: &str = "re-run: an agent's block is re-run by its orchestrator through the \
+                           agent's profile; start the run again from its card";
+        let owner = self
+            .mux
+            .block(block)
+            .and_then(|b| b.owner()?.client())
+            .filter(|o| self.has(*o, Features::RERUN_REQUESTS))
+            .ok_or_else(|| Refusal::from(HOW.to_string()))?;
+        // Gone (in its takeover grace) or too far behind: not told, so not Done.
+        if !self
+            .clients
+            .get(&owner)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT)
+        {
+            return Err(
+                format!("owner_unreachable: block {block}'s owner can't be asked now").into(),
+            );
+        }
+        let principal = self
+            .mux
+            .client(client)
+            .ok_or(Error::UnknownClient(client))?
+            .principal()
+            .clone();
+        self.send(
+            owner,
+            &Message::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+            },
+        );
+        self.flush();
         Ok(Outcome::Done(None))
     }
 

@@ -65,7 +65,7 @@ pub fn resolve_credentials(
                 Some(verifier) => Some(Arc::new(verifier)),
                 None => {
                     missing.push(
-                        "[jwt]: neither hs256_secret_env resolves nor jwks_url is set".into(),
+                        "[jwt]: neither hs256_secret_env resolves to a non-empty secret nor jwks_url is set".into(),
                     );
                     None
                 }

@@ -43,6 +43,7 @@ mod parser;
 mod png;
 mod sixel;
 mod style;
+pub mod time;
 mod webp;
 
 #[cfg(feature = "gui")]
