@@ -5,6 +5,9 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ## [Unreleased]
 
+### Fixed
+- `rusty_orch builder sessions` reads a `--state` that holds only `tokens/` as no store yet, so it prints nothing instead of failing on the missing `lock`. Since #1412 S4, the builder orch's state has `tokens/revoked.jsonl` (the gateway's revoked list, D362 item 9) before any store exists. Only a real `tokens` directory is skipped: a regular file or symlink by that name, an unreadable entry, or anything else beside it still goes through the store check. `TOKENS_DIR` names that directory for both.
+
 ### Security
 - `lel-jail` device nodes and builder `TMPDIR` (Let Em Loose #1412, D351): the jail's root now always binds the host's `/dev/null`, `/dev/zero` and `/dev/full` (Landlock read and write) and `/dev/random` and `/dev/urandom` (read only), as `/proc` is always bound. No other device exists inside, and no `jail.json` field changes it. A node that is missing or not a character device fails the launch closed (exit 125). `orch-jail`: `ns::DEV_WRITE`, `ns::DEV_READ`. `rusty_orch builder run` gives each session a private `<run>/tmp` as a third write root and sets `TMPDIR` to it; it is removed with the session, like the Claude config dir. `ClaudeConfig` is now `SessionDir`; new `session_tmp`. Before, every shell the builder ran failed on `/etc/profile`'s `>/dev/null`, so builders ran neither git nor their tests.
 - `lel-jail` without `jail.json` `net` now gives the agent no network at all (Let Em Loose #1412 S4, D322 item 6): the init always enters its own network namespace, with only an up loopback that leads nowhere. Before, no `net` meant the host's network (v0 egress, D107). `orch-jail`: `net::isolate`, which `net::enter` now starts with.

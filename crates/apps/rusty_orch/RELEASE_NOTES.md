@@ -10,6 +10,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 - The jail now has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`
   and `/dev/urandom`, and nothing else from `/dev`. Each builder session
   gets its own temp dir as `TMPDIR`, removed when the session ends.
+## `builder sessions` accepts the gateway's state
+**2026-12-07**
+
+- `rusty_orch builder sessions` no longer fails on a builder orch state that
+  holds only the gateway's revoked list (`tokens/`) and no store yet. It
+  prints nothing, as it already did for an empty directory.
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 
