@@ -1,0 +1,112 @@
+# C66: block plugins and a block SDK
+
+Design for card #695 (REX-APP D1 to D4). **Proposed.** Nothing here is built, and no crate
+exists until Nano answers Q130 (the name) and accepts the shape. Ids D600 to D609 and Q130 to
+Q134 are reserved for this card in the rusty_term pack.
+
+## What a plugin is
+
+Today every block is a terminal: the server forks a program on a pty and runs its output through
+the VT engine. A **block plugin** is an executable that implements a *block type* other than
+`terminal`. The server starts one process per block of that type. The process has no pty; its
+stdin and stdout are a **control channel** that carries typed frames. Whatever it draws, it
+draws as VT bytes that the server feeds into the block's grid, so every client (TUI, GUI,
+web) shows a plugin block with no new rendering path. Beyond drawing, a plugin declares
+**methods** (`TYPE.verb`) that clients and agents call through the existing
+`BlockCall`, and **events** it raises.
+
+This is the "program-less feed block" AGENT-HOSTING defers, plus a method surface and discovery.
+A program that wants a real pty stays a terminal block (C75 launch).
+
+## Why stdio, not an fd
+
+C75 passes extra descriptors, but AF_UNIX descriptor passing is refused on Windows (AGENT-HOSTING
+"Windows"). Stdio works on both. It also makes the SDK trivial to use from any language, and a
+plugin can be run by hand against a test harness.
+
+## Protocol (control channel)
+
+Frames reuse `rusty_mux_proto`'s length-prefixed frame and value codec, so there is no new
+serialization and no new dependency. Version byte first; an unknown frame type is skipped, as
+in the wire's field rule.
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| plugin to server | `Hello {sdk, name, version}` | first frame, within 5 s |
+| plugin to server | `Describe {type, title, methods[], events[]}` | the type's catalog; methods use the C17 `Method` and `Param` shapes, so `api list`, `api describe`, `api llms` and the MCP tools list them with no extra code |
+| plugin to server | `Draw {bytes}` | VT output for the block's grid |
+| plugin to server | `Reply {call, ok, value or code+reason}` | answer to a `Call` |
+| plugin to server | `Event {name, value}` | becomes `Event::BlockStatus`-style plugin event to attached clients |
+| plugin to server | `Exit {code}` | block ends (held under C78 if launched with `hold`) |
+| server to plugin | `Welcome {block, size, owner}` | after `Hello` |
+| server to plugin | `Input {bytes}` | typing from the lease holder (C77 gate applies before the plugin sees it) |
+| server to plugin | `Resize {size}` | block size changed |
+| server to plugin | `Call {call, method, args}` | a `BlockCall` of `TYPE.verb`; args already checked against the plugin's own `Describe` |
+| server to plugin | `Close {}` | hang up; a plugin has 2 s, then it is killed (as D87 for owned blocks) |
+
+A plugin that sends `Draw` before `Describe`, a malformed frame, or a frame over 1 MiB is
+killed and its block ends with a reason. Calls are answered in any order; the server holds at
+most 64 open calls per block and answers `Failed` with `Code::LimitReached` past that.
+
+## Discovery and configuration
+
+Plugins are declared in the server config (`[[plugin]] name, exec, args, env, cwd`), read at
+start and on `rusty-mux-ctl plugin reload`. No directory scan: the server only runs what the
+owner wrote down. At load the server runs `exec --describe` once, with a 5 s limit and the
+same stdio frames, to learn the type's `Describe` without starting a block. Types then show in
+`rusty-mux-ctl block types` (D4; the built-in `terminal` is listed too) and in the catalog.
+Launching: `Launch.program` stays for terminals; a new `Launch.block_type: Option<String>`
+(field number from main when built) picks a plugin type. The server refuses an unknown type.
+
+Hot reload (D1) is `plugin reload`: new blocks use the new definition, running blocks keep
+their process until closed. No source reloading; the owner restarts or reloads on purpose.
+
+## Trust and limits
+
+A plugin is code the owner configured, running as the server's principal's account, with the
+launching client's environment rules from C75 (`env` is exact; nothing inherited unless
+declared). It is **not sandboxed in v1**: sandboxing is per-platform work (seccomp, Landlock,
+job objects) and a false promise is worse than none. The doc and `plugin list` say so. What the
+server does enforce: frame and call limits above, `Draw` rate (same token bucket as input,
+C23), the block's `--scrollback` cap, ownership and lease rules unchanged (C46, C77), audit
+lines for plugin start, exit and every call (C23 audit log).
+
+## The SDK
+
+One crate, `rusty_mux_block` (proposed name, Q130): the frame types, a `Plugin` trait
+(`describe`, `call`, `input`, `resize`) and `serve(plugin)`, which runs the loop on stdio.
+It depends only on `rusty_mux_proto` and `rusty_mux_core` (types), no async runtime: a
+plugin is a plain blocking loop, which keeps samples small. The host side lives in
+`rusty_mux_server` as a module (`plugin.rs`), not a crate: it needs server internals and has
+one caller.
+
+## Slices
+
+1. Protocol, host module, `Launch.block_type`, `Describe` into the catalog, `block types`.
+   Wire: new `Features` bit (second word, next free from main) and one Launch field.
+2. The SDK crate and one sample plugin (`counter`: draws a number, `counter.add`, `counter.get`),
+   with tests: host against the sample, a malformed-frame plugin, a hung plugin, a plugin
+   that exits, and a call flood.
+3. `plugin reload`, `plugin list`, audit lines, docs.
+
+Each slice is its own PR after the owner's go. Windows: slice 1 and 2 build there (stdio only).
+
+## Decisions proposed
+
+- **D600** Plugins are processes with a stdio control channel and no pty; output is VT bytes.
+- **D601** Frames reuse the mux wire's codec; no new dependency.
+- **D602** Methods are declared as C17 catalog entries so every existing front end lists them.
+- **D603** Discovery by config plus `--describe`, no directory scan; `plugin reload` is the hot reload.
+- **D604** No sandbox in v1, stated plainly; limits and audit are enforced.
+- **D605** One new crate (the SDK); host code is a server module.
+
+## Open questions
+
+- **Q130** (blocks the crate) Name of the SDK crate: `rusty_mux_block` (recommended: matches
+  `rusty_mux_*`, and the term "block" is already the unit), or `rusty_mux_plugin`.
+- **Q131** Is no sandbox in v1 acceptable, or should slice 1 wait for a Linux Landlock profile?
+  Recommended: ship unsandboxed, labelled, add Landlock as a later slice.
+- **Q132** Should a plugin be able to draw something other than VT (a typed cell grid, images)?
+  Recommended: no, VT only; C53 graphics already travel as VT.
+- **Q133** Is the second built-in type D3 (`onboarding`) wanted? Recommended: no; it is a Rex
+  product screen, not a capability.
