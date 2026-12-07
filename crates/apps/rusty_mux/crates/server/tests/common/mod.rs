@@ -344,6 +344,9 @@ impl Client {
                     .expect("checkpoint")
                     .finish()
                     .expect("restore");
+                let mut terminal = terminal;
+                // A pixel-free client reads the server's shape declarations.
+                terminal.0.set_accepts_stubs(self.lazy_images);
                 self.terms.insert(*block, terminal);
                 self.ready.insert(*block, true);
             }

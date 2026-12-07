@@ -76,6 +76,50 @@ fn a_lazy_client_gets_shapes_and_placements_without_pixels() {
     assert_eq!(lazy.text(block), full.text(block), "same cells");
 }
 
+fn find(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Live output reaches a pixel-free client with the pixels cut out, and what
+/// the program drew still lands where it does for everyone else (C53 S2b).
+#[test]
+#[cfg(feature = "lazy-images")]
+fn live_images_reach_a_lazy_client_as_shapes_and_placements() {
+    let path = start_server();
+    let mut a = Client::connect(&path);
+    let block = block_for(&mut a);
+    let features = Features::CHECKPOINT_V6.union(Features::IMAGES);
+    let mut lazy = Client::connect_lazy(&path, features);
+    lazy.request(|req| Message::Attach { req, block });
+    lazy.wait_ready(block);
+    let mut full = Client::connect_with(&path, features, None);
+    full.request(|req| Message::Attach { req, block });
+    full.wait_ready(block);
+
+    a.input(block, DRAW);
+    lazy.wait_for(block, "DRAWN2");
+    full.wait_for(block, "DRAWN2");
+    assert_eq!(full.image_store(block), (1, 0));
+    assert_eq!(lazy.image_store(block), (0, 1), "a shape, no pixels");
+    assert_eq!(lazy.placements(block), full.placements(block));
+    // The half-block cells a placement leaves are drawn from pixels, which
+    // the lazy client does not have: the picture itself covers them.
+    let bare = |t: String| t.replace(['\u{2580}', '\u{2584}'], "");
+    assert_eq!(lazy.text(block), bare(full.text(block)), "same text");
+    // The echoed command line holds the payload as typed; the program's
+    // own escape sequence holds it only after the `;`, before the ST.
+    let sent = |c: &Client| find(c.output(block), b";AAAA\x1b\\");
+    assert!(sent(&full), "the full stream has the payload");
+    assert!(!sent(&lazy), "no payload on the lazy stream");
+
+    // A later attach, with the image already drawn, agrees with the live one.
+    let mut late = Client::connect_lazy(&path, features);
+    late.request(|req| Message::Attach { req, block });
+    late.wait_ready(block);
+    assert_eq!(late.image_store(block), (0, 1));
+    assert_eq!(late.placements(block), lazy.placements(block));
+}
+
 /// Until negotiation is enabled (C53 S2b part 2), asking for lazy images,
 /// with `IMAGES`, gets the full checkpoint every other client gets.
 #[test]
