@@ -818,6 +818,9 @@ impl Settings {
             Field::Opacity if !self.opacity_supported => {
                 Some("Requires the GPU renderer (launch with --gpu)")
             }
+            Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
+                Some("No usable theme files to pair")
+            }
             Field::ThemeDark | Field::ThemeLight if !self.theme_is_auto() => {
                 Some("Set Color theme to auto to pair themes")
             }
@@ -833,7 +836,17 @@ impl Settings {
     /// that an absent key falls back to (a user file can shadow the preset, so
     /// the name alone does not tell).
     fn differs(&self, i: usize, builtin: &str) -> bool {
-        self.resolve_at(i) != config::preset(builtin)
+        !self.themes.names.is_empty() && self.resolve_at(i) != config::preset(builtin)
+    }
+
+    /// Name of entry `i`; `default` if the list is empty (every theme file
+    /// unusable), which only the disabled pairing rows can hit.
+    fn name_at(&self, i: usize) -> String {
+        self.themes
+            .names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| "default".to_string())
     }
 
     fn theme_modified(&self) -> bool {
@@ -1175,8 +1188,8 @@ impl Settings {
     fn widget(&self, f: Field) -> Widget {
         match f {
             Field::Theme => Widget::Choice(self.theme_name().to_string()),
-            Field::ThemeDark => Widget::Choice(self.themes.names[self.theme_dark].clone()),
-            Field::ThemeLight => Widget::Choice(self.themes.names[self.theme_light].clone()),
+            Field::ThemeDark => Widget::Choice(self.name_at(self.theme_dark)),
+            Field::ThemeLight => Widget::Choice(self.name_at(self.theme_light)),
             Field::FontSize => Widget::Number(format!("{} px", fmt_px(self.font_size))),
             Field::Ligatures => Widget::Toggle(self.ligatures),
             // The shape previews itself: a full/bottom/left block beside the
@@ -1244,13 +1257,13 @@ impl Settings {
             SettingEdit {
                 section: "",
                 key: "theme_dark",
-                value: Some(config::toml_string(&self.themes.names[self.theme_dark])),
+                value: Some(config::toml_string(&self.name_at(self.theme_dark))),
                 insert: self.differs(self.theme_dark, "default"),
             },
             SettingEdit {
                 section: "",
                 key: "theme_light",
-                value: Some(config::toml_string(&self.themes.names[self.theme_light])),
+                value: Some(config::toml_string(&self.name_at(self.theme_light))),
                 insert: self.differs(self.theme_light, "solarized-light"),
             },
             SettingEdit {
@@ -1895,6 +1908,37 @@ mod tests {
         let edits = s.edits();
         let dark = edits.iter().find(|e| e.key == "theme_dark").unwrap();
         assert!(dark.insert, "the shadow differs from the built-in default");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn no_usable_theme_leaves_settings_working_with_pairing_off() {
+        let d = std::env::temp_dir().join(format!("rt-set-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for name in config::PRESETS {
+            std::fs::write(
+                d.join(format!("{name}.toml")),
+                "[colors]\nforeground = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        assert_eq!(s.rows().len(), s.len(), "rows render without panicking");
+        assert!(s.auto_theme(), "only auto is left to choose");
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), None, "pairing is off");
+        let reason = s
+            .rows()
+            .iter()
+            .find(|r| r.field == Field::ThemeDark)
+            .map(|r| r.description);
+        assert_eq!(reason, Some("No usable theme files to pair"));
+        assert!(s.edits().is_empty(), "nothing touched, nothing written");
         let _ = std::fs::remove_dir_all(d);
     }
 
