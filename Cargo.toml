@@ -603,7 +603,7 @@ rusty_bot = { path = "crates/libs/rusty_bot" }
 rusty_oauth = { path = "crates/libs/net/rusty_oauth" }
 rusty_oauth_server = { path = "crates/libs/net/rusty_oauth_server" }
 rusty_std = { path = "crates/foundation/rusty_std" }
-thiserror = "1"
+thiserror = "2"
 futures-core = "0.3"
 # `sink` is nexus-collab's (WebSocket relay writes); `futures-util`'s
 # default set does not include it.

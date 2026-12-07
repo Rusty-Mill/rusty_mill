@@ -7659,7 +7659,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 name = "platform"
 version = "0.30.0"
 dependencies = [
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -9632,7 +9632,7 @@ dependencies = [
  "rusty_stream",
  "rusty_tokio",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "uuid",
 ]
@@ -10104,7 +10104,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signature 3.0.0",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -10371,7 +10371,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "tempfile",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -10382,7 +10382,7 @@ dependencies = [
  "rusty_multimodal_db_engine",
  "serde",
  "sha2 0.10.9",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "uuid",
 ]
 
@@ -10409,7 +10409,7 @@ dependencies = [
  "rusty_percent",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tiny_http",
  "toml 0.8.2",
 ]
@@ -11956,7 +11956,7 @@ dependencies = [
  "sessionmgr-protocol",
  "sessionmgr-pty",
  "sessionmgr-tui",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ureq",
 ]
 
@@ -12020,7 +12020,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sessionmgr-protocol",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "tui-term",
  "vt100",
 ]
@@ -14202,7 +14202,7 @@ dependencies = [
  "rusty_http",
  "rusty_tokio",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
 ]
 
@@ -14219,7 +14219,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-dial",
  "ts-key",
  "ts-types",
@@ -14250,7 +14250,7 @@ dependencies = [
  "rusty_http",
  "rusty_log",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-dial",
  "ts-key",
  "ts-types",
@@ -14263,7 +14263,7 @@ dependencies = [
  "rusty_base64",
  "rusty_tls",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -14271,7 +14271,7 @@ name = "ts-disco"
 version = "0.0.1"
 dependencies = [
  "crypto_box",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-key",
  "ts-types",
 ]
@@ -14282,7 +14282,7 @@ version = "0.0.1"
 dependencies = [
  "rusty_log",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-control",
  "ts-derp",
  "ts-dial",
@@ -14317,7 +14317,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-control",
  "ts-derp",
  "ts-dial",
@@ -14336,7 +14336,7 @@ dependencies = [
  "rusty_hex",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
  "x25519-dalek",
 ]
@@ -14351,7 +14351,7 @@ dependencies = [
  "rusty_tokio",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-types",
 ]
 
@@ -14380,7 +14380,7 @@ dependencies = [
  "rusty_log",
  "rusty_tokio",
  "smoltcp",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
  "ts-engine",
  "ts-hub",
  "ts-key",
@@ -14415,7 +14415,7 @@ version = "0.0.1"
 dependencies = [
  "rand_core 0.6.4",
  "rusty_tokio",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -14434,7 +14434,7 @@ dependencies = [
  "rusty_hex",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
