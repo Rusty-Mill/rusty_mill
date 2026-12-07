@@ -9259,7 +9259,7 @@ fn notify(title: &str, body: &str) {
             "-Command",
             PS,
         ]);
-        // CREATE_NO_WINDOW: `rusty-mux-gui` has no console for a console
+        // CREATE_NO_WINDOW: `wheelhouse` has no console for a console
         // program to share, so Windows would open one (D447).
         std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
         c

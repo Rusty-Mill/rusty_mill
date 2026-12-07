@@ -58,6 +58,8 @@ lazy-images = []
 rusty_http = { workspace = true, features = ["rusty-tokio"] }
 # The TLS listener (#506): the server side only, with the certificate the user supplies.
 rusty_tls = { workspace = true, features = ["rusty-tokio"] }
+# The WebSocket upgrade's accept key (C56): first-party SHA-1, no new crate.
+rusty_sha1 = { workspace = true }
 serde_json = { workspace = true }
 ts-types = { workspace = true }
 # `--hub`, behind the `hub` feature: the first-party mesh hub's launcher

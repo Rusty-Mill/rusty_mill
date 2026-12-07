@@ -75,7 +75,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 
 /// Read `path` as text, refusing more than [`MAX_BYTES`] so a symlink to a huge
 /// file cannot stall a reload.
-fn read_capped(path: &Path) -> std::io::Result<String> {
+pub(super) fn read_capped(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
@@ -88,7 +88,7 @@ fn read_capped(path: &Path) -> std::io::Result<String> {
 }
 
 /// A usable file stem: no path separators, no leading dot.
-fn is_stem(name: &str) -> bool {
+pub(super) fn is_stem(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }
 
