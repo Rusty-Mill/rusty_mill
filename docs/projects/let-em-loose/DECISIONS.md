@@ -356,6 +356,8 @@ Precise contracts used by this guide:
 | D383 | #1354 slice 1: the legacy fold runs in `store migrate`'s preflight, checks every factory, renames the v1 file main-first; `Store::open` keeps the read-through until slice 3 | [default] 2026-12-05 (1354) |
 | D384 | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
 | D~lel:723:domains-json-first-map | #723 slice 4: Factory `domains.json` maps tokens to full knowledge files plus standards; orch dropping knowledge over its 8 KiB cap is a known gap (Q94) | [default] 2026-12-07 (723) |
+| D~lel:723:knowledge-digests | #723 / Q94: composed lens prompts get Factory knowledge through short digests (8 KB or less) listed beside each full file; no orch change | [stated] 2026-12-07 (723) |
+| D~lel:723:digest-layout-and-size | #723: digests at Factory `knowledge/digests/<expert-stem>.md`, frontmatter kept, listed after their full file, 4 KiB cap checked by `tools.check` | [default] 2026-12-07 (723) |
 
 ## D1. Lenses, not stages
 
@@ -3860,3 +3862,21 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_563c948152d943dea01381320365f6b1
 **Key.** lel:723:domains-json-first-map
 **Source.** let-em-loose-expert, 2026-12-07, answering the #723 slice 4 thread. `723-lens-composition-design.md` § Domain map and § Budget; D205, D207, D271; `crates/apps/rusty_orch/crates/orch-lens/src/compose.rs` `Limits`; `crates/apps/rusty_orch/crates/rusty_orch/src/lens/run.rs` (`Catalog::open(.., Limits::default())`); `crates/apps/rusty_agent_gateway/crates/agentgateway-mcp/src/skills.rs` `MAX_SKILL_FILE_BYTES`, `is_segment`. Factory sizes are as the caller reported them at Factory `cb023b2`.
+
+## D~lel:723:knowledge-digests. #723 / Q94: composed lens prompts get Factory knowledge through short digests
+
+**Decision.** Orch's composed lens prompts carry Factory knowledge through short digests. Factory adds one digest of 8 KB or less for each knowledge file `domains.json` maps, and the map lists it beside the full file under the same token. Orch composes the digest; the full file is over `Limits::default().file_bytes` (8 KiB) and is dropped (logged), as today. The gateway still serves both files in the token's skill pack (D271). Orch's code and `Limits` do not change. This answers Q94 (option a) and closes the known gap in D~lel:723:domains-json-first-map; that entry's full-file mapping stands. Review and merge rules still apply to the Factory PR.
+**Why.** It keeps prompts small and cacheable within the approved 32 KiB budget (`723-lens-composition-design.md` § Budget) and needs no orch change.
+**Rejected.** b) Making `Limits` configurable and raising the per-file cap: prompts grow by about 25 KB per expert, so roughly one fits. c) Standards only, with lenses reading knowledge through the gateway on demand (today's behaviour).
+**Tag.** [stated] · remind-me: mem_b0ef074b512b40e7943a9fae4b2fd7ed
+**Key.** lel:723:knowledge-digests
+**Source.** Nano tapped "Add short digests" (option 0) on decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4BLX3zGjtZ6UMrZ7XB1fsjk` in the Let Em Loose project thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4J8Y62t1GNjdXHjSxDhsEFx`, 2026-12-07T12:57:11Z (decide event `cmsg_01WgyiM31RsSnZTgNuPX2VE47tvXcQSidJv1vJWP7dCBkB`). Question: "How should lens prompts get Factory knowledge, given every file exceeds orch's 8 KB cap?" Option consequence: "Factory gets an 8 KB-or-less digest per mapped expert; orch composes the digest, the gateway still serves the full file. No orch change." The other options were "Raise orch's cap" and "Standards only". Relates to D205, D207, D271, Q94.
+
+## D~lel:723:digest-layout-and-size. #723: where Factory digests live and how big they are
+
+**Decision.** Inside D~lel:723:knowledge-digests: (1) A digest lives at Factory `knowledge/digests/<expert-stem>.md`, with the same stem as its full file. (2) It keeps Factory's frontmatter rule (`name` equals the file stem) and adds `digest_of: knowledge/<stem>.md`. It stays generic, so the leak check applies. (3) `domains.json` lists it in the same token's `knowledge` list, right after its full file. (4) Each digest is at most 4 KiB (4096 bytes, frontmatter included). (5) `tools.check` enforces all of this. Today `check_domain_map` requires a mapped file's parent to be exactly `knowledge/`, and `catalog_files` globs only `knowledge/*.md`. So the check must also accept `knowledge/digests/`, run the frontmatter and leak checks on `knowledge/digests/*.md`, check that `digest_of` exists and is mapped under the same token, and check the size cap. Orch and the gateway accept the subpath as it is (`check_location` takes `/`-separated segments).
+**Why.** A subfolder keeps digests apart from the experts and needs one small check change. The frontmatter rule is Factory's own (`factory/CLAUDE.md`), and keeping it costs a few dozen bytes; dropping it would change a Factory repo rule. On the size: `Draft::fit` counts only composed sections against `total_bytes` (32 KiB). The domain pack may take 8 KiB and the three standards take about 6.3 KiB. 13 of the 34 tokens map two experts, so a claim with 2 or 3 domains can select 4 to 6 digests. At 4 KiB most such claims fit, and any overflow drops the last knowledge file first (logged). At 6 KiB, digests alone could reach 36 KiB.
+**Rejected.** `knowledge/<stem>-digest.md` beside the experts (it mixes digests into the expert listing). Digests with no frontmatter (it breaks Factory's rule). A 6 KiB cap (see Why).
+**Tag.** [default] · remind-me: mem_c6bb6cdf13df4dfc8493652780d8bb1e
+**Key.** lel:723:digest-layout-and-size
+**Source.** let-em-loose-expert, 2026-12-07, answering the #723 slice 4 thread. Factory `tools/check.py` (`GENERIC_DIRS`, `catalog_files`, `check_domain_map`), Factory `CLAUDE.md`, and Factory `domains.json` at `92af6a4` (branch `claude/723-domains-map`); `crates/apps/rusty_orch/crates/orch-lens/src/compose.rs` (`Limits`, `Draft::size`, `Draft::fit`); `crates/apps/rusty_agent_gateway/crates/agentgateway-mcp/src/skills.rs` `check_location`.
