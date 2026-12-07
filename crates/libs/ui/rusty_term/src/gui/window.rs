@@ -209,6 +209,8 @@ pub(crate) enum UserEvent {
     Empty,
     /// The source's session changed ([`Remote::session`]).
     Session(super::source::Session),
+    /// The other hosts the switcher lists changed ([`Remote::hosts`]).
+    Hosts(Vec<super::source::HostGroup>),
     /// What the source says of the shown blocks, for their headers
     /// ([`Remote::blocks`]).
     Blocks(Vec<(u64, super::source::BlockInfo)>),
@@ -838,6 +840,8 @@ struct WindowState<'a> {
     /// The window's popover: the session switcher (gui-design F4, D60) or
     /// the detached blocks (D61).
     popover: Popover,
+    /// Whether the source was told the switcher is open (C58).
+    switcher_told: bool,
     /// An attached window's open take-over confirm (gui-design F3, D64).
     confirm: Option<Confirm>,
     /// What the open actions menu's rows do, and the session they are for
@@ -1474,6 +1478,7 @@ impl WindowState<'_> {
             let size = w.inner_size();
             (size.width as f32, size.height as f32)
         });
+        self.tell_switcher();
         let popover = &mut self.popover;
         popover.repaint(tokens, scale);
         if let Some(confirm) = &mut self.confirm {
@@ -5605,6 +5610,27 @@ impl WindowState<'_> {
     }
 
     /// Show the source's `session` on the top strip.
+    /// Tell the source when the switcher opens or closes (C58), once per
+    /// change; it runs on each paint, which every change asks for.
+    fn tell_switcher(&mut self) {
+        let open = self.popover.kind() == Some(Kind::Switcher);
+        if open != self.switcher_told {
+            self.switcher_told = open;
+            self.source.switcher(open);
+        }
+    }
+
+    /// The other hosts' state changed (C58): the strip's session with
+    /// them, and the open switcher's rows.
+    fn show_hosts(&mut self, hosts: Vec<super::source::HostGroup>) {
+        let mut session = self.strip.session().clone();
+        if session.hosts == hosts {
+            return;
+        }
+        session.hosts = hosts;
+        self.show_session(session);
+    }
+
     fn show_session(&mut self, session: super::source::Session) {
         self.body.set_session(session.local, &session.host);
         self.refresh_popover(&session);
@@ -8356,6 +8382,7 @@ impl<'a> App<'a> {
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
+            switcher_told: false,
             confirm: None,
             actions: (0, Vec::new()),
             shown_wait: None,
@@ -8506,6 +8533,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Session(session) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.show_session(session);
+                }
+            }
+            UserEvent::Hosts(hosts) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_hosts(hosts);
                 }
             }
             UserEvent::Blocks(blocks) => {

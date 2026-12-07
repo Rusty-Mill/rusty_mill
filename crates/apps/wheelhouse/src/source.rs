@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{
     Receiver as Inbox, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -55,6 +55,7 @@ use rusty_term::gui::source::{
 
 use crate::floats;
 use crate::headers::{Call, Effect, Headers};
+use crate::hub::{self, Hosts, Hub};
 use crate::keys::Keys;
 use crate::lease::{Ask as LeaseAsk, Lease};
 use crate::session::{Change, Model, StripKeys, local_host};
@@ -137,6 +138,9 @@ pub struct Start {
     /// The program of the blocks made later, by a split or a new window;
     /// `None` is the server's default shell.
     pub shell: Option<Program>,
+    /// The other hosts the switcher lists and how to ask them (C58);
+    /// `None` lists none.
+    pub hosts: Option<Hosts>,
 }
 
 /// Connects to the server at `socket` and picks `block`'s window, or that
@@ -213,7 +217,20 @@ pub fn attach_with(
         shell: start.shell,
         remote: Mutex::new(None),
         workspace: Mutex::new(None),
+        hub: OnceLock::new(),
     });
+    if let Some(Hosts { names, dial }) = start.hosts.filter(|h| !h.names.is_empty()) {
+        // Told through the window once it follows; before that, nowhere.
+        let told = Arc::downgrade(&state);
+        let hub = Hub::new(names, dial, hub::PATIENCE, move |groups| {
+            let Some(state) = told.upgrade() else {
+                return false;
+            };
+            let remote = lock(&state.remote).clone();
+            remote.is_none_or(|remote| remote.hosts(groups))
+        });
+        let _ = state.hub.set(hub);
+    }
     let (first, focus) = {
         let mut shown = state.shown();
         let first = tree(&layout, &mut shown.keys);
@@ -336,6 +353,8 @@ struct State {
     remote: Mutex<Option<Remote>>,
     /// The open explorer tree and its block's key (gui-design D99).
     workspace: Mutex<Option<(u64, Arc<Workspace>)>>,
+    /// The other hosts the switcher lists (C58).
+    hub: OnceLock<Hub>,
 }
 
 /// The blocks shown and which has the focus.
@@ -917,6 +936,18 @@ impl Source for MuxSource {
         };
         *lock(&self.0.switch) = Some(session);
         self.0.send(|req| Message::List { req });
+    }
+
+    fn switcher(&self, open: bool) {
+        if let Some(hub) = self.0.hub.get() {
+            hub.switcher(open);
+        }
+    }
+
+    fn retry_host(&self, host: u64) {
+        if let Some(hub) = self.0.hub.get() {
+            hub.retry(host);
+        }
     }
 
     fn retry(&self) {
@@ -1637,6 +1668,7 @@ impl Events {
             windows: &mut shown.windows,
             blocks: &mut shown.keys,
         });
+        session.hosts = self.state.hub.get().map(Hub::groups).unwrap_or_default();
         if self.state.edits_layout {
             session.detached = self
                 .model
