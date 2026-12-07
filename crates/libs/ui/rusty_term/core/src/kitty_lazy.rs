@@ -275,6 +275,10 @@ pub fn place(cmd: &Command) -> Vec<u8> {
 pub struct LazyOutput {
     split: KittySplit,
     told: std::collections::BTreeSet<u32>,
+    /// Deletes are owed: the store dropped an image while the terminal was
+    /// inside a sequence. They go out at the first boundary of the next
+    /// output, before any byte after it.
+    owed: bool,
 }
 
 impl LazyOutput {
@@ -300,9 +304,28 @@ impl LazyOutput {
             match item {
                 Item::Bytes { len, forward } => {
                     before = grid.image_stamp();
-                    parser.advance(grid, &data[at..at + len]);
+                    let mut run = &data[at..at + len];
+                    if clients && self.owed {
+                        // Up to the end of the sequence the drop came
+                        // inside, then the deletes, then the rest: a byte
+                        // after the boundary must not see a dropped image.
+                        while !parser.is_idle()
+                            && let Some((first, rest)) = run.split_first()
+                        {
+                            parser.advance(grid, std::slice::from_ref(first));
+                            if forward {
+                                out.push(*first);
+                            }
+                            run = rest;
+                        }
+                        if parser.is_idle() {
+                            self.owed = false;
+                            same &= self.forget_dropped(grid, &mut out);
+                        }
+                    }
+                    parser.advance(grid, run);
                     if clients && forward {
-                        out.extend_from_slice(&data[at..at + len]);
+                        out.extend_from_slice(run);
                     }
                     same &= forward;
                     at += len;
@@ -319,21 +342,28 @@ impl LazyOutput {
             return None;
         }
         // Deletes of the server's own go only between sequences; otherwise
-        // the next span carries them.
+        // they are owed to the first boundary of the next span.
         if parser.is_idle() {
+            self.owed = false;
             same &= self.forget_dropped(grid, &mut out);
+        } else {
+            self.owed = true;
         }
         (!same).then_some(out)
     }
 
     /// Deletes for the images the store dropped without a command of the
     /// program's (a server-wide budget). Empty if there are none, or while
-    /// `parser` is inside a sequence: they would end it. The next
-    /// [`Self::feed`] or call of this at a boundary sends them.
+    /// `parser` is inside a sequence: they would end it. They are then owed,
+    /// and the next [`Self::feed`] sends them where that sequence ends,
+    /// before anything after it.
     pub fn dropped(&mut self, grid: &Grid, parser: &AnsiParser) -> Vec<u8> {
         let mut out = Vec::new();
         if parser.is_idle() {
+            self.owed = false;
             self.forget_dropped(grid, &mut out);
+        } else {
+            self.owed = true;
         }
         out
     }
@@ -541,6 +571,47 @@ mod tests {
         assert!(lazy.dropped(&sg, &sp).is_empty(), "inside an OSC");
         let sent = lazy.feed(&mut sg, &mut sp, b"tle\x07", true).unwrap();
         assert!(sent.ends_with(&delete(1)), "sent after the BEL: {sent:?}");
+    }
+
+    #[test]
+    fn an_owed_delete_goes_out_at_the_boundary_not_the_end_of_the_span() {
+        let (mut sg, mut sp) = (Grid::new(20, 10), AnsiParser::new());
+        let (mut cg, mut cp) = (Grid::new(20, 10), AnsiParser::new());
+        cg.set_accepts_stubs(true);
+        let mut lazy = LazyOutput::default();
+        for data in [store(1), b"\x1b]0;ti".to_vec()] {
+            let sent = lazy.feed(&mut sg, &mut sp, &data, true);
+            cp.advance(&mut cg, sent.as_deref().unwrap_or(&data));
+        }
+        assert!(sg.drop_oldest_image());
+        assert!(lazy.dropped(&sg, &sp).is_empty(), "inside an OSC");
+        // The OSC ends, then the program places the dropped image: the
+        // server places nothing, so the client must have forgotten it first.
+        let mut data = b"tle\x07".to_vec();
+        data.extend(b"\x1b_Ga=p,i=1,c=4,r=2\x1b\\x");
+        let sent = lazy.feed(&mut sg, &mut sp, &data, true).unwrap();
+        let mut want = b"tle\x07".to_vec();
+        want.extend(delete(1));
+        assert!(sent.starts_with(&want), "the delete first: {sent:?}");
+        cp.advance(&mut cg, &sent);
+        same(&sg, &cg);
+        assert!(cg.placements().is_empty());
+    }
+
+    #[test]
+    fn a_span_ending_inside_a_sequence_owes_its_deletes() {
+        let (mut sg, mut sp) = (Grid::new(20, 10), AnsiParser::new());
+        let mut lazy = LazyOutput::default();
+        lazy.feed(&mut sg, &mut sp, &store(1), true);
+        let mut data = b"\x1b_Ga=d,d=i,i=1\x1b\\".to_vec();
+        data.extend(b"\x1b]0;ti");
+        let sent = lazy.feed(&mut sg, &mut sp, &data, true);
+        assert_eq!(sent, None, "the program's own delete is passed as is");
+        let sent = lazy.feed(&mut sg, &mut sp, b"tle\x07z", true).unwrap();
+        let mut want = b"tle\x07".to_vec();
+        want.extend(delete(1));
+        want.push(b'z');
+        assert_eq!(sent, want);
     }
 
     #[test]
