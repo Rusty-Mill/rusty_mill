@@ -162,6 +162,9 @@ pub(crate) fn offline(
 const NEEDED: Features = Features::INSPECT
     .union(Features::LAYOUT)
     .union(Features::LAYOUT_EDIT);
+/// What `layout apply` asks for: `close-window` takes a failed build back
+/// whole, and a server without it is still served (D580).
+const WANTED: Features = NEEDED.union(Features::CLOSE_WINDOW);
 
 impl<S: std::io::Read + Write> Session<'_, S> {
     /// `layout save NAME`: the window's shape, under `name`.
@@ -205,7 +208,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
     ) -> Result<Exit, Failure> {
         let library = load(file).map_err(Failure::Failed)?;
         let shape = library.get(name).map_err(Failure::Failed)?.clone();
-        let (features, _) = self.hello(NEEDED, None)?;
+        let (features, _) = self.hello(WANTED, None)?;
         if !features.contains(NEEDED) {
             return Err(Failure::Failed(
                 "layout apply: this server cannot edit layouts".into(),
@@ -218,20 +221,10 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         let window = match built {
             Ok(window) => window,
             Err(failure) => {
-                // No half-built window: close the blocks that were made.
-                let mut req = 1_000;
-                for block in made.blocks.into_iter().rev() {
-                    req += 1;
-                    if self.conn.send(&Message::CloseBlock { req, block }).is_ok() {
-                        let _best_effort = self.reply(req, req, "close-block");
-                    }
-                }
-                // Nothing removes a window, so it stays, empty: say which.
-                return Err(match (made.window, failure) {
-                    (Some(window), Failure::Failed(why) | Failure::Missing(why)) => {
-                        Failure::Failed(format!(
-                            "{why}; window {window} was left empty, and no request removes a window"
-                        ))
+                let left = self.take_back(made, features);
+                return Err(match (left, failure) {
+                    (Some(left), Failure::Failed(why) | Failure::Missing(why)) => {
+                        Failure::Failed(format!("{why}; {left}"))
                     }
                     (_, failure) => failure,
                 });
@@ -242,6 +235,38 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             false => window.to_string(),
         })?;
         Ok(Exit::Ok)
+    }
+
+    /// Takes back what a failed apply made: the window with its blocks if
+    /// the server can close a window, otherwise the blocks, which leaves the
+    /// window empty. Says what is left over, if anything.
+    fn take_back(&mut self, made: Made, features: Features) -> Option<String> {
+        let window = made.window?;
+        if features.contains(Features::CLOSE_WINDOW) {
+            let req = 1_000;
+            let closed = self
+                .conn
+                .send(&Message::CloseWindow {
+                    req,
+                    window: WindowId::from_uuid(window),
+                })
+                .map_err(Failure::from)
+                .and_then(|()| self.reply(req, req, "close-window"));
+            return match closed {
+                Ok(_) => None,
+                Err(e) => Some(format!("window {window} was left behind: {}", why(&e))),
+            };
+        }
+        let mut req = 1_000;
+        for block in made.blocks.into_iter().rev() {
+            req += 1;
+            if self.conn.send(&Message::CloseBlock { req, block }).is_ok() {
+                let _best_effort = self.reply(req, req, "close-block");
+            }
+        }
+        Some(format!(
+            "window {window} was left empty, and this server cannot close a window"
+        ))
     }
 
     /// A new window in `session` with `shape`'s panes, everything it makes
@@ -308,6 +333,15 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             .or(self.here)
             .or_else(|| sessions.next().filter(|_| sessions.next().is_none()))
             .ok_or_else(|| Failure::Failed("layout apply: name a session with --session".into()))
+    }
+}
+
+/// A failure in words.
+fn why(failure: &Failure) -> String {
+    match failure {
+        Failure::Failed(why) | Failure::Missing(why) => why.clone(),
+        Failure::TimedOut => "timed out".into(),
+        Failure::Unreachable(e) => e.to_string(),
     }
 }
 
