@@ -41,7 +41,6 @@ class PlatformOutputTests(unittest.TestCase):
             {
                 "linux": "true",
                 "windows": "false",
-                "macos": "false",
                 "rust_os": '["ubuntu-latest"]',
                 "clippy_os": '["ubuntu-latest","windows-latest"]',
                 "rand_os": '["ubuntu-latest"]',
@@ -60,23 +59,26 @@ class PlatformOutputTests(unittest.TestCase):
     def test_the_queue_runs_every_platform_unless_linux_was_tested(self) -> None:
         untested = platform_outputs("merge_group")
         self.assertEqual(untested["rust_os"], '["ubuntu-latest","windows-latest"]')
-        self.assertEqual(untested["rand_os"], '["ubuntu-latest","macos-latest"]')
+        self.assertEqual(untested["rand_os"], '["ubuntu-latest"]')
         tested = platform_outputs("merge_group", linux_tested=True)
-        self.assertEqual(
-            (tested["linux"], tested["windows"], tested["macos"]), ("false", "true", "true")
-        )
+        self.assertEqual((tested["linux"], tested["windows"]), ("false", "true"))
         self.assertEqual(tested["rust_os"], '["windows-latest"]')
-        self.assertEqual(tested["rand_os"], '["macos-latest"]')
+        self.assertEqual(tested["rand_os"], '["ubuntu-latest"]')
+
+    def test_no_event_asks_for_a_macos_runner(self) -> None:
+        # Nothing provides one; a macOS job would hold its queue entry forever.
+        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch", "push"):
+            for tested in (False, True):
+                with self.subTest(event=event, tested=tested):
+                    self.assertNotIn("macos", json.dumps(platform_outputs(event, tested)))
+        self.assertNotIn("macos-latest", WORKFLOW.read_text(encoding="utf-8"))
 
     def test_manual_and_scheduled_sweeps_run_everything(self) -> None:
         for event in ("workflow_dispatch", "schedule", "push"):
             with self.subTest(event=event):
                 # A reuse claim only ever applies to a queue entry.
                 outputs = platform_outputs(event, linux_tested=True)
-                self.assertEqual(
-                    (outputs["linux"], outputs["windows"], outputs["macos"]),
-                    ("true", "true", "true"),
-                )
+                self.assertEqual((outputs["linux"], outputs["windows"]), ("true", "true"))
 
     def test_no_event_leaves_a_matrix_empty(self) -> None:
         for event in ("pull_request", "merge_group", "schedule"):
@@ -222,7 +224,7 @@ class WorkflowPlatformTests(unittest.TestCase):
 
     def test_pull_requests_record_their_tree_and_the_queue_reads_it(self) -> None:
         plan = self.jobs["plan"]
-        for key in ("linux", "windows", "macos", "rust_os", "clippy_os", "rand_os"):
+        for key in ("linux", "windows", "rust_os", "clippy_os", "rand_os"):
             self.assertIn(f"      {key}: ${{{{ steps.platforms.outputs.{key} }}}}\n", plan)
         self.assertIn("    permissions:\n      contents: read\n      actions: read\n", plan)
         self.assertEqual(plan.count("if: github.event_name == 'pull_request'"), 2)

@@ -12,7 +12,7 @@ use super::blocks::{Glyph, Ink, ink, paint_glyph};
 use super::chrome::Chrome;
 use super::paint::{Pixmap, Rect, icons, mix};
 use super::ribbon::{Cap, keycap};
-use super::source::{Peer, SessionChoice};
+use super::source::{HostGroup, HostState, Peer, SessionChoice};
 use super::text::{UiText, Weight};
 use std::time::Duration;
 
@@ -37,6 +37,17 @@ const ROW_H: f32 = 44.0;
 const ROW_PAD: (f32, f32) = (17.0, 14.0);
 const BAR: f32 = 3.0;
 const GAP: f32 = 10.0;
+/// A host group's header after the first: the extra top padding, over
+/// the 1 px rule (gui-design D102).
+const GROUP_PAD: f32 = 6.0;
+/// "Connecting" and the like at the header's right: the spinner, and the
+/// gap before its word.
+const STATUS_ICON: f32 = 12.0;
+const STATUS_GAP: f32 = 6.0;
+/// A host's one-row notes ("No sessions") and the down row's small button.
+const NOTE_H: f32 = 32.0;
+const SMALL_H: f32 = 24.0;
+const SMALL_PAD: f32 = 10.0;
 /// Detached rows: least height and side padding.
 const DETACHED_H: f32 = 52.0;
 const DETACHED_PAD: f32 = 14.0;
@@ -99,8 +110,35 @@ pub(crate) enum Row {
     Item(String),
     /// A detached block to reattach.
     Detached(DetachedRow),
+    /// The head of another host's group (C58, D102); never picked.
+    Group(GroupRow),
+    /// A session of another host.
+    Remote(u64, SessionChoice),
+    /// A host that gave no sessions, with the button that tries again.
+    Down(DownRow),
+    /// A host's one-line note, "No sessions"; never picked.
+    Note(String),
     /// A session action across windows (C64, D93, D94).
     Act(ActRow),
+}
+
+/// The head of another host's group: its name and, while it connects, a
+/// word at the right (gui-design D102).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GroupRow {
+    pub name: String,
+    pub status: Option<&'static str>,
+}
+
+/// A host that can't be listed: what failed, and its one button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DownRow {
+    pub host: u64,
+    pub name: String,
+    /// The token was refused: "Sign in again", else "Retry".
+    pub refused: bool,
+    /// A Retry is in flight: the button is dimmed and does nothing.
+    pub busy: bool,
 }
 
 /// An action row: its label over a slate detail line, dimmed to 45 % when
@@ -133,6 +171,10 @@ pub(crate) enum Pick {
     Reattach(u64),
     /// Run action `i` of the actions menu (C64).
     Act(usize),
+    /// Show session `key` of host `host` (C58).
+    Remote(u64, u64),
+    /// Try host `host` again, or sign in to it again (C58).
+    Retry(u64),
 }
 
 /// A painted popover: its pixels and each row's box, by row.
@@ -164,6 +206,10 @@ enum RowId {
     Item(String),
     Detached(u64),
     Act(String),
+    Group(String),
+    Remote(u64, u64),
+    Down(u64),
+    Note(String),
 }
 
 impl Row {
@@ -173,6 +219,10 @@ impl Row {
             Row::Item(label) => RowId::Item(label.clone()),
             Row::Detached(d) => RowId::Detached(d.key),
             Row::Act(a) => RowId::Act(a.label.clone()),
+            Row::Group(g) => RowId::Group(g.name.clone()),
+            Row::Remote(host, s) => RowId::Remote(*host, s.key),
+            Row::Down(d) => RowId::Down(d.host),
+            Row::Note(text) => RowId::Note(text.clone()),
         }
     }
 
@@ -182,6 +232,9 @@ impl Row {
             Row::Session(s) => s.can_show,
             Row::Item(_) | Row::Detached(_) => true,
             Row::Act(a) => a.enabled,
+            Row::Remote(_, s) => s.can_show,
+            Row::Down(d) => !d.busy,
+            Row::Group(_) | Row::Note(_) => false,
         }
     }
 
@@ -192,6 +245,9 @@ impl Row {
             Row::Detached(_) => DETACHED_H,
             Row::Act(a) if a.detail.is_some() => ROW_H,
             Row::Act(_) => ITEM_H,
+            Row::Remote(..) | Row::Down(_) => ROW_H,
+            Row::Group(_) => GROUP_PAD + HEAD_PAD.0 + HEAD_LINE + HEAD_PAD.2,
+            Row::Note(_) => NOTE_H,
         }
     }
 }
@@ -208,10 +264,14 @@ impl Menu {
         }
     }
 
-    /// Whether a rule goes before row `i`: the first item after other
-    /// rows.
+    /// Whether a rule goes before row `i`: a host's group (D102), or the
+    /// first item after other rows.
     fn rule_before(&self, i: usize) -> bool {
-        i > 0 && matches!(self.rows[i], Row::Item(_)) && !matches!(self.rows[i - 1], Row::Item(_))
+        match self.rows[i] {
+            Row::Group(_) => i > 0,
+            Row::Item(_) => i > 0 && !matches!(self.rows[i - 1], Row::Item(_)),
+            _ => false,
+        }
     }
 
     /// The panel's height in px at `s`.
@@ -273,6 +333,9 @@ pub(crate) fn pick(menu: &Menu, i: usize) -> Option<Pick> {
                 .count(),
         ),
         Row::Detached(d) => Pick::Reattach(d.key),
+        Row::Remote(host, s) => Pick::Remote(*host, s.key),
+        Row::Down(d) => Pick::Retry(d.host),
+        Row::Group(_) | Row::Note(_) => return None,
         Row::Act(_) => Pick::Act(
             menu.rows[..i]
                 .iter()
@@ -569,6 +632,10 @@ pub(crate) fn paint(
             Row::Item(label) => paint_item(&mut out, label, r, hovered, (c, s), font),
             Row::Detached(d) => paint_detached(&mut out, d, r, hovered, (c, s), font),
             Row::Act(a) => paint_act(&mut out, a, r, hovered, (c, s), font),
+            Row::Group(g) => paint_group(&mut out, g, r, (c, s), font),
+            Row::Remote(_, session) => paint_session(&mut out, session, r, hovered, (c, s), font),
+            Row::Down(d) => paint_down(&mut out, d, r, hovered, (c, s), font),
+            Row::Note(text) => paint_note(&mut out, text, r, (c, s), font),
         }
         rows.push((r, i));
         y += row.height() * s;
@@ -723,6 +790,160 @@ fn paint_session(
         s,
         font,
     );
+}
+
+/// A host group's header in `r`: its name, and at the right the word for a
+/// host not connected yet or again, after a static spinner (D102, D27).
+fn paint_group(out: &mut Pixmap, g: &GroupRow, r: Rect, (c, s): (&Chrome, f32), font: &mut UiText) {
+    let mid = r.y + (GROUP_PAD + HEAD_PAD.0) * s + HEAD_LINE * s / 2.0;
+    let base = mid + font.centre_drop(HEAD_PX * s);
+    let mut right = r.x + r.w - HEAD_PAD.1 * s;
+    if let Some(word) = g.status {
+        let w = font.width(word, Weight::Regular, HEAD_PX * s);
+        right -= w;
+        out.text(
+            font,
+            word,
+            Weight::Regular,
+            HEAD_PX * s,
+            right,
+            base,
+            c.muted,
+        );
+        right -= (STATUS_GAP + STATUS_ICON) * s;
+        let icon = Rect {
+            x: right,
+            y: mid - STATUS_ICON * s / 2.0,
+            w: STATUS_ICON * s,
+            h: STATUS_ICON * s,
+        };
+        paint_glyph(
+            out,
+            Glyph::Spinner,
+            icon.x,
+            icon.y,
+            s * STATUS_ICON / ICON,
+            c.muted,
+            c.line,
+        );
+        right -= STATUS_GAP * s;
+    }
+    let x = r.x + HEAD_PAD.1 * s;
+    let name = font.fit(&g.name, Weight::Regular, HEAD_PX * s, (right - x).max(0.0));
+    out.text(font, &name, Weight::Regular, HEAD_PX * s, x, base, c.muted);
+}
+
+/// A host's down row in `r`: the oxide alert, what failed over what to
+/// check, and the button, which the whole row presses (D102).
+fn paint_down(
+    out: &mut Pixmap,
+    d: &DownRow,
+    r: Rect,
+    hovered: bool,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+) {
+    if hovered && !d.busy {
+        out.fill(r, 0.0, c.hover);
+    }
+    let under = if hovered && !d.busy {
+        c.hover
+    } else {
+        c.raised
+    };
+    let label = if d.refused { "Sign in again" } else { "Retry" };
+    let bw = font.width(label, Weight::Medium, DETAIL_PX * s) + 2.0 * SMALL_PAD * s;
+    let button = Rect {
+        x: r.x + r.w - ROW_PAD.1 * s - bw,
+        y: r.y + (r.h - SMALL_H * s) / 2.0,
+        w: bw,
+        h: SMALL_H * s,
+    };
+    // "Sign in again" is the primary button, "Retry" the secondary (D62).
+    let (fill, ink) = if d.refused {
+        (c.accent, c.on_accent)
+    } else {
+        (c.raised, c.text)
+    };
+    out.fill(button, BUTTON_R * s, fill);
+    if !d.refused {
+        out.border(button, BUTTON_R * s, s.max(1.0).round(), c.line);
+    }
+    let base = button.y + button.h / 2.0 + font.centre_drop(DETAIL_PX * s);
+    let tx = button.x + SMALL_PAD * s;
+    out.text(font, label, Weight::Medium, DETAIL_PX * s, tx, base, ink);
+    if d.busy {
+        out.fade(button, under, DISABLED);
+    }
+    let iy = r.y + (r.h - ICON * s) / 2.0;
+    let x = r.x + ROW_PAD.0 * s;
+    out.icon(icons::ALERT, x, iy, ICON * s, CHECK_STROKE * s, c.failure);
+    let (title, hint) = match d.refused {
+        true => (
+            format!("{} rejected this client's token", d.name),
+            "The token expired or was revoked.",
+        ),
+        false => (
+            format!("Can't reach {}", d.name),
+            "Check the network and that rusty_mux is running there.",
+        ),
+    };
+    two_lines(
+        out,
+        (&title, hint),
+        r,
+        (x + (ICON + GAP) * s, button.x - GAP * s),
+        (c.text, c.muted),
+        s,
+        font,
+    );
+}
+
+/// A host's one-line note in `r`.
+fn paint_note(out: &mut Pixmap, text: &str, r: Rect, (c, s): (&Chrome, f32), font: &mut UiText) {
+    let base = r.y + r.h / 2.0 + font.centre_drop(DETAIL_PX * s);
+    let x = r.x + ROW_PAD.0 * s;
+    out.text(font, text, Weight::Regular, DETAIL_PX * s, x, base, c.muted);
+}
+
+/// The rows of the other hosts' groups (C58, gui-design D102), in order.
+/// A host that is connecting or reconnecting keeps its sessions but none
+/// can be picked; `offline` (this window's own link is down) dims all.
+pub(crate) fn groups(hosts: &[HostGroup], offline: bool) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for h in hosts {
+        let status = match h.state {
+            HostState::Connecting | HostState::Down { retrying: true } => Some("Connecting"),
+            HostState::Reconnecting => Some("Reconnecting"),
+            HostState::Up | HostState::Down { .. } | HostState::Refused => None,
+        };
+        rows.push(Row::Group(GroupRow {
+            name: h.name.clone(),
+            status,
+        }));
+        let live = h.state == HostState::Up && !offline;
+        match h.state {
+            HostState::Down { retrying } => rows.push(Row::Down(DownRow {
+                host: h.key,
+                name: h.name.clone(),
+                refused: false,
+                busy: retrying,
+            })),
+            HostState::Refused => rows.push(Row::Down(DownRow {
+                host: h.key,
+                name: h.name.clone(),
+                refused: true,
+                busy: false,
+            })),
+            HostState::Up if h.sessions.is_empty() => rows.push(Row::Note("No sessions".into())),
+            _ => {}
+        }
+        rows.extend(h.sessions.iter().cloned().map(|mut s| {
+            s.can_show &= live;
+            Row::Remote(h.key, s)
+        }));
+    }
+    rows
 }
 
 /// A menu item's row in `r`.
@@ -958,6 +1179,159 @@ mod tests {
         let at = |x: usize, y: usize| pop.pixmap.pixels()[y * 360 + x];
         assert_eq!(at(0, 0), crate::gui::paint::CLEAR, "a rounded corner");
         assert_eq!(at(180, 0), c.line, "the border");
+    }
+
+    fn host(key: u64, name: &str, state: HostState, sessions: Vec<SessionChoice>) -> HostGroup {
+        HostGroup {
+            key,
+            name: name.into(),
+            state,
+            sessions,
+        }
+    }
+
+    fn listed(key: u64, can_show: bool) -> SessionChoice {
+        SessionChoice {
+            key,
+            name: format!("s{key}"),
+            windows: 1,
+            clients: 1,
+            current: false,
+            can_show,
+        }
+    }
+
+    fn hubbed() -> Menu {
+        let mut rows = vec![session(7, "rusty_mill", true, true)];
+        rows.extend(groups(
+            &[
+                host(1, "box", HostState::Up, vec![listed(10, true)]),
+                host(2, "nas", HostState::Down { retrying: false }, vec![]),
+                host(3, "vps", HostState::Reconnecting, vec![listed(30, true)]),
+                host(4, "old", HostState::Up, vec![]),
+                host(5, "lab", HostState::Refused, vec![]),
+            ],
+            false,
+        ));
+        rows.push(Row::Item("Settings".into()));
+        Menu { rows, ..menu() }
+    }
+
+    #[test]
+    fn other_hosts_follow_in_groups_and_only_live_rows_can_be_picked() {
+        let m = hubbed();
+        let kinds: Vec<&str> = m
+            .rows
+            .iter()
+            .map(|r| match r {
+                Row::Session(_) => "session",
+                Row::Group(_) => "group",
+                Row::Remote(..) => "remote",
+                Row::Down(_) => "down",
+                Row::Note(_) => "note",
+                Row::Item(_) => "item",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "session", "group", "remote", "group", "down", "group", "remote", "group", "note",
+                "group", "down", "item"
+            ]
+        );
+        assert_eq!(pick(&m, 2), Some(Pick::Remote(1, 10)));
+        assert_eq!(pick(&m, 1), None, "a header");
+        assert_eq!(pick(&m, 4), Some(Pick::Retry(2)));
+        assert_eq!(pick(&m, 6), None, "reconnecting: listed, not pickable");
+        assert_eq!(pick(&m, 8), None, "a note");
+        assert_eq!(pick(&m, 10), Some(Pick::Retry(5)), "sign in again");
+        // The keyboard walks only what can be picked, wrapping.
+        let walk: Vec<usize> = (0..5)
+            .scan(0, |at, _| {
+                *at = step(&m, *at, true);
+                Some(*at)
+            })
+            .collect();
+        assert_eq!(walk, [2, 4, 10, 11, 0]);
+    }
+
+    #[test]
+    fn a_click_on_another_hosts_session_or_its_retry_row_picks_it() {
+        let mut pop = Popover::new().expect("the embedded faces parse");
+        pop.open(hubbed(), (0, 0));
+        pop.repaint(chrome(), 1.0);
+        let (pixels, _) = pop.painted().expect("painted");
+        assert_eq!(pixels.width, 360);
+        // Rows stack under the 30 px header: the current session (44),
+        // then "box"'s header (6 + 29), its session, then "nas"'s header
+        // and its down row.
+        let y = |top: f32| f64::from(top);
+        let box_session = 30.0 + 44.0 + 1.0 + 35.0 + 22.0;
+        assert_eq!(pop.hit(100.0, y(box_session)).0, Some(Pick::Remote(1, 10)));
+        let nas_row = box_session + 22.0 + 1.0 + 35.0 + 22.0;
+        assert_eq!(pop.hit(100.0, y(nas_row)).0, Some(Pick::Retry(2)));
+        // A header is on the panel but asks for nothing.
+        assert_eq!(pop.hit(100.0, y(30.0 + 44.0 + 10.0)), (None, true));
+    }
+
+    #[test]
+    fn a_retry_in_flight_is_dimmed_and_the_header_says_connecting() {
+        let rows = groups(
+            &[host(2, "nas", HostState::Down { retrying: true }, vec![])],
+            false,
+        );
+        assert!(matches!(&rows[0], Row::Group(g) if g.status == Some("Connecting")));
+        let menu = Menu { rows, ..menu() };
+        assert_eq!(pick(&menu, 1), None, "the button does nothing meanwhile");
+        let offline = groups(
+            &[host(1, "box", HostState::Up, vec![listed(10, true)])],
+            true,
+        );
+        assert_eq!(
+            pick(
+                &Menu {
+                    rows: offline,
+                    ..menu
+                },
+                1
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_group_has_a_rule_above_and_the_down_row_a_button() {
+        let c = chrome();
+        let mut font = UiText::embedded().expect("the embedded faces parse");
+        let m = Menu {
+            rows: vec![
+                session(7, "here", true, true),
+                Row::Group(GroupRow {
+                    name: "nas".into(),
+                    status: Some("Connecting"),
+                }),
+                Row::Down(DownRow {
+                    host: 2,
+                    name: "nas".into(),
+                    refused: false,
+                    busy: false,
+                }),
+            ],
+            ..menu()
+        };
+        let pop = paint(&m, 2, None, (&c, 1.0), &mut font);
+        let head = 6.0 + 10.0 + 15.0 + 4.0;
+        let want = 2.0 + 29.0 + 44.0 + 1.0 + head + 44.0 + 34.0;
+        assert_eq!(pop.pixmap.height, want as usize);
+        let at = |x: f32, y: f32| pop.pixmap.pixels()[y as usize * 360 + x as usize];
+        assert_eq!(at(180.0, 30.0 + 44.0 + 0.5), c.line, "the rule");
+        let (down, _) = pop.rows[2];
+        assert_eq!(at(down.x + 300.0, down.y + 12.5), c.raised, "button fill");
+        let edge: Vec<u32> = (8..14)
+            .map(|d| at(down.x + 320.0, down.y + d as f32))
+            .collect();
+        assert!(edge.contains(&c.line), "button border {edge:?}");
     }
 
     #[test]

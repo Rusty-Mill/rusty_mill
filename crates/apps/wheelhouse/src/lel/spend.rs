@@ -4,8 +4,9 @@
 //! budget}]`, no UI and no I/O. Per-claim `spent` and `budget` only: the lens
 //! list and spend share wait on an orch-side read (LEL Q42). State is a word,
 //! never colour alone (D26); over budget is a word too, not a new colour (D54).
+#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::lel::Error;
+use super::Error;
 use rusty_json::Value;
 
 /// Where a claim stands against its budget.

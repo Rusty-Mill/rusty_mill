@@ -39,7 +39,7 @@ on:
   # build cold. `prune-caches` then deletes the entries each sweep supersedes.
   #
   # Platforms (ci_plan.py `platform_outputs`): a PR runs Linux only, plus
-  # Windows clippy; the queue runs Windows and macOS, and Linux too unless a
+  # Windows clippy; the queue runs Windows, and Linux too unless a
   # green PR run already tested the identical tree on the same parent.
   pull_request:
   # The merge queue (ADR-0009) validates each queued entry on a temporary
@@ -351,12 +351,12 @@ jobs:
       crypto_ct: ${{ steps.plan.outputs.crypto_ct }}
       rand_platforms: ${{ steps.plan.outputs.rand_platforms }}
       mesh_nat: ${{ steps.plan.outputs.mesh_nat }}
+      mux_web: ${{ steps.plan.outputs.mux_web }}
       msrv_manifests: ${{ steps.plan.outputs.msrv_manifests }}
       shards: ${{ steps.plan.outputs.shards }}
       components: ${{ steps.plan.outputs.components }}
       linux: ${{ steps.platforms.outputs.linux }}
       windows: ${{ steps.platforms.outputs.windows }}
-      macos: ${{ steps.platforms.outputs.macos }}
       rust_os: ${{ steps.platforms.outputs.rust_os }}
       clippy_os: ${{ steps.platforms.outputs.clippy_os }}
       rand_os: ${{ steps.platforms.outputs.rand_os }}
@@ -1268,18 +1268,19 @@ jobs:
   # rusty_rand picks its OS source per target (getrandom(2) through rusty_libc on Linux
   # x86_64/aarch64, /dev/random on other Linux, /dev/urandom on other Unix, BCryptGenRandom
   # on Windows). The Linux x86_64 runners run the tests; Windows is covered by the workspace
-  # test shards. This job adds what nothing else builds: it RUNS the tests on macOS (the
-  # other-Unix path, where nothing is syscall-specific) and COMPILES, without running, the
+  # test shards. This job adds what nothing else builds: it COMPILES, without running, the
   # aarch64 Linux path (rusty_libc's second arch) and the "other Linux" path (riscv64).
+  # The other-Unix /dev/urandom path is not built: CI does not run on macOS.
   # Compiling is not testing: the cross targets prove the cfg arms build, not that they work.
   rusty-rand-platforms:
     concurrency:
       group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-rand-platforms
       queue: max
       cancel-in-progress: false
-    name: rusty_rand per-OS backends (macOS tests, Linux cross-checks)
+    name: rusty_rand per-OS backends (Linux cross-checks)
     needs: plan
-    if: needs.plan.outputs.rand_platforms == 'true'
+    # Linux only; a queue entry whose tree a green PR run already tested has nothing to add.
+    if: needs.plan.outputs.rand_platforms == 'true' && needs.plan.outputs.linux == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -1290,10 +1291,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: ${{ matrix.os == 'ubuntu-latest' && 'aarch64-unknown-linux-gnu,riscv64gc-unknown-linux-gnu' || '' }}
-      - name: cargo test -p rusty_rand (macOS)
-        if: matrix.os == 'macos-latest'
-        run: cargo test -p rusty_rand
+          targets: aarch64-unknown-linux-gnu,riscv64gc-unknown-linux-gnu
       - name: cargo check --target aarch64-unknown-linux-gnu (getrandom + rusty_libc arm)
         if: matrix.os == 'ubuntu-latest'
         run: cargo check -p rusty_rand --target aarch64-unknown-linux-gnu --all-targets
@@ -1469,6 +1467,24 @@ jobs:
             --all-features-floor "rusty_axum=1.88" \
             --target-base "$RUNNER_TEMP/msrv"
           test "$(sha256sum Cargo.lock)" = "$lock_before"
+
+  rusty-mux-web-wasm:
+    concurrency:
+      group: ci-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || format('run-{0}', github.run_id) }}-rusty-mux-web-wasm
+      queue: max
+      cancel-in-progress: false
+    name: rusty_mux_web wasm32 build
+    needs: plan
+    if: needs.plan.outputs.mux_web == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
+        run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
 
   rusty-config-no-std-check:
     concurrency:
@@ -2234,6 +2250,7 @@ jobs:
       - multimodal-db-msrv
       - msrv-compile
       - rusty-config-no-std-check
+      - rusty-mux-web-wasm
       - rusty-tls-engine
       - rusty-tls-engine-native
       - rusty-tls-fuzz

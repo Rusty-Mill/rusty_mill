@@ -5,8 +5,9 @@
 //! ignored; `accept_at`, `human_touched`, `holdout_due` and `intent` default
 //! when absent. The stage strip is derived from claim facts only (D55, LEL
 //! D198): BBP records no stage.
+#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::lel::Error;
+use super::Error;
 use rusty_json::Value;
 
 /// BBP claim status.
