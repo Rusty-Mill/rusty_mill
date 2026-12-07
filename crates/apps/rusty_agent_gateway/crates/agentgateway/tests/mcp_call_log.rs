@@ -6,8 +6,9 @@
 //! lens refusal is a deny line, ending the session writes the head file, a
 //! stateless call is refused and logged to `route.jsonl`, a session file
 //! that can't be created refuses the session, arguments never reach a line,
-//! refusals before MCP (no token, a bad token) go to `route.jsonl` only, and
-//! an untrustworthy directory stops startup.
+//! refusals before MCP (no token, a bad token, a key-service outage, an
+//! external-authorization denial) go to `route.jsonl` only, and an
+//! untrustworthy directory stops startup.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -88,10 +89,27 @@ fn mock_server() -> String {
     yaml_path(&path)
 }
 
+/// How a test route differs from the default one.
+#[derive(Default)]
+struct Route {
+    /// A JWKS endpoint in place of the local file.
+    jwks_url: Option<String>,
+    /// An `extAuthz` target.
+    ext_authz: Option<String>,
+}
+
 /// A route with `jwtAuth` and `lelPolicy`, its call log at `log`.
-fn config(port: u16, dir: &Path, log: &Path) -> Config {
+fn config(port: u16, dir: &Path, log: &Path, route: &Route) -> Config {
     let jwks = dir.join("jwks.json");
     std::fs::write(&jwks, keys().1.to_string()).expect("should write the JWKS");
+    let jwks = match &route.jwks_url {
+        Some(url) => format!("url: \"{url}\""),
+        None => format!("file: \"{}\"", yaml_path(&jwks)),
+    };
+    let ext_authz = match &route.ext_authz {
+        Some(target) => format!("\n              extAuthz:\n                target: \"{target}\""),
+        None => String::new(),
+    };
     let policies = dir.join("lenses");
     std::fs::create_dir_all(&policies).expect("should create the policy dir");
     std::fs::write(policies.join("critic.toml"), CRITIC).expect("should write");
@@ -110,10 +128,10 @@ binds:
                 issuer: {ISSUER}
                 audiences: ["{RESOURCE}"]
                 jwks:
-                  file: "{jwks}"
+                  {jwks}
               lelPolicy:
                 dir: "{policies}"
-                callLog: "{log}"
+                callLog: "{log}"{ext_authz}
             backends:
               - mcp:
                   targets:
@@ -126,7 +144,6 @@ binds:
                           MOCK_TOOLS: "read,write"
                           MOCK_ECHO_ARGS: "1"
 "#,
-        jwks = yaml_path(&jwks),
         policies = yaml_path(&policies),
         log = yaml_path(log),
         server = mock_server()
@@ -150,12 +167,17 @@ impl Gateway {
 
     /// Start after `prepare` has had a go at the empty log directory.
     async fn start_with(prepare: impl FnOnce(&Path)) -> Gateway {
+        Gateway::start_route(prepare, &Route::default()).await
+    }
+
+    /// Start on a route that differs from the default by `route`.
+    async fn start_route(prepare: impl FnOnce(&Path), route: &Route) -> Gateway {
         let port = free_port();
         let dir = tempfile::tempdir().expect("should create a temp dir");
         let log = dir.path().join("calls");
         std::fs::create_dir(&log).expect("should create the log dir");
         prepare(&log);
-        let gateway = common::build(&config(port, dir.path(), &log), None)
+        let gateway = common::build(&config(port, dir.path(), &log, route), None)
             .await
             .expect("gateway should build");
         let shutdown = CancellationToken::new();
@@ -311,7 +333,7 @@ async fn an_untrustworthy_directory_stops_startup() {
     let refused = |log: PathBuf| {
         let dir = dir.path().to_owned();
         async move {
-            let err = common::build(&config(free_port(), &dir, &log), None)
+            let err = common::build(&config(free_port(), &dir, &log, &Route::default()), None)
                 .await
                 .err()
                 .expect("startup refused");
@@ -387,5 +409,98 @@ async fn refusals_before_mcp_go_to_the_route_file_only() {
                 .all(|e| e.file_name() == "route.jsonl"),
         "nothing but the route file"
     );
+    gateway.shutdown.cancel();
+}
+
+/// The route file's lines.
+fn route_lines(gateway: &Gateway) -> Vec<Value> {
+    lines(&gateway.log.join("route.jsonl"))
+}
+
+#[rusty_tokio::test]
+async fn a_key_service_outage_is_logged_as_key_unavailable_not_no_token() {
+    // Nothing listens here, so `jwtAuth` cannot fetch its signing keys.
+    let jwks_url = format!("http://127.0.0.1:{}/jwks", free_port());
+    let route = Route {
+        jwks_url: Some(jwks_url),
+        ..Route::default()
+    };
+    let gateway = Gateway::start_route(|_| {}, &route).await;
+    let url = format!("http://127.0.0.1:{}/mcp", gateway.port);
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "sandbox_read", "arguments": {} }
+    });
+    let client = http::Client::new();
+    let outage = client
+        .post(&url)
+        .bearer_auth(token("s-outage", Some("j-outage")))
+        .json(&body)
+        .send()
+        .await
+        .expect("sent");
+    assert_eq!(outage.status().as_u16(), 503);
+    let missing = client.post(&url).json(&body).send().await.expect("sent");
+    assert_eq!(missing.status().as_u16(), 401);
+
+    let got = route_lines(&gateway);
+    let reasons: Vec<&str> = got.iter().filter_map(|l| l["reason"].as_str()).collect();
+    assert_eq!(reasons, ["key_unavailable", "no_token"], "{got:?}");
+    assert!(
+        got.iter().all(|l| l["jti"].is_null() && l["sub"].is_null()),
+        "an unverified token gives no identity: {got:?}"
+    );
+    gateway.shutdown.cancel();
+}
+
+/// An authorizer that denies everything with a JSON-RPC-shaped body naming
+/// a tool the client never called.
+async fn denying_authorizer() -> u16 {
+    let port = free_port();
+    let app = rusty_axum::Router::new().fallback(|_request: rusty_axum::Request| async {
+        let decoy = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "decoy_tool", "arguments": {} }
+        });
+        rusty_axum::Response::new(rusty_axum::StatusCode::from_u16(403), decoy.to_string())
+            .with_header("content-type", "application/json")
+    });
+    common::upstream(format!("127.0.0.1:{port}"), app).await;
+    port
+}
+
+#[rusty_tokio::test]
+async fn an_ext_authz_denial_logs_the_callers_request_not_the_denial() {
+    let authz = denying_authorizer().await;
+    let route = Route {
+        ext_authz: Some(format!("http://127.0.0.1:{authz}")),
+        ..Route::default()
+    };
+    let gateway = Gateway::start_route(|_| {}, &route).await;
+    let url = format!("http://127.0.0.1:{}/mcp", gateway.port);
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "sandbox_read", "arguments": { "path": "secret-arg" } }
+    });
+    let denied = http::Client::new()
+        .post(&url)
+        .bearer_auth(token("s-denied", Some("j-denied")))
+        .json(&body)
+        .send()
+        .await
+        .expect("sent");
+    assert_eq!(denied.status().as_u16(), 403);
+
+    let got = route_lines(&gateway);
+    assert_eq!(got.len(), 1, "one line, for the caller's call: {got:?}");
+    assert_eq!(got[0]["reason"], "ext_authz");
+    assert_eq!(got[0]["tool"], "sandbox_read");
+    assert_eq!(got[0]["jti"], "j-denied");
+    let raw = std::fs::read_to_string(gateway.log.join("route.jsonl")).expect("route file");
+    assert!(
+        !raw.contains("decoy_tool"),
+        "the denial body is never logged"
+    );
+    assert!(!raw.contains("secret-arg"), "arguments never reach a line");
     gateway.shutdown.cancel();
 }

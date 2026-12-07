@@ -890,10 +890,14 @@ impl Gateway {
                 },
                 Err(rejection) => {
                     if let Some(logs) = &state.call_log {
-                        // No `error` code means no token was presented at all.
-                        let reason = match rejection.error {
-                            None => "no_token",
-                            Some(_) => "bad_token",
+                        // A 503 is a key-service outage, not a missing token:
+                        // `jwtAuth` could not fetch its signing keys. Otherwise
+                        // a 401 with no `error` code means no token was
+                        // presented at all.
+                        let reason = match (rejection.status, &rejection.error) {
+                            (StatusCode::SERVICE_UNAVAILABLE, _) => "key_unavailable",
+                            (StatusCode::UNAUTHORIZED, None) => "no_token",
+                            _ => "bad_token",
                         };
                         crate::call_log::refused(logs, request.body(), None, reason);
                     }
@@ -958,14 +962,16 @@ impl Gateway {
                 Authorization::Deny {
                     status,
                     headers,
-                    body,
+                    body: denial,
                 } => {
                     rusty_log::info!(route = ?selection.route.name, %status, "external authorization denied");
                     if let Some(logs) = &state.call_log {
+                        // Log the caller's request, not the authorizer's
+                        // answer: `denial` is what goes back to the client.
                         let claims = parts.extensions.get::<TokenClaims>().map(|c| &c.0);
                         crate::call_log::refused(logs, &body, claims, "ext_authz");
                     }
-                    let mut response = status_bytes(status, Bytes::from(body));
+                    let mut response = status_bytes(status, Bytes::from(denial));
                     response.headers_mut().extend(headers);
                     return Ok(with_cors(response, cors_headers));
                 }

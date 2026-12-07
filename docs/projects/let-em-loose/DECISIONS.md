@@ -338,6 +338,7 @@ Precise contracts used by this guide:
 | D365 | #1382 slice 5: Nano approves both witness carriers: gateway setting `lelPolicy.callLog` (fail closed) and host `finding` notes on a claim in claims mode, non-scoring; a mismatch posts as cited counter evidence | [stated] 2026-12-05 (1382) |
 | D366 | #1382 slice 5 PR A: `callLog` directory, per-token/per-session files, where each allow and deny is logged, reason codes, fail-closed behaviour, head file | [default] 2026-12-05 (1382) |
 | D367 | #1382 slice 5 PR B: addendum C-R13 and host action `Finding`; PR C posts the witness, PR D adds the overlay and exec-log digests | [default] 2026-12-05 (1382) |
+| D~lel:1382:s5-call-log-key-unavailable | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
 
 ## D1. Lenses, not stages
 
@@ -3661,3 +3662,15 @@ Not approved here: deploying on BaileyAi, and giving the gateway read access to 
 **Tag.** [default] · remind-me: mem_a79078fc71c843f2ae5367deac04b070
 **Key.** lel:1382:s5-host-finding
 **Source.** let-em-loose-expert, 2026-12-05, build spec for the #1382 slice 5 thread. D365, D101, D183; addendum C-R1, C-R4, C-R10, C-R12 and § Schema and API changes; `rusty_bbp` `command.rs` `HostAction`, `claims_engine.rs` `post`, `human_answer`, `host`, `engine.rs` `HOST`, `visible`, Command::Host dispatch; `rusty_bbp_host` `admin.rs`, `bin/bbp.rs`; 726-sandbox-design.md §9.6, §11.
+
+## D~lel:1382:s5-call-log-key-unavailable. #1382 slice 5: call-log reason `key_unavailable`; rate-limit and body-limit refusals stay unlogged
+
+**Decision.** Amends D366 item 5 (PR #2130, Codex review at 285da4c9):
+1. **New reason `key_unavailable`.** `jwtAuth` answered 503 because the signing keys (JWKS) could not be obtained (`TokenError::Unavailable` in `agentgateway-auth` `authenticate`). Logged to `route.jsonl` only, identity fields null (the token wasn't verified), like the other pre-MCP refusals. The `jwt.authenticate` Err arm in `gateway.rs` `handle` maps by status first: 503 is `key_unavailable`; 401 with no `error` code is `no_token`; anything else is `bad_token`. D366's "`bad_token` (any other `jwtAuth` rejection)" no longer covers the 503.
+2. **Not logged.** The rate limiter's 429 (already in D366 item 5) and every body-limit 413 (`extAuthz.includeBody` and the other body caps). A 413 body is over the bound and isn't held; D366 logs only a bounded body that parses as a JSON-RPC `tools/call`, and a truncated prefix is never parsed. The 500 for verified claims that aren't valid JSON isn't logged either.
+3. **Contract doc.** `1382-token-slices.md` §2 item 5 **Reasons** adds `key_unavailable` to the pre-MCP list and names the unlogged refusals.
+**Why.** A key-service outage is the gateway's fault, not the caller's; logging it as `no_token` or `bad_token` would have the witness blame an agent for an outage. It mirrors `revocation_unavailable` for D249's 503. A 429 or 413 never reaches a tool and has no verified identity or parseable call. Logging them would let a flood or an oversized body drive `route.jsonl` writes, and a failed write there refuses every call on the route (D366 item 6). The witness accounts for forwarded calls, and every one is logged.
+**Rejected.** Logging the 503 as `bad_token` (D366's wording; hides an outage as a bad token). A generic `unavailable` shared with revocation (orch can't tell which service failed). Logging 429s with null identity (a flood fills the log, and a write failure takes the route down). Logging a 413 from the bytes read so far (a JSON prefix doesn't parse, and parsing a guess would log calls never made).
+**Tag.** [default] · remind-me: mem_faf2f9eb5ed14272b30a92dfaf72fc90
+**Key.** lel:1382:s5-call-log-key-unavailable
+**Source.** let-em-loose-expert, 2026-12-07, answering the #1382 slice 5 thread on Codex's PR #2130 review. D366, D365, D249; `agentgateway-auth/src/lib.rs` `authenticate`, `bearer`; `agentgateway/src/gateway.rs` `handle`; `agentgateway/src/call_log.rs` `refused`, `tools_called`.
