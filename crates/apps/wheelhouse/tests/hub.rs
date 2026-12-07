@@ -9,12 +9,12 @@ use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use rusty_mux_client::stop::Stop;
-use wheelhouse::dialer::Dialer;
-use wheelhouse::hub::{Dial, Fail};
-use wheelhouse::source::attach;
 use rusty_mux_server::{Config, ConsoleHost, serve};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
+use wheelhouse::dialer::Dialer;
+use wheelhouse::hub::{Dial, Fail};
+use wheelhouse::source::attach;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
