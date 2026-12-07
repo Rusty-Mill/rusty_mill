@@ -84,7 +84,7 @@ enum Direction {
 /// # Errors
 ///
 /// - [`DurabilityError::InvalidOptions`] for an out-of-range
-///   `segment_bytes`;
+///   `segment_bytes` or overlapping source and destination prefixes;
 /// - [`DurabilityError::Locked`] when another store holds `<dst>.lock`;
 /// - [`DurabilityError::Io`] with [`std::io::ErrorKind::AlreadyExists`]
 ///   when any file of `dst` exists other than an empty lock file left by an
@@ -130,6 +130,7 @@ where
     R::ScanValue: MmapFieldValue,
 {
     opts.validate()?;
+    reject_overlapping_paths(src, dst)?;
     let lock = lock_empty_target(dst)?;
     observe(Step::Locked);
 
@@ -195,13 +196,17 @@ where
 /// `src` is opened with [`SegmentStore::open_segments`], which takes
 /// `<src>.lock` for the whole call, and closed cleanly at the end. Its
 /// records are never written; like any open, it drops the active
-/// segment's hint, which the clean close writes again. `dst` is written through
+/// segment's hint, which the clean close writes again, including on errors
+/// after opening the source. A refused destination never opens `src`.
+/// `dst` is written through
 /// [`GenericMmapStore::create`] and verified through
 /// [`GenericMmapStore::open_portable`]. The empty `<dst>.lock` this leaves
 /// is harmless; backup skips it.
 ///
 /// # Errors
 ///
+/// - [`DurabilityError::InvalidOptions`] for overlapping source and
+///   destination prefixes or an out-of-range `segment_bytes`;
 /// - [`DurabilityError::Locked`] when another store holds `<src>.lock` or
 ///   `<dst>.lock`;
 /// - [`DurabilityError::NeedsMigration`] when `src` is a map-layout store;
@@ -245,65 +250,211 @@ where
     R::Id: MmapFieldValue + Serialize + DeserializeOwned,
     R::ScanValue: MmapFieldValue,
 {
-    let source = SegmentStore::<R, IndexMarker, ScanMarker>::open_segments(src, opts)?;
-    // Held, never read, until the function returns: the map layout takes
-    // no lock of its own, so nothing acquires this one a second time.
+    opts.validate()?;
+    reject_overlapping_paths(src, dst)?;
+    // Refuse the destination before opening (and changing the active hint of)
+    // the source. Keep both locks until the source has been closed cleanly.
     let _lock = lock_empty_target(dst)?;
+    let source = SegmentStore::<R, IndexMarker, ScanMarker>::open_segments(src, opts)?;
     observe(Step::Locked);
 
-    let mut records = Vec::with_capacity(source.id_count());
-    source.for_each_overlaid(&mut |record| {
-        records.push(record);
-        Ok(())
-    })?;
-    let written = GenericMmapStore::<R, IndexMarker, ScanMarker>::create(records, dst)?;
-    written.flush()?;
-    drop(written);
-    observe(Step::Written);
+    // All fallible work after open stays inside this closure: `?` must never
+    // bypass the clean close that restores the source's active hint.
+    let result = (|| {
+        let mut records = Vec::with_capacity(source.id_count());
+        source.for_each_overlaid(&mut |record| {
+            records.push(record);
+            Ok(())
+        })?;
+        let written = GenericMmapStore::<R, IndexMarker, ScanMarker>::create(records, dst)?;
+        written.flush()?;
+        drop(written);
+        observe(Step::Written);
 
-    let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToMap)?;
-    observe(Step::Copied);
-    sync_store_files(dst)?;
-    observe(Step::Synced);
+        let (files_copied, bytes_copied) = copy_companions(src, dst, Direction::ToMap)?;
+        observe(Step::Copied);
+        sync_store_files(dst)?;
+        observe(Step::Synced);
 
-    let reopened = GenericMmapStore::<R, IndexMarker, ScanMarker>::open_portable(dst)?;
-    observe(Step::Reopened);
-    let mut seen = 0u64;
-    source.for_each_overlaid(&mut |record| {
-        let id = record.id();
-        let Some(copy) = reopened.get(id) else {
+        let reopened = GenericMmapStore::<R, IndexMarker, ScanMarker>::open_portable(dst)?;
+        observe(Step::Reopened);
+        #[cfg(feature = "test-support")]
+        if crate::test_support::take_fault(|fault| {
+            fault == crate::test_support::Fault::MigrationVerify
+        })
+        .is_some()
+        {
+            return Err(mismatch("injected verification failure".into()));
+        }
+        let mut seen = 0u64;
+        source.for_each_overlaid(&mut |record| {
+            let id = record.id();
+            let Some(copy) = reopened.get(id) else {
+                return Err(mismatch(format!(
+                    "record {} of {} is missing from {}",
+                    id_hex(&id),
+                    src.display(),
+                    dst.display()
+                )));
+            };
+            if crate::codec::encode(&copy)? != crate::codec::encode(&record)? {
+                return Err(mismatch(format!(
+                    "record {} differs after migration",
+                    id_hex(&id)
+                )));
+            }
+            seen += 1;
+            Ok(())
+        })?;
+        if seen != reopened.id_count() as u64 {
             return Err(mismatch(format!(
-                "record {} of {} is missing from {}",
-                id_hex(&id),
-                src.display(),
-                dst.display()
-            )));
-        };
-        if crate::codec::encode(&copy)? != crate::codec::encode(&record)? {
-            return Err(mismatch(format!(
-                "record {} differs after migration",
-                id_hex(&id)
+                "{} holds {} records, {} holds {seen}",
+                dst.display(),
+                reopened.id_count(),
+                src.display()
             )));
         }
-        seen += 1;
-        Ok(())
-    })?;
-    if seen != reopened.id_count() as u64 {
-        return Err(mismatch(format!(
-            "{} holds {} records, {} holds {seen}",
-            dst.display(),
-            reopened.id_count(),
-            src.display()
+        Ok(MigrationReport {
+            records: seen,
+            files_copied,
+            bytes_copied,
+        })
+    })();
+    // Report a close failure even if migration failed too: source preservation
+    // cannot be claimed if restoring its hint failed.
+    source.close()?;
+    result
+}
+
+/// Store file sets must be disjoint before any lock or output is created.
+/// Match the target emptiness rule (any filename prefix), and resolve directory
+/// aliases so `dir/tasks` and `dir/./tasks.new` cannot evade the check.
+fn reject_overlapping_paths(src: &Path, dst: &Path) -> Result<(), DurabilityError> {
+    let (src_dir, src_file) = split(src)?;
+    let (dst_dir, dst_file) = split(dst)?;
+    let src_dir = resolve_directory(&src_dir)?;
+    let dst_dir = resolve_directory(&dst_dir)?;
+    if same_name(src_dir.as_os_str(), dst_dir.as_os_str())?
+        && (name_starts_with(src_file.as_ref(), dst_file.as_ref())?
+            || name_starts_with(dst_file.as_ref(), src_file.as_ref())?)
+    {
+        return Err(DurabilityError::InvalidOptions(format!(
+            "migration source {} and destination {} have overlapping store prefixes",
+            src.display(),
+            dst.display()
         )));
     }
-    // Open dropped the active segment's hint, as every open does; a clean
-    // close writes it back, so `src` is left as a clean close left it.
-    source.close()?;
-    Ok(MigrationReport {
-        records: seen,
-        files_copied,
-        bytes_copied,
-    })
+    Ok(())
+}
+
+/// Resolve existing symlinks without making missing destination parents. Walk
+/// components in order so `existing-symlink/..` follows filesystem semantics,
+/// while `missing/../tasks` still resolves to the existing ancestor's `tasks`.
+fn resolve_directory(path: &Path) -> Result<PathBuf, DurabilityError> {
+    use std::path::Component;
+    let mut resolved = PathBuf::new();
+    for component in std::path::absolute(path)?.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match std::fs::canonicalize(&resolved) {
+                    Ok(existing) => resolved = existing,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
+#[cfg(not(windows))]
+fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> std::io::Result<bool> {
+    Ok(left == right)
+}
+
+#[cfg(not(windows))]
+fn name_starts_with(name: &std::ffi::OsStr, prefix: &std::ffi::OsStr) -> std::io::Result<bool> {
+    Ok(name
+        .as_encoded_bytes()
+        .starts_with(prefix.as_encoded_bytes()))
+}
+
+// Conservatively treat Windows names as case-insensitive even on a directory
+// configured to be case-sensitive. Use the OS uppercase table rather than
+// locale-dependent or ASCII-only folding for aliases of Unicode filenames.
+#[cfg(windows)]
+fn same_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    windows_equal(
+        &left.encode_wide().collect::<Vec<_>>(),
+        &right.encode_wide().collect::<Vec<_>>(),
+    )
+}
+
+#[cfg(windows)]
+fn name_starts_with(name: &std::ffi::OsStr, prefix: &std::ffi::OsStr) -> std::io::Result<bool> {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<_> = name.encode_wide().collect();
+    let prefix: Vec<_> = prefix.encode_wide().collect();
+    match name.get(..prefix.len()) {
+        Some(start) => windows_equal(start, &prefix),
+        None => Ok(false),
+    }
+}
+
+/// Compare two UTF-16 names the way NTFS matches them, via `CompareStringOrdinal`.
+///
+/// Why a direct FFI declaration rather than an existing helper: nothing in the
+/// workspace compares names case-insensitively the way the filesystem does.
+/// `platform-windows` and `rusty_win32` expose no string comparison, and Rust's
+/// `eq_ignore_ascii_case` misses non-ASCII aliases while `to_uppercase` is not
+/// the OS's ordinal uppercase table. Taking `windows-sys` (or `platform-windows`)
+/// for one kernel32 function would break this crate's deliberately
+/// dependency-pinned manifest; the crate already declares kernel32 directly in
+/// `benches/gate_support`. `CompareStringOrdinal` with `bIgnoreCase = TRUE` is
+/// the documented API for file-name comparison and does not depend on locale.
+#[cfg(windows)]
+fn windows_equal(left: &[u16], right: &[u16]) -> std::io::Result<bool> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CompareStringOrdinal(
+            left: *const u16,
+            left_len: i32,
+            right: *const u16,
+            right_len: i32,
+            ignore_case: i32,
+        ) -> i32;
+    }
+    let length = |units: &[u16]| {
+        i32::try_from(units.len()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "migration path is too long",
+            )
+        })
+    };
+    // SAFETY: both pointers refer to live UTF-16 slices of the supplied lengths;
+    // the API reads them for this call only. 1 is the documented TRUE value.
+    let result = unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            length(left)?,
+            right.as_ptr(),
+            length(right)?,
+            1,
+        )
+    };
+    match result {
+        0 => Err(std::io::Error::last_os_error()),
+        2 => Ok(true), // CSTR_EQUAL
+        _ => Ok(false),
+    }
 }
 
 /// Take `<dst>.lock`, then refuse if any file of `dst` exists other than
@@ -319,7 +470,9 @@ fn lock_empty_target(dst: &Path) -> Result<DirLock, DurabilityError> {
     let lock_name = format!("{file}.lock");
     for entry in read_dir(&dir)? {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with(&file) && name != lock_name {
+        if name_starts_with(name.as_ref(), file.as_ref())?
+            && !same_name(name.as_ref(), lock_name.as_ref())?
+        {
             return Err(DurabilityError::Io(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 format!(
