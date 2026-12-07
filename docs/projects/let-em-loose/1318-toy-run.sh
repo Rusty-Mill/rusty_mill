@@ -51,6 +51,10 @@ git -C "$REPO_ROOT" fetch -q origin main
 git -C "$REPO_ROOT" merge-base --is-ancestor HEAD origin/main || die "HEAD $SHA is not on origin/main (D197: run merged code only)"
 [ -f "$REPO_ROOT/crates/apps/rusty_orch/crates/rusty_orch/src/builder/e2e.rs" ] || die "#1318 S6 is not merged at $SHA"
 [ -f "$REPO_ROOT/crates/apps/rusty_orch/crates/rusty_orch/src/builder/cli_gateway.rs" ] || die "#1412 S4 is not merged at $SHA"
+# The free checks below need the jail's /dev nodes and certify the adapter the builders launch.
+grep -q '"/dev/null"' "$REPO_ROOT/crates/apps/rusty_orch/crates/orch-jail/src/ns.rs" || die "#2172 (jail /dev nodes) is not merged at $SHA"
+grep -q 'PROGRAM: &str = "claude-agent-acp"' "$REPO_ROOT/crates/apps/rusty_orch/crates/rusty_orch/src/builder.rs" \
+  || die "#2178 (builders launch claude-agent-acp) is not merged at $SHA"
 systemctl --user is-active -q rusty-agent-gateway || die "the gateway service is not active (D362 item 5)"
 [ -f "$KEY" ] || die "no orch signing key $KEY (D362 item 8)"
 [ -f "$STATE/tokens/revoked.jsonl" ] || die "no $STATE/tokens/revoked.jsonl: the gateway would not start (D362 item 9)"
