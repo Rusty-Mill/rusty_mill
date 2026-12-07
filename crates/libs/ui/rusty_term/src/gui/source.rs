@@ -352,6 +352,27 @@ pub trait Source {
     fn list_dir(&self, _key: u64, _path: Option<String>, done: ListDone) {
         done(Err("this source lists no folders".into()));
     }
+    /// Whether the source can make a pairing token for a device (mux C57),
+    /// so the palette offers "Pair a device". A source that can't hides it.
+    fn pairs(&self) -> bool {
+        false
+    }
+    /// What admitting `principal` grants, in words for the user to confirm,
+    /// or why it can't be paired. Not called when [`Source::pairs`] is
+    /// `false`.
+    fn pair_consent(&self, _principal: &str) -> Result<String, String> {
+        Err("this source pairs no devices".into())
+    }
+    /// Makes a one-time pairing token for the confirmed `principal` and
+    /// calls `done` once, from any thread, with its lines: the QR code as
+    /// half-block text (a space is two dark modules, `\u{2584}` dark over
+    /// light, `\u{2580}` light over dark, `\u{2588}` two light, with its
+    /// quiet zone), then the link, then when it is valid until; or why not.
+    /// The window drops them on close and never logs them. Not called when
+    /// [`Source::pairs`] is `false`.
+    fn pair(&self, _principal: String, done: ListDone) {
+        done(Err("this source pairs no devices".into()));
+    }
     /// Whether the source can list and replay the server's archived runs
     /// (mux C84, gui-design D112). A source that can't hides the row.
     fn archives(&self) -> bool {

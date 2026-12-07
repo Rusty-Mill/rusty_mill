@@ -204,6 +204,7 @@ pub fn attach_with(
             .features
             .contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)),
         archive_asks: Mutex::new(HashMap::new()),
+        pair: rusty_mux_client::pair::Settings::from_env(|name| std::env::var(name).ok()).ok(),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -318,6 +319,8 @@ struct State {
     archives: bool,
     /// Who waits for an archive listing or replay, by request number.
     archive_asks: Mutex<HashMap<u64, ListDone>>,
+    /// Where ctl makes pairing tokens, when `RUSTY_MUX_PAIR_*` says (C57).
+    pair: Option<rusty_mux_client::pair::Settings>,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -687,6 +690,39 @@ impl Source for MuxSource {
 
     fn archives(&self) -> bool {
         self.0.archives
+    }
+
+    fn pairs(&self) -> bool {
+        self.0.pair.is_some()
+    }
+
+    fn pair_consent(&self, principal: &str) -> Result<String, String> {
+        use rusty_mux_client::pair::{consent, principal_ok};
+        match principal_ok(principal) {
+            true => Ok(consent(principal)),
+            false => Err("use ts:LOGIN or ts-node:NAME, with no spaces".into()),
+        }
+    }
+
+    /// Runs ctl on its own thread, since it waits on the pairing file (or
+    /// on ssh); the token is in the answer only and is never logged.
+    fn pair(&self, principal: String, done: ListDone) {
+        let Some(settings) = self.0.pair.clone() else {
+            return done(Err("pairing is not set up: set RUSTY_MUX_PAIR_FILE".into()));
+        };
+        let slot = Arc::new(Mutex::new(Some(done)));
+        let worker = Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("rusty-mux-pair".into())
+            .spawn(move || {
+                let made = settings.mint(&principal).map(|lines| lines.join("\n"));
+                if let Some(done) = lock(&worker).take() {
+                    done(made);
+                }
+            });
+        if let (Err(e), Some(done)) = (spawned, lock(&slot).take()) {
+            done(Err(format!("pair: {e}")));
+        }
     }
 
     fn archive_list(&self, done: ListDone) {
