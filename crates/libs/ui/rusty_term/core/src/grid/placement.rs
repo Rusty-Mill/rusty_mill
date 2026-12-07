@@ -251,6 +251,30 @@ impl Grid {
             .collect()
     }
 
+    /// Bytes the stored images hold, at 4 a pixel and every animation frame
+    /// counted: what a server-wide image budget adds up (D395).
+    pub fn image_bytes(&self) -> usize {
+        self.kitty_images
+            .iter()
+            .map(|i| i.w * i.h * i.frames.len() * 4)
+            .sum()
+    }
+
+    /// Drop the oldest stored image, with its placements. Returns whether
+    /// there was one.
+    pub fn drop_oldest_image(&mut self) -> bool {
+        if self.kitty_images.is_empty() {
+            return false;
+        }
+        let id = self.kitty_images.remove(0).id;
+        self.kitty_virtual.retain(|(i, _, _)| *i != id);
+        self.touch_images();
+        self.prune_placements();
+        #[cfg(any(test, feature = "gui"))]
+        self.rebuild_overlays();
+        true
+    }
+
     /// Honour private stub declarations (`a=s`, see [`crate::kitty_lazy`]).
     /// Off by default, so a program cannot declare images in its own terminal.
     pub fn set_accepts_stubs(&mut self, on: bool) {

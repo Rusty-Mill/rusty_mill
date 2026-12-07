@@ -322,6 +322,14 @@ impl LazyOutput {
         (!same).then_some(out)
     }
 
+    /// Deletes for the images the store dropped without a command of the
+    /// program's (a server-wide budget), empty if there are none.
+    pub fn dropped(&mut self, grid: &Grid) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.forget_dropped(grid, &mut out);
+        out
+    }
+
     /// Tell what a transmission left in the store.
     fn tell(&mut self, grid: &Grid, cmd: &Command, out: &mut Vec<u8>) {
         self.forget_dropped(grid, out);
@@ -494,6 +502,25 @@ mod tests {
         let (s, c) = run(&[&put(1), bad], 10);
         assert_eq!(s.image_shapes().len(), 1);
         same(&s, &c);
+    }
+
+    #[test]
+    fn a_budget_drop_is_told_as_a_delete() {
+        let (mut sg, mut sp) = (Grid::new(20, 10), AnsiParser::new());
+        let (mut cg, mut cp) = (Grid::new(20, 10), AnsiParser::new());
+        cg.set_accepts_stubs(true);
+        let mut lazy = LazyOutput::default();
+        for data in [put(1), put(2)] {
+            let sent = lazy.feed(&mut sg, &mut sp, &data, true);
+            cp.advance(&mut cg, sent.as_deref().unwrap_or(&data));
+        }
+        assert_eq!(sg.image_bytes(), 2 * 2 * 4);
+        assert!(sg.drop_oldest_image());
+        assert_eq!(sg.image_bytes(), 2 * 4);
+        cp.advance(&mut cg, &lazy.dropped(&sg));
+        same(&sg, &cg);
+        assert!(lazy.dropped(&sg).is_empty());
+        assert!(sg.drop_oldest_image() && !sg.drop_oldest_image());
     }
 
     #[test]

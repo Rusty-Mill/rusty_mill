@@ -562,6 +562,8 @@ pub(crate) struct State {
     socket: Option<PathBuf>,
     mux: Mux,
     blocks: HashMap<BlockId, BlockRt>,
+    /// The server-wide image budget, in bytes ([`IMAGE_CAP`]).
+    image_cap: usize,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
     /// Clients sent checkpoints without image pixels (C53 S2b, D463).
@@ -661,6 +663,9 @@ pub(crate) enum Kept {
 /// Whether a Hello's `lazy_images` is honoured (C53 S2b). Off in a shipped
 /// build until part 2 lands: the wire mode is only a checkpoint format so far,
 /// and live `Output` still carries pixels.
+/// The most bytes of Kitty images all blocks together may hold (C53, D395).
+const IMAGE_CAP: usize = 256 << 20;
+
 const LAZY_IMAGES_GRANTED: bool = cfg!(any(test, feature = "lazy-images"));
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
@@ -674,6 +679,7 @@ impl State {
             socket,
             mux: Mux::new(),
             blocks: HashMap::new(),
+            image_cap: IMAGE_CAP,
             clients: HashMap::new(),
             features: HashMap::new(),
             lazy_images: std::collections::HashSet::new(),
@@ -3947,6 +3953,7 @@ impl State {
             eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
             return Vec::new();
         }
+        let stamp = rt.grid.image_stamp();
         // A pixel-free client is sent the output with Kitty payloads cut out
         // and what each command left in the store told after it.
         let lazy_data = if LAZY_IMAGES_GRANTED {
@@ -3956,6 +3963,7 @@ impl State {
             rt.parser.advance(&mut rt.grid, data);
             None
         };
+        let images_changed = rt.grid.image_stamp() != stamp;
         rt.spill(block);
         rt.unsaved = true;
         let replies = rt.parser.take_responses();
@@ -3992,6 +4000,9 @@ impl State {
             block,
             data: data.to_vec(),
         });
+        if images_changed {
+            self.enforce_image_cap();
+        }
         let lazy_frame = lazy_data
             .map(|data| encode(&Message::Output { block, data }))
             .transpose();
@@ -4015,6 +4026,56 @@ impl State {
         }
         self.flush();
         replies
+    }
+
+    /// Keeps the images of all blocks within [`IMAGE_CAP`], dropping the
+    /// oldest block's oldest images first, and tells each pixel-free client
+    /// of the block what went (D395).
+    fn enforce_image_cap(&mut self) {
+        let total = |blocks: &HashMap<BlockId, BlockRt>| -> usize {
+            blocks.values().map(|rt| rt.grid.image_bytes()).sum()
+        };
+        let mut over = total(&self.blocks);
+        if over <= self.image_cap {
+            return;
+        }
+        let mut touched = std::collections::BTreeSet::new();
+        while over > self.image_cap {
+            let Some(oldest) = self
+                .blocks
+                .iter()
+                .filter(|(_, rt)| rt.grid.image_bytes() > 0)
+                .map(|(&id, _)| id)
+                .min()
+            else {
+                break;
+            };
+            let rt = self.blocks.get_mut(&oldest).expect("listed");
+            let before = rt.grid.image_bytes();
+            rt.grid.drop_oldest_image();
+            over -= before - rt.grid.image_bytes();
+            touched.insert(oldest);
+        }
+        for id in touched {
+            let Some(rt) = self.blocks.get_mut(&id) else {
+                continue;
+            };
+            let deletes = rt.lazy.dropped(&rt.grid);
+            if deletes.is_empty() {
+                continue;
+            }
+            let Ok(frame) = encode(&Message::Output {
+                block: id,
+                data: deletes,
+            }) else {
+                continue;
+            };
+            for c in self.attached(id) {
+                if self.lazy_images.contains(&c) {
+                    self.send_frame(c, frame.clone());
+                }
+            }
+        }
     }
 
     /// Feeds `bytes` of the server's own to `block`'s terminal and to every
@@ -4933,6 +4994,57 @@ mod regression {
         };
         drop(state);
         (shared, client, BlockId::from_uuid(id), inbox)
+    }
+
+    /// All blocks together keep to the image budget: the oldest block's
+    /// oldest images go first (C53, D395).
+    #[test]
+    fn the_server_wide_image_budget_drops_the_oldest_blocks_images() {
+        const IMAGE: &str = "\x1b_Ga=t,f=32,s=1,v=2,i=";
+        let put = |id: u32| format!("{IMAGE}{id};/wAA//8AAP8=\x1b\\").into_bytes();
+        runtime().block_on(async {
+            let (shared, client, first, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let session = state.mux.create_session("s2").unwrap();
+            let window = state.mux.create_window(session, "w2").unwrap();
+            let Outcome::Done(Some(id)) = state
+                .create_block(
+                    &shared,
+                    client,
+                    window,
+                    Size::new(80, 24).unwrap(),
+                    &Launch::default(),
+                    Vec::new(),
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let second = BlockId::from_uuid(id);
+            let (older, newer) = if first < second {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            // One image is 1 x 2 pixels, 8 bytes; room for three.
+            state.image_cap = 24;
+            state.output(older, &put(1));
+            state.output(newer, &put(1));
+            state.output(newer, &put(2));
+            assert_eq!(state.blocks[&older].grid.image_bytes(), 8);
+            state.output(newer, &put(3));
+            let bytes = |state: &State, b| state.blocks[&b].grid.image_bytes();
+            assert_eq!((bytes(&state, older), bytes(&state, newer)), (0, 24));
+            state.output(newer, &put(4));
+            let ids: Vec<u32> = state.blocks[&newer]
+                .grid
+                .image_shapes()
+                .iter()
+                .map(|s| s.id)
+                .collect();
+            assert_eq!(ids, [2, 3, 4], "then its own oldest");
+        });
     }
 
     /// An idle block parks, and its next output or attach finds the
