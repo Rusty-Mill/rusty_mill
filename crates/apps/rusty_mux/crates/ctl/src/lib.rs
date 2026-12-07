@@ -67,8 +67,8 @@ mod endpoint;
 mod export;
 mod hosts;
 mod hub;
-mod migrate;
 mod layouts;
+mod migrate;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
