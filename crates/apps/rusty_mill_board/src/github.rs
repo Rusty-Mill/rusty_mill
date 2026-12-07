@@ -468,16 +468,48 @@ impl GithubRepos {
     }
 }
 
+impl GithubRepos {
+    /// The login of the account the token belongs to (`GET /user`), or `None` when GitHub
+    /// will not say (an app or installation token).
+    fn token_login(&self) -> Result<Option<String>, SourceError> {
+        let url = format!("{}/user", self.api);
+        let (status, text) =
+            send(&self.http, &self.token, "GET", &url, None).map_err(SourceError)?;
+        if status != 200 {
+            return Ok(None);
+        }
+        #[derive(Deserialize)]
+        struct Me {
+            login: String,
+        }
+        let me: Me = serde_json::from_str(&text).map_err(|e| SourceError(e.to_string()))?;
+        Ok(Some(me.login))
+    }
+}
+
 impl RepoSource for GithubRepos {
     fn list(&self, owners: &[Owner]) -> Result<Vec<Observed>, SourceError> {
+        // `/user/repos` lists whoever the token belongs to, not the owner named here, so it is
+        // read only when they are the same account; any other user is read from their public
+        // list (`/users/{o}/repos`), never through someone else's account (#1716).
+        let login = if owners.iter().any(|o| matches!(o, Owner::User(_))) {
+            self.token_login()?
+        } else {
+            None
+        };
         let mut out = Vec::new();
         for owner in owners {
             match owner {
                 Owner::Org(o) if plain(o) => {
                     out.extend(self.pages(&format!("/orgs/{o}/repos?type=all&"), o)?);
                 }
-                Owner::User(o) if plain(o) => {
+                Owner::User(o)
+                    if plain(o) && login.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(o)) =>
+                {
                     out.extend(self.pages("/user/repos?affiliation=owner&", o)?);
+                }
+                Owner::User(o) if plain(o) => {
+                    out.extend(self.pages(&format!("/users/{o}/repos?type=owner&"), o)?);
                 }
                 Owner::Org(o) | Owner::User(o) => {
                     return Err(SourceError(format!("{o}: not an owner name")));
@@ -738,6 +770,68 @@ mod tests {
         let bad = r#"[{"id":1,"full_name":"a/b","default_branch":"m"},{"id":2,"full_name":"../x","default_branch":"m"}]"#;
         assert!(parse_repos(bad).is_err(), "one bad name fails the page");
         assert!(parse_repos("{}").is_err());
+    }
+
+    #[test]
+    fn a_user_owner_is_read_through_the_token_only_when_it_is_their_token() {
+        let page = r#"[{"id":1,"full_name":"me/a","default_branch":"main"},{"id":2,"full_name":"other/b","default_branch":"main"}]"#;
+        let (base, server) = serve(&[(200, r#"{"login":"Me"}"#), (200, page)]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        let got = lister.list(&[Owner::User("me".into())]).expect("list");
+        assert_eq!(
+            got.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
+            ["me/a"]
+        );
+        let seen = server.join().expect("server");
+        assert!(seen[0].starts_with("GET /user "), "{seen:?}");
+        assert!(
+            seen[1].starts_with("GET /user/repos?affiliation=owner&"),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn another_users_repositories_are_never_read_through_this_token() {
+        let page = r#"[{"id":3,"full_name":"other/b","default_branch":"main"}]"#;
+        let (base, server) = serve(&[(200, r#"{"login":"me"}"#), (200, page)]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        let got = lister.list(&[Owner::User("other".into())]).expect("list");
+        assert_eq!(
+            got.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
+            ["other/b"]
+        );
+        let seen = server.join().expect("server");
+        assert!(
+            seen[1].starts_with("GET /users/other/repos?type=owner&"),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.starts_with("GET /user/repos")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_token_that_names_no_user_reads_only_public_lists() {
+        let (base, server) = serve(&[
+            (
+                403,
+                r#"{"message":"Resource not accessible by integration"}"#,
+            ),
+            (200, "[]"),
+        ]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        assert!(
+            lister
+                .list(&[Owner::User("me".into())])
+                .expect("list")
+                .is_empty()
+        );
+        let seen = server.join().expect("server");
+        assert!(
+            seen[1].starts_with("GET /users/me/repos?type=owner&"),
+            "{seen:?}"
+        );
     }
 
     #[test]

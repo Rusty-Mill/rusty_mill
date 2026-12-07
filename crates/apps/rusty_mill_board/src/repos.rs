@@ -28,7 +28,8 @@ pub struct Observed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
 pub enum Owner {
-    /// The signed-in user's own repositories (private ones included).
+    /// A user's repositories: private ones too when the token is that user's own, else only
+    /// the public ones; never another account's list.
     User(String),
     /// An organization's repositories.
     Org(String),

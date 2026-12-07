@@ -247,6 +247,94 @@ fn a_slug_is_chosen_from_githubs_list_never_typed_in() {
     assert!(bad.is_err(), "a slug GitHub does not list is refused");
 }
 
+/// The test registry with `edit` applied, as `settings_projects_set` takes it.
+fn registry_with(edit: impl FnOnce(&mut Value)) -> Value {
+    let mut registry: Value = serde_json::from_str(REGISTRY).expect("registry");
+    edit(&mut registry);
+    json!({ "registry": registry })
+}
+
+#[test]
+fn a_slug_in_a_whole_registry_is_checked_against_githubs_list_too() {
+    let (api, _) = mock(vec![(200, listing()), (200, listing())]);
+    let r = rig("projects_set");
+    // Before any list is read, a slug is taken as typed.
+    r.call(
+        "settings_projects_set",
+        registry_with(|g| g["repos"]["extra"] = json!({"github": "rusty-mill/anything"})),
+    )
+    .expect("no list yet: accepted");
+    r.call(
+        "settings_repos_set",
+        json!({"owners": [{"kind": "org", "name": "rusty-mill"}], "api": api, "token": "t0ken"}),
+    )
+    .expect("set");
+    r.wait_for_first_read();
+
+    let typo = r.call(
+        "settings_projects_set",
+        registry_with(|g| g["repos"]["live"]["github"] = json!("rusty-mill/typo")),
+    );
+    assert!(
+        typo.is_err(),
+        "a slug GitHub does not list is refused here too"
+    );
+    let added = r.call(
+        "settings_projects_set",
+        registry_with(|g| g["repos"]["extra"] = json!({"github": "evil/elsewhere"})),
+    );
+    assert!(added.is_err(), "and so is one on a new repository");
+    assert_eq!(
+        r.board.projects().github_of("live"),
+        Some("rusty-mill/live"),
+        "nothing was saved"
+    );
+
+    // A slug GitHub lists is fine; one already held (here `gone`, which GitHub lost) blocks nothing.
+    r.call(
+        "settings_projects_set",
+        registry_with(|g| g["repos"]["extra"] = json!({"github": "Rusty-Mill/fresh"})),
+    )
+    .expect("a listed slug is accepted");
+    assert_eq!(
+        r.board.projects().github_of("gone"),
+        Some("rusty-mill/gone")
+    );
+}
+
+#[test]
+fn turning_the_list_off_leaves_no_list_behind() {
+    let (api, _) = mock(vec![(200, listing()), (200, listing())]);
+    let r = rig("off");
+    r.call(
+        "settings_repos_set",
+        json!({"owners": [{"kind": "org", "name": "rusty-mill"}], "api": api, "token": "t0ken"}),
+    )
+    .expect("set");
+    r.wait_for_first_read();
+    assert!(r.dir.join("repos-observed.json").exists());
+    assert!(!r.board.repo_states().is_empty());
+
+    r.call("settings_repos_clear", json!({})).expect("turn off");
+    assert!(r.board.repo_list().repos.is_empty(), "the list is cleared");
+    assert!(r.board.repo_states().is_empty(), "nothing is flagged");
+    assert!(!r.dir.join("repos.json").exists());
+    assert!(
+        !r.dir.join("repos-observed.json").exists(),
+        "no saved list to load at the next start"
+    );
+    let got = r.call("settings_get", json!({})).expect("get");
+    assert_eq!(got["repo_list"]["count"], 0, "{}", got["repo_list"]);
+    assert!(got["repo_list"]["configured"].is_null());
+    r.call(
+        "settings_repo_set",
+        json!({"repo": "live", "github": "rusty-mill/typo"}),
+    )
+    .expect("with the list off, a slug is taken as typed again");
+    // Turning it off twice is not an error.
+    r.call("settings_repos_clear", json!({})).expect("again");
+}
+
 #[test]
 fn a_failed_read_keeps_the_last_list_and_marks_it_stale() {
     let (api, _) = mock(vec![

@@ -30,7 +30,7 @@ use crate::history;
 use crate::identities::{Credentials, read_private};
 use crate::projects::{Projects, Statuses};
 use crate::repo_feed::{self, Feed};
-use crate::repos::Owner;
+use crate::repos::{Owner, Snapshot};
 use crate::syncer::{MIN_SECS, Syncer};
 use crate::workflow::Workflow;
 
@@ -1591,16 +1591,7 @@ impl Settings {
     fn repo_set(&self, a: &RepoSet) -> Res {
         let path = self.file(&self.files.projects)?;
         let github = a.github.as_deref().map(str::trim).filter(|g| !g.is_empty());
-        // Once GitHub's list is known, a slug is chosen from it, never typed in (#1716).
-        let list = self.board.repo_list();
-        if let Some(g) = github
-            && !list.repos.is_empty()
-            && !list.repos.iter().any(|r| r.slug.eq_ignore_ascii_case(g))
-        {
-            return Err(refused(format!(
-                "{g} is not a repository GitHub lists for the configured owners; refresh the list or add the owner"
-            )));
-        }
+        // The slug is checked against GitHub's list in `apply_projects`.
         let new = self
             .board
             .projects()
@@ -1609,8 +1600,30 @@ impl Settings {
         self.apply_projects(path, new)
     }
 
-    /// Check `new` against the agents' project limits, then write and apply it together.
+    /// Once GitHub's list is known, a slug is chosen from it, never typed in (#1716). Every
+    /// registry change lands in `apply_projects`, so this holds for `settings_repo_set` and a
+    /// whole `settings_projects_set` alike. Only a slug the registry did not hold already is
+    /// checked, so a repository GitHub has since archived or lost blocks no other edit.
+    fn check_new_slugs(&self, new: &Projects) -> Result<(), BoardError> {
+        let list = self.board.repo_list();
+        if list.repos.is_empty() {
+            return Ok(());
+        }
+        let old = self.board.projects();
+        let held = |g: &str| old.github_slugs().any(|o| o.eq_ignore_ascii_case(g));
+        let listed = |g: &str| list.repos.iter().any(|r| r.slug.eq_ignore_ascii_case(g));
+        match new.github_slugs().find(|g| !held(g) && !listed(g)) {
+            Some(g) => Err(refused(format!(
+                "{g} is not a repository GitHub lists for the configured owners; refresh the list or add the owner"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Check `new` against GitHub's list and the agents' project limits, then write and apply
+    /// it together.
     fn apply_projects(&self, path: PathBuf, new: Projects) -> Res {
+        self.check_new_slugs(&new)?;
         if let Some(creds) = &self.creds {
             let creds = creds.read().unwrap_or_else(PoisonError::into_inner);
             if let Some((who, p)) = creds.list().find_map(|i| {
@@ -1900,6 +1913,16 @@ impl Settings {
         }
         self.feed.stop();
         *self.repos.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // Off means off: no list left behind to flag repositories or check slugs against,
+        // and none to load at the next start.
+        if let Some(saved) = &self.files.repos_observed {
+            match std::fs::remove_file(saved) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(refused(format!("{}: {e}", saved.display()))),
+            }
+        }
+        self.board.set_repo_list(Snapshot::default());
         Ok(json!({ "ok": true }))
     }
 

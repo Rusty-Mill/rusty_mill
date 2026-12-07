@@ -22,7 +22,7 @@ struct Observed { slug: String /* owner/name */, id: u64, default_branch: String
 trait RepoSource { fn list(&self, owners: &[Owner]) -> Result<Vec<Observed>, SourceError>; }
 ```
 
-- Adapter: `GET /users/{o}/repos` or `/orgs/{o}/repos`, `type=all`, `per_page=100`, paged, in `github.rs` beside `GithubMerged`; same blocking `Http`, same redacted-token rule. Names validated with `plain()` at the boundary; any unexpected shape is a `SourceError`, never a partial list.
+- Adapter: `GET /users/{o}/repos` (or `/user/repos?affiliation=owner`, private ones included, only when `GET /user` says the token is `{o}`'s own) or `/orgs/{o}/repos`, `type=all`, `per_page=100`, paged, in `github.rs` beside `GithubMerged`; same blocking `Http`, same redacted-token rule. Names validated with `plain()` at the boundary; any unexpected shape is a `SourceError`, never a partial list.
 - **Identity is the numeric GitHub repo id**, not the slug. A rename or transfer keeps the id, so it updates the slug and never looks like "vanished plus new".
 - Snapshot file `repos-observed.json` (next to `projects.json`): `{fetched_ms, ok, owners, repos:[Observed + first_seen_ms, last_seen_ms]}`. One writer (the refresher), atomic replace. Not in the card store, not in tick.
 - Pure function `reconcile(registry, snapshot) -> Vec<RepoState>` where `RepoState` is one of `Linked`, `Unassigned` (on GitHub, no project), `Archived`, `Missing` (in registry with a slug, not on GitHub), `Renamed{from,to}`, `Stale` (last refresh failed). Domain logic stays free of I/O; everything above is unit-testable.
