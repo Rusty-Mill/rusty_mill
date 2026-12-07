@@ -95,5 +95,4 @@ they could not redo (then Linux only, slice 1: table, adoption, `server upgrade`
 
 ## Open
 
-- **Q135** Build live re-exec? Recommended: **no**, for the reasons above. Nano's yes or no is
-  recorded on card #1011.
+- **Q135** Build live re-exec? Answered **no** by Nano (pack D610).
