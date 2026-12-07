@@ -125,8 +125,42 @@ pub unsafe extern "C" fn mux_client(view: *const View, out: *mut u8) -> i32 {
     0
 }
 
+/// Type `len` bytes at `data` into the block (asks for the lease first when
+/// the connection has none). Returns 0, or -1 if refused locally (text in
+/// [`mux_error`]); a server refusal comes back from [`mux_push`] as 2.
+///
+/// # Safety
+/// `view` is live; `data` points at `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_input(view: *mut View, data: *const u8, len: usize) -> i32 {
+    let (Some(view), true) = (unsafe { view.as_mut() }, !data.is_null()) else {
+        return -1;
+    };
+    match view.input(unsafe { std::slice::from_raw_parts(data, len) }) {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// The input lease: 0 none, 1 being asked for, 2 held.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_lease(view: *const View) -> i32 {
+    match unsafe { view.as_ref() }.map(View::lease) {
+        Some(crate::Lease::Asking(_)) => 1,
+        Some(crate::Lease::Held) => 2,
+        _ => 0,
+    }
+}
+
 /// Feed `len` bytes at `data`. Returns 0; 1 if the server refused the
-/// `Attach` (reason in [`mux_error`]; fix the cause, then [`mux_attach`]); or
+/// `Attach` (reason in [`mux_error`]; fix the cause, then [`mux_attach`]); 2 if
+/// it refused typing (reason in [`mux_error`]); or
 /// -1 on a protocol error (the view is then dead; text in [`mux_error`]).
 ///
 /// # Safety
@@ -143,7 +177,13 @@ pub unsafe extern "C" fn mux_push(view: *mut View, data: *const u8, len: usize) 
                 view.set_last_error(reason);
                 1
             }
-            None => 0,
+            None => match view.typing_refusal().map(str::to_owned) {
+                Some(reason) => {
+                    view.set_last_error(reason);
+                    2
+                }
+                None => 0,
+            },
         },
         Err(e) => {
             view.set_last_error(e);

@@ -1,8 +1,8 @@
 //! Native round trip: the bytes a server sends decode to the same screen the
 //! server holds (the wasm module runs this same code).
-use rusty_mux_core::{BlockId, ClientId};
+use rusty_mux_core::{BlockId, ClientId, Event};
 use rusty_mux_proto::{Features, Message, decode, encode};
-use rusty_mux_web::{CELL_WORDS, View, ffi};
+use rusty_mux_web::{CELL_WORDS, Lease, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
 
@@ -256,4 +256,122 @@ fn the_wasm_fixture_is_current() {
         bytes,
         "run with REGEN=1"
     );
+}
+
+/// A view attached to block `[1; 16]` with its screen delivered, and its
+/// outgoing bytes drained.
+fn ready_view() -> (View, BlockId, ClientId) {
+    let (grid, parser) = server_screen();
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    let client = ClientId::from_uuid(Uuid::new_v4());
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6,
+        client,
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    view.push(&encode(&m).expect("frame")).expect("welcome");
+    view.push(&frames(block, &grid, &parser, b""))
+        .expect("screen");
+    drain(&mut view);
+    (view, block, client)
+}
+
+fn answer(view: &mut View, m: Message) {
+    view.push(&encode(&m).expect("frame")).expect("push");
+}
+
+#[test]
+fn the_first_typing_asks_for_the_lease_and_goes_out_once_it_is_held() {
+    let (mut view, block, _) = ready_view();
+    view.input(b"ec").expect("input");
+    view.input(b"ho\r").expect("input");
+    let sent = drain(&mut view);
+    let [Message::AcquireLease { req, block: b }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(*b, block);
+    assert_eq!(view.lease(), Lease::Asking(*req));
+    answer(
+        &mut view,
+        Message::Done {
+            req: *req,
+            created: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::Held);
+    let sent = drain(&mut view);
+    assert!(matches!(&sent[..], [Message::Input { data, .. }] if data == b"echo\r"));
+    view.input(b"x").expect("input");
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"x"));
+}
+
+#[test]
+fn a_refused_lease_drops_the_typing_and_asks_again_next_time() {
+    let (mut view, _, _) = ready_view();
+    view.input(b"abc").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "input_gated".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::None);
+    assert_eq!(view.typing_refusal(), Some("input_gated"));
+    assert!(drain(&mut view).is_empty(), "nothing is typed unleased");
+    view.input(b"d").expect("input");
+    assert_eq!(view.typing_refusal(), None);
+    assert!(matches!(
+        &drain(&mut view)[..],
+        [Message::AcquireLease { .. }]
+    ));
+}
+
+#[test]
+fn another_holder_takes_the_lease_away() {
+    let (mut view, block, client) = ready_view();
+    view.input(b"a").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    answer(&mut view, Message::Done { req, created: None });
+    drain(&mut view);
+    let to = |holder| Message::Event {
+        seq: None,
+        event: Event::LeaseChanged { block, holder },
+    };
+    answer(&mut view, to(Some(client)));
+    assert_eq!(
+        view.lease(),
+        Lease::Held,
+        "a change to this client keeps it"
+    );
+    answer(&mut view, to(Some(ClientId::from_uuid(Uuid::new_v4()))));
+    assert_eq!(view.lease(), Lease::None);
+    view.input(b"b").expect("input");
+    assert!(matches!(
+        &drain(&mut view)[..],
+        [Message::AcquireLease { .. }]
+    ));
+}
+
+#[test]
+fn typing_before_the_screen_is_ignored_and_too_much_waiting_is_refused() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    drain(&mut view);
+    view.input(b"x").expect("ignored");
+    assert!(drain(&mut view).is_empty());
+    let (mut view, _, _) = ready_view();
+    assert!(view.input(&vec![b'x'; 64 << 10]).is_ok());
+    assert!(view.input(b"y").is_err(), "over the cap while asking");
 }

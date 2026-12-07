@@ -7,6 +7,7 @@
   input { background: #1b1e29; color: inherit; border: 1px solid #3a3f55; padding: 4px 6px; }
   #status { padding: 0 8px 8px; color: #8d93ad; }
   canvas { display: block; margin: 0 8px; }
+  #keys { position: fixed; left: -1000px; top: 0; width: 10px; height: 10px; opacity: 0; }
 </style>
 <form id="f">
   <input id="url" size="34" placeholder="wss://host:port" required>
@@ -17,4 +18,5 @@
 </form>
 <div id="status">Not connected.</div>
 <canvas id="screen"></canvas>
+<textarea id="keys" aria-label="keyboard input" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
 <script type="module" src="mux.js"></script>

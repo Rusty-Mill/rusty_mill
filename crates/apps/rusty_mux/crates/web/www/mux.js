@@ -1,6 +1,6 @@
 // rusty_mux web client, C15 W2: attach to one block over C56's WebSocket and
 // paint its screen. All protocol work is in rusty_mux_web.wasm; this file
-// moves bytes and draws cells. Serve this folder with rusty_mux_web.wasm
+// moves bytes, turns keys into bytes and draws cells. Serve this folder with rusty_mux_web.wasm
 // beside it (cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release).
 const FG_DEFAULT = 1 << 14, BG_DEFAULT = 1 << 15;
 const BOLD = 1 << 1, UNDERLINE = 1 << 4, REVERSE = 1 << 6, HIDDEN = 1 << 7, WIDE_TRAILER = 1;
@@ -81,6 +81,41 @@ function refused(view) {
   };
 }
 
+// Keys to the bytes a terminal program expects. Cursor keys are the normal
+// (not application) forms; modifiers other than Ctrl and Alt on letters are
+// not sent (W3 limits, D684).
+const NAMED = {
+  Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b",
+  ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D",
+  Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
+};
+
+function keyBytes(e) {
+  if (e.isComposing || e.metaKey) return null;
+  if (NAMED[e.key]) return NAMED[e.key];
+  if ([...e.key].length !== 1) return null;
+  if (e.ctrlKey && /^[a-zA-Z[\\\]^_@]$/.test(e.key)) return String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
+  if (e.ctrlKey) return null;
+  return e.altKey ? "\x1b" + e.key : e.key;
+}
+
+let typing = () => {};
+$("screen").addEventListener("click", () => $("keys").focus());
+$("keys").addEventListener("keydown", (e) => {
+  const s = keyBytes(e);
+  if (s === null) return;
+  e.preventDefault();
+  typing(s);
+});
+$("keys").addEventListener("compositionend", (e) => {
+  typing(e.data);
+  e.target.value = "";
+});
+$("keys").addEventListener("paste", (e) => {
+  e.preventDefault();
+  typing(e.clipboardData.getData("text"));
+});
+
 let retry = () => {};
 let flush = () => {};
 $("retry").addEventListener("click", () => retry());
@@ -94,6 +129,13 @@ $("f").addEventListener("submit", (e) => {
     const n = x.mux_out_len(view);
     if (n) ws.send(new Uint8Array(x.memory.buffer, x.mux_out(view), n).slice());
     x.mux_sent(view);
+  };
+  typing = (text) => {
+    const bytes = new TextEncoder().encode(text), p = put(bytes);
+    const r = x.mux_input(view, p, bytes.length);
+    x.mux_free(p, bytes.length);
+    if (r < 0) return fail(view, ws);
+    flush();
   };
   ws.onopen = () => {
     $("status").textContent = "Connected, attaching…";
@@ -109,16 +151,18 @@ $("f").addEventListener("submit", (e) => {
     const r = x.mux_push(view, p, bytes.length);
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
-    if (r > 0) return refused(view);
+    if (r === 2) $("status").textContent = `Typing refused: ${errorText(view)}. The owner must grant this client the lease (C14, C77).`;
+    else if (r > 0) return refused(view);
     $("retry").hidden = true;
     flush();
     if (x.mux_ready(view)) {
-      $("status").textContent = "Attached (view only).";
+      if (r !== 2) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
       paint(view);
     }
   };
   ws.onclose = () => {
     if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
+    typing = retry = flush = () => {}; // the view is about to be freed
     x.mux_drop(view);
   };
 });
