@@ -263,6 +263,20 @@ impl Grid {
         Some((s.w, s.h))
     }
 
+    /// Give up on stub `id`, whose pixels could not be fetched: its
+    /// placements go with it and nothing is drawn (gui-design D116). A later
+    /// declaration of the id makes a new stub. Returns whether it was one.
+    pub fn drop_stub(&mut self, id: u32) -> bool {
+        let before = self.image_stubs.len();
+        self.image_stubs.retain(|s| s.id != id);
+        let dropped = self.image_stubs.len() != before;
+        if dropped {
+            self.touch_images();
+            self.prune_placements();
+        }
+        dropped
+    }
+
     /// Learn from the server that image `id` now exists with this shape (a
     /// private `a=s` command). The server keeps its own caps and sends a
     /// delete for every image it evicts, so nothing is evicted here: a
@@ -463,6 +477,16 @@ mod tests {
         let (mut g, mut p) = (Grid::new(cols, rows), AnsiParser::new());
         p.advance(&mut g, data);
         (g, p)
+    }
+
+    #[test]
+    fn dropping_a_stub_removes_it_once() {
+        let mut g = Grid::new(20, 10);
+        g.set_accepts_stubs(true);
+        let mut p = AnsiParser::new();
+        p.advance(&mut g, b"\x1b_Ga=s,i=7,s=1,v=2,n=1\x1b\\");
+        assert!(g.drop_stub(7));
+        assert!(!g.drop_stub(7));
     }
 
     #[test]

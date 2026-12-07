@@ -1473,6 +1473,7 @@ impl Events {
             features,
             version,
             client,
+            ..
         } = req.welcome()?;
         // A new connection, perhaps to an upgraded server: told afresh.
         self.older = Older::check(GUI, features, version.as_deref());
@@ -1799,6 +1800,12 @@ struct Block {
     clipboard: bool,
     /// Who waits for a listing, by request number.
     listings: Mutex<HashMap<u64, ListDone>>,
+    /// The server sends this connection's screens and output without Kitty
+    /// pixels (C53 S2b), so the grid accepts shape declarations and the
+    /// pixels are fetched.
+    lazy_images: AtomicBool,
+    /// Images being fetched, so one is asked for once.
+    fetching: Mutex<std::collections::HashSet<u32>>,
     /// The server takes files on this connection (C82).
     uploads: bool,
     /// The server gives files on this connection (C83).
@@ -1968,10 +1975,11 @@ impl Block {
         place: (u16, u16),
     ) -> Result<(PaneWriter, Inbox<Feed>), String> {
         let by = Instant::now() + HANDSHAKE;
-        let opened = reach_with(socket, block, None, BLOCK, by, &NEVER).map_err(|m| match m {
-            Missed::Retry(why) | Missed::Broken(why, _) => why,
-            Missed::Dropped => "the server let the client go".into(),
-        })?;
+        let opened =
+            reach_with(socket, block, None, BLOCK, true, by, &NEVER).map_err(|m| match m {
+                Missed::Retry(why) | Missed::Broken(why, _) => why,
+                Missed::Dropped => "the server let the client go".into(),
+            })?;
         bound_writes(&opened.stream)?;
         let (revive, revived) = std::sync::mpsc::channel();
         let shared = Arc::new(Block {
@@ -1999,6 +2007,8 @@ impl Block {
                 ),
             holding: Follow::default(),
             listings: Mutex::new(HashMap::new()),
+            lazy_images: AtomicBool::new(opened.lazy_images),
+            fetching: Mutex::new(Default::default()),
             clipboard: opened.features.contains(Features::CLIPBOARD),
             uploads: opened
                 .features
@@ -2238,6 +2248,80 @@ impl Block {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// Fetches the pixels of each of `ids` not already being fetched, from
+    /// a thread each, and tells the window: [`Feed::Image`], or
+    /// [`Feed::ImageGone`] when the server cannot give it (C53 S2b).
+    fn fetch_images(self: &Arc<Self>, ids: &[u32]) {
+        for &id in ids {
+            if !lock(&self.fetching).insert(id) {
+                continue;
+            }
+            let block = Arc::clone(self);
+            std::thread::spawn(move || {
+                let step = match block.read_image(id) {
+                    Ok((w, h, pixels)) => Feed::Image { id, w, h, pixels },
+                    Err(why) => {
+                        eprintln!("wheelhouse: image {id}: {why}");
+                        Feed::ImageGone(id)
+                    }
+                };
+                if let Some(tell) = &*lock(&block.to_window) {
+                    let _ = tell.send(step);
+                }
+                lock(&block.fetching).remove(&id);
+            });
+        }
+    }
+
+    /// Reads image `id` whole with `terminal.blob-read`: its size line and
+    /// base64 pages, until the size is in. The image must not change
+    /// between pages; a changed size fails the read.
+    fn read_image(&self, id: u32) -> Result<(usize, usize, Vec<Option<u32>>), String> {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut total = None;
+        loop {
+            let args = vec![
+                ("image".to_owned(), Value::Lines(id)),
+                ("offset".to_owned(), Value::Lines(bytes.len() as u32)),
+            ];
+            let text = self.blob_call(args)?;
+            let (size, body) = text.split_once('\n').ok_or("a reply without a size")?;
+            let size: usize = size.parse().map_err(|_| "a bad size")?;
+            if size > IMAGE_BYTES_MAX || total.is_some_and(|t| t != size) {
+                return Err("the image changed or is too large".into());
+            }
+            total = Some(size);
+            let page = rusty_mux_client::attach::decode_base64(body).map_err(|_| "bad base64")?;
+            if page.is_empty() {
+                return Err("the image ended early".into());
+            }
+            bytes.extend(page);
+            if bytes.len() >= size {
+                break;
+            }
+        }
+        decode_image(&bytes)
+    }
+
+    /// Calls `terminal.blob-read` and waits for its answer text.
+    fn blob_call(&self, args: Vec<(String, Value)>) -> Result<String, String> {
+        let (tx, rx) = channel();
+        let mut args = Some(args);
+        let block = self.block;
+        let req = self.send(|req| {
+            lock(&self.uploading).insert(req, tx);
+            Message::BlockCall {
+                req,
+                block,
+                method: "terminal.blob-read".into(),
+                args: args.take().unwrap_or_default(),
+            }
+        });
+        let answer = rx.recv_timeout(UPLOAD_WAIT);
+        lock(&self.uploading).remove(&req);
+        answer.map_err(|_| "the server did not answer".to_owned())?
     }
 
     /// Answers every waiting listing with `why`: its connection is gone.
@@ -2536,7 +2620,10 @@ impl Block {
                 }
                 Message::Ready { block: b } if b == block => {
                     match checkpoint.take().map(Receiver::finish) {
-                        Some(Ok((grid, parser))) => Feed::Screen(Box::new(grid), Box::new(parser)),
+                        Some(Ok((mut grid, parser))) => {
+                            grid.set_accepts_stubs(self.lazy_images.load(Ordering::SeqCst));
+                            Feed::Screen(Box::new(grid), Box::new(parser))
+                        }
                         _ => {
                             eprintln!("wheelhouse: block {block}: a bad checkpoint");
                             return Read::Ended;
@@ -2681,7 +2768,36 @@ impl WorkspacePort for BlockPort {
     }
 }
 
+/// The most bytes of one image a fetch takes: the store's pixel cap at four
+/// bytes each, and the header.
+const IMAGE_BYTES_MAX: usize = 16 * 1024 * 1024 * 4 + 8;
+
+/// An image as `terminal.blob-read` serializes it: width and height as
+/// little-endian `u32`, then RGBA8 rows, an empty pixel all zero.
+fn decode_image(bytes: &[u8]) -> Result<(usize, usize, Vec<Option<u32>>), String> {
+    let head = bytes.get(..8).ok_or("no header")?;
+    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (w, h) = (word(0) as usize, word(4) as usize);
+    let pixels = w
+        .checked_mul(h)
+        .filter(|&n| n > 0 && n <= IMAGE_BYTES_MAX / 4);
+    let n = pixels.ok_or("a bad size")?;
+    let rgba = bytes.get(8..8 + n * 4).ok_or("the image is short")?;
+    let pixels = rgba
+        .chunks_exact(4)
+        .map(|p| {
+            (p[3] != 0).then(|| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+        })
+        .collect();
+    Ok((w, h, pixels))
+}
+
 impl BackendHandle for PaneWriter {
+    /// Fetches what the pane knows by shape only (C53 S2b).
+    fn want_images(&mut self, ids: &[u32]) {
+        self.0.fetch_images(ids);
+    }
+
     fn read_into(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
         Ok(0) // the block's output comes through the feed
     }
@@ -2764,6 +2880,23 @@ mod tests {
     #[test]
     fn the_gui_asks_for_both_archive_bits() {
         assert!(GUI.contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)));
+    }
+
+    fn image(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        [w.to_le_bytes().as_slice(), &h.to_le_bytes(), rgba].concat()
+    }
+
+    #[test]
+    fn a_blob_decodes_with_transparent_pixels_as_none() {
+        let bytes = image(2, 1, &[1, 2, 3, 255, 0, 0, 0, 0]);
+        assert_eq!(decode_image(&bytes), Ok((2, 1, vec![Some(0x010203), None])));
+    }
+
+    #[test]
+    fn a_short_or_empty_blob_is_refused() {
+        assert!(decode_image(&image(2, 1, &[0; 4])).is_err());
+        assert!(decode_image(&image(0, 1, &[])).is_err());
+        assert!(decode_image(&[1, 2]).is_err());
     }
 
     #[cfg(unix)]
