@@ -11209,7 +11209,6 @@ dependencies = [
  "rusty_font",
  "rusty_gpu",
  "rusty_gui",
- "rusty_json",
  "rusty_regx",
  "rusty_sha1",
  "rusty_term_core",
@@ -15598,7 +15597,9 @@ dependencies = [
 name = "wheelhouse"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "platform-windows",
+ "rusty_json",
  "rusty_mux_client",
  "rusty_mux_core",
  "rusty_mux_proto",

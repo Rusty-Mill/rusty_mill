@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use super::lel_tab::Call;
+use super::tab::Call;
 
 /// Longer than the client's own 30 s HTTP timeout, so the client normally
 /// reports first; past it the child is killed.
@@ -40,7 +40,7 @@ pub(crate) const NO_BOARD: &str = "No board set: add board_url under [lel] in th
 
 /// Where the board is and which client reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Board {
+pub struct Board {
     /// The board client program, a path or a name found on `PATH`.
     pub(crate) client: PathBuf,
     /// The board's origin, checked by the client before the token goes out.
@@ -65,7 +65,7 @@ impl Reply {
 
 impl Board {
     /// The board the config names, if it names one (`[lel]`).
-    pub(crate) fn from_config(cfg: &crate::config::Config) -> Option<Self> {
+    pub fn from_config(cfg: &rusty_term::config::Config) -> Option<Self> {
         Some(Self {
             url: cfg.lel_board_url.clone()?,
             client: cfg
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn the_config_names_the_board() {
-        let mut cfg = crate::config::Config::default();
+        let mut cfg = rusty_term::config::Config::default();
         assert_eq!(Board::from_config(&cfg), None);
         cfg.lel_board_url = Some("https://b".to_owned());
         assert_eq!(

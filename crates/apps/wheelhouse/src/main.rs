@@ -229,8 +229,13 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     }
     let attached = attach_with(&socket, block, start(args, &config)?)?;
     let events = attached.events;
+    let board = wheelhouse::lel::Board::from_config(&config);
+    let tab = move || -> Option<Box<dyn rusty_term::gui::ExternalTab>> {
+        Some(Box::new(wheelhouse::lel::LelHost::new(board.clone())?))
+    };
     rusty_term::gui::run_attached(
         &attached.source,
+        &tab,
         attached.first,
         attached.focus,
         &config,

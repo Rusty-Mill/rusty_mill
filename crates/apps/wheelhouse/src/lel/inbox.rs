@@ -3,8 +3,9 @@
 //! Pure view model over the slice 1 [`Row`]s, no UI and no I/O: the chip text
 //! (D22 pattern, D53, L3c) and the list rows with a keyboard selection that
 //! survives a refresh by id (D60). Acting on a row is slice 4.
+#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::lel::Row;
+use super::Row;
 
 /// The strip chip's text.
 pub(crate) fn chip(waiting: usize) -> String {
@@ -105,7 +106,7 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::lel::parse;
+    use crate::lel::parse;
 
     const FIXTURE: &str = include_str!("testdata/lel_inbox.json");
 
