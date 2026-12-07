@@ -3931,6 +3931,16 @@ fn named_layouts_are_saved_applied_and_deleted() {
     assert_eq!(shape_of(&socket, &home, &made), "cols30(_,_)");
     let gone = layout_ctl(&socket, &home, None, &["layout", "show", "nope"]);
     assert_ne!(gone.status.code(), Some(0));
+    // A chain of second children needs more room than the first block has.
+    let chain = "rows50(_,rows50(_,rows50(_,rows50(_,_))))";
+    std::fs::write(
+        home.join("rusty_mux").join("layouts.txt"),
+        format!("chain {chain}\n"),
+    )
+    .expect("write the library");
+    let made = layout_ok(&socket, &home, None, &["layout", "apply", "chain"]);
+    assert_eq!(shape_of(&socket, &home, &made), chain);
+    layout_ok(&socket, &home, None, &["layout", "delete", "chain"]);
     layout_ok(&socket, &home, None, &["layout", "delete", "wide"]);
     assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
 }

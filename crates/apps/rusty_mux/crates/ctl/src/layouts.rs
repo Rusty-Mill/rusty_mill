@@ -18,6 +18,8 @@ use crate::{Env, Exit, Failure, Session};
 const MAX_NAME: usize = 40;
 /// A new window's first block: the server resizes it when a client attaches.
 const FIRST: (u16, u16) = (80, 24);
+/// The most cells either way the first block may be given.
+const MAX_ROOM: u16 = 2000;
 /// The area a diagram is drawn in.
 const DIAGRAM: (u16, u16) = (40, 12);
 /// The file's name beside the saved hosts.
@@ -111,9 +113,18 @@ fn store(file: &Path, library: &Library) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(fail)?;
     }
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, library.text()).map_err(fail)?;
-    std::fs::rename(&tmp, file).map_err(fail)
+    // Its own temporary file, made fresh, so two writers never share one.
+    let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(library.text().as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _gone = std::fs::remove_file(&tmp);
+    }
+    written.map_err(fail)
 }
 
 /// The commands that need no server: `list`, `show` and `delete`.
@@ -213,11 +224,12 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             session: SessionId::from_uuid(session),
             name: name.to_owned(),
         })?)?;
-        let (cols, rows) = FIRST;
+        let (cols, rows) = room(&shape)?;
+        let size = Size::new(cols, rows).map_err(|e| Failure::Failed(e.to_string()))?;
         let first = created(ask(self, "create-block", &|req| Message::CreateBlock {
             req,
             window: WindowId::from_uuid(window),
-            size: Size::new(cols, rows).unwrap_or_else(|_| unreachable_size()),
+            size,
             launch: Launch::default(),
         })?)?;
         let mut blocks = vec![BlockId::from_uuid(first)];
@@ -276,9 +288,17 @@ fn created(reply: crate::Reply) -> Result<Uuid, Failure> {
     }
 }
 
-/// [`FIRST`] is not zero.
-fn unreachable_size() -> Size {
-    Size::new(1, 1).expect("1x1 is a size")
+/// The first block's size: [`FIRST`], or more where the shape's chains of
+/// second children need it; the server resizes it when a client attaches.
+fn room(shape: &Shape) -> Result<(u16, u16), Failure> {
+    let (cols, rows) = shape.room();
+    let fit = |need: u32, least: u16| {
+        let size = need.max(u32::from(least));
+        u16::try_from(size).ok().filter(|s| *s <= MAX_ROOM)
+    };
+    fit(cols, FIRST.0)
+        .zip(fit(rows, FIRST.1))
+        .ok_or_else(|| Failure::Failed("layout apply: the shape nests too deep to build".into()))
 }
 
 #[cfg(test)]

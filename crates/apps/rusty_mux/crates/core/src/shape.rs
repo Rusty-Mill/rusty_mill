@@ -63,6 +63,29 @@ impl Shape {
         }
     }
 
+    /// The columns and rows the first block needs for every split of
+    /// [`Self::steps`] to find room: a new pane takes half of the pane it is
+    /// split from and that pane keeps its recorded size, so each step down a
+    /// chain of second children needs twice the room.
+    pub fn room(&self) -> (u32, u32) {
+        let more = |own: u32, other: u32| own.max(other.saturating_mul(2).saturating_add(2));
+        match self {
+            Self::Pane => (2, 2),
+            Self::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let (a, b) = (first.room(), second.room());
+                match axis {
+                    Axis::Columns => (more(a.0, b.0), a.1.max(b.1)),
+                    Axis::Rows => (a.0.max(b.0), more(a.1, b.1)),
+                }
+            }
+        }
+    }
+
     /// The splits that build the shape from one pane, in an order each of
     /// which finds its pane already made.
     pub fn steps(&self) -> Vec<Step> {
@@ -286,6 +309,20 @@ mod tests {
             }
         );
         assert!(shape("_").steps().is_empty());
+    }
+
+    /// Halving a block as the model does leaves room for every split of a
+    /// chain of second children, at the size `room` names.
+    #[test]
+    fn room_is_enough_for_a_chain_of_second_children() {
+        let chain = shape("rows50(_,rows50(_,rows50(_,rows50(_,_))))");
+        let (_, rows) = chain.room();
+        let mut len = u16::try_from(rows).unwrap();
+        for _ in chain.steps() {
+            (_, len) = Share::HALF.lengths(len).expect("room to split");
+        }
+        assert_eq!(shape("_").room(), (2, 2));
+        assert!(rows > 24, "{rows}");
     }
 
     #[test]
