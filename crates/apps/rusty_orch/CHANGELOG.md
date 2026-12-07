@@ -6,7 +6,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 ## [Unreleased]
 
 ### Fixed
-- `rusty_orch builder run` sets the builder's model: `ANTHROPIC_MODEL` in `jail.json` is the `model` of the lens config's one `claude-cli` provider (D~lel:1412:builder-model). Without a login in the jail, the CLI has no account default, and its built-in default (`claude-sonnet-4-5-20250929`) got a 404 through the gateway on 2026-12-07. A config with no `claude-cli` provider, more than one, or one without `model` is refused before admission.
+- `rusty_orch builder run` sets the builder's model: the session's config dir gets a `settings.json` with `{"model": ...}`, which `claude-code-acp` reads when it picks the session model (it ignored `ANTHROPIC_MODEL` alone in the toy-1412c run), and `ANTHROPIC_MODEL` in `jail.json` is the `model` of the lens config's one `claude-cli` provider (D~lel:1412:builder-model). Without a login in the jail, the CLI has no account default, and its built-in default (`claude-sonnet-4-5-20250929`) got a 404 through the gateway on 2026-12-07. A config with no `claude-cli` provider, more than one, or one without `model` is refused before admission.
 
 ### Security
 - `lel-jail` without `jail.json` `net` now gives the agent no network at all (Let Em Loose #1412 S4, D322 item 6): the init always enters its own network namespace, with only an up loopback that leads nowhere. Before, no `net` meant the host's network (v0 egress, D107). `orch-jail`: `net::isolate`, which `net::enter` now starts with.

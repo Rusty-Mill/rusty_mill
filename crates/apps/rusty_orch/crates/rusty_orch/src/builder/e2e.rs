@@ -46,7 +46,9 @@ def probe():
     except OSError as e:
         out["write_outside"] = "refused: %s" % e
     cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
-    out["config_empty"] = os.listdir(cfg) == []
+    out["config_files"] = sorted(os.listdir(cfg))
+    try: out["settings_model"] = json.load(open(os.path.join(cfg, "settings.json"))).get("model", "")
+    except (OSError, ValueError) as e: out["settings_model"] = "unreadable: %s" % e
     try:
         os.makedirs(os.path.join(cfg, "debug"), exist_ok=True)
         open(os.path.join(cfg, "debug", "s1.txt"), "a").write("log\n"); out["config_write"] = "allowed"
@@ -574,7 +576,12 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     // D251: the CLI's own config dir is writable and starts empty; no
     // login anywhere in the jail (D362 item 6).
     assert_eq!(probe["config_write"], Value::from("allowed"));
-    assert_eq!(probe["config_empty"], Value::Bool(true));
+    assert_eq!(
+        probe["config_files"],
+        Value::Array(vec![Value::from("settings.json")]),
+        "no login, only the model setting (D362 item 6)"
+    );
+    assert_eq!(probe["settings_model"], Value::from("opus"), "{probe:?}");
     assert_eq!(probe["api_key_env"], Value::Bool(false));
     assert_eq!(
         probe["model"],

@@ -27,7 +27,7 @@ use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
 use rusty_bbp::ArtId;
-use rusty_json::Value;
+use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
@@ -472,6 +472,7 @@ impl Ports for Live<'_> {
             .model
             .clone()
             .ok_or("no builder model: the launch needs one (D~lel:1412:builder-model)")?;
+        write_settings(&config, &model)?;
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
@@ -779,6 +780,25 @@ pub fn builder_model(config: &LensConfig) -> Result<String, String> {
 /// The jail's loopback port that leads to the gateway: the gateway's own
 /// port, so the URL reads the same inside and out (D322 item 1).
 pub const GATEWAY_PORT: u16 = 18412;
+
+/// The CLI's settings file in the session's config dir.
+pub const SETTINGS: &str = "settings.json";
+
+/// Write `{"model": model}` as the session's [`SETTINGS`]. `claude-code-acp`
+/// picks the session's model from its settings, not from [`MODEL_VAR`]: with
+/// only the variable it chose its own first model, which 404'd through the
+/// gateway (toy-1412c, 2026-12-07).
+///
+/// # Errors
+///
+/// When the file can't be written.
+pub fn write_settings(config: &Path, model: &str) -> Result<(), String> {
+    let mut m = Map::new();
+    m.insert("model".into(), Value::from(model));
+    let path = config.join(SETTINGS);
+    std::fs::write(&path, Value::Object(m).to_json_string())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
 
 /// The session's writable Claude config dir, `<run>/claude` (D251): empty,
 /// for the CLI's debug log and session state. It holds no login: the CLI
@@ -1489,6 +1509,20 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
         assert!(claude_config(&run).is_err(), "never reuses a dir");
         drop(config);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_settings_name_the_builder_model() {
+        let root =
+            std::env::temp_dir().join(format!("orch-claude-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        write_settings(&root, "opus").expect("writes");
+        let text = std::fs::read_to_string(root.join(SETTINGS)).expect("read");
+        let v = Value::parse(&text).expect("json");
+        assert_eq!(v.get("model").and_then(Value::as_str), Some("opus"));
+        assert!(write_settings(&root.join("missing"), "opus").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
