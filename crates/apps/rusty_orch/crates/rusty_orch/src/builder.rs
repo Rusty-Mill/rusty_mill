@@ -29,6 +29,9 @@ pub mod live;
 #[cfg(target_os = "linux")]
 pub mod token;
 
+/// `<state>/tokens`: session tokens and orch's revoked list, not the store.
+pub const TOKENS_DIR: &str = "tokens";
+
 /// The builder's BBP seat and mux `agent` (#1571 §2).
 pub const AGENT: &str = "claude-builder";
 /// The ACP adapter the jail execs, from the `claude-builder` profile.
@@ -40,7 +43,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 
 pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port>\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]...\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. Linux only.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
-pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory (no store yet) prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
+pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory, or one holding only `tokens/` (no store yet), prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
 
 /// What `builder sessions` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,14 +266,26 @@ pub fn sessions(o: &SessionsOptions) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     orch_lens::LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    let mut entries = std::fs::read_dir(&o.state)
+    let entries = std::fs::read_dir(&o.state)
         .map_err(|e| format!("{} is not a readable directory: {e}", o.state.display()))?;
     let board = crate::lens::run::board(&o.dir, &o.task)?;
-    if entries.next().is_none() {
+    // `tokens/` is the session tokens' and the gateway's revoked list (D362
+    // item 9), there before any store. An unreadable entry counts as a store.
+    let has_store = entries
+        .into_iter()
+        .any(|e| e.map_or(true, |e| !is_tokens_dir(&e)));
+    if !has_store {
         return Ok(String::new()); // no store yet: known empty
     }
     let rows = read_waiting(&o.state, &board, LOCK_WAIT)?;
     Ok(session_lines(rows, o.claim))
+}
+
+/// Whether `entry` is the `tokens/` directory itself: a real directory, not
+/// a file or a symlink by that name (`DirEntry::file_type` does not follow
+/// links). Anything else by that name counts as a store entry.
+fn is_tokens_dir(entry: &std::fs::DirEntry) -> bool {
+    entry.file_name() == TOKENS_DIR && entry.file_type().is_ok_and(|t| t.is_dir())
 }
 
 /// [`Store::read_builder_sessions`], waiting up to `wait` while another
