@@ -105,3 +105,20 @@ fn facts_reject_missing_files_and_escaping_paths() {
     assert!(Facts::parse(LENS, r#"{"x":{"knowledge":["../etc/passwd"]}}"#, size).is_err());
     assert!(Facts::parse(LENS, r#"{"x":{"other":[]}}"#, size).is_err());
 }
+
+#[test]
+fn a_path_in_both_sections_counts_twice() {
+    let f = Facts::parse(
+        LENS,
+        r#"{"x":{"knowledge":["standards/rust.md"],"standards":["standards/rust.md"]}}"#,
+        size,
+    )
+    .expect("facts");
+    // 2000 bytes, once per section: 4000 needs more than 3000.
+    let m = manifest(
+        r#"{"version":1,"budget":{"prompt_bytes":3000,"file_bytes":2000},"lenses":[{"id":"architect","domains":["x"]}]}"#,
+    );
+    let r = check(&m, Some(&f));
+    assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
+    assert!(r.errors[0].contains("4000"));
+}

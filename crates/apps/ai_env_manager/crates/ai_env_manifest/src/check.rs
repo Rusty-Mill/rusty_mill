@@ -56,11 +56,14 @@ fn names(m: &Manifest, f: &Facts, r: &mut Report) {
 /// domain, sum to at most `prompt_bytes`.
 fn worst_case(m: &Manifest, f: &Facts, r: &mut Report) {
     for l in &m.lenses {
-        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        // The composer keeps knowledge and standards apart, so a path listed
+        // in both counts twice: dedupe within a section only.
+        let mut seen: BTreeMap<(bool, &str), usize> = BTreeMap::new();
         for p in l.domains.iter().filter_map(|d| f.domains.get(d)) {
-            for file in p.knowledge.iter().chain(&p.standards) {
-                if file.bytes <= m.budget.file_bytes {
-                    seen.insert(&file.path, file.bytes);
+            let sections = [(false, &p.knowledge), (true, &p.standards)];
+            for (standard, files) in sections {
+                for file in files.iter().filter(|f| f.bytes <= m.budget.file_bytes) {
+                    seen.insert((standard, &file.path), file.bytes);
                 }
             }
         }

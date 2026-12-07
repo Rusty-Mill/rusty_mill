@@ -568,3 +568,20 @@ fn manifest_check_without_factory_checks_shape_only_and_reports_bad_json() {
     let (r, _, _) = run_full("manifest check /nonexistent/m.json", &t.home());
     assert!(r.is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn manifest_check_refuses_a_symlinked_catalog_file_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let real = t.0.join("elsewhere.md");
+    fs::write(&real, "x").unwrap();
+    fs::remove_file(f.join("knowledge/rust.md")).unwrap();
+    std::os::unix::fs::symlink(&real, f.join("knowledge/rust.md")).unwrap();
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, _, err) = run_full(&l, &t.home());
+    assert!(r.is_err(), "{err}");
+}

@@ -111,7 +111,8 @@ fn files(
                     "{what}: {path:?} must be a relative path inside the catalog"
                 ));
             }
-            let bytes = size_of(path).ok_or_else(|| format!("{what}: {path:?} is missing"))?;
+            let bytes = size_of(path)
+                .ok_or_else(|| format!("{what}: {path:?} is missing or not a plain file"))?;
             Ok(FileFact {
                 path: path.to_owned(),
                 bytes,

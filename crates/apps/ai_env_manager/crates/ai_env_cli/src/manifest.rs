@@ -49,13 +49,7 @@ pub(crate) fn manifest(
 fn facts(factory: &Path) -> Result<Facts, Error> {
     let lens = read(&factory.join(LENS), MAX_BYTES)?;
     let map = read(&factory.join(MAP), MAX_BYTES)?;
-    Facts::parse(&lens, &map, |rel| {
-        fs::metadata(factory.join(rel))
-            .ok()
-            .filter(|m| m.is_file())
-            .and_then(|m| usize::try_from(m.len()).ok())
-    })
-    .map_err(|e| {
+    Facts::parse(&lens, &map, |rel| plain_size(factory, rel)).map_err(|e| {
         Error::from(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("{}: {e}", factory.display()),
@@ -84,4 +78,19 @@ fn with_path(path: &Path, e: std::io::Error) -> Error {
         e.kind(),
         format!("{}: {e}", path.display()),
     ))
+}
+
+/// The size of `root/rel` when it is a regular file reached without a symlink
+/// anywhere below `root`: the runtime catalog's confinement rule, so a
+/// checkout that passes here cannot fail `Catalog::open` on a link.
+fn plain_size(root: &Path, rel: &str) -> Option<usize> {
+    let mut path = root.to_path_buf();
+    for part in Path::new(rel).components() {
+        path.push(part);
+        if fs::symlink_metadata(&path).ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
+    usize::try_from(meta.len()).ok()
 }
