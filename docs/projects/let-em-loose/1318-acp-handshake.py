@@ -1,13 +1,19 @@
 #!/usr/bin/python3 -I
-"""#1318 toy run, step 3: a no-cost check that `claude-code-acp` starts under
+"""#1318 toy run, step 3: a no-cost check that `claude-agent-acp` starts under
 `lel-jail` with the builder's read and write roots and answers `initialize`
 and `session/new`. It never sends `session/prompt`, so no model is asked.
 
 Run inside a delegated user scope (1318-toy-run.sh does it):
   systemd-run --user --scope -p Delegate=yes python3 -I 1318-acp-handshake.py \
-      LEL_JAIL WORKDIR [READ_ROOT]...
-First, in the same jail, it checks that the API's host resolves
-(`lel:1318:jail-reads-resolver-config`; a lookup, no request). It makes a child
+      LEL_JAIL GATEWAY MODEL WORKDIR [READ_ROOT]...
+GATEWAY is the gateway's literal ip:port, as orch's `--gateway` (#1412 S4).
+MODEL is the config's claude-cli model; the session's settings.json names it, as
+orch writes it, and `session/new` must report it as the current model.
+First, in the same jail, it runs a login shell (D351 item 3: `/etc/profile`
+needs `/dev/null`) and checks the jail's network (D322 item 6): a literal
+outside address is unreachable, and the in-jail gateway port answers an
+unauthenticated POST with 401, refused before the login is used, so no model
+is asked. It makes a child
 cgroup below its own with orch's 16 GiB `memory.max` (D274), a
 scratch worktree in WORKDIR and a jail.json shaped like orch's (`builder/live.rs`
 `jail_file`). It passes only if the agent is still up, with no abort on stderr,
@@ -35,7 +41,8 @@ def own_cgroup() -> str:
 
 MEMORY_MAX = 16 << 30  # the builder's real memory cap, its cgroup's memory.max (D274)
 ADDRESS_SPACE = 1 << 40  # RLIMIT_AS backstop only: V8 reserves far more than it uses (D274)
-API_HOST = "api.anthropic.com"  # the host the Claude CLI calls; only looked up, never contacted
+GATEWAY_PORT = 18412  # the in-jail listener, orch's `builder/live.rs` GATEWAY_PORT
+OUTSIDE = "1.1.1.1"  # a literal outside address the jail must not reach
 CLEAN_WAIT = 5  # seconds the agent must stay up, quiet, after session/new
 MEMFIX = ("as root, write /etc/systemd/system/user@.service.d/delegate.conf with [Service] and "
           "Delegate=cpu cpuset io memory pids, run systemctl daemon-reload, then log out and in")
@@ -73,31 +80,31 @@ def remove_cgroup(cgroup: str) -> None:
             time.sleep(0.1)
 
 
-def resolver_root(read: list) -> list:
-    """The resolver config's directory when no read root covers its real path, as
-    orch adds it (`builder/live.rs` `resolver_root`,
-    `lel:1318:jail-reads-resolver-config`). On Fedora it is
-    /run/systemd/resolve; without it the CLI can't resolve the API
-    (EAI_AGAIN)."""
-    if not os.path.exists("/etc/resolv.conf"):
-        return []
-    real = os.path.realpath("/etc/resolv.conf")
-    if any(real == r or real.startswith(r.rstrip("/") + "/") for r in read):
-        return []
-    return [os.path.dirname(real)]
+NET_CHECK = (
+    "const http=require('http'),net=require('net');"
+    f"const out=net.connect({{host:'{OUTSIDE}',port:443,timeout:5000}});"
+    "out.on('connect',()=>{console.error('outside: connected');process.exit(1)});"
+    "out.on('timeout',()=>{console.error('outside: no answer');process.exit(1)});"
+    "out.on('error',e=>{console.error('outside: '+e.code);"
+    "const r=http.request(process.env.ANTHROPIC_BASE_URL+'/v1/messages',"
+    "{method:'POST',headers:{'content-type':'application/json'}},"
+    "res=>{console.error('gateway: '+res.statusCode);process.exit(res.statusCode===401?0:1)});"
+    "r.on('error',e=>{console.error('gateway: '+e.code);process.exit(1)});r.end('{}')})"
+)
 
 
-def dns_check(jail: str, work: str, own: str, wt: str, cfg: str, extra: list) -> None:
-    """`lel:1318:jail-reads-resolver-config`: inside the builder's jail, resolve the
-    API's host with node's `dns.lookup` (getaddrinfo, as the CLI does). No
-    request is sent, so it is free."""
-    status, spec_path, err_path = (os.path.join(work, n) for n in ("dns-status", "dns.json", "dns-stderr"))
+def net_check(jail: str, gateway: str, work: str, own: str, wt: str, dirs: tuple, extra: list) -> None:
+    """D351 item 3: a login shell runs inside the builder's jail. Then D322 item 6
+    and #1412 S4, inside the same jail: an outside address is
+    unreachable (refused, not timed out), and the gateway port answers 401 to a
+    request without a token. The gateway refuses it before using the login, so it
+    is free."""
+    status, spec_path, err_path = (os.path.join(work, n) for n in ("net-status", "net.json", "net-stderr"))
     open(status, "w").close()
-    cgroup = capped_cgroup(own, "dns-check")
-    lookup = (f"require('dns').lookup('{API_HOST}',(e,a)=>"
-              "{console.error(e?'lookup failed: '+e.code:'resolved: '+a);process.exit(e?1:0)})")
-    spec = jail_spec(cgroup, status, wt, cfg, extra)
-    spec["args"] = ["-c", f'exec node -e "{lookup}"']
+    cgroup = capped_cgroup(own, "net-check")
+    spec = jail_spec(cgroup, status, gateway, wt, dirs, extra)
+    spec["args"] = ["-c", 'sh -lc "echo ok >/dev/null" || { echo "login shell failed" >&2; exit 97; }; '
+                    'exec node -e "$0"', NET_CHECK]
     with open(spec_path, "w") as f:
         json.dump(spec, f)
     null = os.open(os.devnull, os.O_RDONLY)
@@ -117,35 +124,46 @@ def dns_check(jail: str, work: str, own: str, wt: str, cfg: str, extra: list) ->
             f.write("1")
         remove_cgroup(cgroup)
     err = open(err_path, "rb").read().decode(errors="replace").strip()
-    print("dns:", err[-500:] or "(no output)")
+    print("net:", err[-500:] or "(no output)")
     if code != 0:
-        raise SystemExit(f"STOP: {API_HOST} does not resolve inside the jail (exit {code})")
+        raise SystemExit(f"STOP: the jail's shell or network check failed (exit {code}): want a "
+                         f"working login shell, outside unreachable and gateway 401")
 
 
-def claude_config(work: str) -> str:
-    """The session's own CLAUDE_CONFIG_DIR, as orch makes it (`builder/live.rs`
-    `claude_config`): one symlink to the read-only login, nothing copied."""
-    login = os.path.join(os.environ["HOME"], ".claude", ".credentials.json")
-    if not os.path.isfile(login):
-        raise SystemExit(f"STOP: {login}: no Claude login to read (log in with `claude` first)")
-    cfg = os.path.join(work, "claude")
+def session_dirs(work: str, model: str) -> tuple:
+    """The session's own CLAUDE_CONFIG_DIR and TMPDIR, as orch makes them
+    (`builder/live.rs` `claude_config`, `write_settings`, `session_tmp`): no
+    login, only the model setting, and an empty temp dir (D351 item 2)."""
+    cfg, tmp = os.path.join(work, "claude"), os.path.join(work, "tmp")
     os.mkdir(cfg, 0o700)
-    os.symlink(login, os.path.join(cfg, ".credentials.json"))
-    return cfg
+    os.mkdir(tmp, 0o700)
+    with open(os.path.join(cfg, "settings.json"), "w") as f:
+        json.dump({"model": model}, f)
+    return cfg, tmp
 
 
-def jail_spec(cgroup: str, status: str, wt: str, cfg: str, extra: list) -> dict:
-    home = os.environ["HOME"]
-    read = [p for p in SYSTEM if os.path.exists(p)] + [os.path.join(home, ".claude")] + extra
-    read += resolver_root(read)
+def remove_dirs(dirs: tuple) -> None:
+    """D251, D351: the CLI's state and temp files go with the session."""
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def jail_spec(cgroup: str, status: str, gateway: str, wt: str, dirs: tuple, extra: list) -> dict:
+    """A jail.json shaped like orch's (`builder/live.rs` `jail_file`), without a
+    token: the handshake never asks the model."""
+    read = [p for p in SYSTEM if os.path.exists(p)] + extra
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "TERM") if k in os.environ}
+    cfg, tmp = dirs
     env["CLAUDE_CONFIG_DIR"] = cfg
+    env["TMPDIR"] = tmp
+    env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{GATEWAY_PORT}"
     return {
-        "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg],
+        "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg, tmp],
         "limits": {"cpu_secs": 600, "memory_bytes": ADDRESS_SPACE, "file_bytes": 4 << 30,
                    "open_files": 4096, "processes": 512},
-        "env": env, "token": None, "program": "/bin/sh",
-        "args": ["-c", "exec claude-code-acp <&4 >&4 4>&-"],
+        "env": env, "token": None, "net": {"gateway": gateway, "listen": GATEWAY_PORT},
+        "program": "/bin/sh",
+        "args": ["-c", "exec claude-agent-acp <&4 >&4 4>&-"],
     }
 
 
@@ -177,21 +195,21 @@ def call(sock: socket.socket, mid: int, method: str, params: dict, buf: bytearra
 
 
 def main() -> None:
-    jail, work, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
+    jail, gateway, model, work, extra = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
     wt, status, spec_path, err_path = (os.path.join(work, n) for n in ("wt", "status", "jail.json", "stderr"))
     os.makedirs(wt, exist_ok=True)
     own = own_cgroup()
     delegate_memory(own)
-    cfg = claude_config(work)
+    dirs = session_dirs(work, model)
     try:
-        dns_check(jail, work, own, wt, cfg, extra)
+        net_check(jail, gateway, work, own, wt, dirs, extra)
     except BaseException:
-        shutil.rmtree(cfg, ignore_errors=True)
+        remove_dirs(dirs)
         raise
     cgroup = capped_cgroup(own, "acp-check")
     open(status, "w").close()
     with open(spec_path, "w") as f:
-        json.dump(jail_spec(cgroup, status, wt, cfg, extra), f)
+        json.dump(jail_spec(cgroup, status, gateway, wt, dirs, extra), f)
     ours, theirs = socket.socketpair()
     # High copies first, so placing them at 3 and 4 can't clobber either.
     slot = os.dup2(os.open(os.devnull, os.O_RDONLY), 40)  # stands in for the slot lock
@@ -218,6 +236,14 @@ def main() -> None:
         if not new.get("sessionId"):
             raise SystemExit("STOP: session/new answered no sessionId")
         print("session/new: sessionId", new["sessionId"])
+        # The 2026-12-07 runs: the adapter ignored ANTHROPIC_MODEL and chose its own
+        # first model, which 404'd. The session must start on the configured one.
+        # claude-agent-acp 0.115.0 reports it as the `model` config option's currentValue.
+        option = next((o for o in new.get("configOptions") or [] if o.get("id") == "model"), {})
+        current = option.get("currentValue") or ""
+        print("session/new: model currentValue", current or "(none reported)")
+        if model not in current:
+            raise SystemExit(f"STOP: the session's model is {current or 'unreported'!r}, not {model!r}")
         # A clean pass: the agent is still up and its stderr has no abort (the 2026-11-30
         # pass answered both calls, then V8 aborted on wasm in the background).
         time.sleep(CLEAN_WAIT)
@@ -241,9 +267,7 @@ def main() -> None:
         if jail_status:
             print("jail status:", jail_status)
         remove_cgroup(cgroup)
-        # D251: the CLI's state goes with the session; rmtree unlinks the
-        # login symlink and never follows it.
-        shutil.rmtree(cfg, ignore_errors=True)
+        remove_dirs(dirs)
 
 
 if __name__ == "__main__":

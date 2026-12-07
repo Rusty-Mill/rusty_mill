@@ -73,7 +73,7 @@ const LIGHT: Pack = Pack {
 /// A surface and the text on it are used as a pair; see the field docs for
 /// which pairs hold [`TEXT_MIN`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Chrome {
+pub struct Chrome {
     /// Tab strip band.
     pub frame: u32,
     /// Active tab, overlay pages.
@@ -112,7 +112,7 @@ pub(crate) struct Chrome {
 impl Chrome {
     /// Resolve the chrome colours for `theme`: the light pack for a light
     /// background, the dark pack otherwise.
-    pub(crate) fn from_theme(theme: &Theme) -> Self {
+    pub fn from_theme(theme: &Theme) -> Self {
         let pack = if is_light(theme.bg) { LIGHT } else { DARK };
         let (accent, on_accent) = accent_for(theme.cursor, &pack);
         Self {

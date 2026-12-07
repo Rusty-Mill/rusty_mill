@@ -5,13 +5,13 @@
 
 use std::any::Any;
 
-use super::chrome::Chrome;
-use super::lel_feed::{Board, NO_BOARD, Reply};
-use super::lel_tab::{Call, Key, Tab};
-use super::lel_view::{Painted, paint};
-use super::paint::Pixmap;
-use super::tab::{ExternalTab, Poster, TabKey};
-use super::text::UiText;
+use super::feed::{Board, NO_BOARD, Reply};
+use super::tab::{Call, Key, Tab};
+use super::view::{Painted, paint};
+use rusty_term::gui::Chrome;
+use rusty_term::gui::Pixmap;
+use rusty_term::gui::UiText;
+use rusty_term::gui::{ExternalTab, Poster, TabKey};
 
 /// The strip above the view and the view's inset from it and the sides (D47).
 const STRIP_H: f32 = 52.0;
@@ -151,7 +151,7 @@ impl LelUi {
 /// The tab as the window hosts it: the controller and painting
 /// ([`LelUi`]) plus the board its calls go to, each run on a worker thread
 /// whose reply comes back as an [`ExternalTab::event`] payload.
-pub(crate) struct LelHost {
+pub struct LelHost {
     ui: LelUi,
     board: Option<Board>,
 }
@@ -159,7 +159,7 @@ pub(crate) struct LelHost {
 impl LelHost {
     /// A closed tab for `board` (`None`: every call fails with
     /// [`NO_BOARD`]); `None` if the interface font is broken.
-    pub(crate) fn new(board: Option<Board>) -> Option<Self> {
+    pub fn new(board: Option<Board>) -> Option<Self> {
         Some(Self {
             ui: LelUi::new()?,
             board,
@@ -230,7 +230,7 @@ impl ExternalTab for LelHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::Theme;
+    use rusty_term::core::Theme;
 
     fn chrome() -> Chrome {
         Chrome::from_theme(&Theme::default())
@@ -316,5 +316,41 @@ mod tests {
         let stale = Reply::failed("stale_rev: moved on");
         let again = ui.reply(act.seq, stale).expect("re-read");
         assert_eq!(again.call, Call::Inbox);
+    }
+
+    /// Writes dark and light PPMs of the open tab's page to `$LEL_SHOTS` for a
+    /// look by eye: `LEL_SHOTS=/tmp/x cargo test -p wheelhouse lel_shots -- --ignored`.
+    #[test]
+    #[ignore = "writes files for a look by eye"]
+    fn lel_shots() {
+        let dir = std::env::var("LEL_SHOTS").expect("LEL_SHOTS");
+        let light = Theme {
+            fg: 0x0022_2222,
+            bg: 0x00FA_F8F3,
+            ..Theme::default()
+        };
+        for (name, theme) in [("dark", Theme::default()), ("light", light)] {
+            let (w, h) = (1400usize, 900usize);
+            let chrome = Chrome::from_theme(&theme);
+            let mut ui = LelUi::new().expect("font");
+            let ask = ui.open().expect("read");
+            ui.reply(ask.seq, ok(INBOX));
+            ui.repaint(chrome, 1.0, (w as f32, h as f32));
+            let (view, at) = ui.painted().expect("painted");
+            let mut win = vec![chrome.base; w * h];
+            for y in 0..view.height {
+                for x in 0..view.width {
+                    let px = view.pixels()[y * view.width + x];
+                    if px != 0 {
+                        win[(y + at.1) * w + x + at.0] = px & 0x00FF_FFFF;
+                    }
+                }
+            }
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for p in win {
+                ppm.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+            }
+            std::fs::write(format!("{dir}/lel-{name}.ppm"), ppm).expect("write");
+        }
     }
 }

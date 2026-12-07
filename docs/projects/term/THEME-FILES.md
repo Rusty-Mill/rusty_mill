@@ -33,3 +33,7 @@ Code: `crates/libs/ui/rusty_term/src/config/theme_file.rs`; `Config::theme_faile
 
 Code: `crates/libs/ui/rusty_term/src/config/theme_import.rs` (`parse`, `to_toml`, `write_theme`, `import_file`); the T5b picker is meant to call the same functions.
 
+## Settings rows (T5b)
+
+The settings page lists the built-in presets and every valid file in `themes/` under Color theme, then `auto`. `Dark theme` and `Light theme` set `theme_dark` and `theme_light`; they are available only while Color theme is `auto` (handoff D513). Files that fail to load are left out of the list.
+

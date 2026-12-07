@@ -11,6 +11,13 @@ One entry per merged PR against `main`, newest first. No version tags yet.
   and `/dev/urandom`, and nothing else from `/dev`. Each builder session
   gets its own temp dir as `TMPDIR`, removed when the session ends.
 
+## Builder sessions report their tokens
+**2026-12-07**
+
+- Builders now run `claude-agent-acp` (install `@agentclientprotocol/claude-agent-acp`
+  on the host), which reports usage, so session rows show real token counts.
+  Input counts include cached input.
+
 ## Builders ask for the configured model
 **2026-12-07**
 
