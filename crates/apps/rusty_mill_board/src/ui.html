@@ -331,7 +331,8 @@ dialog h2{margin:0;font-size:18px}
 #settings label{display:inline-flex;align-items:center;gap:8px}
 #settings>.sheet>.pane>div>button,#settings .row>button:last-child{font-weight:600}
 @media (max-width:760px){#settings .sheet{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}#settings .tabs{flex-direction:row;flex-wrap:wrap}#settings .pane{padding:20px}}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:5px;display:none;box-shadow:0 12px 30px -10px rgb(0 0 0 / .4);border-left:0;max-width:min(640px,92vw)}
+#toast{position:fixed;inset:auto auto 18px 50%;margin:0;border:0;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:5px;display:none;box-shadow:0 12px 30px -10px rgb(0 0 0 / .4);border-left:0;max-width:min(640px,92vw)}
+#toast:popover-open{display:block}
 #toast::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red-fill);margin-right:9px}
 @media (max-width:760px){
   header.top{padding:8px 10px}.quick{margin-left:0;width:100%}.top #title{flex:1;width:auto}
@@ -389,7 +390,7 @@ dialog h2{margin:0;font-size:18px}
   <input id="signin-token" type="password" placeholder="board token" autocomplete="current-password" aria-label="board token" required>
   <button class="primary">Sign in</button>
 </form></dialog>
-<div id="toast" role="alert"></div>
+<div id="toast" role="alert" popover="manual"></div>
 <script>
 /*STRETCHTEXT*/
 </script>
@@ -538,7 +539,20 @@ async function api(op,args={}){
 }
 /* A per-model token fixes who you are: send nothing, so a role renamed under you never disagrees. */
 const who=()=>$("actor").disabled?{}:{actor:$("actor").value.trim(),role:$("role").value};
-function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",3500)}
+/* The toast is shown inside the topmost open modal dialog when there is one (outside it the page is inert:
+   the message would sit under the backdrop, unseen and never announced), else in the page. It is a manual
+   popover, so it is drawn in the top layer, above the dialog's own content. A dialog that closes or redraws
+   its contents takes the toast with it, so it is put back while it is still due on screen. */
+const TOAST=$("toast");
+function placeToast(){
+  const host=[...document.querySelectorAll("dialog[open]")].pop()||document.body;
+  if(TOAST.parentElement!==host)host.append(TOAST);
+  if(TOAST.showPopover){if(TOAST.matches(":popover-open"))TOAST.hidePopover();TOAST.showPopover()}else TOAST.style.display="block";
+}
+function hideToast(){toast.live=false;if(!TOAST.hidePopover)TOAST.style.display="none";else if(TOAST.matches(":popover-open"))TOAST.hidePopover()}
+function toast(m){TOAST.textContent=m;clearTimeout(toast.h);toast.live=true;placeToast();toast.h=setTimeout(hideToast,3500)}
+document.addEventListener("close",e=>{if(toast.live&&e.target.contains?.(TOAST))placeToast()},true);
+new MutationObserver(()=>{if(toast.live&&!TOAST.isConnected)placeToast()}).observe(document.body,{childList:true,subtree:true});
 // Run a write as the current actor, then re-read the board. Resolves to the reply, or null after showing the error.
 async function act(op,args,failed,done){
   try{const r=await api(op,{...who(),...args});done?.(r);await refresh();return r}
@@ -618,7 +632,8 @@ function ticket(k){
     d.append(r);
   }
   d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
-  d.dataset.id=k.id;d.tabIndex=0;d.onclick=()=>show(k.id);
+  // tabIndex -1, not 0: focus can return here when the dialog closes, without a Tab stop that Enter does nothing on.
+  d.dataset.id=k.id;d.tabIndex=-1;d.onclick=()=>show(k.id);
   return d;
 }
 
