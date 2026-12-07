@@ -264,10 +264,10 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_mill_board | rusty_mill_board | Mill Board: a capability-gated kanban board for humans and agents, served over MCP and a live web UI. |
 | apps | rusty_mill_board | rusty_mill_runner | Optional runner for Mill Board: works cards through stages by running a configured agent command per column, sandboxed in a git worktree. |
 | apps | rusty_multimodal_db | rusty_multimodal_db | The multimodal_db server, clients and domain adapters over rusty_multimodal_db_engine |
+| apps | rusty_mux | rusty_mux_block | rusty_mux block SDK: the control-channel frames of a block plugin, a blocking serve loop for plugin authors, and the host that runs one. std only. |
 | apps | rusty_mux | rusty_mux_client | rusty_mux's attach protocol for clients: connecting, the handshake, takeover and reading a window's layout, and the SSH forward. Shared by the terminal and GUI clients and rusty-mux-ctl; links no server. |
 | apps | rusty_mux | rusty_mux_core | rusty_mux's pure domain model: sessions, windows, blocks, clients, input leases and events. No I/O. |
 | apps | rusty_mux | rusty_mux_ctl | rusty-mux-ctl: scriptable rusty_mux client generated from the request catalog, with --json output and stable exit codes. |
-| apps | rusty_mux | rusty_mux_gui | GUI client for rusty_mux: shows a server window's split layout of blocks in rusty_term's native window. |
 | apps | rusty_mux | rusty_mux_mcp | rusty-mux-mcp: the rusty_mux request catalog as MCP tools over stdio, each call run as rusty-mux-ctl would run it. |
 | apps | rusty_mux | rusty_mux_proto | rusty_mux's wire protocol: length-prefixed frames of tagged varint fields, with feature bits. No I/O. |
 | apps | rusty_mux | rusty_mux_script | rusty_mux actions and key bindings: named chains of catalog requests read from a JSON config, checked against the catalog. No I/O. |
@@ -275,6 +275,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_mux | rusty_mux_status | rusty_mux program status: parses OSC 7501 (Program Status Protocol) reports and keeps a block's records. No I/O. |
 | apps | rusty_mux | rusty_mux_transport | rusty_mux's UDP transport: sealed datagrams carrying reliable ordered streams, with roaming. No I/O. |
 | apps | rusty_mux | rusty_mux_tui | Terminal client for rusty_mux: shows a block's window on the local terminal over a Unix socket, drawing its split layout. |
+| apps | rusty_mux | rusty_mux_web | rusty_mux's web client core (C15 W1): decodes a block's checkpoint and output frames into a cell buffer; built for wasm32 with a plain C ABI, no wasm-bindgen. |
 | apps | rusty_orch | orch-bbp | TaskHost adapter over the existing BBP CLI and moderator |
 | apps | rusty_orch | orch-claude | Orchestrator adapter: Agent::Claude over the Claude Code CLI, read-only tools, prompt on stdin, one schema-constrained JSON object out. |
 | apps | rusty_orch | orch-cli | Shared CLI-adapter core for rusty_orch: process seam with a hard deadline, the JSON reply protocol, and prompt rendering. |
@@ -320,6 +321,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_yirp | sessionmgr-protocol | Wire types shared by the sessionmgr daemon, its workers, and its clients. Serde only, no I/O. |
 | apps | rusty_yirp | sessionmgr-pty | PTY adapter for sessionmgr: hosts a session's process on a real terminal (ConPTY or our own console host on Windows) via rustils' platform Pty capability. |
 | apps | rusty_yirp | sessionmgr-tui | The sessionmgr TUI: a grid of session panes over the daemon's public socket. Depends on sessionmgr-protocol only -- never sessionmgr-proc or sessionmgr-agents -- so a UI that cannot name a process type cannot accidentally spawn one. |
+| apps | wheelhouse | wheelhouse | GUI client for rusty_mux: shows a server window's split layout of blocks in rusty_term's native window. |
 | tools | lel_e2e | lel_e2e | Let Em Loose end-to-end tests through the real gateway: orch-minted tokens (#1382 slice 4), including from a jailed agent whose only network is the gateway, and tool agents posting to BBP (#1417). Test-only; depends on both sides so neither imports the other (D102). |
 | tools | lel_treegen | lel_treegen | Seeded synthetic dedup test tree for Let Em Loose #1319: pure plan, manifest and digest |
 | tools | rusty_baseline | rusty_baseline | Per-product baseline: binary size, dependency closure, clean and incremental build, startup, idle and peak RSS |

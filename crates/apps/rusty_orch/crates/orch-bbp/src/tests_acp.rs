@@ -529,3 +529,44 @@ fn line_separators_and_zero_width_characters_are_escaped() {
         "ls\\u{2028}[stop]\\u{2029}x\\u{200b}\\u{2060}\\u{feff}"
     );
 }
+
+#[test]
+fn usage_counts_all_input_and_refuses_a_bad_count() {
+    let usage = |u: Value| acp::usage_of(&json!({"stopReason": "end_turn", "usage": u}));
+    let both = |tokens_in, tokens_out| {
+        Some(Usage {
+            tokens_in,
+            tokens_out,
+        })
+    };
+    // claude-agent-acp's shape: cached input counts as input.
+    assert_eq!(
+        usage(
+            json!({"inputTokens": 10, "outputTokens": 7, "cachedReadTokens": 900,
+                     "cachedWriteTokens": 90, "totalTokens": 1007})
+        ),
+        both(1000, 7)
+    );
+    // No cache counts, or null ones: input alone.
+    assert_eq!(
+        usage(json!({"inputTokens": 11, "outputTokens": 7})),
+        both(11, 7)
+    );
+    assert_eq!(
+        usage(json!({"inputTokens": 11, "outputTokens": 7, "cachedReadTokens": null})),
+        both(11, 7)
+    );
+    // Not reported, not zero.
+    assert_eq!(acp::usage_of(&json!({"stopReason": "end_turn"})), None);
+    assert_eq!(usage(json!({"outputTokens": 7})), None, "no inputTokens");
+    assert_eq!(
+        usage(json!({"inputTokens": 1, "outputTokens": 7, "cachedReadTokens": -3})),
+        None,
+        "a cache count that is not a count"
+    );
+    assert_eq!(
+        usage(json!({"inputTokens": u64::MAX, "outputTokens": 7, "cachedWriteTokens": 1})),
+        None,
+        "overflow"
+    );
+}

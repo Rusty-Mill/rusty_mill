@@ -4,7 +4,7 @@
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now rusty-mux.socket
 # The socket is the default one clients use, so `rusty-mux` and
-# `rusty-mux-gui` find the server without starting their own.
+# `wheelhouse` find the server without starting their own.
 
 [Unit]
 Description=rusty_mux server socket
