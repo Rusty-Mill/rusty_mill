@@ -3,7 +3,7 @@ name = "lel_e2e"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Let Em Loose #1382 slice 4: end-to-end tests that orch-minted tokens work, and only work, through the real gateway. Test-only; depends on both sides so neither imports the other (D102)."
+description = "Let Em Loose end-to-end tests through the real gateway: orch-minted tokens (#1382 slice 4), including from a jailed agent whose only network is the gateway, and tool agents posting to BBP (#1417). Test-only; depends on both sides so neither imports the other (D102)."
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -17,6 +17,11 @@ layer = "tools"
 [[example]]
 name = "lel_mock_mcp_server"
 path = "../../apps/rusty_agent_gateway/crates/agentgateway/examples/mock_mcp_server.rs"
+
+# #1417: `bbp mcp` as a gateway target, the BBP host's own server code.
+[[example]]
+name = "lel_bbp_mcp"
+path = "examples/bbp_mcp.rs"
 
 [dev-dependencies]
 # The two sides of the D-b contract: orch mints, the gateway checks.
@@ -39,13 +44,27 @@ tempfile = { workspace = true }
 
 [lints.rust]
 missing_docs = "warn"
-unsafe_code = "forbid"
+# `deny`, not `forbid`: slice 4b places the launcher's fds 3 and 4 in a
+# `pre_exec` hook, the one `unsafe` block, allowed where it stands.
+unsafe_code = "deny"
 
 [lints.clippy]
 todo = "warn"
 unwrap_used = "warn"
 
 # orch's own launch path: the signer, the token guard and the revoked list.
-# Its token module is Linux-only, as is the suite.
+# Its token module is Linux-only, as is the suite. Slice 4b adds the jail:
+# its `jail.json` types, and the descriptor calls that place fds 3 and 4 as
+# the mux does.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rusty_orch = { path = "../../apps/rusty_orch/crates/rusty_orch" }
+orch-jail = { path = "../../apps/rusty_orch/crates/orch-jail" }
+rusty_libc = { workspace = true, features = ["std"] }
+
+# #1417: the BBP host behind the gateway (`tests/bbp_gateway.rs`). Its claims
+# store and session server are unix-only.
+[target.'cfg(unix)'.dev-dependencies]
+rusty_bbp_host = { path = "../../apps/rusty_bbp_host" }
+rusty_bbp = { workspace = true }
+rusty_serde = { workspace = true }
+

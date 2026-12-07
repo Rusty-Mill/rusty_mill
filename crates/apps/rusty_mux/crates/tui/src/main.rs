@@ -70,6 +70,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The keyboard with the bindings of the config file (C43); a config that
+/// does not check is named once and the built-in keys stay.
+fn configured_keys() -> rusty_mux_tui::keys::Keys {
+    match rusty_mux_client::keymap::Keymap::load(|name| std::env::var_os(name)) {
+        Ok(map) => rusty_mux_tui::keys::Keys::with_keymap(map),
+        Err(why) => {
+            eprintln!("rusty-mux: key bindings not used: {why}");
+            rusty_mux_tui::keys::Keys::default()
+        }
+    }
+}
+
 /// The socket when none is named: `$RUSTY_MUX_SOCKET`, else the default,
 /// on which a server is started if nothing answers (C69).
 fn default_socket() -> Result<std::path::PathBuf, String> {
@@ -127,11 +139,13 @@ mod client {
     };
     use rusty_mux_proto::schema::Value;
     use rusty_mux_proto::{Entry, Features, Launch, Message, Takeover};
+    use rusty_mux_tui::actions;
     use rusty_mux_tui::explorer::{self, Call, Explorer, Step as Explored};
     use rusty_mux_tui::find::{Find, Step};
     use rusty_mux_tui::floats;
     use rusty_mux_tui::follow::Follow;
     use rusty_mux_tui::keys::{Action, Dir, Keys};
+    use rusty_mux_tui::pair::{self, Pair, Settings, Step as PairStep};
     use rusty_mux_tui::predict::{Gate, Overlay, Predictor};
     use rusty_mux_tui::screen::{self, Frame, Passed, View};
     use rusty_mux_tui::{Conn, NoWin32Input, RESTORE, create_private, modes, pass};
@@ -1032,6 +1046,7 @@ mod client {
             editing: features.contains(Features::LAYOUT_EDIT),
             floating: features.contains(Features::FLOATS),
             focusing: features.contains(Features::FOCUS),
+            acting: features.contains(Features::CLIENT_ACTIONS),
             follow: Follow::default(),
             session: shape.session,
             listing: None,
@@ -1043,12 +1058,14 @@ mod client {
             floats: shape.floats,
             focus: block,
             panes: HashMap::new(),
-            keys: Keys::default(),
+            keys: crate::configured_keys(),
             area,
             shown: Shown::Nothing,
             browsing: false,
             finding: None,
             exploring: None,
+            pairing: None,
+            pair_env: |name| std::env::var(name).ok(),
             split: None,
             arriving: None,
             cards: shape.cards.into_iter().collect(),
@@ -1067,6 +1084,7 @@ mod client {
         if shape.focused != Some(block) {
             app.focus_on(block);
         }
+        app.tell_actions();
         app.sync();
         let ended = app.serve(&term, &inbox);
         let focus = app.focus;
@@ -1684,6 +1702,8 @@ mod client {
         /// Whether the server keeps each window's focus, which this client
         /// then follows: [`Features::FOCUS`].
         focusing: bool,
+        /// The server takes client actions: [`Features::CLIENT_ACTIONS`] (C44).
+        acting: bool,
         follow: Follow,
         /// The window's session, whose active window this client follows.
         session: Option<SessionId>,
@@ -1711,6 +1731,10 @@ mod client {
         finding: Option<Find>,
         /// The workspace tree is open over the focused block.
         exploring: Option<Exploring>,
+        /// The pairing overlay is open over the focused block (C57).
+        pairing: Option<Pair>,
+        /// Reads the environment for the pairing settings; a test swaps it.
+        pair_env: fn(&str) -> Option<String>,
         /// The pending split, whose new block takes the focus.
         split: Option<u64>,
         /// The split's new block, until the layout shows it.
@@ -1816,6 +1840,11 @@ mod client {
                 while let Ok(input) = inbox.try_recv() {
                     self.take(input);
                 }
+                if self.keys.stale(Instant::now()) {
+                    for action in self.keys.settle() {
+                        self.typed(action);
+                    }
+                }
                 let area = window_size(term, self.area);
                 if area != self.area {
                     self.area = area;
@@ -1836,11 +1865,35 @@ mod client {
             }
         }
 
+        /// The keyboard ended: what the keymap holds is typed, then the
+        /// client detaches as by Ctrl-] d. Behind actions held through a
+        /// lost path the detach is held too, in order, so they are taken
+        /// when the path is back; a failed attempt ends the client (see
+        /// [`App::retry`]).
+        fn end_of_input(&mut self) {
+            for action in self.keys.finish() {
+                self.typed(action);
+            }
+            if self.held.is_empty() {
+                return self.typed(Action::Detach);
+            }
+            if detaching(&self.held) || self.detaching.is_some() {
+                return;
+            }
+            if let Some(aimed) = self.aim(Action::Detach) {
+                self.held.push(aimed);
+            }
+        }
+
         fn take(&mut self, input: Input) {
             match input {
-                Input::Keys(bytes) if bytes.is_empty() => self.end(Ended::Detached),
+                // The keyboard ended: what is held for more keys is typed,
+                // then the client detaches as by Ctrl-] d, once keys waiting
+                // on a lease or a move are sent, or at its time.
+                Input::Keys(bytes) if bytes.is_empty() => self.end_of_input(),
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
+                Input::Keys(bytes) if self.pairing.is_some() => self.paired(&bytes),
                 Input::Keys(bytes) => {
                     for action in self.keys.feed(&bytes) {
                         self.typed(action);
@@ -2552,10 +2605,14 @@ mod client {
             if let (Some(_), Action::Input(data)) = (&self.exploring, &action) {
                 return self.explored(data);
             }
+            // So are keys batched after the pairing overlay's own shortcut.
+            if let (Some(_), Action::Input(data)) = (&self.pairing, &action) {
+                return self.paired(data);
+            }
             if self.browsing
                 && !matches!(
                     action,
-                    Action::Prompt { .. } | Action::Find | Action::Explorer
+                    Action::Prompt { .. } | Action::Find | Action::Explorer | Action::Pair
                 )
             {
                 self.live();
@@ -2564,6 +2621,7 @@ mod client {
                 Action::Prompt { next } => self.prompt(next),
                 Action::Find => self.find(),
                 Action::Explorer => self.explore(),
+                Action::Pair => self.pair(),
                 Action::Rerun => self.rerun(),
                 Action::Input(data) => {
                     if let Some(pane) = self.panes.get_mut(&focus) {
@@ -2653,6 +2711,46 @@ mod client {
             self.browsing = self.grid(focus).is_some_and(|grid| grid.view_offset > 0);
             self.sync();
             self.draw();
+        }
+
+        /// Opens the pairing overlay over the focused block (C57). It makes
+        /// a token with ctl on this host, so it needs no lease and no call.
+        fn pair(&mut self) {
+            if self.pairing.is_some() || !self.shows(self.focus) {
+                return bell();
+            }
+            let settings = Settings::from_env(self.pair_env);
+            self.pairing = Some(Pair::open(&settings));
+            self.browsing = true;
+            self.sync();
+            self.draw();
+        }
+
+        /// Takes keyboard `bytes` for the pairing overlay; a confirmed
+        /// principal makes the token, which the overlay then shows once.
+        fn paired(&mut self, bytes: &[u8]) {
+            let (cols, rows) = self
+                .visible()
+                .iter()
+                .find(|(block, _)| *block == self.focus)
+                .map_or((0, 0), |(_, r)| {
+                    (usize::from(r.size.cols()), usize::from(r.size.rows()))
+                });
+            let Some(pair) = self.pairing.as_mut() else {
+                return self.live();
+            };
+            match pair.keys(bytes, cols, rows) {
+                PairStep::Leave => self.live(),
+                PairStep::Open => self.draw(),
+                PairStep::Mint(principal) => {
+                    let made = Settings::from_env(self.pair_env)
+                        .and_then(|settings| settings.mint(&principal));
+                    if let Some(pair) = self.pairing.as_mut() {
+                        pair.made(made);
+                    }
+                    self.draw();
+                }
+            }
         }
 
         /// Opens find on the focused block, over its history.
@@ -3044,6 +3142,7 @@ mod client {
         fn live(&mut self) {
             self.browsing = false;
             self.finding = None;
+            self.pairing = None;
             // A tree moved to another block of its card gives the focus back.
             let origin = self.exploring.take().map(|o| o.origin);
             if let Some(origin) = origin.filter(|o| *o != self.focus && self.panes.contains_key(o))
@@ -3192,9 +3291,28 @@ mod client {
             }
         }
 
+        /// Tells the server the actions another client may ask this one to
+        /// run (C44).
+        fn tell_actions(&mut self) {
+            if !self.acting {
+                return;
+            }
+            let actions = actions::NAMES.iter().map(|n| (*n).to_owned()).collect();
+            self.request(|req| Message::SetActions { req, actions });
+        }
+
         fn on_control(&mut self, message: Message) {
             match message {
                 Message::Event { event, .. } => self.on_event(event),
+                // A same-account client asked for an action (C44). A name
+                // this client never told means nothing: it is dropped. It
+                // goes through `typed`, so it waits behind a takeover and a
+                // detach as a key does.
+                Message::ActionRun { action, .. } if self.acting => {
+                    if let Some(action) = actions::named(&action) {
+                        self.typed(action);
+                    }
+                }
                 Message::Done {
                     req,
                     created: Some(id),
@@ -3464,6 +3582,7 @@ mod client {
                 self.exploring = None;
             }
             self.browsing = self.exploring.is_some()
+                || self.pairing.is_some()
                 || (self.browsing && self.grid(self.focus).is_some_and(|g| g.view_offset > 0));
             let shown = match visible.as_slice() {
                 [(only, _)] if !self.browsing && self.float_of(*only).is_none() => {
@@ -3684,6 +3803,18 @@ mod client {
             frame.panel(*rect, &explorer::render(explorer, cols, rows));
         }
 
+        /// The open pairing overlay, drawn over the focused block.
+        fn paint_pair(&self, frame: &mut Frame, visible: &[(BlockId, Rect)]) {
+            let Some(pair) = &self.pairing else {
+                return;
+            };
+            let Some((_, rect)) = visible.iter().find(|(block, _)| *block == self.focus) else {
+                return;
+            };
+            let (cols, rows) = (usize::from(rect.size.cols()), usize::from(rect.size.rows()));
+            frame.panel(*rect, &pair::render(pair, cols, rows));
+        }
+
         /// The open find bar's matches and prompt, drawn onto `frame`.
         fn paint_find(&self, frame: &mut Frame, visible: &[(BlockId, Rect)]) {
             let (Some(find), Some(grid)) = (&self.finding, self.grid(self.focus)) else {
@@ -3772,6 +3903,7 @@ mod client {
             let mut frame = screen::compose(self.area, &views, self.focus);
             self.paint_find(&mut frame, &visible);
             self.paint_explorer(&mut frame, &visible);
+            self.paint_pair(&mut frame, &visible);
             let mut bytes = screen::render(last.as_ref(), &frame);
             // With no frame before (the layout or focus changed), `render`
             // takes the cursor to have the terminal's own colour; one the
@@ -4212,6 +4344,7 @@ mod client {
                 floating: false,
                 floats: Vec::new(),
                 focusing: false,
+                acting: false,
                 follow: Follow::default(),
                 session: None,
                 listing: None,
@@ -4233,6 +4366,8 @@ mod client {
                 browsing: false,
                 finding: None,
                 exploring: None,
+                pairing: None,
+                pair_env: |_| None,
                 split: None,
                 arriving: None,
                 cards: HashMap::new(),
@@ -4502,6 +4637,42 @@ mod client {
             });
             app.settle();
             assert!(matches!(app.ended, Some(Ended::Closed)));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn another_client_runs_an_action_by_name_and_the_actions_are_told_once() {
+            let (mut app, _inbox, [control, _a, _b]) = app(None);
+            let (a, b) = (block(1), block(2));
+            let ask = |app: &mut App, name: &str| {
+                app.on_control(Message::ActionRun {
+                    action: name.into(),
+                    by: rusty_mux_core::ClientId::from_uuid(Uuid::new_v4()),
+                })
+            };
+            // Without the capability the server never asks, and a stray ask
+            // does nothing.
+            app.floating = true;
+            ask(&mut app, "float");
+            assert!(sent(&control).is_empty());
+            app.acting = true;
+            app.tell_actions();
+            let told = sent(&control);
+            let [Message::SetActions { actions, .. }] = told.as_slice() else {
+                panic!("{told:?}");
+            };
+            assert_eq!(actions.len(), actions::NAMES.len());
+            // A named action runs as the key would; a name never told, or
+            // typing, does nothing.
+            ask(&mut app, "float");
+            assert!(sent(&control).iter().any(|m| matches!(
+                m,
+                Message::PlaceFloat { block, .. } if *block == a
+            )));
+            ask(&mut app, "no-such-action");
+            ask(&mut app, "input");
+            assert!(sent(&control).is_empty());
+            let _ = b;
         }
 
         #[cfg(unix)]
@@ -4919,6 +5090,58 @@ mod client {
             app.act(Action::Explorer);
             assert!(app.exploring.is_none(), "no lease");
             assert!(workspace_calls(&sent(&far[1])).is_empty());
+        }
+
+        /// The pairing overlay takes its keys (none reach the program), asks
+        /// before it makes a token, shows the code, and a key drops it.
+        #[cfg(unix)]
+        #[test]
+        fn the_pairing_overlay_takes_its_keys_and_drops_the_token_on_close() {
+            use std::os::unix::fs::PermissionsExt;
+            fn ctl() -> std::path::PathBuf {
+                std::env::temp_dir().join(format!("rusty-mux-tuictl-{}", std::process::id()))
+            }
+            fn env(name: &str) -> Option<String> {
+                let dir = std::env::temp_dir();
+                match name {
+                    "RUSTY_MUX_PAIR_FILE" => Some(dir.join("pairing-tui").display().to_string()),
+                    "RUSTY_MUX_PAIR_ADDRESS" => Some("100.64.0.1:7000".into()),
+                    "RUSTY_MUX_CTL" => Some(ctl().display().to_string()),
+                    _ => None,
+                }
+            }
+            std::fs::write(
+                ctl(),
+                "#!/bin/sh\nprintf 'QR\\nrustymux://pair?t=0\\nvalid until 5, once, for me\\n'\n",
+            )
+            .expect("script");
+            std::fs::set_permissions(ctl(), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            // Exec fails with "text file busy" while a fork elsewhere still
+            // holds the script's write descriptor; wait that out.
+            for _ in 0..200 {
+                match std::process::Command::new(ctl()).output() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    _ => break,
+                }
+            }
+            let (mut app, _inbox, far) = app(None);
+            app.pair_env = env;
+            // The shortcut and the principal in one read stay in the overlay.
+            app.take(Input::Keys(b"\x1dPts:carol@example.com\r".to_vec()));
+            assert!(app.pairing.is_some(), "opened and kept the typing");
+            assert!(typed_in(&sent(&far[1])).is_empty(), "nothing typed in");
+            assert!(
+                !app.pairing.as_ref().is_some_and(Pair::holds_token),
+                "asks first"
+            );
+            app.take(Input::Keys(b"y".to_vec()));
+            assert!(app.pairing.as_ref().is_some_and(Pair::holds_token), "made");
+            app.take(Input::Keys(b"q".to_vec()));
+            assert!(app.pairing.is_none(), "closed, token dropped");
+            assert!(typed_in(&sent(&far[1])).is_empty(), "nothing typed in");
+            let _ = std::fs::remove_file(ctl());
         }
 
         /// Keys read together with the command that opens the tree go to the
@@ -6750,6 +6973,78 @@ mod client {
             let at_b = sent(&b_new);
             grant(&mut app, &inbox, &b_new, &at_b);
             assert_eq!(typed_in(&sent(&b_new)), [b"before".to_vec()]);
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        /// The end of input types what the keymap still holds, then detaches
+        /// as by Ctrl-] d: keys waiting on a lease are sent when it is
+        /// granted, and a lease never answered ends the client at its time.
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_sends_held_keys_before_the_detach() {
+            let (mut app, inbox, [_control, _a_old, b_old]) = app(Some(Box::new(Calls::default())));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.typed(Action::Focus(Dir::Right));
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none(), "B's lease is not granted yet");
+            let asked = sent(&b_old);
+            grant(&mut app, &inbox, &b_old, &asked);
+            assert_eq!(typed_in(&sent(&b_old)), [b"\x1b".to_vec()]);
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        /// Keys held through a lost path are taken, with those the end of
+        /// input gives, before the detach; a failed attempt ends the client.
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_detaches_behind_what_a_lost_path_held() {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let (mut app, inbox, _ends) = app(Some(Box::new(Keeps(asked.clone()))));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.standby.moving = Moving::Taking(Taking::default());
+            app.typed(input(b"before"));
+            app.take(Input::Moved(Err(Missed::Broken(
+                "pane".into(),
+                takeover(1),
+            ))));
+            inbox.recv_timeout(Duration::from_secs(5)).expect("a try");
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none(), "waits for the path");
+            assert_eq!(
+                actions(&app.held),
+                [&input(b"before"), &input(b"\x1b"), &Action::Detach]
+            );
+            app.take(Input::Rejoined(Err(Missed::Retry("down".into()))));
+            assert!(matches!(app.ended, Some(Ended::Detached)));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_end_of_input_still_ends_when_the_lease_is_never_answered() {
+            let (mut app, _inbox, _ends) = app(Some(Box::new(Calls::default())));
+            app.keys = Keys::with_keymap(
+                rusty_mux_client::keymap::Keymap::from_json(
+                    r#"{"binds": [{"keys": "ctrl+g", "action": "list"}]}"#,
+                )
+                .expect("valid"),
+            );
+            app.typed(Action::Focus(Dir::Right));
+            app.take(Input::Keys(b"\x1b".to_vec()));
+            app.take(Input::Keys(Vec::new()));
+            assert!(app.ended.is_none());
+            app.detach_when_sent(Instant::now() + HANDSHAKE);
             assert!(matches!(app.ended, Some(Ended::Detached)));
         }
 

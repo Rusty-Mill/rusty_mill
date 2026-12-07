@@ -49,7 +49,9 @@ use crate::store::{Started, Store};
 use crate::terminal;
 use crate::upload;
 
+mod idle;
 mod persist;
+pub(crate) use idle::park_periodically;
 pub(crate) use persist::save_periodically;
 
 pub(crate) type Shared = Rc<RefCell<State>>;
@@ -68,6 +70,7 @@ const REPLY_MAX: usize = crate::outbox::BUDGET / 2;
 const REPLY_FRAME: usize = 64;
 /// An archive record, header (under 2 KiB) and transcript, is read back in one
 /// `Text` reply (`archive-show`), so the largest one must fit in it.
+const _: () = assert!(terminal::BLOB_MAX as usize / 3 * 4 + 32 + REPLY_FRAME <= REPLY_MAX);
 const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX);
 
 /// The program a replay block's [`Started`] names (C84 slice 2): never run,
@@ -134,11 +137,15 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::SHOW_SESSION)
     .union(Features::FLOATS)
     .union(Features::TERMINAL_FIND)
+    .union(Features::IMAGES)
     .union(Features::AGENT_META)
     .union(Features::UPLOAD)
     .union(Features::PORT_FORWARD)
     .union(Features::ARCHIVE)
     .union(Features::ARCHIVE_REPLAY)
+    .union(Features::ARCHIVE_LABEL)
+    .union(Features::CLIENT_ACTIONS)
+    .union(Features::KEYMAP)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -153,6 +160,11 @@ const CLIPBOARD_WAIT: Duration = Duration::from_secs(30);
 /// (C64): a client can't flood the windows of its account.
 const SHOW_LIMIT: usize = 4;
 const SHOW_PERIOD: Duration = Duration::from_secs(1);
+
+/// The most actions one client may tell the server (C44), and the longest
+/// name of one.
+const ACTIONS_MAX: usize = 128;
+const ACTION_NAME_MAX: usize = 64;
 
 /// Offered on Linux only: signal and release (C76) act on a Unix process
 /// group, and orch, their one client, runs there; the tailscale status
@@ -187,6 +199,24 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The audit log under `config`'s state directory; `None` only when it is
+/// off or there is no state directory. A log that cannot be opened now is
+/// reported once and retried by later records.
+fn open_audit(config: &Config) -> Option<crate::audit::Audit> {
+    let dir = config
+        .state_dir
+        .as_ref()
+        .filter(|_| config.controls.audit)?;
+    let mut audit = crate::audit::Audit::new(&dir.join(crate::audit::DIR), crate::audit::MAX);
+    if let Err(e) = audit.start() {
+        eprintln!(
+            "rusty-mux-server: no audit log in {} yet, retrying on later events: {e}",
+            dir.display()
+        );
+    }
+    Some(audit)
 }
 
 /// Fresh randomness to pick a generated session name with.
@@ -303,6 +333,12 @@ struct BlockRt {
     /// The archive record it replays (C84 slice 2): it never had a program,
     /// is not archived again and is not kept across a restart.
     replay: Option<String>,
+    /// When the block was last used: output, input, a call, a resize or an
+    /// attach. Idle time is counted from here (C22).
+    active: Instant,
+    /// Its screen, encoded, while `grid` and `parser` are stand-ins (C22).
+    /// Everything that reads or writes them calls [`BlockRt::rouse`] first.
+    parked: Option<idle::Parked>,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -406,6 +442,8 @@ impl BlockRt {
             exit: None,
             reaping: false,
             replay: None,
+            active: Instant::now(),
+            parked: None,
         }
     }
 
@@ -533,6 +571,8 @@ pub(crate) struct State {
     /// When each client last asked a window to show a session, within
     /// [`SHOW_PERIOD`] (C64).
     shows: HashMap<ClientId, Vec<Instant>>,
+    /// The actions each client told the server (C44), in its order.
+    actions: HashMap<ClientId, Vec<String>>,
     /// Each `TAKEOVER` client's tokens.
     tokens: HashMap<ClientId, Tokens>,
     /// Clients whose connection ended within [`ORPHAN_GRACE`], each with
@@ -556,6 +596,8 @@ pub(crate) struct State {
     stopping: bool,
     /// What `reload-config` reads the file with.
     pub(crate) loader: crate::settings::Loader,
+    /// The keymap in the config file as last read (C43).
+    keymap: Option<crate::settings::Keymap>,
     /// A reload is reading the file; one at a time, so a stalled
     /// filesystem holds one thread at most.
     reloading: bool,
@@ -579,6 +621,12 @@ pub(crate) struct State {
     /// Set by [`State::stop_on_request`]: the stop the server's own
     /// account may start with `shutdown`. Taken by the first request.
     shutdown: Option<oneshot::Sender<()>>,
+    /// The audit log (C23), in the state directory's `audit/`; `None` with
+    /// no state directory, or when [`Controls::audit`] is off (a log that
+    /// failed to open is still `Some` and retries).
+    audit: Option<crate::audit::Audit>,
+    /// Each client's input budget (C23), made at its first write.
+    buckets: HashMap<ClientId, crate::controls::Bucket>,
 }
 
 /// How long a UDP client outlives silence or an overflow: its lease for
@@ -609,6 +657,7 @@ impl State {
         if let Some(file) = &config.config_file {
             config.protected.path(file.clone());
         }
+        let audit = open_audit(&config);
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -621,6 +670,7 @@ impl State {
             forwards: Forwards::default(),
             reads: HashMap::new(),
             shows: HashMap::new(),
+            actions: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
             history: History::new(Uuid::new_v4(), HISTORY),
@@ -635,6 +685,7 @@ impl State {
             hosts: Default::default(),
             stopping: false,
             loader: crate::settings::reloader(),
+            keymap: None,
             reloading: false,
             lister: listing::lister(),
             listings: listing::Gate::default(),
@@ -645,6 +696,8 @@ impl State {
             account: None,
             shared: None,
             shutdown: None,
+            audit,
+            buckets: HashMap::new(),
         }))
     }
 
@@ -652,6 +705,7 @@ impl State {
     /// the server.
     pub(crate) fn load_config(&mut self) -> Result<(), String> {
         self.config = crate::settings::read(&self.base, crate::settings::When::Start)?;
+        self.keymap = crate::settings::keymap(&self.base);
         Ok(())
     }
 
@@ -683,11 +737,13 @@ impl State {
         let (done, finished) = oneshot::channel();
         let weak = Rc::downgrade(shared);
         rusty_tokio::task::spawn_local(async move {
-            let result = read
+            let (result, keymap) = read
                 .await
-                .unwrap_or_else(|_| Err("reading the config file failed".into()));
+                .unwrap_or_else(|_| (Err("reading the config file failed".into()), None));
             if let Some(shared) = weak.upgrade() {
-                shared.borrow_mut().reloaded(client, &cancel, req, result);
+                shared
+                    .borrow_mut()
+                    .reloaded(client, &cancel, req, result, keymap);
             }
             // The connection may have gone; nothing waits then.
             let _ = done.send(());
@@ -776,11 +832,18 @@ impl State {
         cancel: &Rc<Notify>,
         req: u64,
         result: Result<Config, String>,
+        keymap: Option<crate::settings::Keymap>,
     ) {
         self.reloading = false;
         let answer = match result {
             Ok(config) => {
                 self.config = config;
+                // Only a change is announced, and only a keymap that reads;
+                // `config-reloaded` comes last, so it ends the news.
+                if let Some(new) = keymap.filter(|k| self.keymap != Some(*k)) {
+                    self.keymap = Some(new);
+                    self.mux.note_keymap_changed(new.hash, new.count);
+                }
                 self.mux.note_config_reloaded();
                 Message::Done { req, created: None }
             }
@@ -1232,6 +1295,8 @@ impl State {
         self.forwards.close_client(client);
         self.tokens.remove(&client);
         self.shows.remove(&client);
+        self.actions.remove(&client);
+        self.buckets.remove(&client);
         self.forget_keys(client);
         if let Err(err) = self.mux.disconnect(client) {
             eprintln!("rusty-mux-server: model out of step on disconnect: {err}");
@@ -1331,6 +1396,9 @@ impl State {
         };
         match message {
             M::CreateSession { req, name } => {
+                if let Err(refusal) = self.check_session_limit(client) {
+                    return (req, Err(refusal));
+                }
                 let result = match name.is_empty() && self.has(client, Features::SESSION_NAMES) {
                     true => self.mux.create_generated_session(name_seed()),
                     false => self.mux.create_session(name),
@@ -1499,6 +1567,11 @@ impl State {
                 req,
                 self.require(client, Features::ARCHIVE_REPLAY, "archive-replay")
                     .and_then(|()| self.archive_replay(client, window, size, &id)),
+            ),
+            M::ArchiveLabel { req, id, rating } => (
+                req,
+                self.require(client, Features::ARCHIVE_LABEL, "archive-label")
+                    .and_then(|()| self.archive_label(client, &id, rating.as_deref())),
             ),
             M::ReloadConfig { req } => (
                 req,
@@ -1700,6 +1773,28 @@ impl State {
                 self.require(client, Features::SHOW_SESSION, "show-session")
                     .and_then(|()| self.show_session(client, session, to)),
             ),
+            M::SetActions { req, actions } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "set-actions")
+                    .and_then(|()| self.set_actions(client, actions)),
+            ),
+            M::ListActions {
+                req,
+                client: target,
+            } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "client-actions")
+                    .and_then(|()| self.list_actions(client, req, target)),
+            ),
+            M::RunAction {
+                req,
+                client: target,
+                action,
+            } => (
+                req,
+                self.require(client, Features::CLIENT_ACTIONS, "run-client-action")
+                    .and_then(|()| self.run_action(client, target, action)),
+            ),
             M::OpenDatagram { req } => (
                 req,
                 self.require(client, Features::DATAGRAM, "a datagram association")
@@ -1826,12 +1921,7 @@ impl State {
         if self.mux.session(session).is_none() {
             return Err(Error::UnknownSession(session).into());
         }
-        let asked = self.shows.entry(client).or_default();
-        asked.retain(|at| at.elapsed() < SHOW_PERIOD);
-        if asked.len() >= SHOW_LIMIT {
-            return Err(format!("at most {SHOW_LIMIT} show-session requests a second").into());
-        }
-        asked.push(Instant::now());
+        self.within_rate(client, "show-session")?;
         let same = |this: &Self, id: ClientId| {
             id != client
                 && this.has(id, Features::SHOW_SESSION)
@@ -1864,6 +1954,104 @@ impl State {
                 );
             }
         }
+        Ok(Outcome::Done(None))
+    }
+
+    /// Counts one more request of `client` that asks another window to do
+    /// something, refused past [`SHOW_LIMIT`] in [`SHOW_PERIOD`].
+    fn within_rate(&mut self, client: ClientId, what: &str) -> Result<(), Refusal> {
+        let asked = self.shows.entry(client).or_default();
+        asked.retain(|at| at.elapsed() < SHOW_PERIOD);
+        if asked.len() >= SHOW_LIMIT {
+            return Err(format!("at most {SHOW_LIMIT} {what} requests a second").into());
+        }
+        asked.push(Instant::now());
+        Ok(())
+    }
+
+    /// Stores the actions `client` can run (C44), replacing the last.
+    fn set_actions(&mut self, client: ClientId, actions: Vec<String>) -> Result<Outcome, Refusal> {
+        let valid = |name: &String| {
+            !name.is_empty()
+                && name.len() <= ACTION_NAME_MAX
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
+        if actions.len() > ACTIONS_MAX || !actions.iter().all(valid) {
+            return Err(format!(
+                "set-actions: at most {ACTIONS_MAX} names of 1 to {ACTION_NAME_MAX} bytes                  of a-z, 0-9 and -"
+            )
+            .into());
+        }
+        let mut seen = std::collections::HashSet::new();
+        if !actions.iter().all(|name| seen.insert(name)) {
+            return Err("set-actions: a name is given twice".into());
+        }
+        self.actions.insert(client, actions);
+        Ok(Outcome::Done(None))
+    }
+
+    /// Whether `asker` may list and run `target`'s actions (C44): its own
+    /// principal's clients, or any when `asker` is the server's own account.
+    /// Unlike a disconnect, a session's creator gains nothing.
+    fn may_ask_actions(&self, asker: ClientId, target: ClientId) -> bool {
+        let (Some(asker), Some(other)) = (self.mux.client(asker), self.mux.client(target)) else {
+            return false;
+        };
+        let asker = asker.principal().id();
+        other.principal().id() == asker || self.account.as_ref().is_some_and(|a| a.id() == asker)
+    }
+
+    /// The actions `target` told, as one name a line (C44).
+    fn list_actions(
+        &self,
+        client: ClientId,
+        req: u64,
+        target: ClientId,
+    ) -> Result<Outcome, Refusal> {
+        if !self.may_ask_actions(client, target) {
+            return Err("client-actions: that client is another account's, or gone".into());
+        }
+        let text = self.actions.get(&target).map_or_else(String::new, |names| {
+            names.join(
+                "
+",
+            )
+        });
+        reply("client-actions", &[Message::Text { req, text }])
+    }
+
+    /// Asks `target` to run `action`, one it told (C44). Done once sent.
+    fn run_action(
+        &mut self,
+        client: ClientId,
+        target: ClientId,
+        action: String,
+    ) -> Result<Outcome, Refusal> {
+        if client == target {
+            return Err("run-client-action: a client can't ask itself".into());
+        }
+        if !self.may_ask_actions(client, target) || !self.has(target, Features::CLIENT_ACTIONS) {
+            return Err("run-client-action: that client is another account's,                         can't run actions, or is gone"
+                .into());
+        }
+        if !self
+            .actions
+            .get(&target)
+            .is_some_and(|names| names.contains(&action))
+        {
+            return Err(format!("run-client-action: that client has no action `{action}`").into());
+        }
+        self.within_rate(client, "run-client-action")?;
+        let ready = self
+            .clients
+            .get(&target)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT);
+        if !ready {
+            return Err("run-client-action: that client is not keeping up".into());
+        }
+        self.send(target, &Message::ActionRun { action, by: client });
         Ok(Outcome::Done(None))
     }
 
@@ -2184,13 +2372,15 @@ impl State {
         method: &str,
         args: Vec<(String, Value)>,
     ) -> Result<Outcome, Refusal> {
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
         self.mux
             .authorize_attach(client, block)
             .map_err(Refusal::from)?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
             code: Some(Code::MethodNotFound),
@@ -2241,6 +2431,21 @@ impl State {
                 }
                 terminal::find(&rt.grid, query, limit, REPLY_MAX - REPLY_FRAME)
             }
+            // Image bytes follow screen visibility (D394): `authorize_attach`
+            // above is the whole check, and no lease is taken.
+            "terminal.blob-read" => terminal::blob(
+                &rt.grid,
+                lines(&named, "image"),
+                lines(&named, "offset"),
+                named
+                    .iter()
+                    .find_map(|(n, v)| match v {
+                        Value::Lines(len) if *n == "length" => Some(*len),
+                        _ => None,
+                    })
+                    .unwrap_or(terminal::BLOB_MAX),
+            )
+            .map_err(|e| format!("{method}: {e}"))?,
             "terminal.send-keys" => {
                 self.mux
                     .authorize_input(client, block)
@@ -2254,6 +2459,7 @@ impl State {
                 let live = rt.live()?;
                 let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
                 let report = self.reporting(client, block)?;
+                self.check_input_rate(client, data.len())?;
                 return Ok(Outcome::Write(PtyWrite {
                     pty,
                     revoke,
@@ -2490,6 +2696,180 @@ impl State {
         self.mux.set_creator(session, principal)
     }
 
+    /// `client`'s principal as the audit log names it.
+    fn who(&self, client: ClientId) -> String {
+        self.mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_owned())
+    }
+
+    /// Writes one audit entry, if the log is on.
+    fn audit(&mut self, event: &str, fields: &[(&str, &dyn std::fmt::Display)]) {
+        if let Some(audit) = &mut self.audit {
+            audit.record(now_ms(), event, fields);
+        }
+    }
+
+    /// Audits the security-relevant events: who connected, attached, took a
+    /// connection over, held a lease, was granted or shared, opened a block.
+    fn audit_event(&mut self, event: &Event) {
+        if self.audit.is_none() {
+            return;
+        }
+        let until = |u: &Option<u64>| u.map_or_else(String::new, |u| u.to_string());
+        let holder = |holder: Option<ClientId>| holder.map_or_else(String::new, |c| c.to_string());
+        match event {
+            Event::ClientConnected { client, principal } => {
+                let who = principal.as_ref().map_or("", |p| p.id());
+                self.audit("connect", &[("client", client), ("principal", &who)]);
+            }
+            Event::ClientDisconnected { client } => self.audit("disconnect", &[("client", client)]),
+            Event::ClientConnectionChanged {
+                client,
+                principal,
+                transport,
+            } => self.audit(
+                "takeover",
+                &[
+                    ("client", client),
+                    ("principal", &principal.id()),
+                    ("transport", &format!("{transport:?}")),
+                ],
+            ),
+            Event::Attached { client, block } | Event::Detached { client, block } => {
+                let name = if matches!(event, Event::Attached { .. }) {
+                    "attach"
+                } else {
+                    "detach"
+                };
+                let who = self.who(*client);
+                self.audit(
+                    name,
+                    &[("client", client), ("principal", &who), ("block", block)],
+                );
+            }
+            Event::LeaseChanged { block, holder: h } => {
+                let who = h.map_or_else(String::new, |c| self.who(c));
+                self.audit(
+                    "lease",
+                    &[
+                        ("block", block),
+                        ("holder", &holder(*h)),
+                        ("principal", &who),
+                    ],
+                );
+            }
+            Event::GrantChanged {
+                block,
+                client,
+                until: u,
+            } => {
+                let name = if u.is_some() { "grant" } else { "grant-end" };
+                self.audit(
+                    name,
+                    &[("block", block), ("client", client), ("until", &until(u))],
+                );
+            }
+            Event::ShareChanged {
+                session,
+                client,
+                until: u,
+            } => {
+                let name = if u.is_some() { "share" } else { "share-end" };
+                self.audit(
+                    name,
+                    &[
+                        ("session", session),
+                        ("client", client),
+                        ("until", &until(u)),
+                    ],
+                );
+            }
+            Event::BlockCreated { block, .. } => {
+                let owner = self
+                    .mux
+                    .block(*block)
+                    .and_then(|b| b.owner())
+                    .and_then(|o| o.client());
+                self.audit("block-open", &[("block", block), ("owner", &holder(owner))]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Records a refusal by a production limit and returns it as the failure.
+    fn limited(&mut self, client: ClientId, limit: crate::controls::Limit) -> Refusal {
+        let who = self.who(client);
+        self.audit(
+            "limit",
+            &[
+                ("client", &client),
+                ("principal", &who),
+                ("limit", &limit.what),
+            ],
+        );
+        limit.into()
+    }
+
+    /// Whether `client`'s principal may start another session (C23).
+    fn check_session_limit(&mut self, client: ClientId) -> Result<(), Refusal> {
+        let me = self.mux.client(client).map(|c| c.principal().clone());
+        let mine = self
+            .mux
+            .sessions()
+            .filter(|s| s.creator().is_some() && s.creator() == me.as_ref())
+            .count();
+        let all = self.mux.sessions().count();
+        let checked = self.config.controls.check_session(all, mine);
+        checked.map_err(|limit| self.limited(client, limit))
+    }
+
+    /// Whether `session` may take another block (C23): the server's total,
+    /// and the quota of the principal that created `session`, whose count
+    /// the new block raises whoever asks (a guest in another's session
+    /// spends the session owner's share, not a share of its own).
+    fn check_block_limit(
+        &mut self,
+        client: ClientId,
+        session: rusty_mux_core::SessionId,
+    ) -> Result<(), Refusal> {
+        let me = self.mux.session(session).and_then(|s| s.creator().cloned());
+        let mine = self
+            .blocks
+            .keys()
+            .filter_map(|b| self.mux.block(*b))
+            .filter_map(|b| self.mux.window(b.window()))
+            .filter_map(|w| self.mux.session(w.session()))
+            .filter(|s| s.creator().is_some() && s.creator() == me.as_ref())
+            .count();
+        let checked = self.config.controls.check_block(self.blocks.len(), mine);
+        checked.map_err(|limit| self.limited(client, limit))
+    }
+
+    /// Spends `bytes` of `client`'s input budget (C23), or refuses with how
+    /// long to wait.
+    fn check_input_rate(&mut self, client: ClientId, bytes: usize) -> Result<(), Refusal> {
+        let (now, controls) = (Instant::now(), self.config.controls);
+        let bucket = self
+            .buckets
+            .entry(client)
+            .or_insert_with(|| crate::controls::Bucket::new(&controls, now));
+        let Err(wait) = bucket.take(&controls, now, bytes) else {
+            return Ok(());
+        };
+        let limit = crate::controls::Limit {
+            what: "input-rate",
+            max: controls.input_rate,
+        };
+        let mut refusal = self.limited(client, limit);
+        refusal.reason = format!(
+            "{} bytes/s; try again in {} ms",
+            refusal.reason,
+            wait.as_millis() + 1
+        );
+        Err(refusal)
+    }
+
     /// Ends `target`'s connection for `client`, as the budget does a slow
     /// client's. A client cannot end its own, since its reply would be lost
     /// with the connection, nor an owner's (C46). Otherwise the server's
@@ -2679,12 +3059,13 @@ impl State {
             return Err(String::from("the server is stopping").into());
         }
         validate_size(size)?;
-        let config = launched(&self.config, launch)?;
         let session = self
             .mux
             .window(window)
             .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
             .session();
+        self.check_block_limit(client, session)?;
+        let config = launched(&self.config, launch)?;
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
         // The program starts in the very directory the workspace holds: the
@@ -2743,10 +3124,9 @@ impl State {
         if launch.own {
             in_step("own", self.mux.own(client, block, launch.input));
         }
-        let (grid, parser) = fresh_screen(
-            crate::checkpoint::grid(size),
-            self.config.grapheme_clustering,
-        );
+        let mut grid = crate::checkpoint::grid(size);
+        grid.set_scrollback_max(self.config.controls.scrollback_lines());
+        let (grid, parser) = fresh_screen(grid, self.config.grapheme_clustering);
         let mut rt = rt.screened(shared, grid, parser);
         rt.hold = launch.hold;
         rt.launched = true;
@@ -2975,10 +3355,12 @@ impl State {
         self.mux
             .authorize_close(client, block)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get(&block)
-            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?;
+        self.blocks
+            .get_mut(&block)
+            .ok_or(rusty_mux_core::Error::UnknownBlock(block))?
+            .rouse()
+            .map_err(Refusal::from)?;
+        let rt = &self.blocks[&block];
         if rt.live.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
@@ -3049,18 +3431,38 @@ impl State {
         before: Option<String>,
     ) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-list")?;
-        let text = archive::list(&dir, card.as_deref(), before.as_deref())
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::list(&dir, card.as_deref(), before.as_deref(), rated)
             .map_err(|e| format!("archive-list: reading the archive: {e}"))?;
         reply("archive-list", &[Message::Text { req, text }])
     }
 
     fn archive_show(&self, client: ClientId, req: u64, id: String) -> Result<Outcome, Refusal> {
         let dir = self.archive_dir(client, "archive-show")?;
-        let text = archive::show(&dir, &id).map_err(|e| match e.kind() {
+        let rated = self.has(client, Features::ARCHIVE_LABEL);
+        let text = archive::show(&dir, &id, rated).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("archive-show: no record {id}"),
             _ => format!("archive-show: reading the record: {e}"),
         })?;
         reply("archive-show", &[Message::Text { req, text }])
+    }
+
+    /// `archive-label` (rusty_term D451): rate record `id` `good` or `bad`,
+    /// or clear it with `none` or no rating. Access as `archive-show`; a
+    /// sensitive record may be rated, since a rating is metadata (D339).
+    fn archive_label(
+        &self,
+        client: ClientId,
+        id: &str,
+        rating: Option<&str>,
+    ) -> Result<Outcome, Refusal> {
+        let dir = self.archive_dir(client, "archive-label")?;
+        archive::rate(&dir, id, rating.unwrap_or("none")).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("archive-label: no record {id}"),
+            io::ErrorKind::InvalidInput => format!("archive-label: {e}"),
+            _ => format!("archive-label: writing the rating: {e}"),
+        })?;
+        Ok(Outcome::Done(None))
     }
 
     /// `archive-replay` (C84 slice 2): record `id` reopened as a new held
@@ -3081,10 +3483,14 @@ impl State {
         }
         validate_size(size)?;
         let dir = self.archive_dir(client, WHAT)?;
-        self.mux
+        let session = self
+            .mux
             .window(window)
-            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?;
-        let record = archive::show(&dir, id).map_err(|e| match e.kind() {
+            .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
+            .session();
+        // A replay holds a block like any other (C23).
+        self.check_block_limit(client, session)?;
+        let record = archive::show(&dir, id, false).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => format!("{WHAT}: no record {id}"),
             _ => format!("{WHAT}: reading the record: {e}"),
         })?;
@@ -3156,13 +3562,15 @@ impl State {
         self.mux
             .authorize_input(client, block)
             .map_err(Refusal::from)?;
-        let live = self
+        let rt = self
             .blocks
-            .get(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?
-            .live()?;
+            .get_mut(&block)
+            .ok_or_else(|| format!("block {block} has no PTY"))?;
+        rt.touch();
+        let live = rt.live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
+        self.check_input_rate(client, data.len())?;
         self.check_echo(block);
         let key = self.echoes(client).then_some((block, req));
         Ok(Outcome::Write(PtyWrite {
@@ -3423,8 +3831,10 @@ impl State {
             .map_err(Refusal::from)?;
         let rt = self
             .blocks
-            .get(&block)
+            .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
+        // Wake first: a failed wake must leave every geometry unchanged.
+        rt.rouse()?;
         // A read-only block's grid resizes alone.
         if let Some(live) = &rt.live {
             live.pty
@@ -3434,10 +3844,6 @@ impl State {
         self.mux
             .resize_block(client, block, size)
             .map_err(Refusal::from)?;
-        let rt = self
-            .blocks
-            .get_mut(&block)
-            .ok_or_else(|| format!("block {block} has no PTY"))?;
         rt.grid.resize(size.cols().into(), size.rows().into());
         rt.unsaved = true;
         Ok(Outcome::Done(None))
@@ -3489,6 +3895,10 @@ impl State {
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
+            return Vec::new();
+        }
         rt.parser.advance(&mut rt.grid, data);
         rt.spill(block);
         rt.unsaved = true;
@@ -3661,19 +4071,35 @@ impl State {
     }
 
     fn send_snapshot(&mut self, client: ClientId, block: BlockId) {
-        let Some(rt) = self.blocks.get(&block) else {
+        let split = self.has(client, Features::BACKGROUND_HISTORY);
+        // Placements ride only to a client that asked for them (C53 S2): a
+        // reader without the trailing section rejects it.
+        let images = self.has(client, Features::IMAGES);
+        let Some(rt) = self.blocks.get_mut(&block) else {
             return;
         };
+        if let Err(e) = rt.rouse() {
+            eprintln!("rusty-mux-server: block {block}: {e}");
+            self.drop_client(client);
+            return;
+        }
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
-        let encoded = if self.has(client, Features::BACKGROUND_HISTORY) {
-            rusty_term_core::checkpoint::encode_split(
+        let encoded = match (split, images) {
+            (true, true) => rusty_term_core::checkpoint::encode_split_with_images(
                 &rt.grid,
                 &rt.parser,
                 crate::checkpoint::CHUNK_BYTES,
-            )
-        } else {
-            rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser).map(|data| (data, Vec::new()))
+            ),
+            (true, false) => rusty_term_core::checkpoint::encode_split(
+                &rt.grid,
+                &rt.parser,
+                crate::checkpoint::CHUNK_BYTES,
+            ),
+            (false, true) => rusty_term_core::checkpoint::encode_with_images(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
+            (false, false) => rusty_term_core::checkpoint::encode(&rt.grid, &rt.parser)
+                .map(|data| (data, Vec::new())),
         };
         let (data, history) = match encoded {
             Ok(encoded) => encoded,
@@ -3795,6 +4221,7 @@ impl State {
                 return;
             }
             for event in events {
+                self.audit_event(&event);
                 if let Event::BlockClosed { block } = event {
                     // Its program may have hung up, or its spool failed, first.
                     if let Some(rt) = self.blocks.remove(&block) {
@@ -3928,6 +4355,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         | Event::Notification { .. } => Features::PROGRAM_EVENTS,
         Event::ProcessChanged { .. } => Features::PROCESS,
         Event::PortsChanged { .. } => Features::PORTS,
+        Event::KeymapChanged { .. } => Features::KEYMAP,
         Event::SessionRenamed { .. }
         | Event::WindowRenamed { .. }
         | Event::BlockRenamed { .. }
@@ -4036,6 +4464,15 @@ impl From<rusty_mux_core::Error> for Refusal {
         Self {
             reason: err.to_string(),
             code,
+        }
+    }
+}
+
+impl From<crate::controls::Limit> for Refusal {
+    fn from(limit: crate::controls::Limit) -> Self {
+        Self {
+            reason: limit.to_string(),
+            code: Some(Code::LimitReached),
         }
     }
 }
@@ -4351,6 +4788,8 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
+                    controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4383,6 +4822,8 @@ mod regression {
                 state_dir: None,
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
+                controls: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -4416,6 +4857,164 @@ mod regression {
         };
         drop(state);
         (shared, client, BlockId::from_uuid(id), inbox)
+    }
+
+    /// An idle block parks, and its next output or attach finds the
+    /// screen as it was (C22).
+    #[test]
+    fn an_idle_block_is_parked_and_wakes_on_use() {
+        runtime().block_on(async {
+            let (shared, client, block, mut inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.output(block, b"before parking\r\n");
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            assert!(state.blocks[&block].is_parked());
+            // Listings read no screen.
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 0);
+            // An attach wakes it and sends the text.
+            state.send_snapshot(client, block);
+            assert!(!state.blocks[&block].is_parked());
+            assert!(
+                terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                    .unwrap()
+                    .contains("before parking")
+            );
+            // Output wakes it too, and goes on from the old screen.
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            state.park_idle(Duration::from_secs(60));
+            assert!(state.blocks[&block].is_parked());
+            state.output(block, b"after waking\r\n");
+            let text = terminal::format(&state.blocks[&block].grid, Default::default(), REPLY_MAX)
+                .unwrap();
+            assert!(text.contains("before parking") && text.contains("after waking"));
+            drop(state);
+            drop(inbox.next());
+            drop(shared);
+        });
+    }
+
+    /// The text of `block`'s screen, read from its saved bytes so a parked
+    /// block is read as it will wake, without waking it.
+    fn screen(state: &State, block: BlockId) -> String {
+        let bytes = state.blocks[&block].screen_bytes().unwrap();
+        let (grid, _) = rusty_term_core::checkpoint::decode(&bytes).unwrap();
+        terminal::format(&grid, Default::default(), REPLY_MAX).unwrap()
+    }
+
+    /// Types `data` into `block` as a connection does: ask for the write,
+    /// then do it with the state unborrowed.
+    async fn type_into(shared: &Shared, client: ClientId, block: BlockId, req: u64, data: Vec<u8>) {
+        let message = Message::Input { req, block, data };
+        let Some(Pending::Write(write)) = State::request(shared, client, message) else {
+            panic!("input was refused");
+        };
+        let taken = std::cell::Cell::new(0);
+        write.pty.write_counted(&write.data, &taken).await.unwrap();
+    }
+
+    /// Waits for `done` within `limit`, polling with the state unborrowed.
+    async fn until(what: &str, shared: &Shared, limit: Duration, done: impl Fn(&State) -> bool) {
+        let end = Instant::now() + limit;
+        while !done(&shared.borrow()) {
+            assert!(Instant::now() < end, "{what}: not reached within {limit:?}");
+            rusty_tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The running timer parks this block after real shell output, and
+    /// later use wakes it with its text. The shell computes `20+1`, so
+    /// `FIRST21` is output, not the echo of what was typed.
+    #[test]
+    fn a_running_timer_parks_the_target_block() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let after = Duration::from_millis(200);
+            let limit = Duration::from_secs(20);
+            {
+                let mut state = shared.borrow_mut();
+                state.config.park_after = Some(after);
+                state.mux.attach(client, block).unwrap();
+                state.mux.acquire_lease(client, block).unwrap();
+            }
+            // Armed before any input, so no park can be missed.
+            rusty_tokio::task::spawn_local(park_periodically(Rc::downgrade(&shared), after));
+            let typed = b"echo FIRST$((20+1))\r".to_vec();
+            type_into(&shared, client, block, 1, typed).await;
+            until("first output", &shared, limit, |s| {
+                screen(s, block).contains("FIRST21")
+            })
+            .await;
+            until("first park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // A call wakes it with the old text, and it parks again.
+            {
+                let mut state = shared.borrow_mut();
+                state.send_snapshot(client, block);
+                assert!(!state.blocks[&block].is_parked());
+                assert!(screen(&state, block).contains("FIRST21"));
+            }
+            until("second park", &shared, limit, |s| {
+                s.blocks[&block].is_parked()
+            })
+            .await;
+            // Typing wakes it too and the shell answers into the old screen.
+            let typed = b"echo SECOND$((20+2))\r".to_vec();
+            type_into(&shared, client, block, 2, typed).await;
+            until("second output", &shared, limit, |s| {
+                screen(s, block).contains("SECOND22")
+            })
+            .await;
+            let state = shared.borrow();
+            assert!(screen(&state, block).contains("FIRST21"));
+        });
+    }
+
+    /// A pass tries at most `PER_PASS` blocks, however many are idle.
+    #[test]
+    fn a_pass_parks_a_bounded_number_of_blocks() {
+        runtime().block_on(async {
+            let (shared, _client, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            for _ in 0..8 {
+                let mut rt = spilling_block();
+                rt.spool = None;
+                rt.grid.spill_evicted(false);
+                rt.unsaved = false;
+                rt.active = Instant::now() - Duration::from_secs(3600);
+                state.blocks.insert(BlockId::from_uuid(Uuid::new_v4()), rt);
+            }
+            let first = state.park_idle(Duration::from_secs(60));
+            assert!(first <= 4 && first > 0, "{first}");
+            drop(state);
+        });
+    }
+
+    /// A failed wake refuses a resize before any geometry changes.
+    #[test]
+    fn a_failed_wake_leaves_the_size_alone() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.mux.acquire_lease(client, block).ok();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            rt.active = Instant::now() - Duration::from_secs(3600);
+            assert_eq!(state.park_idle(Duration::from_secs(60)), 1);
+            let was = state.mux.block(block).unwrap().size();
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.parked.as_mut().unwrap().snapshot.truncate(8);
+            let size = Size::new(100, 30).unwrap();
+            assert!(state.resize(client, block, size).is_err());
+            assert_eq!(state.mux.block(block).unwrap().size(), was);
+            assert!(state.blocks[&block].is_parked());
+            drop(state);
+        });
     }
 
     /// A PTY write that finishes after a takeover belongs to the old
@@ -4593,8 +5192,10 @@ mod regression {
                 state_dir: Some(dir.clone()),
                 protected: Default::default(),
                 git_bases: Default::default(),
+                park_after: None,
                 grapheme_clustering: false,
                 config_file: None,
+                controls: Default::default(),
             };
             let first = State::shared(config(), None);
             first.borrow_mut().restore(&first);
@@ -4660,6 +5261,103 @@ mod regression {
             );
             let replayed = state.archive_replay(account, window, size, "000000000002-bbbbbbbb");
             assert!(matches!(replayed, Ok(Outcome::Done(Some(_)))));
+            drop(state);
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A client's actions are listed and run by its own principal, and by
+    /// the server's own account, never by another account (C44).
+    #[test]
+    fn client_actions_stay_with_their_principal_and_the_owner() {
+        runtime().block_on(async {
+            let (shared, _asker, _block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let features = Features::CHECKPOINT_V6.union(Features::CLIENT_ACTIONS);
+            let other = || Principal::unix(1001, Some("other".into())).unwrap();
+            let mut inboxes = Vec::new();
+            let mut join = |state: &mut State, who: Principal| {
+                let (out, inbox, _) = outbox();
+                inboxes.push(inbox);
+                state.connect(out, who, Transport::Socket, features, None, None)
+            };
+            let window = join(&mut state, other());
+            let same = join(&mut state, other());
+            let stranger = join(
+                &mut state,
+                Principal::unix(1002, Some("third".into())).unwrap(),
+            );
+            let owner = join(&mut state, test_owner());
+            for id in [window, same, stranger, owner] {
+                state.features.insert(id, features);
+            }
+            state.serve_as(test_owner());
+            let told = vec!["zoom".to_owned(), "open-switcher".to_owned()];
+            assert!(state.set_actions(window, told).is_ok());
+            assert!(state.set_actions(window, vec!["Bad Name".into()]).is_err());
+            assert!(
+                state
+                    .set_actions(window, vec!["a".into(), "a".into()])
+                    .is_err()
+            );
+
+            let queued = |state: &State, id: ClientId| state.clients[&id].queued();
+            let before = queued(&state, window);
+            // Its own principal, and the server's account, may.
+            assert!(state.list_actions(same, 1, window).is_ok());
+            assert!(state.list_actions(owner, 1, window).is_ok());
+            assert!(state.run_action(same, window, "zoom".into()).is_ok());
+            assert!(
+                state
+                    .run_action(owner, window, "open-switcher".into())
+                    .is_ok()
+            );
+            assert!(queued(&state, window) > before, "it was not asked");
+            // Another account may not, and nothing is sent.
+            let before = queued(&state, window);
+            assert!(state.list_actions(stranger, 1, window).is_err());
+            assert!(state.run_action(stranger, window, "zoom".into()).is_err());
+            assert_eq!(queued(&state, window), before);
+            // An action it never told, itself, and a client that is gone.
+            assert!(state.run_action(same, window, "close".into()).is_err());
+            assert!(state.run_action(window, window, "zoom".into()).is_err());
+            state.drop_client(window);
+            assert!(state.run_action(same, window, "zoom".into()).is_err());
+        });
+    }
+
+    /// A replay holds a block, so it meets the same block limit (C23).
+    #[test]
+    fn a_replay_meets_the_block_limit() {
+        runtime().block_on(async {
+            let (shared, client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let dir =
+                std::env::temp_dir().join(format!("rusty-mux-replay-limit-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            state.store = Some(Store::open(dir.clone()).expect("store"));
+            let record = archive::Record {
+                id: "000000000001-aaaaaaaa",
+                when: 1,
+                exit: "code:0",
+                card: "",
+                label: "",
+                why: "",
+                by: "",
+                block: "",
+                program: "sh",
+                sensitive: false,
+            };
+            archive::write(&dir, &record, "REPLAYED").expect("record");
+            state.config.controls.blocks = 1;
+            let window = state.mux.block(block).expect("block").window();
+            let size = Size::new(80, 24).expect("size");
+            let refused = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(refused.is_err(), "one block already fills the limit");
+            assert_eq!(state.blocks.len(), 1, "nothing was added");
+            state.config.controls.blocks = 2;
+            let allowed = state.archive_replay(client, window, size, "000000000001-aaaaaaaa");
+            assert!(matches!(allowed, Ok(Outcome::Done(Some(_)))));
             drop(state);
             let _ = std::fs::remove_dir_all(&dir);
         });
@@ -4926,6 +5624,7 @@ mod regression {
                 "terminal.title",
                 "terminal.prompts",
                 "terminal.find",
+                "terminal.blob-read",
             ] {
                 let refused = state
                     .block_call(guest, 1, block, method, Vec::new())
@@ -5240,6 +5939,8 @@ mod regression {
             state_dir: None,
             protected: Default::default(),
             git_bases: Default::default(),
+            park_after: None,
+            controls: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -5585,6 +6286,8 @@ mod regression {
                     state_dir: None,
                     protected: Default::default(),
                     git_bases: Default::default(),
+                    park_after: None,
+                    controls: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

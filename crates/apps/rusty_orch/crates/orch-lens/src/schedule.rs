@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use orch_core::AgentId;
 use rusty_bbp::{ClaimStatus, MsgId, PrincipalId};
 
+use crate::ask::Gap;
 use crate::card::Card;
 use crate::config::{Lens, LensConfig, Tools};
 use crate::context::Phase;
@@ -53,6 +54,9 @@ pub enum Slot {
     Propose(u8),
     /// The rebel proposal for a question.
     Rebel,
+    /// The board asks a lens to close a claim's gap (lel:596:ask-slot).
+    /// Made only by [`crate::ask::asks`].
+    Ask(Gap),
 }
 
 /// One job's identity, for the one-in-flight rule.
@@ -274,13 +278,8 @@ fn review(
     by_id: &BTreeMap<MsgId, &Card>,
     state: &State,
 ) -> Option<Wanted> {
-    if lens.evidence.is_empty() {
+    if lens.evidence.is_empty() || !review_ready(card, by_id, state) {
         return None;
-    }
-    if let Some(q) = card.answers {
-        if !attack_ready(card, q, by_id, state) {
-            return None;
-        }
     }
     let me = PrincipalId(lens.id.clone());
     let p = state
@@ -345,6 +344,16 @@ pub fn reviews_settled(config: &LensConfig, card: &Card, state: &State) -> bool 
     })
 }
 
+/// May `card` be reviewed now? A claim that is not a candidate always
+/// may; a candidate waits until `attack_ready`. Shared by ordinary review
+/// and asks, so neither advances a candidate ahead of its open siblings.
+pub(crate) fn review_ready(card: &Card, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
+    match card.answers {
+        None => true,
+        Some(q) => attack_ready(card, q, by_id, state),
+    }
+}
+
 /// May candidate `card` of question `q` be attacked now?
 fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &State) -> bool {
     let Some(question) = by_id.get(&q) else {
@@ -375,11 +384,11 @@ fn attack_ready(card: &Card, q: MsgId, by_id: &BTreeMap<MsgId, &Card>, state: &S
     passes(&card.id) <= least
 }
 
-fn foreign(card: &Card, lens: &str) -> usize {
+pub(crate) fn foreign(card: &Card, lens: &str) -> usize {
     card.evidence.iter().filter(|i| i.author.0 != lens).count()
 }
 
-fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
+pub(crate) fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
     match slot {
         Slot::Propose(_) | Slot::Rebel => Allowed {
             evidence: None,
@@ -387,7 +396,7 @@ fn allowed(lens: &Lens, card: &Card, slot: Slot) -> Allowed {
                 answers: Some(card.id),
             }),
         },
-        Slot::Review | Slot::LookHarder => Allowed {
+        Slot::Review | Slot::LookHarder | Slot::Ask(_) => Allowed {
             evidence: Some(EvidenceRule {
                 claim: card.id,
                 directions: lens.evidence.clone(),
@@ -419,7 +428,7 @@ impl State {
                 q.settled.insert(n);
             }
             Slot::Rebel => q.rebel_failures = q.rebel_failures.max(REBEL_TRIES),
-            Slot::Review | Slot::LookHarder => {}
+            Slot::Review | Slot::LookHarder | Slot::Ask(_) => {}
         }
     }
 
@@ -434,7 +443,7 @@ impl State {
             found_counter: counters > 0,
         };
         match key.slot {
-            Slot::Review | Slot::LookHarder => {
+            Slot::Review | Slot::LookHarder | Slot::Ask(_) => {
                 let p = self
                     .progress
                     .entry((key.lens.clone(), key.claim))
@@ -446,9 +455,9 @@ impl State {
                     };
                 }
                 match (key.slot, job.phase) {
+                    (Slot::Ask(_), _) | (_, Phase::Informed) => {}
                     (Slot::LookHarder, _) => p.look_harder = Some(pass),
                     (_, Phase::Blind) => p.blind = Some(pass),
-                    (_, Phase::Informed) => {}
                 }
                 p.foreign_seen = job.foreign_seen;
             }
@@ -490,7 +499,7 @@ impl State {
     /// [`State::unservable`]); the rebel also spends one of its tries.
     pub fn failed(&mut self, job: &Job) {
         self.in_flight.remove(&job.key);
-        if matches!(job.key.slot, Slot::Review | Slot::LookHarder) {
+        if matches!(job.key.slot, Slot::Review | Slot::LookHarder | Slot::Ask(_)) {
             return;
         }
         let q = self.questions.entry(job.key.claim).or_default();

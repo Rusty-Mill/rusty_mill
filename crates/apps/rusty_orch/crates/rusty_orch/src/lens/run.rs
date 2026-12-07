@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use orch_core::AgentId;
+use orch_lens::ask::{Asked, QuestionRow};
 use orch_lens::breaker::{judge, Breaker, Mark, Outcome};
 use orch_lens::call::{Ctx, End, Models};
 use orch_lens::card::Card;
@@ -41,7 +42,7 @@ use orch_lens::config::Tools;
 use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
 use orch_lens::record::{Review, Tally};
-use orch_lens::round::{round, Board, Composing, Halt, Policies, View};
+use orch_lens::round::{round, AskEnd, Board, Composing, Halt, Policies, Refusals, View};
 use orch_lens::schedule::{JobKey, State};
 use orch_lens::shadow::ShadowRow;
 use orch_lens::taint::Taints;
@@ -316,6 +317,11 @@ pub struct Scheduling<'a> {
     pub board: &'a str,
     pub run: &'a str,
     pub save: &'a mut dyn FnMut(&ShadowRow) -> Result<(), String>,
+    /// The task's past asks, from its question records; the run adds each
+    /// new one (lel:596:ask-slot).
+    pub asked: Vec<Asked>,
+    /// Where an ask that made a call goes (lel:596:question-record).
+    pub save_question: &'a mut dyn FnMut(&QuestionRow) -> Result<(), String>,
 }
 
 /// Where blind review jobs go and each lens's track record comes from.
@@ -438,7 +444,7 @@ fn shadow_row(
     lens: &str,
     ran: &[(JobKey, End)],
     picked: &[JobKey],
-    worth: BTreeMap<MsgId, u64>,
+    worth: &BTreeMap<MsgId, u64>,
 ) -> ShadowRow {
     ShadowRow {
         task: s.board.to_owned(),
@@ -449,8 +455,41 @@ fn shadow_row(
         shadow_policy: s.shadow.map_or_else(String::new, |p| p.to_string()),
         ran: ran.iter().map(|(k, _)| (k.claim.0, k.slot)).collect(),
         shadow: picked.iter().map(|k| (k.claim.0, k.slot)).collect(),
-        values: worth.into_iter().map(|(c, v)| (c.0, v)).collect(),
+        values: worth.iter().map(|(c, v)| (c.0, *v)).collect(),
     }
+}
+
+/// The question record of one ask that made a call, valued as the round
+/// began.
+fn question_row(
+    s: &Scheduling<'_>,
+    pass: u32,
+    end: &AskEnd,
+    worth: Option<&BTreeMap<MsgId, u64>>,
+) -> QuestionRow {
+    QuestionRow {
+        task: s.board.to_owned(),
+        run: s.run.to_owned(),
+        pass,
+        claim: end.key.claim.0,
+        epoch: end.epoch,
+        gap: end.gap,
+        lens: end.key.lens.clone(),
+        provider: end.provider,
+        value: worth
+            .and_then(|w| w.get(&end.key.claim).copied())
+            .unwrap_or(0),
+        asked_ms: now_ms(),
+        answered: end.answered,
+        posts: end.posts.iter().map(|m| m.0).collect(),
+    }
+}
+
+/// Unix milliseconds now; 0 on a clock before the epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Every lens id the run's state has a job for, kept or in flight.
@@ -479,7 +518,7 @@ pub fn passes(
     metering: Metering<'_>,
     mut guard: Guard<'_>,
     models: &mut dyn Models,
-    scheduling: Scheduling<'_>,
+    mut scheduling: Scheduling<'_>,
     max: u32,
     log: &mut String,
 ) -> Result<Ended, String> {
@@ -494,6 +533,9 @@ pub fn passes(
     let mut shadow = scheduling.shadow.map(PolicySpec::build);
     let mut prefixes = Prefixes::default();
     let mut window: Option<Mark> = None;
+    // Content refusals per provider, for the whole run like the breaker's
+    // window (lel:596:refused-post-details).
+    let mut refusals = Refusals::default();
     // Every view filled before the breaker's first mark, so no lens's
     // claims first appear mid-window as progress.
     for (id, seat) in seats.iter_mut() {
@@ -549,12 +591,15 @@ pub fn passes(
                 lenses: vec![lens.clone()],
                 ..config.clone()
             };
+            let asked = std::mem::take(&mut scheduling.asked);
             let view = View {
                 cards: &cards,
                 lines: &lines,
                 prefixes: &prefixes.text,
                 composed: &composed,
                 records: &tracks,
+                asked: &asked,
+                whole: config,
             };
             let ctx = Ctx {
                 task: metering.task,
@@ -562,7 +607,7 @@ pub fn passes(
                 meter: &mut *metering.meter,
                 save: &mut *metering.save,
             };
-            let worth = shadow.is_some().then(|| values(&cards, state));
+            let worth = (shadow.is_some() || policy.asks()).then(|| values(&cards, state));
             let report = round(
                 &one,
                 &view,
@@ -575,6 +620,7 @@ pub fn passes(
                 models,
                 seat.board(),
                 &mut *records.save,
+                &mut refusals,
             );
             // Rows before state: a job kept as done must have its row, and a
             // row saved for a job that then reruns is replaced by its key.
@@ -583,9 +629,16 @@ pub fn passes(
             }
             // Taints before state too: a job kept as done has tainted its posts.
             guard.raise(&report.taints)?;
-            if let (Some(picked), Some(worth)) = (&report.shadow, worth) {
+            scheduling.asked = asked;
+            if let (Some(picked), Some(worth)) = (&report.shadow, &worth) {
                 let row = shadow_row(&scheduling, pass, &lens.id, &report.ran, picked, worth);
                 (scheduling.save)(&row).map_err(|e| format!("shadow row not saved: {e}"))?;
+            }
+            for end in &report.asks {
+                let row = question_row(&scheduling, pass, end, worth.as_ref());
+                (scheduling.save_question)(&row)
+                    .map_err(|e| format!("question record not saved: {e}"))?;
+                scheduling.asked.push(row.asked());
             }
             keep(state).map_err(|e| format!("lens state not saved: {e}"))?;
             started += report.ran.len();
@@ -613,6 +666,13 @@ pub fn passes(
                     s.key.lens, s.key.claim, s.key.slot, s.reason
                 );
             }
+            for r in &report.refused {
+                let _ = writeln!(
+                    log,
+                    "pass {pass} {} {} {:?} {}: refused, {}",
+                    r.key.lens, r.key.claim, r.key.slot, r.provider, r.error
+                );
+            }
             if let Some(h) = report.halt {
                 if let Halt::Task(stop) = &h {
                     if let Some(reason) = ceiling_reason(*stop) {
@@ -634,11 +694,13 @@ pub fn passes(
 /// task ceiling or an enforced breaker trip, which pause the task by
 /// design), an error carrying the
 /// log when the runner itself failed (an unsaved meter, a refused post, a
-/// lens with no prefix).
+/// lens with no prefix) or a provider reached its refusal cap.
 pub fn outcome(ended: &Ended, mut log: String) -> Result<String, String> {
     let _ = writeln!(log, "ended: {ended:?}");
     match ended {
-        Ended::Halted(Halt::Unsaved(_) | Halt::Board(_) | Halt::NoPrefix(_)) => Err(log),
+        Ended::Halted(
+            Halt::Unsaved(_) | Halt::Board(_) | Halt::NoPrefix(_) | Halt::Refused { .. },
+        ) => Err(log),
         Ended::Quiet | Ended::MaxPasses | Ended::Halted(Halt::Task(_)) | Ended::Paused(_) => {
             Ok(log)
         }
@@ -838,12 +900,34 @@ pub fn run(o: &Options) -> Result<String, String> {
     };
     let mut save_shadow =
         |r: &ShadowRow| store.borrow_mut().save_shadow(r).map_err(|e| e.to_string());
+    // Only a policy that asks reads the question records, so a plain run
+    // never opens them (lel:596:question-record).
+    let asking = o.policy.build().asks() || o.shadow.is_some_and(|s| s.build().asks());
+    let asked: Vec<Asked> = if asking {
+        store
+            .borrow_mut()
+            .questions(&board)
+            .map_err(|e| format!("question records: {e}"))?
+            .iter()
+            .map(QuestionRow::asked)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut save_question = |r: &QuestionRow| {
+        store
+            .borrow_mut()
+            .save_question(r)
+            .map_err(|e| e.to_string())
+    };
     let scheduling = Scheduling {
         policy: o.policy,
         shadow: o.shadow,
         board: &board,
         run: &run,
         save: &mut save_shadow,
+        asked,
+        save_question: &mut save_question,
     };
     if let Some(s) = o.shadow {
         let _ = writeln!(log, "policy {}, shadow {s}", o.policy);
@@ -987,6 +1071,7 @@ fn pause_task(bbp: &Path, dir: &Path, task: &str, p: &Pause) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use orch_dispatch::{AgentError, ClassifiedError};
+    use orch_lens::ask::Gap;
     use orch_lens::meter::Stop;
     use orch_lens::round::PostError;
     use orch_lens::{Answer, Post, Question, Usage};
@@ -1018,7 +1103,7 @@ mod tests {
       "ceilings": {"experiment_usd": 1, "task_usd": 1, "task_calls": 10},
       "lenses": [
         {"id": "adversary", "prompt": "p", "domains": ["*"],
-         "may_post": {"evidence": ["counter"]},
+         "may_post": {"evidence": ["counter"]}, "gaps": ["no_execution"],
          "models": {"routine": ["codex", "claude"], "contested": ["claude"]}},
         {"id": "operator", "prompt": "p", "domains": ["*"],
          "may_post": {"evidence": ["counter"]},
@@ -1033,6 +1118,7 @@ mod tests {
     fn card(id: u64) -> Card {
         Card {
             id: MsgId(id),
+            author: rusty_bbp::PrincipalId("architect".to_owned()),
             text: "Hash by size first".to_owned(),
             domains: vec!["dedup".to_owned()],
             status: ClaimStatus::Open,
@@ -1120,10 +1206,10 @@ mod tests {
             u64::from(self.refreshes)
         }
         fn cards(&self, config: &LensConfig) -> Vec<Card> {
-            let built = self
-                .views
-                .iter()
-                .map(|(v, b)| Card::from_view(v, b, config));
+            let built = self.views.iter().map(|(v, b)| {
+                let author = rusty_bbp::PrincipalId("architect".to_owned());
+                Card::from_view(v, b, author, config)
+            });
             let mut cards: Vec<Card> = self.cards.iter().cloned().chain(built).collect();
             for c in &mut cards {
                 self.taints.apply(c);
@@ -1264,6 +1350,8 @@ mod tests {
             board: "b",
             run: "r",
             save: &mut save,
+            asked: Vec::new(),
+            save_question: &mut |_| Ok(()),
         };
         go_scheduled(
             state, keep, records, seats, echo, task_calls, max, guard, scheduling,
@@ -2274,6 +2362,8 @@ mod tests {
             board: "b",
             run: "r",
             save: &mut save,
+            asked: Vec::new(),
+            save_question: &mut |_| Ok(()),
         };
         let mut save_review = |_: &Review| Ok(());
         let mut read_records = || Ok(BTreeMap::new());
@@ -2366,6 +2456,90 @@ mod tests {
         let one = std::num::NonZeroUsize::MIN;
         let (ended, _, _) = shadowed(seats, PolicySpec::Event, Some(PolicySpec::Value(one)), true);
         assert!(matches!(ended, Err(m) if m.contains("shadow row not saved: disk full")));
+    }
+
+    /// Run one claim with no evidence under a value policy for `max`
+    /// passes, collecting the question rows saved, or failing every save
+    /// when `fail`; `asked` is the task's past asks.
+    fn questioned(
+        max: u32,
+        asked: Vec<Asked>,
+        fail: bool,
+    ) -> (Result<Ended, String>, Vec<QuestionRow>, String) {
+        let mut echo = echo(Ok(vec![]));
+        let mut rows = Vec::new();
+        let mut save_question = |r: &QuestionRow| {
+            if fail {
+                return Err("disk full".to_owned());
+            }
+            rows.push(r.clone());
+            Ok(())
+        };
+        let mut save = |_: &ShadowRow| Ok(());
+        let scheduling = Scheduling {
+            policy: PolicySpec::Value(std::num::NonZeroUsize::MIN),
+            shadow: None,
+            board: "b",
+            run: "r",
+            save: &mut save,
+            asked,
+            save_question: &mut save_question,
+        };
+        let mut save_review = |_: &Review| Ok(());
+        let mut read_records = || Ok(BTreeMap::new());
+        let records = Records {
+            save: &mut save_review,
+            read: &mut read_records,
+        };
+        let mut pause = |_: &Pause| Ok(());
+        let mut taints = Taints::default();
+        let mut save_taints = |_: &Taints| Ok(());
+        let guard = Guard {
+            breaker: orch_lens::breaker::Breaker::default(),
+            run: "r",
+            pause: &mut pause,
+            taints: &mut taints,
+            save_taints: &mut save_taints,
+        };
+        let (ended, log) = go_scheduled(
+            &mut State::default(),
+            &mut |_| Ok(()),
+            records,
+            two_seats(),
+            &mut echo,
+            100,
+            max,
+            guard,
+            scheduling,
+        );
+        (ended, rows, log)
+    }
+
+    #[test]
+    fn an_ask_is_saved_once_and_not_asked_again() {
+        let (ended, rows, log) = questioned(6, Vec::new(), false);
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "one ask per claim, epoch, gap and lens: {log}"
+        );
+        let r = &rows[0];
+        assert_eq!((r.task.as_str(), r.run.as_str()), ("b", "r"));
+        assert_eq!((r.claim, r.epoch, r.gap), (7, 0, Gap::NoExecution));
+        assert_eq!(r.lens, "adversary", "only adversary lists the gap");
+        assert!(r.answered && r.posts.is_empty());
+        let (_, again, log) = questioned(6, vec![r.asked()], false);
+        assert!(again.is_empty(), "a recorded ask is not repeated: {log}");
+    }
+
+    #[test]
+    fn a_question_record_that_cannot_be_saved_ends_the_run() {
+        let (ended, _, _) = questioned(6, Vec::new(), true);
+        assert!(
+            matches!(&ended, Err(m) if m.contains("question record not saved: disk full")),
+            "{ended:?}"
+        );
     }
 
     #[test]
@@ -2482,6 +2656,11 @@ mod tests {
             Halt::Unsaved("disk full".to_owned()),
             Halt::Board("refused".to_owned()),
             Halt::NoPrefix("operator".to_owned()),
+            Halt::Refused {
+                provider: AgentId::new("local-high").expect("id"),
+                refusals: orch_lens::round::REFUSAL_CAP,
+                last: "post: RefUnresolved: msg:0".to_owned(),
+            },
         ] {
             let err = ok(Ended::Halted(h.clone())).expect_err("a failure");
             assert!(err.starts_with("log\n"), "the log is kept: {err}");

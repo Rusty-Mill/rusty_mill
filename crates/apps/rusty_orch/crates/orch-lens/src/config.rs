@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use orch_core::AgentId;
 use rusty_json::{Map, Value};
 
+use crate::ask::Gap;
 use crate::breaker::{Breaker, Mode};
 use crate::builder::Builders;
 use crate::class::DataClass;
@@ -89,6 +90,8 @@ pub struct Lens {
     pub rebel: Option<AgentId>,
     pub tools: Tools,
     pub diversity_group: Option<String>,
+    /// The gaps the board may ask this lens to close (lel:596:gap-routing).
+    pub gaps: BTreeSet<Gap>,
 }
 
 impl Lens {
@@ -477,6 +480,7 @@ const LENS_KEYS: &[&str] = &[
     "rebel",
     "tools",
     "diversity_group",
+    "gaps",
 ];
 
 fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, String> {
@@ -534,6 +538,15 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
                 .to_owned(),
         ),
     };
+    let gaps = strings(m, "gaps")?
+        .iter()
+        .map(|w| Gap::parse(w).ok_or_else(|| format!("gaps: {w:?} is not a gap")))
+        .collect::<Result<BTreeSet<Gap>, String>>()?;
+    if !gaps.is_empty() && evidence.is_empty() {
+        return Err(
+            "gaps: an ask is answered with evidence, and this lens may post none".to_owned(),
+        );
+    }
     Ok(Lens {
         id: id.to_owned(),
         prompt: string(m, "prompt")?.to_owned(),
@@ -546,6 +559,7 @@ fn lens(v: &Value, providers: &BTreeMap<AgentId, Provider>) -> Result<Lens, Stri
         rebel,
         tools,
         diversity_group,
+        gaps,
     })
 }
 
@@ -1079,6 +1093,38 @@ pub(crate) mod tests {
             r#""task_calls": 400"#,
             r#""task_cals": 400"#,
             "unknown field \"task_cals\"",
+        );
+    }
+
+    #[test]
+    fn gaps_are_optional_words_on_an_evidence_lens() {
+        let c = LensConfig::parse(STARTER).expect("loads");
+        assert!(
+            c.lenses.iter().all(|l| l.gaps.is_empty()),
+            "empty by default"
+        );
+        let text = STARTER.replacen(
+            r#""id": "operator","#,
+            r#""id": "operator", "gaps": ["no_source", "contested", "no_source"],"#,
+            1,
+        );
+        let c = LensConfig::parse(&text).expect("loads");
+        let op = c.lens("operator").expect("operator");
+        assert_eq!(op.gaps, [Gap::Contested, Gap::NoSource].into());
+        refused(
+            r#""id": "operator","#,
+            r#""id": "operator", "gaps": ["no_proof"],"#,
+            "gaps: \"no_proof\" is not a gap",
+        );
+        refused(
+            r#""id": "operator","#,
+            r#""id": "operator", "gaps": "contested","#,
+            "gaps",
+        );
+        refused(
+            r#""id": "architect","#,
+            r#""id": "architect", "gaps": ["contested"],"#,
+            "lenses[0].gaps: an ask is answered with evidence",
         );
     }
 

@@ -155,6 +155,68 @@ fn row_text(grid: &Grid, abs: usize) -> String {
         .collect()
 }
 
+/// The most image bytes one `terminal.blob-read` reply carries, so its
+/// base64 (a third more) and size line stay inside the reply budget; the
+/// assertion beside `REPLY_MAX` checks it.
+pub(crate) const BLOB_MAX: u32 = 3_000_000;
+
+/// Bytes of the image header: width and height, each a `u32` little endian.
+const BLOB_HEADER: usize = 8;
+
+/// `terminal.blob-read`: the size of image `image`'s serialized form on the
+/// first line, then the base64 of `length` bytes of it from `offset`, at most
+/// [`BLOB_MAX`] (empty past the end). The form is the width and height as two
+/// little-endian `u32`, then the pixels row by row as RGBA8, a stored pixel
+/// opaque and an empty one all zero. The current frame of an animation is the
+/// one given, chosen afresh for each call: the reply carries no frame identity,
+/// so pages are one image only if its pixels and its frame stay unchanged
+/// between calls. A replaced image (same id) or a new frame is not detectable
+/// from the reply.
+pub(crate) fn blob(grid: &Grid, image: u32, offset: u32, length: u32) -> Result<String, String> {
+    let found = grid
+        .kitty_images
+        .iter()
+        .find(|i| i.id == image)
+        .ok_or_else(|| format!("no image {image}"))?;
+    let (w, h) = (found.w, found.h);
+    let pixels = &found
+        .frames
+        .get(found.current)
+        .ok_or("image has no frame")?
+        .pixels;
+    let total = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .and_then(|n| n.checked_add(BLOB_HEADER))
+        .ok_or("image too large")?;
+    let from = (offset as usize).min(total);
+    let to = from
+        .saturating_add(length.min(BLOB_MAX) as usize)
+        .min(total);
+    let mut bytes = Vec::with_capacity(to - from);
+    for at in from..to {
+        bytes.push(match at.checked_sub(BLOB_HEADER) {
+            None => {
+                let head = if at < 4 { w } else { h } as u32;
+                head.to_le_bytes()[at % 4]
+            }
+            Some(n) => match pixels.get(n / 4) {
+                Some(Some(rgb)) => match n % 4 {
+                    0 => (rgb >> 16) as u8,
+                    1 => (rgb >> 8) as u8,
+                    2 => *rgb as u8,
+                    _ => 255,
+                },
+                _ => 0,
+            },
+        });
+    }
+    Ok(format!(
+        "{total}\n{}",
+        rusty_base64::encode_standard(&bytes)
+    ))
+}
+
 /// `terminal.prompts`: a `ROW<TAB>TEXT` line for each prompt the shell marked.
 pub(crate) fn prompts(grid: &Grid) -> String {
     grid.prompt_marks()

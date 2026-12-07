@@ -14,6 +14,7 @@ layer = "apps"
 [dependencies]
 rusty_mux_core = { workspace = true }
 rusty_mux_proto = { workspace = true }
+rusty_mux_script = { workspace = true }
 rusty_uuid = { workspace = true }
 # Decodes a download's chunks (C83); also the test certificate.
 rusty_base64 = { workspace = true }
@@ -23,6 +24,10 @@ rusty_base64 = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 rusty_tls = { workspace = true, features = ["rusty-tokio"] }
 rusty_tokio = { workspace = true }
+
+# A non-blocking connect, so a deadline or cancel bounds dialing too.
+[target.'cfg(target_os = "linux")'.dependencies]
+rusty_libc = { workspace = true, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 platform-windows = { workspace = true }

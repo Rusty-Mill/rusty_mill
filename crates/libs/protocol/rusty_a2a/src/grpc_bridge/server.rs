@@ -8,13 +8,14 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use futures_core::Stream;
 use futures_util::StreamExt;
 use rusty_hyper::ServeOptions;
 use rusty_tonic::server::Router;
 use rusty_tonic::Status;
+
+use crate::server::serving::serve_until_dropped;
 
 /// Items read ahead of a slow transport. HTTP/2 flow control pushes back on the peer beyond it.
 const PREFETCH: usize = 16;
@@ -101,61 +102,17 @@ where
     }
 }
 
-/// How long a stopped server may wait for the calls in flight, and then its runtime for its tasks.
-const STOP_GRACE: Duration = Duration::from_secs(5);
-
-/// Keeps a server and its runtime running; dropping it stops them.
-struct Serving {
-    runtime: Option<rusty_tokio::Runtime>,
-    server: Option<rusty_hyper::Server>,
-}
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        let (Some(runtime), Some(server)) = (self.runtime.take(), self.server.take()) else {
-            return;
-        };
-        // The server stops accepting and closes its listener only while its runtime is still
-        // running, and a graceful stop waits for the calls in flight. This is dropped on an
-        // application thread that must not block, so the wait happens on a thread of its own,
-        // bounded so that a stalled call cannot keep it for ever. If that thread cannot be
-        // started, the closure and the runtime are dropped here, which stops them (blocking).
-        let _ = std::thread::Builder::new()
-            .name("rusty_a2a-grpc-stop".into())
-            .spawn(move || {
-                runtime.block_on(async {
-                    let _ = rusty_tokio::time::timeout(STOP_GRACE, server.shutdown()).await;
-                });
-                runtime.shutdown_timeout(STOP_GRACE);
-            });
-    }
-}
-
 /// Serves `router` on `listener`, on a runtime of its own, until the returned future is dropped.
 ///
-/// Fails if the listener cannot be taken over; otherwise it does not return. Dropping it stops
-/// the server and then the runtime, on a thread of its own (this is awaited from `tokio`, where
-/// blocking to wait for the calls in flight would stall the application).
+/// Fails if the listener cannot be taken over; otherwise it does not return. See
+/// [`serve_until_dropped`] for how dropping it stops the server.
 pub(crate) async fn serve(router: Router, listener: std::net::TcpListener) -> std::io::Result<()> {
-    let runtime = rusty_tokio::Runtime::new()?;
-    let started = {
-        let _enter = runtime.enter();
-        rusty_tokio::io::TcpListener::from_std(listener)
-            .and_then(|listener| router.serve(listener, None, ServeOptions::default()))
-    };
-    let server = match started {
-        Ok(server) => server,
-        Err(e) => {
-            runtime.shutdown_background();
-            return Err(e);
-        }
-    };
-    let _serving = Serving {
-        runtime: Some(runtime),
-        server: Some(server),
-    };
-    std::future::pending::<()>().await;
-    Ok(())
+    serve_until_dropped(listener, |listener| {
+        router
+            .serve(listener, None, ServeOptions::default())
+            .map(rusty_hyper::Server::shutdown)
+    })
+    .await
 }
 
 #[cfg(test)]

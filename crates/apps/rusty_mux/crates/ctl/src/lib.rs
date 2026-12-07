@@ -63,14 +63,16 @@ pub mod cli;
 mod completion;
 mod config;
 mod conn;
+mod export;
 mod hosts;
+mod hub;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
+mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
-mod stop;
 mod sync;
 pub mod target;
 mod terminfo;
@@ -94,8 +96,9 @@ use crate::cli::{
     AgentCommand, Api, Arg, Call, Command, ConfigCommand, Defaults, HookReport, Invocation,
 };
 use crate::conn::Conn;
-pub use crate::stop::Stop;
 use crate::target::Miss;
+use rusty_mux_client::dial::unreachable;
+pub use rusty_mux_client::stop::Stop;
 
 /// The process exit code; see [`Exit::code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,6 +502,12 @@ fn run_with(
                 Err((exit, reason)) => report(err, exit, &reason),
             };
         }
+        Command::Pair(command) => {
+            return match pair::run(&command, invocation.json, out) {
+                Ok(()) => Exit::Ok,
+                Err((exit, reason)) => report(err, exit, &reason),
+            };
+        }
         Command::Sync(sync) => {
             return match sync::run(&sync, env, invocation.json, out) {
                 Ok(()) => Exit::Ok,
@@ -534,6 +543,16 @@ fn run_with(
             return agent::run(&command, env, invocation.json, out, &generated_name)
                 .unwrap_or_else(|reason| report(err, Exit::Failed, &reason));
         }
+        Command::ListAll => {
+            if invocation.host.is_some() || invocation.socket.is_some() {
+                return report(
+                    err,
+                    Exit::Usage,
+                    "list --all-hosts names every host: drop --host and --socket",
+                );
+            }
+            return hub::run(env, invocation.json, stop, out, err);
+        }
         Command::Do { action, args } => match action_calls(&action, &args, env) {
             Ok(calls) => invocation.command = Command::Calls(calls),
             Err((exit, reason)) => return report(err, exit, &reason),
@@ -551,6 +570,7 @@ fn run_with(
         | Command::Upload(_)
         | Command::Download(_)
         | Command::Overview
+        | Command::ArchiveExport(_)
         | Command::ServerStop => {}
     }
     // After the whole line has parsed and before anything connects.
@@ -701,29 +721,6 @@ fn finish(result: Result<Exit, Failure>, socket: &Path, err: &mut dyn Write) -> 
     }
 }
 
-/// Why `socket` could not be reached: plainly "no server" when nothing is
-/// there at all (the raw error says little, and on Windows it is
-/// `WSAENETDOWN`), else the error.
-fn unreachable(socket: &Path, e: &io::Error) -> String {
-    // A path too long to connect to says so, whether or not it exists.
-    if let Err(reason) = rusty_mux_proto::endpoint::check_socket_path(socket) {
-        return reason;
-    }
-    let lookup = std::fs::symlink_metadata(socket).err().map(|e| e.kind());
-    describe(socket, e, lookup)
-}
-
-/// [`unreachable`]'s message, given how looking `socket` up failed: only
-/// a lookup that found nothing says no server is running; any other
-/// failure (no permission, a loop) keeps the connect error.
-fn describe(socket: &Path, e: &io::Error, lookup: Option<io::ErrorKind>) -> String {
-    let shown = socket.display();
-    match lookup {
-        Some(io::ErrorKind::NotFound) => format!("no server is running: nothing at {shown}"),
-        _ => format!("{shown}: {e}"),
-    }
-}
-
 /// The requests `do ACTION` sends: the action expanded with `args`, parsed
 /// like a typed chain so ids resolve and default the same way.
 fn action_calls(
@@ -866,6 +863,7 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::ArchiveExport(id) => session.archive_export(id),
         Command::ServerStop => session.stop_server(),
         Command::Forward(forward) => {
             let (features, block) = session.calls_with(&forward.prepare, Features::PORT_FORWARD)?;
@@ -896,12 +894,14 @@ fn execute(
         | Command::Hosts(_)
         | Command::Sync(_)
         | Command::Token(_)
+        | Command::Pair(_)
         | Command::Ssh(_)
         | Command::Terminfo(_)
         | Command::Agent(_)
         | Command::Watch { .. }
         | Command::Bridge
         | Command::Own
+        | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
 }
@@ -1597,6 +1597,32 @@ impl<S: io::Read + Write> Session<'_, S> {
         Ok(Exit::Ok)
     }
 
+    /// `archive-export ID`: the record as remind-me capture arguments, one
+    /// JSON line (rusty_term D510). Read through `archive-show`, so it
+    /// needs what that needs; nothing is written anywhere.
+    fn archive_export(&mut self, id: &str) -> Result<Exit, Failure> {
+        let (features, _) = self.hello(Features::ARCHIVE, None)?;
+        if !features.contains(Features::ARCHIVE) {
+            return Err(Failure::Failed(
+                "archive-export: this server keeps no archive".into(),
+            ));
+        }
+        self.conn.send(&Message::ArchiveShow {
+            req: 1,
+            id: id.to_owned(),
+        })?;
+        let text = match self.reply(1, 1, "archive-show")? {
+            Reply::Text(text) => text,
+            Reply::Done { .. } => {
+                return Err(Failure::Failed("archive-show answered no text".into()));
+            }
+        };
+        let capture =
+            export::capture(&text).map_err(|e| Failure::Failed(format!("archive-export: {e}")))?;
+        self.line(&capture.to_json_string())?;
+        Ok(Exit::Ok)
+    }
+
     /// Sends a Sync numbered `req`, which the server needs to support.
     fn sync(&mut self, features: Features, req: u64) -> Result<(), Failure> {
         require_sync(features)?;
@@ -1733,7 +1759,9 @@ impl<S: io::Read + Write> Session<'_, S> {
                     let reason = format!("{name}: {reason}");
                     return Err(match code {
                         Some(Code::NotFound) => Failure::Missing(reason),
-                        Some(Code::MethodNotFound) | None => Failure::Failed(reason),
+                        Some(Code::MethodNotFound | Code::LimitReached) | None => {
+                            Failure::Failed(reason)
+                        }
                     });
                 }
                 _ => {}
@@ -1779,7 +1807,8 @@ impl<S: io::Read + Write> Session<'_, S> {
             .union(Features::LAYOUT_EDIT)
             .union(Features::FOCUS)
             .union(Features::FLOATS)
-            .union(Features::TAILSCALE_STATUS);
+            .union(Features::TAILSCALE_STATUS)
+            .union(Features::KEYMAP);
         let (features, start) = self.hello(wanted, after)?;
         if let Some((kind, _)) = needs.iter().find(|(_, need)| !features.contains(*need)) {
             return Err(Failure::Failed(format!(
@@ -1925,24 +1954,6 @@ mod tests {
         assert_eq!(ssh_home(profile_only), Some(PathBuf::from("C:/u")));
         let empty = |name: &str| (name == "HOME").then(OsString::new);
         assert_eq!(ssh_home(empty), None, "empty counts as unset");
-    }
-
-    #[test]
-    fn only_a_missing_socket_reads_as_no_server() {
-        let socket = Path::new("/run/x/default.sock");
-        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
-        let missing = describe(socket, &refused, Some(io::ErrorKind::NotFound));
-        assert_eq!(
-            missing,
-            "no server is running: nothing at /run/x/default.sock"
-        );
-        for lookup in [Some(io::ErrorKind::PermissionDenied), None] {
-            let said = describe(socket, &refused, lookup);
-            assert!(
-                said.starts_with("/run/x/default.sock: "),
-                "{lookup:?}: {said}"
-            );
-        }
     }
 
     #[test]

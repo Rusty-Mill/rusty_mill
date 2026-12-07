@@ -34,7 +34,7 @@ impl AgentExecutor for EchoAgent {
 /// serving whatever `AgentCard` `build_card` produces from the two
 /// interface URLs, and returns the HTTP base URL.
 async fn spawn_test_server(build_card: impl FnOnce(String, String) -> AgentCard) -> String {
-    let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let http_addr = http_listener.local_addr().unwrap();
     let http_base_url = format!("http://{http_addr}");
 
@@ -47,7 +47,7 @@ async fn spawn_test_server(build_card: impl FnOnce(String, String) -> AgentCard)
 
     let http_services = services.clone();
     tokio::spawn(async move {
-        axum::serve(http_listener, http_services.router()).await.unwrap();
+        http_services.serve_http_on(http_listener).await.unwrap();
     });
     tokio::spawn(async move {
         services.serve_grpc_on(grpc_listener).await.unwrap();

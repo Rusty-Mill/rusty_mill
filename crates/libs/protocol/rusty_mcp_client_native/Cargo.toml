@@ -34,11 +34,17 @@ rusty_base64 = { workspace = true, optional = true }
 rusty_mcp_server = { workspace = true, features = ["request-state", "http"] }
 rusty_serve = { workspace = true }
 # An independent MCP server to test against (never shipped): the `rmcp`
-# Streamable HTTP server, hosted by axum on a tokio runtime.
+# Streamable HTTP server, hosted by rusty_axum. Its handlers run on tokio, so
+# rusty_axum_tokio's bridge enters a tokio runtime around them. `http` and
+# `http-body` are rmcp's own request/response types, adapted in the test.
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
-axum = { workspace = true }
+rusty_axum = { workspace = true }
+rusty_axum_tokio = { workspace = true }
+rusty_tokio = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
 serde_json = "1"
-# Hosts the `rmcp` server above, and runs `async_client`, which checks the client on
+# Runs the `rmcp` server above, and `async_client`, which checks the client on
 # the executor its consumers use. The library itself is on `rusty_tokio` (#906).
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "net"] }
 

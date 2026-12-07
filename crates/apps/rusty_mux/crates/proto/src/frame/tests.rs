@@ -434,6 +434,11 @@ fn every_message_round_trips() {
             reason: "no such method".into(),
             code: Some(Code::MethodNotFound),
         },
+        Message::Failed {
+            req: 13,
+            reason: "limit_reached(blocks)".into(),
+            code: Some(Code::LimitReached),
+        },
         Message::Snapshot {
             block,
             data: vec![0; 70_000],
@@ -531,6 +536,27 @@ fn every_message_round_trips() {
             session,
             by: ClientId::from_uuid(Uuid::new_v4()),
         },
+        Message::SetActions {
+            req: 36,
+            actions: vec!["zoom".into(), "open-switcher".into()],
+        },
+        Message::SetActions {
+            req: 37,
+            actions: Vec::new(),
+        },
+        Message::ListActions {
+            req: 38,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+        },
+        Message::RunAction {
+            req: 39,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            action: "zoom".into(),
+        },
+        Message::ActionRun {
+            action: "zoom".into(),
+            by: ClientId::from_uuid(Uuid::new_v4()),
+        },
         Message::ClipboardReply {
             req: 27,
             block,
@@ -589,6 +615,16 @@ fn every_message_round_trips() {
             window: WindowId::from_uuid(Uuid::new_v4()),
             size: Size::new(80, 24).expect("size"),
             id: "000000000001-abcdef12".into(),
+        },
+        Message::ArchiveLabel {
+            req: 37,
+            id: "000000000001-abcdef12".into(),
+            rating: Some("good".into()),
+        },
+        Message::ArchiveLabel {
+            req: 38,
+            id: "000000000001-abcdef12".into(),
+            rating: None,
         },
     ];
     for message in messages {
@@ -720,6 +756,10 @@ fn every_event_round_trips() {
             body: "done; ok".into(),
         },
         Event::PortsChanged { block },
+        Event::KeymapChanged {
+            hash: u64::MAX,
+            count: 12,
+        },
         Event::ProcessChanged {
             block,
             pid: u32::MAX,
@@ -1094,6 +1134,37 @@ fn program_event_values_are_checked() {
         invalid(32),
         "a pid wider than 32 bits"
     );
+}
+
+#[test]
+fn the_second_features_word_round_trips_and_a_missing_one_is_empty() {
+    let both = Features::CLIENT_ACTIONS.union(Features::KEYMAP);
+    round_trip(Message::Hello {
+        version: None,
+        features: both,
+        resume: None,
+        takeover: None,
+    });
+    // A peer that sends no second word has none of its features.
+    let first_only = Message::Hello {
+        version: None,
+        features: Features::CLIENT_ACTIONS,
+        resume: None,
+        takeover: None,
+    };
+    let bytes = encode(&first_only).expect("encode");
+    match decode(&bytes).expect("decode").expect("whole frame").0 {
+        Message::Hello { features, .. } => assert!(!features.contains(Features::KEYMAP)),
+        other => panic!("{other:?}"),
+    }
+    // Only the second word is ever the keymap.
+    assert!(!Features::CLIENT_ACTIONS.contains(Features::KEYMAP));
+    assert_eq!(
+        both.intersection(Features::KEYMAP),
+        Features::KEYMAP,
+        "intersection covers both words"
+    );
+    assert_eq!(both.without(Features::KEYMAP), Features::CLIENT_ACTIONS);
 }
 
 #[test]
@@ -1733,4 +1804,21 @@ fn agent_meta_refuses_bidi_and_zero_width_characters() {
     ] {
         assert!(!with(c).is_valid(), "{c:?}");
     }
+}
+
+/// A name list past the wire bound is refused before it is split into
+/// entries; the largest allowed list still decodes (C44).
+#[test]
+fn an_action_list_past_the_wire_bound_is_refused() {
+    let names = vec!["a".repeat(64); 128];
+    round_trip(Message::SetActions {
+        req: 1,
+        actions: names,
+    });
+    let frame = encode(&Message::SetActions {
+        req: 2,
+        actions: vec![String::new(); crate::message::ACTIONS_WIRE_MAX + 2],
+    })
+    .expect("encode");
+    assert!(matches!(decode(&frame), Err(Error::InvalidField { .. })));
 }

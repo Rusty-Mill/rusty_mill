@@ -14,24 +14,7 @@ pub(crate) fn default_path() -> Option<PathBuf> {
     rusty_mux_script::default_path(|name| std::env::var_os(name))
 }
 
-/// The overlay file beside the config file `config` (C59).
-pub(crate) fn overlay_path(config: Option<&Path>) -> Option<PathBuf> {
-    rusty_mux_script::overlay::path(|name| std::env::var_os(name), config)
-}
-
-/// The text of `path`; empty when it is not there.
-fn read_or_empty(path: &Path) -> Result<String, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-/// The overlay's text for the config at `config`; empty when there is none.
-pub(crate) fn read_overlay(config: Option<&Path>) -> Result<String, String> {
-    overlay_path(config).map_or(Ok(String::new()), |p| read_or_empty(&p))
-}
+pub(crate) use rusty_mux_client::reach::{overlay_path, read_or_empty, read_overlay};
 
 /// The checked config at `path` with its overlay laid over it. A missing
 /// config file is an error unless an overlay supplies the config.
@@ -112,12 +95,22 @@ pub(crate) fn list(config: &Config, json: bool) -> String {
         match json {
             true => object([
                 ("bind", b.keys.as_str().into()),
+                ("table", b.table.as_str().into()),
                 ("action", b.action.as_str().into()),
                 ("args", pairs(&b.args)),
             ]),
-            false => format!("bind   {:<16} {} {}", b.keys, b.action, args.join(" "))
-                .trim_end()
-                .to_owned(),
+            false => format!(
+                "bind   {:<16} {} {}",
+                if b.table == rusty_mux_script::ROOT {
+                    b.keys.clone()
+                } else {
+                    format!("{} @{}", b.keys, b.table)
+                },
+                b.action,
+                args.join(" ")
+            )
+            .trim_end()
+            .to_owned(),
         }
     });
     let rules = config.rules.iter().map(|r| rule_line(r, json));

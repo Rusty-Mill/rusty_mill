@@ -36,10 +36,9 @@ rusty_tokio.workspace = true
 adk-models.workspace = true
 adk-sessions.workspace = true
 adk-tools.workspace = true
-# Oracle exception (#686): the tests serve `rusty_a2a` over axum and call it with
-# reqwest, both of which need a tokio runtime.
+# Oracle exception (#686): `rusty_a2a`'s server runs its agent on tokio, and its
+# client calls it with reqwest; both need a tokio runtime.
 tokio = { workspace = true, features = ["full"] }
-axum.workspace = true
 rusty_a2a = { workspace = true, default-features = false, features = [
   "server",
   "client",

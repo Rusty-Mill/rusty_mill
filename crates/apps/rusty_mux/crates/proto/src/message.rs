@@ -19,117 +19,129 @@ pub const FORWARD_CHUNK: usize = 16 << 10;
 pub const FORWARD_WINDOW: usize = 256 << 10;
 /// The most bytes a clipboard answer (`ClipboardReply`) carries (C38's OSC 52 limit).
 pub const MAX_CLIPBOARD: usize = 1 << 20;
+/// The most bytes of a `SetActions` name list the decoder splits: 128 names
+/// of 64 bytes and their separators (C44, D422). More is refused before
+/// any entry is allocated.
+pub const ACTIONS_WIRE_MAX: usize = 128 * 65;
 
 /// Optional protocol capabilities. Each peer sends its own; the session uses
 /// the intersection. Continuation checkpoints require explicit opt-in.
+///
+/// Two words: the first fills up at bit 63, so later features take the
+/// second, which rides in its own field (D511). A peer without the field
+/// has none of them, and the word is left off the wire while it is empty,
+/// so a frame without any second-word feature is what it always was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Features(u64);
+pub struct Features {
+    lo: u64,
+    hi: u64,
+}
 
 impl Features {
-    pub const NONE: Self = Self(0);
+    pub const NONE: Self = Self { lo: 0, hi: 0 };
 
     /// Reserved: rejected experimental RMRP replay capability.
-    pub const REPLAY_SNAPSHOT: Self = Self(1);
+    pub const REPLAY_SNAPSHOT: Self = Self::lo(1);
 
     /// Reserved: incomplete RTCP v1 checkpoint capability.
-    pub const CHECKPOINT_V1: Self = Self(1 << 1);
+    pub const CHECKPOINT_V1: Self = Self::lo(1 << 1);
 
     /// Reserved: superseded fixed-width RTCP v2 checkpoint capability.
-    pub const CHECKPOINT_V2: Self = Self(1 << 2);
+    pub const CHECKPOINT_V2: Self = Self::lo(1 << 2);
 
     /// Reserved: superseded RTCP v3 checkpoint capability (colours without
     /// default/explicit provenance).
-    pub const CHECKPOINT_V3: Self = Self(1 << 3);
+    pub const CHECKPOINT_V3: Self = Self::lo(1 << 3);
 
     /// Numbered events and resuming the stream after a reconnect: a
     /// [`Cursor`] in Hello and Welcome, and `seq` on every event.
-    pub const EVENT_SEQ: Self = Self(1 << 4);
+    pub const EVENT_SEQ: Self = Self::lo(1 << 4);
 
     /// [`Message::Sync`], a request that changes nothing.
-    pub const SYNC: Self = Self(1 << 5);
+    pub const SYNC: Self = Self::lo(1 << 5);
 
     /// [`Message::List`], which reads the server's state without changing
     /// it.
-    pub const INSPECT: Self = Self(1 << 6);
+    pub const INSPECT: Self = Self::lo(1 << 6);
     /// [`Message::BlockCall`], answered with [`Message::Text`], or, for a
     /// method that writes to the block, only if it fails.
-    pub const BLOCK_CALL: Self = Self(1 << 7);
+    pub const BLOCK_CALL: Self = Self::lo(1 << 7);
     /// [`Event::BlockStatus`] events. A client without it never receives
     /// one, so its event numbers skip them.
-    pub const STATUS: Self = Self(1 << 8);
+    pub const STATUS: Self = Self::lo(1 << 8);
     /// [`Event::PwdChanged`] and [`Event::TitleChanged`] events, likewise
     /// skipped for a client without it.
-    pub const TERMINAL_EVENTS: Self = Self(1 << 9);
+    pub const TERMINAL_EVENTS: Self = Self::lo(1 << 9);
     /// [`Event::ProgramExited`], [`Event::Bell`], [`Event::ProgressChanged`]
     /// and [`Event::Notification`] events, likewise skipped for a client
     /// without it.
-    pub const PROGRAM_EVENTS: Self = Self(1 << 10);
+    pub const PROGRAM_EVENTS: Self = Self::lo(1 << 10);
     /// [`Message::CreateBlock`]'s [`Launch`]: the program and working
     /// directory of the new block. A server without it ignores them and
     /// starts its default program, so a client must not send them then.
-    pub const LAUNCH: Self = Self(1 << 11);
+    pub const LAUNCH: Self = Self::lo(1 << 11);
     /// [`Event::ProcessChanged`] events, skipped for a client without it
     /// as the other optional kinds are.
-    pub const PROCESS: Self = Self(1 << 12);
+    pub const PROCESS: Self = Self::lo(1 << 12);
     /// `terminal.format`'s `trim`, `unwrap` and `vt` options. A server
     /// without it refuses them as unknown parameters.
-    pub const CAPTURE: Self = Self(1 << 13);
+    pub const CAPTURE: Self = Self::lo(1 << 13);
     /// Names for every kind: [`Message::Rename`] and the `*Renamed`
     /// events (skipped for a client without it); clients in the reply to
     /// [`Message::List`]; and [`Message::Disconnect`].
-    pub const LABELS: Self = Self(1 << 14);
+    pub const LABELS: Self = Self::lo(1 << 14);
     /// Window layouts: [`Message::Split`], [`Message::Zoom`],
     /// [`Message::Unzoom`] and [`Event::LayoutChanged`] (skipped for a
     /// client without it). A window entry carries its layout regardless,
     /// since older decoders skip the fields.
-    pub const LAYOUT: Self = Self(1 << 15);
+    pub const LAYOUT: Self = Self::lo(1 << 15);
 
     /// Reserved: superseded RTCP v4 checkpoint capability (no palette tags,
     /// DECSC pen or theme-following status line).
-    pub const CHECKPOINT_V4: Self = Self(1 << 16);
+    pub const CHECKPOINT_V4: Self = Self::lo(1 << 16);
 
     /// Reserved: superseded RTCP v6 checkpoint capability (16-bit cell
     /// flags, no overline).
-    pub const CHECKPOINT_V5: Self = Self(1 << 17);
+    pub const CHECKPOINT_V5: Self = Self::lo(1 << 17);
 
     /// RTCP v6 headless checkpoints (cell colours carry default, palette or
     /// explicit provenance; 32-bit cell flags) transferred in ordered
     /// Checkpoint chunks.
-    pub const CHECKPOINT_V6: Self = Self(1 << 18);
+    pub const CHECKPOINT_V6: Self = Self::lo(1 << 18);
 
     /// A [`Takeover`] token in Welcome, and taking over a client with one in
     /// Hello: a client that reconnects keeps its id, name, attachment and
     /// input lease, and its old connection is closed.
-    pub const TAKEOVER: Self = Self(1 << 19);
+    pub const TAKEOVER: Self = Self::lo(1 << 19);
 
     /// [`Message::EchoAck`] and [`Message::EchoMode`] on a block's
     /// connection, for a client that predicts the echo of its typing.
-    pub const ECHO_ACK: Self = Self(1 << 20);
+    pub const ECHO_ACK: Self = Self::lo(1 << 20);
 
     /// [`Message::OpenDatagram`] and its [`Message::Datagram`] reply: a
     /// server started with a UDP port hands out associations
     /// (`docs/projects/mux/UDP-TRANSPORT.md`).
-    pub const DATAGRAM: Self = Self(1 << 21);
+    pub const DATAGRAM: Self = Self::lo(1 << 21);
 
     /// Who each client is: [`Message::Whoami`] and
     /// [`Event::ClientConnectionChanged`] (skipped for a client without
     /// it). A client entry carries its principal and transport regardless,
     /// since older decoders skip the fields.
-    pub const IDENTITY: Self = Self(1 << 22);
+    pub const IDENTITY: Self = Self::lo(1 << 22);
 
     /// [`Event::ClipboardWritten`] and [`Event::StatusRemoved`] events,
     /// skipped for a client without it as the other optional kinds are.
-    pub const MORE_PROGRAM_EVENTS: Self = Self(1 << 23);
+    pub const MORE_PROGRAM_EVENTS: Self = Self::lo(1 << 23);
 
     /// Each session's active window: [`Message::SelectWindow`] and
     /// [`Event::ActiveWindowChanged`] (skipped for a client without it). A
     /// session entry carries its active window regardless, since older
     /// decoders skip the field.
-    pub const ACTIVE_WINDOW: Self = Self(1 << 24);
+    pub const ACTIVE_WINDOW: Self = Self::lo(1 << 24);
 
     /// [`Message::ReloadConfig`] and [`Event::ConfigReloaded`] (skipped
     /// for a client without it).
-    pub const CONFIG_RELOAD: Self = Self(1 << 25);
+    pub const CONFIG_RELOAD: Self = Self::lo(1 << 25);
 
     /// The block methods that measure and change a block's terminal:
     /// `terminal.size`, `terminal.reset` and `terminal.set-theme`. They
@@ -137,7 +149,7 @@ impl Features {
     /// it knows them. From a client it also says its copy of a block's
     /// terminal ends a string on CAN without acting on it, as a reset needs:
     /// the server refuses a reset while a client without it is attached.
-    pub const TERMINAL_CONTROL: Self = Self(1 << 26);
+    pub const TERMINAL_CONTROL: Self = Self::lo(1 << 26);
 
     /// Editing layouts and the order of windows: [`Message::ResizeSplit`],
     /// [`Message::SwapBlocks`], [`Message::MoveBlock`],
@@ -145,52 +157,52 @@ impl Features {
     /// [`Event::WindowMoved`] (skipped for a client without it). The edits
     /// of a layout are announced by [`Event::LayoutChanged`], whose layout
     /// leaves detached blocks out.
-    pub const LAYOUT_EDIT: Self = Self(1 << 27);
+    pub const LAYOUT_EDIT: Self = Self::lo(1 << 27);
 
     /// Each window's focused block, held by the server:
     /// [`Message::FocusBlock`], [`Message::MoveFocus`] and
     /// [`Event::FocusChanged`] (skipped for a client without it). A window
     /// entry carries its focused block regardless, since older decoders
     /// skip the field.
-    pub const FOCUS: Self = Self(1 << 28);
+    pub const FOCUS: Self = Self::lo(1 << 28);
 
     /// Generated session names: a [`Message::CreateSession`] with an empty
     /// name from a client with this bit gets a name no other session has,
     /// such as `quiet-harbor` ([`rusty_mux_core::is_generated`]). From a
     /// client without it an empty name stays empty, as before.
-    pub const SESSION_NAMES: Self = Self(1 << 29);
+    pub const SESSION_NAMES: Self = Self::lo(1 << 29);
 
     /// Naming a session only while its name is generated:
     /// [`Message::NameSession`], refused once somebody chose a name.
-    pub const NAME_SESSION: Self = Self(1 << 30);
+    pub const NAME_SESSION: Self = Self::lo(1 << 30);
 
     /// More block methods on a block's terminal: `terminal.modes` and
     /// `terminal.clear`. They travel as [`Message::BlockCall`], so the bit
     /// only says the server knows them.
-    pub const TERMINAL_MORE: Self = Self(1 << 31);
+    pub const TERMINAL_MORE: Self = Self::lo(1 << 31);
 
     /// The block method `terminal.shell`. It travels as
     /// [`Message::BlockCall`], so the bit only says the server knows it.
-    pub const TERMINAL_SHELL: Self = Self(1 << 32);
+    pub const TERMINAL_SHELL: Self = Self::lo(1 << 32);
 
     /// The block method `terminal.report-status`, by which an agent's hooks
     /// report its status beside what the program sends with OSC 7501. It
     /// travels as [`Message::BlockCall`] and what it reports reaches
     /// clients as [`Event::BlockStatus`], so the bit only says the server
     /// knows it.
-    pub const AGENT_STATUS: Self = Self(1 << 33);
+    pub const AGENT_STATUS: Self = Self::lo(1 << 33);
 
     /// The block method `terminal.history`: lines older than the
     /// scrollback, from the block's spool on disk (C70). It travels as
     /// [`Message::BlockCall`], so the bit only says the server knows it.
-    pub const TERMINAL_HISTORY: Self = Self(1 << 34);
+    pub const TERMINAL_HISTORY: Self = Self::lo(1 << 34);
 
     /// Block ownership (C46): [`Launch::own`] makes the launching client
     /// the block's owner, the only client that may rename, close, split,
     /// move or detach it, and a block entry names its [`Ownership`]. A
     /// client without it can't launch an owned block, but is refused on
     /// one all the same.
-    pub const OWNERSHIP: Self = Self(1 << 35);
+    pub const OWNERSHIP: Self = Self::lo(1 << 35);
 
     /// The input gate (C77): [`Launch::input`] makes an owned block's
     /// input the owner's; its owner grants and revokes the lease with
@@ -198,114 +210,114 @@ impl Features {
     /// [`Event::GrantChanged`] (skipped for a client without it), and gets
     /// every byte typed into it as [`Message::InputBatch`]. A block entry
     /// carries its input mode regardless, since older decoders skip it.
-    pub const INPUT_GATE: Self = Self(1 << 36);
+    pub const INPUT_GATE: Self = Self::lo(1 << 36);
 
     /// Lease requests (Q26): a client asks an owner-only block's owner for
     /// a grant with [`Message::RequestLease`], and the owner, which must
     /// have negotiated it too, hears it as [`Message::LeaseRequested`]. The
     /// owner alone decides, answering with [`Message::GrantLease`] or not
     /// at all.
-    pub const LEASE_REQUESTS: Self = Self(1 << 37);
+    pub const LEASE_REQUESTS: Self = Self::lo(1 << 37);
 
     /// The block method `terminal.ports` (C80): the TCP ports the block's
     /// programs listen on, as `PORT<TAB>PID<TAB>NAME` lines. It travels as
     /// [`Message::BlockCall`], so the bit only says the server knows it. A
     /// server offers it where it can read the sockets (Linux).
-    pub const PORTS: Self = Self(1 << 39);
+    pub const PORTS: Self = Self::lo(1 << 39);
 
     /// Port forwards (C81): the input-lease holder of a block opens a
     /// tunnel to a loopback port of the server's host with
     /// [`Message::OpenForward`], and [`Message::ForwardData`],
     /// [`Message::ForwardAck`] and [`Message::CloseForward`] carry it, in
     /// both directions, over the same connection.
-    pub const PORT_FORWARD: Self = Self(1 << 40);
+    pub const PORT_FORWARD: Self = Self::lo(1 << 40);
 
     /// A clean stop on request (C36b): [`Message::Shutdown`] has the server
     /// answer, save its state, hang up owned blocks and release its name,
     /// then close every connection. Only the server's own account may ask.
-    pub const SHUTDOWN: Self = Self(1 << 38);
+    pub const SHUTDOWN: Self = Self::lo(1 << 38);
 
     /// Newest-first history (C03): an attach's checkpoint carries only the
     /// screen, and after Ready the older history follows as
     /// [`Message::History`] batches, newest first, between live output.
-    pub const BACKGROUND_HISTORY: Self = Self(1 << 41);
+    pub const BACKGROUND_HISTORY: Self = Self::lo(1 << 41);
 
     /// Agent launch (C75): [`Launch::env`] gives the program exactly that
     /// environment, and [`Launch::fds`] has it inherit the descriptors the
     /// launching frame passed, at 3, 4, and on. Descriptors travel only
     /// over a Unix socket the client opened itself, on Linux.
-    pub const AGENT_LAUNCH: Self = Self(1 << 42);
+    pub const AGENT_LAUNCH: Self = Self::lo(1 << 42);
     /// Hold on exit (C78): [`Launch::hold`] keeps a block once its program
     /// exits, read-only with its screen and scrollback, until it is closed.
     /// A block entry says when its program has exited regardless, since
     /// older decoders skip the field.
-    pub const HOLD: Self = Self(1 << 43);
+    pub const HOLD: Self = Self::lo(1 << 43);
 
     /// Signal and release (C76): [`Message::SignalBlock`] signals an owned
     /// block's program group, and [`Message::ReleaseBlock`] closes its PTY
     /// and waits for the program without ever killing it. Linux only: only a Linux server offers it.
-    pub const SIGNAL_RELEASE: Self = Self(1 << 44);
+    pub const SIGNAL_RELEASE: Self = Self::lo(1 << 44);
 
     /// [`Event::TailscaleStatusChanged`] (C27), skipped for a client
     /// without it: a server on a tailnet says when its node changes state.
-    pub const TAILSCALE_STATUS: Self = Self(1 << 45);
+    pub const TAILSCALE_STATUS: Self = Self::lo(1 << 45);
 
     /// Live sharing (C14): [`Message::ShareSession`] and
     /// [`Message::UnshareSession`] give a client watch-only grants on a
     /// session's blocks, announced by [`Event::ShareChanged`] (skipped for
     /// a client without it).
-    pub const SHARING: Self = Self(1 << 46);
+    pub const SHARING: Self = Self::lo(1 << 46);
 
     /// `terminal.list-dir` (C08): a client's directory browse reads a
     /// directory on the server's host.
-    pub const DIR_LISTING: Self = Self(1 << 47);
+    pub const DIR_LISTING: Self = Self::lo(1 << 47);
 
     /// Clipboard reads (C54): a program's OSC 52 read is asked of the
     /// block's input-lease holder as [`Message::ClipboardRead`], which
     /// answers with [`Message::ClipboardReply`] if its own policy allows.
     /// The server never answers a read for a client, and no clipboard text
     /// goes in an event.
-    pub const CLIPBOARD: Self = Self(1 << 48);
+    pub const CLIPBOARD: Self = Self::lo(1 << 48);
 
     /// Sessions across client windows (C64): [`Message::ShowSession`] asks
     /// one other client, or every other client, of the same account to show
     /// a session, and each hears it as [`Message::SessionShown`]. A client
     /// entry says whether it can be asked.
-    pub const SHOW_SESSION: Self = Self(1 << 51);
+    pub const SHOW_SESSION: Self = Self::lo(1 << 51);
     /// Floating layers (C42): [`Message::PlaceFloat`] and
     /// [`Message::StackFloat`] float a block over its window (each needs
     /// [`Features::LAYOUT_EDIT`] too), announced by
     /// [`Event::FloatsChanged`] (skipped for a client without it) and
     /// listed by [`Entry::Floats`]. Bit 49 is another capability's.
-    pub const FLOATS: Self = Self(1 << 50);
+    pub const FLOATS: Self = Self::lo(1 << 50);
 
     /// Who works a block (D336): [`Launch::agent`] names the agent, role and
     /// card a block is launched for, and [`Entry::Agent`] lists them. The
     /// server stores and echoes the three texts and never acts on them.
-    pub const AGENT_META: Self = Self(1 << 52);
+    pub const AGENT_META: Self = Self::lo(1 << 52);
 
     /// `terminal.workspace-list` (card #1573, D337): one directory under the
     /// block's launch directory, for the workspace explorer. A block call, so
     /// the bit only says the server knows the method.
-    pub const WORKSPACE: Self = Self(1 << 53);
+    pub const WORKSPACE: Self = Self::lo(1 << 53);
 
     /// Archiving a block (C84, card #1570): [`Message::ArchiveBlock`] saves
     /// a held block's transcript and outcome under the server's state
     /// directory and closes the block; [`Message::ArchiveList`] and
     /// [`Message::ArchiveShow`] read the records back. Bit 53 is another
     /// capability's.
-    pub const ARCHIVE: Self = Self(1 << 54);
+    pub const ARCHIVE: Self = Self::lo(1 << 54);
 
     /// The block method `terminal.upload` (C82): a file sent in chunks to a
     /// folder of the server's state directory, answered with its absolute
     /// path. It travels as [`Message::BlockCall`], so the bit only says the
     /// server knows it.
-    pub const UPLOAD: Self = Self(1 << 55);
+    pub const UPLOAD: Self = Self::lo(1 << 55);
 
     /// The block method `terminal.download` (C83): a file of the server's
     /// host read a chunk at a time, as base64 text. It travels as
     /// [`Message::BlockCall`], so the bit only says the server knows it.
-    pub const DOWNLOAD: Self = Self(1 << 56);
+    pub const DOWNLOAD: Self = Self::lo(1 << 56);
 
     /// The block methods `terminal.workspace-stat` and
     /// `terminal.workspace-touched` (card #1573, slice 2): what one entry
@@ -313,12 +325,12 @@ impl Features {
     /// changed there. They travel as [`Message::BlockCall`], so the bit only
     /// says the server knows them. A server that grants it grants
     /// [`Features::WORKSPACE`] too.
-    pub const WORKSPACE_STATUS: Self = Self(1 << 57);
+    pub const WORKSPACE_STATUS: Self = Self::lo(1 << 57);
 
     /// [`Launch::workspace_of`] (card #1573, D377/D378): a new block starts in
     /// the held workspace of an existing block, not in a path the client
     /// names. A server that grants it grants [`Features::WORKSPACE`] too.
-    pub const LAUNCH_IN_WORKSPACE: Self = Self(1 << 58);
+    pub const LAUNCH_IN_WORKSPACE: Self = Self::lo(1 << 58);
 
     /// The block method `terminal.workspace-touched-by` (card #1573, D381):
     /// what differs in the block's own workspace from its `HEAD`, read as
@@ -326,44 +338,96 @@ impl Features {
     /// block too. It travels as [`Message::BlockCall`], so the bit only says
     /// the server knows it. A server that grants it grants
     /// [`Features::WORKSPACE_STATUS`] and [`Features::WORKSPACE`] too.
-    pub const WORKSPACE_ATTRIBUTION: Self = Self(1 << 59);
+    pub const WORKSPACE_ATTRIBUTION: Self = Self::lo(1 << 59);
 
     /// [`Message::ArchiveReplay`] (C84 slice 2, card #1570): an archived
     /// record reopened, read-only, as a held block of a window. Its own bit,
     /// not [`Features::ARCHIVE`]'s, since servers granting that one predate
     /// the message.
-    pub const ARCHIVE_REPLAY: Self = Self(1 << 60);
+    pub const ARCHIVE_REPLAY: Self = Self::lo(1 << 60);
+    /// Client actions (C44): [`Message::SetActions`] tells the server which
+    /// named actions this client can run, [`Message::ListActions`] reads
+    /// another client's, and [`Message::RunAction`] asks it to run one,
+    /// which it hears as [`Message::ActionRun`]. Bits 60 and 61 are other
+    /// capabilities'.
+    pub const CLIENT_ACTIONS: Self = Self::lo(1 << 62);
 
     /// The block methods `terminal.prompts` and `terminal.find` (C55): the
     /// rows where the shell's prompts started (OSC 133/633 `A`) and the rows
     /// holding a text, over the block's scrollback and screen. They travel as
     /// [`Message::BlockCall`], so the bit only says the server knows them.
-    pub const TERMINAL_FIND: Self = Self(1 << 49);
+    pub const TERMINAL_FIND: Self = Self::lo(1 << 49);
 
-    pub const fn from_bits(bits: u64) -> Self {
-        Self(bits)
+    /// Kitty image placements in the attach checkpoint (C53 S2, D396): where
+    /// each stored image sits on the block's grid, as the checkpoint's
+    /// trailing placements section. Without it a checkpoint carries none
+    /// and an image shows as its half-block cells.
+    pub const IMAGES: Self = Self::lo(1 << 61);
+
+    /// [`Message::ArchiveLabel`] (C84, card #1570, rusty_term D451): a
+    /// record's good/bad rating, set or cleared after it was archived, kept
+    /// beside the record, which is never rewritten. The last bit of the
+    /// word (Q120).
+    pub const ARCHIVE_LABEL: Self = Self::lo(1 << 63);
+
+    /// The server's keymap changed: [`Event::KeymapChanged`] after a
+    /// config reload that changed the `binds` (C43, D403, D511). The first
+    /// feature of the second word.
+    pub const KEYMAP: Self = Self::hi(1);
+
+    const fn lo(bits: u64) -> Self {
+        Self { lo: bits, hi: 0 }
     }
 
+    const fn hi(bits: u64) -> Self {
+        Self { lo: 0, hi: bits }
+    }
+
+    /// The features of the first word only; the second is empty.
+    pub const fn from_bits(bits: u64) -> Self {
+        Self::lo(bits)
+    }
+
+    /// The first word, as it always went on the wire.
     pub const fn bits(self) -> u64 {
-        self.0
+        self.lo
+    }
+
+    /// Both words, as they came off the wire.
+    pub const fn from_words(lo: u64, hi: u64) -> Self {
+        Self { lo, hi }
+    }
+
+    /// The second word.
+    pub const fn high_bits(self) -> u64 {
+        self.hi
     }
 
     pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
+        Self {
+            lo: self.lo | other.lo,
+            hi: self.hi | other.hi,
+        }
     }
 
     /// The features both peers support.
     pub const fn intersection(self, other: Self) -> Self {
-        Self(self.0 & other.0)
+        Self {
+            lo: self.lo & other.lo,
+            hi: self.hi & other.hi,
+        }
     }
 
     pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+        self.lo & other.lo == other.lo && self.hi & other.hi == other.hi
     }
 
     /// The features in `self` that are not in `other`.
     pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
+        Self {
+            lo: self.lo & !other.lo,
+            hi: self.hi & !other.hi,
+        }
     }
 
     /// What each feature in `self` lets a user do, in a few words, for a
@@ -457,6 +521,10 @@ const NAMES: &[(Features, &str)] = &[
         "which block changed a workspace file",
     ),
     (Features::ARCHIVE_REPLAY, "replay of archived blocks"),
+    (Features::CLIENT_ACTIONS, "client actions"),
+    (Features::IMAGES, "image placements"),
+    (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
+    (Features::KEYMAP, "keymap change events"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -495,6 +563,10 @@ pub enum Code {
     NotFound,
     /// The block's type has no method of the requested name.
     MethodNotFound,
+    /// A production limit (C23) refused the request: too many blocks or
+    /// sessions, or input faster than the server's rate. Trying again later,
+    /// or after something closes, may succeed.
+    LimitReached,
 }
 
 /// Who echoes typed characters on a block's terminal, read from its termios.
@@ -1108,7 +1180,7 @@ pub enum Message {
         why: Option<String>,
     },
     /// Lists the archived blocks, newest first, one per line as
-    /// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`), as
+    /// `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL<TAB>RATING` (`WHEN` in unix seconds, `EXIT` as `code:N`, `signal:N` or `unknown`, `SENSITIVE` as `yes` or `no`, `RATING` as `good`, `bad` or `none`, on a server granting [`Features::ARCHIVE_LABEL`]; a reader ignores columns it doesn't know), as
     /// [`Message::Text`]; only those of `card` when it names one. At most
     /// 1000 rows are given; when more remain, a last line `+<TAB>N<TAB>ID`
     /// says how many (`N`) and which row was the last listed (`ID`), to
@@ -1135,6 +1207,44 @@ pub enum Message {
         window: WindowId,
         size: Size,
         id: String,
+    },
+    /// Rates archived record `id` `good` or `bad`, or clears its rating
+    /// with `none` or no rating (C84, rusty_term D451). The rating is kept
+    /// beside the record, which is never rewritten; [`Message::ArchiveList`]
+    /// and [`Message::ArchiveShow`] report it. Done carries nothing. Only for
+    /// a client that may read the archive. Negotiated with
+    /// [`Features::ARCHIVE_LABEL`].
+    ArchiveLabel {
+        req: u64,
+        id: String,
+        rating: Option<String>,
+    },
+    /// Tells the server the actions this client can run, replacing any told
+    /// before (C44): names of 1 to 64 bytes of `a-z`, `0-9` and `-`, at
+    /// most 128, unique. Done once stored; it goes with the client's
+    /// connection. Negotiated with [`Features::CLIENT_ACTIONS`].
+    SetActions {
+        req: u64,
+        actions: Vec<String>,
+    },
+    /// Lists the actions `client` told the server, one name per line, as
+    /// [`Message::Text`]. Refused for a client of another account unless
+    /// the sender is the server's own account. Negotiated with
+    /// [`Features::CLIENT_ACTIONS`].
+    ListActions {
+        req: u64,
+        client: ClientId,
+    },
+    /// Asks `client` to run `action`, one it listed (C44). Done once it is
+    /// sent: the client hears [`Message::ActionRun`] and decides for
+    /// itself. Refused for an action the client didn't list, a client of
+    /// another account (unless the sender is the server's own account),
+    /// the sender itself, and past the sender's rate limit. Negotiated
+    /// with [`Features::CLIENT_ACTIONS`].
+    RunAction {
+        req: u64,
+        client: ClientId,
+        action: String,
     },
     // Server to client.
     /// With [`Features::EVENT_SEQ`], `cursor` is where this client's event
@@ -1263,6 +1373,13 @@ pub enum Message {
         session: SessionId,
         by: ClientId,
     },
+    /// Client `by` asks this client to run `action`, one it listed (C44);
+    /// never an event, never replayed after a reconnect. Negotiated with
+    /// [`Features::CLIENT_ACTIONS`].
+    ActionRun {
+        action: String,
+        by: ClientId,
+    },
     /// The block's [`Echo`] changed, or the client just attached; it
     /// precedes the Output read after the change. Negotiated with
     /// [`Features::ECHO_ACK`].
@@ -1388,6 +1505,14 @@ const ROLE: u32 = 73;
 const CARD: u32 = 74;
 /// A forward's id, the client's choice (C81).
 const FORWARD: u32 = 75;
+/// A client action's name, or the names a client lists, joined by `\n` (C44).
+const ACTION: u32 = 79;
+/// The second [`Features`] word, left off while it is empty (D511).
+const FEATURES_HI: u32 = 81;
+/// A keymap's fingerprint (C43).
+const KEYMAP_HASH: u32 = 82;
+/// How many bindings a keymap holds (C43).
+const KEYMAP_COUNT: u32 = 83;
 /// Bytes of credit a [`Message::ForwardAck`] gives back.
 const CREDIT: u32 = 76;
 /// An archive record's id (C84).
@@ -1398,8 +1523,8 @@ const WORKSPACE_OF: u32 = 78;
 const FLOATS: u32 = 67;
 /// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
 const TOP: u32 = 68;
-// IDs 1..=ARCHIVE are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = WORKSPACE_OF as usize;
+// IDs 1..=KEYMAP_COUNT are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = KEYMAP_COUNT as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1452,6 +1577,10 @@ mod ty {
     pub const ARCHIVE_LIST: u8 = 0x32;
     pub const ARCHIVE_SHOW: u8 = 0x33;
     pub const ARCHIVE_REPLAY: u8 = 0x34;
+    pub const SET_ACTIONS: u8 = 0x35;
+    pub const LIST_ACTIONS: u8 = 0x36;
+    pub const RUN_ACTION: u8 = 0x37;
+    pub const ARCHIVE_LABEL: u8 = 0x38;
     pub const PLACE_FLOAT: u8 = 0x2e;
     pub const STACK_FLOAT: u8 = 0x2f;
     pub const WELCOME: u8 = 0x81;
@@ -1472,6 +1601,7 @@ mod ty {
     pub const HISTORY: u8 = 0x90;
     pub const CLIPBOARD_READ: u8 = 0x91;
     pub const SESSION_SHOWN: u8 = 0x92;
+    pub const ACTION_RUN: u8 = 0x93;
 }
 
 impl Message {
@@ -1484,7 +1614,7 @@ impl Message {
                 takeover,
                 version,
             } => {
-                put_cursor(out.varint(FEATURES, features.bits()), *resume);
+                put_cursor(put_features(out, *features), *resume);
                 if let Some(Takeover { client, token }) = takeover {
                     out.uuid(CLIENT, client.uuid()).uuid(TOKEN, *token);
                 }
@@ -1674,6 +1804,32 @@ impl Message {
                 out.bytes(ARCHIVE, id.as_bytes());
                 ty::ARCHIVE_REPLAY
             }
+            M::ArchiveLabel { req, id, rating } => {
+                out.varint(REQ, *req).bytes(ARCHIVE, id.as_bytes());
+                if let Some(rating) = rating {
+                    out.bytes(NAME, rating.as_bytes());
+                }
+                ty::ARCHIVE_LABEL
+            }
+            M::SetActions { req, actions } => {
+                out.varint(REQ, *req)
+                    .bytes(ACTION, actions.join("\n").as_bytes());
+                ty::SET_ACTIONS
+            }
+            M::ListActions { req, client } => {
+                out.varint(REQ, *req).uuid(CLIENT, client.uuid());
+                ty::LIST_ACTIONS
+            }
+            M::RunAction {
+                req,
+                client,
+                action,
+            } => {
+                out.varint(REQ, *req)
+                    .uuid(CLIENT, client.uuid())
+                    .bytes(ACTION, action.as_bytes());
+                ty::RUN_ACTION
+            }
             M::ShowSession { req, session, to } => {
                 out.varint(REQ, *req).uuid(SESSION, session.uuid());
                 match to {
@@ -1832,6 +1988,10 @@ impl Message {
                 out.uuid(SESSION, session.uuid()).uuid(CLIENT, by.uuid());
                 ty::SESSION_SHOWN
             }
+            M::ActionRun { action, by } => {
+                out.bytes(ACTION, action.as_bytes()).uuid(CLIENT, by.uuid());
+                ty::ACTION_RUN
+            }
             M::ClipboardRead { block, selection } => {
                 out.uuid(BLOCK, block.uuid())
                     .varint(SELECTION, selection_wire(*selection));
@@ -1844,9 +2004,7 @@ impl Message {
                 token,
                 version,
             } => {
-                let out = out
-                    .varint(FEATURES, features.bits())
-                    .uuid(CLIENT, client.uuid());
+                let out = put_features(out, *features).uuid(CLIENT, client.uuid());
                 if let Some(token) = token {
                     out.uuid(TOKEN, *token);
                 }
@@ -1937,7 +2095,7 @@ impl Message {
         let f = In::parse(message, body)?;
         Ok(match message {
             ty::HELLO => M::Hello {
-                features: Features(f.varint(FEATURES)?),
+                features: get_features(&f)?,
                 resume: get_cursor(&f)?,
                 takeover: get_takeover(&f)?,
                 version: f.opt(VERSION, In::bytes)?.and_then(version_text),
@@ -2096,6 +2254,11 @@ impl Message {
                 size: get_size(&f)?,
                 id: f.string(ARCHIVE)?,
             },
+            ty::ARCHIVE_LABEL => M::ArchiveLabel {
+                req: f.varint(REQ)?,
+                id: f.string(ARCHIVE)?,
+                rating: f.opt(NAME, In::string)?,
+            },
             ty::SHOW_SESSION => M::ShowSession {
                 req: f.varint(REQ)?,
                 session: session(&f, SESSION)?,
@@ -2105,6 +2268,33 @@ impl Message {
                     (None, Some(1)) => ShowTo::Others,
                     _ => return Err(f.invalid(EVERY)),
                 },
+            },
+            ty::SET_ACTIONS => M::SetActions {
+                req: f.varint(REQ)?,
+                // No names is no field.
+                actions: match f.opt(ACTION, In::string)? {
+                    None => Vec::new(),
+                    Some(names) if names.is_empty() => Vec::new(),
+                    // Bound the list before it is split into entries; the
+                    // server checks each name (C44, D422).
+                    Some(names) if names.len() > ACTIONS_WIRE_MAX => {
+                        return Err(f.invalid(ACTION));
+                    }
+                    Some(names) => names.split('\n').map(str::to_owned).collect(),
+                },
+            },
+            ty::LIST_ACTIONS => M::ListActions {
+                req: f.varint(REQ)?,
+                client: client(&f, CLIENT)?,
+            },
+            ty::RUN_ACTION => M::RunAction {
+                req: f.varint(REQ)?,
+                client: client(&f, CLIENT)?,
+                action: f.string(ACTION)?,
+            },
+            ty::ACTION_RUN => M::ActionRun {
+                action: f.string(ACTION)?,
+                by: client(&f, CLIENT)?,
             },
             ty::SESSION_SHOWN => M::SessionShown {
                 session: session(&f, SESSION)?,
@@ -2219,7 +2409,7 @@ impl Message {
                 principal: principal(&f, PRINCIPAL)?,
             },
             ty::WELCOME => M::Welcome {
-                features: Features(f.varint(FEATURES)?),
+                features: get_features(&f)?,
                 client: client(&f, CLIENT)?,
                 cursor: get_cursor(&f)?,
                 token: f.opt(TOKEN, In::uuid)?,
@@ -2430,6 +2620,23 @@ fn get_argv(bytes: &[u8]) -> Option<Vec<String>> {
     Some(args)
 }
 
+/// The first word always; the second only when it holds a feature.
+fn put_features(out: &mut Out, features: Features) -> &mut Out {
+    out.varint(FEATURES, features.bits());
+    if features.high_bits() != 0 {
+        out.varint(FEATURES_HI, features.high_bits());
+    }
+    out
+}
+
+/// Both words; a peer that sends no second word has none of its features.
+fn get_features(f: &In<'_>) -> Result<Features, Error> {
+    Ok(Features::from_words(
+        f.varint(FEATURES)?,
+        f.opt(FEATURES_HI, In::varint)?.unwrap_or(0),
+    ))
+}
+
 fn put_cursor(out: &mut Out, cursor: Option<Cursor>) {
     if let Some(Cursor { epoch, seq }) = cursor {
         out.uuid(EPOCH, epoch).varint(SEQ, seq);
@@ -2616,6 +2823,7 @@ mod kind {
     pub const SHARE_CHANGED: u64 = 35;
     pub const FLOATS_CHANGED: u64 = 36;
     pub const PORTS_CHANGED: u64 = 37;
+    pub const KEYMAP_CHANGED: u64 = 38;
 }
 
 fn put_event(out: &mut Out, event: &Event) {
@@ -2810,6 +3018,11 @@ fn put_event(out: &mut Out, event: &Event) {
         E::PortsChanged { block } => {
             out.varint(KIND, kind::PORTS_CHANGED)
                 .uuid(BLOCK, block.uuid());
+        }
+        E::KeymapChanged { hash, count } => {
+            out.varint(KIND, kind::KEYMAP_CHANGED)
+                .varint(KEYMAP_HASH, hash)
+                .varint(KEYMAP_COUNT, u64::from(count));
         }
         E::ProcessChanged {
             block,
@@ -3031,6 +3244,10 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
         },
         kind::PORTS_CHANGED => E::PortsChanged {
             block: block(f, BLOCK)?,
+        },
+        kind::KEYMAP_CHANGED => E::KeymapChanged {
+            hash: f.varint(KEYMAP_HASH)?,
+            count: u32::try_from(f.varint(KEYMAP_COUNT)?).map_err(|_| f.invalid(KEYMAP_COUNT))?,
         },
         kind::PROCESS_CHANGED => E::ProcessChanged {
             block: block(f, BLOCK)?,
@@ -3294,6 +3511,7 @@ impl Code {
         match self {
             Self::NotFound => 1,
             Self::MethodNotFound => 2,
+            Self::LimitReached => 3,
         }
     }
 
@@ -3301,6 +3519,7 @@ impl Code {
         match value {
             1 => Some(Self::NotFound),
             2 => Some(Self::MethodNotFound),
+            3 => Some(Self::LimitReached),
             _ => None,
         }
     }

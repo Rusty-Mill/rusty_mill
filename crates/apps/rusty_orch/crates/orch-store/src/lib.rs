@@ -27,6 +27,7 @@ mod lens_states;
 mod lessons;
 mod meters;
 mod probes;
+mod questions;
 mod record;
 mod settlements;
 mod shadows;
@@ -61,12 +62,14 @@ use lens_states::LensStateRecord;
 use lessons::LessonRecord;
 use meters::MeterRecord;
 use orch_lens::alien::{HuntRow, ProbeRow};
+use orch_lens::ask::QuestionRow;
 use orch_lens::builder::Session;
 use orch_lens::calibrate::Seen;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::record::Review;
 use orch_lens::shadow::ShadowRow;
 use probes::ProbeRecord;
+use questions::QuestionRecord;
 use record::{ById, GoalRecord, Revision};
 use settlements::SettlementSeenRecord;
 use shadows::ShadowRecord;
@@ -100,6 +103,8 @@ const LESSONS_FILE: &str = "lessons.mmap";
 const SETTLEMENTS_FILE: &str = "settlement-seen.mmap";
 /// #596 Phase A shadow rows, one per shadowed round (lel:596:shadow-record).
 const SHADOWS_FILE: &str = "shadows.mmap";
+/// #596 question records, one per ask that made a call (lel:596:question-record).
+const QUESTIONS_FILE: &str = "questions.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
 
@@ -201,6 +206,9 @@ pub struct Store {
     /// Opened on the first shadow save, so a run without `--shadow` leaves
     /// no shadow file and never reads one (lel:596:shadow-record).
     shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
+    /// Opened when first read or saved; a store that never asked has no
+    /// question file (lel:596:question-record).
+    questions: Option<GenericMmapStore<QuestionRecord, ById, Revision>>,
     dir: PathBuf,
     _lock: DirLock,
 }
@@ -303,6 +311,7 @@ impl Store {
             lessons,
             settlements: None,
             shadows: None,
+            questions: None,
             dir: dir.to_path_buf(),
             _lock: lock,
         })
@@ -612,6 +621,78 @@ impl Store {
             }
         }
         rows.sort_by(|a, b| (&a.run, a.pass, &a.lens).cmp(&(&b.run, b.pass, &b.lens)));
+        Ok(rows)
+    }
+
+    /// Save one ask that made a call (#596, lel:596:question-record),
+    /// replacing an earlier save of the same (task, claim, epoch, gap, lens).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another ask;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_question(&mut self, row: &QuestionRow) -> Result<(), StoreError> {
+        let table = self.question_table()?;
+        let existing = table.get(questions::key(row));
+        if let Some(r) = &existing {
+            if !r.is(row) {
+                return Err(StoreError::Corrupt(
+                    "question key holds another ask".to_owned(),
+                ));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = QuestionRecord::new(row, revision);
+        let written = if existing.is_none() {
+            table.insert(record).map_err(engine_error)
+        } else {
+            table.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+
+    /// The question table, opened or created on first use under the store's lock.
+    fn question_table(
+        &mut self,
+    ) -> Result<&mut GenericMmapStore<QuestionRecord, ById, Revision>, StoreError> {
+        let table = match self.questions.take() {
+            Some(table) => table,
+            None => {
+                let path = self.dir.join(QUESTIONS_FILE);
+                if path.exists() {
+                    GenericMmapStore::open_portable(&path)?
+                } else {
+                    GenericMmapStore::create(Vec::new(), &path)?
+                }
+            }
+        };
+        Ok(self.questions.insert(table))
+    }
+
+    /// Every question record of `task`, sorted by claim, epoch, gap and
+    /// lens; empty, with no file made, when nothing was ever asked.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when a record does not check out.
+    pub fn questions(&mut self, task: &str) -> Result<Vec<QuestionRow>, StoreError> {
+        if self.questions.is_none() && !self.dir.join(QUESTIONS_FILE).exists() {
+            return Ok(Vec::new());
+        }
+        let table = self.question_table()?;
+        let mut rows = Vec::new();
+        for id in table.all_ids() {
+            let Some(record) = table.get(id) else {
+                continue;
+            };
+            let row = record.into_row()?;
+            if row.task == task {
+                rows.push(row);
+            }
+        }
+        rows.sort_by(|a, b| {
+            (a.claim, a.epoch, a.gap, &a.lens).cmp(&(b.claim, b.epoch, b.gap, &b.lens))
+        });
         Ok(rows)
     }
 

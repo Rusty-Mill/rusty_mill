@@ -89,6 +89,8 @@ pub fn decode(data: &[u8]) -> Result<(Grid, AnsiParser)> {
     if !r.bytes.is_empty() {
         return Err(Error("trailing checkpoint data"));
     }
+    #[cfg(any(test, feature = "gui"))]
+    grid.rebuild_overlays();
     Ok((grid, parser))
 }
 

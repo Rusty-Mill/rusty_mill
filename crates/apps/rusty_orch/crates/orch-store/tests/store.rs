@@ -1233,6 +1233,79 @@ mod shadows {
     }
 }
 
+mod questions {
+    use orch_core::AgentId;
+    use orch_lens::ask::{Gap, QuestionRow};
+    use orch_store::Store;
+
+    use super::dir;
+
+    fn row(task: &str, claim: u64, gap: Gap, lens: &str) -> QuestionRow {
+        QuestionRow {
+            task: task.to_owned(),
+            run: "r".to_owned(),
+            pass: 1,
+            claim,
+            epoch: 0,
+            gap,
+            lens: lens.to_owned(),
+            provider: AgentId::new("claude").expect("id"),
+            value: 400,
+            asked_ms: 5,
+            answered: true,
+            posts: vec![100],
+        }
+    }
+
+    #[test]
+    fn question_records_survive_reopening_once_per_ask() {
+        let d = dir("question_reopen");
+        {
+            let mut s = Store::open(&d).expect("open");
+            s.save_question(&row("t", 8, Gap::Contested, "operator"))
+                .expect("save");
+            s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+                .expect("save");
+            s.save_question(&row("u", 7, Gap::NoSource, "adversary"))
+                .expect("other task");
+            let mut again = row("t", 7, Gap::NoSource, "adversary");
+            again.answered = false;
+            again.posts = vec![];
+            s.save_question(&again).expect("save again");
+        }
+        let mut s = Store::open(&d).expect("reopen");
+        let rows = s.questions("t").expect("questions");
+        let keys: Vec<(u64, Gap)> = rows.iter().map(|r| (r.claim, r.gap)).collect();
+        assert_eq!(keys, [(7, Gap::NoSource), (8, Gap::Contested)]);
+        assert!(!rows[0].answered, "the later save replaced the row");
+        assert!(s.questions("v").expect("none").is_empty());
+    }
+
+    #[test]
+    fn reading_or_opening_never_asked_makes_no_question_file() {
+        let d = dir("question_lazy");
+        let file = d.join("questions.mmap");
+        let mut s = Store::open(&d).expect("open");
+        assert!(s.questions("t").expect("none").is_empty());
+        assert!(!file.exists(), "nothing asked, nothing made");
+        s.save_question(&row("t", 7, Gap::NoSource, "adversary"))
+            .expect("save");
+        drop(s);
+        assert!(file.exists(), "the first save creates it");
+        let mut s = Store::open(&d).expect("reopen");
+        assert_eq!(s.questions("t").expect("read").len(), 1);
+    }
+
+    #[test]
+    fn a_bad_question_file_fails_only_its_reader() {
+        let d = dir("question_bad");
+        drop(Store::open(&d).expect("open"));
+        std::fs::write(d.join("questions.mmap"), b"not a table").expect("write");
+        let mut s = Store::open(&d).expect("a plain open never reads it");
+        assert!(s.questions("t").is_err(), "an asking run sees it");
+    }
+}
+
 mod settlements {
     use super::*;
     use orch_lens::calibrate::Seen;

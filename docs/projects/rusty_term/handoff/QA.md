@@ -112,6 +112,18 @@ Source: D381; Q109; the paths above; 726-sandbox-design.md §7.
 Asked 2026-11-28 (card #1573, D382). Inflate goes in `rusty_compress`; the pack, alternates and index v3/v4 reader goes as new modules in `rusty_git`, not a new crate (owner gate). Order: (1) `rusty_compress` inflate, (2) `rusty_git` reader, (3) mux server call and the new `Features` bit.
 Source: D382; D381; Q109.
 
+## Does the C58 hub in the GUI need a wire bit?
+Asked 2026-11-30 (card #687). Expected no: one control connection per server, each lists its own sessions through the existing List and events (D109), and grouping, host names and the unreachable state are client-side. Not a decision row on the wire question: it stays a client-side design. Q122 is answered (D417) and the GUI visuals are recorded in gui-design D102. The GUI implementation is not part of the CLI-only `list --all-hosts` PR (#2043).
+Source: D109; D110; D180; D416; D417; gui-design D102.
+
 ## What constrains the C15 web client's decoder, renderer, input and reconnect (card #284)?
 Asked 2026-11-30. Decoder reuses `rusty_mux_proto` `screen` and `rusty_term_core` as wasm, no `wasm-bindgen` (D440); canvas cell grid, not xterm.js (D441); input and reconnect follow D44, D46, D83, D120, no predictive echo in slice 1 (D442). Transport is C56 (card #685), not built here. Open owner calls: Q113.
 Source: D440; D441; D442; D23; D11; D10.
+
+## Does anything forbid the GUI spawning a helper process (LEL board feed, card #1416 slice 3)?
+Asked 2026-12-04. No. D146/D159 removed the GUI's local-shell *tab* path (local mode), not process spawning: the GUI already starts `notify` children (`gui/window.rs:8743-8766`), the URL opener (`gui/window.rs:8658-8672`), the motion helper (`gui/motion.rs:86`) and an auto-started `rusty-mux-server` (`rusty_mux_client::autostart`, `CREATE_NO_WINDOW` at `autostart.rs:108`). The feed's own choices are D461 and D462. Std `Command` only, no new dependency (D23). The auto-started server inherits the GUI's whole environment and its blocks inherit the server's, so any secret in the GUI's environment reaches shell blocks; how the board token reaches the client is settled by D460 (token in the GUI's environment, stripped from every other child the GUI starts).
+Source: D146; D159; D23; D461; D462; D460; `crates/apps/rusty_mux/crates/client/src/autostart.rs:80-110`; QA "What can the mux do today toward hosting Let Em Loose agents" (block env = server env).
+
+## How does a GUI entry for archived runs behave in code (C84, card #1570)?
+Asked 2026-12-04. Behaviour only; where the entry sits and how it looks is gui-design's call (route to `rusty-term-design-expert`). Offer it only when the server grants `Features::ARCHIVE_REPLAY` (bit 60, which implies `ARCHIVE`). Rows come from `ArchiveList` (0x32: `ID WHEN EXIT SENSITIVE CARD LABEL`, newest first, 1000 rows then a `+` paging line). Opening one sends `ArchiveReplay` (0x34) with the focused window and its size; the reply is Created(Block) like create-block. Show the server's refusal text as is, such as a sensitive record on a shared server (D391). The replay block is not restored after a restart (D392).
+Source: D390; D391; D392; `crates/apps/rusty_mux/crates/proto/src/message.rs` `ArchiveList`, `ArchiveReplay`, `Features::ARCHIVE_REPLAY`.

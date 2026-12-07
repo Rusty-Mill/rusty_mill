@@ -50,7 +50,7 @@ use rusty_term::backend::BackendHandle;
 use rusty_term::gui::source::{
     Act, BlockInfo, Bound, Detached, Dir, DownloadDone, DownloadProgress, Explore, Explored, Feed,
     Float as Pane, ForwardDone, Link, ListDone, Listed, Notice, PaneIo, Remote, RerunDone, Session,
-    Show, Source, Take, Tree, UploadDone, UploadProgress,
+    Show, Source, Take, Tree, UploadDone, UploadProgress, action_names,
 };
 
 use crate::floats;
@@ -79,7 +79,12 @@ pub const GUI: Features = CONTROL
     .union(Features::LAUNCH)
     .union(Features::FLOATS)
     .union(Features::SHOW_SESSION)
-    .union(Features::AGENT_META);
+    .union(Features::AGENT_META)
+    .union(Features::CLIENT_ACTIONS)
+    // Listing needs ARCHIVE and replay ARCHIVE_REPLAY: each is checked on
+    // its own, so both are asked for.
+    .union(Features::ARCHIVE)
+    .union(Features::ARCHIVE_REPLAY);
 
 /// What a block's connection asks for: the panes' features, and the input
 /// gate's grants and lease requests, so an owner-only block can be taken
@@ -194,6 +199,11 @@ pub fn attach_with(
         opened: Mutex::new(HashSet::new()),
         calls_blocks,
         shows: welcomed.features.contains(Features::SHOW_SESSION),
+        acts: welcomed.features.contains(Features::CLIENT_ACTIONS),
+        archives: welcomed
+            .features
+            .contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)),
+        archive_asks: Mutex::new(HashMap::new()),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -301,6 +311,12 @@ struct State {
     calls_blocks: bool,
     /// The server takes `ShowSession` (C64).
     shows: bool,
+    /// The server takes client actions (C44).
+    acts: bool,
+    /// The server lists and replays archived runs (C84, gui-design D112).
+    archives: bool,
+    /// Who waits for an archive listing or replay, by request number.
+    archive_asks: Mutex<HashMap<u64, ListDone>>,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -426,6 +442,55 @@ impl State {
         req
     }
 
+    /// Sends an archive request, `done` answered with its reply (D112).
+    fn archive_ask(&self, make: impl FnOnce(u64) -> Option<Message>, done: ListDone) {
+        let req = self.next.fetch_add(1, Ordering::Relaxed);
+        let Some(message) = make(req) else {
+            return done(Err("no window is shown".into()));
+        };
+        lock(&self.archive_asks).insert(req, done);
+        let sent = self
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(&message);
+        if let Err(e) = sent
+            && let Some(done) = lock(&self.archive_asks).remove(&req)
+        {
+            done(Err(e.to_string()));
+        }
+    }
+
+    /// Hands an archive request's answer to whoever waits for it: a
+    /// listing's text, empty text for a replay done, or why it failed.
+    fn archive_answer(&self, message: &Message) {
+        let (req, answer) = match message {
+            Message::Text { req, text } => (*req, Ok(text.clone())),
+            Message::Done { req, .. } => (*req, Ok(String::new())),
+            Message::Failed { req, reason, .. } => (*req, Err(reason.clone())),
+            _ => return,
+        };
+        if let Some(done) = lock(&self.archive_asks).remove(&req) {
+            done(answer);
+        }
+    }
+
+    /// Answers every waiting archive request with `why`.
+    fn fail_archive_asks(&self, why: &str) {
+        let waiting: Vec<_> = lock(&self.archive_asks).drain().collect();
+        for (_, done) in waiting {
+            done(Err(why.into()));
+        }
+    }
+
+    /// Tells the server the actions this window runs when asked (C44).
+    fn tell_actions(&self) {
+        if self.acts {
+            let actions = action_names().into_iter().map(str::to_owned).collect();
+            self.send(|req| Message::SetActions { req, actions });
+        }
+    }
+
     /// Sends the request `make` builds, if it builds one.
     fn try_send(&self, make: impl FnOnce(u64) -> Option<Message>) {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
@@ -458,8 +523,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct MuxSource(Arc<State>);
 
 impl MuxSource {
-    /// Opens the explorer tree on pane `key`'s block, replacing any other.
-    fn open_workspace(&self, key: u64) {
+    /// Opens the explorer tree on pane `key`'s block, replacing any other;
+    /// `peek` reads it for listing only, a card peer (gui-design D109).
+    fn open_workspace(&self, key: u64, peek: bool) {
         let (Some(block), Some(remote)) = (self.pane(key), lock(&self.0.remote).clone()) else {
             return;
         };
@@ -476,8 +542,8 @@ impl MuxSource {
                     key,
                 });
                 let answers = Answers {
-                    status: block.status,
-                    attributed: block.attributed,
+                    status: block.status && !peek,
+                    attributed: block.attributed && !peek,
                 };
                 let ws = Workspace::open(port, answers, held, lost);
                 let follow = Arc::downgrade(&ws);
@@ -567,6 +633,10 @@ impl MuxSource {
 }
 
 impl Source for MuxSource {
+    fn keymap(&self) -> Option<Box<dyn rusty_term::gui::keymap::KeyRouter>> {
+        crate::router::Router::load().map(|r| Box::new(r) as _)
+    }
+
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
         let block = self
             .0
@@ -614,6 +684,41 @@ impl Source for MuxSource {
         }
     }
 
+    fn archives(&self) -> bool {
+        self.0.archives
+    }
+
+    fn archive_list(&self, done: ListDone) {
+        self.0.archive_ask(
+            |req| {
+                Some(Message::ArchiveList {
+                    req,
+                    card: None,
+                    before: None,
+                })
+            },
+            done,
+        );
+    }
+
+    /// Opens the replay in the window shown, at the first block's size;
+    /// the server sizes it to its tile once the window lays it out.
+    fn archive_replay(&self, id: String, done: ListDone) {
+        let window = self.0.shown().window;
+        let size = Size::new(FIRST_SIZE.0, FIRST_SIZE.1).ok();
+        self.0.archive_ask(
+            |req| {
+                Some(Message::ArchiveReplay {
+                    req,
+                    window: window?,
+                    size: size?,
+                    id,
+                })
+            },
+            done,
+        );
+    }
+
     fn explores(&self, key: u64) -> Explore {
         match self.pane(key) {
             Some(b) if b.workspace && b.status => Explore::Marked,
@@ -624,7 +729,8 @@ impl Source for MuxSource {
 
     fn explore(&self, key: u64, ask: Explored) {
         match ask {
-            Explored::Open => self.open_workspace(key),
+            Explored::Open => self.open_workspace(key, false),
+            Explored::Peek => self.open_workspace(key, true),
             Explored::Close => self.close_workspace(),
             Explored::Do(intent) => {
                 let open = lock(&self.0.workspace).clone();
@@ -1045,6 +1151,9 @@ pub enum Out {
     /// Another window, named, asked this one to show the session with this
     /// key (C64).
     Shown(u64, String),
+    /// Another client asked this window to run the action with this name
+    /// (C44).
+    Action(String),
 }
 
 /// Why the events reader stopped following the session.
@@ -1091,6 +1200,7 @@ impl Events {
                 Out::Notice(n) => remote.notice(n),
                 Out::Ended(name) => remote.ended(name),
                 Out::Shown(key, by) => remote.shown(key, by),
+                Out::Action(name) => remote.run_action(name),
             })
         });
     }
@@ -1099,6 +1209,7 @@ impl Events {
     /// the connection back when it ends. The session goes out first, then
     /// every change.
     pub fn run(mut self, mut out: impl FnMut(Out) -> bool) {
+        self.state.tell_actions();
         if !(out(Out::Session(self.session()))
             && out(Out::Floats(self.floats()))
             && out(Out::Zoom(self.zoomed()))
@@ -1133,10 +1244,17 @@ impl Events {
                     return Stop::Closed;
                 }
             }
+            if let Message::ActionRun { action, .. } = &message
+                && self.state.acts
+                && !out(Out::Action(action.clone()))
+            {
+                return Stop::Closed;
+            }
             // A sync that fails is answered too, and forgotten.
             if let Message::Failed { req, .. } = &message {
                 lock(&self.state.opened).remove(req);
             }
+            self.state.archive_answer(&message);
             if let Message::Done { req, .. } = &message
                 && lock(&self.state.opened).remove(req)
                 && !out(Out::Blocks(self.blocks()))
@@ -1208,6 +1326,8 @@ impl Events {
                 return Stop::Closed;
             }
         }
+        self.state
+            .fail_archive_asks("the connection to the server was lost");
         Stop::Lost
     }
 
@@ -1394,6 +1514,10 @@ impl Events {
                 && out(Out::Ended(name.to_owned()))
                 && out(Out::Session(self.session()));
             return (!told).then_some(Stop::Closed);
+        }
+        // A new client has told the server nothing yet.
+        if !kept {
+            self.state.tell_actions();
         }
         let shown = out(Out::Link(Link::Back { kept }))
             && (kept || out(Out::Notice(self.notice())))
@@ -2633,6 +2757,15 @@ impl Drop for PaneWriter {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The server checks listing against ARCHIVE and replay against
+    /// ARCHIVE_REPLAY, each on its own, so the GUI asks for both.
+    #[test]
+    fn the_gui_asks_for_both_archive_bits() {
+        assert!(GUI.contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_host_is_the_resolved_destination_and_none_where_it_cannot_be_pinned() {

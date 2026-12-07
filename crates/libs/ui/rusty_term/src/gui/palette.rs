@@ -34,9 +34,63 @@ pub(crate) enum Cmd {
     /// Open the workspace explorer panel (gui-design D99).
     Explorer,
     Settings,
+    /// Record a key sequence for the config's `binds` (mux C43, D118).
+    RecordShortcut,
     ReloadConfig,
     TakeOver,
     GiveBack,
+}
+
+impl Cmd {
+    /// Every command, in the palette's order.
+    pub(crate) const ALL: [Cmd; 16] = [
+        Cmd::SplitRight,
+        Cmd::SplitDown,
+        Cmd::Zoom,
+        Cmd::CloseBlock,
+        Cmd::FocusLeft,
+        Cmd::FocusRight,
+        Cmd::FocusUp,
+        Cmd::FocusDown,
+        Cmd::NewWindow,
+        Cmd::Switcher,
+        Cmd::Overview,
+        Cmd::Explorer,
+        Cmd::Settings,
+        Cmd::ReloadConfig,
+        Cmd::TakeOver,
+        Cmd::GiveBack,
+    ];
+
+    /// The name another client asks for it by (mux C44), in kebab case.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Cmd::SplitRight => "split-right",
+            Cmd::SplitDown => "split-down",
+            Cmd::Zoom => "zoom",
+            Cmd::CloseBlock => "close-block",
+            Cmd::FocusLeft => "focus-left",
+            Cmd::FocusRight => "focus-right",
+            Cmd::FocusUp => "focus-up",
+            Cmd::FocusDown => "focus-down",
+            Cmd::NewWindow => "new-window",
+            Cmd::Switcher => "switcher",
+            Cmd::Overview => "overview",
+            Cmd::Explorer => "explorer",
+            Cmd::Settings => "settings",
+            // Not in `ALL`: it captures the user's own keys, so no other
+            // client may start it.
+            Cmd::RecordShortcut => "record-shortcut",
+            Cmd::ReloadConfig => "reload-config",
+            Cmd::TakeOver => "take-over",
+            Cmd::GiveBack => "give-back",
+        }
+    }
+
+    /// The command `name` asks for.
+    pub(crate) fn named(name: &str) -> Option<Cmd> {
+        Cmd::ALL.into_iter().find(|c| c.name() == name)
+    }
 }
 
 /// What a row stands for.
@@ -53,6 +107,9 @@ pub(crate) enum Id {
     Insert,
     /// "Download file…" (D100): browse the host, then fetch the file.
     Download,
+    /// "Archived runs" (D112, card #1570): list the server's archive, then
+    /// replay a run.
+    Archive,
 }
 
 /// A row's group, in the order the palette lists them (D77).
@@ -97,7 +154,7 @@ pub(crate) struct Entry {
 impl Entry {
     fn group(&self) -> Group {
         match self.id {
-            Id::Cmd(_) => Group::Actions,
+            Id::Cmd(_) | Id::Archive => Group::Actions,
             Id::Session(_) => Group::Sessions,
             Id::Window(_) => Group::Windows,
             Id::GoTo | Id::Insert | Id::Download => Group::Folders,
@@ -310,6 +367,8 @@ pub(crate) enum Pick {
     Up,
     /// Browse: a folder or file of the listing.
     Entry(Kind, String),
+    /// An archived run, by its record id (D112).
+    Archived(String),
 }
 
 /// A line that picks nothing.
@@ -355,6 +414,12 @@ pub(crate) enum Out {
     Type(String),
     /// Fetch this file of the block's host and close (D100).
     Download(String),
+    /// Read the archive's listing: the window asks its source, and answers
+    /// with [`Palette::archived`] under `ask` (D112).
+    Archive { ask: u64 },
+    /// Replay archived run `id`: the window asks its source, closes the
+    /// palette once it opened, else answers [`Palette::replay_refused`].
+    Replay { ask: u64, id: String },
 }
 
 /// A key the palette reads, as the window maps it.
@@ -401,12 +466,114 @@ struct Browse {
     load: Load,
 }
 
+/// One archived run, a row of the server's archive listing (mux C84).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub id: String,
+    /// Unix seconds when it was archived.
+    pub when: u64,
+    /// `code:N`, `signal:N` or `unknown`.
+    pub exit: String,
+    pub sensitive: bool,
+    pub card: String,
+    pub label: String,
+}
+
+/// The server's archive listing: its runs, newest first, and whether more
+/// were left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Runs {
+    pub runs: Vec<Run>,
+    pub more: bool,
+}
+
+impl Runs {
+    /// Reads `ID<TAB>WHEN<TAB>EXIT<TAB>SENSITIVE<TAB>CARD<TAB>LABEL` lines
+    /// and the last `+<TAB>N<TAB>ID` (mux `ArchiveList`). A line it doesn't
+    /// know is skipped, so a newer server may say more.
+    pub(crate) fn parse(text: &str) -> Self {
+        let mut out = Runs::default();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.first() == Some(&"+") {
+                out.more = true;
+                continue;
+            }
+            let [id, when, exit, sensitive, card, label, ..] = f[..] else {
+                continue;
+            };
+            let Ok(when) = when.parse() else { continue };
+            out.runs.push(Run {
+                id: id.to_owned(),
+                when,
+                exit: exit.to_owned(),
+                sensitive: sensitive == "yes",
+                card: card.to_owned(),
+                label: label.to_owned(),
+            });
+        }
+        out
+    }
+}
+
+impl Run {
+    /// The row's name: its label, else "Run {id}" (D112).
+    fn name(&self) -> String {
+        match self.label.is_empty() {
+            true => format!("Run {}", self.id),
+            false => self.label.clone(),
+        }
+    }
+
+    /// "#{card} · exit {code} · {age}", and "sensitive" in words (D112,
+    /// D26: never colour alone). `now` is unix seconds.
+    fn detail(&self, now: u64) -> String {
+        let exit = match self.exit.split_once(':') {
+            Some(("code", n)) => format!("exit {n}"),
+            Some(("signal", n)) => format!("signal {n}"),
+            _ => "exit unknown".to_owned(),
+        };
+        let age = super::popover::ago(std::time::Duration::from_secs(
+            now.saturating_sub(self.when),
+        ));
+        let card = (!self.card.is_empty()).then(|| format!("#{}", self.card));
+        let sensitive = self.sensitive.then(|| "sensitive".to_owned());
+        [card, Some(exit), Some(age), sensitive]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+/// Where the archive listing stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ArchiveLoad {
+    Reading,
+    /// The runs, and unix seconds when they arrived (for their age).
+    Ready(Runs, u64),
+    /// Why the server refused, unchanged.
+    Failed(String),
+}
+
+/// The archived runs list (D112).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Archive {
+    ask: u64,
+    load: ArchiveLoad,
+    /// The replay asked for, until it is answered.
+    opening: Option<u64>,
+    /// Why the last replay was refused, shown over the rows.
+    refused: Option<String>,
+}
+
 /// An open palette.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Palette {
     entries: Vec<Entry>,
     query: String,
     browse: Option<Browse>,
+    archive: Option<Archive>,
     /// The selected line.
     sel: usize,
     /// The first line shown.
@@ -464,6 +631,11 @@ impl Palette {
         self.browse.is_some()
     }
 
+    /// Whether the list is the archived runs' (D112 footer and hint).
+    pub(crate) fn archive_open(&self) -> bool {
+        self.archive.is_some()
+    }
+
     /// The first line shown.
     #[cfg(test)]
     pub(crate) fn top(&self) -> usize {
@@ -482,7 +654,7 @@ impl Palette {
         }
         let kept = self.pick();
         self.entries = entries;
-        if self.browse.is_some() {
+        if self.browse.is_some() || self.archive.is_some() {
             return;
         }
         let lines = self.lines();
@@ -497,10 +669,82 @@ impl Palette {
 
     /// The lines the list shows now.
     pub(crate) fn lines(&self) -> Vec<Line> {
+        if let Some(a) = &self.archive {
+            return self.archive_lines(a);
+        }
         match &self.browse {
             Some(b) => self.browse_lines(b),
             None => self.command_lines(),
         }
+    }
+
+    fn archive_lines(&self, a: &Archive) -> Vec<Line> {
+        let note = |title: String, hint: Option<String>, spinner: bool| {
+            Line::Note(Note {
+                title,
+                hint,
+                alert: false,
+                spinner,
+            })
+        };
+        let mut lines = vec![Line::Head("Archived runs".into())];
+        if let Some(why) = &a.refused {
+            lines.push(note(
+                "Can't replay this run".into(),
+                Some(why.clone()),
+                false,
+            ));
+        }
+        let (runs, now) = match &a.load {
+            ArchiveLoad::Reading => {
+                lines.push(note("Reading archive".into(), None, true));
+                return lines;
+            }
+            ArchiveLoad::Failed(why) => {
+                lines.push(note(why.clone(), None, false));
+                return lines;
+            }
+            ArchiveLoad::Ready(runs, now) => (runs, *now),
+        };
+        let mut hits: Vec<Hit> = runs
+            .runs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| matches(&self.query, &r.name()).map(|m| (m.score, i, m.at)))
+            .collect();
+        if !self.query.trim_start().is_empty() {
+            hits.sort_by_key(|(score, i, _)| (-score, *i));
+        }
+        if hits.is_empty() {
+            lines.push(match self.query.is_empty() {
+                true => note("No archived runs".into(), None, false),
+                false => note(
+                    format!("No match for \"{}\"", self.query),
+                    Some("Try fewer letters.".into()),
+                    false,
+                ),
+            });
+        }
+        for (_, i, at) in hits {
+            let run = &runs.runs[i];
+            lines.push(Line::Item(Item {
+                pick: Pick::Archived(run.id.clone()),
+                label: run.name(),
+                detail: run.detail(now),
+                at,
+                enabled: a.opening.is_none(),
+                current: false,
+                folder: false,
+            }));
+        }
+        if runs.more && self.query.is_empty() {
+            lines.push(note(
+                "More not shown; use rusty-mux-ctl archive list".into(),
+                None,
+                false,
+            ));
+        }
+        lines
     }
 
     fn command_lines(&self) -> Vec<Line> {
@@ -588,7 +832,7 @@ impl Palette {
                 Pick::Here => Some(list.path.clone()),
                 Pick::Up => parent(&list.path),
                 Pick::Entry(_, name) => Some(join(&list.path, name)),
-                Pick::Run(_) => None,
+                Pick::Run(_) | Pick::Archived(_) => None,
             };
             let typable = b.mode == Mode::Download || path.is_none_or(|p| quote(&p).is_some());
             Line::Item(Item {
@@ -737,6 +981,7 @@ impl Palette {
     /// A key; the window carries out what it asks.
     pub(crate) fn key(&mut self, key: Key) -> Out {
         match key {
+            Key::Esc if self.archive.is_some() => self.leave_archive(),
             Key::Esc => Out::Close,
             Key::Up => self.moved(-1),
             Key::Down => self.moved(1),
@@ -777,8 +1022,15 @@ impl Palette {
 
     /// Enter on `pick` (D77, D78).
     fn choose(&mut self, pick: Pick) -> Out {
+        if self.archive.is_some() {
+            return match pick {
+                Pick::Archived(id) => self.replay(id),
+                _ => Out::Stay,
+            };
+        }
         let Some(b) = &self.browse else {
             return match pick {
+                Pick::Run(Id::Archive) => self.start_archive(),
                 Pick::Run(Id::GoTo) => self.start_browse(Mode::Go),
                 Pick::Run(Id::Insert) => self.start_browse(Mode::Insert),
                 Pick::Run(Id::Download) => self.start_browse(Mode::Download),
@@ -793,7 +1045,7 @@ impl Palette {
             Pick::Here => Some(list.path.clone()),
             Pick::Up => parent(&list.path),
             Pick::Entry(_, ref name) => Some(join(&list.path, name)),
-            Pick::Run(_) => None,
+            Pick::Run(_) | Pick::Archived(_) => None,
         };
         let Some(path) = path else {
             return Out::Stay;
@@ -869,6 +1121,72 @@ impl Palette {
         }
         self.reset();
         Out::List { ask, path }
+    }
+
+    /// Opens the archived runs list and asks for it (D112).
+    fn start_archive(&mut self) -> Out {
+        self.asks += 1;
+        let ask = self.asks;
+        self.query.clear();
+        self.archive = Some(Archive {
+            ask,
+            load: ArchiveLoad::Reading,
+            opening: None,
+            refused: None,
+        });
+        self.reset();
+        Out::Archive { ask }
+    }
+
+    /// Esc on the archived runs: back to the actions (D84).
+    fn leave_archive(&mut self) -> Out {
+        self.archive = None;
+        self.query.clear();
+        self.reset();
+        Out::Stay
+    }
+
+    /// Enter on an archived run: ask for its replay, once at a time.
+    fn replay(&mut self, id: String) -> Out {
+        self.asks += 1;
+        let ask = self.asks;
+        let Some(a) = self.archive.as_mut().filter(|a| a.opening.is_none()) else {
+            return Out::Stay;
+        };
+        a.opening = Some(ask);
+        a.refused = None;
+        Out::Replay { ask, id }
+    }
+
+    /// The answer to a [`Out::Archive`], read at unix seconds `now`; an old
+    /// one is ignored.
+    pub(crate) fn archived(&mut self, ask: u64, listed: Listed, now: u64) {
+        let Some(a) = self.archive.as_mut().filter(|a| a.ask == ask) else {
+            return;
+        };
+        a.load = match listed {
+            Ok(text) => ArchiveLoad::Ready(Runs::parse(&text), now),
+            Err(why) => ArchiveLoad::Failed(why),
+        };
+        self.reset();
+    }
+
+    /// The server refused the replay asked under `ask`: the list stays,
+    /// with why (D112). An old answer is ignored.
+    pub(crate) fn replay_refused(&mut self, ask: u64, why: String) {
+        let Some(a) = self.archive.as_mut().filter(|a| a.opening == Some(ask)) else {
+            return;
+        };
+        a.opening = None;
+        a.refused = Some(why);
+        self.reset();
+    }
+
+    /// Whether `ask` is the replay this palette waits on.
+    pub(crate) fn opening(&self, ask: u64) -> bool {
+        self.archive
+            .as_ref()
+            .is_some_and(|a| a.opening == Some(ask))
     }
 
     /// The answer to a [`Out::List`]; an old one is ignored.
@@ -981,6 +1299,20 @@ pub(crate) fn quote(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command is asked for by name (mux C44): each name is its own, in
+    /// kebab case, and the list holds every command.
+    #[test]
+    fn every_command_has_one_name_and_is_found_by_it() {
+        let mut seen = std::collections::HashSet::new();
+        for cmd in Cmd::ALL {
+            let name = cmd.name();
+            assert!(seen.insert(name), "{name} is twice");
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+            assert_eq!(Cmd::named(name), Some(cmd));
+        }
+        assert_eq!(Cmd::named("quit"), None);
+    }
 
     fn cmd(cmd: Cmd, label: &str) -> Entry {
         Entry {
@@ -1504,5 +1836,128 @@ mod tests {
         assert!(p.top() > 0);
         p.key(Key::PageUp);
         assert!(p.visible(&p.lines()).contains(&p.selected_line()));
+    }
+
+    /// The archive row (D112), and a palette opened on it.
+    fn archive_palette() -> (Palette, u64) {
+        let mut entries = vec![cmd(Cmd::Settings, "Settings")];
+        entries.push(Entry {
+            id: Id::Archive,
+            label: "Archived runs".into(),
+            detail: String::new(),
+            enabled: true,
+            current: false,
+        });
+        let mut p = Palette::open(entries, 0);
+        p.query = "arch".into();
+        p.reset();
+        let Out::Archive { ask } = p.key(Key::Enter) else {
+            panic!("Enter on Archived runs asks for the archive");
+        };
+        (p, ask)
+    }
+
+    const RUNS: &str = "b-2\t7200\tcode:1\tyes\t1570\tbad\n\
+                        a-1\t3600\tcode:0\tno\t\t\n\
+                        +\t5\ta-1";
+
+    fn items(p: &Palette) -> Vec<(String, String)> {
+        p.lines()
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Item(i) => Some((i.label, i.detail)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn notes(p: &Palette) -> Vec<String> {
+        p.lines()
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Note(n) => Some(n.title),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn archive_rows_parse_and_a_bad_line_is_skipped() {
+        let runs = Runs::parse("a\tx\tcode:0\tno\tc\tl\nshort\tline\n");
+        assert!(runs.runs.is_empty() && !runs.more);
+        let runs = Runs::parse(RUNS);
+        assert_eq!(runs.runs.len(), 2);
+        assert!(runs.more && runs.runs[0].sensitive && !runs.runs[1].sensitive);
+    }
+
+    #[test]
+    fn archived_runs_list_newest_first_with_card_exit_age_and_sensitive() {
+        let (mut p, ask) = archive_palette();
+        assert!(p.archive_open() && p.query().is_empty());
+        assert_eq!(notes(&p), ["Reading archive"]);
+        p.archived(ask, Ok(RUNS.into()), 7200 + 3 * 3600);
+        assert_eq!(
+            items(&p),
+            [
+                (
+                    "bad".to_owned(),
+                    "#1570 · exit 1 · 3 h ago · sensitive".to_owned()
+                ),
+                ("Run a-1".to_owned(), "exit 0 · 4 h ago".to_owned()),
+            ]
+        );
+        assert_eq!(
+            notes(&p),
+            ["More not shown; use rusty-mux-ctl archive list"]
+        );
+        assert_eq!(p.pick(), Some(Pick::Archived("b-2".into())));
+    }
+
+    #[test]
+    fn archive_states_empty_refused_and_stale() {
+        let (mut p, ask) = archive_palette();
+        p.archived(ask + 9, Ok(RUNS.into()), 0);
+        assert_eq!(notes(&p), ["Reading archive"], "an old answer is ignored");
+        p.archived(ask, Ok(String::new()), 0);
+        assert_eq!(notes(&p), ["No archived runs"]);
+        let (mut p, ask) = archive_palette();
+        p.archived(ask, Err("the archive is the server's own".into()), 0);
+        assert_eq!(notes(&p), ["the archive is the server's own"]);
+        assert!(items(&p).is_empty());
+    }
+
+    #[test]
+    fn typing_filters_archived_runs_by_name() {
+        let (mut p, ask) = archive_palette();
+        p.archived(ask, Ok(RUNS.into()), 7200);
+        p.key(Key::Char("run".into()));
+        assert_eq!(items(&p).len(), 1);
+        assert_eq!(p.pick(), Some(Pick::Archived("a-1".into())));
+    }
+
+    #[test]
+    fn enter_replays_once_and_a_refusal_stays_on_the_list() {
+        let (mut p, ask) = archive_palette();
+        p.archived(ask, Ok(RUNS.into()), 7200);
+        let Out::Replay { ask: replay, id } = p.key(Key::Enter) else {
+            panic!("Enter on a run replays it");
+        };
+        assert_eq!(id, "b-2");
+        assert!(p.opening(replay));
+        assert_eq!(p.key(Key::Enter), Out::Stay, "one replay at a time");
+        p.replay_refused(replay, "the record is sensitive".into());
+        assert!(!p.opening(replay));
+        assert_eq!(notes(&p)[0], "Can't replay this run");
+        assert!(matches!(p.key(Key::Enter), Out::Replay { .. }));
+    }
+
+    #[test]
+    fn esc_on_archived_runs_goes_back_to_the_actions_first() {
+        let (mut p, ask) = archive_palette();
+        p.archived(ask, Ok(RUNS.into()), 7200);
+        assert_eq!(p.key(Key::Esc), Out::Stay);
+        assert!(!p.archive_open());
+        assert!(items(&p).iter().any(|(l, _)| l == "Archived runs"));
+        assert_eq!(p.key(Key::Esc), Out::Close);
     }
 }
