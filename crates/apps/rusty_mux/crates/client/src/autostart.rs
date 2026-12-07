@@ -1,7 +1,7 @@
 //! Starting a server when nothing answers on the default socket (C69
 //! slice (b), `docs/projects/mux/C69-LIFECYCLE.md`).
 //!
-//! Only `rusty-mux` and `rusty-mux-gui` call this, and only for the default
+//! Only `rusty-mux` and `wheelhouse` call this, and only for the default
 //! socket: a named socket or `$RUSTY_MUX_SOCKET` means the user runs the
 //! server, and ctl, MCP and `--ssh` never start one. The server is
 //! `rusty-mux-server --idle-exit 60 <socket>`, beside the client's own

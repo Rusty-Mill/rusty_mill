@@ -1,5 +1,5 @@
 [package]
-name = "rusty_mux_gui"
+name = "wheelhouse"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.1"
@@ -12,7 +12,7 @@ publish = false
 layer = "apps"
 
 [[bin]]
-name = "rusty-mux-gui"
+name = "wheelhouse"
 path = "src/main.rs"
 
 [dependencies]

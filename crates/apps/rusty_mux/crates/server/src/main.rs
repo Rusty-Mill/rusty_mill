@@ -7,7 +7,7 @@
 //! start, and anything there that is not a socket stays; a socket nothing
 //! answers on is replaced. With `--idle-exit SECS` the server stops
 //! cleanly once it has had no block and no client for SECS; it never stops
-//! while a block lives. `rusty-mux` and `rusty-mux-gui` start a server this
+//! while a block lives. `rusty-mux` and `wheelhouse` start a server this
 //! way when nothing answers on the default socket.
 //!
 //! On Linux the server also takes its socket from systemd (socket

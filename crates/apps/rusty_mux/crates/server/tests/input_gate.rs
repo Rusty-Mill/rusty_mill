@@ -309,7 +309,7 @@ fn a_request_is_refused_when_it_cannot_reach_an_owner_or_needs_none() {
             ..Launch::default()
         },
     );
-    // rusty_mux_gui's lease matches these two by their ": acquire its
+    // wheelhouse's lease matches these two by their ": acquire its
     // lease" ending, and leases the block instead of asking.
     let reason = refused(&mut owner, |req| Message::RequestLease { req, block });
     assert_eq!(reason, format!("block {block} is yours: acquire its lease"));
