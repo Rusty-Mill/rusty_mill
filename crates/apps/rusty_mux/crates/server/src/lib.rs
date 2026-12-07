@@ -21,6 +21,7 @@
 pub use rusty_mux_proto::checkpoint;
 #[cfg(any(target_os = "linux", windows))]
 mod archive;
+mod calls;
 
 mod attribution;
 #[cfg(any(target_os = "linux", windows))]
