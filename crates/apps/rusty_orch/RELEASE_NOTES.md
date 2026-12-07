@@ -4,6 +4,13 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Alien hunts reach high-value reversible claims
+**2026-12-07**
+
+- With `--alien`, reversible claims whose #596 value is at least 800 are
+  hunted too, plus one in ten below that as a control. Irreversible claims
+  are hunted as before.
+
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 
