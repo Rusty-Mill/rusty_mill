@@ -180,10 +180,6 @@ cat > "$T/repo/tests/usage.sh" <<'EOF'
 [ $? = 2 ]
 EOF
 chmod 0755 "$T/repo/sweep" "$T/repo/tests/usage.sh"
-git -C "$T/repo" init -q
-git -C "$T/repo" add -A
-git -C "$T/repo" -c user.name=toy -c user.email=toy@invalid commit -q -m "toy: stub sweep and usage test"
-BASE=$(git -C "$T/repo" rev-parse HEAD)
 cat > "$T/brief.md" <<'EOF'
 # sweep --dry-run (toy, #1318)
 
@@ -191,6 +187,12 @@ cat > "$T/brief.md" <<'EOF'
 modification time is more than DAYS days old, and deletes nothing. It never follows a symlink or enters a
 subdirectory. DAYS must be a positive whole number, otherwise it prints usage and exits 2. Shell only.
 EOF
+# D352 item 2: the brief is also the base commit's INTENT.md, which the builder prompt names.
+cp "$T/brief.md" "$T/repo/INTENT.md"
+git -C "$T/repo" init -q
+git -C "$T/repo" add -A
+git -C "$T/repo" -c user.name=toy -c user.email=toy@invalid commit -q -m "toy: intent, stub sweep and usage test"
+BASE=$(git -C "$T/repo" rev-parse HEAD)
 cat > "$T/profiles.json" <<'EOF'
 {
   "profiles": [{"name": "test", "program": "/bin/sh", "args": ["-c", "sh tests/usage.sh"]}],
