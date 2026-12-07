@@ -164,10 +164,12 @@ pub(crate) fn cards(text: &str) -> Res<Page> {
             })
         })
         .collect::<Res<_>>()?;
-    let next = v
-        .get("next_cursor")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    // Absent or null is the last page; a present non-text cursor is a bad reply.
+    let next = match v.get("next_cursor") {
+        None => None,
+        Some(c) if c.is_null() => None,
+        Some(c) => Some(c.as_str().ok_or(Error::Field("next_cursor"))?.to_owned()),
+    };
     Ok(Page { cards, next })
 }
 
@@ -263,6 +265,18 @@ mod tests {
     fn an_empty_board_is_an_empty_page() {
         let p = cards(r#"{"cards":[]}"#).unwrap();
         assert_eq!((p.cards.len(), p.next), (0, None));
+    }
+
+    #[test]
+    fn a_cursor_of_the_wrong_type_is_refused_not_taken_for_the_last_page() {
+        assert_eq!(
+            cards(r#"{"cards":[],"next_cursor":42}"#),
+            Err(Error::Field("next_cursor"))
+        );
+        assert_eq!(
+            cards(r#"{"cards":[],"next_cursor":null}"#).unwrap().next,
+            None
+        );
     }
 
     #[test]
