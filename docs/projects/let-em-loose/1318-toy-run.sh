@@ -31,6 +31,7 @@ BIN=/opt/lel/$SHA/bin
 D=$T/bbp; SLOTS=$T/slots; SOCK=$T/mux.sock; OUT=$T/out; CFG=$T/lens.json; POLICY=$T/builder.toml
 # The gateway (D362): its address, orch's signing key (only ever stat-ed here) and orch's state.
 GATEWAY=127.0.0.1:18412
+MODEL=opus                                  # the claude-cli provider's model, which orch gives the builders
 KID=${LEL_TOKEN_KID:-orch-20261206}
 KEY=$HOME/.config/lel-orch/keys/$KID.pem
 STATE=${LEL_ORCH_STATE:-$HOME/lel-1412/orch-state}
@@ -97,7 +98,7 @@ EOF
 cat > "$CFG" <<EOF
 {
   "providers": {
-    "claude": {"kind": "claude-cli", "model": "opus", "context_tokens": 200000,
+    "claude": {"kind": "claude-cli", "model": "$MODEL", "context_tokens": 200000,
                "price": {"input": 0, "output": 0, "cached_input": 0}}
   },
   "ceilings": {"experiment_usd": 0, "task_usd": 0, "task_calls": 2},
@@ -150,7 +151,7 @@ echo +memory >"$CG/cgroup.subtree_control" || die "could not enable memory below
 # No prompt is sent, so no model is asked. A failure here stops the run before any paid call.
 echo "=== 4. jailed network check and handshake (no token, no prompt)"
 if ! systemd-run --user --quiet --scope -p Delegate=yes \
-  python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$GATEWAY" "$T/acp-check" "${ROOTS[@]}" \
+  python3 -I "$HERE/1318-acp-handshake.py" "$BIN/lel-jail" "$GATEWAY" "$MODEL" "$T/acp-check" "${ROOTS[@]}" \
   | tee "$OUT/handshake.txt"; then
   die "the jailed handshake failed: see $OUT/handshake.txt"
 fi
