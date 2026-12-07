@@ -36,6 +36,12 @@ const STAGE: &str = "/tmp";
 /// `/proc/self/fd`. Landlock still refuses it to the agent unless it is a
 /// root.
 const PROC: &str = "/proc";
+/// Device nodes every jail gets read and write access to (D351): shells
+/// and test runners redirect to `/dev/null` and read `/dev/zero`.
+pub const DEV_WRITE: [&str; 3] = ["/dev/null", "/dev/zero", "/dev/full"];
+/// Device nodes every jail gets read access to (D351). Nothing else under
+/// `/dev` exists inside.
+pub const DEV_READ: [&str; 2] = ["/dev/random", "/dev/urandom"];
 
 /// Enters the namespaces and makes the root that `binds` describe; returns
 /// with this process inside it, its cwd at `/`.
@@ -70,7 +76,7 @@ fn enter() -> Result<(), String> {
     })
 }
 
-/// A tmpfs at `stage` with every bind, `/proc`, and a link for each name
+/// A tmpfs at `stage` with every bind, `/proc`, the device nodes, and a link for each name
 /// that resolved elsewhere; then read-only.
 fn build(stage: &Path, binds: &[Bind]) -> Result<(), String> {
     // Before the tmpfs covers `stage`, which may hold roots itself.
@@ -110,8 +116,8 @@ fn build(stage: &Path, binds: &[Bind]) -> Result<(), String> {
 }
 
 /// What to bind, `(where, from)`, parents before children so a nested
-/// root lands on top of the one around it. Each place once; `/proc` added
-/// unless it is a root.
+/// root lands on top of the one around it. Each place once; `/proc` and
+/// the device nodes added unless they are roots.
 fn plan(binds: &[Bind]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     if let Some(b) = binds.iter().find(|b| b.real == Path::new("/")) {
         return Err(format!(
@@ -124,9 +130,25 @@ fn plan(binds: &[Bind]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
         .map(|b| (b.real.clone(), b.handle.clone()))
         .collect();
     plan.push((PathBuf::from(PROC), PathBuf::from(PROC)));
+    for node in DEV_WRITE.iter().chain(&DEV_READ) {
+        let node = device(Path::new(node))?;
+        plan.push((node.clone(), node));
+    }
     plan.sort_by(|a, b| a.0.cmp(&b.0));
     plan.dedup_by(|later, first| later.0 == first.0);
     Ok(plan)
+}
+
+/// `path`, if it is a character device. A missing or replaced node fails
+/// the launch rather than leaving the agent without it (D351).
+fn device(path: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::FileTypeExt;
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("device node {}: {e}", path.display()))?;
+    if !meta.file_type().is_char_device() {
+        return Err(format!("{} is not a character device", path.display()));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// The pinned cwd, opened by its name inside the jail once the root is
@@ -331,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_binds_parents_first_each_place_once_and_always_proc() {
+    fn the_plan_binds_parents_first_each_place_once_and_always_proc_and_devices() {
         let plan = plan(&[
             b("/srv/wt/c", "/srv/wt/c", "/proc/self/fd/13"),
             b("/usr", "/usr", "/proc/self/fd/11"),
@@ -346,6 +368,11 @@ mod tests {
         assert_eq!(
             places,
             [
+                ("/dev/full", "/dev/full"),
+                ("/dev/null", "/dev/null"),
+                ("/dev/random", "/dev/random"),
+                ("/dev/urandom", "/dev/urandom"),
+                ("/dev/zero", "/dev/zero"),
                 ("/proc", "/proc"),
                 ("/srv/wt/c", "/proc/self/fd/13"),
                 ("/usr", "/proc/self/fd/11"),
@@ -363,7 +390,32 @@ mod tests {
     #[test]
     fn a_proc_root_is_bound_once() {
         let plan = plan(&[b("/proc", "/proc", "/proc/self/fd/11")]).unwrap();
-        assert_eq!(plan.len(), 1, "{plan:?}");
+        let procs: Vec<_> = plan
+            .iter()
+            .filter(|(at, _)| at == Path::new("/proc"))
+            .collect();
+        assert_eq!(
+            procs,
+            [&(PathBuf::from("/proc"), PathBuf::from("/proc/self/fd/11"))]
+        );
+    }
+
+    #[test]
+    fn a_device_node_that_is_missing_or_not_a_device_fails_closed() {
+        assert_eq!(
+            device(Path::new("/dev/null")).unwrap(),
+            Path::new("/dev/null")
+        );
+        let dir = scratch("dev");
+        let err = device(&dir.join("null")).unwrap_err();
+        assert!(err.contains("device node"), "{err}");
+        std::fs::write(dir.join("null"), "").unwrap();
+        let err = device(&dir.join("null")).unwrap_err();
+        assert!(err.contains("not a character device"), "{err}");
+        std::os::unix::fs::symlink("/dev/null", dir.join("link")).unwrap();
+        let err = device(&dir.join("link")).unwrap_err();
+        assert!(err.contains("not a character device"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

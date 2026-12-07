@@ -176,7 +176,7 @@ fn hs256_header_is_refused_before_any_key() {
     let forged = jsonwebtoken::encode(
         &header,
         &claims_at(now()).to_json(),
-        &EncodingKey::from_secret(b"guess"),
+        &EncodingKey::from_secret(b"guess").expect("non-empty secret"),
     )
     .expect("signs");
     let err = verify(&forged, &jwks(&[&key("orch-1")]), AUDIENCE).expect_err("refused");
