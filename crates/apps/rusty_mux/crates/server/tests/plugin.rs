@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use common::{Client, PATIENCE, shell, start_server_with, window_for};
 use rusty_mux_core::{BlockId, Size};
+use rusty_mux_proto::schema::Value;
 use rusty_mux_proto::{Features, Launch, Message, Program};
 use rusty_mux_server::{Config, PluginDef, Plugins, serve_until};
 use rusty_tokio::io::UnixListener;
@@ -82,10 +83,15 @@ fn create(client: &mut Client, window: rusty_mux_core::WindowId, launch: Launch)
 }
 
 fn plugin_block(client: &mut Client) -> BlockId {
+    plugin_block_with(client, Launch::default())
+}
+
+/// A block of type `x`, launched as `launch` says otherwise.
+fn plugin_block_with(client: &mut Client, launch: Launch) -> BlockId {
     let window = window_for(client);
     let launch = Launch {
         block_type: Some("x".into()),
-        ..Launch::default()
+        ..launch
     };
     match create(client, window, launch).as_slice() {
         [
@@ -188,12 +194,52 @@ fn a_method_the_plugin_did_not_describe_is_refused() {
 }
 
 #[test]
-fn a_plugin_that_cannot_start_ends_its_block_with_the_reason() {
-    let socket = serving(PathBuf::from("/nonexistent/plugin"));
-    let mut client = Client::connect_with(&socket, PLUGINS, None);
+fn only_a_call_of_the_blocks_own_type_reaches_its_plugin() {
+    let socket = serving(callable("prefix"));
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
     let block = plugin_block(&mut client);
     client.request(|req| Message::Attach { req, block });
-    client.wait_for(block, "plugin failed");
+    client.request(|req| Message::AcquireLease { req, block });
+    let call = |client: &mut Client, method: &str, args: Vec<(String, Value)>| {
+        let method = method.to_owned();
+        client.answer(|req| Message::BlockCall {
+            req,
+            block,
+            method: method.clone(),
+            args: args.clone(),
+        })
+    };
+
+    // A type that only starts with `x` is not `x`: the catalog refuses it.
+    let other = reason(&call(&mut client, "xy.ping", Vec::new()));
+    assert!(other.contains("no method `xy.ping`"), "{other}");
+    // Values travel as text: a byte argument is refused before it is sent.
+    let bytes = vec![("data".to_owned(), Value::Bytes(b"b".to_vec()))];
+    let refused = reason(&call(&mut client, "x.ping", bytes));
+    assert!(refused.contains("byte arguments"), "{refused}");
+    // Neither reached the plugin: its first call is still the one it answers.
+    match call(&mut client, "x.ping", Vec::new()).as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "pong"),
+        other => panic!("expected pong, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_plugin_that_cannot_start_ends_its_block_with_the_reason() {
+    let socket = serving(PathBuf::from("/nonexistent/plugin"));
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::HOLD), None);
+    // Held: an unheld block can be gone before the Attach reaches it.
+    let launch = Launch {
+        hold: true,
+        ..Launch::default()
+    };
+    let block = plugin_block_with(&mut client, launch);
+    client.request(|req| Message::Attach { req, block });
+    client.wait_ready(block);
+    // Drawn before the Attach, the line is in the screen; after, in the output.
+    if !client.text(block).contains("plugin failed") {
+        client.wait_for(block, "plugin failed");
+    }
 }
 
 #[test]

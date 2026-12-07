@@ -961,11 +961,17 @@ mod tests {
 
     #[test]
     fn plugins_are_repeatable_absolute_and_not_for_the_front_door() {
-        let two = parse_str(&["--plugin", "a=/opt/a", "--plugin", "b=/opt/b", "s.sock"]).unwrap();
+        // Absolute on any platform: `/opt/a` is not one on Windows.
+        let dir = std::env::temp_dir();
+        let (a, b) = (
+            format!("a={}", dir.join("a").display()),
+            format!("b={}", dir.join("b").display()),
+        );
+        let two = parse_str(&["--plugin", &a, "--plugin", &b, "s.sock"]).unwrap();
         assert_eq!(two.plugins.len(), 2);
         assert!(parse_str(&["--plugin", "a=rel", "s.sock"]).is_err());
         assert!(parse_str(&["--plugin", "a", "s.sock"]).is_err());
-        assert!(parse_str(&["--login", "m", "--plugin", "a=/opt/a", "s.sock"]).is_err());
+        assert!(parse_str(&["--login", "m", "--plugin", &a, "s.sock"]).is_err());
     }
 
     #[test]

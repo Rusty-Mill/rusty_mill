@@ -9,3 +9,4 @@ changelog: Serve blocks of a plugin's type: `rusty-mux-server --plugin NAME=PATH
 - **Known limitations:** plugin methods are not in the catalog or `block types` yet, no, events, reload or audit lines yet; plugins are not sandboxed; owner-only input is refused for a plugin block.
 - **Added:** a plugin block takes at most 64 open calls, and a plugin that draws past the input-rate budget is ended.
 - **Added:** the config file's `server.plugins` names plugins (`{"counter": "/abs/path"}`), read at start and on `reload-config`. `rusty_mux_script::Defaults` gains a `plugins` field.
+- **Tests:** a `TYPE.verb` call reaches the plugin only for the block's own type (`xy.ping` on an `x` block is refused by the catalog) and never with a byte argument; the plugin-path tests use absolute paths that hold on Windows; the plugin-start-failure test holds its block, so it is not gone before the Attach.

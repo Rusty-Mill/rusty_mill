@@ -293,33 +293,43 @@ fn drive(
 mod tests {
     use super::*;
 
+    /// An absolute path on any platform: `/opt/p` is not one on Windows.
+    fn abs(name: &str) -> PathBuf {
+        std::env::temp_dir().join(name)
+    }
+
+    /// `--plugin NAME=PATH` with `PATH` from [`abs`].
+    fn spec(name: &str, exec: &str) -> String {
+        format!("{name}={}", abs(exec).display())
+    }
+
     #[test]
     fn a_spec_is_a_type_and_an_absolute_path() {
-        let def = PluginDef::parse("counter=/opt/p/counter").unwrap();
+        let def = PluginDef::parse(&spec("counter", "counter")).unwrap();
         assert_eq!(def.name, "counter");
-        assert_eq!(def.exec, PathBuf::from("/opt/p/counter"));
+        assert_eq!(def.exec, abs("counter"));
         for bad in [
-            "counter",
-            "=/opt/p",
-            "Counter=/opt/p",
-            "a b=/opt/p",
-            "counter=relative/path",
-            "counter=",
+            "counter".to_owned(),
+            spec("", "p"),
+            spec("Counter", "p"),
+            spec("a b", "p"),
+            "counter=relative/path".to_owned(),
+            "counter=".to_owned(),
         ] {
-            assert!(PluginDef::parse(bad).is_err(), "{bad}");
+            assert!(PluginDef::parse(&bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn the_command_line_wins_over_the_file() {
-        let flags = Plugins::new(vec![PluginDef::parse("a=/flag/a").unwrap()]).unwrap();
+        let flags = Plugins::new(vec![PluginDef::parse(&spec("a", "flag-a")).unwrap()]).unwrap();
         let file = [
-            ("a".to_owned(), "/file/a".to_owned()),
-            ("b".to_owned(), "/file/b".to_owned()),
+            ("a".to_owned(), abs("file-a").display().to_string()),
+            ("b".to_owned(), abs("file-b").display().to_string()),
         ];
         let both = flags.with_file(&file);
-        assert_eq!(both.find("a").unwrap().exec, PathBuf::from("/flag/a"));
-        assert_eq!(both.find("b").unwrap().exec, PathBuf::from("/file/b"));
+        assert_eq!(both.find("a").unwrap().exec, abs("flag-a"));
+        assert_eq!(both.find("b").unwrap().exec, abs("file-b"));
     }
 
     #[test]
@@ -343,8 +353,8 @@ mod tests {
 
     #[test]
     fn a_type_named_twice_is_refused() {
-        let a = PluginDef::parse("x=/a").unwrap();
-        let b = PluginDef::parse("x=/b").unwrap();
+        let a = PluginDef::parse(&spec("x", "a")).unwrap();
+        let b = PluginDef::parse(&spec("x", "b")).unwrap();
         assert!(Plugins::new(vec![a.clone(), b]).is_err());
         let ok = Plugins::new(vec![a.clone()]).unwrap();
         assert_eq!(ok.find("x"), Some(&a));
