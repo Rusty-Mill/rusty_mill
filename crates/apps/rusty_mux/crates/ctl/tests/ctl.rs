@@ -12,7 +12,7 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use platform_windows::WindowsUnixListener as StdListener;
-use rusty_mux_server::{Config, ConsoleHost, serve};
+use rusty_mux_server::{Config, ConsoleHost, Controls, serve};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
 #[cfg(unix)]
@@ -3960,4 +3960,29 @@ fn named_layouts_are_saved_applied_and_deleted() {
         layout_ok(&socket, &home, None, &["layout", "delete", name]);
     }
     assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
+}
+
+/// A server that refuses a block part way through `layout apply` leaves no
+/// block behind, and the error names the empty window that stays (C65).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_apply_takes_back_its_blocks_and_names_the_empty_window() {
+    let socket = start_server_with(Config {
+        controls: Controls {
+            blocks: 2,
+            ..Controls::default()
+        },
+        ..shell()
+    });
+    let home = config_home("layouts-full");
+    let dir = home.join("rusty_mux");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(dir.join("layouts.txt"), "three cols50(_,cols50(_,_))\n").expect("library");
+    ok(&socket, &["create-session", "--name", "s"]);
+    let refused = layout_ctl(&socket, &home, None, &["layout", "apply", "three"]);
+    assert_ne!(refused.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("was left empty"), "{stderr}");
+    let listed = ok(&socket, &["list"]);
+    assert!(!listed.contains("\nblock "), "{listed}");
 }

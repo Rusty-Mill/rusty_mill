@@ -213,20 +213,28 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         }
         let entries = self.list(features, 1)?;
         let session = self.session_for(&entries, session)?;
-        let mut made = Vec::new();
+        let mut made = Made::default();
         let built = self.build(&shape, name, session, &mut made);
         let window = match built {
             Ok(window) => window,
             Err(failure) => {
                 // No half-built window: close the blocks that were made.
                 let mut req = 1_000;
-                for block in made.into_iter().rev() {
+                for block in made.blocks.into_iter().rev() {
                     req += 1;
                     if self.conn.send(&Message::CloseBlock { req, block }).is_ok() {
                         let _best_effort = self.reply(req, req, "close-block");
                     }
                 }
-                return Err(failure);
+                // Nothing removes a window, so it stays, empty: say which.
+                return Err(match (made.window, failure) {
+                    (Some(window), Failure::Failed(why) | Failure::Missing(why)) => {
+                        Failure::Failed(format!(
+                            "{why}; window {window} was left empty, and no request removes a window"
+                        ))
+                    }
+                    (_, failure) => failure,
+                });
             }
         };
         self.line(&match self.json {
@@ -236,14 +244,14 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         Ok(Exit::Ok)
     }
 
-    /// A new window in `session` with `shape`'s panes, every block it makes
-    /// pushed to `made` as it goes so a failure can take them back.
+    /// A new window in `session` with `shape`'s panes, everything it makes
+    /// noted in `made` as it goes so a failure can take it back.
     fn build(
         &mut self,
         shape: &Shape,
         name: &str,
         session: Uuid,
-        made: &mut Vec<BlockId>,
+        made: &mut Made,
     ) -> Result<Uuid, Failure> {
         let (cols, rows) = room(shape)?;
         let size = Size::new(cols, rows).map_err(|e| Failure::Failed(e.to_string()))?;
@@ -258,6 +266,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             session: SessionId::from_uuid(session),
             name: name.to_owned(),
         })?)?;
+        made.window = Some(window);
         let first = created(ask(self, "create-block", &|req| Message::CreateBlock {
             req,
             window: WindowId::from_uuid(window),
@@ -265,7 +274,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             launch: Launch::default(),
         })?)?;
         let first = BlockId::from_uuid(first);
-        made.push(first);
+        made.blocks.push(first);
         let mut blocks = vec![first; shape.panes()];
         for step in shape.steps() {
             let (of, side) = (blocks[step.of], side_of(step.axis));
@@ -276,7 +285,7 @@ impl<S: std::io::Read + Write> Session<'_, S> {
                 launch: Launch::default(),
             })?)?;
             let new = BlockId::from_uuid(new);
-            made.push(new);
+            made.blocks.push(new);
             blocks[step.new] = new;
             ask(self, "resize-split", &|req| Message::ResizeSplit {
                 req,
@@ -300,6 +309,13 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             .or_else(|| sessions.next().filter(|_| sessions.next().is_none()))
             .ok_or_else(|| Failure::Failed("layout apply: name a session with --session".into()))
     }
+}
+
+/// What `layout apply` has made so far, for taking it back.
+#[derive(Default)]
+struct Made {
+    window: Option<Uuid>,
+    blocks: Vec<BlockId>,
 }
 
 /// The side a new pane goes on to be a split's second child.
