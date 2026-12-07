@@ -4,6 +4,12 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Builder sessions report their tokens
+**2026-12-07**
+
+- Builders now run `claude-agent-acp` (install `@agentclientprotocol/claude-agent-acp`
+  on the host), which reports usage, so session rows show real token counts.
+  Input counts include cached input.
 ## One bad model reference no longer ends a lens run
 **2026-12-06**
 

@@ -1,6 +1,6 @@
 //! #1318 S6: `rusty_orch builder run` against a real mux server, real
 //! `lel-jail` and `bbp`, a delegated cgroup, and a scripted fake ACP agent
-//! in place of `claude-code-acp` (no model call). Run by the Orch BBP
+//! in place of `claude-agent-acp` (no model call). Run by the Orch BBP
 //! confined acceptance job, which builds the binaries and delegates the
 //! cgroup (design §11, slice design §S6).
 //!
@@ -23,7 +23,7 @@ use orch_lens::round::Board;
 
 const CLAIM_TEXT: &str = "Add a greeting file";
 
-/// The fake `claude-code-acp`: answers `initialize` and `session/new`;
+/// The fake `claude-agent-acp`: answers `initialize` and `session/new`;
 /// on the prompt, probes the jail into `probe.json`, edits the worktree,
 /// writes `.lel/submit` and ends the turn, or, when `$FAKE/mode` says
 /// `hang`, writes `.prompted` in the worktree and hangs.
@@ -218,7 +218,7 @@ impl World {
         std::fs::write(root.join("p"), "prompt").expect("prompt");
         let fake = root.join("fake");
         std::fs::create_dir_all(&fake).expect("fake");
-        let agent = fake.join("claude-code-acp");
+        let agent = fake.join("claude-agent-acp");
         std::fs::write(&agent, AGENT).expect("agent");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let home = root.join("home");
