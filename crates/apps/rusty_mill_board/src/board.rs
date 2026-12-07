@@ -20,6 +20,7 @@ use crate::external::Observation;
 use crate::inbox::{
     Acted, Action, Diffstat, DryRun, Escalation, Escalations, InboxError, Outcome, plan,
 };
+use crate::logref::DecisionLog;
 use crate::metrics::{Metrics, metrics};
 use crate::milestones::{MemMilestones, Milestone, MilestoneEdit, MilestoneStore};
 use crate::projects::{Projects, Statuses};
@@ -136,6 +137,9 @@ pub struct Board<S> {
     clock: fn() -> i64,
     /// The decision inbox's source (#595); `None` when no BBP host is configured.
     escalations: Option<Arc<dyn Escalations>>,
+    /// remind-me's decision and question log, read when a card is read (#1711); `None`
+    /// when not configured.
+    log: Option<Arc<dyn DecisionLog>>,
     /// The projects' milestones, drawn on the roadmap.
     milestones: Box<dyn MilestoneStore>,
     /// Agents registered on shared connectors.
@@ -245,6 +249,7 @@ impl<S: Store> Board<S> {
             numbering: Mutex::new(Numbering::default()),
             clock,
             escalations: None,
+            log: None,
             milestones: Box::new(MemMilestones::default()),
             agents: Mutex::default(),
             links: Mutex::new(()),
@@ -673,6 +678,39 @@ impl<S: Store> Board<S> {
     pub fn with_escalations(mut self, source: Arc<dyn Escalations>) -> Self {
         self.escalations = Some(source);
         self
+    }
+
+    /// Look card log refs up in `log` (#1711).
+    #[must_use]
+    pub fn with_log(mut self, log: Arc<dyn DecisionLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// A card's log refs as they stand now, one entry each: never dropped, never fails.
+    /// With no log configured every ref is `unreachable`.
+    #[must_use]
+    pub fn resolve_logs(&self, card: &Card) -> Vec<serde_json::Value> {
+        card.log_refs
+            .iter()
+            .map(|r| {
+                let found = match &self.log {
+                    Some(log) => log.lookup(r),
+                    None => Err("remind-me is not configured".to_owned()),
+                };
+                crate::logref::resolved(r, &found)
+            })
+            .collect()
+    }
+
+    /// Whether `card` points at an open, blocking question, from the lookup cache only.
+    #[must_use]
+    pub fn log_blocked(&self, card: &Card) -> bool {
+        let Some(log) = &self.log else { return false };
+        card.log_refs.iter().any(|r| {
+            log.peek(r)
+                .is_some_and(|found| crate::logref::is_open_blocker(r, &found))
+        })
     }
 
     /// Let [`Board::add_project`] change the registry, persisting it through `sink`.

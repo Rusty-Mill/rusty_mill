@@ -40,6 +40,7 @@ pub mod http;
 pub mod identities;
 pub mod inbox;
 pub mod lift;
+pub mod logref;
 pub mod mcp;
 pub mod mergewatch;
 pub mod metrics;

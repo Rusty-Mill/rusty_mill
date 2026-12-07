@@ -707,6 +707,10 @@ struct UpdateArgs {
     summary: Option<String>,
     /// Where the work stands now (`""` clears it; one line, at most 200 bytes).
     state: Option<String>,
+    /// Decisions and questions in remind-me's log this card points at, by number: `D1004`,
+    /// `Q1007`, or `rusty_term D44` for a legacy number (replaces all; `[]` clears; at most 8).
+    /// The card stores only the pointer; `card_get` looks the text up.
+    log_refs: Option<Vec<String>>,
     /// The card revision you last saw. If the card has moved on, the update is refused (409)
     /// so you can look at what changed instead of overwriting it.
     rev: Option<u64>,
@@ -908,6 +912,13 @@ fn card(c: Card) -> Result<Value, BoardError> {
 }
 
 /// `board_list`'s result: every card, or a page of them, as `view` asks.
+/// A card's summary, flagged when a question it points at is open and blocking.
+fn summary(b: &Shared, c: &Card) -> CardSummary {
+    let mut s = CardSummary::from(c);
+    s.log_blocked = b.log_blocked(c);
+    s
+}
+
 fn list_result(b: &Shared, a: &ListArgs, cards: Vec<Card>) -> Result<Value, BoardError> {
     let as_of_ms = b.now_ms();
     let unpaged = a.limit.is_none() && a.cursor.is_none();
@@ -915,7 +926,7 @@ fn list_result(b: &Shared, a: &ListArgs, cards: Vec<Card>) -> Result<Value, Boar
         return match a.view {
             View::Full => to_json(json!({ "cards": cards })),
             View::Summary => {
-                let cards: Vec<CardSummary> = cards.iter().map(CardSummary::from).collect();
+                let cards: Vec<CardSummary> = cards.iter().map(|c| summary(b, c)).collect();
                 to_json(json!({ "cards": cards }))
             }
         };
@@ -1249,7 +1260,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "card_get",
-            "Fetch one card with its comments, and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
+            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
             |b, i, a: GetCardArgs| {
                 let c = b.get(card_ref(b, &a.id)?)?;
                 if !in_scope(scope(i), &c.project) {
@@ -1260,16 +1271,19 @@ pub fn ops() -> Vec<Op> {
                     ViewProfile::Agent => "recent",
                     ViewProfile::Full => "all",
                 });
-                match history {
-                    "all" => to_json(json!({ "card": c, "text_digest": digest })),
+                let log = b.resolve_logs(&c);
+                let mut out = match history {
+                    "all" => json!({ "card": c, "text_digest": digest }),
                     "recent" => {
                         let (c, omitted) = c.recent();
-                        to_json(
-                            json!({ "card": c, "text_digest": digest, "comments_omitted": omitted }),
-                        )
+                        json!({ "card": c, "text_digest": digest, "comments_omitted": omitted })
                     }
-                    _ => Err(BoardError::Invalid("history is `all` or `recent`")),
+                    _ => return Err(BoardError::Invalid("history is `all` or `recent`")),
+                };
+                if !log.is_empty() {
+                    out["log"] = json!(log);
                 }
+                to_json(out)
             },
         ),
         op(
@@ -1514,6 +1528,7 @@ pub fn ops() -> Vec<Op> {
                     why: a.why.as_deref(),
                     summary: a.summary.as_deref(),
                     state: a.state.as_deref(),
+                    log_refs: a.log_refs,
                 };
                 card(b.edit_at(card_ref(b, &a.id)?, &who, a.rev, &edit)?)
             },

@@ -143,6 +143,7 @@ main.board{display:flex;align-items:stretch;gap:0}
 .meta.stale,.idle{color:var(--red)}
 .idle{font-weight:600}
 .tag{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:3px;padding:0 6px;font-size:12px;line-height:19px;color:var(--mute)}
+.tag.blocked{border-color:var(--ink);color:var(--ink)}
 .tag.proj{border:0;padding:0;font-size:13px;color:var(--mute)}
 .tag.agent{border:0;padding:0;font-size:13px;color:var(--ink)}
 .tag.agent .dot{margin-right:0}
@@ -584,8 +585,9 @@ const shownIn=c=>cards.filter(k=>k.column===c&&shown(k)&&!shelved(k));
 
 // A card's own tags, the first shown and the rest folded into a count (named on hover).
 function tagChips(k){
-  const tags=k.tags.filter(t=>!t.startsWith("migrated:"));if(!tags.length)return [];
-  const out=[el("span",tags[0],"tag")];
+  const tags=k.tags.filter(t=>!t.startsWith("migrated:")),wait=k.log_blocked?[el("span","open question","tag blocked")]:[];
+  if(!tags.length)return wait;
+  const out=[...wait,el("span",tags[0],"tag")];
   if(tags.length>1){const x=el("span","+"+(tags.length-1),"more");x.title=tags.slice(1).join(", ");out.push(x)}
   return out;
 }
@@ -1153,6 +1155,22 @@ function refLines(k){
     return d;
   });
 }
+// Decisions and questions the card points at (#1711): the board stores the number only; the text and status are
+// looked up in remind-me when the card is read (card_get), and an unknown or unreachable ref is shown as such.
+function logLine(r){
+  const d=el("div"),why=r.detail?" ("+r.detail+")":"";
+  d.append(el("b",r.ref+" · "+r.status+(r.blocking&&r.status==="open"?" · blocking":"")+why+(r.superseded_by?" → "+r.superseded_by:"")+(r.answered_by?" → "+r.answered_by:"")+(r.text?": ":"")));
+  if(r.text)d.append(el("span",r.text));
+  if(r.url){const a=el("a"," ↗");a.href=r.url;a.target="_blank";a.rel="noopener noreferrer";d.append(a)}
+  return d;
+}
+function logLines(k,f){
+  const refs=k.log_refs??[];if(!refs.length)return [];
+  const d=dlg,stamp=k.rev+":"+Math.floor(Date.now()/30000);
+  if(d.logAt!==stamp){d.logAt=stamp;
+    api("card_get",{id:k.id,history:"recent"}).then(j=>{d.log=j.log??[];if(dlg===d)f.ex.replaceChildren(...refLines(k),...logLines(k,f))}).catch(()=>{d.logAt=null})}
+  return (d.log??refs.map(ref=>({ref,status:"looking up…"}))).map(logLine);
+}
 async function save(){
   const d=dlg,t=typed(),bad=overCap(t,d.base);
   if(bad.length){d.f.banner.replaceChildren(el("div","Not saved: "+bad.join("; ")+"."));return}
@@ -1186,7 +1204,7 @@ function syncDialog(){
   closeState(k,f);syncStretch(k,f);
   if(f.p.value!==k.project&&document.activeElement!==f.p)f.p.value=k.project;
   f.cm.replaceChildren(...k.comments.map(c=>{const d=el("div");d.append(el("b",nick(c.by)+": "),el("span",c.text));return d}));
-  f.ex.replaceChildren(...refLines(k));
+  f.ex.replaceChildren(...refLines(k),...logLines(k,f));
   if(f.mv.dataset.col!==k.column){
     f.mv.dataset.col=k.column;
     const to=[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];

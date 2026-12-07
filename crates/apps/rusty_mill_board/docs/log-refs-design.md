@@ -1,6 +1,6 @@
 # Cards point at the global decision and question log: design for card #1711
 
-Status: **draft, waiting for Nano's approval** (acceptance 6). No code until he approves.
+Status: **approved by Nano, 2026-12-07** (decision card in the Mill_Board thread: "Approve, REST read endpoint"). Built in the same PR. Deviations from the draft: `log_refs` is set through `card_update` only (not `card_add`); the badge is filled by a 60 s background refresh (`--log-refresh-secs`); the adapter's REST query (`GET /api/memories?tags=<ref>`, matched on `metadata.decision_ref` / `question_ref`) is built from remind-me's stored shape and still to be confirmed against a live instance.
 Source: Nano, voice 2026-12-07 (remind-me `mem_90174b4fd04b4c88af136e4288da8987`); log rules are
 rusty-remind-me D205, D208 (`mem_1346fcb2743d47dba52454e3e445d257`, `mem_99749fe816d0413f814b657f5d83ba74`).
 
