@@ -1442,7 +1442,7 @@ mod tests {
         assert!(file.read.contains(&"/opt/node".to_owned()));
         assert!(file.read.contains(&"/usr".to_owned()));
         assert_eq!(file.program, "/bin/sh");
-        assert_eq!(file.args[1], "exec claude-code-acp <&4 >&4 4>&-");
+        assert_eq!(file.args[1], "exec claude-agent-acp <&4 >&4 4>&-");
         JailSpec::validate(file).expect("lel-jail accepts it");
     }
 

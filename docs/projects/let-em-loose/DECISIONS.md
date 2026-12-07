@@ -358,6 +358,7 @@ Precise contracts used by this guide:
 | D~lel:1412:first-gateway-run-result | #1412 D362 item 6(iii): no auth failure in `toy-1412b`/`c`/`d` (no revert); `toy-1412d` met the turn condition on main + #2155/#2159/#2161, so (iii) passes only on a run from a recorded `main` sha containing them | [default] 2026-12-07 (1412) |
 | D~lel:1412:builder-model | #1412: builders get the `claude-cli` provider's `model` via the session's `settings.json` and `ANTHROPIC_MODEL`; launch refused without one; the gateway does not restrict models | [default] 2026-12-07 (1412) |
 | D~lel:1412:toy-run-candidate-check | #1412: the toy-run script reports each builder's end state and fails when no builder stored a candidate (amends D197 item 6) | [default] 2026-12-07 (1412) |
+| D~lel:1412:agent-acp-switch | #1412: builders run `claude-agent-acp` (renamed adapter, reports usage); tokens_in counts cached input; closes Q68, amends D187 item 2 | [stated] 2026-12-07 (1412) |
 
 ## D1. Lenses, not stages
 
@@ -2074,7 +2075,7 @@ The first three were approved first. The last three were added to Q35 after that
 
 **Decision.** Implementation choices for `1318-builder-launch-slices.md` (draft, awaiting Nano's approval), inside the approved designs (D66, D104, D107, D108):
 1. **Permission.** orch answers every ACP `session/request_permission` with the offered `allow_once` option (`allow_always` only when no `allow_once` is offered) and writes the request and the answer to `acp.log`.
-2. **Usage.** `tokens_in`/`tokens_out` come from the adapter's reported usage; when it reports none they are 0 and `acp.log` says "usage not reported". Before #596 compares token numbers, an unreported run must be told apart from 0 (a later change to the `builder_session` row, D177).
+2. **Usage.** `tokens_in`/`tokens_out` come from the adapter's reported usage; when it reports none they are 0 and `acp.log` says "usage not reported". Before #596 compares token numbers, an unreported run must be told apart from 0 (a later change to the `builder_session` row, D177). (Amended 2026-12-07 by D~lel:1412:agent-acp-switch: with `claude-agent-acp`, `tokens_in` = `inputTokens` + `cachedReadTokens` + `cachedWriteTokens` and `tokens_out` = `outputTokens`.)
 3. **Viewer.** The display-only session block runs `tail -F <dir>/builders/<claim>/<n>/acp.log`, outside the jail, held after exit. No new viewer binary.
 4. **Mirror.** Its contents are fixed by the task's frozen inputs (600 design §4.3). The toy claim needs no external dependencies, so its mirror is an empty read-only root. For #1320: a read-only vendored directory made from the experiment repo's lock file at task open.
 5. **Token.** v0 `jail.json` has no `token` (optional, D107) until orch mints one in #1382; nothing inside the jail consumes one before the gateway.
@@ -3886,3 +3887,14 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_335f56314694442e9d3b035c317ab0ce
 **Key.** lel:1412:toy-run-candidate-check
 **Source.** let-em-loose-expert, 2026-12-07, answering the #1412 builder thread. D197 item 6.
+## D~lel:1412:agent-acp-switch. #1412: builders run `claude-agent-acp`; tokens_in counts all input
+
+**Decision.**
+1. **Adapter.** The builder ACP adapter moves from `@zed-industries/claude-code-acp` 0.16.2 (binary `claude-code-acp`, deprecated upstream) to `@agentclientprotocol/claude-agent-acp` (binary `claude-agent-acp`, 0.115.0 read, node >= 22). orch's `PROGRAM` (`builder/live.rs`), the toy-run script and the handshake helper use `claude-agent-acp`. Nano installs the package for his user on `ai` with `npm -g` himself (the host write is part of the option he chose); the script never installs it and records the version, as D197 item 5 does for the old package.
+2. **Free check first.** The free handshake and free pass rerun against the new binary before any paid run, re-checking `currentModelId` against settings.json and D251's debug-log redirect against the newly bundled SDK.
+3. **Usage (amends D187 item 2).** From the `session/prompt` result's `usage`: `tokens_in` = `inputTokens` + `cachedReadTokens` + `cachedWriteTokens` (the adapter's `inputTokens` excludes cache reads); `tokens_out` = `outputTokens`. When usage is absent the row stays 0 and `acp.log` says "usage not reported" (D187 item 2 otherwise unchanged). No schema change; telling unreported apart from 0 is still the later `builder_session` change D187 names.
+**Why.** `claude-code-acp` 0.16.2 never sends `usage`, so every run showed 0; the renamed package does, and the old one is deprecated. Counting cached input keeps token totals comparable across runs whatever the cache hit rate (card reason).
+**Rejected.** Switching but counting uncached input only (swings with the cache hit rate); staying on 0.16.2 (tokens stay 0); counting usage at the gateway (new gateway output); a store field for "not reported" now (schema change).
+**Tag.** [stated] · remind-me: mem_ae9f21b5c6004f65adb51065f051d2df
+**Key.** lel:1412:agent-acp-switch
+**Source.** Nano, tap on option 0 "Switch, count all input tokens" ("I change orch and the scripts to claude-agent-acp; you npm-install it on ai; the free check reruns first. tokens_in includes cached input."), decision card `cmsg_014AqbZs58L565hMV2pFkCX5Bzk4mQktepE9LtFbqTonb6` ("Switch builders to claude-agent-acp so token usage gets reported?", posted 2026-12-07T07:16:27Z) in the #1412 thread `cmsg_014AqbZs58L565hMV2pFkCX57R3gYoTVeeXhtbHkCNdLh1`; decide record `cmsg_014AqbZs58L565hMV2pFkCX5JcktHdvRikhnnmVwMpbgtU`, 2026-12-07T07:18:16Z, `chosen_by` Nano's user id (the same id as D251's tap). Card and record read by let-em-loose-expert. The card was the expert's escalation of 2026-12-07 from the #1412 builder thread. Closes Q68; amends D187 item 2 and `1318-builder-launch-slices.md` §S5 `program`. Review, merge and the PR's other gates still apply; as with D368, the PR may need Nano to repeat the choice in his own words on GitHub for dottiusmaximus.

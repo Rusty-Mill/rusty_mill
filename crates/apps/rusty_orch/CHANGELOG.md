@@ -5,6 +5,9 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ## [Unreleased]
 
+### Changed
+- `rusty_orch builder run` launches `claude-agent-acp` (npm `@agentclientprotocol/claude-agent-acp`, node 22 or later) in place of the deprecated `claude-code-acp` 0.16.2, which never reported usage, so every session row showed 0 tokens (Let Em Loose #1412, Q68; Nano chose this 2026-12-07). The host must have the new binary on the jail's `PATH`. `orch-bbp` `acp::usage_of`: `tokens_in` is now `inputTokens + cachedReadTokens + cachedWriteTokens` (missing or null cache counts are 0), so it counts all input whatever the cache hit rate. A cache count that is not a non-negative integer, or a sum that overflows, leaves the usage unreported.
+
 ### Fixed
 - `rusty_orch builder run` sets the builder's model: the session's config dir gets a `settings.json` with `{"model": ...}`, which `claude-code-acp` reads when it picks the session model (it ignored `ANTHROPIC_MODEL` alone in the toy-1412c run), and `ANTHROPIC_MODEL` in `jail.json` is the `model` of the lens config's one `claude-cli` provider (D~lel:1412:builder-model). Without a login in the jail, the CLI has no account default, and its built-in default (`claude-sonnet-4-5-20250929`) got a 404 through the gateway on 2026-12-07. A config with no `claude-cli` provider, more than one, or one without `model` is refused before admission.
 - `rusty_orch builder run`'s prompt names `INTENT.md` when the session's worktree has it, and carries the texts of the claim's dependencies at or below the claim's own data class (D352 item 1). `builder::prompt(card, worktree)` keeps its signature; the live builder uses `builder_prompt`. Before, it carried the claim text only, so builders never saw the brief and guessed its rules (the 2026-12-01 and 2026-12-07 toy runs). The failing-profile part of D352 item 1 (on a retry) is not in this change.
