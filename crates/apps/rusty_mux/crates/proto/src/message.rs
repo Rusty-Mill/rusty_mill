@@ -833,6 +833,13 @@ pub enum Message {
         /// The client's package version, for the server's log and floor
         /// (C36); `None` from an older client.
         version: Option<String>,
+        /// With [`Features::IMAGES`]: attach checkpoints without image
+        /// pixels, which the client fetches with `terminal.blob-read`
+        /// (C53 S2b). An older server ignores it and the Welcome says so.
+        /// **No client may send `true` yet:** a lazy client also needs part 2
+        /// (live `Output` filter, placement against stubs, server-sent
+        /// deletes for evicted images) and part 3 (fetch and fill).
+        lazy_images: bool,
     },
     CreateSession {
         req: u64,
@@ -1262,6 +1269,9 @@ pub enum Message {
         /// server lacks features it asked for (C36); `None` from an older
         /// server.
         version: Option<String>,
+        /// The server will send this client pixel-free image checkpoints
+        /// (asked for in the Hello with [`Features::IMAGES`] granted).
+        lazy_images: bool,
     },
     /// The request succeeded; `created` is the new entity's id, if it made one.
     Done {
@@ -1507,6 +1517,9 @@ const CARD: u32 = 74;
 const FORWARD: u32 = 75;
 /// A client action's name, or the names a client lists, joined by `\n` (C44).
 const ACTION: u32 = 79;
+/// A Hello's ask, and a Welcome's grant, of pixel-free image attaches: 1, or
+/// absent (C53 S2b, D463). An older peer ignores the field.
+const LAZY_IMAGES: u32 = 80;
 /// The second [`Features`] word, left off while it is empty (D511).
 const FEATURES_HI: u32 = 81;
 /// A keymap's fingerprint (C43).
@@ -1613,8 +1626,12 @@ impl Message {
                 resume,
                 takeover,
                 version,
+                lazy_images,
             } => {
                 put_cursor(put_features(out, *features), *resume);
+                if *lazy_images {
+                    out.varint(LAZY_IMAGES, 1);
+                }
                 if let Some(Takeover { client, token }) = takeover {
                     out.uuid(CLIENT, client.uuid()).uuid(TOKEN, *token);
                 }
@@ -2003,8 +2020,12 @@ impl Message {
                 cursor,
                 token,
                 version,
+                lazy_images,
             } => {
                 let out = put_features(out, *features).uuid(CLIENT, client.uuid());
+                if *lazy_images {
+                    out.varint(LAZY_IMAGES, 1);
+                }
                 if let Some(token) = token {
                     out.uuid(TOKEN, *token);
                 }
@@ -2099,6 +2120,7 @@ impl Message {
                 resume: get_cursor(&f)?,
                 takeover: get_takeover(&f)?,
                 version: f.opt(VERSION, In::bytes)?.and_then(version_text),
+                lazy_images: f.opt(LAZY_IMAGES, In::varint)? == Some(1),
             },
             ty::CREATE_SESSION => M::CreateSession {
                 req: f.varint(REQ)?,
@@ -2414,6 +2436,7 @@ impl Message {
                 cursor: get_cursor(&f)?,
                 token: f.opt(TOKEN, In::uuid)?,
                 version: f.opt(VERSION, In::bytes)?.and_then(version_text),
+                lazy_images: f.opt(LAZY_IMAGES, In::varint)? == Some(1),
             },
             ty::DONE => M::Done {
                 req: f.varint(REQ)?,

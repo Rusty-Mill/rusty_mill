@@ -156,10 +156,10 @@ async fn main() -> std::io::Result<()> {
     ));
 
     let executor = Arc::new(AdkAgentExecutor::new(Arc::new(runner)));
-    let router = AgentServer::new(card, executor).into_router();
+    let server = AgentServer::new(card, executor);
 
     println!("A2A agent listening on {url}");
     println!("  card: {url}/.well-known/agent-card.json");
-    let listener = tokio::net::TcpListener::bind((HOST, PORT)).await?;
-    axum::serve(listener, router).await
+    let listener = std::net::TcpListener::bind((HOST, PORT))?;
+    server.serve_on(listener).await
 }

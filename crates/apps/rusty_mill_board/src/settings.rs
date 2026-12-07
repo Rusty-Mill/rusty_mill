@@ -421,6 +421,23 @@ struct ProjectLink {
     /// Remove the link instead of making it.
     #[serde(default)]
     unlink: bool,
+    /// Make `repo` the project's default repository (it must already be linked).
+    #[serde(default)]
+    make_default: bool,
+}
+
+#[derive(Deserialize)]
+struct ProjectAdopt {
+    project: String,
+    repo: String,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct RepoSet {
+    repo: String,
+    /// `owner/name` on GitHub; none or blank clears it.
+    github: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -549,9 +566,21 @@ pub fn tools() -> Vec<SettingsTool> {
         ),
         tool(
             "settings_project_link",
-            "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: what no other project of it claims); linking again replaces the paths. `unlink: true` removes the link; a project keeps at least one repository.",
-            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "unlink": {"type": "boolean"}}),
+            "Link a project to a repository (needs admin): `{project, repo, paths?}` makes the project span `repo` too, owning `paths` there (none: what no other project of it claims); linking again replaces the paths. `unlink: true` removes the link; a project keeps at least one repository. `make_default: true` makes the (already linked) `repo` the project's default repository.",
+            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}, "unlink": {"type": "boolean"}, "make_default": {"type": "boolean"}}),
             &["project", "repo"],
+        ),
+        tool(
+            "settings_project_adopt",
+            "Give a repository's own project a location (needs admin): `{project, repo, paths}` turns the project named after a repository into an ordinary project owning `paths` in `repo`, and removes the repository it was named after (which must have no GitHub slug and no other linked project). Its cards stay.",
+            json!({"project": text, "repo": text, "paths": {"type": "array", "items": text}}),
+            &["project", "repo", "paths"],
+        ),
+        tool(
+            "settings_repo_set",
+            "Edit a repository (needs admin): `{repo, github?}` sets its GitHub slug (`owner/name`); none or blank clears it.",
+            json!({"repo": text, "github": text}),
+            &["repo"],
         ),
         tool(
             "settings_roles_set",
@@ -711,6 +740,8 @@ impl Settings {
             "settings_agent_rotate" => |s, by, a| s.agent_rotate(by, &parse(a)?),
             "settings_projects_set" => |s, _, a| s.projects_set(&parse(a)?),
             "settings_project_link" => |s, _, a| s.project_link(&parse(a)?),
+            "settings_repo_set" => |s, _, a| s.repo_set(&parse(a)?),
+            "settings_project_adopt" => |s, _, a| s.project_adopt(&parse(a)?),
             "settings_roles_set" => |s, by, a| s.roles_set(by, &parse(a)?),
             "settings_role_rename" => |s, _, a| s.role_rename(&parse(a)?),
             "settings_github_set" => |s, _, a| s.github_set(&parse(a)?),
@@ -1404,10 +1435,33 @@ impl Settings {
         let old = self.board.projects();
         let new = if a.unlink {
             old.without_link(&a.project, &a.repo)
+        } else if a.make_default {
+            old.with_default_repo(&a.project, &a.repo)
         } else {
             old.with_link(&a.project, &a.repo, &a.paths)
         }
         .map_err(refused)?;
+        self.apply_projects(path, new)
+    }
+
+    fn project_adopt(&self, a: &ProjectAdopt) -> Res {
+        let path = self.file(&self.files.projects)?;
+        let new = self
+            .board
+            .projects()
+            .with_adopted(&a.project, &a.repo, &a.paths)
+            .map_err(refused)?;
+        self.apply_projects(path, new)
+    }
+
+    fn repo_set(&self, a: &RepoSet) -> Res {
+        let path = self.file(&self.files.projects)?;
+        let github = a.github.as_deref().map(str::trim).filter(|g| !g.is_empty());
+        let new = self
+            .board
+            .projects()
+            .with_github(&a.repo, github)
+            .map_err(refused)?;
         self.apply_projects(path, new)
     }
 

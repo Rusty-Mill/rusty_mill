@@ -12,6 +12,7 @@
 //! hardcoded here: program `claude-code-acp`, `jail` isolation.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ pub const SUBMIT: &str = ".lel/submit";
 /// How long a save waits for another process's store lock.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           [--jail <lel-jail>] [--read <dir>]...\n           [--token-key <pem> --token-kid <kid> --lens-policy <lens>.toml]\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-code-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail. With\n--token-key, --token-kid and --lens-policy (all three or none), orch mints the session's\ngateway token, signed with the key and bound to the lens policy, and the jail hands it to\nthe agent in LEL_TOKEN; without them the session has no token. Linux only.\nCalls the Claude CLI under its own subscription login.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
+pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port>\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]...\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-code-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. Linux only.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
 pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory (no store yet) prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
 
@@ -69,11 +70,13 @@ pub struct Options {
     pub jail: PathBuf,
     /// Read roots beyond the system ones and `~/.claude`.
     pub read: Vec<PathBuf>,
-    /// The session token's inputs (#1382, D233); `None` launches token-less.
-    pub token: Option<TokenFlags>,
+    /// The session token's inputs (#1382, D233), required since #1412 S4.
+    pub token: TokenFlags,
+    /// The gateway the agent reaches its model through (#1412 S4, D362).
+    pub gateway: SocketAddr,
 }
 
-/// `--token-key`, `--token-kid` and `--lens-policy`, given together (D233).
+/// `--token-key`, `--token-kid` and `--lens-policy` (D233), all required.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenFlags {
     /// orch's P-256 PKCS#8 PEM signing key.
@@ -84,7 +87,7 @@ pub struct TokenFlags {
     pub policy: PathBuf,
 }
 
-const FLAGS: [&str; 16] = [
+const FLAGS: [&str; 17] = [
     "--bbp",
     "--dir",
     "--task",
@@ -101,6 +104,7 @@ const FLAGS: [&str; 16] = [
     "--token-key",
     "--token-kid",
     "--lens-policy",
+    "--gateway",
 ];
 
 /// Parse `run <config> --bbp … --claim … --mux-ctl …`.
@@ -141,32 +145,22 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         mux_socket: take("--mux-socket").map(PathBuf::from),
         jail: take("--jail").map_or_else(|| PathBuf::from("lel-jail"), PathBuf::from),
         read,
-        token: token_flags(
-            take("--token-key"),
-            take("--token-kid"),
-            take("--lens-policy"),
-        )?,
+        token: TokenFlags {
+            key: required(take("--token-key"), "--token-key")?.into(),
+            kid: required(take("--token-kid"), "--token-kid")?,
+            policy: required(take("--lens-policy"), "--lens-policy")?.into(),
+        },
+        gateway: gateway(&required(take("--gateway"), "--gateway")?)?,
     })
 }
 
-/// All three token flags or none (D233): a partial set is a usage error, not
-/// a silently token-less launch.
-fn token_flags(
-    key: Option<String>,
-    kid: Option<String>,
-    policy: Option<String>,
-) -> Result<Option<TokenFlags>, ArgsError> {
-    match (key, kid, policy) {
-        (None, None, None) => Ok(None),
-        (Some(key), Some(kid), Some(policy)) => Ok(Some(TokenFlags {
-            key: key.into(),
-            kid,
-            policy: policy.into(),
-        })),
-        _ => Err(ArgsError::Usage(
-            "--token-key, --token-kid and --lens-policy go together".into(),
-        )),
-    }
+/// `--gateway`: a literal `ip:port`, never a name to resolve (the jail has
+/// no DNS), and no port 0.
+fn gateway(raw: &str) -> Result<SocketAddr, ArgsError> {
+    raw.parse::<SocketAddr>()
+        .ok()
+        .filter(|a| a.port() != 0)
+        .ok_or_else(|| ArgsError::Usage(format!("--gateway {raw:?} is not a literal ip:port")))
 }
 
 /// Parse `sessions <config> --dir … --task … --state … [--claim …]`.
@@ -420,3 +414,6 @@ mod tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod e2e;
+
+#[cfg(all(test, target_os = "linux"))]
+mod cli_gateway;

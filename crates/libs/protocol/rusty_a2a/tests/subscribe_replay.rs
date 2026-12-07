@@ -38,7 +38,7 @@ impl AgentExecutor for SteppedAgent {
 }
 
 async fn spawn_stepped_server() -> (String, Arc<Notify>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -58,7 +58,7 @@ async fn spawn_stepped_server() -> (String, Arc<Notify>) {
         }),
     );
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     (base_url, advance)
@@ -301,7 +301,7 @@ impl AgentExecutor for InterruptedAgent {
 
 #[tokio::test]
 async fn subscribe_to_an_idle_interrupted_task_replays_the_buffer_then_a_snapshot() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
     let advance = Arc::new(Notify::new());
@@ -320,7 +320,7 @@ async fn subscribe_to_an_idle_interrupted_task_replays_the_buffer_then_a_snapsho
         }),
     );
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
 

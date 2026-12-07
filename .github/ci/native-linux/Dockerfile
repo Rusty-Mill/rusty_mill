@@ -6,7 +6,7 @@ COPY native-packages.txt /tmp/rusty-mill-native-packages.txt
 RUN mapfile -t natives < /tmp/rusty-mill-native-packages.txt; \
     apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update; \
     DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 install -y \
-      ca-certificates git curl sudo python3 build-essential pkg-config libcap2-bin "${natives[@]}"; \
+      ca-certificates git curl sudo python3 build-essential pkg-config libcap2-bin valgrind "${natives[@]}"; \
     if [[ -n "$(getcap /usr/bin/gnome-keyring-daemon)" ]]; then \
       setcap -r /usr/bin/gnome-keyring-daemon; \
     fi; \

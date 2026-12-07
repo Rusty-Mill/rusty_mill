@@ -1,6 +1,6 @@
 #!/bin/bash
 # #596 Phase A run 2 on BaileyAi: LOCAL-ONLY shadow run (lens-local.json; no paid call, $0).
-# Generated from 1166-smoke-run.sh with these changes only (D~lel:596:phase-a-run-2-brief):
+# Generated from 1166-smoke-run.sh with these changes only (D375):
 #   brief `sweep v1` (Phase B intent format, not a Phase B intent), its own tree /srv/lel/toy-a3,
 #   a run copy of lens-local.json with ceilings.task_calls 150, and `--max-passes 12 --shadow value:3`.
 # Run from ~/phase-a beside the 1166 helper scripts (symlinks), as baileyrd, after the #1092 deploy:

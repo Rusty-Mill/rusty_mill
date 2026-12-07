@@ -5,7 +5,7 @@
 //! The router runs on `rusty_tokio`, the transport's runtime, while the engine runs on the
 //! application's `tokio`: every handler hands its engine call across with `grpc_bridge`, and the
 //! call stops when the client leaves. Runs as its own server rather than being merged into the
-//! `axum::Router` the other bindings share - see [`AgentServices`](super::AgentServices) for
+//! `rusty_axum::Router` the other bindings share - see [`AgentServices`](super::AgentServices) for
 //! running it alongside them against the same agent state.
 
 pub use crate::pb;
