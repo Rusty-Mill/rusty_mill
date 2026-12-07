@@ -736,12 +736,12 @@ jobs:
           cargo nextest run ${{ steps.scope.outputs.args }} --all-features --no-fail-fast --no-tests=warn ${{ runner.os == 'Windows' && '--test-threads 2' || '' }} ${{ needs.plan.outputs.full == 'true' && format('--partition count:{0}/3', matrix.shard) || '' }} -E 'not binary_id(rusty_lines::windows_raw_mode)' 2>&1 | tee "test-results/nextest-${{ matrix.scope.component }}-${{ matrix.os }}-shard-${{ matrix.shard }}.log"
 
       # The matrix above builds with --all-features, which turns on the mux
-      # server's `lazy-images` grant. A shipped build now has it on by default, so run the
-      # no-default-features fallback regression once (C53 S2b): a Hello asking for
+      # server's `lazy-images` grant. A shipped build leaves it off, so run the
+      # default-feature fallback regression once (C53 S2b): a Hello asking for
       # lazy images must get the full checkpoint.
-      - name: Test rusty_mux_server lazy-images fallback (no default features)
+      - name: Test rusty_mux_server lazy-images fallback (default features)
         if: matrix.shard == 1 && runner.os == 'Linux' && (needs.plan.outputs.full == 'true' || contains(matrix.scope.packages, 'rusty_mux_server'))
-        run: cargo test -p rusty_mux_server --no-default-features --test images
+        run: cargo test -p rusty_mux_server --test images
 
       # The configured JUnit report carries each test's timing, retry attempts
       # and failure output; the captured nextest stream is human-readable.
@@ -1342,7 +1342,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - name: cargo clippy -p rusty_multimodal_db (no default features)
+      - name: cargo clippy -p rusty_multimodal_db (default features)
         run: cargo clippy -p rusty_multimodal_db --all-targets -- -D warnings
       - name: cargo clippy -p rusty_multimodal_db --features client
         run: cargo clippy -p rusty_multimodal_db --features client --all-targets -- -D warnings
@@ -1939,13 +1939,13 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - name: cargo clippy -p rleval-app (no default features)
+      - name: cargo clippy -p rleval-app (default features)
         run: cargo clippy -p rleval-app --all-targets -- -D warnings
       - name: cargo clippy -p rleval-app --features mmdb
         run: cargo clippy -p rleval-app --all-targets --features mmdb -- -D warnings
       - name: cargo clippy -p rleval-app --features oidc
         run: cargo clippy -p rleval-app --all-targets --features oidc -- -D warnings
-      - name: cargo test -p rleval-app (no default features)
+      - name: cargo test -p rleval-app (default features)
         run: cargo test -p rleval-app
 
   # The rleval Python service (crates/apps/rocket_league/rleval/service): its pytest suite with

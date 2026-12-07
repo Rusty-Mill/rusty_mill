@@ -1475,6 +1475,9 @@ impl WindowState<'_> {
         }
         let area = self.pane_area();
         let places = self.places(self.active);
+        for &(id, _) in &places {
+            self.service_images(id);
+        }
         self.repaint_body(&places);
         let scale = self.scale_factor as f32;
         let view = self.window.as_ref().map_or((f32::MAX, f32::MAX), |w| {
@@ -8282,21 +8285,24 @@ impl WindowState<'_> {
         }
     }
 
-    /// New PTY output arrived on pane `id`: service its host-side requests
-    /// (clipboard, notifications, alerts) and repaint if it's visible.
-    /// Asks the pane's source for the pixels of every image it knows by
-    /// shape only (C53 S2b); the source answers with [`Feed::Image`] or
-    /// [`Feed::ImageGone`], and asks the server once for each.
+    /// Asks the pane's source for the pixels of the images it knows by shape
+    /// only and shows now: those with a placement in its viewport (C53 S2b,
+    /// D463 "per visible placement"). The source answers with
+    /// [`Feed::Image`] or [`Feed::ImageGone`], and asks the server once for
+    /// each. Called on output and on every repaint, so a placement scrolled
+    /// into view is fetched then.
     fn service_images(&mut self, id: u64) {
         let Some(p) = self.pane_by_id_mut(id) else {
             return;
         };
-        let ids: Vec<u32> = p.grid.lock().image_stubs().iter().map(|s| s.id).collect();
+        let ids = p.grid.lock().visible_stubs();
         if !ids.is_empty() {
             p.writer.want_images(&ids);
         }
     }
 
+    /// New PTY output arrived on pane `id`: service its host-side requests
+    /// (clipboard, notifications, alerts) and repaint if it's visible.
     fn on_pane_output(&mut self, id: u64) {
         // Cleared first, so output parsed from here on sends a new wakeup.
         if let Some(p) = self.pane_by_id_mut(id) {
