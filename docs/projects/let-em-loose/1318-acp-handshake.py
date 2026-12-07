@@ -238,8 +238,10 @@ def main() -> None:
         print("session/new: sessionId", new["sessionId"])
         # The 2026-12-07 runs: the adapter ignored ANTHROPIC_MODEL and chose its own
         # first model, which 404'd. The session must start on the configured one.
-        current = (new.get("models") or {}).get("currentModelId") or ""
-        print("session/new: currentModelId", current or "(none reported)")
+        # claude-agent-acp 0.115.0 reports it as the `model` config option's currentValue.
+        option = next((o for o in new.get("configOptions") or [] if o.get("id") == "model"), {})
+        current = option.get("currentValue") or ""
+        print("session/new: model currentValue", current or "(none reported)")
         if model not in current:
             raise SystemExit(f"STOP: the session's model is {current or 'unreported'!r}, not {model!r}")
         # A clean pass: the agent is still up and its stderr has no abort (the 2026-11-30
