@@ -66,6 +66,7 @@ mod conn;
 mod export;
 mod hosts;
 mod hub;
+mod migrate;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
@@ -490,6 +491,18 @@ fn run_with(
             return write_line(out, completion::script(shell).trim_end());
         }
         Command::Config(command) => return run_config(&command, env, invocation.json, out, err),
+        Command::Migrate(command) => {
+            return match migrate::run(
+                &command,
+                env.ssh_home.as_deref(),
+                env.config.as_deref(),
+                out,
+                err,
+            ) {
+                Ok(()) => Exit::Ok,
+                Err(reason) => report(err, Exit::Failed, &reason),
+            };
+        }
         Command::Hosts(command) => {
             return match hosts::run(&command, env, invocation.json, out, err) {
                 Ok(()) => Exit::Ok,
@@ -891,6 +904,7 @@ fn execute(
         | Command::Copy(_)
         | Command::Do { .. }
         | Command::Config(_)
+        | Command::Migrate(_)
         | Command::Hosts(_)
         | Command::Sync(_)
         | Command::Token(_)

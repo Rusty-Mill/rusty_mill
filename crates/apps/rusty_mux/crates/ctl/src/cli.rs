@@ -47,6 +47,8 @@ pub enum Command {
     },
     /// Works with the config file.
     Config(ConfigCommand),
+    /// Maps another tool's config to ours, as a dry run (C60).
+    Migrate(crate::migrate::Migrate),
     /// Lists, adds or removes saved hosts (C35).
     Hosts(HostsCommand),
     /// Makes, replaces or removes an access token of the TLS listener (#506).
@@ -429,6 +431,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "events" => events(rest),
         "do" => run_action(rest),
         "config" => config(rest),
+        "migrate" => migrate(rest),
         "hosts" => match rest {
             [verb, dest, flags @ ..] if verb == "pull" => {
                 sync(Way::Pull, dest, flags).map(Command::Sync)
@@ -744,6 +747,24 @@ fn run_action(args: &[String]) -> Result<Command, String> {
         action: action.clone(),
         args,
     })
+}
+
+fn migrate(args: &[String]) -> Result<Command, String> {
+    let write = args.iter().any(|a| a == "--write");
+    let plain: Vec<&String> = args.iter().filter(|a| *a != "--write").collect();
+    match plain.as_slice() {
+        [from] | [from, _] if crate::migrate::SOURCES.contains(&from.as_str()) => {
+            Ok(Command::Migrate(crate::migrate::Migrate {
+                from: (*from).clone(),
+                path: plain.get(1).map(|p| p.as_str().into()),
+                write,
+            }))
+        }
+        _ => Err(format!(
+            "usage: migrate FROM [PATH] [--write] (FROM: {})",
+            crate::migrate::SOURCES.join(", ")
+        )),
+    }
 }
 
 fn config(args: &[String]) -> Result<Command, String> {
@@ -1486,6 +1507,11 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Check or list the config, or change its overlay (the file is never\n\
          \x20                  written): config check [PATH] | config list | config overlay |\n\
          \x20                  config set KEY JSON | config reset [KEY]",
+    ),
+    (
+        "migrate",
+        "Print another tool's config as ours, the rest on stderr; with --write add\n\
+         \x20                  its binds to the config file after a .bak copy: migrate tmux [PATH] [--write]",
     ),
     (
         "hosts",

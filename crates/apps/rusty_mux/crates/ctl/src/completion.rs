@@ -26,6 +26,7 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
     ("events", &["--after", "--follow"]),
     ("do", &[]),
     ("config", &["check", "list", "overlay", "set", "reset"]),
+    ("migrate", &["tmux", "--write"]),
     (
         "hosts",
         &[
