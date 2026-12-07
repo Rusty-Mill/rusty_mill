@@ -35,6 +35,7 @@ mod layout;
 mod mux;
 mod names;
 mod saved;
+mod shape;
 
 pub use entity::{Block, Client, InputMode, Owner, Session, SessionShare, Size, Window};
 pub use error::Error;
@@ -46,3 +47,4 @@ pub use layout::{Axis, Layout, MAX_DEPTH, ParseError, Rect, Share, Side, Toward}
 pub use mux::{MAX_GRANT_MS, MAX_NAME, Mux};
 pub use names::is_generated;
 pub use saved::{RestoreError, Saved, SavedBlock, SavedSession, SavedWindow};
+pub use shape::{Shape, Step};
