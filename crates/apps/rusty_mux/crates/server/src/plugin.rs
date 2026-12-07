@@ -73,6 +73,21 @@ impl Plugins {
         Ok(Self(defs))
     }
 
+    /// These plugins and the config file's: a type already here keeps its
+    /// program, so `--plugin` wins over the file.
+    pub(crate) fn with_file(&self, file: &[(String, String)]) -> Self {
+        let mut all = self.0.clone();
+        for (name, exec) in file {
+            if all.iter().all(|d| &d.name != name) {
+                all.push(PluginDef {
+                    name: name.clone(),
+                    exec: PathBuf::from(exec),
+                });
+            }
+        }
+        Self(all)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -293,6 +308,18 @@ mod tests {
         ] {
             assert!(PluginDef::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_file() {
+        let flags = Plugins::new(vec![PluginDef::parse("a=/flag/a").unwrap()]).unwrap();
+        let file = [
+            ("a".to_owned(), "/file/a".to_owned()),
+            ("b".to_owned(), "/file/b".to_owned()),
+        ];
+        let both = flags.with_file(&file);
+        assert_eq!(both.find("a").unwrap().exec, PathBuf::from("/flag/a"));
+        assert_eq!(both.find("b").unwrap().exec, PathBuf::from("/file/b"));
     }
 
     #[test]

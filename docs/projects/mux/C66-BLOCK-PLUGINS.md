@@ -91,7 +91,9 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 3:** at most 64 open calls per block (past that, `limit_reached` and an audit line `plugin-calls`), and a plugin that draws faster than the input-rate budget (C23, one bucket per block) is ended with `plugin failed: it draws faster than the rate limit`: ended, not slowed, since its notes queue without bound.
 
-**Not yet:** the catalog entries from `Describe`, `block types`, events to clients, `plugin reload` and `plugin list`, audit lines, `[[plugin]]` in the config file. Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
+**Not yet:** the catalog entries from `Describe`, `block types`, events to clients, `plugin reload` and `plugin list`, audit lines.
+
+**Config file (slice 4):** the config's `server.plugins` object (`{"counter": "/abs/path"}`; JSON, like the rest of the file, so not `[[plugin]]`) names plugins beside `--plugin`; the flag wins for a type named in both. It is read at start and on `reload-config`, so a reload changes which types new blocks may use. `rusty_mux_script::Defaults` gains a `plugins` field (public API). Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
 
 ## Slices
 

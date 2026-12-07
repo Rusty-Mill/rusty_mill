@@ -190,6 +190,7 @@ fn overlay(base: &Config, defaults: &Defaults) -> Config {
     if let Some(on) = defaults.grapheme_clustering {
         config.grapheme_clustering = on;
     }
+    config.plugins = config.plugins.with_file(&defaults.plugins);
     config
 }
 
