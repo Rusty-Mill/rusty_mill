@@ -8,8 +8,11 @@
 //! active window: a block connection per shown block, its input lease
 //! following the shared focus (pack D102).
 
+#[cfg(any(target_os = "linux", windows))]
+pub mod dialer;
 pub mod floats;
 pub mod headers;
+pub mod hub;
 pub mod keys;
 pub mod lease;
 pub mod router;

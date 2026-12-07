@@ -113,6 +113,11 @@ pub fn default_path() -> Option<PathBuf> {
     hosts::hosts_path(|name| std::env::var_os(name))
 }
 
+/// The config file, as [`rusty_mux_script::default_path`] finds it.
+pub fn default_config() -> Option<PathBuf> {
+    rusty_mux_script::default_path(|name| std::env::var_os(name))
+}
+
 /// The hosts at `path`; none when the file does not exist. The error names
 /// the file and lists every problem, one per line.
 pub fn load(path: &Path) -> Result<Vec<Host>, String> {
