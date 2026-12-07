@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
-use nexus_memory_hub::{router, AppState, HubStore};
+use nexus_memory_hub::{serve, AppState, HubStore};
 
 /// Central sync hub for Nexus memory.
 #[derive(Parser, Debug)]
@@ -33,8 +33,7 @@ struct Args {
     secret: String,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -57,8 +56,8 @@ async fn main() -> anyhow::Result<()> {
         .bind
         .parse()
         .map_err(|e| anyhow::anyhow!("invalid --bind {:?}: {e}", args.bind))?;
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = std::net::TcpListener::bind(addr)?;
     tracing::info!(%addr, db = %args.db.display(), "nexus-memory-hub listening");
-    axum::serve(listener, router(state)).await?;
+    serve(listener, state, std::future::pending())?;
     Ok(())
 }
