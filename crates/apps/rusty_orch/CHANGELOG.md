@@ -7,6 +7,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ### Changed
 - `rusty_orch builder run` launches `claude-agent-acp` (npm `@agentclientprotocol/claude-agent-acp`, node 22 or later) in place of the deprecated `claude-code-acp` 0.16.2, which never reported usage, so every session row showed 0 tokens (Let Em Loose #1412, Q68; Nano chose this 2026-12-07). The host must have the new binary on the jail's `PATH`. `orch-bbp` `acp::usage_of`: `tokens_in` is now `inputTokens + cachedReadTokens + cachedWriteTokens` (missing or null cache counts are 0), so it counts all input whatever the cache hit rate. A cache count that is not a non-negative integer, or a sum that overflows, leaves the usage unreported.
+
 ### Fixed
 - `rusty_orch builder sessions` reads a `--state` that holds only `tokens/` as no store yet, so it prints nothing instead of failing on the missing `lock`. Since #1412 S4, the builder orch's state has `tokens/revoked.jsonl` (the gateway's revoked list, D362 item 9) before any store exists. Only a real `tokens` directory is skipped: a regular file or symlink by that name, an unreadable entry, or anything else beside it still goes through the store check. `TOKENS_DIR` names that directory for both.
 
