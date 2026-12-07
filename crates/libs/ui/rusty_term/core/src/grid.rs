@@ -762,6 +762,9 @@ pub struct Grid {
     pub(crate) placements: Vec<Placement>,
     /// Stored images known by shape only, awaiting their pixels (C53 S2b).
     pub(crate) image_stubs: Vec<ImageStub>,
+    /// Whether a private stub declaration (`a=s`) is honoured: only a client
+    /// whose server filters Kitty output (C53 S2b) turns it on.
+    pub(crate) accepts_stubs: bool,
     /// [`Grid::stamp`] taken when the stored images or placements last
     /// changed (see [`Grid::image_stamp`]).
     image_stamp: u64,
@@ -1534,6 +1537,7 @@ impl Grid {
             total_scrolled: 0,
             placements: Vec::new(),
             image_stubs: Vec::new(),
+            accepts_stubs: false,
             image_stamp: 0,
             #[cfg(any(test, feature = "gui"))]
             images: Vec::new(),
@@ -2135,7 +2139,29 @@ impl Grid {
         target_rows: Option<usize>,
         preserve_aspect: bool,
     ) -> Option<Footprint> {
-        if width == 0 || height == 0 || pixels.len() < width * height {
+        self.render_image_shape(
+            width,
+            height,
+            Some(pixels),
+            target_cols,
+            target_rows,
+            preserve_aspect,
+        )
+    }
+
+    /// [`Self::render_image_sized`] for an image that may be known by shape
+    /// only (`pixels` is `None`, a C53 S2b stub): the cursor moves and the
+    /// footprint is measured exactly as with pixels, but no cell is drawn.
+    pub(crate) fn render_image_shape(
+        &mut self,
+        width: usize,
+        height: usize,
+        pixels: Option<&[Option<u32>]>,
+        target_cols: Option<usize>,
+        target_rows: Option<usize>,
+        preserve_aspect: bool,
+    ) -> Option<Footprint> {
+        if width == 0 || height == 0 || pixels.is_some_and(|p| p.len() < width * height) {
             return None;
         }
         // Nearest-neighbor source sample for target pixel `(tx, ty)`.
@@ -2143,7 +2169,7 @@ impl Grid {
             if ty >= th {
                 return None;
             }
-            pixels[(ty * height / th) * width + (tx * width / tw)]
+            pixels?[(ty * height / th) * width + (tx * width / tw)]
         };
         // Combine the two pixels of one cell into a half-block glyph; an unset
         // half takes the default background, both unset leaves the cell alone.
@@ -2232,7 +2258,9 @@ impl Grid {
             rows: cell_rows,
         };
         #[cfg(any(test, feature = "gui"))]
-        self.store_image(width, height, pixels, origin, tw, cell_rows);
+        if let Some(pixels) = pixels {
+            self.store_image(width, height, pixels, origin, tw, cell_rows);
+        }
 
         for cr in 0..cell_rows {
             let y = self.cursor.1;
@@ -4657,13 +4685,17 @@ impl Grid {
             .iter()
             .map(|i| i.pixel_budget())
             .sum::<usize>()
-            + self.image_stubs.iter().map(|s| s.w * s.h).sum::<usize>();
+            + self
+                .image_stubs
+                .iter()
+                .map(|s| s.w * s.h * s.frames)
+                .sum::<usize>();
         while self.kitty_images.len() + self.image_stubs.len() >= MAX_IMAGES
             || total + w * h > MAX_STORE_PIXELS
         {
             if !self.image_stubs.is_empty() {
                 let s = self.image_stubs.remove(0);
-                total -= s.w * s.h;
+                total -= s.w * s.h * s.frames;
             } else if !self.kitty_images.is_empty() {
                 total -= self.kitty_images.remove(0).pixel_budget();
             } else {
