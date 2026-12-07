@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Plan only.** Nothing here is built, and no migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Slices 1 and 2 in draft (D379).** Nothing has merged, and no migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -11,15 +11,17 @@ inside the design are D333. §8 lists what needs Nano's yes.
 
 ## 1. Dependencies
 
-Code starts only when all of these are true:
+Code starts only when all of these are true. Since 2026-12-05, slices 1 and 2 may be built as draft PRs
+before #1649 and #1112 land; nothing merges until they do or Nano says so, and slice 3 stays gated
+(D379).
 
-| Needs | Card / PR | State 2026-11-30 |
+| Needs | Card / PR | State 2026-12-05 |
 |---|---|---|
-| `SegmentStore`, `create_segments`/`open_segments`, `_segments` helpers, compaction | #1647, PR #1987 | draft |
-| `migrate_to_segments`, `migrate_to_map` (design §11) | #1648 | no PR |
-| Server backup and metrics (phase 3 complete) | #1649 | no PR |
-| Phase M: rollout order and the G4 target per consumer | #1112, `phase-m.md` | parked; file does not exist |
-| Nano approves this plan (D25) | this PR | open |
+| `SegmentStore`, `create_segments`/`open_segments`, `_segments` helpers, compaction | #1647, PR #1987 | merged 2026-12-04 |
+| `migrate_to_segments`, `migrate_to_map` (design §11) | #1648, PR #2071 | merged 2026-12-05 |
+| Server backup and metrics (phase 3 complete) | #1649 | Backlog, no PR |
+| Phase M: rollout order and the G4 target per consumer | #1112, `phase-m.md` | Parked, needs Nano; file does not exist |
+| Nano approves this plan (D25) | PR #2019 | approved 2026-11-30 (D334) |
 
 **G4.** The target is set by #1112. This plan assumes orch-store is not body-heavy unless phase M says
 it is. If it is, slice 3 also carries the G4 number for orch-store's shape.
@@ -41,11 +43,14 @@ One directory (`--state`, `RUSTY_ORCH_STATE`; `/srv/lel/orch-state` on BaileyAi,
 | lens states | `lens-states.mmap` | #594 |
 | watch, lens records, lessons | `watch.mmap`, `lens-records.mmap`, `lessons.mmap` | #599, #1414 |
 | builder sessions | `builder-sessions.mmap` | #600 |
+| settlement seen, shadows, questions (created lazily) | `settlement-seen.mmap`, `shadows.mmap`, `questions.mmap` | #1397, #596 |
 
-That is 11 tables plus the legacy one, not the "three stores" the card names. All 11 migrate in one
+That is 14 tables plus the legacy one, not the "three stores" the card names (D381;
+the plan first listed 11). All 14 migrate in one
 command. The legacy table is retired before that (slice 1), so the segment code never sees it.
 
-Four static readers (`read_builder_sessions`, `read_lens_reviews`, `read_meter`, `read_taints`) take
+Five static readers (`read_builder_sessions`, `read_lens_reviews`, `read_meter`, `read_taints`,
+`read_shadows`) take
 `lock` with `acquire_existing` and read through `read_checked_records`. Callers: `lens record`,
 `lens why`, the lens breaker and `builder`. `rusty_orch` is not a daemon. Each command opens the store, runs to
 completion, and releases the lock.
@@ -55,13 +60,19 @@ completion, and releases the lock.
 Each slice is one PR with a change fragment.
 
 1. **Retire the legacy read-through.** Behaviour first:
-   - If Q79 finds no real directory holding `assignments.mmap`, drop the read-through. `Store::open`
-     refuses a directory that still has the file and names it. No data changes.
-   - Otherwise add the fold. For each goal with a v1 record and no v2 record, write
+   - Built in the fold form while Q79 is open (D383), as a second commit in slice 2's
+     draft PR #2118. If Q79 finds no real directory holding the file, the fold simply never runs.
+   - The fold. For each goal with a v1 record and no v2 record, write
      `AssignmentRecord::from(v1)` into `assignments-v2`, check that `load_factory` returns the same
      `Factory` for every goal before and after, and rename `assignments.mmap` (and its companions) to
-     `assignments.mmap.retired-<date>`. Nothing is deleted. The fold runs under `lock`, once, as part
-     of the slice 2 command's preflight (it needs no command of its own).
+     `assignments.mmap.retired-<UTC date>`: the main file first, then each companion
+     `assignments.mmap.<suffix>` to `<retired>.<suffix>`. A crash between renames leaves stray
+     companions, which `migrate` refuses by name; a taken retired name is refused with nothing changed.
+     Nothing is deleted. Every goal's factory (union of v1 and v2 ids) is compared before and after
+     through `Store`'s read-through; a difference is `Corrupt` before any rename. The fold runs under
+     `lock`, once, only in `store migrate`'s preflight (it needs no command of its own). `rollback`
+     never folds and refuses a v1 file. `Store::open` keeps the read-through for directories never
+     migrated; slice 3 removes the map path with it.
    - Gated: this is a data change (§8 E2).
 2. **Migration and rollback, store still on the map layout.** Two new modules and two new commands
    (§8 E1). `Store::open` keeps the map layout. One guard is added to every entry point that reads a
@@ -106,19 +117,26 @@ Each slice is one PR with a change fragment.
 1. Refuse if `D` exists and is not empty.
 2. Take `S/lock` (`acquire_existing`) and create `D/lock`. Hold both until the end. A running orch
    makes this step fail, so nothing below runs alongside it. Refuse if `S` holds a `migrating` marker:
-   it is an interrupted copy, not a source.
-3. Clean-close the source with the opener for its layout, inside the migrate module and never through
+   it is an interrupted copy, not a source. Also refuse any file in `S` that is not a known table, a
+   `<table>.<suffix>` companion, `lock`, `migration.json` or a retired v1 file (skipped, not copied)
+   (D382). Every name is checked before anything in `S` is written. For
+   `migrate`, the v1 `assignments.mmap` and its unretired companions are accepted as the fold's
+   inputs, only while the v1 main file exists; stray companions without it are refused. `rollback`
+   refuses any v1 file. Only then does `migrate` run slice 1's fold (D383), so a
+   refused source is left exactly as it was.
+3. After the fold, clean-close the source with the opener for its layout, inside the migrate module and never through
    `Store::open` (whose layout depends on the build: slice 3's refuses maps). For `migrate`, each
    existing table is opened with the map opener (`open_portable`) and dropped, which runs the engine's
-   recovery. A table with no file is skipped and `D` gets an empty one. Slice 1's fold runs here, under
-   the same lock, if `S` still has the legacy file. This is the only write to `S`, and it changes no
-   record.
+   recovery. A table with no file is skipped and stays absent in `D` (D381). The
+   fold (step 2) and this clean-close are the only writes to `S`. The fold adds v2 records for goals
+   that had only v1 ones and renames the v1 files; the clean-close changes no record.
 4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is
    therefore durable before any partial table can be. While it exists, no entry point opens `D`.
    `rollback` follows the same order.
-5. For each of the 11 tables: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
+5. For each of the 14 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
-6. Sync `D`, write `D/migration.json` (source path, per-table counts, binary version), remove
+6. Sync `D`, write `D/migration.json` (source path, layout, orch-store crate version, per-table counts and, after a fold,
+   `folded: {copied, retired_as}`), remove
    `D/migrating`, and sync `D` again. That removal is the recorded cutover point.
 7. Release both locks and print the report. `S`'s records are untouched. The operator swaps the names
    (ADR-0066).

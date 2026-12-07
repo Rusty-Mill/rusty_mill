@@ -21,11 +21,13 @@
 
 mod assignments;
 mod builder_sessions;
+mod fold;
 mod hunts;
 mod lens_records;
 mod lens_states;
 mod lessons;
 mod meters;
+pub mod migrate;
 mod probes;
 mod questions;
 mod record;
@@ -107,6 +109,9 @@ const SHADOWS_FILE: &str = "shadows.mmap";
 const QUESTIONS_FILE: &str = "questions.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
+/// Present while `rusty_orch store migrate` or `rollback` is writing this
+/// directory (#1354); nothing opens a directory that holds it.
+const MIGRATING_FILE: &str = "migrating";
 
 /// Everything a later process needs to continue a goal. The goal contract
 /// itself is not stored: `fingerprint` ties the snapshot to the goal file
@@ -142,6 +147,12 @@ pub enum StoreError {
     GoalMismatch { plan: GoalId, board: GoalId },
     /// A read-only reader found no such store file; nothing was made.
     Missing(PathBuf),
+    /// The directory is the output of a migration or rollback that did
+    /// not finish (#1354): it holds a `migrating` marker.
+    Migrating(PathBuf),
+    /// `rusty_orch store migrate` or `rollback` refused to start; the
+    /// message says why. Nothing was written.
+    MigrationRefused(String),
 }
 
 impl fmt::Display for StoreError {
@@ -155,6 +166,13 @@ impl fmt::Display for StoreError {
                 write!(f, "plan is for {plan} but board is for {board}")
             }
             Self::Missing(path) => write!(f, "{} does not exist", path.display()),
+            Self::Migrating(dir) => write!(
+                f,
+                "{} is an unfinished store migration ({MIGRATING_FILE} is present): \
+                 delete it and migrate again from the source",
+                dir.display()
+            ),
+            Self::MigrationRefused(why) => write!(f, "{why}"),
         }
     }
 }
@@ -224,6 +242,7 @@ impl Store {
     /// cannot be made or read.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let lock = DirLock::acquire(dir, LOCK_FILE)?;
+        refuse_migrating(dir)?;
         let path = dir.join(GOALS_FILE);
         let goals = if path.exists() {
             GenericMmapStore::open_portable(&path)?
@@ -387,13 +406,7 @@ impl Store {
 
     /// The v2 record of `goal`, or its v1 record read as unleased.
     fn assignment_record(&self, goal: GoalId) -> Option<AssignmentRecord> {
-        let key = record::key(goal);
-        self.assignments.get(key).or_else(|| {
-            self.legacy
-                .as_ref()
-                .and_then(|legacy| legacy.get(key))
-                .map(AssignmentRecord::from)
-        })
+        assignment_record_in(&self.assignments, self.legacy.as_ref(), record::key(goal))
     }
 
     /// Save `factory` as the assignment record of `goal`. A successful return
@@ -1161,6 +1174,27 @@ fn merge(mut old: Review, row: &Review) -> Review {
     old
 }
 
+/// The v2 record under `key`, or its v1 record read as unleased: the one
+/// read-through rule, shared by [`Store::load_factory`] and the fold.
+fn assignment_record_in(
+    v2: &GenericMmapStore<AssignmentRecord, ById, Revision>,
+    v1: Option<&GenericMmapStore<LegacyAssignmentRecord, ById, Revision>>,
+    key: i64,
+) -> Option<AssignmentRecord> {
+    v2.get(key)
+        .or_else(|| v1.and_then(|v1| v1.get(key)).map(AssignmentRecord::from))
+}
+
+/// Refuse `dir` while it holds a `migrating` marker (#1354). Called with
+/// the directory's lock held, so a migration cannot start or finish
+/// between the check and the open.
+fn refuse_migrating(dir: &Path) -> Result<(), StoreError> {
+    if dir.join(MIGRATING_FILE).exists() {
+        return Err(StoreError::Migrating(dir.to_path_buf()));
+    }
+    Ok(())
+}
+
 /// Every saved record of the table `file` in the store at `dir`, read under
 /// the directory's existing lock and recovered as [`Store::open`] would,
 /// writing nothing; `None` when the table file doesn't exist. A table file
@@ -1180,6 +1214,7 @@ where
         }
         e => e.into(),
     })?;
+    refuse_migrating(dir)?;
     let path = dir.join(file);
     if !path.is_file() {
         return Ok(None);

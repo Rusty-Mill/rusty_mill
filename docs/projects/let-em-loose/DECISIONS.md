@@ -344,7 +344,17 @@ Precise contracts used by this guide:
 | D371 | #1412 S4: no mid-session token refresh; `builder run` refuses a wall clock whose token would outlive the 4 h cap | [default] 2026-12-06 (1412) |
 | D372 | #1412 S4: the CLI-against-mock header test runs the real `claude` by hand (`CLAUDE_TEST_BIN`), ignored in CI; first run passed | [default] 2026-12-06 (1412) |
 | D373 | #1412 S4: a builder token's `lel.project` (and `sub`'s first part) is the BBP task, not orch-store's board key | [default] 2026-12-06 (1412) |
-| D~lel:1382:s5-call-log-key-unavailable | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
+| D374 | #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze | [stated] 2026-12-06 (596) |
+| D375 | #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150 | [default] 2026-12-06 (596) |
+| D376 | #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted | [stated] 2026-12-06 (596) |
+| D377 | A board-refused lens post whose content was invalid and that landed nothing fails that job like a provider error; board errors still halt; the run halts once one provider has N refusals | [stated] 2026-12-06 (596) |
+| D378 | Refused-post build: typed `PostError.code`, the content-code allow-list, settle as a permanent failure, N = 3 per provider per run, `Halt::Refused` | [default] 2026-12-06 (596) |
+| D379 | #1354: slices 1 and 2 may be built as draft PRs before #1649 and #1112; merging still waits | [stated] 2026-12-05 (1354) |
+| D380 | #1354 slice 2: orch-store's own test fault for the `migrating` marker's directory sync | [default] 2026-12-05 (1354) |
+| D381 | #1354: orch-store has 14 tables and five static readers; a table with no source file stays absent when migrated | [default] 2026-12-05 (1354) |
+| D382 | #1354 slice 2: migrate and rollback refuse unknown files, rollback refuses the v1 `assignments.mmap`; `migration.json` contents | [default] 2026-12-05 (1354) |
+| D383 | #1354 slice 1: the legacy fold runs in `store migrate`'s preflight, checks every factory, renames the v1 file main-first; `Store::open` keeps the read-through until slice 3 | [default] 2026-12-05 (1354) |
+| D384 | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
 
 ## D1. Lenses, not stages
 
@@ -3730,7 +3740,106 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Key.** lel:1412:builder-token-project
 **Source.** let-em-loose-expert, 2026-12-06, answering the #1412 S4 build (PR #2141, branch `claude/lel-1412-s4-gateway`); 726-sandbox-design.md §2 (D180) and §7; D232 item 3; `changes/2026-11-28-builder-token-launch.md`; `builder/live.rs`, `builder/token.rs`, `lens/run.rs` `board`; fix commit cab746c11.
 
-## D~lel:1382:s5-call-log-key-unavailable. #1382 slice 5: call-log reason `key_unavailable`; rate-limit and body-limit refusals stay unlogged
+## D374. #596 Phase A gets exactly one more $0 shadow run on a real-size task before any freeze
+
+**Decision.** Phase A gets one more $0 shadow run on a real-size task (Q89 option a, narrowed from "one or two" to one). `min_value` is not frozen at run 1's p80 of 800. Two questions stay open in Q89 until run 2 reports: whether run 2 then completes Phase A, and which runs the frozen `min_value` and D307 weights come from.
+**Why.** Run 1 (D361) was a toy with about 5 claims at shadow width 3, too small to show divergence or a representative value distribution.
+**Rejected.** Accepting run 1 and freezing `min_value` = 800 now.
+**Tag.** [stated] · remind-me: mem_579644bebf28412d9d5513afc9f5cf18
+**Key.** lel:596:phase-a-one-more
+**Source.** Nano, thread message `cmsg_014AqbZs58L565hMV2pFkCX5TCcKZU3swEkXP2Wb52CSDm` (2026-12-06T13:47:23Z): "One more", replying to agent message `cmsg_014AqbZs58L565hMV2pFkCX5JBBCrKGur894khVnrHrYhQ` ("one or two more $0 shadow runs on a real-size task", or "accept this run and freeze `min_value` at 800"). Partly answers Q89; builds on D361.
+
+## D375. #596 Phase A run 2 uses a new non-Phase-B `sweep v1` brief on the 1166 machinery, `--max-passes 12`, `task_calls` 150
+
+**Decision.** Run 2 does not use a Phase B intent. Its brief is a new `sweep v1`, written in the Phase B intent format and to its selection rules: a fuller #1166 `sweep`, with about 10 to 12 acceptance lines over the age rule, dry run, opt-in recursion, exclude globs, symlinks, exit codes, output format and the irreversible `--yes` delete, spread over several domains with mixed stakes. Everything else stays: the same `1166-smoke-run.sh` machinery (toy repo, roster, profiles under `/srv/lel/toy`), local-only, $0, `--policy event --shadow value:3`, and a new task id so `lens shadow` reports it on its own. The caps are `--max-passes 12` and `task_calls` 150. Its result is a new section in `596-phase-a-result.md` (D361).
+**Why.** The Phase B intents are the test set. Tuning `min_value` and the D307 weights on them breaks D36's pre-registration, and a lens run would also leave claims, memory and orch state about those intents before the paired runs. The holdouts themselves stay unmounted either way. A fuller `sweep` reuses machinery and a holdout that already run. Its irreversible action exercises the reversibility weight, and it should give well over 3 eligible claims. D141's 8 passes and 60 calls bound the #1166 run only. Any cap is $0 locally, and a bigger task should end Quiet rather than at a ceiling (Q82).
+**Rejected.** a) A Phase B intent such as `dedup-lite` or `vt-grid` (contaminates Phase B). b) Keeping 8 passes and 60 calls (run 1 already used 7 passes and 22 calls on about 5 claims).
+**Tag.** [default] · remind-me: mem_0bbab32bcd4a4188a5ce3c5f8effa9d1
+**Key.** lel:596:phase-a-run-2-brief
+**Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. `596-phase-b-intents.md` (selection rules, Holdouts); D36, D141, D307, D326, D361, D374; OPEN_QUESTIONS Q82, Q89.
+
+## D376. #596 Phase A gets one more $0 run with `--shadow value:1` before any freeze; a run that halts before measuring is rerun, not counted
+
+**Decision.** After run 2 (phase-a-3: 36 rounds, differ 0, reordered 8, p50 600, p80 800, max 1200), Nano chose one more $0 run with `--shadow value:1`, which forces the value policy to choose. It uses the same `sweep v1` brief, script and caps as run 2 (D375), and it comes before any `min_value` or D307 weights freeze. This extends D374, which allowed one run, by one more run. Run 3 (phase-a-4, run `5240a6f917557d9bdeb05659af9ebf85`) halted after 1 round on a board-refused post (`RefUnresolved: msg:0`, Q51) and measured nothing: its `differ 1, only_shadow 1` comes from the halt. So the rerun (phase-a-5) is this same run, not a further one [default]. Closing Phase A and freezing are still Q89.
+**Why.** Runs 1 and 2 showed no divergence only because a width-3 shadow covered every open claim (at most 3 per round). Width 1 measures divergence for $0.
+**Rejected.** "Close it, freeze min_value 800" and "Keep it open for now" (the card's other options).
+**Tag.** [stated] · remind-me: mem_1fa82ba92b10446bad6bed2eb0c66d3c
+**Key.** lel:596:phase-a-width-1
+**Source.** Nano tapped option 1, "One run with shadow width 1", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5ETwka81Y9pwGmePsxGhX5U` ("How should Phase A finish, now that two runs show no divergence?"), with choice record `cmsg_014AqbZs58L565hMV2pFkCX5MJbWxzsTyzZShBqVitGYS1` (2026-12-06T16:25:59Z, `chosen_by` Nano's account) in the #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. The note that a halted run is rerun, not counted, is the expert's [default]. Run 3 is in `596-phase-a-result.md`. Q51, Q89.
+
+## D377. A board-refused lens post whose content was invalid and that landed nothing fails that job like a provider error; board errors still halt; the run halts once one provider has N refusals
+
+**Decision.** When the board refuses a lens post, nothing landed, and the refusal is caused by the model's content (for example `RefUnresolved`), that job fails like a provider error and the run goes on. Board-side errors still halt the run. The run also halts once one provider has N refusals, so a model that keeps citing bad refs can't burn a run. This replaces Q51's interim, which halted on every refusal (`round.rs` `partial` → `Halt::Board`). It is needed before the #596 Phase B paired runs, not before phase-a-5.
+**Why.** In run 3 (phase-a-4), a single bad reference (`RefUnresolved: msg:0`) ended the whole run after 1 round. In Phase B, the same fault would end a paid paired run.
+**Rejected.** a) Keep halting on every refusal. b) Fail only that job, with no cap.
+**Tag.** [stated] · remind-me: mem_9f7abe7d5ffc4f978ce63018b81c41b3
+**Key.** lel:596:refused-post-fails-job
+**Source.** Nano tapped option c, "Fail the job, cap repeats", on decision card `cmsg_014AqbZs58L565hMV2pFkCX5RHRZRQs2jYMyuTBxgxgosX` ("Should a refused post with a bad reference end the whole run?"). Choice record `cmsg_014AqbZs58L565hMV2pFkCX5ExEcqxh1dZcwQ1qbxoKSPf` (2026-12-06T21:21:32Z, `chosen_by` Nano's account), #596 project thread `cmsg_014AqbZs58L565hMV2pFkCX54KGhRev8TsKjrryhFzqj1a`. Reviewers on GitHub cannot see decision cards, so the card is the reference. Closes Q51. Narrows D144's "any other refused post still halts the run".
+
+## D378. Refused-post build: typed `PostError.code`, the content-code allow-list, settle as a permanent failure, N = 3 per provider per run, `Halt::Refused`
+
+**Decision.** This builds D377 in orch only, with no BBP change:
+1. **Typed code.** `orch_lens::PostError` gains `code: Option<rusty_bbp::Code>`. `rusty_orch` `lens/bbp.rs` `Session::post` fills it from the answered `Rejection` (the existing `rejection()` helper). Refusals orch makes itself (wrong session, read-only board, Survey's role check) and lost answers carry `None`.
+2. **Content refusals** are an allow-list of claims-mode `post` codes that the post's own body causes: `BadClaim`, `RefUnresolved`, `WrongKind`, `RefsRequired`, `EvidenceRequired`, `EvidenceUnbound`, `NotPassed`, `TestsUnendorsed`, `BodyTooLong`, `UnknownKind`, `BadReplyTo`, `BadRecipient`, `DepClosed`. Every other code still halts with `Halt::Board`: auth and credentials, role, mode, task state, budgets, storage. So do an unreadable answer, `code: None`, any partial post (`posted` not empty) and any `unsure` post.
+3. **Settles as a provider failure.** A content refusal settles like `End::Failed` with a `Permanent` error, not as abandoned. `State::failed(job)` runs, so a proposal slot moves to an unused provider, the rebel spends a try, and a review or ask is scheduled again by the rules. The blind-review row is kept with no items (the write-ahead already ran), and an ask is recorded as `answered: false`.
+4. **Cap.** `Report` gains `refused: Vec<(JobKey, AgentId, Code)>`. `lens run` counts refusals per provider per run, in memory, like the breaker window and the policy flags: no store record. It checks after each round, like the breaker, which is judged between rounds. When one provider reaches `REFUSAL_CAP` = 3 (a named orch-lens constant, a policy parameter frozen with the D307 weights before Phase B), the run ends `Halted(Halt::Refused { provider, refusals, last })`. That is a failing exit in `outcome`, like `Halt::Board`.
+**Why.** The lens already holds the board's `Code`. Matching strings is fragile, and an allow-list fails closed on codes added later. Codes from claims-mode `post` come from `claims_engine.rs` `post`, `check_claim`, `check_evidence`, `claim_of` and `check_executed`, and from `engine.rs` `check_common`. A per-run count needs no schema. Persisted `State` would count across runs instead, and a new store record is ask-first. N = 3 lets a single random bad ref pass (run 3 had one) but stops a model that keeps making them. A separate halt variant tells the operator why the run stopped. The port additions (`PostError.code`, `Report.refused`, `Halt::Refused`) are what option c needs to tell content refusals from board errors and to halt on the cap, so they fall within it. The PR names them.
+**Rejected.** Matching on the error string. Keeping the `Halt::Board` behaviour on a refusal and only counting. Counting per task (needs a store record). Re-asking the same provider (the abandon path), which would loop a model on the same bad content.
+**Tag.** [default] · remind-me: mem_481956597e684997ad43ca6675425fcf
+**Key.** lel:596:refused-post-details
+**Source.** let-em-loose-expert, 2026-12-06, for the #596 coordinator. D377; D144; D307; lel:596:policy-flags. Code: `crates/apps/rusty_orch/crates/orch-lens/src/round.rs` (`PostError` 54, `Halt` 126, `Report` 140, round loop 259-275, `ask_end` 299, `settle` 370, `partial` 430); `orch-lens/src/schedule.rs` `State::failed` 500 and `abandon` 489; `rusty_orch/src/lens/bbp.rs` `Session::post` 729-760 and `rejection` 822; `rusty_orch/src/lens/run.rs` halt handling 664-672 and `outcome` 690; `crates/libs/protocol/rusty_bbp/src/command.rs` `Code` 300; `claims_engine.rs` `post` 433, `check_claim` 509, `check_evidence` 561, `check_executed` 593, `claim_of` 84; `engine.rs` `check_common` 772.
+
+## D379. #1354: slices 1 and 2 may be built as draft PRs before #1649 and #1112; merging still waits
+
+**Decision.** Slices 1 (retire the legacy read-through, in the fold form while Q79 is open) and 2 (`rusty_orch store migrate`/`rollback`, store still on the map layout) of `1354-orch-store-segments-plan.md` may be built now as draft PRs. Nothing merges until #1649 (phase 3c) and #1112 (phase M) land, or Nano says so. Slice 3 (the switch, E3) stays gated. This narrows D334's "Code still waits on phase 3 and phase M" and plan §1 to merging; the rest of D334 stands.
+**Why.** Slices 1 and 2 use only #1647/#1648 APIs, which are merged. Draft PRs get the work moving and can be thrown away. Merging now could ship commands that phase M makes pointless.
+**Rejected.** Keep waiting for every dependency in plan §1. Merge slices 1 and 2 once green, so that only slice 3 waits.
+**Tag.** [stated] · remind-me: mem_238d13255aa743fb97f39600e0ecf2e5
+**Key.** lel:1354:early-draft-slices
+**Source.** Nano tapped option b "Draft PRs now, merge later" (chosen_by `user_017VLiNhKozoDrKfnzzxWqhg`, 2026-12-05T17:04:19Z, record `cmsg_014AqbZs58L565hMV2pFkCX5Aq2G6GHWmX7xZRTRkQbZSZ`) on hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX5DV4iCgdFrDnwnjvum3FZxs` ("Start orch-store migration slices 1 and 2 before phase 3c and phase M land?"), thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`. Partly supersedes D334.
+
+## D380. #1354 slice 2: orch-store's own test fault for the `migrating` marker's directory sync
+
+**Decision.** Slice 2's marker-durability crash test uses a test-only fault hook in orch-store (under `cfg(test)` or orch-store's test feature). The hook drops the directory sync after the `migrating` marker is written, and the test asserts that the command creates no table file.
+**Why.** The engine's `test_support::Fault::SkipDirSync` (merged in #1648, PR #2071) only skips the segment log's directory sync after a segment is unlinked (`rusty_multimodal_db_engine/src/generic/segment_log/mod.rs`). It cannot reach a marker that orch-store writes. The new hook is test-only, can be undone, and changes no engine API.
+**Rejected.** Adding a marker fault to the engine's `Fault` enum, which is an engine change for a consumer's file. Dropping the crash test and keeping only a process kill, which plan §3.2 rules out.
+**Tag.** [default] · remind-me: mem_88aff5933c894e409fa06da4a09ccffd
+**Key.** lel:1354:marker-sync-fault-seam
+**Source.** let-em-loose-expert, 2026-12-05, checking #1354 slice 2 against PR #2071. Also noted: the migrate APIs live in `rusty_multimodal_db_engine::generic::migrate`, not in `rusty_multimodal_db`.
+
+## D381. #1354: orch-store has 14 tables and five static readers; a table with no source file stays absent when migrated
+
+**Decision.** Migrate and rollback cover the 14 tables orch-store has on main, plus the legacy one handled by slice 1. The plan named 11. The three added tables are `settlement-seen.mmap` (#1397), `shadows.mmap` and `questions.mmap` (#596), all created lazily. Any table with no file in the source stays absent in the destination; it is not created empty (`Store::open` creates the eager tables on first open). The `migrating` guard also covers `read_shadows`, a fifth static reader the plan did not list.
+**Why.** The merged code (`orch-store/src/lib.rs`) wins over the plan's list. Keeping a missing table absent keeps the source's exact shape and orch-store's existing open paths.
+**Rejected.** Creating empty files for missing tables, which would change the directory's shape for no reason.
+**Tag.** [default] · remind-me: mem_5e85306f0590427a871e0f1d06a35c3e
+**Key.** lel:1354:table-list-14
+**Source.** let-em-loose-expert, 2026-12-05; `crates/apps/rusty_orch/crates/orch-store/src/lib.rs` (file constants, `Store` fields, `read_shadows`). Corrects plan §2 and §4. Builds on D333.
+
+## D382. #1354 slice 2: migrate and rollback refuse unknown files, rollback refuses the v1 `assignments.mmap`; `migration.json` contents
+
+**Decision.** `rusty_orch store migrate` and `rollback` refuse a source directory that holds any file other than a known table, a `<table>.<suffix>` companion, `lock`, `migration.json` or a retired v1 file (`assignments.mmap.retired-*`, skipped and not copied). A table added to `Store` later without a migrate row is therefore refused, never left behind. Every name is checked before anything in the source is written. For `migrate`, the check accepts the v1 `assignments.mmap` and its unretired companions only while the v1 main file exists; these are the fold's inputs, folded after the check (D383). Stray v1 companions without their main file are refused by name. `rollback` refuses any v1 file. `migration.json` records the source path, the layout written, the orch-store crate version, the per-table record counts and, after a fold, `folded: {copied, retired_as}`.
+**Why.** Failing closed: an unknown file means the build's table list is out of date, and skipping it would lose data at cutover. Rollback's legacy refusal keeps the v1 file out of every path but the fold. The crate version identifies the build that wrote the copy. All of it can be undone.
+**Rejected.** Skipping unknown files with a warning (silent data loss at cutover). Migrating with the legacy file still present (the segment code would never see it, per D333 point 2, and its records would be lost to the new layout).
+**Tag.** [default] · remind-me: mem_bcb9c791d03a412492ce9e6e5593d1b2
+**Key.** lel:1354:migrate-source-check
+**Source.** let-em-loose-expert, 2026-12-05; slice 2 work in progress, `crates/apps/rusty_orch/crates/orch-store/src/migrate.rs` (`classify`, `migration_json`). Plan §4 steps 2, 3 and 6. Builds on D333, D334 and D381. Updated the same day when slice 1 landed in the same draft PR (#2118): the interim "refuse the v1 file until slice 1" now applies to `rollback` only.
+
+## D383. #1354 slice 1: the legacy fold runs in `store migrate`'s preflight, checks every factory, renames the v1 file main-first; `Store::open` keeps the read-through until slice 3
+
+**Decision.** Slice 1 is built in the fold form (Q79 is still open), as a second commit in slice 2's draft PR #2118 (`orch-store/src/fold.rs`):
+1. The fold runs only in `rusty_orch store migrate`. The order is: both locks taken and `dst` checked; then every source name classified, with the fold's inputs accepted (D382); then the fold; then the clean-close. So a refused source is left exactly as it was: no v2 record added, no v1 file renamed. `rollback` never folds, and it refuses a v1 file. (Amended 2026-12-06 after review comment 7459050161 on #2118, which found that the fold first ran before the classification and could leave a refused source already folded. A test now checks that a refused source keeps the v1 path, its bytes and the v2 bytes unchanged.)
+2. Each goal with a v1 record and no v2 record is inserted into `assignments-v2`. Every goal's factory (the union of v1 and v2 ids) is read before and after through the same read-through function `Store` uses. Any difference is `Corrupt`, returned before anything is renamed.
+3. The v1 main file is renamed to `assignments.mmap.retired-<UTC date>` first, then each companion `assignments.mmap.<suffix>` to `<retired>.<suffix>`, so the retired store still opens. A crash between renames leaves stray companions, which `migrate` refuses by name; no v1 store is ever opened without its companions. If the retired name is taken, the fold refuses with nothing changed. Nothing is deleted.
+4. `Store::open` keeps the v1 read-through for directories that were never migrated. Slice 3 removes the map path, and the read-through with it.
+5. The report and `migration.json` carry `folded: {copied, retired_as}`. `migrate` skips retired files; it does not copy them.
+**Why.** This is the fold D334 E2 approved, done inside the approved design: one write path under the source lock, checked equal before anything is renamed, nothing deleted, and crash states that fail closed. A crash after the inserts and before the rename reads the same, and the next run copies nothing and renames. Keeping the read-through in `Store::open` avoids a refusal path that slice 3 would remove anyway. It refines D333 point 2: segment code still never sees a legacy table, because only a folded source is migrated.
+**Rejected.** A separate fold command (needs a new public command beyond E1). Dropping the read-through in `Store::open` now (would refuse unmigrated live directories before the cutover, for no gain). Renaming companions before the main file (a crash could leave a v1 main file that opens without its companions). Deleting the v1 file (E2 says rename).
+**Tag.** [default] · remind-me: mem_e95f2b084acb4662a4d114f23e33f28a
+**Key.** lel:1354:legacy-fold
+**Source.** let-em-loose-expert, 2026-12-05; slice 1 work in progress, `crates/apps/rusty_orch/crates/orch-store/src/fold.rs` and `migrate.rs` (draft PR #2118). Plan §3.1 and §4. Builds on D333 point 2, D334 E2 and D379. Merging still waits on #1649 and #1112, and running it on real state on Q79.
+
+## D384. #1382 slice 5: call-log reason `key_unavailable`; rate-limit and body-limit refusals stay unlogged
 
 **Decision.** Amends D366 item 5 (PR #2130, Codex review at 285da4c9):
 1. **New reason `key_unavailable`.** `jwtAuth` answered 503 because the signing keys (JWKS) could not be obtained (`TokenError::Unavailable` in `agentgateway-auth` `authenticate`). Logged to `route.jsonl` only, identity fields null (the token wasn't verified), like the other pre-MCP refusals. The `jwt.authenticate` Err arm in `gateway.rs` `handle` maps by status first: 503 is `key_unavailable`; 401 with no `error` code is `no_token`; anything else is `bad_token`. D366's "`bad_token` (any other `jwtAuth` rejection)" no longer covers the 503.

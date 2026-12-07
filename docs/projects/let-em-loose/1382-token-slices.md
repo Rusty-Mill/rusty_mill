@@ -64,7 +64,7 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    one turns out to be needed, it is ask-first.
 
    **Call-log contract** (gateway `lelPolicy.callLog`, D365,
-   D366, D~lel:1382:s5-call-log-key-unavailable). orch reads these files with its own verifier (D102):
+   D366, D384). orch reads these files with its own verifier (D102):
    - **Layout.** `<callLog>/<jti>/<session>.jsonl` per MCP session, created at the session's first
      `tools/call`, mode 0600, never resumed; `<callLog>/<jti>/<session>.head` written when the session
      ends; `<callLog>/route.jsonl` for decisions no proven session owns. `jti` and session ids are
