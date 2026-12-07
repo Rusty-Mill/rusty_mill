@@ -64,7 +64,7 @@ pub(crate) enum Spot {
     /// The detached chip: its popover (D61).
     Detached,
     /// The client-local "let em loose" tab (D103).
-    Lel,
+    Hosted,
     Minimize,
     Maximize,
     Close,
@@ -79,8 +79,9 @@ pub(crate) struct Look {
     pub pressed: Option<Spot>,
     /// Whether the detached popover is open (D61: raised, accent border).
     pub detached_open: bool,
-    /// Whether the "let em loose" tab is the one shown (D103).
-    pub lel_open: bool,
+    /// The hosted tab's label and whether it is the one shown (D103);
+    /// `None`: no such tab.
+    pub tab: Option<(&'static str, bool)>,
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
     pub offline: bool,
@@ -278,14 +279,14 @@ pub(crate) fn paint(
 
     // The tabs, then "+".
     // "+" and the LEL tab keep their room: the LEL tab is the only way in.
-    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + lel_width(font, s);
+    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(look.tab, font, s);
     let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
         if x + plan.w > right - reserve {
             break;
         }
         let r = chip(x, plan.w);
-        let selected = plan.tab.shown && !look.lel_open;
+        let selected = plan.tab.shown && !look.tab.is_some_and(|(_, open)| open);
         let spot = Spot::Tab(plan.tab.key);
         surface(&mut p, look, spot, r, selected.then_some(c.base));
         if selected {
@@ -338,40 +339,53 @@ pub(crate) fn paint(
         spots.push((r, Spot::NewWindow));
         x += r.w + TAB_GAP * s;
     }
-    lel_tab(&mut p, &mut spots, look, font, x, right, (mid, base));
+    if let Some((label, open)) = look.tab {
+        hosted_tab(
+            &mut p,
+            &mut spots,
+            look,
+            (label, open),
+            font,
+            x,
+            right,
+            (mid, base),
+        );
+    }
     if look.offline {
         disable_server_spots(&mut p, &mut spots, c.frame);
     }
     Strip { pixmap: p, spots }
 }
 
-const LEL_LABEL: &str = "let em loose";
-
-/// The LEL tab's widest size in px (selected, medium weight), as [`lel_tab`]
-/// sizes it.
-fn lel_width(font: &UiText, s: f32) -> f32 {
-    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, Weight::Medium, TEXT_PX * s)
+/// The hosted tab's widest size in px (selected, medium weight), as
+/// [`hosted_tab`] sizes it; none without one.
+fn hosted_width(tab: Option<(&str, bool)>, font: &UiText, s: f32) -> f32 {
+    let Some((label, _)) = tab else {
+        return 0.0;
+    };
+    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, Weight::Medium, TEXT_PX * s)
 }
 
-/// The client-local "let em loose" tab at `x` (D103), if it fits before
+/// The hosted tab (`label`, open) at `x` (D103), if it fits before
 /// `right`. It keeps working offline: it is the client's own, not the server's.
-fn lel_tab(
+#[expect(clippy::too_many_arguments)]
+fn hosted_tab(
     p: &mut Pixmap,
     spots: &mut Vec<(Rect, Spot)>,
     look: &Look,
+    (label, open): (&str, bool),
     font: &mut UiText,
     x: f32,
     right: f32,
     (mid, base): (f32, f32),
 ) {
     let (s, c) = (look.scale, &look.chrome);
-    let open = look.lel_open;
     let weight = if open {
         Weight::Medium
     } else {
         Weight::Regular
     };
-    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, weight, TEXT_PX * s);
+    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, weight, TEXT_PX * s);
     if x + w > right {
         return;
     }
@@ -381,22 +395,22 @@ fn lel_tab(
         w,
         h: CHIP_H * s,
     };
-    surface(p, look, Spot::Lel, r, open.then_some(c.base));
+    surface(p, look, Spot::Hosted, r, open.then_some(c.base));
     if open {
         p.border(r, CHIP_R * s, 1.0, c.line);
     }
-    let lit = open || look.hover == Some(Spot::Lel) || look.pressed == Some(Spot::Lel);
+    let lit = open || look.hover == Some(Spot::Hosted) || look.pressed == Some(Spot::Hosted);
     let fg = if lit { c.text } else { c.muted };
     p.text(
         font,
-        LEL_LABEL,
+        label,
         weight,
         TEXT_PX * s,
         x + TAB_PAD.0 * s,
         base,
         fg,
     );
-    spots.push((r, Spot::Lel));
+    spots.push((r, Spot::Hosted));
 }
 
 /// Fade the spots that need the server to 45% and drop them (D62).
@@ -642,7 +656,7 @@ mod tests {
             hover: None,
             pressed: None,
             detached_open: false,
-            lel_open: false,
+            tab: Some(("let em loose", false)),
             offline: false,
         }
     }
@@ -676,7 +690,7 @@ mod tests {
                 Spot::Tab(11),
                 Spot::Tab(12),
                 Spot::NewWindow,
-                Spot::Lel,
+                Spot::Hosted,
                 Spot::Minimize,
                 Spot::Maximize,
                 Spot::Close,
@@ -855,7 +869,7 @@ mod tests {
         let shut = paint(&with_detached(1), &[], &look(1.0), 1200, &mut f);
         let open = Look {
             detached_open: true,
-            lel_open: false,
+            tab: Some(("let em loose", false)),
             ..look(1.0)
         };
         let open = paint(&with_detached(1), &[], &open, 1200, &mut f);
@@ -879,7 +893,7 @@ mod tests {
                 Spot::Maximize,
                 Spot::Close,
                 Spot::Session,
-                Spot::Lel
+                Spot::Hosted
             ]
         );
     }
@@ -890,7 +904,7 @@ mod tests {
         let sess = session(3);
         let plain = paint(&sess, &[], &look(1.0), 1400, &mut f);
         let lit = Look {
-            lel_open: true,
+            tab: Some(("let em loose", true)),
             ..look(1.0)
         };
         let open = paint(&sess, &[], &lit, 1400, &mut f);
@@ -898,7 +912,7 @@ mod tests {
         let at = |s: &super::Strip| {
             s.spots
                 .iter()
-                .find(|(_, k)| *k == Spot::Lel)
+                .find(|(_, k)| *k == Spot::Hosted)
                 .map(|&(r, _)| r)
         };
         assert!(at(&plain).is_some_and(|r| r.w > 0.0));
@@ -907,12 +921,23 @@ mod tests {
     }
 
     #[test]
+    fn without_a_hosted_tab_the_strip_has_no_spot_for_one() {
+        let mut f = font();
+        let none = Look {
+            tab: None,
+            ..look(1.0)
+        };
+        let strip = paint(&session(3), &[], &none, 1400, &mut f);
+        assert!(!strip.spots.iter().any(|&(_, k)| k == Spot::Hosted));
+    }
+
+    #[test]
     fn the_lel_tab_stays_reachable_in_a_crowded_strip() {
         let mut f = font();
         for width in [700, 900, 1100, 1400] {
             let strip = paint(&session(12), &[], &look(1.0), width, &mut f);
             let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
-            assert!(has(Spot::Lel), "{width}px: LEL tab");
+            assert!(has(Spot::Hosted), "{width}px: LEL tab");
             assert!(has(Spot::NewWindow), "{width}px: +");
         }
     }
@@ -936,7 +961,7 @@ mod tests {
             let chrome = Chrome::from_theme(&theme);
             let look = Look {
                 chrome,
-                lel_open: true,
+                tab: Some(("let em loose", true)),
                 ..look(1.0)
             };
             let strip = paint(&session(3), &[], &look, w, &mut font());
