@@ -1,1 +1,1 @@
-C53 S2b/S3 part 3b: the Wheelhouse GUI asks for lazy images (`Hello.lazy_images`), draws stubs as placeholders, and fetches each image's pixels with `terminal.blob_read`. Server feature `lazy-images` stays off by default.
+C53 S2b/S3 part 3b: the Wheelhouse GUI asks for lazy images (`Hello.lazy_images`), draws stubs as placeholders, and fetches each image's pixels with `terminal.blob_read`. Server feature `lazy-images` is now on by default (Nano, 2026-12-07); `--no-default-features` gives the old full checkpoint.
