@@ -28,7 +28,14 @@ use rusty_oauth_server::{
     Branding, Endpoints, Issuer, Provider, StateStore, Subject, Verify, now_unix,
 };
 
-const UI: &str = include_str!("ui.html");
+const UI_SRC: &str = include_str!("ui.html");
+const STRETCHTEXT: &str = include_str!("stretchtext.js");
+
+/// The page: `ui.html` with the vendored StretchText file (#765) put where it marks `/*STRETCHTEXT*/`.
+fn ui() -> &'static str {
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| UI_SRC.replace("/*STRETCHTEXT*/", STRETCHTEXT))
+}
 
 /// The UI's typefaces (SIL OFL 1.1; licences beside them in `fonts/`), served from the binary so
 /// the page fetches nothing from elsewhere.
@@ -397,7 +404,7 @@ impl SharedHandler for Web {
             // The page holds no data; it reads the token from the URL fragment.
             return Response::stream(
                 "text/html; charset=utf-8",
-                std::iter::once(UI.as_bytes().to_vec()),
+                std::iter::once(ui().as_bytes().to_vec()),
             );
         }
         if request.method == &Method::Get
@@ -434,11 +441,11 @@ mod tests {
         for (path, bytes) in FONTS {
             assert!(bytes.starts_with(b"wOF2"), "{path} is not woff2");
             assert!(
-                UI.contains(&format!("url({path})")),
+                ui().contains(&format!("url({path})")),
                 "ui.html does not use {path}"
             );
         }
-        assert_eq!(UI.matches("url(/ui/fonts/").count(), FONTS.len());
+        assert_eq!(ui().matches("url(/ui/fonts/").count(), FONTS.len());
     }
 
     #[test]
