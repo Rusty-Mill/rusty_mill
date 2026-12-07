@@ -191,6 +191,18 @@ fn component(text: &str, key: &str) -> Result<u8, String> {
     Ok((v * 255.0).round() as u8)
 }
 
+/// A top-level value that is not a dict ends its key. A colour key with such a
+/// value is a bad file, not a colour to skip.
+fn scalar_value(depth: usize, top_key: &mut Option<String>) -> Result<(), String> {
+    if depth != 1 {
+        return Ok(());
+    }
+    match top_key.take().as_deref() {
+        Some(k) if iterm_slot(k).is_some() => Err(format!("`{k}` is not a colour dict")),
+        _ => Ok(()),
+    }
+}
+
 /// Parse an iTerm2 `.itermcolors` XML plist.
 pub fn parse_iterm(xml: &str) -> Result<Theme, String> {
     let mut b = Build::default();
@@ -210,6 +222,7 @@ pub fn parse_iterm(xml: &str) -> Result<Theme, String> {
             }
             Tok::Open(_) => text = "",
             Tok::Empty => {
+                scalar_value(depth, &mut top_key)?;
                 comp_key = None;
             }
             Tok::Close("dict") => {
@@ -243,6 +256,7 @@ pub fn parse_iterm(xml: &str) -> Result<Theme, String> {
                         }
                     }
                     (2, _) => comp_key = None,
+                    (1, _) => scalar_value(depth, &mut top_key)?,
                     _ => {}
                 }
                 text = "";
@@ -375,6 +389,9 @@ mod tests {
             "<plist><dict><key>Ansi 0 Color</key><dict>".into(),
             "<plist><dict><!-- never closed </dict></plist>".into(),
             "<plist><dict".into(),
+            plist("<key>Foreground Color</key><string>invalid</string>"),
+            plist("<key>Foreground Color</key><true/>"),
+            plist("<key>Ansi 3 Color</key><array></array>"),
             plist(""),
             "bplist00\u{1}".into(),
         ] {
