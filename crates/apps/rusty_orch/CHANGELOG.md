@@ -7,6 +7,7 @@ Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
 ### Fixed
 - `rusty_orch builder run`'s prompt names `INTENT.md` when the session's worktree has it, and carries the texts of the claim's dependencies at or below the claim's own data class (D352 item 1). `builder::prompt(card, worktree)` keeps its signature; the live builder uses `builder_prompt`. Before, it carried the claim text only, so builders never saw the brief and guessed its rules (the 2026-12-01 and 2026-12-07 toy runs). The failing-profile part of D352 item 1 (on a retry) is not in this change.
+- `rusty_orch builder sessions` reads a `--state` that holds only `tokens/` as no store yet, so it prints nothing instead of failing on the missing `lock`. Since #1412 S4, the builder orch's state has `tokens/revoked.jsonl` (the gateway's revoked list, D362 item 9) before any store exists. Only a real `tokens` directory is skipped: a regular file or symlink by that name, an unreadable entry, or anything else beside it still goes through the store check. `TOKENS_DIR` names that directory for both.
 
 ### Security
 - `lel-jail` without `jail.json` `net` now gives the agent no network at all (Let Em Loose #1412 S4, D322 item 6): the init always enters its own network namespace, with only an up loopback that leads nowhere. Before, no `net` meant the host's network (v0 egress, D107). `orch-jail`: `net::isolate`, which `net::enter` now starts with.
