@@ -26,7 +26,7 @@ the owning system's own interface.
 | --- | --- | --- |
 | Terminal | `rusty_term` and the mux client crates, linked directly | Exists (today's `rusty-mux-gui`) |
 | Let Em Loose | Decision inbox and count chip, live inbox feed | Exists inside `rusty_term`'s `gui` module (`lel*.rs`); moves in #1705 |
-| Mill Board | Cards and progress | Design first (#1706) |
+| Mill Board | Cards and progress | Design note: [MILL-BOARD-TAB.md](MILL-BOARD-TAB.md) (#1706), awaiting approval |
 | Portfolio Intelligence | Data and insights | Design first (#1707) |
 
 ## Where it lives
@@ -36,7 +36,7 @@ the owning system's own interface.
 - Docs: `docs/projects/wheelhouse/`.
 - Work: Mill Board project `wheelhouse`, owning `docs/projects/wheelhouse` only. Code
   paths are deliberately not owned by the board project yet; they stay with their current
-  owners until #1704 settles them (Q1).
+  owners until #1704 lands (DECISIONS.md board-owns-code).
 
 ## Rules
 
