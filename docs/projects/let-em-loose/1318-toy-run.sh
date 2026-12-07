@@ -58,8 +58,10 @@ GWCFG=$HOME/.config/rusty-agent-gateway/claude.yaml
 WATCHED=$(sed -n 's/^[[:space:]]*revoked:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$GWCFG" 2>/dev/null || true)
 [ -n "$WATCHED" ] && [ "$(readlink -f "$WATCHED")" = "$(readlink -f "$STATE/tokens/revoked.jsonl")" ] \
   || die "the gateway watches '${WATCHED:-nothing}' ($GWCFG), not $STATE/tokens/revoked.jsonl"
-# Builder dirs are keyed by claim number alone, so a second run's claim could land on the first's.
-[ ! -e "$STATE/builders" ] || die "$STATE holds an earlier run's builders: move them aside first"
+# Builder and worktree dirs are keyed by claim number alone, so a second run's claim could land on the first's.
+for d in builders wt; do
+  [ ! -e "$STATE/$d" ] || die "$STATE/$d holds an earlier run's sessions: move it aside first"
+done
 grep -qw landlock /sys/kernel/security/lsm || die "Landlock is not active"
 [ ! -e "$D" ] || die "$D exists: a run already opened this task. Rerun with TOY_TASK=toy-1318b"
 [ ! -e "$T" ] || [ -f "$MARK" ] || die "$T exists and this script didn't make it: move it, or use another TOY_TASK"
