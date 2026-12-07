@@ -100,8 +100,29 @@ function keyBytes(e) {
 }
 
 let typing = () => {};
-$("screen").addEventListener("click", () => $("keys").focus());
+let current = null; // the socket the handlers below belong to
+
+// The screen is the keyboard stop (Tab reaches it, Shift+Tab leaves it). Keys
+// go to the block only while it is captured, by click or Enter/Space on the
+// screen with a connection; Ctrl+] hands them back (Tab is a terminal key then).
+function capture() {
+  if (current) $("keys").focus();
+}
+$("screen").addEventListener("click", capture);
+$("screen").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    capture();
+  }
+});
+$("keys").addEventListener("focus", () => $("screen").classList.add("capturing"));
+$("keys").addEventListener("blur", () => $("screen").classList.remove("capturing"));
 $("keys").addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key === "]") {
+    e.preventDefault();
+    $("screen").focus();
+    return;
+  }
   const s = keyBytes(e);
   if (s === null) return;
   e.preventDefault();
@@ -118,7 +139,6 @@ $("keys").addEventListener("paste", (e) => {
 
 let retry = () => {};
 let flush = () => {};
-let current = null; // the socket the handlers above belong to
 $("retry").addEventListener("click", () => retry());
 
 $("f").addEventListener("submit", (e) => {
@@ -179,6 +199,7 @@ $("f").addEventListener("submit", (e) => {
       if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
       typing = retry = flush = () => {}; // the view is about to be freed
       current = null;
+      if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
     }
     x.mux_drop(view);
   };
