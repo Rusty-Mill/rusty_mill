@@ -25,11 +25,13 @@ pub mod dial;
 pub mod download;
 pub mod forward;
 pub mod keymap;
+pub use rusty_mux_script::pair;
 pub mod reach;
 pub mod ssh;
 pub mod stop;
 #[cfg(unix)]
 pub mod tls;
+pub mod trace;
 pub mod upload;
 pub mod workspace;
 

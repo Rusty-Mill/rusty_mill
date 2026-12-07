@@ -104,14 +104,14 @@ fn catalog_covers_each_request_type_once() {
     // 0x25 and 0x26, the session share (C14), are; so are 0x2e and 0x2f,
     // the floats (C42), 0x31 to 0x34 and 0x38, the archive (C84), and 0x36
     // and 0x37, another client's actions (C44); 0x35 SetActions is the
-    // client's own.
+    // client's own; 0x39 is the API history (C67), 0x3a close-window (D580).
     let expected = (0x02..=0x14)
         .filter(|t| ![0x0d, 0x0f, 0x10].contains(t))
         .chain(0x16..=0x20)
         .chain(0x25..=0x26)
         .chain(0x2e..=0x2f)
         .chain(0x31..=0x34)
-        .chain(0x36..=0x38);
+        .chain(0x36..=0x3a);
     assert_eq!(unique, expected.collect());
     assert!(block.iter().all(|m| ty(m) == 0x0f));
     assert_eq!(renames.len(), 4);

@@ -26,10 +26,11 @@ static KEY: std::sync::OnceLock<(Vec<u8>, Value)> = std::sync::OnceLock::new();
 
 fn keys() -> (EncodingKey, Value) {
     let (der, jwks) = KEY.get_or_init(|| {
-        use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+        use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+        // rsa 0.10 takes a rand_core 0.10 RNG: its own OS RNG, through its re-exports.
+        use rsa::sha2::digest::common::getrandom::SysRng;
 
-        let private =
-            RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("should generate a key");
+        let private = PrivateKey::new(&mut SysRng, 2048).expect("should generate a key");
         let der = private
             .to_pkcs1_der()
             .expect("should encode")
@@ -39,8 +40,8 @@ fn keys() -> (EncodingKey, Value) {
         let jwks = json!({
             "keys": [{
                 "kty": "RSA", "use": "sig", "alg": "RS256", "kid": KID,
-                "n": b64(private.n().to_bytes_be()),
-                "e": b64(private.e().to_bytes_be()),
+                "n": b64(private.n().to_be_bytes_trimmed_vartime().into_vec()),
+                "e": b64(private.e().to_be_bytes_trimmed_vartime().into_vec()),
             }]
         });
         (der, jwks)

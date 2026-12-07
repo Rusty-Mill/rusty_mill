@@ -138,6 +138,9 @@ pub struct Session {
     /// Every session on the server, this one included, in order, for the
     /// switcher (gui-design F4, D60).
     pub sessions: Vec<SessionChoice>,
+    /// The other hosts the switcher lists after this server's sessions,
+    /// in order (C58, gui-design D102); empty for a source with one.
+    pub hosts: Vec<HostGroup>,
     /// The shown window's detached blocks (gui-design F6, D61), newest
     /// first; empty when the source can't put one back.
     pub detached: Vec<Detached>,
@@ -224,6 +227,33 @@ pub struct SessionChoice {
     pub can_show: bool,
 }
 
+/// Where a host the switcher lists stands (gui-design D102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostState {
+    /// Connected: its sessions can be picked.
+    Up,
+    /// First connection in progress.
+    Connecting,
+    /// Lost and being dialled again; its sessions stay, not pickable.
+    Reconnecting,
+    /// No address answered; `retrying` while a Retry is in flight.
+    Down { retrying: bool },
+    /// The host rejected this client's token.
+    Refused,
+}
+
+/// One other host in the switcher: its sessions, or why it has none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostGroup {
+    /// The source's key for the host.
+    pub key: u64,
+    /// As the group header and the "Can't reach {host}" line name it.
+    pub name: String,
+    pub state: HostState,
+    /// Its sessions; [`SessionChoice::key`] is the host's own.
+    pub sessions: Vec<SessionChoice>,
+}
+
 /// One of a session's windows, as its strip tab shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowTab {
@@ -305,6 +335,16 @@ pub trait Source {
     /// The user picked session `key` in the switcher: show it instead
     /// (gui-design D60). The source answers with its layout and session.
     fn switch(&self, key: u64);
+    /// The user picked session `key` of another host `host` in the
+    /// switcher (C58, gui-design D102): show it instead. A source with one
+    /// host never lists one.
+    fn switch_on(&self, _host: u64, _key: u64) {}
+    /// The switcher opened (`true`) or closed (`false`), told once per
+    /// change (C58): a source with other hosts asks them now, and drops
+    /// answers to a closed one.
+    fn switcher(&self, _open: bool) {}
+    /// The user pressed Retry or Sign in again on host `host` (D102).
+    fn retry_host(&self, _host: u64) {}
     /// The user asked for a new window in the session.
     fn new_window(&self);
     /// The user asked other windows to show session `key` (C64, gui-design
@@ -351,6 +391,27 @@ pub trait Source {
     /// when [`Source::lists`] is `false`.
     fn list_dir(&self, _key: u64, _path: Option<String>, done: ListDone) {
         done(Err("this source lists no folders".into()));
+    }
+    /// Whether the source can make a pairing token for a device (mux C57),
+    /// so the palette offers "Pair a device". A source that can't hides it.
+    fn pairs(&self) -> bool {
+        false
+    }
+    /// What admitting `principal` grants, in words for the user to confirm,
+    /// or why it can't be paired. Not called when [`Source::pairs`] is
+    /// `false`.
+    fn pair_consent(&self, _principal: &str) -> Result<String, String> {
+        Err("this source pairs no devices".into())
+    }
+    /// Makes a one-time pairing token for the confirmed `principal` and
+    /// calls `done` once, from any thread, with its lines: the QR code as
+    /// half-block text (a space is two dark modules, `\u{2584}` dark over
+    /// light, `\u{2580}` light over dark, `\u{2588}` two light, with its
+    /// quiet zone), then the link, then when it is valid until; or why not.
+    /// The window drops them on close and never logs them. Not called when
+    /// [`Source::pairs`] is `false`.
+    fn pair(&self, _principal: String, done: ListDone) {
+        done(Err("this source pairs no devices".into()));
     }
     /// Whether the source can list and replay the server's archived runs
     /// (mux C84, gui-design D112). A source that can't hides the row.
@@ -676,6 +737,12 @@ impl Remote {
     /// Show `session` on the top strip.
     pub fn session(&self, session: Session) -> bool {
         self.0.send_event(UserEvent::Session(session)).is_ok()
+    }
+
+    /// The other hosts the switcher lists, from the session's own `hosts`
+    /// on (C58): shown at once, and in the open switcher.
+    pub fn hosts(&self, hosts: Vec<HostGroup>) -> bool {
+        self.0.send_event(UserEvent::Hosts(hosts)).is_ok()
     }
 
     /// What the session's blocks say, by pane key, for the shown panes'

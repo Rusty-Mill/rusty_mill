@@ -35,7 +35,7 @@ CrateDirs = list[tuple[Path, str]]
 SHARED_FILES: dict[str, tuple[str, ...]] = {
     # The LEL tab's golden inbox reply; `rusty_mill_board` checks it against
     # what its `inbox_list` sends (tests/lel_fixture_drift.rs).
-    "crates/libs/ui/rusty_term/src/gui/testdata/lel_inbox.json": ("rusty_mill_board",),
+    "crates/apps/wheelhouse/src/lel/testdata/lel_inbox.json": ("rusty_mill_board",),
 }
 
 

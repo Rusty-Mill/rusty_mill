@@ -179,6 +179,13 @@ fn start(
         ),
         None => None,
     };
+    // The other hosts the switcher lists, from the files `rusty-mux-ctl`
+    // reads (C58).
+    let dialer = wheelhouse::dialer::Dialer::from_env();
+    let hosts = Some(wheelhouse::hub::Hosts {
+        names: dialer.names(),
+        dial: std::sync::Arc::new(dialer),
+    });
     Ok(wheelhouse::source::Start {
         first: Launch {
             program,
@@ -186,6 +193,7 @@ fn start(
             ..Launch::default()
         },
         shell,
+        hosts,
     })
 }
 
@@ -229,8 +237,13 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     }
     let attached = attach_with(&socket, block, start(args, &config)?)?;
     let events = attached.events;
+    let board = wheelhouse::lel::Board::from_config(&config);
+    let tab = move || -> Option<Box<dyn rusty_term::gui::ExternalTab>> {
+        Some(Box::new(wheelhouse::lel::LelHost::new(board.clone())?))
+    };
     rusty_term::gui::run_attached(
         &attached.source,
+        &tab,
         attached.first,
         attached.focus,
         &config,

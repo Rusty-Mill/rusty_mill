@@ -50,8 +50,6 @@ use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
-use super::lel_feed;
-use super::lel_ui::LelHost;
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -211,6 +209,8 @@ pub(crate) enum UserEvent {
     Empty,
     /// The source's session changed ([`Remote::session`]).
     Session(super::source::Session),
+    /// The other hosts the switcher lists changed ([`Remote::hosts`]).
+    Hosts(Vec<super::source::HostGroup>),
     /// What the source says of the shown blocks, for their headers
     /// ([`Remote::blocks`]).
     Blocks(Vec<(u64, super::source::BlockInfo)>),
@@ -242,6 +242,8 @@ pub(crate) enum UserEvent {
     Listed(u64, Listed),
     /// The archive listing the palette asked for (gui-design D112).
     Archived(u64, Listed),
+    /// The token the pair flow asked for, as ctl's lines, or why not (C57).
+    Paired(u64, Listed),
     /// A replay the palette asked for opened, or why not (D112).
     Replayed(u64, Result<(), String>),
     /// A port forward the source was asked for ([`Source::forward`]).
@@ -569,14 +571,15 @@ impl Tab {
 /// handed to `on_start` before the window opens. It opens no local shells.
 /// Setup opens on `--setup`, or on a first run.
 /// Blocks until the window closes or the source's window is gone.
-pub fn run_attached(
-    source: &dyn Source,
+pub fn run_attached<'a>(
+    source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     first: Tree,
     focus: u64,
     config: &Config,
     on_start: impl FnOnce(Remote),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    launch(source, config, |window, args| {
+    launch(source, tab, config, |window, args| {
         on_start(Remote(window.proxy.clone()));
         window.told = Some(focus);
         window.show_tree(Some(first));
@@ -591,6 +594,7 @@ pub fn run_attached(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -622,6 +626,7 @@ fn launch<'a>(
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
     let mut app = App {
         source,
+        tab,
         config: config.clone(),
         config_path,
         profile_override,
@@ -837,6 +842,8 @@ struct WindowState<'a> {
     /// The window's popover: the session switcher (gui-design F4, D60) or
     /// the detached blocks (D61).
     popover: Popover,
+    /// Whether the source was told the switcher is open (C58).
+    switcher_told: bool,
     /// An attached window's open take-over confirm (gui-design F3, D64).
     confirm: Option<Confirm>,
     /// What the open actions menu's rows do, and the session they are for
@@ -1473,6 +1480,7 @@ impl WindowState<'_> {
             let size = w.inner_size();
             (size.width as f32, size.height as f32)
         });
+        self.tell_switcher();
         let popover = &mut self.popover;
         popover.repaint(tokens, scale);
         if let Some(confirm) = &mut self.confirm {
@@ -5604,6 +5612,27 @@ impl WindowState<'_> {
     }
 
     /// Show the source's `session` on the top strip.
+    /// Tell the source when the switcher opens or closes (C58), once per
+    /// change; it runs on each paint, which every change asks for.
+    fn tell_switcher(&mut self) {
+        let open = self.popover.kind() == Some(Kind::Switcher);
+        if open != self.switcher_told {
+            self.switcher_told = open;
+            self.source.switcher(open);
+        }
+    }
+
+    /// The other hosts' state changed (C58): the strip's session with
+    /// them, and the open switcher's rows.
+    fn show_hosts(&mut self, hosts: Vec<super::source::HostGroup>) {
+        let mut session = self.strip.session().clone();
+        if session.hosts == hosts {
+            return;
+        }
+        session.hosts = hosts;
+        self.show_session(session);
+    }
+
     fn show_session(&mut self, session: super::source::Session) {
         self.body.set_session(session.local, &session.host);
         self.refresh_popover(&session);
@@ -6689,11 +6718,12 @@ impl WindowState<'_> {
             s.can_show &= !offline;
             Row::Session(s)
         });
+        let others = popover::groups(&session.hosts, offline);
         let items = self
             .switcher_items()
             .into_iter()
             .map(|i| Row::Item(i.label));
-        sessions.chain(items).collect()
+        sessions.chain(others).chain(items).collect()
     }
 
     /// The detached popover's rows: each detached block's name, lead
@@ -6788,6 +6818,8 @@ impl WindowState<'_> {
         let current = matches!(picked, Pick::Session(key) if popover.is_current(key));
         popover.close();
         match picked {
+            Pick::Remote(host, key) => self.source.switch_on(host, key),
+            Pick::Retry(host) => self.source.retry_host(host),
             Pick::Session(_) if current => {}
             Pick::Session(key) => {
                 self.source.switch(key);
@@ -7153,6 +7185,14 @@ impl WindowState<'_> {
                 .map_or(out.len(), |i| i + 1);
             out.insert(at, entry(Id::Archive, "Archived runs", online));
         }
+        // Last of the actions that take no block (C57).
+        if self.source.pairs() {
+            let at = out
+                .iter()
+                .position(|e| e.id == Id::Archive)
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, entry(Id::Pair, "Pair a device", online));
+        }
         match take {
             Some(super::source::Take::Held) => {
                 out.push(act(Cmd::GiveBack, "Give back", online));
@@ -7254,6 +7294,21 @@ impl WindowState<'_> {
                     let _ = proxy.send_event(UserEvent::Archived(ask, listed));
                 }));
             }
+            Some(Out::PairConsent(principal)) => {
+                self.palette.consent(self.source.pair_consent(&principal));
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            Some(Out::Pair { ask, principal }) => {
+                let proxy = self.proxy.clone();
+                self.source.pair(
+                    principal,
+                    Box::new(move |listed| {
+                        let _ = proxy.send_event(UserEvent::Paired(ask, listed));
+                    }),
+                );
+            }
             Some(Out::Replay { ask, id }) => {
                 let proxy = self.proxy.clone();
                 self.source.archive_replay(
@@ -7331,7 +7386,7 @@ impl WindowState<'_> {
             Id::Session(key) => self.source.switch(key),
             Id::Window(key) => self.source.select(key),
             // Browse and the archive stay in the palette; they never run.
-            Id::GoTo | Id::Insert | Id::Download | Id::Archive => {}
+            Id::GoTo | Id::Insert | Id::Download | Id::Archive | Id::Pair => {}
         }
     }
 
@@ -7407,6 +7462,14 @@ impl WindowState<'_> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         self.palette.archived(ask, listed, now);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The pair flow's token was made, or refused (C57).
+    fn palette_paired(&mut self, ask: u64, listed: Listed) {
+        self.palette.paired(ask, listed);
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -8313,6 +8376,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
+    /// Makes each window's hosted tab (`None`: the window has none).
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8350,6 +8415,7 @@ impl<'a> App<'a> {
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
+            switcher_told: false,
             confirm: None,
             actions: (0, Vec::new()),
             shown_wait: None,
@@ -8359,10 +8425,7 @@ impl<'a> App<'a> {
             explorer_origin: None,
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
-            tab: Some(Box::new(
-                LelHost::new(lel_feed::Board::from_config(&self.config))
-                    .ok_or("the interface font failed to parse")?,
-            )),
+            tab: (self.tab)(),
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -8505,6 +8568,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_session(session);
                 }
             }
+            UserEvent::Hosts(hosts) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_hosts(hosts);
+                }
+            }
             UserEvent::Blocks(blocks) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.show_blocks(blocks);
@@ -8591,6 +8659,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Archived(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_archived(ask, listed);
+                }
+            }
+            UserEvent::Paired(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_paired(ask, listed);
                 }
             }
             UserEvent::Replayed(ask, answer) => {

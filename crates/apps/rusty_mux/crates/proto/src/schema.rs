@@ -1361,6 +1361,24 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "close-window",
+        doc: "Close a window and every block in it (D580). Refused, closing nothing, if any \
+              block in it is one the caller may not close.",
+        params: &[required(
+            "window",
+            Ty::Id(Entity::Window),
+            "The window to close.",
+        )],
+        needs: Features::CLOSE_WINDOW,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::CloseWindow {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+            })
+        },
+    },
+    Method {
         name: "archive-block",
         doc: "Archive a held block, then close it (C84): its screen, history, exit status, \
               who and why are saved under the server's state directory, and any secret-like \
@@ -1503,6 +1521,16 @@ pub static CATALOG: &[Method] = &[
         needs: Features::IDENTITY,
         returns: Returns::Entries,
         build: |req, _| Ok(Message::Whoami { req }),
+    },
+    Method {
+        name: "api-history",
+        doc: "Show the server's recent API calls (C67), one per line: time, caller, \
+              method, result and microseconds taken. Never a body or terminal text. For the \
+              server's own account.",
+        params: &[],
+        needs: Features::API_HISTORY,
+        returns: Returns::Text,
+        build: |req, _| Ok(Message::ApiHistory { req }),
     },
     Method {
         name: "terminal.format",

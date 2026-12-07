@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 
 pub mod hosts;
 pub mod overlay;
+pub mod pair;
 pub mod pairing;
 mod parse;
 pub mod qr;
