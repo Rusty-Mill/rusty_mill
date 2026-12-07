@@ -38,22 +38,6 @@ mod gpu;
 pub(crate) mod input;
 pub mod keymap;
 mod layout;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
-mod lel;
-#[expect(dead_code)] // wired by the tab in a later slice (#1416)
-mod lel_act;
-mod lel_feed;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_inbox;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_map;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab in a later slice (#1416)
-mod lel_spend;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
-mod lel_tab;
-mod lel_ui;
-#[cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
-mod lel_view;
 mod link_policy;
 mod link_trust;
 mod motion;
@@ -77,4 +61,8 @@ mod taskbar;
 mod text;
 mod window;
 
+pub use chrome::Chrome;
+pub use paint::{Pixmap, Rect, icons};
+pub use tab::{ExternalTab, Poster, TabKey};
+pub use text::{UiText, Weight};
 pub use window::run_attached;

@@ -50,8 +50,6 @@ use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
-use super::lel_feed;
-use super::lel_ui::LelHost;
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -569,14 +567,15 @@ impl Tab {
 /// handed to `on_start` before the window opens. It opens no local shells.
 /// Setup opens on `--setup`, or on a first run.
 /// Blocks until the window closes or the source's window is gone.
-pub fn run_attached(
-    source: &dyn Source,
+pub fn run_attached<'a>(
+    source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     first: Tree,
     focus: u64,
     config: &Config,
     on_start: impl FnOnce(Remote),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    launch(source, config, |window, args| {
+    launch(source, tab, config, |window, args| {
         on_start(Remote(window.proxy.clone()));
         window.told = Some(focus);
         window.show_tree(Some(first));
@@ -591,6 +590,7 @@ pub fn run_attached(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -622,6 +622,7 @@ fn launch<'a>(
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
     let mut app = App {
         source,
+        tab,
         config: config.clone(),
         config_path,
         profile_override,
@@ -8313,6 +8314,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
+    /// Makes each window's hosted tab (`None`: the window has none).
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8359,10 +8362,7 @@ impl<'a> App<'a> {
             explorer_origin: None,
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
-            tab: Some(Box::new(
-                LelHost::new(lel_feed::Board::from_config(&self.config))
-                    .ok_or("the interface font failed to parse")?,
-            )),
+            tab: (self.tab)(),
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
