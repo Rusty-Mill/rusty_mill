@@ -91,6 +91,11 @@ await fs.getByRole("button", { name: "Unlink" }).nth(1).click();
 await settled();
 check(Object.keys((await api(rotated, "board_projects")).body.projects.rocket_league.repos).join() === "rusty_mill", "unlinking drops the repository again");
 check(await dialog.getByRole("button", { name: "Unlink" }).first().isDisabled(), "a project's only repository cannot be unlinked");
+// A repository's own project (tools) names its repository, and its Move dropdown never offers that repository.
+const own = dialog.locator(".row", { hasText: "tools (repository project" });
+check((await own.innerText()).includes("in repository tools"), "a repository's own project names the repository it is in");
+const moveTo = await own.locator("select").last().locator("option").allInnerTexts();
+check(!moveTo.includes("tools") && moveTo.includes("rusty_mill") && moveTo[0].startsWith("move to"), "its Move dropdown is a placeholder plus the other repositories");
 await dialog.getByRole("button", { name: "Close" }).click();
 await page.locator("#project option", { hasText: "rocket_league" }).waitFor({ state: "attached", timeout: 3000 }).catch(() => {});
 check((await page.locator("#project option", { hasText: "rocket_league" }).count()) >= 1, "and appears in the project picker at once");

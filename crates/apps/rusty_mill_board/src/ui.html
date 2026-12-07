@@ -1533,9 +1533,9 @@ function projectsTab(){
     const row=el("div",null,"row"),others=repos.filter(x=>x!==r),
           to=field("select",{}),ps=field("input",{size:26,placeholder:"paths there, comma separated"}),mv=el("button","Move into repository");
     to.setAttribute("aria-label",r+" new repository");ps.setAttribute("aria-label",r+" paths in the new repository");mv.type="button";
-    to.append(...others.map(x=>new Option(x,x)));mv.title="Makes "+r+" an ordinary project at these paths and removes the repository "+r;
-    mv.onclick=guard(err,()=>setting("settings_project_adopt",{project:r,repo:to.value,paths:ps.value.split(",").map(x=>x.trim()).filter(Boolean)}));
-    row.append(el("span",r+" (repository project)"),statusSelect(r),to,ps,mv);t.append(row);
+    to.append(new Option("move to another repository…",""),...others.map(x=>new Option(x,x)));to.value="";mv.title="Makes "+r+" an ordinary project at these paths and removes the repository "+r;
+    mv.onclick=guard(err,()=>!to.value?Promise.reject(new Error("choose the repository to move "+r+" into")):setting("settings_project_adopt",{project:r,repo:to.value,paths:ps.value.split(",").map(x=>x.trim()).filter(Boolean)}));
+    row.append(el("span",r+" (repository project, in repository "+r+")"),statusSelect(r),to,ps,mv);t.append(row);
   }
   for(const [name,p] of Object.entries(cfg.registry.projects)){
     const fs=el("fieldset"),head=el("div",null,"row");fs.append(el("legend",name));head.append(statusSelect(name));
