@@ -6690,11 +6690,12 @@ impl WindowState<'_> {
             s.can_show &= !offline;
             Row::Session(s)
         });
+        let others = popover::groups(&session.hosts, offline);
         let items = self
             .switcher_items()
             .into_iter()
             .map(|i| Row::Item(i.label));
-        sessions.chain(items).collect()
+        sessions.chain(others).chain(items).collect()
     }
 
     /// The detached popover's rows: each detached block's name, lead
@@ -6789,6 +6790,8 @@ impl WindowState<'_> {
         let current = matches!(picked, Pick::Session(key) if popover.is_current(key));
         popover.close();
         match picked {
+            Pick::Remote(host, key) => self.source.switch_on(host, key),
+            Pick::Retry(host) => self.source.retry_host(host),
             Pick::Session(_) if current => {}
             Pick::Session(key) => {
                 self.source.switch(key);
