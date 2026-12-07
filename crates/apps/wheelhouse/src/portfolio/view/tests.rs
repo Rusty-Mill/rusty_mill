@@ -228,3 +228,19 @@ fn wording_never_says_duplicate_alone_or_abandoned() {
         "No activity observed: alpha"
     );
 }
+
+#[test]
+fn an_incomplete_empty_read_is_not_a_confirmed_empty_portfolio() {
+    for (partial, more) in [(true, false), (false, true)] {
+        let f = Fake {
+            entities: Ok(page(vec![])),
+            findings: Ok(Page {
+                items: vec![],
+                partial,
+                more,
+            }),
+        };
+        let s = ready(View::Loading.refresh(&f, 1));
+        assert_eq!((s.partial, s.truncated), (partial, more));
+    }
+}

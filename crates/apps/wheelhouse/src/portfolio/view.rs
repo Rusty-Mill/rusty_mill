@@ -89,7 +89,9 @@ impl View {
 fn build(entities: Page<Entity>, findings: Page<Finding>, now: u64) -> View {
     let total = findings.items.len();
     let shown: Vec<Finding> = findings.items.into_iter().filter(insight).collect();
-    if entities.items.is_empty() && total == 0 {
+    let incomplete = entities.partial || findings.partial || entities.more || findings.more;
+    // A confirmed empty portfolio needs a complete read; otherwise keep the flags.
+    if entities.items.is_empty() && total == 0 && !incomplete {
         return View::Empty { as_of: now };
     }
     View::Ready(Snapshot {
