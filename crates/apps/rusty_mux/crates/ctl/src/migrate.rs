@@ -263,8 +263,7 @@ mod tests {
             std::env::temp_dir().join(format!("rusty-mux-migrate-write-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let (conf, tmux) = (dir.join("config.json"), dir.join("tmux.conf"));
-        let before =
-            r#"{"binds":[{"keys":"ctrl+b>x","action":"client:detach"}],"server":{"cwd":"/a"}}"#;
+        let before = r#"{"binds":[{"keys":"ctrl+b>x","action":"client:detach"}],"server":{"command":"zsh"}}"#;
         std::fs::write(&conf, before).expect("config");
         std::fs::write(&tmux, "bind x kill-pane\nbind z resize-pane -Z\n").expect("tmux");
         let command = Migrate {
@@ -290,7 +289,7 @@ mod tests {
             keys,
             [("ctrl+b>x", "client:detach"), ("ctrl+b>z", "client:zoom")]
         );
-        assert_eq!(config.server.cwd.as_deref(), Some("/a"));
+        assert_eq!(config.server.command.as_deref(), Some("zsh"));
         assert!(
             String::from_utf8(err)
                 .expect("utf8")
