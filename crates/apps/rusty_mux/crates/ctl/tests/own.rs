@@ -386,6 +386,74 @@ fn own_hears_a_viewer_ask_for_the_lease() {
     assert!(asked["principal"].as_str().is_some(), "{asked:?}");
 }
 
+#[test]
+fn own_hears_a_viewer_re_run_an_ended_block() {
+    let socket = start_server();
+    let window = window(&socket);
+    let mut own = Own::start(&socket);
+    own.send(&format!(
+        r#"{{"id":1,"op":"launch","window":"{window}","program":"/bin/sh","args":["-c","exit 0"],"hold":true}}"#
+    ));
+    let answer = own.answer(1);
+    assert_eq!(answer.get("ok"), Some(&Value::Bool(true)), "{answer:?}");
+    let block_text = answer["block"].as_str().expect("a block id").to_owned();
+    let block = BlockId::from_uuid(block_text.parse().expect("a block id"));
+
+    let mut viewer = UnixStream::connect(&socket).expect("connect");
+    let mut buf = Vec::new();
+    send(
+        &mut viewer,
+        &Message::Hello {
+            lazy_images: false,
+            version: None,
+            features: Features::CHECKPOINT_V6
+                .union(Features::BLOCK_CALL)
+                .union(Features::HOLD),
+            resume: None,
+            takeover: None,
+        },
+    );
+    assert!(matches!(
+        next(&mut viewer, &mut buf),
+        Message::Welcome { .. }
+    ));
+    send(&mut viewer, &Message::Attach { req: 1, block });
+    send(&mut viewer, &Message::AcquireLease { req: 2, block });
+    // Refused until the program is gone and its exit announced.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    for req in 3.. {
+        send(
+            &mut viewer,
+            &Message::BlockCall {
+                req,
+                block,
+                method: "terminal.rerun".into(),
+                args: vec![("resume".into(), rusty_mux_proto::schema::Value::Flag(true))],
+            },
+        );
+        let answer = loop {
+            match next(&mut viewer, &mut buf) {
+                m @ (Message::Done { req: r, .. } | Message::Failed { req: r, .. }) if r == req => {
+                    break m;
+                }
+                _ => {}
+            }
+        };
+        if matches!(answer, Message::Done { .. }) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never re-run: {answer:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let asked = own.until("event", "rerun-requested");
+    assert_eq!(asked["block"].as_str(), Some(block_text.as_str()));
+    assert_eq!(asked["resume"], Value::Bool(true), "{asked:?}");
+    assert!(asked["principal"].as_str().is_some(), "{asked:?}");
+}
+
 /// Everything `reader` yields until its last writer closes, or `None` if
 /// a writer is still open after [`PATIENCE`].
 fn to_eof(reader: std::io::PipeReader) -> Option<String> {

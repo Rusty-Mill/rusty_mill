@@ -29,32 +29,16 @@ def files(root: Path) -> dict[str, bytes]:
 
 
 def verify_manifest_alignment(root: Path) -> None:
-    """Keep maintained crypto dependency scopes aligned with Cargo's manifest."""
+    """Keep the maintained SQLite compatibility range aligned with Cargo's manifest."""
     original = tomllib.loads((root / "Cargo.toml.orig").read_text())
     normalized = tomllib.loads((root / "Cargo.toml").read_text())
     name = normalized["package"]["name"]
-    if name == "sqlx-sqlite":
-        expected = ">=0.30.1, <0.40.0"
-        for manifest in (original, normalized):
-            if manifest["dependencies"]["libsqlite3-sys"]["version"] != expected:
-                raise SystemExit("sqlx-sqlite: SQLite compatibility range must match in both manifests")
-        return
-    for dependency in ["p256", "p384", "signature-v3"]:
-        source = original.get("dependencies", {}).get(dependency)
-        resolved = normalized.get("dependencies", {}).get(dependency)
-        if source is None or source != resolved:
-            raise SystemExit(f"{name}: {dependency} must match in global dependencies of both manifests")
-        if any(
-            dependency in target.get("dependencies", {})
-            for target in original.get("target", {}).values()
-        ):
-            raise SystemExit(f"{name}: patched dependency {dependency} unexpectedly target-scoped")
-    features = original.get("features", {}).get("rust_crypto")
-    if (
-        features != normalized.get("features", {}).get("rust_crypto")
-        or "dep:signature-v3" not in (features or [])
-    ):
-        raise SystemExit(f"{name}: rust_crypto must enable the same global signature-v3 alias")
+    if name != "sqlx-sqlite":
+        raise SystemExit(f"{name}: no manifest alignment rule for this patch")
+    expected = ">=0.30.1, <0.40.0"
+    for manifest in (original, normalized):
+        if manifest["dependencies"]["libsqlite3-sys"]["version"] != expected:
+            raise SystemExit("sqlx-sqlite: SQLite compatibility range must match in both manifests")
 
 
 def verify_packaging(root: Path, source: dict) -> None:

@@ -387,7 +387,7 @@ pub struct KittyImage {
     pub current: usize,
     pub playing: bool,
     /// When the current frame was shown, for gap pacing.
-    pub last_advance: Option<std::time::Instant>,
+    pub last_advance: Option<crate::time::Instant>,
 }
 
 impl KittyImage {
@@ -602,7 +602,7 @@ pub struct Grid {
     sync_output: bool,
     /// When `sync_output` was last set, for the timeout in
     /// [`Grid::sync_output_active`]. `None` when `sync_output` is false.
-    pub(crate) sync_output_since: Option<std::time::Instant>,
+    pub(crate) sync_output_since: Option<crate::time::Instant>,
     /// Whether bracketed paste (DEC `?2004`) is enabled by the child. In TUI
     /// mode it is also relayed to the host; the windowed front-end reads it to
     /// decide whether to wrap pasted text in `ESC[200~` / `ESC[201~`.
@@ -672,7 +672,7 @@ pub struct Grid {
     /// measuring how long a command ran (windowed front-end "command
     /// finished" notifications).
     #[cfg(any(test, feature = "gui"))]
-    command_began: Option<std::time::Instant>,
+    command_began: Option<crate::time::Instant>,
     /// Commands that finished (OSC 133/633 `D`) since last drained:
     /// `(exit code, runtime)`. The windowed front-end drains these to notify
     /// about long commands finishing in an unfocused window; bounded so an
@@ -1958,7 +1958,7 @@ impl Grid {
     /// parser on `CSI ?2026h` / `CSI ?2026l`.
     pub(crate) fn set_sync_output(&mut self, on: bool) {
         self.sync_output = on;
-        self.sync_output_since = on.then(std::time::Instant::now);
+        self.sync_output_since = on.then(crate::time::Instant::now);
     }
 
     /// Whether the render loop should suppress its wakeup right now because a
@@ -1984,7 +1984,7 @@ impl Grid {
     /// to wake and repaint then even if no more output arrives. `None` when
     /// no window is open; one already past its timeout is closed here, as by
     /// [`Grid::sync_output_active`].
-    pub fn sync_output_until(&mut self) -> Option<std::time::Instant> {
+    pub fn sync_output_until(&mut self) -> Option<crate::time::Instant> {
         if !self.sync_output_active() {
             return None;
         }
@@ -4811,7 +4811,7 @@ impl Grid {
 
     /// Advance every playing animation to `now`, returning whether any frame
     /// changed (the caller repaints). Cheap when nothing animates.
-    pub fn advance_animations(&mut self, now: std::time::Instant) -> bool {
+    pub fn advance_animations(&mut self, now: crate::time::Instant) -> bool {
         let mut changed = false;
         for img in &mut self.kitty_images {
             if !img.playing || img.frames.len() < 2 {
@@ -4978,7 +4978,7 @@ impl Grid {
     /// for the windowed front-end's "command finished" notification.
     #[cfg(any(test, feature = "gui"))]
     pub(crate) fn command_timer_begin(&mut self) {
-        self.command_began = Some(std::time::Instant::now());
+        self.command_began = Some(crate::time::Instant::now());
     }
 
     /// A command finished (OSC 133/633 `D`): record its exit code and
