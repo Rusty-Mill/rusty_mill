@@ -1494,6 +1494,16 @@ pub static CATALOG: &[Method] = &[
         build: |req, _| Ok(Message::Whoami { req }),
     },
     Method {
+        name: "api-history",
+        doc: "Show the server's recent API calls (C67), one per line: time, caller, \
+              method, result and microseconds taken. Never a body or terminal text. For the \
+              server's own account.",
+        params: &[],
+        needs: Features::API_HISTORY,
+        returns: Returns::Text,
+        build: |req, _| Ok(Message::ApiHistory { req }),
+    },
+    Method {
         name: "terminal.format",
         doc: "Read the terminal's screen as text, after some lines of its history: one line \
               per row, without trailing blanks.",

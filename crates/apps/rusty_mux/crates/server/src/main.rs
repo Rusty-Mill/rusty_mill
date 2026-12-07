@@ -7,7 +7,7 @@
 //! start, and anything there that is not a socket stays; a socket nothing
 //! answers on is replaced. With `--idle-exit SECS` the server stops
 //! cleanly once it has had no block and no client for SECS; it never stops
-//! while a block lives. `rusty-mux` and `rusty-mux-gui` start a server this
+//! while a block lives. `rusty-mux` and `wheelhouse` start a server this
 //! way when nothing answers on the default socket.
 //!
 //! On Linux the server also takes its socket from systemd (socket
@@ -36,7 +36,8 @@
 //! `--max-blocks-per-principal` (256, counted over the sessions a principal
 //! created), `--max-sessions` (256), `--max-sessions-per-principal` (64),
 //! `--input-rate` (bytes a client may type per second, 4 MiB; a refusal says
-//! how long to wait) and `--scrollback` (lines a new block keeps in memory,
+//! how long to wait), `--api-history` (recent API calls kept for
+//! `rusty-mux-ctl api history`, 256, 0 keeps none; C67) and `--scrollback` (lines a new block keeps in memory,
 //! at most 10,000). A refusal is a failure with code `LimitReached`. With a
 //! state directory the server writes `audit/audit.log` there (owner-only, one
 //! JSON line per connect, attach, takeover, lease, grant, share, block and
@@ -115,13 +116,13 @@ const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
                         [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]...
                         [--max-blocks N] [--max-blocks-per-principal N] [--max-sessions N]
-                        [--max-sessions-per-principal N] [--input-rate BYTES] [--scrollback LINES]
+                        [--max-sessions-per-principal N] [--input-rate BYTES] [--api-history CALLS] [--scrollback LINES]
                         [--no-audit] [<socket>]
        rusty-mux-server --login MAP [--runtime DIR] [--udp-ports ADDR:LO-HI]
                         [--tailnet ADDR:PORT] [--pam[=SERVICE]] <socket>
        rusty-mux-server --hub --listen ADDR:PORT [more hub flags; `--hub --help` lists them]
        rusty-mux-server --shared ALLOW [--tailnet ADDR:PORT [--pairing FILE]] [--config FILE]
-                        [--tls ADDR:PORT --tls-cert PEM --tls-key PEM --tokens FILE]
+                        [--tls ADDR:PORT --tls-cert PEM --tls-key PEM --tokens FILE [--wss ADDR:PORT]]
                         [--state DIR | --no-state] <socket>";
 /// The PAM service `--pam` names unless told otherwise (`/etc/pam.d/rusty-mux`).
 const PAM_SERVICE: &str = "rusty-mux";
@@ -201,6 +202,8 @@ struct TlsArgs {
     cert: PathBuf,
     key: PathBuf,
     tokens: PathBuf,
+    /// `--wss`: a second port for WebSocket peers (C56).
+    wss: Option<SocketAddr>,
 }
 
 fn main() -> ExitCode {
@@ -273,7 +276,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut shared = None;
     let mut tailnet = None;
     let mut pairing = None;
-    let (mut tls, mut tls_cert, mut tls_key, mut tokens) = (None, None, None, None);
+    let (mut tls, mut tls_cert, mut tls_key, mut tokens, mut wss) = (None, None, None, None, None);
     let mut state = StateDir::Default;
     let mut idle_exit = None;
     let mut git_bases = Vec::new();
@@ -315,6 +318,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                     .map_err(|_| format!("--tls {text}: not ADDR:PORT"))?;
                 tls = Some(addr);
             }
+            Some("--wss") => {
+                let text = value("--wss")?;
+                wss = Some(
+                    text.parse::<SocketAddr>()
+                        .map_err(|_| format!("--wss {text}: not ADDR:PORT"))?,
+                );
+            }
             Some("--tls-cert") => tls_cert = Some(PathBuf::from(value("--tls-cert")?)),
             Some("--tls-key") => tls_key = Some(PathBuf::from(value("--tls-key")?)),
             Some("--tokens") => tokens = Some(PathBuf::from(value("--tokens")?)),
@@ -335,6 +345,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                 | "--max-sessions"
                 | "--max-sessions-per-principal"
                 | "--input-rate"
+                | "--api-history"
                 | "--scrollback"),
             ) => {
                 let n = count(flag, &value(flag)?)?;
@@ -345,6 +356,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
                     "--max-sessions" => controls.sessions = n as usize,
                     "--max-sessions-per-principal" => controls.sessions_per_principal = n as usize,
                     "--input-rate" => controls.input_rate = n,
+                    "--api-history" => controls.api_history = n as usize,
                     _ => controls.scrollback = n as usize,
                 }
             }
@@ -378,7 +390,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         if !cfg!(target_os = "linux") {
             return Err("shared mode runs on Linux only".into());
         }
-        let tls = tls_args(tls, tls_cert, tls_key, tokens)?;
+        let tls = tls_args(tls, tls_cert, tls_key, tokens, wss)?;
         if pairing.is_some() && tailnet.is_none() {
             return Err("--pairing needs --tailnet: only tailnet peers pair".into());
         }
@@ -402,7 +414,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     if tailnet.is_some() && login.is_none() {
         return Err("--tailnet needs --shared or --login: a list decides who is served".into());
     }
-    if tls.is_some() || tls_cert.is_some() || tls_key.is_some() || tokens.is_some() {
+    if tls.is_some() || wss.is_some() || tls_cert.is_some() || tls_key.is_some() || tokens.is_some()
+    {
         return Err("--tls needs --shared: the allowlist decides who is served".into());
     }
     if udp_ports.is_some() && login.is_none() {
@@ -504,16 +517,20 @@ fn tls_args(
     cert: Option<PathBuf>,
     key: Option<PathBuf>,
     tokens: Option<PathBuf>,
+    wss: Option<SocketAddr>,
 ) -> Result<Option<TlsArgs>, String> {
     match (addr, cert, key, tokens) {
-        (None, None, None, None) => Ok(None),
+        (None, None, None, None) if wss.is_none() => Ok(None),
         (Some(addr), Some(cert), Some(key), Some(tokens)) => Ok(Some(TlsArgs {
             addr,
             cert,
             key,
             tokens,
+            wss,
         })),
-        _ => Err("--tls needs --tls-cert, --tls-key and --tokens, and they need --tls".into()),
+        _ => Err(
+            "--tls needs --tls-cert, --tls-key and --tokens, and they and --wss need --tls".into(),
+        ),
     }
 }
 
@@ -825,12 +842,11 @@ fn run_shared(socket: &std::path::Path, shared: Shared, config: Config) -> std::
             None => None,
             Some(args) => {
                 let listener = rusty_tokio::io::TcpListener::bind(args.addr).await?;
-                Some(rusty_mux_server::Tls::new(
-                    listener,
-                    &args.cert,
-                    &args.key,
-                    args.tokens,
-                )?)
+                let tls = rusty_mux_server::Tls::new(listener, &args.cert, &args.key, args.tokens)?;
+                Some(match args.wss {
+                    Some(addr) => tls.websocket(rusty_tokio::io::TcpListener::bind(addr).await?),
+                    None => tls,
+                })
             }
         };
         let sharing = rusty_mux_server::Sharing {
@@ -1113,6 +1129,15 @@ mod tests {
             part.drain(skip..skip + 2);
             assert!(parse_str(&part).is_err(), "{part:?}");
         }
+        // --wss rides on the TLS listener and is off without it.
+        assert_eq!(tls.wss, None);
+        let mut with = all.to_vec();
+        with.splice(2..2, ["--wss", "0.0.0.0:7002"]);
+        let Mode::Shared(_, None, Some(tls), None) = parse_str(&with).unwrap().mode else {
+            panic!("no tls");
+        };
+        assert_eq!(tls.wss, Some("0.0.0.0:7002".parse().unwrap()));
+        assert!(parse_str(&["--shared", "a", "--wss", "0.0.0.0:7002", "s"]).is_err());
         assert!(parse_str(&["--tls", "0.0.0.0:7001", "s"]).is_err());
         assert!(parse_str(&["--shared", "a", "--tls", "nope", "s"]).is_err());
     }

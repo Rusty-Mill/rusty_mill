@@ -1,6 +1,6 @@
 //! #1318 S6: `rusty_orch builder run` against a real mux server, real
 //! `lel-jail` and `bbp`, a delegated cgroup, and a scripted fake ACP agent
-//! in place of `claude-code-acp` (no model call). Run by the Orch BBP
+//! in place of `claude-agent-acp` (no model call). Run by the Orch BBP
 //! confined acceptance job, which builds the binaries and delegates the
 //! cgroup (design §11, slice design §S6).
 //!
@@ -23,7 +23,7 @@ use orch_lens::round::Board;
 
 const CLAIM_TEXT: &str = "Add a greeting file";
 
-/// The fake `claude-code-acp`: answers `initialize` and `session/new`;
+/// The fake `claude-agent-acp`: answers `initialize` and `session/new`;
 /// on the prompt, probes the jail into `probe.json`, edits the worktree,
 /// writes `.lel/submit` and ends the turn, or, when `$FAKE/mode` says
 /// `hang`, writes `.prompted` in the worktree and hangs.
@@ -46,7 +46,9 @@ def probe():
     except OSError as e:
         out["write_outside"] = "refused: %s" % e
     cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
-    out["config_empty"] = os.listdir(cfg) == []
+    out["config_files"] = sorted(os.listdir(cfg))
+    try: out["settings_model"] = json.load(open(os.path.join(cfg, "settings.json"))).get("model", "")
+    except (OSError, ValueError) as e: out["settings_model"] = "unreadable: %s" % e
     try:
         os.makedirs(os.path.join(cfg, "debug"), exist_ok=True)
         open(os.path.join(cfg, "debug", "s1.txt"), "a").write("log\n"); out["config_write"] = "allowed"
@@ -55,6 +57,7 @@ def probe():
     try: out["home_login"] = open(os.path.join(os.environ["HOME"], ".claude", ".credentials.json")).read()
     except OSError as e: out["home_login"] = "refused: %s" % e
     out["api_key_env"] = "ANTHROPIC_API_KEY" in os.environ
+    out["model"] = os.environ.get("ANTHROPIC_MODEL", "")
     # The model route: the base URL is the jail's loopback port to the gateway.
     url = os.environ.get("ANTHROPIC_BASE_URL", "")
     try:
@@ -187,7 +190,9 @@ impl FakeGateway {
 const LENS_CONFIG: &str = r#"{
   "providers": {
     "codex": {"kind": "codex-cli", "context_tokens": 32768,
-              "price": {"input": 0, "output": 0, "cached_input": 0}}
+              "price": {"input": 0, "output": 0, "cached_input": 0}},
+    "claude": {"kind": "claude-cli", "model": "opus", "context_tokens": 200000,
+               "price": {"input": 0, "output": 0, "cached_input": 0}}
   },
   "ceilings": {"experiment_usd": 0, "task_usd": 0, "task_calls": 10},
   "builders": {"builders_per_claim": 1, "max_live_builders": 3, "builder_wall_secs": 600},
@@ -218,7 +223,7 @@ impl World {
         std::fs::write(root.join("p"), "prompt").expect("prompt");
         let fake = root.join("fake");
         std::fs::create_dir_all(&fake).expect("fake");
-        let agent = fake.join("claude-code-acp");
+        let agent = fake.join("claude-agent-acp");
         std::fs::write(&agent, AGENT).expect("agent");
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let home = root.join("home");
@@ -571,8 +576,18 @@ fn a_jailed_builder_stores_its_candidate_and_frees_its_slot() {
     // D251: the CLI's own config dir is writable and starts empty; no
     // login anywhere in the jail (D362 item 6).
     assert_eq!(probe["config_write"], Value::from("allowed"));
-    assert_eq!(probe["config_empty"], Value::Bool(true));
+    assert_eq!(
+        probe["config_files"],
+        Value::Array(vec![Value::from("settings.json")]),
+        "no login, only the model setting (D362 item 6)"
+    );
+    assert_eq!(probe["settings_model"], Value::from("opus"), "{probe:?}");
     assert_eq!(probe["api_key_env"], Value::Bool(false));
+    assert_eq!(
+        probe["model"],
+        Value::from("opus"),
+        "the config's claude-cli model"
+    );
     for k in [
         "unix_socket",
         "write_outside",

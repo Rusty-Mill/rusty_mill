@@ -55,6 +55,7 @@ const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--gpu", false),
     ("--single-instance", false),
     ("--setup", false),
+    ("--import-theme", true),
 ];
 
 fn print_help() {
@@ -77,12 +78,14 @@ fn print_help() {
     println!("        --opacity <0.0-1.0>       Ignored since local mode retired");
     println!("        --profile <name>          Apply a named [profile.<name>] bundle");
     println!("        --session <path>          Ignored since local mode retired");
-    println!("        --gui                     Open the window: runs rusty-mux-gui, passing");
+    println!("        --gui                     Open the window: runs wheelhouse, passing");
     println!("                                  --gpu, --setup, --config, --profile, --cwd");
     println!("                                  and the command");
     println!("        --gpu                     Use the wgpu GPU renderer (with --gui)");
     println!("        --single-instance         Ignored since local mode retired");
     println!("        --setup                   Open first-run setup (with --gui)");
+    println!("        --import-theme <file>     Import a Ghostty or .itermcolors theme into");
+    println!("                                  themes/ beside the config, then exit");
     println!();
     println!("Anything after `--`, `-e`, or `--command` is run as the child command,");
     println!("replacing the configured shell, e.g. `rusty_term -- htop`.");
@@ -183,10 +186,10 @@ fn apply_cli_overrides(
     warnings
 }
 
-/// The window's flags that `rusty-mux-gui` takes as rusty_term did.
+/// The window's flags that `wheelhouse` takes as rusty_term did.
 const MUX_GUI_FLAGS: &[&str] = &["--gpu", "--setup", "--config", "--profile", "--cwd"];
 
-/// `rusty-mux-gui`'s arguments for a `rusty_term --gui` launch, and a
+/// `wheelhouse`'s arguments for a `rusty_term --gui` launch, and a
 /// warning for each flag it has no use for or that lacks its value.
 /// `--cwd` or else `--starting-directory` becomes one `--cwd`, and of a
 /// repeated flag the first counts, as for rusty_term's own window. Unknown
@@ -265,7 +268,7 @@ fn runnable(path: &std::path::Path) -> bool {
     }
 }
 
-/// Runs `rusty-mux-gui` for a `--gui` launch: the copy beside this program
+/// Runs `wheelhouse` for a `--gui` launch: the copy beside this program
 /// if there is one, else the one on `PATH`. On Unix it replaces this
 /// process; on Windows this waits for it and exits as it does.
 fn mux_gui(args: &[String], command: Option<(String, Vec<String>)>) -> std::io::Result<()> {
@@ -274,9 +277,9 @@ fn mux_gui(args: &[String], command: Option<(String, Vec<String>)>) -> std::io::
         eprintln!("rusty_term: {warning}");
     }
     let name = if cfg!(windows) {
-        "rusty-mux-gui.exe"
+        "wheelhouse.exe"
     } else {
-        "rusty-mux-gui"
+        "wheelhouse"
     };
     let program = std::env::current_exe()
         .ok()
@@ -328,6 +331,23 @@ fn main() -> Result<(), std::io::Error> {
         return Ok(());
     }
 
+    // `--import-theme <file>`: convert a Ghostty or iTerm2 scheme into a theme
+    // file and exit, before any config load (C61 T2).
+    if let Some(src) = flag_value(args, "--import-theme") {
+        let Some(dir) = config::import_dir(args) else {
+            eprintln!("rusty_term: no config directory to import into");
+            std::process::exit(1);
+        };
+        match config::theme_import::import_file(std::path::Path::new(src), &dir) {
+            Ok(p) => println!("wrote {}", p.display()),
+            Err(e) => {
+                eprintln!("rusty_term: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     // `rusty_term ctl`: retired with the GUI's local mode (D159).
     if args.first().map(String::as_str) == Some("ctl") {
         retired_ctl();
@@ -339,7 +359,7 @@ fn main() -> Result<(), std::io::Error> {
     warn_unrecognized_flags(args);
 
     // `--gui`: the window is a rusty_mux client now (term ROADMAP question
-    // 1; handoff D146), so hand the launch to `rusty-mux-gui`, which starts
+    // 1; handoff D146), so hand the launch to `wheelhouse`, which starts
     // a server when none runs.
     if args.iter().any(|a| a == "--gui") {
         return mux_gui(args, command);
@@ -564,7 +584,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rt-runnable-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
-        let file = dir.join("rusty-mux-gui");
+        let file = dir.join("wheelhouse");
         std::fs::write(&file, b"").expect("write");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
         assert!(!runnable(&file));

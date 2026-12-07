@@ -146,6 +146,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
     .union(Features::KEYMAP)
+    .union(Features::API_HISTORY)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -283,6 +284,9 @@ struct BlockRt {
     live: Option<Live>,
     grid: Grid,
     parser: AnsiParser,
+    /// What serves clients that asked for output without Kitty pixels
+    /// (C53 S2b, D620).
+    lazy: rusty_term_core::kitty_lazy::LazyOutput,
     /// What the program reported with OSC 7501 and the agent's hooks
     /// with `terminal.report-status`.
     status: Status,
@@ -423,6 +427,7 @@ impl BlockRt {
             live: None,
             grid,
             parser,
+            lazy: Default::default(),
             status: Status::default(),
             seen: terminal::Seen::default(),
             foreground: None,
@@ -573,6 +578,8 @@ pub(crate) struct State {
     /// When each client last asked a window to show a session, within
     /// [`SHOW_PERIOD`] (C64).
     shows: HashMap<ClientId, Vec<Instant>>,
+    /// The recent API calls (C67).
+    calls: crate::calls::CallLog,
     /// The actions each client told the server (C44), in its order.
     actions: HashMap<ClientId, Vec<String>>,
     /// Each `TAKEOVER` client's tokens.
@@ -664,6 +671,7 @@ impl State {
             config.protected.path(file.clone());
         }
         let audit = open_audit(&config);
+        let calls = crate::calls::CallLog::new(config.controls.api_history);
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -677,6 +685,7 @@ impl State {
             forwards: Forwards::default(),
             reads: HashMap::new(),
             shows: HashMap::new(),
+            calls,
             actions: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
@@ -1343,6 +1352,42 @@ impl State {
         }
     }
 
+    /// Keeps `kind`'s call in the history ring (C67): its name, caller,
+    /// result and time, nothing of its body.
+    fn note_call(
+        &mut self,
+        client: ClientId,
+        kind: String,
+        began: Instant,
+        outcome: &Result<Outcome, Refusal>,
+    ) {
+        if crate::calls::is_noise(&kind) {
+            return;
+        }
+        let who = self
+            .mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_string());
+        let result = match outcome {
+            Ok(_) => "ok",
+            Err(Refusal { code: None, .. }) => "refused",
+            Err(Refusal {
+                code: Some(code), ..
+            }) => match code {
+                Code::NotFound => "not_found",
+                Code::MethodNotFound => "method_not_found",
+                Code::LimitReached => "limit_reached",
+            },
+        };
+        self.calls.push(crate::calls::Call {
+            at_ms: now_ms(),
+            who,
+            method: kind,
+            result,
+            micros: u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX),
+        });
+    }
+
     /// Applies one request. Returns input for the caller to write to a PTY
     /// after releasing the borrow.
     #[cfg(all(test, unix))]
@@ -1374,7 +1419,10 @@ impl State {
             this.flush();
             return None;
         }
+        let kind = crate::calls::kind_of(&message);
+        let began = Instant::now();
         let (req, outcome) = this.apply(shared, client, message, passed);
+        this.note_call(client, kind, began, &outcome);
         let write = match outcome {
             Ok(Outcome::Done(created)) => {
                 this.send(client, &Message::Done { req, created });
@@ -1690,6 +1738,11 @@ impl State {
                 req,
                 self.require(client, Features::IDENTITY, "whoami")
                     .and_then(|()| self.whoami(client, req)),
+            ),
+            M::ApiHistory { req } => (
+                req,
+                self.require(client, Features::API_HISTORY, "api-history")
+                    .and_then(|()| self.api_history(client, req)),
             ),
             M::Rename { req, target, name } => (
                 req,
@@ -3038,6 +3091,24 @@ impl State {
         reply("list", &messages)
     }
 
+    /// The recent API calls, to the server's own account only: other
+    /// callers' principals and timings are not theirs to read (C67).
+    fn api_history(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
+        let me = self
+            .mux
+            .client(client)
+            .ok_or(rusty_mux_core::Error::UnknownClient(client))?;
+        if !self
+            .account
+            .as_ref()
+            .is_some_and(|a| a.id() == me.principal().id())
+        {
+            return Err("api-history: only the server's own account may read it".into());
+        }
+        let text = self.calls.render();
+        reply("api-history", &[Message::Text { req, text }])
+    }
+
     /// The caller's own client entry.
     fn whoami(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
         let me = self
@@ -3932,6 +4003,10 @@ impl State {
         // A mode change, such as echo turned off before a password prompt,
         // goes ahead of the output printed after it.
         self.check_echo(block);
+        let attached = self.attached(block);
+        let (lazy, plain): (Vec<ClientId>, Vec<ClientId>) = attached
+            .into_iter()
+            .partition(|c| self.lazy_images.contains(c));
         let Some(rt) = self.blocks.get_mut(&block) else {
             return Vec::new();
         };
@@ -3939,7 +4014,15 @@ impl State {
             eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
             return Vec::new();
         }
-        rt.parser.advance(&mut rt.grid, data);
+        // A pixel-free client is sent the output with Kitty payloads cut out
+        // and what each command left in the store told after it.
+        let lazy_data = if LAZY_IMAGES_GRANTED {
+            rt.lazy
+                .feed(&mut rt.grid, &mut rt.parser, data, !lazy.is_empty())
+        } else {
+            rt.parser.advance(&mut rt.grid, data);
+            None
+        };
         rt.spill(block);
         rt.unsaved = true;
         let replies = rt.parser.take_responses();
@@ -3976,12 +4059,21 @@ impl State {
             block,
             data: data.to_vec(),
         });
-        let attached = self.attached(block);
-        match frame {
-            Ok(frame) => attached
-                .into_iter()
-                .for_each(|c| self.send_frame(c, frame.clone())),
-            Err(err) => eprintln!("rusty-mux-server: encoding output of block {block}: {err}"),
+        let lazy_frame = lazy_data
+            .map(|data| encode(&Message::Output { block, data }))
+            .transpose();
+        match (frame, lazy_frame) {
+            (Ok(frame), Ok(lazy_frame)) => {
+                let lazy_frame = lazy_frame.unwrap_or_else(|| frame.clone());
+                plain
+                    .into_iter()
+                    .for_each(|c| self.send_frame(c, frame.clone()));
+                lazy.into_iter()
+                    .for_each(|c| self.send_frame(c, lazy_frame.clone()));
+            }
+            (Err(err), _) | (_, Err(err)) => {
+                eprintln!("rusty-mux-server: encoding output of block {block}: {err}")
+            }
         }
         // After the output, so a holder has the bytes (an OSC 52 set before
         // the query) before it is asked.
@@ -4126,6 +4218,9 @@ impl State {
         // With C03 the checkpoint carries the screen only and the history
         // follows Ready, newest first.
         let lazy = images && self.lazy_images.contains(&client);
+        if lazy {
+            rt.lazy.attached(&rt.grid);
+        }
         let encoded = match (split, images) {
             (true, true) if lazy => rusty_term_core::checkpoint::encode_split_lazy(
                 &rt.grid,
