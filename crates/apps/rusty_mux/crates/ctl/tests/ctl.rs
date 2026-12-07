@@ -3852,3 +3852,85 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         })
         .collect()
 }
+
+/// `rusty-mux-ctl --socket S ARGS` with the layout library under `home`.
+#[cfg(target_os = "linux")]
+fn layout_ctl(socket: &Path, home: &Path, window: Option<&str>, args: &[&str]) -> Output {
+    let mut command = ctl_command(socket, args);
+    command.env("XDG_CONFIG_HOME", home);
+    if let Some(window) = window {
+        command.env("RUSTY_MUX_WINDOW", window);
+    }
+    command.output().expect("run rusty-mux-ctl")
+}
+
+#[cfg(target_os = "linux")]
+fn layout_ok(socket: &Path, home: &Path, window: Option<&str>, args: &[&str]) -> String {
+    let output = layout_ctl(socket, home, window, args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout(&output).trim().to_owned()
+}
+
+/// The shape of `window`'s layout, as `layout save` keeps it.
+#[cfg(target_os = "linux")]
+fn shape_of(socket: &Path, home: &Path, window: &str) -> String {
+    let saved = layout_ok(socket, home, Some(window), &["layout", "save", "probe"]);
+    layout_ok(socket, home, None, &["layout", "delete", "probe"]);
+    saved
+        .strip_prefix("probe ")
+        .expect("a name and a shape")
+        .to_owned()
+}
+
+/// A layout is saved from a window, listed, shown, built again in a new
+/// window with the same splits and shares, and deleted (C65).
+#[cfg(target_os = "linux")]
+#[test]
+fn named_layouts_are_saved_applied_and_deleted() {
+    let socket = start_server();
+    let home = config_home("layouts");
+    let first = block(&socket);
+    let window = ok(&socket, &["--json", "list"]);
+    let window = window
+        .lines()
+        .find_map(|l| l.split("\"window\":\"").nth(1))
+        .and_then(|l| l.split('"').next())
+        .expect("a window")
+        .to_owned();
+    ok(
+        &socket,
+        &["split-block", "--block", &first, "--side", "right"],
+    );
+    ok(
+        &socket,
+        &[
+            "resize-split",
+            "--block",
+            &first,
+            "--axis",
+            "cols",
+            "--percent",
+            "30",
+        ],
+    );
+    let saved = layout_ok(&socket, &home, Some(&window), &["layout", "save", "wide"]);
+    assert_eq!(saved, "wide cols30(_,_)");
+    assert_eq!(
+        layout_ok(&socket, &home, None, &["layout", "list"]),
+        "wide cols30(_,_)"
+    );
+    let diagram = layout_ok(&socket, &home, None, &["layout", "show", "wide"]);
+    assert!(diagram.contains('1') && diagram.contains('2'), "{diagram}");
+    // It outlives this process: a second run reads the same file.
+    let made = layout_ok(&socket, &home, None, &["layout", "apply", "wide"]);
+    assert_eq!(shape_of(&socket, &home, &made), "cols30(_,_)");
+    let gone = layout_ctl(&socket, &home, None, &["layout", "show", "nope"]);
+    assert_ne!(gone.status.code(), Some(0));
+    layout_ok(&socket, &home, None, &["layout", "delete", "wide"]);
+    assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
+}

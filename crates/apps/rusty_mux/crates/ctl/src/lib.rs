@@ -66,6 +66,7 @@ mod conn;
 mod export;
 mod hosts;
 mod hub;
+mod layouts;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
@@ -94,6 +95,7 @@ use rusty_uuid::Uuid;
 pub use crate::api::input_schema;
 use crate::cli::{
     AgentCommand, Api, Arg, Call, Command, ConfigCommand, Defaults, HookReport, Invocation,
+    LayoutCommand,
 };
 use crate::conn::Conn;
 use crate::target::Miss;
@@ -496,6 +498,14 @@ fn run_with(
                 Err((exit, reason)) => report(err, exit, &reason),
             };
         }
+        Command::Layout(
+            command @ (LayoutCommand::List | LayoutCommand::Show(_) | LayoutCommand::Delete(_)),
+        ) => {
+            return match layouts::offline(&command, env, invocation.json, out) {
+                Ok(()) => Exit::Ok,
+                Err((exit, reason)) => report(err, exit, &reason),
+            };
+        }
         Command::Token(command) => {
             return match token::run(&command, invocation.json, out) {
                 Ok(()) => Exit::Ok,
@@ -561,7 +571,8 @@ fn run_with(
         // through `stop` and `out`.
         Command::Bridge => return report(err, Exit::Usage, BRIDGE_ONLY),
         Command::Own => return report(err, Exit::Usage, OWN_ONLY),
-        Command::Calls(_)
+        Command::Layout(_)
+        | Command::Calls(_)
         | Command::Events { .. }
         | Command::Watch { .. }
         | Command::Wait(_)
@@ -572,6 +583,10 @@ fn run_with(
         | Command::Overview
         | Command::ArchiveExport(_)
         | Command::ServerStop => {}
+    }
+    // `layout save` with no --window means the window this runs in.
+    if let Command::Layout(LayoutCommand::Save { window, .. }) = &mut invocation.command {
+        *window = window.or(env.here.window);
     }
     // After the whole line has parsed and before anything connects.
     if let Command::Calls(calls) = &mut invocation.command
@@ -611,9 +626,10 @@ fn run_with(
     }
     let deadline = timeout(&invocation.command).and_then(|t| Instant::now().checked_add(t));
     let stop = deadline.map_or_else(|| stop.clone(), |d| stop.sooner(d));
+    let layouts = layouts::path(env).ok();
     let result = execute(
         &invocation,
-        socket,
+        (socket, layouts.as_deref()),
         env.here.session,
         &stop,
         tracker,
@@ -831,7 +847,7 @@ fn write_line(out: &mut dyn Write, line: &str) -> Exit {
 #[cfg(any(unix, windows))]
 fn execute(
     invocation: &Invocation,
-    socket: &Path,
+    (socket, layouts): (&Path, Option<&Path>),
     here: Option<Uuid>,
     stop: &Stop,
     tracker: Option<hosts::Tracker>,
@@ -863,6 +879,12 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::Layout(LayoutCommand::Save { name, window }) => {
+            session.layout_save(layouts_file(layouts)?, name, *window)
+        }
+        Command::Layout(LayoutCommand::Apply { name, session: id }) => {
+            session.layout_apply(layouts_file(layouts)?, name, *id)
+        }
         Command::ArchiveExport(id) => session.archive_export(id),
         Command::ServerStop => session.stop_server(),
         Command::Forward(forward) => {
@@ -893,6 +915,7 @@ fn execute(
         | Command::Config(_)
         | Command::Hosts(_)
         | Command::Sync(_)
+        | Command::Layout(_)
         | Command::Token(_)
         | Command::Pair(_)
         | Command::Ssh(_)
@@ -904,6 +927,11 @@ fn execute(
         | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
+}
+
+/// Where named layouts are kept, or why there is no place.
+fn layouts_file(file: Option<&Path>) -> Result<&Path, Failure> {
+    file.ok_or_else(|| Failure::Failed("layout: no config directory".into()))
 }
 
 /// First request number of a transfer: past the few the preparing calls use.
@@ -1499,7 +1527,7 @@ type OnEvent<'a> = dyn FnMut(Seen<'_>, &mut dyn Write) -> Result<(), Failure> + 
 #[cfg(not(any(unix, windows)))]
 fn execute(
     _: &Invocation,
-    _: &Path,
+    _: (&Path, Option<&Path>),
     _: Option<Uuid>,
     _: &Stop,
     _: Option<hosts::Tracker>,

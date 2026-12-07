@@ -44,6 +44,18 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
             "--dry-run",
         ],
     ),
+    (
+        "layout",
+        &[
+            "list",
+            "show",
+            "delete",
+            "save",
+            "apply",
+            "--window",
+            "--session",
+        ],
+    ),
     ("token", &["create", "rotate", "revoke", "--file"]),
     (
         "pair",
