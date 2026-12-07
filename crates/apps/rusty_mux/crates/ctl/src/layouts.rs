@@ -163,7 +163,7 @@ const NEEDED: Features = Features::INSPECT
     .union(Features::LAYOUT)
     .union(Features::LAYOUT_EDIT);
 /// What `layout apply` asks for: `close-window` takes a failed build back
-/// whole, and a server without it is still served (D580).
+/// whole, and a server without it is still served (D595).
 const WANTED: Features = NEEDED.union(Features::CLOSE_WINDOW);
 
 impl<S: std::io::Read + Write> Session<'_, S> {
@@ -221,13 +221,12 @@ impl<S: std::io::Read + Write> Session<'_, S> {
         let window = match built {
             Ok(window) => window,
             Err(failure) => {
-                let left = self.take_back(made, features);
-                return Err(match (left, failure) {
-                    (Some(left), Failure::Failed(why) | Failure::Missing(why)) => {
-                        Failure::Failed(format!("{why}; {left}"))
-                    }
-                    (_, failure) => failure,
-                });
+                // The original failure, as it was; what was taken back (or
+                // not) is said on its own line.
+                if let Some(left) = self.take_back(made, features) {
+                    eprintln!("rusty-mux-ctl: layout apply: {left}");
+                }
+                return Err(failure);
             }
         };
         self.line(&match self.json {
@@ -238,8 +237,8 @@ impl<S: std::io::Read + Write> Session<'_, S> {
     }
 
     /// Takes back what a failed apply made: the window with its blocks if
-    /// the server can close a window, otherwise the blocks, which leaves the
-    /// window empty. Says what is left over, if anything.
+    /// the server can close a window, otherwise the blocks. Says what is
+    /// left, and only what was confirmed.
     fn take_back(&mut self, made: Made, features: Features) -> Option<String> {
         let window = made.window?;
         if features.contains(Features::CLOSE_WINDOW) {
@@ -252,21 +251,21 @@ impl<S: std::io::Read + Write> Session<'_, S> {
                 })
                 .map_err(Failure::from)
                 .and_then(|()| self.reply(req, req, "close-window"));
-            return match closed {
-                Ok(_) => None,
-                Err(e) => Some(format!("window {window} was left behind: {}", why(&e))),
-            };
+            return leftover(
+                window,
+                Undone::Window(closed.map(drop).map_err(|e| why(&e))),
+            );
         }
-        let mut req = 1_000;
-        for block in made.blocks.into_iter().rev() {
-            req += 1;
-            if self.conn.send(&Message::CloseBlock { req, block }).is_ok() {
-                let _best_effort = self.reply(req, req, "close-block");
-            }
+        let mut unconfirmed = 0;
+        for (req, block) in (1_001..).zip(made.blocks.into_iter().rev()) {
+            let closed = self
+                .conn
+                .send(&Message::CloseBlock { req, block })
+                .map_err(Failure::from)
+                .and_then(|()| self.reply(req, req, "close-block"));
+            unconfirmed += usize::from(closed.is_err());
         }
-        Some(format!(
-            "window {window} was left empty, and this server cannot close a window"
-        ))
+        leftover(window, Undone::Blocks { unconfirmed })
     }
 
     /// A new window in `session` with `shape`'s panes, everything it makes
@@ -333,6 +332,33 @@ impl<S: std::io::Read + Write> Session<'_, S> {
             .or(self.here)
             .or_else(|| sessions.next().filter(|_| sessions.next().is_none()))
             .ok_or_else(|| Failure::Failed("layout apply: name a session with --session".into()))
+    }
+}
+
+/// What a failed apply's clean-up did.
+enum Undone {
+    /// `close-window`: the server's answer, or why there was none.
+    Window(Result<(), String>),
+    /// An older server: its blocks were closed, `unconfirmed` of them
+    /// without an answer; the window stays.
+    Blocks { unconfirmed: usize },
+}
+
+/// What is left of a failed apply's window, said only as far as it was
+/// confirmed; `None` when it is gone.
+fn leftover(window: Uuid, undone: Undone) -> Option<String> {
+    match undone {
+        Undone::Window(Ok(())) => None,
+        Undone::Window(Err(why)) => {
+            Some(format!("window {window} was not confirmed closed: {why}"))
+        }
+        Undone::Blocks { unconfirmed: 0 } => Some(format!(
+            "window {window} is empty: this server cannot close a window"
+        )),
+        Undone::Blocks { unconfirmed } => Some(format!(
+            "window {window} may still hold {unconfirmed} block(s) that were not confirmed \
+             closed: this server cannot close a window"
+        )),
     }
 }
 
@@ -425,5 +451,36 @@ mod tests {
         assert!(library.get("none").is_err());
         assert!(library.remove("none").is_err());
         assert!(library.remove("a-b_1").is_ok());
+    }
+
+    #[test]
+    fn a_closed_window_leaves_nothing_to_say() {
+        assert_eq!(leftover(Uuid::nil(), Undone::Window(Ok(()))), None);
+    }
+
+    #[test]
+    fn an_unconfirmed_window_close_is_not_called_a_close() {
+        let said = leftover(Uuid::nil(), Undone::Window(Err("disconnected".into()))).unwrap();
+        assert!(said.contains(&Uuid::nil().to_string()), "{said}");
+        assert!(
+            said.contains("not confirmed closed: disconnected"),
+            "{said}"
+        );
+        assert!(!said.contains("empty"), "{said}");
+    }
+
+    /// An old server whose block closes were not all answered: the window is
+    /// not claimed empty.
+    #[test]
+    fn unconfirmed_old_server_cleanup_does_not_claim_an_empty_window() {
+        let said = leftover(Uuid::nil(), Undone::Blocks { unconfirmed: 2 }).unwrap();
+        assert!(said.contains("may still hold 2 block(s)"), "{said}");
+        assert!(!said.contains("is empty"), "{said}");
+    }
+
+    #[test]
+    fn a_confirmed_old_server_cleanup_says_the_window_is_empty() {
+        let said = leftover(Uuid::nil(), Undone::Blocks { unconfirmed: 0 }).unwrap();
+        assert!(said.contains("is empty"), "{said}");
     }
 }

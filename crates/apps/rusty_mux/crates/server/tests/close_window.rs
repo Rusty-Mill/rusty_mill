@@ -1,4 +1,4 @@
-//! Closing a window (D580): `close-window` removes it and its blocks, and
+//! Closing a window (D595): `close-window` removes it and its blocks, and
 //! refuses, closing nothing, when a block in it is one the caller may not
 //! close.
 
