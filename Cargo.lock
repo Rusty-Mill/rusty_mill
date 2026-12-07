@@ -7124,6 +7124,7 @@ dependencies = [
 name = "orch-lens"
 version = "0.1.0"
 dependencies = [
+ "ai_env_manifest",
  "orch-cli",
  "orch-core",
  "orch-dispatch",
@@ -10988,6 +10989,7 @@ dependencies = [
 name = "rusty_orch"
 version = "0.1.0"
 dependencies = [
+ "ai_env_manifest",
  "orch-bbp",
  "orch-claude",
  "orch-cli",

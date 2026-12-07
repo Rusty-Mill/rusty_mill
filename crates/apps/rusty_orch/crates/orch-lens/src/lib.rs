@@ -55,6 +55,7 @@ pub mod frozen;
 pub mod hunt;
 pub mod intent;
 pub mod lesson;
+pub mod manifest;
 pub mod meter;
 pub mod policy;
 pub mod port;

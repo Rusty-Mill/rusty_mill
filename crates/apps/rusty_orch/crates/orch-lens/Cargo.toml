@@ -20,4 +20,6 @@ orch-cli = { workspace = true }
 # Claim and evidence types, ids and limits. A lib, so ADR-0003 allows it.
 rusty_bbp = { workspace = true }
 # Replies and config. Foundation crate, serde off, as in orch-cli.
+# `Manifest`: the same parser and check `aienv manifest check` runs (spec D56).
+ai_env_manifest = { path = "../../../ai_env_manager/crates/ai_env_manifest" }
 rusty_json = { path = "../../../../foundation/rusty_json", default-features = false, features = ["std"] }

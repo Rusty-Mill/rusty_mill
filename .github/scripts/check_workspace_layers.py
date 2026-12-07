@@ -20,6 +20,15 @@ LAYER_ORDER = ("foundation", "platform", "libs", "apps", "tools")
 # family. Nothing else is exempt, and no other app may depend on it by this rule.
 APP_SHELLS = frozenset({"wheelhouse"})
 
+# Named cross-family apps edges the owner approved one by one. Each is exact
+# (caller, target); nothing else widens. Ai Env Manager owns `ai_env_manifest`,
+# and orch runs its check at load so CI and runtime cannot disagree (Nano,
+# 2026-12-07, Ai Env Manager D56).
+APPROVED_APP_EDGES = frozenset({
+    ("orch-lens", "ai_env_manifest"),
+    ("rusty_orch", "ai_env_manifest"),
+})
+
 LIBS_THEMES = frozenset({"ai", "async", "homelab", "net", "protocol", "storage", "ui"})
 
 
@@ -100,7 +109,8 @@ def workspace_layer_violations(metadata: dict) -> list[str]:
         edge = f"{caller['name']} ({caller_layer}) -> {target['name']} ({target_layer})"
         if LAYER_ORDER.index(target_layer) > LAYER_ORDER.index(caller_layer):
             violations.append(f"upward dependency: {edge}")
-        if caller_layer == target_layer == "apps" and caller["name"] not in APP_SHELLS:
+        approved = (caller["name"], target["name"]) in APPROVED_APP_EDGES
+        if caller_layer == target_layer == "apps" and caller["name"] not in APP_SHELLS and not approved:
             root = metadata["workspace_root"]
             if package_family(caller, root) != package_family(target, root):
                 violations.append(f"cross-family apps dependency: {edge}")

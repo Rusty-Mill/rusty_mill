@@ -36,6 +36,7 @@ pub mod container;
 pub mod hunts;
 pub mod intent;
 pub mod lessons;
+pub mod manifest;
 pub mod probes;
 pub mod record;
 pub mod registry;
