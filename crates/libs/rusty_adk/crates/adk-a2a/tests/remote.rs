@@ -21,11 +21,11 @@ use rusty_a2a::error::Result as A2aResult;
 use rusty_a2a::server::{AgentExecutor, AgentServer, EventSink, RequestContext};
 use rusty_a2a::types::{AgentCard, AgentInterface, Artifact, Message, Part, TaskState};
 use rusty_stream::StreamExt;
-use tokio::net::TcpListener;
+use std::net::TcpListener;
 
 /// Serves any A2A executor on an ephemeral port; returns its base URL.
 async fn serve(executor: Arc<dyn AgentExecutor>, streaming: bool) -> String {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let card = AgentCard::new(
         "remote-agent",
@@ -35,8 +35,8 @@ async fn serve(executor: Arc<dyn AgentExecutor>, streaming: bool) -> String {
     )
     .with_streaming(streaming);
 
-    let router = AgentServer::new(card, executor).into_router();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let server = AgentServer::new(card, executor);
+    tokio::spawn(async move { server.serve_on(listener).await.unwrap() });
 
     for _ in 0..100 {
         if A2aClient::fetch_agent_card(&url).await.is_ok() {

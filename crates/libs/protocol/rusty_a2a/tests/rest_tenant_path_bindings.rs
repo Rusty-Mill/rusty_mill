@@ -23,7 +23,7 @@ impl AgentExecutor for EchoAgent {
 }
 
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -37,7 +37,7 @@ async fn spawn_test_server() -> String {
 
     let server = AgentServer::new(card, Arc::new(EchoAgent));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     base_url
@@ -351,8 +351,8 @@ async fn extended_agent_card_via_tenant_path() {
 #[tokio::test]
 async fn a_tenant_named_like_a_literal_route_segment_does_not_break_routing() {
     // `/tasks/tasks` is ambiguous between `GetTask(id="tasks")` (the
-    // top-level `/tasks/:id` route) and `ListTasks` under a tenant
-    // literally named "tasks" (`/:tenant/tasks`). `axum`'s router
+    // top-level `/tasks/{id}` route) and `ListTasks` under a tenant
+    // literally named "tasks" (`/{tenant}/tasks`). The router
     // resolves this deterministically in favor of the more specific
     // static-first-segment route, so this must behave as `GetTask`, not
     // silently 500 or panic at router construction.

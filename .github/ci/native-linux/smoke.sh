@@ -5,6 +5,9 @@ protoc --version
 git --version
 python3 --version
 gcc --version
+objdump --version | sed -n '1p'
+valgrind --version
+valgrind --tool=memcheck --error-exitcode=99 /bin/true
 pkg-config --exists xkbcommon wayland-client x11 xrandr xi alsa gtk+-3.0 webkit2gtk-4.1 dbus-1
 [[ -z "$(getcap /usr/bin/gnome-keyring-daemon)" ]]
 export HOME

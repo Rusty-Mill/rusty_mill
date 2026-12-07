@@ -19,6 +19,9 @@ use rusty_a2a::types::{
     TaskState,
 };
 
+#[path = "support/stub_http.rs"]
+mod stub_http;
+
 const EXTENDED_CARD_TOKEN: &str = "extended-card-secret";
 
 /// Accepts exactly one bearer token, for
@@ -77,7 +80,7 @@ impl AgentExecutor for TestAgent {
 }
 
 async fn spawn_test_server() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://{addr}");
 
@@ -107,7 +110,7 @@ async fn spawn_test_server() -> String {
         .with_extended_card(extended_card)
         .with_auth_verifier(Arc::new(ExtendedCardVerifier));
     tokio::spawn(async move {
-        axum::serve(listener, server.into_router()).await.unwrap();
+        server.serve_on(listener).await.unwrap();
     });
 
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -392,18 +395,16 @@ async fn rest_and_jsonrpc_clients_share_the_same_task_store() {
 /// answers `405` to anything that arrives as a `POST`.
 #[tokio::test]
 async fn subscribe_uses_the_spec_literal_get_binding() {
-    use axum::extract::Path;
-    use axum::http::StatusCode;
-    use axum::response::sse::{Event, Sse};
-    use axum::response::IntoResponse;
-    use axum::routing::get;
+    use rusty_axum::response::sse::{Event, Sse};
+    use rusty_axum::routing::get;
+    use rusty_axum::{IntoResponse, Path, Response, StatusCode};
 
-    async fn subscribe(Path(id_and_action): Path<String>) -> axum::response::Response {
+    async fn subscribe(Path(id_and_action): Path<String>) -> Response {
         if id_and_action.rsplit_once(':').map(|(_, a)| a) != Some("subscribe") {
             return StatusCode::NOT_FOUND.into_response();
         }
         // One terminal status event, then end of stream.
-        let event = Event::default().json_data(serde_json::json!({
+        let event = Event::default().json_data(&serde_json::json!({
             "statusUpdate": {
                 "taskId": "t-1",
                 "contextId": "c-1",
@@ -413,13 +414,10 @@ async fn subscribe_uses_the_spec_literal_get_binding() {
         Sse::new(futures_util::stream::once(async move { event })).into_response()
     }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    // `get(...)` alone: axum answers 405 Method Not Allowed to a POST on a
-    // route that declares no POST handler.
-    let router = axum::Router::new().route("/tasks/{id}", get(subscribe));
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // `get(...)` alone: the router answers 405 Method Not Allowed to a POST
+    // on a route that declares no POST handler.
+    let router = rusty_axum::Router::new().route("/tasks/{id}", get(subscribe));
+    let base_url = format!("http://{}", stub_http::serve(router));
 
     let client = RestClient::new(&base_url);
     let mut stream = client

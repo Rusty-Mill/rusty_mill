@@ -91,7 +91,7 @@ GitHub enqueue an attempt id, and the shadow attempt it starts carries the same 
 PR that re-enters the queue on the same head is a new pair. Drafts and PRs that never enter GitHub's queue are not copied.
 
 1. The bridge polls GitHub's merge queue (read-only API) and sees each enqueue event.
-2. **Provenance gate, before anything is pushed (a prerequisite, not yet implemented).** The
+2. **Provenance gate, before anything is pushed (implemented in PR #2110).** The
    runners execute PR code, so only a trusted PR may be copied: its head branch is in `rusty_mill` itself (not a fork) **and** its
    author is on the trusted list. The list (Nano, `dottiusmaximus`, his agents' GitHub Apps)
    lives in a file in the bridge user's home on Hive, never in the repository, so the PR
@@ -106,22 +106,14 @@ PR that re-enters the queue on the same head is a new pair. Drafts and PRs that 
 5. A pair counts toward the comparison only when both sides tested the same PR, head and
    base SHA. Mismatched pairs are counted and reported, not compared.
 
-**Pilot status: blocked on two prerequisites.** The rule above is a requirement, not a
-deployed gate, and the runbook cannot be executed as written until both land:
+**Pilot status: prerequisites merged (2026-12-06).** The provenance gate and queued-head binding
+are in the bridge ([PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110)) and the
+report accepts `excluded` records
+([PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133)). Neither is proven on Hive
+until the setup runbook's section E has run; fork and untrusted-author cases are covered by
+synthetic tests only.
 
-- [PR #2110](https://github.com/Rusty-Mill/rusty_mill/pull/2110), the bridge, is merged and
-  verifies same-repository and trusted-author against the exact queued head SHA, failing
-  closed on untrusted or unverifiable input, missing fields and API errors. Its open review
-  findings (publication destination confinement, recovery of an already-created shadow PR,
-  refreshing the mirrored `main` on its own) are part of that.
-- [PR #2133](https://github.com/Rusty-Mill/rusty_mill/pull/2133), the reporting follow-up, lets
-  `forgejo_pilot_compare.py` accept `excluded` records and keep their reasons. Until it lands,
-  the comparator still rejects these records.
-
-Until both are merged, no bridge is installed on Hive, no timer runs and no PR is enqueued.
-
-**Excluded and unverifiable entries (accounting pending the reporting change).** When the
-gate exists, an untrusted or unverifiable enqueue is never copied and never runs on Hive.
+**Excluded and unverifiable entries.** An untrusted or unverifiable enqueue is never copied and never runs on Hive.
 It still gets an attempt record (outcome `excluded`, with a
 reason: `fork`, `author`, or `unverifiable`) and stays in GitHub's attempts, so it counts
 against the 80% pairing coverage below, and the report lists exclusions by reason. If

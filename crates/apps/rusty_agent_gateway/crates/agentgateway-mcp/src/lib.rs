@@ -10,6 +10,7 @@
 //! `tools/list`, because a tool that is hidden from the catalogue but still
 //! callable is worse than one that was never hidden.
 
+pub mod call_log;
 mod federation;
 mod gate;
 mod glob;
