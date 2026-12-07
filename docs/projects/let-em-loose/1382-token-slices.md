@@ -64,7 +64,7 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
    one turns out to be needed, it is ask-first.
 
    **Call-log contract** (gateway `lelPolicy.callLog`, D365,
-   D366). orch reads these files with its own verifier (D102):
+   D366, D384). orch reads these files with its own verifier (D102):
    - **Layout.** `<callLog>/<jti>/<session>.jsonl` per MCP session, created at the session's first
      `tools/call`, mode 0600, never resumed; `<callLog>/<jti>/<session>.head` written when the session
      ends; `<callLog>/route.jsonl` for decisions no proven session owns. `jti` and session ids are
@@ -81,8 +81,13 @@ security-sensitive (tokens, keys, egress) and get independent review (CONTRIBUTI
      session file with no head file is unsealed.
    - **Reasons.** `ok` (allow); denials `no_session`, `not_permitted` (`mcpAuthorization`),
      `unknown_tool`, `rules`, `no_lens`, `stale_policy`, `lens`, `not_exposed`, `guardrail`, `identity`.
-     HTTP-layer refusals (`no_token`, `bad_token`, `revoked`, `revocation_unavailable`, `no_jti`,
-     `ext_authz`) go to `route.jsonl` in a follow-up PR.
+     Refusals made before MCP go to `route.jsonl` only, with `session` null, one line per `tools/call`
+     in a JSON-RPC body (at most 64 per batch): `no_token`, `bad_token`, `key_unavailable` (the
+     `jwtAuth` signing keys couldn't be fetched, 503) (identity fields null, as the token wasn't
+     verified), `revoked`, `revocation_unavailable`, `no_jti`, `ext_authz` (identity from the verified
+     token). Other requests (`tools/list`, a body that isn't JSON-RPC) aren't logged, and neither are
+     rate-limit refusals (429), bodies over a size limit (413, including `extAuthz.includeBody`) or
+     unreadable verified claims (500).
    - **Fail closed.** An untrustworthy directory or a broken `route.jsonl` stops startup. An allow line
      is flushed before the call is forwarded; a session whose file can't be written is refused from
      then on, and a route whose `route.jsonl` can't be written refuses every call until restart.

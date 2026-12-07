@@ -354,6 +354,7 @@ Precise contracts used by this guide:
 | D381 | #1354: orch-store has 14 tables and five static readers; a table with no source file stays absent when migrated | [default] 2026-12-05 (1354) |
 | D382 | #1354 slice 2: migrate and rollback refuse unknown files, rollback refuses the v1 `assignments.mmap`; `migration.json` contents | [default] 2026-12-05 (1354) |
 | D383 | #1354 slice 1: the legacy fold runs in `store migrate`'s preflight, checks every factory, renames the v1 file main-first; `Store::open` keeps the read-through until slice 3 | [default] 2026-12-05 (1354) |
+| D384 | #1382 slice 5: call-log reason `key_unavailable` for a jwtAuth key-service 503; rate-limit and body-limit refusals stay unlogged | [default] 2026-12-07 (1382) |
 
 ## D1. Lenses, not stages
 
@@ -3837,3 +3838,15 @@ Not in this PR: `lel-jail` still gives `InternetOnly` egress when `net` is absen
 **Tag.** [default] · remind-me: mem_e95f2b084acb4662a4d114f23e33f28a
 **Key.** lel:1354:legacy-fold
 **Source.** let-em-loose-expert, 2026-12-05; slice 1 work in progress, `crates/apps/rusty_orch/crates/orch-store/src/fold.rs` and `migrate.rs` (draft PR #2118). Plan §3.1 and §4. Builds on D333 point 2, D334 E2 and D379. Merging still waits on #1649 and #1112, and running it on real state on Q79.
+
+## D384. #1382 slice 5: call-log reason `key_unavailable`; rate-limit and body-limit refusals stay unlogged
+
+**Decision.** Amends D366 item 5 (PR #2130, Codex review at 285da4c9):
+1. **New reason `key_unavailable`.** `jwtAuth` answered 503 because the signing keys (JWKS) could not be obtained (`TokenError::Unavailable` in `agentgateway-auth` `authenticate`). Logged to `route.jsonl` only, identity fields null (the token wasn't verified), like the other pre-MCP refusals. The `jwt.authenticate` Err arm in `gateway.rs` `handle` maps by status first: 503 is `key_unavailable`; 401 with no `error` code is `no_token`; anything else is `bad_token`. D366's "`bad_token` (any other `jwtAuth` rejection)" no longer covers the 503.
+2. **Not logged.** The rate limiter's 429 (already in D366 item 5) and every body-limit 413 (`extAuthz.includeBody` and the other body caps). A 413 body is over the bound and isn't held; D366 logs only a bounded body that parses as a JSON-RPC `tools/call`, and a truncated prefix is never parsed. The 500 for verified claims that aren't valid JSON isn't logged either.
+3. **Contract doc.** `1382-token-slices.md` §2 item 5 **Reasons** adds `key_unavailable` to the pre-MCP list and names the unlogged refusals.
+**Why.** A key-service outage is the gateway's fault, not the caller's; logging it as `no_token` or `bad_token` would have the witness blame an agent for an outage. It mirrors `revocation_unavailable` for D249's 503. A 429 or 413 never reaches a tool and has no verified identity or parseable call. Logging them would let a flood or an oversized body drive `route.jsonl` writes, and a failed write there refuses every call on the route (D366 item 6). The witness accounts for forwarded calls, and every one is logged.
+**Rejected.** Logging the 503 as `bad_token` (D366's wording; hides an outage as a bad token). A generic `unavailable` shared with revocation (orch can't tell which service failed). Logging 429s with null identity (a flood fills the log, and a write failure takes the route down). Logging a 413 from the bytes read so far (a JSON prefix doesn't parse, and parsing a guess would log calls never made).
+**Tag.** [default] · remind-me: mem_faf2f9eb5ed14272b30a92dfaf72fc90
+**Key.** lel:1382:s5-call-log-key-unavailable
+**Source.** let-em-loose-expert, 2026-12-07, answering the #1382 slice 5 thread on Codex's PR #2130 review. D366, D365, D249; `agentgateway-auth/src/lib.rs` `authenticate`, `bearer`; `agentgateway/src/gateway.rs` `handle`; `agentgateway/src/call_log.rs` `refused`, `tools_called`.
