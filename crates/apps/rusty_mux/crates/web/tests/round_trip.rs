@@ -238,3 +238,22 @@ fn a_refused_attach_can_be_retried_with_a_new_request() {
         "an old answer does not refuse the retry"
     );
 }
+
+/// `tests/fixture.bin` is what `tests/wasm_smoke.mjs` pushes through the wasm
+/// build; this keeps it equal to what the server's encoder makes. Run with
+/// `REGEN=1` to rewrite it.
+#[test]
+fn the_wasm_fixture_is_current() {
+    let (grid, parser) = server_screen();
+    let b = BlockId::from_uuid(Uuid::from_bytes([7; 16]));
+    let bytes = frames(b, &grid, &parser, b"\x1b[3;1Hlive \x1b[4mline");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture.bin");
+    if std::env::var_os("REGEN").is_some() {
+        std::fs::write(path, &bytes).expect("write fixture");
+    }
+    assert_eq!(
+        std::fs::read(path).expect("fixture"),
+        bytes,
+        "run with REGEN=1"
+    );
+}

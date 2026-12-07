@@ -219,3 +219,14 @@ pub unsafe extern "C" fn mux_cells(view: *mut View) -> *const u32 {
 pub extern "C" fn mux_cell_words() -> usize {
     CELL_WORDS
 }
+
+/// Set the engine's clock to `ms` milliseconds on the page's clock (pass
+/// `performance.now()` before pushing bytes). wasm32 has no clock of its own
+/// (`rusty_term_core::time`); on other targets this does nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn mux_now(ms: f64) {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    rusty_term_core::time::set_now((ms.max(0.0) * 1e6) as u64);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let _ = ms;
+}

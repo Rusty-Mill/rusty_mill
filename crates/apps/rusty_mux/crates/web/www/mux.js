@@ -104,6 +104,7 @@ $("f").addEventListener("submit", (e) => {
     flush();
   };
   ws.onmessage = (m) => {
+    x.mux_now(performance.now()); // wasm32 has no clock of its own (D682)
     const bytes = new Uint8Array(m.data), p = put(bytes);
     const r = x.mux_push(view, p, bytes.length);
     x.mux_free(p, bytes.length);
