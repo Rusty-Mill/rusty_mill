@@ -63,6 +63,8 @@ pub(crate) enum Spot {
     NewWindow,
     /// The detached chip: its popover (D61).
     Detached,
+    /// The hosted tab's waiting-count chip: opens the tab (D53, D106).
+    Inbox,
     /// The client-local "let em loose" tab (D103).
     Hosted,
     Minimize,
@@ -82,6 +84,8 @@ pub(crate) struct Look {
     /// The hosted tab's label and whether it is the one shown (D103);
     /// `None`: no such tab.
     pub tab: Option<(&'static str, bool)>,
+    /// What waits on the hosted tab (its chip, D53, D106).
+    pub badge: Option<super::tab::Badge>,
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
     pub offline: bool,
@@ -228,6 +232,11 @@ pub(crate) fn paint(
     if !session.detached.is_empty() {
         let r = detached_chip(&mut p, look, font, session.detached.len(), right);
         spots.push((r, Spot::Detached));
+        right = r.x - CAPTION_SPACE * s;
+    }
+    if let Some(badge) = look.badge {
+        let r = inbox_chip(&mut p, look, font, &badge.label(), right);
+        spots.push((r, Spot::Inbox));
         right = r.x - CAPTION_SPACE * s;
     }
 
@@ -463,6 +472,42 @@ fn detached_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, right
     r
 }
 
+/// The hosted tab's waiting chip ending at `right` (D53, D106, D22 pattern):
+/// its count text on a raised rest, lit on hover.
+fn inbox_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, label: &str, right: f32) -> Rect {
+    let s = look.scale;
+    let c = &look.chrome;
+    let mid = HEIGHT * s / 2.0;
+    let text_w = font.width(label, Weight::Medium, SMALL_PX * s);
+    let w = (DETACHED_PAD * 2.0) * s + text_w;
+    let r = Rect {
+        x: right - w,
+        y: mid - DETACHED_H * s / 2.0,
+        w,
+        h: DETACHED_H * s,
+    };
+    let lit = look.hover == Some(Spot::Inbox) || look.pressed == Some(Spot::Inbox);
+    surface(
+        p,
+        look,
+        Spot::Inbox,
+        r,
+        Some(if lit { c.raised } else { c.base }),
+    );
+    p.border(r, CHIP_R * s, s.max(1.0).round(), c.line);
+    let base = mid + font.centre_drop(SMALL_PX * s);
+    p.text(
+        font,
+        label,
+        Weight::Medium,
+        SMALL_PX * s,
+        r.x + DETACHED_PAD * s,
+        base,
+        c.text,
+    );
+    r
+}
+
 /// "{n} clients attached", singular for one.
 fn clients_label(n: usize) -> String {
     match n {
@@ -658,6 +703,7 @@ mod tests {
             pressed: None,
             detached_open: false,
             tab: Some(("let em loose", false)),
+            badge: None,
             offline: false,
         }
     }
@@ -871,6 +917,7 @@ mod tests {
         let open = Look {
             detached_open: true,
             tab: Some(("let em loose", false)),
+            badge: None,
             ..look(1.0)
         };
         let open = paint(&with_detached(1), &[], &open, 1200, &mut f);
@@ -906,6 +953,7 @@ mod tests {
         let plain = paint(&sess, &[], &look(1.0), 1400, &mut f);
         let lit = Look {
             tab: Some(("let em loose", true)),
+            badge: None,
             ..look(1.0)
         };
         let open = paint(&sess, &[], &lit, 1400, &mut f);
@@ -926,6 +974,7 @@ mod tests {
         let mut f = font();
         let none = Look {
             tab: None,
+            badge: None,
             ..look(1.0)
         };
         let strip = paint(&session(3), &[], &none, 1400, &mut f);

@@ -18,6 +18,28 @@ pub enum TabKey {
     Down,
 }
 
+/// A count the tab shows in a chip in the strip while it has something
+/// waiting: "{count} {singular|plural} waiting". `None` from
+/// [`ExternalTab::badge`] draws no chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Badge {
+    pub count: usize,
+    pub singular: &'static str,
+    pub plural: &'static str,
+}
+
+impl Badge {
+    /// The chip's text.
+    pub fn label(&self) -> String {
+        let word = if self.count == 1 {
+            self.singular
+        } else {
+            self.plural
+        };
+        format!("{} {word} waiting", self.count)
+    }
+}
+
 /// Where a tab's worker thread sends its result: back to the tab's own
 /// window, as the `payload` of [`ExternalTab::event`].
 #[derive(Clone)]
@@ -41,6 +63,10 @@ impl Poster {
 pub trait ExternalTab {
     /// The strip label.
     fn title(&self) -> &'static str;
+    /// What waits on the tab, for the strip chip; `None`: nothing, no chip.
+    fn badge(&self) -> Option<Badge> {
+        None
+    }
     /// Whether the tab's page is the one shown.
     fn is_open(&self) -> bool;
     /// Show the page.

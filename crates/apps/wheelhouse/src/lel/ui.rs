@@ -11,7 +11,7 @@ use super::view::{Painted, paint};
 use rusty_term::gui::Chrome;
 use rusty_term::gui::Pixmap;
 use rusty_term::gui::UiText;
-use rusty_term::gui::{ExternalTab, Poster, TabKey};
+use rusty_term::gui::{Badge, ExternalTab, Poster, TabKey};
 
 /// The strip above the view and the view's inset from it and the sides (D47).
 const STRIP_H: f32 = 52.0;
@@ -37,6 +37,9 @@ pub(crate) struct LelUi {
     out: Option<Ask>,
     /// The last number given to an [`Ask`].
     seq: u64,
+    /// Decisions the last good read found waiting; kept after the tab is
+    /// closed, for the strip chip (D53, D106). Stale until the next read.
+    waiting: usize,
 }
 
 impl LelUi {
@@ -49,11 +52,17 @@ impl LelUi {
             scale: 1.0,
             out: None,
             seq: 0,
+            waiting: 0,
         })
     }
 
     pub(crate) fn is_open(&self) -> bool {
         self.tab.is_some()
+    }
+
+    /// Decisions the last good read found waiting.
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting
     }
 
     /// Show the tab and read the inbox; opening again keeps what it has
@@ -98,6 +107,9 @@ impl LelUi {
                         } else {
                             Err(&reply.body)
                         });
+                        if reply.ok {
+                            self.waiting = tab.list().items().len();
+                        }
                         None
                     }
                     Call::Act(_) => tab.acted(reply.ok, &reply.body),
@@ -184,6 +196,15 @@ impl LelHost {
 impl ExternalTab for LelHost {
     fn title(&self) -> &'static str {
         "let em loose"
+    }
+
+    fn badge(&self) -> Option<Badge> {
+        Some(Badge {
+            count: self.ui.waiting(),
+            singular: "decision",
+            plural: "decisions",
+        })
+        .filter(|b| b.count > 0)
     }
 
     fn is_open(&self) -> bool {
@@ -279,6 +300,34 @@ mod tests {
         assert_eq!(ui.open(), None, "already open: nothing more to ask");
         assert_eq!(ui.reply(ask.seq, ok(INBOX)), None);
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
+    }
+
+    #[test]
+    fn the_waiting_count_survives_closing_the_tab() {
+        let mut ui = LelUi::new().expect("font");
+        assert_eq!(ui.waiting(), 0);
+        let ask = ui.open().expect("read");
+        ui.reply(ask.seq, ok(INBOX));
+        assert_eq!(ui.waiting(), 3);
+        ui.close();
+        assert_eq!(ui.waiting(), 3, "the chip keeps the last read");
+        let again = ui.open().expect("read again");
+        ui.reply(again.seq, Reply::failed("board down"));
+        assert_eq!(ui.waiting(), 3, "a failed read leaves the count alone");
+    }
+
+    #[test]
+    fn the_chip_shows_only_with_something_waiting() {
+        let mut host = LelHost::new(None).expect("font");
+        assert_eq!(host.badge(), None);
+        host.ui.waiting = 1;
+        let badge = host.badge().expect("one waiting");
+        assert_eq!(badge.label(), "1 decision waiting");
+        host.ui.waiting = 3;
+        assert_eq!(
+            host.badge().map(|b| b.label()).as_deref(),
+            Some("3 decisions waiting")
+        );
     }
 
     #[test]

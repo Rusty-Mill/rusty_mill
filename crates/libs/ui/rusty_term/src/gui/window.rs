@@ -336,6 +336,7 @@ enum Hit {
     Hosted,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
+    Inbox,
     /// A control on an attached window's blocks: a zoom button, "Exit
     /// zoom" or a rail chip (gui-design D49).
     Block(blocks::Spot),
@@ -350,6 +351,7 @@ impl Hit {
             Hit::NewWindow => Spot::NewWindow,
             Hit::Hosted => Spot::Hosted,
             Hit::Detached => Spot::Detached,
+            Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
             Hit::Close => Spot::Close,
@@ -374,6 +376,7 @@ impl From<Spot> for Hit {
             Spot::NewWindow => Hit::NewWindow,
             Spot::Hosted => Hit::Hosted,
             Spot::Detached => Hit::Detached,
+            Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
             Spot::Close => Hit::Close,
@@ -1931,6 +1934,7 @@ impl WindowState<'_> {
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
             tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
+            badge: self.tab.as_deref().and_then(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2522,7 +2526,7 @@ impl WindowState<'_> {
                 self.tab_close();
                 self.source.new_window();
             }
-            Hit::Hosted => {
+            Hit::Hosted | Hit::Inbox => {
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
