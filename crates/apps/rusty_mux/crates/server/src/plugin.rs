@@ -1,0 +1,218 @@
+//! Block plugins (C66, `docs/projects/mux/C66-BLOCK-PLUGINS.md`): blocks of a
+//! type the owner configured, served by a separate process.
+//!
+//! The process runs on a thread of its own, because starting one and waiting
+//! on it blocks and the server's thread must not. The thread turns what the
+//! plugin does into [`Note`]s for a task on the server's thread, and the
+//! server's commands into frames. A command waits at most [`TICK`] to be
+//! sent.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
+
+use rusty_mux_block::{Event, Host, Limits};
+use rusty_tokio::sync::mpsc::UnboundedSender;
+
+/// How long the thread waits for the plugin before it looks for a command.
+const TICK: Duration = Duration::from_millis(20);
+
+/// A plugin the owner named: its type, and the program that serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDef {
+    /// The block type: lowercase ASCII letters, digits and `-`.
+    pub name: String,
+    /// An absolute path: the server never searches `PATH` for a plugin.
+    pub exec: PathBuf,
+}
+
+impl PluginDef {
+    /// `NAME=EXEC`, as `--plugin` gives it.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (name, exec) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("--plugin {spec}: expected NAME=ABSOLUTE_PATH"))?;
+        let ok = !name.is_empty()
+            && name.len() <= 32
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !ok {
+            return Err(format!(
+                "--plugin {spec}: a type is 1 to 32 lowercase letters, digits or `-`"
+            ));
+        }
+        let exec = PathBuf::from(exec);
+        if !exec.is_absolute() {
+            return Err(format!(
+                "--plugin {spec}: the program must be an absolute path"
+            ));
+        }
+        Ok(Self {
+            name: name.into(),
+            exec,
+        })
+    }
+}
+
+/// The plugins a server was started with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plugins(Vec<PluginDef>);
+
+impl Plugins {
+    /// A set of plugins; a type named twice is refused.
+    pub fn new(defs: Vec<PluginDef>) -> Result<Self, String> {
+        for (i, def) in defs.iter().enumerate() {
+            if defs[..i].iter().any(|d| d.name == def.name) {
+                return Err(format!("--plugin: type `{}` is named twice", def.name));
+            }
+        }
+        Ok(Self(defs))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<&PluginDef> {
+        self.0.iter().find(|d| d.name == name)
+    }
+}
+
+/// What the server tells a plugin.
+enum Cmd {
+    Input(Vec<u8>),
+    Resize(u16, u16),
+}
+
+/// What a plugin did, for the server's thread.
+#[derive(Debug)]
+pub(crate) enum Note {
+    /// VT bytes for the block's screen.
+    Draw(Vec<u8>),
+    /// The block ends.
+    Exit,
+    /// The plugin failed or broke the protocol: why. The block ends.
+    Failed(String),
+}
+
+/// A running plugin, as the server holds it. Dropping it hangs the plugin up.
+pub(crate) struct Running {
+    commands: Sender<Cmd>,
+}
+
+impl Running {
+    /// Starts `def` for a block of `cols` by `rows`, whose notes go to `notes`.
+    /// The plugin is not yet running when this returns: a failure to start
+    /// arrives as a [`Note::Failed`].
+    pub(crate) fn start(
+        def: &PluginDef,
+        cols: u16,
+        rows: u16,
+        owner: bool,
+        notes: UnboundedSender<Note>,
+    ) -> std::io::Result<Self> {
+        let (commands, inbox) = mpsc::channel();
+        let exec = def.exec.clone();
+        std::thread::Builder::new()
+            .name(format!("rusty-mux-plugin-{}", def.name))
+            .spawn(move || drive(exec, (cols, rows, owner), inbox, notes))?;
+        Ok(Self { commands })
+    }
+
+    /// Typing for the plugin. A plugin that has ended takes none.
+    pub(crate) fn input(&self, bytes: Vec<u8>) {
+        let _ = self.commands.send(Cmd::Input(bytes));
+    }
+
+    /// The block's size changed.
+    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.commands.send(Cmd::Resize(cols, rows));
+    }
+}
+
+/// The plugin's thread: start it, then pass frames until either side ends.
+fn drive(
+    exec: PathBuf,
+    (cols, rows, owner): (u16, u16, bool),
+    inbox: Receiver<Cmd>,
+    notes: UnboundedSender<Note>,
+) {
+    let mut host = match Host::start(&mut Command::new(exec), Limits::default()) {
+        Ok(host) => host,
+        Err(e) => {
+            let _ = notes.send(Note::Failed(e.to_string()));
+            return;
+        }
+    };
+    if let Err(e) = host.welcome(cols, rows, owner) {
+        let _ = notes.send(Note::Failed(e.to_string()));
+        return;
+    }
+    loop {
+        loop {
+            let sent = match inbox.try_recv() {
+                Ok(Cmd::Input(bytes)) => host.input(&bytes),
+                Ok(Cmd::Resize(c, r)) => host.resize(c, r),
+                Err(TryRecvError::Empty) => break,
+                // The block is gone: hang up.
+                Err(TryRecvError::Disconnected) => return host.close(),
+            };
+            if let Err(e) = sent {
+                let _ = notes.send(Note::Failed(e.to_string()));
+                return;
+            }
+        }
+        match host.poll(TICK) {
+            Ok(Some(Event::Draw(bytes))) => {
+                if notes.send(Note::Draw(bytes)).is_err() {
+                    return host.close();
+                }
+            }
+            Ok(Some(Event::Exit(_))) => {
+                let _ = notes.send(Note::Exit);
+                return host.close();
+            }
+            // Events are not carried yet (C66 slice 3).
+            Ok(Some(Event::Event { .. }) | None) => {}
+            Err(e) => {
+                let _ = notes.send(Note::Failed(e.to_string()));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spec_is_a_type_and_an_absolute_path() {
+        let def = PluginDef::parse("counter=/opt/p/counter").unwrap();
+        assert_eq!(def.name, "counter");
+        assert_eq!(def.exec, PathBuf::from("/opt/p/counter"));
+        for bad in [
+            "counter",
+            "=/opt/p",
+            "Counter=/opt/p",
+            "a b=/opt/p",
+            "counter=relative/path",
+            "counter=",
+        ] {
+            assert!(PluginDef::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_type_named_twice_is_refused() {
+        let a = PluginDef::parse("x=/a").unwrap();
+        let b = PluginDef::parse("x=/b").unwrap();
+        assert!(Plugins::new(vec![a.clone(), b]).is_err());
+        let ok = Plugins::new(vec![a.clone()]).unwrap();
+        assert_eq!(ok.find("x"), Some(&a));
+        assert_eq!(ok.find("y"), None);
+        assert!(Plugins::default().is_empty());
+    }
+}

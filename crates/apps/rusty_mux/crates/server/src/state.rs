@@ -24,6 +24,7 @@ use rusty_mux_proto::{
 };
 use rusty_mux_status::{Parts, Status};
 use rusty_term_core::{AnsiParser, Grid};
+use rusty_tokio::sync::mpsc::UnboundedReceiver;
 use rusty_tokio::sync::{Notify, oneshot};
 use rusty_tokio::task::JoinHandle;
 use rusty_uuid::Uuid;
@@ -41,6 +42,7 @@ use crate::keys;
 use crate::listing;
 use crate::outbox::Outbox;
 use crate::passed::{Fd, Passed};
+use crate::plugin::{self, Note};
 use crate::ports;
 use crate::process;
 use crate::pty::{self, Process, Pty};
@@ -77,6 +79,10 @@ const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX)
 /// it tells a restore to drop the block (the archive is not loaded at a
 /// start, D339).
 pub(crate) const REPLAY_PROGRAM: &str = "rusty-mux:archive-replay";
+
+/// What a plugin block's [`Started::program`] starts with, followed by its
+/// type (C66): never run, so a restored block stays read-only.
+pub(crate) const PLUGIN_PROGRAM: &str = "rusty-mux:plugin:";
 
 /// Events kept for clients that reconnect.
 const HISTORY: usize = 4096;
@@ -336,6 +342,10 @@ struct BlockRt {
     /// The archive record it replays (C84 slice 2): it never had a program,
     /// is not archived again and is not kept across a restart.
     replay: Option<String>,
+    /// The plugin serving it, for a block of a plugin's type (C66): the
+    /// block has no PTY, so `live` stays `None`. Dropping it hangs the
+    /// plugin up.
+    plugin: Option<plugin::Running>,
     /// When the block was last used: output, input, a call, a resize or an
     /// attach. Idle time is counted from here (C22).
     active: Instant,
@@ -446,6 +456,7 @@ impl BlockRt {
             exit: None,
             reaping: false,
             replay: None,
+            plugin: None,
             active: Instant::now(),
             parked: None,
         }
@@ -935,9 +946,13 @@ impl State {
 
     /// What this server offers: [`OFFERED`], and `DATAGRAM` with `--udp`.
     fn offered(&self) -> Features {
-        match self.datagrams {
+        let offered = match self.datagrams {
             Some(_) => OFFERED.union(Features::DATAGRAM),
             None => OFFERED,
+        };
+        match self.config.plugins.is_empty() {
+            true => offered,
+            false => offered.union(Features::BLOCK_PLUGINS),
         }
     }
 
@@ -2350,6 +2365,28 @@ impl State {
         if launch.own {
             self.require(client, Features::OWNERSHIP, "an owned launch")?;
         }
+        if let Some(ty) = &launch.block_type {
+            self.require(
+                client,
+                Features::BLOCK_PLUGINS,
+                "a launch of a plugin's type",
+            )?;
+            if self.config.plugins.find(ty).is_none() {
+                return Err(format!("bad_launch(type): no plugin serves the type `{ty}`").into());
+            }
+            if launch.program.is_some()
+                || launch.cwd.is_some()
+                || launch.env.is_some()
+                || launch.fds > 0
+                || launch.workspace_of.is_some()
+                || launch.input == InputMode::OwnerOnly
+            {
+                return Err(
+                    "bad_launch(type): a plugin's block takes no program, cwd, environment,                      descriptors, workspace or owner-only input"
+                        .into(),
+                );
+            }
+        }
         if launch.hold {
             self.require(client, Features::HOLD, "a held launch")?;
         }
@@ -3109,6 +3146,9 @@ impl State {
             .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
             .session();
         self.check_block_limit(client, session)?;
+        if let Some(ty) = &launch.block_type {
+            return self.create_plugin_block(shared, client, window, size, launch, ty, beside);
+        }
         let config = launched(&self.config, launch)?;
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
@@ -3576,6 +3616,73 @@ impl State {
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
+    /// A block of the plugin type `ty` (C66): no PTY and no program of the
+    /// client's naming. The plugin the owner configured draws its screen, and
+    /// starts on a thread of its own, so a slow start never holds the server;
+    /// a failure to start ends the block with the reason on its screen. Saved
+    /// and restored read-only, like a block whose program ended.
+    #[allow(clippy::too_many_arguments)]
+    fn create_plugin_block(
+        &mut self,
+        shared: &Shared,
+        client: ClientId,
+        window: WindowId,
+        size: Size,
+        launch: &Launch,
+        ty: &str,
+        beside: Option<(BlockId, Side)>,
+    ) -> Result<Outcome, Refusal> {
+        let def = self
+            .config
+            .plugins
+            .find(ty)
+            .ok_or_else(|| format!("bad_launch(type): no plugin serves the type `{ty}`"))?
+            .clone();
+        let block = BlockId::from_uuid(Uuid::new_v4());
+        let (notes, inbox) = rusty_tokio::sync::mpsc::unbounded_channel();
+        let running = plugin::Running::start(&def, size.cols(), size.rows(), launch.own, notes)
+            .map_err(|e| format!("starting the plugin `{ty}`: {e}"))?;
+        match beside {
+            None => self.mux.add_block(block, window, size)?,
+            Some((target, side)) => self.mux.split_block(block, target, side, size)?,
+        }
+        if launch.own {
+            in_step("own", self.mux.own(client, block, launch.input));
+        }
+        let mut grid = crate::checkpoint::grid(size);
+        grid.set_scrollback_max(self.config.controls.scrollback_lines());
+        let (grid, parser) = fresh_screen(grid, self.config.grapheme_clustering);
+        let started = Started {
+            shell: false,
+            read_only: true,
+            program: format!("{PLUGIN_PROGRAM}{ty}"),
+            args: Vec::new(),
+            cwd: String::new(),
+            workspace: listing::Workspace::default(),
+        };
+        let mut rt = BlockRt::read_only(grid, parser, started);
+        rt.hold = launch.hold;
+        rt.custom = launch.own;
+        rt.agent = launch.agent.clone();
+        rt.plugin = Some(running);
+        self.adopt(block, rt);
+        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, inbox));
+        Ok(Outcome::Done(Some(block.uuid())))
+    }
+
+    /// A plugin's block ended, by its own exit or a failure: a held block
+    /// stays, read-only, with its screen (C78); another is closed.
+    fn plugin_ended(&mut self, block: BlockId) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        if rt.plugin.take().is_none() {
+            return;
+        }
+        rt.unsaved = true;
+        self.exited(block, None);
+    }
+
     /// Where a block's program is, for `rusty-mux-ctl` run inside it.
     fn block_env(
         &self,
@@ -3611,6 +3718,10 @@ impl State {
             .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
         rt.touch();
+        if let Some(plugin) = &rt.plugin {
+            plugin.input(data);
+            return Ok(Outcome::Done(None));
+        }
         let live = rt.live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
@@ -3879,6 +3990,9 @@ impl State {
             .ok_or_else(|| format!("block {block} has no PTY"))?;
         // Wake first: a failed wake must leave every geometry unchanged.
         rt.rouse()?;
+        if let Some(plugin) = &rt.plugin {
+            plugin.resize(size.cols(), size.rows());
+        }
         // A read-only block's grid resizes alone.
         if let Some(live) = &rt.live {
             live.pty
@@ -4782,6 +4896,22 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
     shared.borrow_mut().exited(block, status);
 }
 
+/// Feeds a plugin's drawing to its block until it ends (C66).
+async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+    while let Some(note) = notes.recv().await {
+        match note {
+            Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
+            Note::Exit => break,
+            Note::Failed(why) => {
+                let line = format!("\r\n\x1b[31mplugin failed: {why}\x1b[0m\r\n");
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                break;
+            }
+        }
+    }
+    shared.borrow_mut().plugin_ended(block);
+}
+
 /// Feeds one read's output to the block and writes the terminal's replies
 /// to queries back. Whether to go on reading: not at the end of the output
 /// or after an error.
@@ -4866,6 +4996,7 @@ mod regression {
                     git_bases: Default::default(),
                     park_after: None,
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4900,6 +5031,7 @@ mod regression {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -5272,6 +5404,7 @@ mod regression {
                 grapheme_clustering: false,
                 config_file: None,
                 controls: Default::default(),
+                plugins: Default::default(),
             };
             let first = State::shared(config(), None);
             first.borrow_mut().restore(&first);
@@ -6017,6 +6150,7 @@ mod regression {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -6364,6 +6498,7 @@ mod regression {
                     git_bases: Default::default(),
                     park_after: None,
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

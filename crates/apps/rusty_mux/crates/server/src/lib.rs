@@ -54,6 +54,7 @@ mod outbox;
 mod park;
 #[cfg(any(target_os = "linux", windows))]
 mod passed;
+mod plugin;
 #[cfg(any(target_os = "linux", windows))]
 mod ports;
 mod process;
@@ -84,6 +85,7 @@ mod upload;
 mod ws;
 
 pub use gitbases::GitBases;
+pub use plugin::{PluginDef, Plugins};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::time::Duration;
@@ -143,6 +145,9 @@ pub struct Config {
     pub park_after: Option<std::time::Duration>,
     /// Production limits and the audit log (C23).
     pub controls: Controls,
+    /// The block types the owner configured, each served by a program of
+    /// its own (C66). Empty: every block is a terminal.
+    pub plugins: Plugins,
 }
 
 /// The Windows console host behind each block.

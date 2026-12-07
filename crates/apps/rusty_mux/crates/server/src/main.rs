@@ -25,6 +25,11 @@
 //! (C22): its screen is encoded and dropped from memory, and rebuilt on its
 //! next use.
 //!
+//! Each `--plugin NAME=PATH` (C66) serves blocks of type `NAME` with the program at the
+//! absolute `PATH`: `rusty-mux-ctl create-block --type NAME` starts one. The server runs
+//! only what is named here, never searches `PATH`, and does not sandbox the plugin; a
+//! server with none offers no plugin blocks. See `docs/projects/mux/C66-BLOCK-PLUGINS.md`.
+//!
 //! Each `--git-base DIR` names a directory whose repositories a workspace's own
 //! repository may borrow objects from through `objects/info/alternates`, which
 //! `terminal.workspace-touched-by` then reads (absolute alternates only, read
@@ -113,7 +118,7 @@ use rusty_tokio::{Builder, LocalOptions};
 
 const USAGE: &str =
     "usage: rusty-mux-server [--udp ADDR[:PORT|:LO-HI]] [--udp-idle SECS] [--udp-lifetime SECS]
-                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]...
+                        [--config FILE] [--state DIR | --no-state] [--idle-exit SECS] [--park-after SECS] [--git-base DIR]... [--plugin NAME=PATH]...
                         [--max-blocks N] [--max-blocks-per-principal N] [--max-sessions N]
                         [--max-sessions-per-principal N] [--input-rate BYTES] [--scrollback LINES]
                         [--no-audit] [<socket>]
@@ -147,6 +152,8 @@ struct Args {
     idle_exit: Option<Duration>,
     /// Each `--git-base`, as given.
     git_bases: Vec<PathBuf>,
+    /// Each `--plugin NAME=PATH` (C66).
+    plugins: Vec<rusty_mux_server::PluginDef>,
     /// The C23 limits and audit switch, as the flags set them.
     controls: Controls,
     /// `--park-after`: how long a block idles before it is parked; `None` is off.
@@ -279,6 +286,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut state = StateDir::Default;
     let mut idle_exit = None;
     let mut git_bases = Vec::new();
+    let mut plugins = Vec::new();
     let mut park_after = None;
     let mut controls = Controls::default();
     let mut limited = false;
@@ -338,6 +346,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some("--udp-idle") => idle = seconds("--udp-idle", &value("--udp-idle")?)?,
             Some("--park-after") => park_after = park_flag(&value("--park-after")?)?,
             Some("--git-base") => git_bases.push(PathBuf::from(value("--git-base")?)),
+            Some("--plugin") => {
+                plugins.push(rusty_mux_server::PluginDef::parse(&value("--plugin")?)?)
+            }
             Some(
                 flag @ ("--max-blocks"
                 | "--max-blocks-per-principal"
@@ -401,6 +412,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             mode: Mode::Shared(allow, tailnet, tls, pairing),
             idle_exit,
             git_bases,
+            plugins,
             park_after,
             controls,
         });
@@ -429,6 +441,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         (Some(map), runtime, None) => {
             if !git_bases.is_empty() {
                 return Err("the front door takes no --git-base".into());
+            }
+            if !plugins.is_empty() {
+                return Err("the front door takes no --plugin".into());
             }
             if limited {
                 return Err("the front door takes no limit flags or --no-audit".into());
@@ -467,6 +482,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
         mode,
         idle_exit,
         git_bases,
+        plugins,
         park_after,
         controls,
     })
@@ -608,6 +624,8 @@ fn run(args: Args, console_host: ConsoleHost) -> std::io::Result<()> {
         .or_else(|| rusty_mux_script::default_path(|name| std::env::var_os(name)));
     let mut config = default_config(console_host, config_file);
     config.git_bases = rusty_mux_server::GitBases::open(&args.git_bases)?;
+    config.plugins = rusty_mux_server::Plugins::new(args.plugins)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     config.park_after = args.park_after;
     config.controls = args.controls;
     config.state_dir = match args.state {
@@ -908,6 +926,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
     }
 }
 
@@ -925,6 +944,7 @@ fn default_config(console_host: ConsoleHost, config_file: Option<PathBuf>) -> Co
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
     }
 }
 
@@ -934,6 +954,15 @@ mod tests {
 
     fn parse_str(args: &[&str]) -> Result<Args, String> {
         parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn plugins_are_repeatable_absolute_and_not_for_the_front_door() {
+        let two = parse_str(&["--plugin", "a=/opt/a", "--plugin", "b=/opt/b", "s.sock"]).unwrap();
+        assert_eq!(two.plugins.len(), 2);
+        assert!(parse_str(&["--plugin", "a=rel", "s.sock"]).is_err());
+        assert!(parse_str(&["--plugin", "a", "s.sock"]).is_err());
+        assert!(parse_str(&["--login", "m", "--plugin", "a=/opt/a", "s.sock"]).is_err());
     }
 
     #[test]

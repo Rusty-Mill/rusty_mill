@@ -1,0 +1,261 @@
+//! Blocks of a plugin's type (C66): a program the owner configured draws the
+//! block, takes its typing, and ends with it. The plugins here are `/bin/sh`
+//! scripts that speak the control channel's frames with `printf`, so the
+//! test needs no second binary. Unix only.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use common::{Client, PATIENCE, shell, start_server_with, window_for};
+use rusty_mux_core::{BlockId, Size};
+use rusty_mux_proto::{Features, Launch, Message, Program};
+use rusty_mux_server::{Config, PluginDef, Plugins, serve_until};
+use rusty_tokio::io::UnixListener;
+use rusty_tokio::sync::oneshot;
+use rusty_tokio::{Builder, LocalOptions};
+
+const PLUGINS: Features = Features::CHECKPOINT_V6
+    .union(Features::LAUNCH)
+    .union(Features::BLOCK_PLUGINS);
+
+/// Hello (SDK 1, name `x`), then a Describe of type `x` with no methods.
+const ANNOUNCE: &str = "\\000\\000\\000\\013\\001\\001\\000\\000\\000\\001x\\000\\000\\000\\000\
+    \\000\\000\\000\\016\\002\\000\\000\\000\\001x\\000\\000\\000\\000\\000\\000\\000\\000";
+
+/// A plugin that announces itself, draws `hi` once its Welcome arrives, and
+/// draws `typed` once one byte of input has.
+fn script(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("rusty-mux-plugin-{}-{name}", std::process::id()));
+    let body = format!(
+        "#!/bin/sh\n\
+         printf '{ANNOUNCE}'\n\
+         head -c 10 >/dev/null\n\
+         printf '\\000\\000\\000\\003\\003hi'\n\
+         head -c 6 >/dev/null\n\
+         printf '\\000\\000\\000\\006\\003typed'\n\
+         cat >/dev/null\n"
+    );
+    std::fs::write(&path, body).expect("write the plugin");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+fn serving(exec: PathBuf) -> PathBuf {
+    start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec,
+        }])
+        .expect("plugins"),
+        ..shell()
+    })
+}
+
+fn create(client: &mut Client, window: rusty_mux_core::WindowId, launch: Launch) -> Vec<Message> {
+    let size = Size::new(80, 24).expect("size");
+    client.answer(|req| Message::CreateBlock {
+        req,
+        window,
+        size,
+        launch,
+    })
+}
+
+fn plugin_block(client: &mut Client) -> BlockId {
+    let window = window_for(client);
+    let launch = Launch {
+        block_type: Some("x".into()),
+        ..Launch::default()
+    };
+    match create(client, window, launch).as_slice() {
+        [
+            ..,
+            Message::Done {
+                created: Some(id), ..
+            },
+        ] => BlockId::from_uuid(*id),
+        other => panic!("not created: {other:?}"),
+    }
+}
+
+fn reason(answer: &[Message]) -> String {
+    match answer {
+        [Message::Failed { reason, .. }] => reason.clone(),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_plugin_draws_its_block_and_takes_typing() {
+    let socket = serving(script("draws"));
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    client.wait_for(block, "hi");
+    client.input(block, b"q");
+    client.wait_for(block, "typed");
+}
+
+#[test]
+fn a_plugin_that_cannot_start_ends_its_block_with_the_reason() {
+    let socket = serving(PathBuf::from("/nonexistent/plugin"));
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.wait_for(block, "plugin failed");
+}
+
+#[test]
+fn a_launch_of_a_type_is_checked() {
+    let socket = serving(script("checked"));
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    let window = window_for(&mut client);
+    let typed = |ty: &str| Launch {
+        block_type: Some(ty.into()),
+        ..Launch::default()
+    };
+
+    let unknown = reason(&create(&mut client, window, typed("nope")));
+    assert!(
+        unknown.contains("no plugin serves the type `nope`"),
+        "{unknown}"
+    );
+
+    let with_program = Launch {
+        program: Some(Program {
+            command: "/bin/sh".into(),
+            args: Vec::new(),
+        }),
+        ..typed("x")
+    };
+    let refused = reason(&create(&mut client, window, with_program));
+    assert!(refused.contains("takes no program"), "{refused}");
+
+    let with_cwd = Launch {
+        cwd: Some("/".into()),
+        ..typed("x")
+    };
+    assert!(reason(&create(&mut client, window, with_cwd)).contains("takes no program"));
+}
+
+#[test]
+fn the_feature_is_needed_and_is_offered_only_with_plugins() {
+    let socket = serving(script("feature"));
+    let plain = Features::CHECKPOINT_V6.union(Features::LAUNCH);
+    let mut old = Client::connect_with(&socket, plain, None);
+    let window = window_for(&mut old);
+    let launch = Launch {
+        block_type: Some("x".into()),
+        ..Launch::default()
+    };
+    let refused = reason(&create(&mut old, window, launch.clone()));
+    assert!(refused.contains("requires feature bits"), "{refused}");
+
+    // A server with no plugins never grants the bit, so asking is refused.
+    let bare = start_server_with(shell());
+    let mut client = Client::connect_with(&bare, PLUGINS, None);
+    let window = window_for(&mut client);
+    let refused = reason(&create(&mut client, window, launch));
+    assert!(refused.contains("requires feature bits"), "{refused}");
+}
+
+/// A server on `state` with `config`, stopped cleanly (saving) by `stop`.
+struct Server {
+    socket: PathBuf,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Server {
+    fn start(config: Config, name: &str) -> Self {
+        let socket = std::env::temp_dir().join(format!(
+            "rusty-mux-plugin-{}-{name}.sock",
+            std::process::id()
+        ));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let bind = socket.clone();
+        let thread = std::thread::spawn(move || {
+            let runtime = Builder::new_current_thread()
+                .build_local(&LocalOptions::default())
+                .expect("runtime");
+            runtime.block_on(async move {
+                let listener = UnixListener::bind(&bind).expect("bind");
+                ready_tx.send(()).expect("ready");
+                let stop = async {
+                    let _ = stopped.await;
+                };
+                serve_until(listener, config, None, stop)
+                    .await
+                    .expect("serve");
+            });
+        });
+        ready_rx.recv_timeout(PATIENCE).expect("server bound");
+        Self {
+            socket,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
+    fn stop(mut self) {
+        let _ = self.stop.take().expect("running").send(());
+        self.thread
+            .take()
+            .expect("running")
+            .join()
+            .expect("server thread");
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+#[test]
+fn a_plugins_block_comes_back_read_only_with_its_screen() {
+    let state = std::env::temp_dir().join(format!("rusty-mux-plugin-state-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&state);
+    let with_plugin = Config {
+        state_dir: Some(state.clone()),
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: script("restore"),
+        }])
+        .expect("plugins"),
+        ..shell()
+    };
+
+    let first = Server::start(with_plugin, "first");
+    let mut client = Client::connect_with(&first.socket, PLUGINS, None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.wait_for(block, "hi");
+    drop(client);
+    first.stop();
+
+    // The next server has no plugin configured: the block is not started again.
+    let second = Server::start(
+        Config {
+            state_dir: Some(state.clone()),
+            ..shell()
+        },
+        "second",
+    );
+    let mut client = Client::connect_with(&second.socket, PLUGINS, None);
+    client.request(|req| Message::Attach { req, block });
+    client.wait_ready(block);
+    assert!(client.text(block).contains("hi"), "{}", client.text(block));
+    client.request(|req| Message::AcquireLease { req, block });
+    let refused = reason(&client.answer(|req| Message::Input {
+        req,
+        block,
+        data: b"q".to_vec(),
+    }));
+    assert!(refused.contains("read-only"), "{refused}");
+    drop(client);
+    second.stop();
+    let _ = std::fs::remove_dir_all(&state);
+}

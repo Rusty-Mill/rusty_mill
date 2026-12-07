@@ -194,6 +194,7 @@ fn a_peer_tailscaled_cannot_name_is_closed_before_it_says_anything() {
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     };
