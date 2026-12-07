@@ -1717,14 +1717,21 @@ fn lel_policy_call_log_is_optional_and_linted() {
     let (unset, _) = call_log_of(LENS_ROUTE);
     assert_eq!(unset, None);
 
+    // `/srv/...` has no drive, so it is not absolute on Windows.
+    let root = if cfg!(windows) {
+        "C:/srv/lel"
+    } else {
+        "/srv/lel"
+    };
     let with = |path: &str| {
         LENS_ROUTE.replace(
             "dir: /srv/lel/policies",
-            &format!("dir: /srv/lel/policies\n                callLog: {path}"),
+            &format!("dir: {root}/policies\n                callLog: {path}"),
         )
     };
-    let (set, findings) = call_log_of(&with("/srv/lel/calls"));
-    assert_eq!(set.as_deref(), Some("/srv/lel/calls"));
+    let calls = format!("{root}/calls");
+    let (set, findings) = call_log_of(&with(&calls));
+    assert_eq!(set.as_deref(), Some(calls.as_str()));
     assert!(
         !findings.iter().any(|f| f.contains("callLog")),
         "{findings:?}"
@@ -1737,7 +1744,7 @@ fn lel_policy_call_log_is_optional_and_linted() {
             .any(|f| f.contains("callLog") && f.contains("absolute")),
         "{findings:?}"
     );
-    let (_, findings) = call_log_of(&with("/srv/lel/policies/calls"));
+    let (_, findings) = call_log_of(&with(&format!("{root}/policies/calls")));
     assert!(
         findings
             .iter()
