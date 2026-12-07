@@ -382,6 +382,10 @@ impl Features {
     /// starts the new run; the server starts nothing.
     pub const RERUN_REQUESTS: Self = Self::hi(3);
 
+    /// The server's recent API calls: [`Message::ApiHistory`] (C67, D570).
+    /// Bit 1 of the second word.
+    pub const API_HISTORY: Self = Self::hi(2);
+
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
     }
@@ -533,6 +537,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
     (Features::KEYMAP, "keymap change events"),
     (Features::RERUN_REQUESTS, "re-run requests"),
+    (Features::API_HISTORY, "recent API calls"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -913,6 +918,12 @@ pub enum Message {
     /// The caller's own client: answered with one [`Message::Entry`] for
     /// it, then [`Message::Done`]. Negotiated with [`Features::IDENTITY`].
     Whoami {
+        req: u64,
+    },
+    /// The server's recent API calls, one line each: when, who, which method,
+    /// the result and how long it took, never a body (C67). Answered with
+    /// [`Message::Text`]. Negotiated with [`Features::API_HISTORY`].
+    ApiHistory {
         req: u64,
     },
     /// Runs `method`, one of the methods of the block's type such as
@@ -1583,6 +1594,7 @@ mod ty {
     pub const UNZOOM: u8 = 0x14;
     pub const OPEN_DATAGRAM: u8 = 0x15;
     pub const WHOAMI: u8 = 0x16;
+    pub const API_HISTORY: u8 = 0x39;
     pub const SELECT_WINDOW: u8 = 0x17;
     pub const RELOAD_CONFIG: u8 = 0x18;
     pub const RESIZE_SPLIT: u8 = 0x19;
@@ -1723,6 +1735,10 @@ impl Message {
             M::Whoami { req } => {
                 out.varint(REQ, *req);
                 ty::WHOAMI
+            }
+            M::ApiHistory { req } => {
+                out.varint(REQ, *req);
+                ty::API_HISTORY
             }
             M::BlockCall {
                 req,
@@ -2220,6 +2236,9 @@ impl Message {
                 req: f.varint(REQ)?,
             },
             ty::WHOAMI => M::Whoami {
+                req: f.varint(REQ)?,
+            },
+            ty::API_HISTORY => M::ApiHistory {
                 req: f.varint(REQ)?,
             },
             ty::BLOCK_CALL => M::BlockCall {

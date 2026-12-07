@@ -147,6 +147,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::ARCHIVE_LABEL)
     .union(Features::CLIENT_ACTIONS)
     .union(Features::KEYMAP)
+    .union(Features::API_HISTORY)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -578,6 +579,8 @@ pub(crate) struct State {
     /// When each client last asked a window to show a session, within
     /// [`SHOW_PERIOD`] (C64).
     shows: HashMap<ClientId, Vec<Instant>>,
+    /// The recent API calls (C67).
+    calls: crate::calls::CallLog,
     /// The actions each client told the server (C44), in its order.
     actions: HashMap<ClientId, Vec<String>>,
     /// Each `TAKEOVER` client's tokens.
@@ -669,6 +672,7 @@ impl State {
             config.protected.path(file.clone());
         }
         let audit = open_audit(&config);
+        let calls = crate::calls::CallLog::new(config.controls.api_history);
         Rc::new(RefCell::new(Self {
             base: config.clone(),
             config,
@@ -682,6 +686,7 @@ impl State {
             forwards: Forwards::default(),
             reads: HashMap::new(),
             shows: HashMap::new(),
+            calls,
             actions: HashMap::new(),
             tokens: HashMap::new(),
             orphans: HashMap::new(),
@@ -1348,6 +1353,42 @@ impl State {
         }
     }
 
+    /// Keeps `kind`'s call in the history ring (C67): its name, caller,
+    /// result and time, nothing of its body.
+    fn note_call(
+        &mut self,
+        client: ClientId,
+        kind: String,
+        began: Instant,
+        outcome: &Result<Outcome, Refusal>,
+    ) {
+        if crate::calls::is_noise(&kind) {
+            return;
+        }
+        let who = self
+            .mux
+            .client(client)
+            .map_or_else(String::new, |c| c.principal().id().to_string());
+        let result = match outcome {
+            Ok(_) => "ok",
+            Err(Refusal { code: None, .. }) => "refused",
+            Err(Refusal {
+                code: Some(code), ..
+            }) => match code {
+                Code::NotFound => "not_found",
+                Code::MethodNotFound => "method_not_found",
+                Code::LimitReached => "limit_reached",
+            },
+        };
+        self.calls.push(crate::calls::Call {
+            at_ms: now_ms(),
+            who,
+            method: kind,
+            result,
+            micros: u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX),
+        });
+    }
+
     /// Applies one request. Returns input for the caller to write to a PTY
     /// after releasing the borrow.
     #[cfg(all(test, unix))]
@@ -1379,7 +1420,10 @@ impl State {
             this.flush();
             return None;
         }
+        let kind = crate::calls::kind_of(&message);
+        let began = Instant::now();
         let (req, outcome) = this.apply(shared, client, message, passed);
+        this.note_call(client, kind, began, &outcome);
         let write = match outcome {
             Ok(Outcome::Done(created)) => {
                 this.send(client, &Message::Done { req, created });
@@ -1692,6 +1736,11 @@ impl State {
                 req,
                 self.require(client, Features::IDENTITY, "whoami")
                     .and_then(|()| self.whoami(client, req)),
+            ),
+            M::ApiHistory { req } => (
+                req,
+                self.require(client, Features::API_HISTORY, "api-history")
+                    .and_then(|()| self.api_history(client, req)),
             ),
             M::Rename { req, target, name } => (
                 req,
@@ -3038,6 +3087,24 @@ impl State {
             .collect();
         messages.push(Message::Done { req, created: None });
         reply("list", &messages)
+    }
+
+    /// The recent API calls, to the server's own account only: other
+    /// callers' principals and timings are not theirs to read (C67).
+    fn api_history(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
+        let me = self
+            .mux
+            .client(client)
+            .ok_or(rusty_mux_core::Error::UnknownClient(client))?;
+        if !self
+            .account
+            .as_ref()
+            .is_some_and(|a| a.id() == me.principal().id())
+        {
+            return Err("api-history: only the server's own account may read it".into());
+        }
+        let text = self.calls.render();
+        reply("api-history", &[Message::Text { req, text }])
     }
 
     /// The caller's own client entry.

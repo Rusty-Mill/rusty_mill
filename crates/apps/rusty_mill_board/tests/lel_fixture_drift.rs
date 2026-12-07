@@ -9,7 +9,7 @@ use rusty_mill_board::board::{InboxCard, InboxItem};
 use rusty_mill_board::inbox::{Escalation, Reason};
 use serde_json::Value;
 
-const FIXTURE: &str = include_str!("../../../libs/ui/rusty_term/src/gui/testdata/lel_inbox.json");
+const FIXTURE: &str = include_str!("../../wheelhouse/src/lel/testdata/lel_inbox.json");
 
 /// Drops null members, since the fixture may leave out what the board sends as null.
 fn without_nulls(v: &Value) -> Value {

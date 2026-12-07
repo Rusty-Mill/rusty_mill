@@ -1,5 +1,8 @@
-//! LEL tab view model (card #1416, slice 1): the Mill Board decision inbox as
-//! display rows.
+//! The "let em loose" tab (card #1416; moved here from `rusty_term` by #1705):
+//! the Mill Board decision inbox as display rows, its controller, painting
+//! and board feed, hosted in the window through [`rusty_term::gui::ExternalTab`].
+//!
+//! This module is the view model: display rows.
 //!
 //! Pure parsing, no UI and no I/O. The input is the JSON `inbox_list` returns
 //! (an array of escalations, each with a `label` and its board `card`). The
@@ -7,6 +10,18 @@
 //! that crate parses `testdata/lel_inbox.json` with its own types.
 
 use rusty_json::Value;
+
+mod act;
+mod feed;
+mod inbox;
+mod map;
+mod spend;
+mod tab;
+mod ui;
+mod view;
+
+pub use feed::Board;
+pub use ui::LelHost;
 
 /// A decision-inbox row, one open escalation.
 #[derive(Debug, Clone, PartialEq, Eq)]

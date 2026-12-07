@@ -3,13 +3,14 @@
 //! intent panel, the claims map and the decision inbox, with the inbox rows a
 //! click can hit. Pure drawing: the data is [`Map`] and [`Tab`], the colours
 //! are the chrome's, and no new colour is introduced (D54).
+#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
-use super::chrome::Chrome;
-use super::lel_inbox::Item;
-use super::lel_map::{Map, MapClaim, Stage, StageState, Status};
-use super::lel_tab::Tab;
-use super::paint::{Pixmap, Rect, icons};
-use super::text::{UiText, Weight};
+use super::inbox::Item;
+use super::map::{Map, MapClaim, Stage, StageState, Status};
+use super::tab::Tab;
+use rusty_term::gui::Chrome;
+use rusty_term::gui::{Pixmap, Rect, icons};
+use rusty_term::gui::{UiText, Weight};
 
 /// The strip above the view and the ribbon under it, which stay.
 const STRIP_H: f32 = 52.0;
@@ -587,10 +588,10 @@ fn paint_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::chrome::Chrome;
+    use rusty_term::gui::Chrome;
 
     fn chrome() -> Chrome {
-        Chrome::from_theme(&crate::core::Theme::default())
+        Chrome::from_theme(&rusty_term::core::Theme::default())
     }
 
     const INBOX: &str = include_str!("testdata/lel_inbox.json");
@@ -644,7 +645,7 @@ mod tests {
             return;
         };
         let map = Map {
-            intent: crate::gui::lel_map::Intent {
+            intent: crate::lel::map::Intent {
                 brief: Some("Goal\nAlways\nNever".to_owned()),
                 version: 1,
             },
@@ -676,7 +677,7 @@ mod tests {
         let mut tab = tab();
         let n = tab.list().items().len();
         for _ in 0..n {
-            tab.key(crate::gui::lel_tab::Key::Down);
+            tab.key(crate::lel::tab::Key::Down);
         }
         let at = tab
             .list()

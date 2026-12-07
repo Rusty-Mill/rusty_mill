@@ -1168,7 +1168,8 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
     def test_rand_platform_commands_and_required_gate_are_preserved(self) -> None:
         job = self.workflow.split("  rusty-rand-platforms:\n", 1)[1].split("\n  # Every other Rust job", 1)[0]
         self.assertIn("os: ${{ fromJSON(needs.plan.outputs.rand_os) }}", job)
-        self.assertIn("run: cargo test -p rusty_rand", job)
+        self.assertIn("needs.plan.outputs.linux == 'true'", job)
+        self.assertNotIn("macos", job)
         for target in ("aarch64-unknown-linux-gnu", "riscv64gc-unknown-linux-gnu"):
             self.assertIn(f"run: cargo check -p rusty_rand --target {target} --all-targets", job)
         gate = self.workflow.split("  required-gate:\n", 1)[1]

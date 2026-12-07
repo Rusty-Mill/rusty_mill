@@ -146,11 +146,12 @@ class ReverseDependencyTests(unittest.TestCase):
             {
                 "rusty_term": ("crates/libs/ui/rusty_term", []),
                 "rusty_mill_board": ("crates/apps/rusty_mill_board", []),
+                "wheelhouse": ("crates/apps/wheelhouse", ["rusty_term"]),
                 "other": ("crates/other", []),
             }
         )
-        fixture = "crates/libs/ui/rusty_term/src/gui/testdata/lel_inbox.json"
-        self.assertEqual(affected_packages(md, [fixture]), ["rusty_mill_board", "rusty_term"])
+        fixture = "crates/apps/wheelhouse/src/lel/testdata/lel_inbox.json"
+        self.assertEqual(affected_packages(md, [fixture]), ["rusty_mill_board", "wheelhouse"])
 
     def test_dependents_are_transitive(self) -> None:
         md = metadata({"a": ("crates/a", []), "b": ("crates/b", ["a"]), "c": ("crates/c", ["b"])})
