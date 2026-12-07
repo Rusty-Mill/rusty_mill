@@ -3393,10 +3393,11 @@ impl State {
             .and_then(|b| b.owner()?.client())
             .filter(|o| self.has(*o, Features::RERUN_REQUESTS))
             .ok_or_else(|| Refusal::from(HOW.to_string()))?;
-        if self
+        // Gone (in its takeover grace) or too far behind: not told, so not Done.
+        if !self
             .clients
             .get(&owner)
-            .is_some_and(|out| out.queued() > INPUT_REPORT_LIMIT)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT)
         {
             return Err(
                 format!("owner_unreachable: block {block}'s owner can't be asked now").into(),
