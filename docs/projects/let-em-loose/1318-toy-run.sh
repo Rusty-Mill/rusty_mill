@@ -276,9 +276,17 @@ cat <<EOF
 === Done. Send Claude $OUT (rows, sessions.jsonl, builder-*.err, builders/*/acp.log, card/why/verify,
 handshake.txt, acp-version.txt, $LOG). Do not rerun without Nano's go.
 EOF
-if [ "$fail" = 0 ]; then
-  echo "LAUNCH PASS: both sessions persisted as ended by D188's rule, matching stdout; cgroups empty; slots free."
-else
+# D~lel:1412:toy-run-candidate-check: a launch can pass with every builder failed, so say how each ended.
+jq -r '"builder \(.n): \(.state), candidate \(.candidate // "none"), tokens \(.tokens_in)/\(.tokens_out)"' \
+  "$OUT/sessions.jsonl" 2>/dev/null || true
+stored=$(jq -s '[.[] | select(.candidate != null)] | length' "$OUT/sessions.jsonl" 2>/dev/null || echo 0)
+if [ "$fail" != 0 ]; then
   echo "LAUNCH FAIL: see the lines above. Nothing was retried."
   exit 1
 fi
+echo "LAUNCH PASS: both sessions persisted as ended by D188's rule, matching stdout; cgroups empty; slots free."
+if [ "$stored" = 0 ]; then
+  echo "BUILDER FAIL: no builder stored a candidate (see each acp.log). Nothing was retried."
+  exit 1
+fi
+echo "BUILDER PASS: $stored candidate(s) stored."
