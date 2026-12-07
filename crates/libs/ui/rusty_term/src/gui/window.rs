@@ -6906,7 +6906,15 @@ impl WindowState<'_> {
     fn confirm_answer(&mut self, answer: Answer) {
         match answer {
             Answer::Stay => {}
-            Answer::Cancel => self.confirm = None,
+            Answer::Cancel => {
+                if self
+                    .confirm
+                    .take()
+                    .is_some_and(|c| c.subject == Subject::Hosted)
+                {
+                    self.tab_send(TabKey::Pick(0));
+                }
+            }
             Answer::Pick(n) => {
                 if let Some(c) = self.confirm.take() {
                     self.confirm_pick(c.subject, n);
@@ -6920,6 +6928,7 @@ impl WindowState<'_> {
 
     fn confirm_pick(&mut self, subject: Subject, n: usize) {
         match subject {
+            Subject::Hosted => self.tab_send(TabKey::Pick(n)),
             Subject::Block(key) => self.source.act(Act::TakeOver(key)),
             Subject::Forward(key, target) => {
                 self.trust_forward(key, target.port);
@@ -7016,16 +7025,54 @@ impl WindowState<'_> {
         let mapped = match key {
             Key::Named(NamedKey::ArrowUp) => TabKey::Up,
             Key::Named(NamedKey::ArrowDown) => TabKey::Down,
+            Key::Character(c) if c.eq_ignore_ascii_case("a") => TabKey::Approve,
             _ => return,
         };
+        self.tab_send(mapped);
+    }
+
+    /// Give the tab `key`, then show or drop its confirm.
+    fn tab_send(&mut self, key: TabKey) {
         let Some(poster) = self.poster() else {
             return;
         };
         if let Some(tab) = &mut self.tab {
-            tab.key(mapped, &poster);
+            tab.key(key, &poster);
         }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
+        }
+    }
+
+    /// Show the confirm the tab wants (D58), under the strip at the right;
+    /// drop ours when it wants none. A confirm that is not the tab's is left.
+    fn tab_sync_confirm(&mut self) {
+        let want = self.tab.as_ref().and_then(|t| t.confirm());
+        let ours = self
+            .confirm
+            .as_ref()
+            .is_some_and(|c| c.subject == Subject::Hosted);
+        match want {
+            None if ours => self.confirm = None,
+            Some(c) if !ours && self.confirm.is_none() => {
+                let s = self.scale_factor as f32;
+                let width = self
+                    .window
+                    .as_ref()
+                    .map_or(f32::MAX, |w| w.inner_size().width as f32);
+                let top = self.chrome_h() as f32 + confirm::DROP * s;
+                self.confirm = Confirm::new(
+                    Subject::Hosted,
+                    (c.title, c.body),
+                    c.buttons,
+                    (c.lead, 0, confirm::WIDTH),
+                    width - 16.0 * s,
+                    top,
+                    s,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -7037,6 +7084,7 @@ impl WindowState<'_> {
         if let Some(tab) = &mut self.tab {
             tab.event(payload, &poster);
         }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
