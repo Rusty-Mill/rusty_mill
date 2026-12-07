@@ -227,10 +227,12 @@ binds:
                             BBP_TASK: "{{{{jwt.lel.task}}}}"
                             BBP_PRINCIPAL: "{{{{jwt.lel.lens}}}}"
                             BBP_CLAIM: "{{{{jwt.lel.claim}}}}"
+                            LEL_E2E_LAUNCHES: "{launches}"
 "#,
         jwks = yaml_path(&jwks),
         policies = yaml_path(policies),
         store = yaml_path(store),
+        launches = yaml_path(&launches(policies)),
         bbp = fixture(),
     );
     let config = Config::from_yaml(&yaml).expect("config should parse");
@@ -283,6 +285,17 @@ impl Harness {
     }
 }
 
+/// The file each session child appends a line to when it starts (the
+/// fixture's `LEL_E2E_LAUNCHES` hook); the catalogue base child doesn't.
+fn launches(policies: &Path) -> std::path::PathBuf {
+    policies.join("launches")
+}
+
+/// How many session children the gateway has started.
+fn session_children(policies: &Path) -> usize {
+    std::fs::read_to_string(launches(policies)).map_or(0, |s| s.lines().count())
+}
+
 /// A store with the task and two claims, a policy dir, and their temp dir.
 fn setup() -> (tempfile::TempDir, (u64, u64)) {
     setup_with(lens("critic", 1))
@@ -333,6 +346,7 @@ async fn a_critic_posts_evidence_on_its_claim_through_the_gateway() {
         .await
         .expect("call");
     assert!(!err && card.contains("critic"), "{card}");
+    assert_eq!(session_children(&dir.path().join("lenses")), 1);
 
     // Reads are task-wide; writes are pinned to the token's claim (O1 a).
     let (text, err) = h
@@ -386,6 +400,7 @@ async fn a_token_for_another_audience_reaches_nothing() {
     )
     .await;
     assert!(started.is_err(), "a wrong audience must be refused");
+    assert_eq!(session_children(&dir.path().join("lenses")), 0);
 }
 
 #[rusty_tokio::test]
@@ -415,17 +430,17 @@ async fn a_closed_task_refuses_the_session() {
     h.stop().await;
 }
 
-/// Refusals at the gateway's door: no `tools/list`, no child started.
+/// Refusals at the gateway's door: no `tools/list`, no session child started.
 async fn refused_at_the_door(bearer: &str) {
     let (dir, _) = setup();
-    let started = start(
-        &dir.path().join("store"),
-        &dir.path().join("lenses"),
-        AUDIENCE,
-        bearer,
-    )
-    .await;
+    let lenses = dir.path().join("lenses");
+    let started = start(&dir.path().join("store"), &lenses, AUDIENCE, bearer).await;
     assert!(started.is_err(), "the gateway must refuse this token");
+    assert_eq!(
+        session_children(&lenses),
+        0,
+        "a refused token starts no child"
+    );
 }
 
 #[rusty_tokio::test]
