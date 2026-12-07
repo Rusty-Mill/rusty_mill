@@ -376,11 +376,16 @@ fn a_partial_store_beside_tokens_is_still_refused() {
 }
 
 #[test]
-fn a_tokens_file_or_symlink_is_not_the_tokens_dir() {
+fn a_tokens_file_is_not_the_tokens_dir() {
     // A regular file by that name: refused as a store entry, not skipped.
     let r = Reader::new("tokens-file");
     std::fs::write(r.o.state.join(super::TOKENS_DIR), "").expect("file");
     assert!(sessions(&r.o).is_err(), "a file named tokens");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tokens_symlink_is_not_the_tokens_dir() {
     // A symlink to a directory: not followed, so not the tokens dir.
     let r = Reader::new("tokens-link");
     let elsewhere = r.root.join("elsewhere");
