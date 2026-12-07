@@ -134,14 +134,16 @@ fn a_refused_source_is_left_unfolded() {
         "v2 unchanged"
     );
 
-    // A stray v1 companion with no v1 main file is refused too.
+    // Stray v1 companions with no v1 main file are refused too. The v1
+    // store's own companions stay behind as strays, plus one more; which
+    // one `read_dir` names first is not fixed.
     fs::remove_file(src.join("future.mmap")).expect("rm");
-    fs::rename(&v1, src.join("elsewhere")).expect("move v1");
+    fs::remove_file(&v1).expect("drop the v1 main file");
     fs::write(src.join("assignments.mmap.blob"), b"stray").expect("stray");
-    fs::remove_file(src.join("elsewhere")).expect("rm");
     let refused = to_segments(&src, &root.join("seg2"));
     assert!(
-        matches!(&refused, Err(StoreError::MigrationRefused(why)) if why.contains("assignments.mmap.blob")),
+        matches!(&refused, Err(StoreError::MigrationRefused(why))
+            if why.contains("assignments.mmap.") && why.contains("not a table")),
         "{refused:?}"
     );
 }
