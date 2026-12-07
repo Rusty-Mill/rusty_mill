@@ -266,7 +266,7 @@ dialog::backdrop{background:rgb(14 16 19 / .45)}
 dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 dialog h2{margin:0;font-size:18px}
 #dlg .stv{margin:4px 0}
-#dlg .dhead{display:flex;align-items:baseline;gap:10px}
+#dlg .dhead{display:flex;align-items:baseline;gap:10px;position:sticky;top:-18px;z-index:2;margin:-18px -20px 0;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line2)}#dlg .dhead .x{margin-left:auto}
 #dlg .dhead .num{font-size:30px}
 #dlg .dhead .meta{margin:0}
 #dlg input:first-of-type{font-size:16px;font-weight:600}
@@ -618,7 +618,7 @@ function ticket(k){
     d.append(r);
   }
   d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
-  d.onclick=()=>show(k.id);
+  d.dataset.id=k.id;d.tabIndex=0;d.onclick=()=>show(k.id);
   return d;
 }
 
@@ -1101,6 +1101,7 @@ function show(id){
   btn("Dismiss",()=>$("dlg").close());
   f.ci.onkeydown=async e=>{if(e.key==="Enter"&&f.ci.value.trim()){e.preventDefault();if(await act("card_comment",{id,text:f.ci.value}))f.ci.value=""}};
   const form=el("form");form.method="dialog";const head=el("div",null,"dhead");if(k.number)head.append(el("span","#"+k.number,"num"));head.append(f.meta);
+  {const x=el("button","✕","x");x.type="button";x.setAttribute("aria-label","close card");x.onclick=()=>$("dlg").close();head.append(x)}
   const plan=el("div",null,"plan");plan.append(f.pr,el("span","Target","meta"),f.due);
   const links=el("div",null,"plan");links.append(el("span","Parent","meta"),f.up,el("span","Milestone","meta"),f.ms);
   const lists=el("div",null,"plan");lists.append(el("span","Waits on","meta"),f.dp,el("span","Related","meta"),f.rl,el("span","Superseded by","meta"),f.sb);
@@ -1236,7 +1237,21 @@ function conflict(theirs){
   t.onclick=()=>{dlg.base=theirs;setFields(theirs);f.banner.replaceChildren()};
   f.banner.replaceChildren(el("div","Someone else changed this card while you were editing. Your unsaved text is kept."),b," ",t);
 }
-$("dlg").onclose=()=>{dlg=null};
+/* UI convention (docs/ui-conventions.md): a click on the backdrop closes a dialog, unless it holds unsaved
+   work. Only a press that also began on the backdrop counts, so a text-selection drag that ends outside
+   does not close it. */
+function closeOnBackdrop(d,ok=()=>true){
+  let down=false;
+  const out=e=>{const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom};
+  d.addEventListener("mousedown",e=>{down=e.target===d&&out(e)});
+  d.addEventListener("click",e=>{const was=down;down=false;if(was&&e.target===d&&out(e)&&ok())d.close()});
+}
+closeOnBackdrop($("dlg"),()=>{
+  if(!dlg||(sameText(typed(),dlg.base)&&!dlg.f.ci.value))return true;
+  toast("Unsaved edits: Save, or press Dismiss to discard");return false});
+closeOnBackdrop($("settings"));
+// Focus goes back to the card that was open, wherever the board has redrawn it.
+$("dlg").onclose=()=>{const id=dlg?.id;dlg=null;if(id)document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.focus()};
 
 /* Read the cursor first, then the cards: anything committed in between is in the list
    AND comes back from the next poll (a harmless extra refresh); nothing can be skipped.
