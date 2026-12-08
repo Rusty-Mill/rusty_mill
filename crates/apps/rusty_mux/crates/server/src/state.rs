@@ -995,7 +995,9 @@ impl State {
         };
         match self.config.plugins.is_empty() {
             true => offered,
-            false => offered.union(Features::BLOCK_PLUGINS),
+            false => offered
+                .union(Features::BLOCK_PLUGINS)
+                .union(Features::PLUGIN_EVENTS),
         }
     }
 
@@ -3968,6 +3970,16 @@ impl State {
         })
     }
 
+    /// A plugin raised `name`: told to the clients that asked for plugin
+    /// events (C66).
+    fn plugin_event(&mut self, block: BlockId, name: String, value: String) {
+        in_step(
+            "plugin event",
+            self.mux.note_plugin_event(block, name, value),
+        );
+        self.flush();
+    }
+
     /// What a plugin described, for [`plugin::Running::describes`].
     fn plugin_methods(&mut self, block: BlockId, methods: Vec<String>) {
         if let Some(plugin) = self
@@ -4938,6 +4950,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         Event::ClipboardWritten { .. } | Event::StatusRemoved { .. } => {
             Features::MORE_PROGRAM_EVENTS
         }
+        Event::PluginEvent { .. } => Features::PLUGIN_EVENTS,
         Event::ActiveWindowChanged { .. } => Features::ACTIVE_WINDOW,
         Event::ConfigReloaded => Features::CONFIG_RELOAD,
         Event::WindowMoved { .. } => Features::LAYOUT_EDIT,
@@ -5313,6 +5326,19 @@ async fn plugin_pump(
                 break;
             }
             Note::Methods(methods) => shared.borrow_mut().plugin_methods(block, methods),
+            // Events are paid for from the same budget as drawing.
+            Note::Event { name, value }
+                if budget
+                    .take(&controls, Instant::now(), name.len() + value.len())
+                    .is_err() =>
+            {
+                drop((name, value));
+                let line = "\r\n\x1b[31mplugin failed: it raises events faster than the rate limit\x1b[0m\r\n";
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "rate-limit";
+                break;
+            }
+            Note::Event { name, value } => shared.borrow_mut().plugin_event(block, name, value),
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
             Note::Exit => {
                 how = "exit";

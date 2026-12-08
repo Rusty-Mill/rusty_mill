@@ -1883,7 +1883,8 @@ impl<S: io::Read + Write> Session<'_, S> {
             .union(Features::FOCUS)
             .union(Features::FLOATS)
             .union(Features::TAILSCALE_STATUS)
-            .union(Features::KEYMAP);
+            .union(Features::KEYMAP)
+            .union(Features::PLUGIN_EVENTS);
         let (features, start) = self.hello(wanted, after)?;
         if let Some((kind, _)) = needs.iter().find(|(_, need)| !features.contains(*need)) {
             return Err(Failure::Failed(format!(

@@ -215,6 +215,14 @@ pub enum Event {
         block: BlockId,
         id: String,
     },
+    /// A block plugin raised one of the events it described (C66): `name`
+    /// is the event's name and `value` its text, which the server has cut
+    /// to a bounded length and cleaned of control characters.
+    PluginEvent {
+        block: BlockId,
+        name: String,
+        value: String,
+    },
 }
 
 /// Which selection a program wrote with OSC 52.
