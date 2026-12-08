@@ -131,6 +131,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// XML 1.0 `Char`: tab, newline, return, and the printable ranges.
+fn xml_char(c: u32) -> bool {
+    matches!(c, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+}
+
 /// Text with its built-in character references decoded (`&amp; &lt; &gt;
 /// &quot; &apos;`, `&#N;`, `&#xH;`). Any other `&` is refused: a name would
 /// mean something we do not know.
@@ -154,7 +159,8 @@ fn decode(s: &str) -> Result<String, String> {
                     Some(h) => u32::from_str_radix(h, 16).ok(),
                     None => n.strip_prefix('#').and_then(|d| d.parse().ok()),
                 };
-                code.and_then(char::from_u32)
+                code.filter(|c| xml_char(*c))
+                    .and_then(char::from_u32)
                     .ok_or_else(|| format!("the reference `&{n};` is not supported"))?
             }
         };
@@ -403,7 +409,18 @@ mod entity_tests {
             decode("a&amp;b&lt;&#65;&#x42;&apos;&quot;").as_deref(),
             Ok("a&b<AB'\"")
         );
-        for bad in ["&nbsp;", "a & b", "&#xZZ;", "&#1114112;", "&amp"] {
+        for bad in [
+            "&nbsp;",
+            "a & b",
+            "&#xZZ;",
+            "&#1114112;",
+            "&amp",
+            "&#0;",
+            "&#x1;",
+            "&#xD800;",
+            "&#xFFFE;",
+            "&#xB;",
+        ] {
             assert!(decode(bad).is_err(), "{bad}");
         }
     }
