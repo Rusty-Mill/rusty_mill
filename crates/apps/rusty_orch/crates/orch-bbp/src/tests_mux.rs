@@ -340,27 +340,39 @@ fn a_launch_key_is_a_field_only_when_set() {
 }
 
 #[test]
-fn find_key_tells_none_live_and_ended_apart() {
-    let list = |state: &str| {
-        vec![
-            r#"{"kind":"block","block":"B1","state":"running"}"#.to_owned(),
-            format!(r#"{{"kind":"block","block":"B2","state":"{state}"}}"#),
-            r#"{"kind":"launch-key","launch-key":"B2","key":"7:1:1"}"#.to_owned(),
-        ]
-    };
+fn find_key_tells_none_live_and_ended_apart_and_never_guesses() {
+    let line = |s: &str| vec![s.to_owned()];
     assert_eq!(
-        mux::find_key(&list("running"), "7:2:1"),
+        mux::find_key(&line(r#"{"key":"k","block":null,"state":null}"#)),
         Ok(mux::Keyed::None)
     );
     assert_eq!(
-        mux::find_key(&list("running"), "7:1:1"),
+        mux::find_key(&line(r#"{"key":"k","block":"B2","state":"running"}"#)),
         Ok(mux::Keyed::Live("B2".into()))
     );
     assert_eq!(
-        mux::find_key(&list("exited"), "7:1:1"),
+        mux::find_key(&line(r#"{"key":"k","block":"B2","state":"exited"}"#)),
         Ok(mux::Keyed::Ended("B2".into()))
     );
-    // A key with no block entry is an error, never "none".
-    let orphan = [r#"{"kind":"launch-key","launch-key":"B9","key":"k"}"#.to_owned()];
-    assert!(mux::find_key(&orphan, "k").is_err());
+    for bad in [
+        "",
+        "not json",
+        r#"{"key":"k"}"#,
+        r#"{"block":"B2","state":"?"}"#,
+    ] {
+        assert!(mux::find_key(&line(bad)).is_err(), "{bad:?}");
+    }
+    assert!(mux::find_key(&[]).is_err());
+}
+
+#[test]
+fn a_ctl_that_fails_leaves_the_lookup_unknown_not_none() {
+    // An older mux: `launch-key` exits non-zero, so the answer is an error.
+    // (`false` stands in for it: a script written here could race a fork.)
+    let ctl = Ctl {
+        bin: PathBuf::from("/bin/false"),
+        socket: None,
+    };
+    let err = ctl.lookup("7:1:1").expect_err("unknown");
+    assert!(err.to_string().contains("launch-key"), "{err}");
 }

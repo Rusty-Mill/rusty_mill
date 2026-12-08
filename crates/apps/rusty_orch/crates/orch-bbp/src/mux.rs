@@ -92,12 +92,13 @@ impl Ctl {
         Ok(stdout.lines().map(str::to_owned).collect())
     }
 
-    /// Whether a block carries `key` (D691), from one `list`.
+    /// Whether a block carries `key` (D691), by `rusty-mux-ctl launch-key`.
     ///
     /// # Errors
-    /// When the call fails, so the mux is unreachable, not empty.
+    /// When the call fails: the mux is unreachable, or too old to offer
+    /// launch keys, and its answer is unknown, not "none".
     pub fn lookup(&self, key: &str) -> Result<Keyed, MuxError> {
-        find_key(&self.call(&["list"])?, key)
+        find_key(&self.call(&["launch-key", key])?)
     }
 
     /// The window named `window` in the first session named `session`,
@@ -129,39 +130,27 @@ pub enum Keyed {
     Ended(String),
 }
 
-/// The block `key` names in `list --json` lines, and whether it exited.
+/// What `launch-key --json` printed for a key: one object with `block` and
+/// `state`, both null when no block carries the key. A line that is not that
+/// is an error, never "none": only the ctl's own answer proves absence.
 ///
 /// # Errors
-/// When a line is not a JSON object, or the key's block has no entry.
-pub fn find_key(lines: &[String], key: &str) -> Result<Keyed, MuxError> {
-    let entries: Vec<Value> = lines
+/// When there is no such line.
+pub fn find_key(lines: &[String]) -> Result<Keyed, MuxError> {
+    let line = lines
         .iter()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| Value::parse(l).map_err(|e| MuxError::Ctl(format!("list: {e}"))))
-        .collect::<Result<_, _>>()?;
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    let Some(block) = entries
-        .iter()
-        .find(|e| {
-            text(e, "kind").as_deref() == Some("launch-key")
-                && text(e, "key").as_deref() == Some(key)
-        })
-        .and_then(|e| text(e, "launch-key"))
-    else {
-        return Ok(Keyed::None);
-    };
-    let state = entries
-        .iter()
-        .find(|e| {
-            text(e, "kind").as_deref() == Some("block")
-                && text(e, "block").as_deref() == Some(block.as_str())
-        })
-        .map(|e| text(e, "state"))
-        .ok_or_else(|| MuxError::Ctl(format!("block {block} has a key but no entry")))?;
-    Ok(match state.as_deref() {
-        Some("exited") => Keyed::Ended(block),
-        _ => Keyed::Live(block),
-    })
+        .find(|l| !l.trim().is_empty())
+        .ok_or_else(|| MuxError::Ctl("launch-key printed nothing".into()))?;
+    let v = Value::parse(line).map_err(|e| MuxError::Ctl(format!("launch-key: {e}")))?;
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    match (text("block"), text("state").as_deref()) {
+        (None, _) if v.get("block").is_some_and(Value::is_null) => Ok(Keyed::None),
+        (Some(block), Some("exited")) => Ok(Keyed::Ended(block)),
+        (Some(block), Some("running")) => Ok(Keyed::Live(block)),
+        _ => Err(MuxError::Ctl(format!(
+            "launch-key: unexpected answer {line}"
+        ))),
+    }
 }
 
 /// What `list` holds of a session and window by name.
