@@ -365,3 +365,110 @@ fn entries_that_are_not_utf8_count_toward_the_scan_cap() {
     let f = findings(&root, JTI);
     assert!(f[0].text.contains("too many entries"), "{}", f[0].text);
 }
+
+fn log_root(name: &str) -> PathBuf {
+    let root = temp(name);
+    let (bytes, count, head) = chain(&[("deny", "x", "rules")]);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
+    root
+}
+
+#[test]
+fn without_call_log_nothing_is_revoked_read_or_posted() {
+    let root = log_root("optout");
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let revoked = std::cell::Cell::new(false);
+    for (dir, jti) in [(None, Some(JTI)), (Some(root.as_path()), None)] {
+        let notes = after_session(
+            dir,
+            jti,
+            true,
+            || {
+                revoked.set(true);
+                Ok(())
+            },
+            &target(&bbp, &root),
+        );
+        assert!(notes.is_empty());
+    }
+    assert!(!revoked.get());
+    assert!(!root.join("argv").exists());
+}
+
+#[test]
+fn the_token_is_revoked_before_anything_is_posted() {
+    let root = log_root("order");
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let argv = root.join("argv");
+    let seen = std::cell::RefCell::new(None);
+    let notes = after_session(
+        Some(&root),
+        Some(JTI),
+        true,
+        || {
+            *seen.borrow_mut() = Some(argv.exists());
+            Ok(())
+        },
+        &target(&bbp, &root),
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(*seen.borrow(), Some(false), "revoked before the first post");
+    assert_eq!(fs::read_to_string(&argv).expect("argv").lines().count(), 2);
+}
+
+#[test]
+fn an_unconfirmed_teardown_revokes_but_reads_and_posts_nothing() {
+    let root = log_root("live");
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let revoked = std::cell::Cell::new(false);
+    let notes = after_session(
+        Some(&root),
+        Some(JTI),
+        false,
+        || {
+            revoked.set(true);
+            Ok(())
+        },
+        &target(&bbp, &root),
+    );
+    assert!(revoked.get());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("teardown was not confirmed"));
+    assert!(!root.join("argv").exists());
+}
+
+#[test]
+fn a_failing_bbp_yields_notes_and_never_panics_or_errors() {
+    let root = log_root("fail");
+    let bin = root.join("bbp");
+    fs::write(&bin, "#!/bin/sh\necho boom >&2\nexit 3\n").expect("script");
+    let mut p = fs::metadata(&bin).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o755);
+    fs::set_permissions(&bin, p).expect("chmod");
+    let notes = after_session(
+        Some(&root),
+        Some(JTI),
+        true,
+        || Ok(()),
+        &target(&bin, &root),
+    );
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes.iter().all(|n| n.contains("boom")));
+}
+
+#[test]
+fn a_failed_revocation_skips_every_log_read_and_post() {
+    let root = log_root("norevoke");
+    let bbp = fake_bbp(&root, "{\"Posted\":1}");
+    let notes = after_session(
+        Some(&root),
+        Some(JTI),
+        true,
+        || Err("list not writable".to_owned()),
+        &target(&bbp, &root),
+    );
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("token was not revoked: list not writable"));
+    assert!(!root.join("argv").exists());
+}

@@ -100,6 +100,8 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// The block a launch key is on, and whether it exited (D691).
+    LaunchKey(String),
     /// One archived run as a remind-me capture, one JSON line (C84,
     /// rusty_term D510).
     ArchiveExport(String),
@@ -471,6 +473,12 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "supervise" => Ok(Command::Supervise(rest.to_vec())),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "launch-key" => match rest {
+            [key] if rusty_mux_proto::Launch::key_is_valid(key) => {
+                Ok(Command::LaunchKey(key.clone()))
+            }
+            _ => Err("usage: launch-key KEY (printable, at most 128 bytes)".into()),
+        },
         "endpoint" if rest.is_empty() => Ok(Command::Endpoint(None)),
         "endpoint" => Err("endpoint takes no arguments".into()),
         "archive-export" => match rest {
@@ -1717,6 +1725,12 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "Hold one connection that owns every block it launches: JSON\n\
          \x20                  requests on stdin (launch, close), one JSON answer or\n\
          \x20                  owner event per line on stdout; ends at the end of stdin",
+    ),
+    (
+        "launch-key",
+        "Print, as one JSON line, the block a launch key is on and whether it\n\
+         \x20                  exited; fails when the server cannot say (it offers no\n\
+         \x20                  launch keys), so absence is never guessed",
     ),
     (
         "overview",

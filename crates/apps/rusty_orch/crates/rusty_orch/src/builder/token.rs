@@ -246,7 +246,30 @@ impl TokenFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", self.file.display())),
         }
-        std::fs::remove_dir(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))
+        match std::fs::remove_dir(&self.dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r.map_err(|e| format!("{}: {e}", self.dir.display())),
+        }
+    }
+
+    /// Revoke now and report it: the caller needs to know the token is dead
+    /// before it reads anything the gateway wrote for it. A revocation that
+    /// failed stays pending, so the drop tries again. The file and directory
+    /// are removed whatever the revocation did.
+    pub fn finish(mut self) -> Result<(), String> {
+        let revoked = self.revoke();
+        if revoked.is_ok() {
+            self.minted = None;
+        }
+        let removed = self.remove();
+        match (revoked, removed) {
+            (Ok(()), Ok(())) => Ok(()),
+            (a, b) => Err([a, b]
+                .into_iter()
+                .filter_map(Result::err)
+                .collect::<Vec<_>>()
+                .join("; ")),
+        }
     }
 }
 

@@ -557,6 +557,7 @@ Precise contracts used by this guide:
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
+| D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
 | D~lel:1354:switch-approved | #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report | [stated] 2026-12-08 (1354) |
 | D~lel:1354:switch-defaults | #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result` | [default] 2026-12-08 (1354) |
 | D~lel:1354:merge-before-1649-1112 | #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3) | [stated] 2026-12-08 (1354) |
@@ -4079,6 +4080,20 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1382:s5-pr-c-split
 
 **Source.** let-em-loose-expert, 2026-12-08, answering the #1382 PR C build thread. D367 item 4, D365, OPEN_QUESTIONS Q92.
+
+## D402. #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort
+
+**Decision.** Nano chose "Optional flag". `rusty_orch builder run` and `builder rerun` take `--call-log <absolute dir>`, the gateway's `lelPolicy.callLog` directory (D366). Unset, there is no witness and the builder runs unchanged. Set, orch reads `<dir>/<jti>/<session>.jsonl` and `.head` with its own verifier and posts the call-log head per session and the denials as host `finding`s (D401, C-R13). It runs once, after the session's result is saved and not in `Live::let_go` (review of PR #2255): orch revokes the token first and reads or posts nothing if the revocation fails, and it reads only once the cgroup is confirmed empty and the holder is gone, otherwise it reports the skip. Revocation is not a sealed log: the gateway writes a session's `.head` when it ends that session after reloading the revoked list, so a head read at once can still be unsealed, and the finding says so. Posting is best effort: a missing, unsealed or unverifiable log, or a failed post, is reported and never changes the run's verdict or end path. This is the flag D199's ask-first gate covered for PR C. No new executor and no BBP schema change.
+
+**Why.** The card's reason: smallest surface, nothing existing breaks, and it can become required later.
+
+**Rejected.** Required flag (every builder run and the toy-run script must name the dir, like `--gateway` and the token flags in D368). No flag with a fixed `<--state>/call-log` path (a hidden coupling with the gateway's `callLog` setting).
+
+**Tag.** [stated] · remind-me: mem_a7dad1ae85b448a699f2d5099c99d573
+
+**Key.** lel:1382:s5-call-log-flag
+
+**Source.** Nano chose option 0 "Optional flag (recommended)" on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4P9QxPvCLtpQ9tJxLfhdZy1` ("Add a --call-log flag to rusty_orch builder run so orch can read the gateway call log?") in project thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4TWqcyQY7Qty4p7yGHAzqJu`. The tap was recorded as a wake trigger by user `user_017VLiNhKozoDrKfnzzxWqhg` at 2026-12-08T19:16:33Z, relayed by the caller; the expert read the card text, not the tap record. D401, D367 item 4, D366, D199, D368.
 
 ## D~lel:1354:switch-approved. #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report
 
