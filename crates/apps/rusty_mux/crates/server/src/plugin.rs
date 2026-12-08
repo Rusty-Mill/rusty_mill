@@ -170,13 +170,21 @@ fn cut(mut text: String) -> String {
     text
 }
 
+/// The most characters an event's value keeps.
+const EVENT_MAX: usize = 1024;
+
 /// Plugin text as one safe line: control characters (an escape sequence
 /// would reach a client's terminal) become spaces, and it is cut at 200
 /// characters.
 fn plain(text: &str) -> String {
+    clean(text, 200)
+}
+
+/// `text` without control characters, cut at `max` characters.
+fn clean(text: &str, max: usize) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .take(200)
+        .take(max)
         .collect()
 }
 
@@ -275,6 +283,9 @@ pub(crate) enum Note {
     Methods(Vec<String>),
     /// VT bytes for the block's screen.
     Draw(Vec<u8>),
+    /// An event the plugin described and raised, its text already cleaned
+    /// and cut to [`EVENT_MAX`].
+    Event { name: String, value: String },
     /// The block ends.
     Exit,
     /// The plugin failed or broke the protocol: why. The block ends.
@@ -407,8 +418,14 @@ fn drive(
                 let _ = notes.send(Note::Exit);
                 return host.close();
             }
-            // Events are not carried yet (C66 slice 3).
-            Ok(Some(Event::Event { .. }) | None) => {}
+            // Only an event the plugin described is passed on.
+            Ok(Some(Event::Event { name, value })) => {
+                if host.describe.events.contains(&name) {
+                    let value = clean(&value, EVENT_MAX);
+                    let _ = notes.send(Note::Event { name, value });
+                }
+            }
+            Ok(None) => {}
             Err(e) => {
                 let _ = notes.send(Note::Failed(e.to_string()));
                 return;
@@ -511,6 +528,14 @@ mod tests {
         let long = line.repeat(LISTING_MAX / 50 + 10);
         assert!(!long.is_char_boundary(LISTING_MAX));
         assert!(cut(long).ends_with("(listing cut: too long)\n"));
+    }
+
+    #[test]
+    fn an_events_value_is_cleaned_and_bounded() {
+        let long = format!("a\x1b[31m{}", "b".repeat(5000));
+        let value = clean(&long, EVENT_MAX);
+        assert_eq!(value.chars().count(), EVENT_MAX);
+        assert!(!value.contains('\x1b'));
     }
 
     #[test]

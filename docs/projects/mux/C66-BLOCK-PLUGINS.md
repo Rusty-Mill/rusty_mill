@@ -93,7 +93,9 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts the plugins together for their `Describe` (2 s each at most), strips control characters, and cuts the text at 256 KiB.
 
-**Not yet:** `Describe` entries inside the static catalog (`api list`), events to clients, `plugin reload` and `plugin list`.
+**Slice 7:** events (D612). A plugin's described events reach only clients that negotiate `PLUGIN_EVENTS` (second word, `1 << 9`, offered with `BLOCK_PLUGINS`) as event kind 39, `plugin-event` in ctl and in rules; an undescribed event is dropped, the value is cut to 1024 characters and cleaned, and events share the drawing budget.
+
+**Not yet:** `Describe` entries inside the static catalog (`api list`), `plugin reload` and `plugin list`.
 
 **Slice 6:** audit lines `plugin-start` (block, type, client), `plugin-call` (block, method, client; never the arguments, and the method only when the plugin described it, else `-`, since any other name is client input) and `plugin-end` (block, type, how: `exit`, `failed`, `rate-limit`, `closed` or `stopped`; a stopping server records it at once, as the pumps may not run again).
 

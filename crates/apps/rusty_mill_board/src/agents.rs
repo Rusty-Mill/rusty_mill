@@ -5,7 +5,7 @@
 //! connector's writes then carry both, so every claim, comment and move names one agent that
 //! nobody else can pose as. The `#` is not a character an actor name or a step-1 label may
 //! hold, so no bearer-token holder can write under a registered id. Entries idle for [`IDLE_MS`] expire; a connector holds at most
-//! [`MAX_PER_CONNECTOR`] live agents. The file is private (it holds the keys).
+//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; the cap never reclaims a slot, and its 24-hour unused count is advisory (an agent that only reads looks idle); only the [`IDLE_MS`] expiry forgets an unused agent. The file is private (it holds the keys).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -153,8 +153,9 @@ impl Registry {
             .filter(|a| a.connector == connector)
             .count();
         if live >= MAX_PER_CONNECTOR {
+            let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
             return Err(format!(
-                "{connector} already has {MAX_PER_CONNECTOR} registered agents; revoke one in Settings"
+                "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
             ));
         }
         let id = format!("{connector}#{}", &new_token()?[..6]);
@@ -326,6 +327,12 @@ impl Registry {
             .collect()
     }
 
+    fn stale_of(&self, connector: &str, now: i64, age_ms: i64) -> usize {
+        let mine = |a: &&Agent| a.connector == connector;
+        let idle = |a: &&Agent| now - a.last_use_upper_bound() > age_ms;
+        self.agents.values().filter(mine).filter(idle).count()
+    }
+
     fn expire(&mut self, now: i64) {
         self.agents.retain(|_, a| now - a.seen_ms <= IDLE_MS);
     }
@@ -366,6 +373,21 @@ mod tests {
         let a = r.register("c", Grant::default(), 0).expect("a").0;
         let b = r.register("c", Grant::default(), 0).expect("b").0;
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_full_connector_refuses_and_says_how_many_look_unused() {
+        let mut r = Registry::default();
+        for i in 0..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), i as i64).expect("fill");
+        }
+        let day = 24 * 3600 * 1000;
+        let e = r
+            .register("c", Grant::default(), day + 31)
+            .expect_err("full");
+        assert!(e.contains("31 look unused over 24h"), "{e}");
+        assert!(e.contains("revoke stale"), "{e}");
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR, "nothing was revoked");
     }
 
     #[test]

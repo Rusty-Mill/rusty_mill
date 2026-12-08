@@ -850,6 +850,11 @@ fn every_event_round_trips() {
             block,
             id: String::new(),
         },
+        Event::PluginEvent {
+            block,
+            name: "changed".into(),
+            value: "7".into(),
+        },
     ];
     for event in events {
         round_trip(Message::Event {
