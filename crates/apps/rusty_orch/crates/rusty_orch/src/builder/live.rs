@@ -104,6 +104,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         let sessions = store
             .load_builder_sessions(&board)
             .map_err(|e| e.to_string())?;
+        rerun_has_a_session(o.rerun, &sessions, card.id)?;
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
         // The launch record goes first: a row with none is never fenced, and
@@ -123,6 +124,16 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
+}
+
+/// `builder rerun` needs an earlier session on the claim (#1635).
+pub(super) fn rerun_has_a_session(rerun: bool, sessions: &[Session], claim: MsgId) -> Result<(), String> {
+    if rerun && !sessions.iter().any(|s| s.claim == claim) {
+        return Err(format!(
+            "claim {claim} has no earlier session to re-run; use `builder run`"
+        ));
+    }
+    Ok(())
 }
 
 /// The seal's view of the builder's flags: `task` is the real task.

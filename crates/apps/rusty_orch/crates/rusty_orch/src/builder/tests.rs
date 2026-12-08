@@ -113,6 +113,25 @@ fn the_gateway_is_a_literal_address_with_a_port() {
 }
 
 #[test]
+fn rerun_parses_like_run_and_only_run_is_not_a_rerun() {
+    assert!(!options(argv(&[])).expect("run").rerun);
+    let mut a = argv(&[]);
+    a[0] = "rerun".into();
+    assert!(options(a).expect("rerun").rerun);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_needs_an_earlier_session_on_the_claim() {
+    use super::live::rerun_has_a_session;
+    let mine = [session(1, Phase::Admitted)];
+    assert!(rerun_has_a_session(true, &mine, MsgId(7)).is_ok());
+    let err = rerun_has_a_session(true, &mine, MsgId(8)).expect_err("other claim");
+    assert!(err.contains("no earlier session"), "{err}");
+    assert!(rerun_has_a_session(false, &[], MsgId(7)).is_ok(), "run needs none");
+}
+
+#[test]
 fn a_bad_command_line_is_a_usage_error() {
     let usage = |a: Vec<String>| matches!(options(a), Err(ArgsError::Usage(_)));
     assert!(usage(argv(&["--claim", "8"])), "duplicate flag");

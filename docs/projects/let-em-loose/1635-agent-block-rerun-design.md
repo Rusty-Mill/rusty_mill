@@ -1,6 +1,6 @@
 # Agent block re-run: design (card #1635)
 
-Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 2026-11-30 (§5). Child of card #1569.
+Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 2026-11-30 (§5); re-run owner decided 2026-12-08 (§1 Initiator). Child of card #1569.
 
 ## 0. What it builds on
 
@@ -13,7 +13,7 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 
 | Point | Default | Why |
 |---|---|---|
-| Initiator | The mux server relays the re-run request to orch; orch does the work as the block's owner through `rusty-mux-ctl own`. The mux never calls a service itself. | rusty_term handoff D338 and orch-only execution; a client holding orch's keys would break "orch holds both keys". |
+| Initiator | **Re-run starts from the card** (Nano, 2026-12-08, D~lel:1635:rerun-owner-process). A new `rusty_orch builder rerun` command admits a fresh session from the card and its profile through the existing atomic admission and the launch fence. The old block stays archived and labelled; no long-lived orch owner process holds ended blocks or keys while idle. The mux never calls a service itself. The mux's `RerunRequested` relay (§ 6 step 1) reaches orch only through an owning connection: #2183's relay target needs a configured supervisor hook that runs `rusty_orch builder rerun`; with none configured the mux refuses and points to the card. | Nano's tap on the decision card `cmsg_014f6o52E2iAAAgMm9v8hh1wSS6x2FTAPL1AqGDk9WBteB`; rusty_term handoff D338 and orch-only execution; a client or idle process holding orch's keys would break "orch holds both keys". |
 | Same block or new | A **new** block in the same window; the old held block stays, labelled. The new `Launch` carries `agent`, `role`, `card` (rusty_term handoff D336). | The old block holds the archive and evidence (#1570); C46 ownership is per launch. |
 | Reuse | `resolve(agent, project, lens, card)` and preflight unchanged; the card's worktree or a fresh one; the profile decides isolation. | One launch path, no second one to keep safe. |
 | Tokens | Revoke the old run's credentials first, then mint new ones: never both live. New records, not renewed ones. | No overlap window for a stolen token. |
@@ -24,7 +24,7 @@ Let Em Loose, 2026-11-30. Status: **draft**; resume-or-clean decided by Nano 202
 ## 2. Flow
 
 1. User presses the re-run key on an ended agent block; the client sends `terminal.rerun`.
-2. The client asks resume or clean (§5), then the mux server, seeing an agent block (`agent` set), sends orch a re-run request naming block, card, role and the choice instead of refusing.
+2. The client asks resume or clean (§5), then the mux server, seeing an agent block (`agent` set), sends a re-run request naming block, card, role and the choice instead of refusing. There is no long-lived orch owner process to receive it: the request goes to the owning connection's configured supervisor hook (#2183), which runs `rusty_orch builder rerun` for the card; the command admits a fresh session from the card and profile (step 4). With no hook configured the mux refuses and points to the card.
 3. **Before reservation**, orch does every check that needs no persisted state change, outside the admission guard's write: the human's choice and paid-run confirmation (§5, §3) are in the request; the claim is eligible; the budget allows it (D33; an agent-requested re-run over budget is refused, a human one becomes an inbox escalation); the old run is over; the profile resolves and preflight passes. A failure here returns the reason and writes nothing.
 4. **Reservation** is the atomic admission above (`orch_lens::builder::admit`, one store lock across load, admit and save). It re-checks live sessions, stored candidates and limits, because the earlier checks are advisory, and persists the new session row as `admitted` with a new session number. Completed rows are not touched.
 5. **After reservation**, orch revokes the old run's credentials, mints the new ones, and launches through `rusty-mux-ctl own`. Any failure here (mint, launch, a lost mux) revokes whatever was minted, frees the slot and claim hold, and saves the row as `failed` (a terminal status) in the same bounded step, under a brief store lock; it never leaves an `admitted` row with no launch. A crash between reservation and launch is **not** covered by anything built: `orch_lens::builder::recover` is a pure function with no caller outside tests, and recovery is left to #1320 (D189: crashed rows keep counting against admission limits until then). So reconciliation is an **implementation prerequisite** of this feature (§6 step 0), not an assumption.
