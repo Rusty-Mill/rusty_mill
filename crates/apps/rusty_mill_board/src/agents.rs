@@ -5,7 +5,7 @@
 //! connector's writes then carry both, so every claim, comment and move names one agent that
 //! nobody else can pose as. The `#` is not a character an actor name or a step-1 label may
 //! hold, so no bearer-token holder can write under a registered id. Entries idle for [`IDLE_MS`] expire; a connector holds at most
-//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; the board never revokes on idleness alone (an agent that only reads looks idle). The file is private (it holds the keys).
+//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; the cap never reclaims a slot, and its 24-hour unused count is advisory (an agent that only reads looks idle); only the [`IDLE_MS`] expiry forgets an unused agent. The file is private (it holds the keys).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
