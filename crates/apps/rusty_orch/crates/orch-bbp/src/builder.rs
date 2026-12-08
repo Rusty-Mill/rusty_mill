@@ -180,7 +180,17 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
             return finish(ports, session, end, notes);
         }
     };
-    save(ports, &session, &mut notes);
+    // A launch the reconciler aborted while it was paused before the open
+    // still made its block, and its save is refused as fenced: it must not
+    // run a paid turn on a session whose admission was freed.
+    if let Err(e) = ports.save(&session) {
+        notes.push(format!("save: {e}"));
+        if fenced(&e) {
+            stop(ports, &mut notes);
+            release(ports, &mut notes);
+            return finish(ports, session, End::Aborted, notes);
+        }
+    }
     let ran = ports.turn(deadline);
     let stopped = stop(ports, &mut notes);
     let ran = match (ran, stopped.lost) {
@@ -320,6 +330,12 @@ fn finish<P: Ports>(
     let session = session.end(end, at).map_err(|e| Broken(e.to_string()))?;
     save(ports, &session, &mut notes);
     Ok(Outcome { session, notes })
+}
+
+/// Whether a refused save is the launch fence's (`fence::save`'s text): the
+/// reconciler moved the generation or ended the row.
+fn fenced(why: &str) -> bool {
+    why.starts_with("fenced")
 }
 
 fn save<P: Ports>(ports: &mut P, session: &Session, notes: &mut Vec<String>) {

@@ -58,7 +58,7 @@ pub fn pass(
                 let Some(l) = find(&launches, *claim, *n) else {
                     continue;
                 };
-                let key = launch::key(*claim, *n, l.generation);
+                let key = launch::key(board, *claim, *n, l.generation);
                 match mux.find(&key) {
                     Ok(found) => (*claim, *n, Some(found)),
                     Err(why) => {
@@ -287,7 +287,7 @@ mod tests {
             lines[0].contains("aborted") && lines[0].contains("no block"),
             "{lines:?}"
         );
-        assert_eq!(m.1, ["7:1:1"]);
+        assert_eq!(m.1, [launch::key(BOARD, MsgId(7), 1, 1)]);
         assert_eq!(row(&store).1.generation, 2);
         let _ = std::fs::remove_dir_all(d);
     }

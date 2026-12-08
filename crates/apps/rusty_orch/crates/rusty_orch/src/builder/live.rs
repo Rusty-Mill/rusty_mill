@@ -293,6 +293,7 @@ impl<'a> Live<'a> {
             owner_only: true,
             meta: Some([AGENT.to_owned(), "builder".to_owned(), self.card_ref()]),
             key: Some(orch_lens::launch::key(
+                &self.board,
                 self.session.claim,
                 self.session.n,
                 self.generation,
