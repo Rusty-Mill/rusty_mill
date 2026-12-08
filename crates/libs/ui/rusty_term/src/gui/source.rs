@@ -39,6 +39,17 @@ pub enum Feed {
     /// [`BackendHandle::clipboard_reply`]; only a pane whose
     /// [`PaneIo::serves_clipboard`] is set gets these.
     ClipboardRead { primary: bool },
+    /// The pixels of image `id`, fetched for a shape the pane knew only
+    /// (C53 S2b): row-major `w` x `h`, `None` transparent.
+    Image {
+        id: u32,
+        w: usize,
+        h: usize,
+        pixels: Vec<Option<u32>>,
+    },
+    /// Image `id` could not be fetched: its shape is dropped and nothing
+    /// is drawn for it (gui-design D116).
+    ImageGone(u32),
     /// The server ended a forward of the pane with a reason, such as a dial
     /// nothing answered (C81): shown as a notice.
     ForwardRefused { port: u16, reason: String },

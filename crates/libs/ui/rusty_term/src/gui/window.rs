@@ -798,6 +798,14 @@ fn apply(
             }
             Vec::new()
         }
+        Feed::Image { id, w, h, pixels } => {
+            grid.lock().fill_image(id, w, h, pixels);
+            Vec::new()
+        }
+        Feed::ImageGone(id) => {
+            grid.lock().drop_stub(id);
+            Vec::new()
+        }
         // The reader loop tells the window instead.
         Feed::Take(_) | Feed::ClipboardRead { .. } | Feed::ForwardRefused { .. } => Vec::new(),
     }
@@ -1474,6 +1482,9 @@ impl WindowState<'_> {
         }
         let area = self.pane_area();
         let places = self.places(self.active);
+        for &(id, _) in &places {
+            self.service_images(id);
+        }
         self.repaint_body(&places);
         let scale = self.scale_factor as f32;
         let view = self.window.as_ref().map_or((f32::MAX, f32::MAX), |w| {
@@ -8337,6 +8348,22 @@ impl WindowState<'_> {
         }
     }
 
+    /// Asks the pane's source for the pixels of the images it knows by shape
+    /// only and shows now: those with a placement in its viewport (C53 S2b,
+    /// D463 "per visible placement"). The source answers with
+    /// [`Feed::Image`] or [`Feed::ImageGone`], and asks the server once for
+    /// each. Called on output and on every repaint, so a placement scrolled
+    /// into view is fetched then.
+    fn service_images(&mut self, id: u64) {
+        let Some(p) = self.pane_by_id_mut(id) else {
+            return;
+        };
+        let ids = p.grid.lock().visible_stubs();
+        if !ids.is_empty() {
+            p.writer.want_images(&ids);
+        }
+    }
+
     /// New PTY output arrived on pane `id`: service its host-side requests
     /// (clipboard, notifications, alerts) and repaint if it's visible.
     fn on_pane_output(&mut self, id: u64) {
@@ -8348,6 +8375,7 @@ impl WindowState<'_> {
         self.service_clipboard(id);
         self.service_notifications(id);
         self.service_alerts(id);
+        self.service_images(id);
         // A synchronized-output window on this pane suppresses the
         // repaint until it closes (or times out), so a multi-write
         // frame update never paints half-drawn.

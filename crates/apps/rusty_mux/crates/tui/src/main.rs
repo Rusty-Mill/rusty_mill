@@ -4269,6 +4269,7 @@ mod client {
                 takeover: Some(who),
                 resumed: Some(who),
                 features: PANE,
+                lazy_images: false,
             };
             (opened, far)
         }

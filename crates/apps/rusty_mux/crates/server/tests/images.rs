@@ -76,6 +76,7 @@ fn a_lazy_client_gets_shapes_and_placements_without_pixels() {
     assert_eq!(lazy.text(block), full.text(block), "same cells");
 }
 
+#[cfg(feature = "lazy-images")]
 fn find(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
