@@ -6031,6 +6031,7 @@ mod client {
             assert_eq!(rerun(&far[1]).len(), 1, "asked again once answered");
         }
 
+        #[cfg(unix)]
         fn agent_of(card: &str) -> AgentMeta {
             AgentMeta {
                 agent: "claude-builder".into(),
