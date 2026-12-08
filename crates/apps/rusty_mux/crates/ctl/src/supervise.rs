@@ -6,7 +6,10 @@
 //! points at the orchestrator (a script that runs `rusty_orch builder
 //! rerun` with its flags). Each run gets `RUSTY_MUX_BLOCK`,
 //! `RUSTY_MUX_CARD` (the agent's card, empty when the block names none) and
-//! `RUSTY_MUX_RESUME` (`1` or `0`) in its environment, and a re-run may take
+//! `RUSTY_MUX_RESUME` (`1` or `0`), and who asked, `RUSTY_MUX_PRINCIPAL`
+//! (the account's stable id, such as `uid:1000`) and `RUSTY_MUX_CLIENT`, in
+//! its environment. It checks none of them: the orchestrator decides (D33
+//! treats an agent's request and a person's differently). A re-run may take
 //! as long as the agent does, so it is not waited for: a thread reaps it.
 //! One JSON line per `rerun-started`, `rerun-failed` (COMMAND could not
 //! start) and `rerun-finished` (with the exit `status`, null when a signal
@@ -33,12 +36,15 @@ use crate::{Exit, Failure, Stop};
 /// What the server must grant for a request to ever arrive.
 const NEEDED: Features = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
 
-/// One request: the block, its agent's card and whether to resume.
+/// One request: the block, its agent's card, whether to resume, and who
+/// asked (the account's stable id and its connection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ask {
     pub(crate) block: String,
     pub(crate) card: String,
     pub(crate) resume: bool,
+    pub(crate) principal: String,
+    pub(crate) client: String,
 }
 
 pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
@@ -74,9 +80,10 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
         match conn.recv() {
             Ok(Message::RerunRequested {
                 block,
+                client,
+                principal,
                 resume,
                 card,
-                ..
             }) => start(
                 program,
                 &running,
@@ -84,6 +91,8 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
                     block: block.to_string(),
                     card,
                     resume,
+                    principal: principal.id().to_owned(),
+                    client: client.to_string(),
                 },
             ),
             Ok(_) => {}
@@ -171,7 +180,9 @@ fn command(program: &[String], ask: &Ask) -> Command {
         .stdout(io::stderr())
         .env("RUSTY_MUX_BLOCK", &ask.block)
         .env("RUSTY_MUX_CARD", &ask.card)
-        .env("RUSTY_MUX_RESUME", if ask.resume { "1" } else { "0" });
+        .env("RUSTY_MUX_RESUME", if ask.resume { "1" } else { "0" })
+        .env("RUSTY_MUX_PRINCIPAL", &ask.principal)
+        .env("RUSTY_MUX_CLIENT", &ask.client);
     command
 }
 
@@ -201,6 +212,8 @@ mod tests {
             block: "b".into(),
             card: "1635".into(),
             resume,
+            principal: "uid:1000".into(),
+            client: "c".into(),
         }
     }
 
@@ -220,6 +233,8 @@ mod tests {
         assert!(env.contains(&("RUSTY_MUX_CARD".into(), Some("1635".into()))));
         assert!(env.contains(&("RUSTY_MUX_RESUME".into(), Some("1".into()))));
         assert!(env.contains(&("RUSTY_MUX_BLOCK".into(), Some("b".into()))));
+        assert!(env.contains(&("RUSTY_MUX_PRINCIPAL".into(), Some("uid:1000".into()))));
+        assert!(env.contains(&("RUSTY_MUX_CLIENT".into(), Some("c".into()))));
         assert_eq!(c.get_args().collect::<Vec<_>>(), ["x"]);
     }
 
