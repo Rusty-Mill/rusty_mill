@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use crate::core::{CursorShape, Theme};
 use crate::keymap::{Keymap, parse_action, parse_chord};
 
+pub mod migrate;
 pub mod theme_file;
 pub mod theme_import;
 
@@ -46,6 +47,8 @@ pub enum ReduceMotion {
 
 /// `[window] line_height` bounds (a multiple of the font's natural height).
 pub const LINE_HEIGHT: (f32, f32) = (0.8, 2.0);
+/// `[window] font_size` bounds, in px.
+pub const FONT_PX: (f32, f32) = (4.0, 512.0);
 /// `[window] letter_spacing` bounds, in device px.
 pub const LETTER_SPACING: (i32, i32) = (-2, 8);
 /// Most `font_fallback` entries read; the rest are ignored.
@@ -476,17 +479,23 @@ fn resolve_path(args: &[String]) -> (Option<(PathBuf, bool)>, Vec<String>) {
     (p.exists().then_some((p, false)), warnings)
 }
 
-/// Where `--import-theme` writes: `themes/` beside the config file the other
-/// flags would load (explicit path, else the platform default even if absent).
-pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+/// The config file the other flags would load: an explicit path, else the
+/// platform default even if absent.
+pub fn target_path(args: &[String]) -> Option<PathBuf> {
     let (found, _) = resolve_path(args);
-    let path = match found {
-        Some((p, _)) => p,
-        None => rusty_dirs::config_root()?
-            .join("rusty_term")
-            .join("config.toml"),
-    };
-    theme_file::dir_of(&path)
+    match found {
+        Some((p, _)) => Some(p),
+        None => Some(
+            rusty_dirs::config_root()?
+                .join("rusty_term")
+                .join("config.toml"),
+        ),
+    }
+}
+
+/// Where `--import-theme` writes: `themes/` beside [`target_path`].
+pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+    theme_file::dir_of(&target_path(args)?)
 }
 
 /// Open the config file in the user's editor (the `Ctrl+Shift+,` shortcut),
@@ -1022,7 +1031,7 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
                 Value::Int(i) => i as f64,
                 _ => return Err(format!("{key}: expected a number")),
             };
-            if !(4.0..=512.0).contains(&px) {
+            if !(f64::from(FONT_PX.0)..=f64::from(FONT_PX.1)).contains(&px) {
                 return Err(format!("{key}: {px} out of range (4-512)"));
             }
             cfg.font_size = Some(px as f32);

@@ -1783,6 +1783,11 @@ impl State {
                 self.require(client, Features::API_HISTORY, "api-history")
                     .and_then(|()| self.api_history(client, req)),
             ),
+            M::BlockTypes { req } => (
+                req,
+                self.require(client, Features::BLOCK_PLUGINS, "block-types")
+                    .and_then(|()| self.block_types()),
+            ),
             M::Rename { req, target, name } => (
                 req,
                 self.require(client, Features::LABELS, "rename")
@@ -3177,6 +3182,16 @@ impl State {
         }
         let text = self.calls.render();
         reply("api-history", &[Message::Text { req, text }])
+    }
+
+    /// The plugins' described types (C66): each is started for its `Describe`
+    /// and hung up, off the server's thread.
+    fn block_types(&self) -> Result<Outcome, Refusal> {
+        let defs = self.config.plugins.defs();
+        Ok(Outcome::Blocking {
+            method: "block-types",
+            work: Box::new(move || Ok(plugin::describe_all(&defs))),
+        })
     }
 
     /// The caller's own client entry.
