@@ -6183,11 +6183,47 @@ impl WindowState<'_> {
 
     /// Ask the host to start the focused block's ended command again
     /// (gui-design D101): a source that can't, or a refusal, says so in a
-    /// notice and the lease stays.
+    /// notice and the lease stays. A block an agent works asks first, since
+    /// the run is paid (rusty_term D690).
     fn rerun_focused(&mut self) {
         let Some(key) = self.focused().filter(|&k| self.source.reruns(k)) else {
             return;
         };
+        let Some((agent, role, card)) = self.agent_of(key) else {
+            return self.send_rerun(key);
+        };
+        let s = self.scale_factor as f32;
+        let Some((right, bottom)) = self.body.painted().and_then(|b| b.header_edge(key, s)) else {
+            return self.send_rerun(key);
+        };
+        self.popover.close();
+        let top = self.chrome_h() as f32 + bottom + confirm::DROP * s;
+        self.confirm = Confirm::rerun(
+            key,
+            confirm::rerun_copy(&agent, &role, &card),
+            right,
+            top,
+            s,
+        );
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The agent, role and card that work block `key`, as the session
+    /// overview tells it; `None` for a block no agent works.
+    fn agent_of(&self, key: u64) -> Option<(String, String, String)> {
+        let cards = self.strip.session().overview.as_ref()?;
+        cards.iter().find_map(|c| {
+            let t = c
+                .tiles
+                .iter()
+                .find(|t| t.key == key && !t.role.is_empty())?;
+            Some((t.name.clone(), t.role.clone(), c.card.clone()?))
+        })
+    }
+
+    fn send_rerun(&mut self, key: u64) {
         let proxy = self.proxy.clone();
         self.source.rerun(
             key,
@@ -6965,6 +7001,7 @@ impl WindowState<'_> {
         match subject {
             Subject::Hosted => self.tab_send(TabKey::Pick(n)),
             Subject::Block(key) => self.source.act(Act::TakeOver(key)),
+            Subject::Rerun(key) => self.send_rerun(key),
             Subject::Forward(key, target) => {
                 self.trust_forward(key, target.port);
                 self.start_forward(key, target);

@@ -543,6 +543,23 @@ pub(crate) struct FloatPaint {
 }
 
 impl Body {
+    /// Where a popover for block `key` hangs: the right edge of its header's
+    /// last control (else of the float) and the header's bottom, in the
+    /// body's px at `scale`.
+    pub(crate) fn header_edge(&self, key: u64, scale: f32) -> Option<(f32, f32)> {
+        let on = |s: &Spot| matches!(s, Spot::Zoom(k) | Spot::Take(k, _) if *k == key);
+        let button = self
+            .spots
+            .iter()
+            .chain(&self.float_spots)
+            .find(|(_, s)| on(s))
+            .map(|&(r, _)| (r.x + r.w, r.y + r.h / 2.0 + HEADER_HALF * scale));
+        button.or_else(|| {
+            let f = self.floats.iter().find(|f| f.key == key)?;
+            Some((f.rect.x + f.rect.w, f.rect.y + 2.0 * HEADER_HALF * scale))
+        })
+    }
+
     /// Where block `key`'s take-over button is, on a tile or on a float.
     pub(crate) fn take_over_button(&self, key: u64) -> Option<Rect> {
         let spot = Spot::Take(key, TakeButton::TakeOver);
