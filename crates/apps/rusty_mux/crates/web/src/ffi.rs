@@ -41,8 +41,93 @@ pub unsafe extern "C" fn mux_drop(view: *mut View) {
     }
 }
 
-/// Feed `len` bytes at `data`. Returns 0, or -1 on a protocol error (the view
-/// is then dead; read the text with [`mux_error`]).
+/// Begin the attach to the block whose 16 uuid bytes are at `block`. Returns
+/// 0 or -1. Then send what [`mux_out`] holds, after the 32 token bytes.
+///
+/// # Safety
+/// `view` is live; `block` points at 16 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_start(view: *mut View, block: *const u8) -> i32 {
+    let (Some(view), Some(block)) = (unsafe { view.as_mut() }, unsafe { block.as_ref() }) else {
+        return -1;
+    };
+    let bytes: [u8; 16] = unsafe { std::slice::from_raw_parts(block, 16) }
+        .try_into()
+        .expect("16 bytes");
+    match view.start(bytes) {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// The bytes to send now; length from [`mux_out_len`]. Call [`mux_sent`]
+/// once they are sent.
+///
+/// # Safety
+/// `view` is live. The pointer is valid until the next call on the view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_out(view: *const View) -> *const u8 {
+    unsafe { view.as_ref() }.map_or(std::ptr::null(), |v| v.outgoing().as_ptr())
+}
+
+/// Length of the bytes at [`mux_out`].
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_out_len(view: *const View) -> usize {
+    unsafe { view.as_ref() }.map_or(0, |v| v.outgoing().len())
+}
+
+/// The bytes at [`mux_out`] have been sent.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_sent(view: *mut View) {
+    if let Some(v) = unsafe { view.as_mut() } {
+        v.sent();
+    }
+}
+
+/// Send the `Attach` again, after a refusal. Returns 0 or -1.
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_attach(view: *mut View) -> i32 {
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    match view.attach() {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Write the connection's 16 client id bytes at `out`. Returns 0, or -1
+/// before the `Welcome`.
+///
+/// # Safety
+/// `view` is live; `out` points at 16 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_client(view: *const View, out: *mut u8) -> i32 {
+    let Some(id) = unsafe { view.as_ref() }.and_then(View::client) else {
+        return -1;
+    };
+    unsafe { std::ptr::copy_nonoverlapping(id.as_ptr(), out, 16) };
+    0
+}
+
+/// Feed `len` bytes at `data`. Returns 0; 1 if the server refused the
+/// `Attach` (reason in [`mux_error`]; fix the cause, then [`mux_attach`]); or
+/// -1 on a protocol error (the view is then dead; text in [`mux_error`]).
 ///
 /// # Safety
 /// `view` is live; `data` points at `len` readable bytes.
@@ -53,7 +138,13 @@ pub unsafe extern "C" fn mux_push(view: *mut View, data: *const u8, len: usize) 
     };
     let bytes = unsafe { std::slice::from_raw_parts(data, len) };
     match view.push(bytes) {
-        Ok(()) => 0,
+        Ok(()) => match view.refusal().map(str::to_owned) {
+            Some(reason) => {
+                view.set_last_error(reason);
+                1
+            }
+            None => 0,
+        },
         Err(e) => {
             view.set_last_error(e);
             -1
@@ -127,4 +218,15 @@ pub unsafe extern "C" fn mux_cells(view: *mut View) -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn mux_cell_words() -> usize {
     CELL_WORDS
+}
+
+/// Set the engine's clock to `ms` milliseconds on the page's clock (pass
+/// `performance.now()` before pushing bytes). wasm32 has no clock of its own
+/// (`rusty_term_core::time`); on other targets this does nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn mux_now(ms: f64) {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    rusty_term_core::time::set_now((ms.max(0.0) * 1e6) as u64);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    let _ = ms;
 }

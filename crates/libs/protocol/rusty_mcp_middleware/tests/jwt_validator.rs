@@ -45,11 +45,12 @@ fn keys() -> TestKeys {
 }
 
 fn generate_keys() -> TestKeys {
-    use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+    use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+    // rsa 0.10 takes a rand_core 0.10 RNG: its own OS RNG, through its re-exports.
+    use rsa::sha2::digest::common::getrandom::SysRng;
 
     // 2048 bits: the smallest size a real authorization server would use.
-    let mut rng = rand::thread_rng();
-    let private = RsaPrivateKey::new(&mut rng, 2048).expect("generate key");
+    let private = PrivateKey::new(&mut SysRng, 2048).expect("generate key");
 
     let der = private
         .to_pkcs1_der()
@@ -58,8 +59,8 @@ fn generate_keys() -> TestKeys {
         .to_vec();
     let encoding = EncodingKey::from_rsa_der(&der);
 
-    let n = base64_url(private.n().to_bytes_be());
-    let e = base64_url(private.e().to_bytes_be());
+    let n = base64_url(private.n().to_be_bytes_trimmed_vartime().into_vec());
+    let e = base64_url(private.e().to_be_bytes_trimmed_vartime().into_vec());
 
     TestKeys {
         encoding,

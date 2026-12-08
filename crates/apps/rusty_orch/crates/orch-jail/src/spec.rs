@@ -349,7 +349,8 @@ impl JailSpec {
         self.token.as_ref()
     }
 
-    /// The helper request, with the token's value added to the environment.
+    /// The helper request, with the token's value added to the environment
+    /// and the jail's device nodes added to the roots.
     /// Sockets are fixed to [`Sockets::InternetOnly`]: no Unix or abstract
     /// socket can be created, so a leaked mux path is useless (design §4).
     #[must_use]
@@ -361,13 +362,17 @@ impl JailSpec {
         }
         // The cwd goes by the handle `with_cwd` gave, opened inside the
         // namespace, so `getcwd` names it there; else by name.
-        let (read, write) = match &self.handles {
+        let (mut read, mut write) = match &self.handles {
             Some(h) => (h.read.clone(), h.write.clone()),
             None => (
                 self.sandbox.read_roots().to_vec(),
                 self.sandbox.write_roots().to_vec(),
             ),
         };
+        // The device nodes `ns` binds; Landlock grants only file rights on
+        // them (D351).
+        read.extend(crate::ns::DEV_READ.iter().map(PathBuf::from));
+        write.extend(crate::ns::DEV_WRITE.iter().map(PathBuf::from));
         HelperRequest {
             status: self.status.clone(),
             cwd: self
@@ -667,8 +672,15 @@ mod tests {
             .unwrap();
         let req = pinned.helper_request(None);
         let fd = |n: u32| PathBuf::from(format!("/proc/self/fd/{n}"));
-        assert_eq!(req.read, [fd(11), fd(12)]);
-        assert_eq!(req.write, [fd(13)]);
+        let dev = |n: &str| PathBuf::from(n);
+        assert_eq!(
+            req.read,
+            [fd(11), fd(12), dev("/dev/random"), dev("/dev/urandom")]
+        );
+        assert_eq!(
+            req.write,
+            [fd(13), dev("/dev/null"), dev("/dev/zero"), dev("/dev/full")]
+        );
         assert_eq!(req.cwd, Path::new("/srv/wt/c"), "the bind's name");
         assert_eq!(pinned.token().unwrap().file, fd(15));
         let binds: Vec<_> = pinned

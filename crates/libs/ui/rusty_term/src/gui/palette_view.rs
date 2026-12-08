@@ -5,7 +5,7 @@
 
 use super::chrome::Chrome;
 use super::paint::{Pixmap, Rect, icons, mix};
-use super::palette::{Entry, Item, Key, Line, Note, Out, Palette};
+use super::palette::{Code, Entry, Item, Key, Line, Note, Out, Palette, QR_CELL};
 use super::popover::{FOOT_H, Pop, paint_footer};
 use super::source::Listed;
 use super::text::{UiText, Weight};
@@ -46,6 +46,11 @@ const ARCHIVE: [(&[&str], &str); 3] = [
     (&["Enter"], "Replay"),
     (&["Esc"], "Back"),
 ];
+const PAIR: [(&[&str], &str); 2] = [(&["Enter"], "Continue"), (&["Esc"], "Back")];
+/// The QR code's ink and paper: always dark on light, in both themes, since
+/// a scanner needs the contrast (mux C57).
+const QR_INK: u32 = 0x000000;
+const QR_PAPER: u32 = 0xFFFFFF;
 const BROWSE: [(&[&str], &str); 5] = [
     (&["Up", "Down"], "Move"),
     (&["Enter"], "Choose"),
@@ -151,12 +156,14 @@ pub(crate) fn paint(
                 }
             }
             Line::Note(note) => paint_note(&mut out, note, r, (c, s), font),
+            Line::Qr(code) => paint_qr(&mut out, code, r, s),
         }
         y += r.h;
     }
-    let keys: &[(&[&str], &str)] = match (p.browsing(), p.archive_open()) {
-        (true, _) => &BROWSE,
-        (_, true) => &ARCHIVE,
+    let keys: &[(&[&str], &str)] = match (p.browsing(), p.archive_open(), p.pair_open()) {
+        (true, _, _) => &BROWSE,
+        (_, true, _) => &ARCHIVE,
+        (_, _, true) => &PAIR,
         _ => &COMMANDS,
     };
     paint_footer(&mut out, panel, y, (c, s), font, keys);
@@ -164,6 +171,48 @@ pub(crate) fn paint(
     Painted {
         pop: Pop { pixmap: out, rows },
         chevrons,
+    }
+}
+
+/// The code on a light square, centred in `r`: one filled box per run of
+/// dark modules.
+fn paint_qr(out: &mut Pixmap, code: &Code, r: Rect, s: f32) {
+    let n = code.0.len();
+    let cell = QR_CELL * s;
+    let side = n as f32 * cell;
+    let (x0, y0) = (r.x + (r.w - side) / 2.0, r.y);
+    out.fill(
+        Rect {
+            x: x0,
+            y: y0,
+            w: side,
+            h: side,
+        },
+        0.0,
+        QR_PAPER,
+    );
+    for (y, row) in code.0.iter().enumerate() {
+        let mut x = 0;
+        while x < n {
+            if !row[x] {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < n && row[x] {
+                x += 1;
+            }
+            out.fill(
+                Rect {
+                    x: (x0 + start as f32 * cell).round(),
+                    y: (y0 + y as f32 * cell).round(),
+                    w: ((x - start) as f32 * cell).round(),
+                    h: cell.round().max(1.0),
+                },
+                0.0,
+                QR_INK,
+            );
+        }
     }
 }
 
@@ -212,9 +261,10 @@ fn paint_input(
     let query = p.query();
     let pre = p.preedit();
     if query.is_empty() && pre.is_empty() {
-        let hint = match (p.browsing(), p.archive_open()) {
-            (true, _) => "Filter this folder",
-            (_, true) => "Filter archived runs",
+        let hint = match (p.browsing(), p.archive_open(), p.pair_open()) {
+            (true, _, _) => "Filter this folder",
+            (_, true, _) => "Filter archived runs",
+            (_, _, true) => "ts:LOGIN or ts-node:NAME",
             _ => "Type a command, session or tab",
         };
         out.text(font, hint, Weight::Regular, QUERY_PX * s, x, base, c.muted);
@@ -499,6 +549,22 @@ impl PaletteUi {
         Some(open.palette.key(key))
     }
 
+    /// The source said what admitting the typed principal grants (C57).
+    pub(crate) fn consent(&mut self, answer: Result<String, String>) {
+        if let Some(open) = &mut self.open {
+            open.palette.consent(answer);
+            open.painted = None;
+        }
+    }
+
+    /// The token asked under `ask` was made, or why not (C57).
+    pub(crate) fn paired(&mut self, ask: u64, listed: Listed) {
+        if let Some(open) = &mut self.open {
+            open.palette.paired(ask, listed);
+            open.painted = None;
+        }
+    }
+
     /// A folder read finished.
     pub(crate) fn listed(&mut self, ask: u64, listed: Listed) {
         if let Some(open) = &mut self.open {
@@ -627,6 +693,57 @@ mod tests {
         let chrome = Chrome::from_theme(&Theme::default());
         let mut font = UiText::embedded().expect("font");
         paint(p, None, (&chrome, scale), &mut font)
+    }
+
+    /// Paints a pairing code of 22 x 22 modules (dark on the diagonal) and
+    /// checks both inks reach the pixels, whatever the theme.
+    #[test]
+    fn the_pairing_code_is_dark_on_light_in_both_themes() {
+        let mut text = String::new();
+        for line in 0..11 {
+            for x in 0..22 {
+                text.push(match (x == 2 * line, x == 2 * line + 1) {
+                    (true, _) => '\u{2584}',
+                    (_, true) => '\u{2580}',
+                    _ => '\u{2588}',
+                });
+            }
+            text.push('\n');
+        }
+        let mut p = Palette::open(
+            vec![Entry {
+                id: Id::Pair,
+                label: "Pair a device".into(),
+                detail: String::new(),
+                enabled: true,
+                current: false,
+            }],
+            0,
+        );
+        p.key(Key::Enter);
+        p.key(Key::Char("ts:a".into()));
+        p.key(Key::Enter);
+        p.consent(Ok("ok".into()));
+        let Out::Pair { ask, .. } = p.key(Key::Char("y".into())) else {
+            panic!("y confirms");
+        };
+        p.paired(ask, Ok(format!("{text}link\nvalid until 5")));
+        for bg in [0x101418, 0xF4F6F5] {
+            let theme = Theme {
+                bg,
+                ..Theme::default()
+            };
+            let chrome = Chrome::from_theme(&theme);
+            let mut font = UiText::embedded().expect("font");
+            let painted = paint(&p, None, (&chrome, 1.0), &mut font);
+            let px = painted.pop.pixmap.pixels();
+            let ink = px.iter().filter(|&&c| c & 0xFFFFFF == QR_INK).count();
+            let paper = px.iter().filter(|&&c| c & 0xFFFFFF == QR_PAPER).count();
+            // At least the 22 dark and 462 light modules, 4 px a side each; text
+            // and edges add a few more of either ink.
+            assert!(ink >= 22 * 16, "dark modules: {ink}");
+            assert!(paper >= (22 * 22 - 22) * 16, "light modules: {paper}");
+        }
     }
 
     #[test]

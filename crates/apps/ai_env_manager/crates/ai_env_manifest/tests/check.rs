@@ -56,13 +56,13 @@ fn budget_rules() {
 
 #[test]
 fn worst_case_over_prompt_bytes_is_an_error() {
-    // 4000 + 2000 fit file_bytes; the 20000-byte full file does not count.
+    // Digest 4000 and standards 2000 fit file_bytes; the 20000-byte full file does not count.
     let m = manifest(
         r#"{"version":1,"budget":{"prompt_bytes":5000,"file_bytes":4000},"lenses":[{"id":"architect","domains":["rust"]}]}"#,
     );
     let r = check(&m, Some(&facts()));
     assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-    assert!(r.errors[0].contains("6000"));
+    assert!(r.errors[0].contains("6079"), "{:?}", r.errors);
 }
 
 #[test]
@@ -114,11 +114,39 @@ fn a_path_in_both_sections_counts_twice() {
         size,
     )
     .expect("facts");
-    // 2000 bytes, once per section: 4000 needs more than 3000.
+    // 2000 bytes once per section, with headings: 4071 composed bytes.
     let m = manifest(
         r#"{"version":1,"budget":{"prompt_bytes":3000,"file_bytes":2000},"lenses":[{"id":"architect","domains":["x"]}]}"#,
     );
     let r = check(&m, Some(&f));
     assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
-    assert!(r.errors[0].contains("4000"));
+    assert!(r.errors[0].contains("4071"), "{:?}", r.errors);
+}
+
+/// `architect` over `rust`: digest 4000 bytes (path 25), standards 2000 (path 17).
+/// Knowledge: 13 + (25 + 4 + 4000 + 1) = 4043. Standards: 13 + (17 + 4 + 2000 + 1) = 2035.
+/// One leading byte: 6079. With a 500-byte `DOMAIN.md`: 11 + 501 more = 6591.
+fn arch(prompt: usize, pack: Option<usize>) -> ai_env_manifest::Report {
+    let m = manifest(&format!(
+        r#"{{"version":1,"budget":{{"prompt_bytes":{prompt},"file_bytes":4000}},"lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+    ));
+    let mut f = facts();
+    f.pack_bytes = pack;
+    check(&m, Some(&f))
+}
+
+#[test]
+fn the_composed_total_is_exact_at_the_limit_and_one_byte_over() {
+    // Raw payloads are 6000 bytes; headings, paths and the lead byte add 79.
+    assert!(arch(6079, None).ok());
+    assert!(!arch(6078, None).ok());
+    assert!(arch(6591, Some(500)).ok());
+    assert!(!arch(6590, Some(500)).ok());
+}
+
+#[test]
+fn a_domain_pack_over_file_bytes_is_not_counted_and_warns() {
+    let r = arch(6079, Some(5000));
+    assert!(r.ok(), "{:?}", r.errors);
+    assert!(r.warnings.iter().any(|w| w.contains("DOMAIN.md")));
 }

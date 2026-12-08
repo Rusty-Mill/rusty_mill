@@ -585,3 +585,30 @@ fn manifest_check_refuses_a_symlinked_catalog_file_like_the_runtime() {
     let (r, _, err) = run_full(&l, &t.home());
     assert!(r.is_err(), "{err}");
 }
+
+/// Fully composed bytes decide the budget: the raw files are small, but the
+/// headings, paths and `DOMAIN.md` cross the limit. The factory has one
+/// 100-byte knowledge file `knowledge/rust.md` (path 17).
+/// Knowledge: 13 + (17 + 4 + 100 + 1) = 135. With a 50-byte DOMAIN.md: 11 + 51 = 62.
+/// Plus one lead byte: 136 without the pack, 198 with it.
+#[test]
+fn manifest_check_counts_headings_and_the_domain_pack() {
+    let t = Tmp::new();
+    let check = |prompt: usize, pack: bool| {
+        let (f, m) = factory(
+            &t,
+            &format!(
+                r#"{{"version":1,"budget":{{"prompt_bytes":{prompt},"file_bytes":100}},"lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+            ),
+        );
+        let dp = t.0.join("DOMAIN.md");
+        let _ = fs::remove_file(&dp);
+        if pack {
+            fs::write(&dp, "d".repeat(50)).unwrap();
+        }
+        let l = format!("manifest check --factory {} {}", f.display(), m.display());
+        matches!(run_full(&l, &t.home()).0, Ok(Outcome::Done))
+    };
+    assert!(check(136, false) && !check(135, false));
+    assert!(check(198, true) && !check(197, true));
+}

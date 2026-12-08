@@ -23,6 +23,9 @@ pub struct Pack {
 pub struct Facts {
     pub lenses: BTreeSet<String>,
     pub domains: BTreeMap<String, Pack>,
+    /// Bytes of the target repo's `DOMAIN.md`, `None` when it has none.
+    /// [`Facts::parse`] leaves it `None`; the caller sets it.
+    pub pack_bytes: Option<usize>,
 }
 
 impl Facts {
@@ -36,6 +39,7 @@ impl Facts {
         Ok(Self {
             lenses: lens_ids(lens_json).map_err(|e| format!("lens.json: {e}"))?,
             domains: map(domains_json, &size_of).map_err(|e| format!("domains.json: {e}"))?,
+            pack_bytes: None,
         })
     }
 }
