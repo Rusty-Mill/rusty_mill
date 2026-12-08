@@ -5,7 +5,7 @@
 //! connector's writes then carry both, so every claim, comment and move names one agent that
 //! nobody else can pose as. The `#` is not a character an actor name or a step-1 label may
 //! hold, so no bearer-token holder can write under a registered id. Entries idle for [`IDLE_MS`] expire; a connector holds at most
-//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; the cap never reclaims a slot, and its 24-hour unused count is advisory (an agent that only reads looks idle); only the [`IDLE_MS`] expiry forgets an unused agent. The file is private (it holds the keys).
+//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; at the cap a new registration takes the slot of the longest-unused agent if that one has had no write for [`RECLAIM_MS`] (an agent that only reads looks idle, so the window is a week); otherwise the 24-hour unused count is advisory and only the [`IDLE_MS`] expiry forgets an agent. A reclaimed agent's claims are left for the next revoke-stale preview to offer. The file is private (it holds the keys).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +17,8 @@ use crate::identities::new_token;
 
 /// Live agents one connector may hold.
 pub const MAX_PER_CONNECTOR: usize = 64;
+/// At the cap, an agent unused this long (7 days) gives up its slot to a new registration.
+pub const RECLAIM_MS: i64 = 7 * 24 * 3600 * 1000;
 /// An agent idle this long (30 days) is forgotten.
 pub const IDLE_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Longest nickname, in characters.
@@ -152,7 +154,7 @@ impl Registry {
             .values()
             .filter(|a| a.connector == connector)
             .count();
-        if live >= MAX_PER_CONNECTOR {
+        if live >= MAX_PER_CONNECTOR && !self.reclaim_idle(connector, now) {
             let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
             return Err(format!(
                 "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
@@ -333,6 +335,19 @@ impl Registry {
         self.agents.values().filter(mine).filter(idle).count()
     }
 
+    /// Forget `connector`'s longest-unused agent if it is unused for more than [`RECLAIM_MS`];
+    /// whether a slot was freed. The file is written by the registration that follows.
+    fn reclaim_idle(&mut self, connector: &str, now: i64) -> bool {
+        let oldest = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.connector == connector)
+            .min_by_key(|(_, a)| a.last_use_upper_bound())
+            .filter(|(_, a)| now - a.last_use_upper_bound() > RECLAIM_MS)
+            .map(|(id, _)| id.clone());
+        oldest.is_some_and(|id| self.agents.remove(&id).is_some())
+    }
+
     fn expire(&mut self, now: i64) {
         self.agents.retain(|_, a| now - a.seen_ms <= IDLE_MS);
     }
@@ -388,6 +403,40 @@ mod tests {
         assert!(e.contains("31 look unused over 24h"), "{e}");
         assert!(e.contains("revoke stale"), "{e}");
         assert_eq!(r.list().len(), MAX_PER_CONNECTOR, "nothing was revoked");
+    }
+
+    #[test]
+    fn a_full_connector_reclaims_only_an_agent_unused_over_a_week() {
+        let mut r = Registry::default();
+        let (old, _) = r.register("c", Grant::default(), 0).expect("old");
+        for i in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), RECLAIM_MS - 1 + i as i64)
+                .expect("fill");
+        }
+        let e = r.register("c", Grant::default(), RECLAIM_MS);
+        assert!(e.is_err(), "unused exactly a week is not enough");
+        let (new, _) = r
+            .register("c", Grant::default(), RECLAIM_MS + 1)
+            .expect("reclaims");
+        assert!(!r.contains(&old) && r.contains(&new));
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
+        assert!(
+            r.register("c", Grant::default(), RECLAIM_MS + 2).is_err(),
+            "the rest are recent"
+        );
+    }
+
+    #[test]
+    fn use_keeps_an_agent_from_being_reclaimed() {
+        let mut r = Registry::default();
+        let (busy, key) = r.register("c", Grant::default(), 0).expect("busy");
+        for _ in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), 0).expect("fill");
+        }
+        assert!(r.verify("c", &busy, &key, RECLAIM_MS).is_some());
+        r.register("c", Grant::default(), RECLAIM_MS + 1)
+            .expect("an unused one goes");
+        assert!(r.contains(&busy), "the used agent stays");
     }
 
     #[test]
