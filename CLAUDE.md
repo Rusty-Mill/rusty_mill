@@ -29,7 +29,9 @@ the paths. Until `rusty-term-design-expert.md` lands, GUI visual-design question
 - When Nano answers, anyone may capture it in remind-me (`remind_me_add`, `memory_type: decision`,
   `decision_ref: "next"`; AGENTS.md "Decisions and questions") after checking his original words in a source that distinguishes him from his agents (below).
   Then pass it to the expert with his words, where he said them and the memory id, so the expert
-  can verify and reuse that memory. Only the expert writes the pack's DECISIONS.md.
+  can verify and reuse that memory. Only the expert adds rows to a pack's DECISIONS.md, and only
+  number-only index rows (citing the global number) while the pack is unswitched; for a generated
+  pack, update the global log and regenerate instead (AGENTS.md "Decisions and questions").
 - Non-blocking *default*? Take the expert's recommendation, keep going, and let the expert log the
   question (`question_ref: "next"`) and cite its Q-number in the pack. This never applies to an ESCALATE, or to anything that
   reverses a `[stated]`/`[agreed]` row: those wait for Nano. Verify the original owner-authored
