@@ -1777,6 +1777,19 @@ fn a_launch_in_a_blocks_workspace_round_trips() {
 }
 
 #[test]
+fn a_launch_of_a_plugins_block_type_round_trips() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            block_type: Some("counter".into()),
+            ..Launch::default()
+        },
+    });
+}
+
+#[test]
 fn agent_meta_is_all_three_texts_and_printable_or_malformed() {
     let create = |body: &dyn Fn(&mut Out)| {
         raw_frame(0x04, |out| {

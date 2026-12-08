@@ -360,9 +360,11 @@ fn optional_parameters_add_their_features_only_when_given() {
             "command",
             "arg",
             "cwd",
+            "type",
             "command",
             "arg",
             "cwd",
+            "type",
             "beside",
             "card",
             "label",
@@ -662,5 +664,12 @@ fn a_defaulted_parameter_adds_its_features_only_when_left_out() {
         })
     );
     let launch = method("create-block").expect("create-block");
-    assert_eq!(launch.all_needs(), Features::LAUNCH);
+    assert_eq!(
+        launch.all_needs(),
+        Features::LAUNCH.union(Features::BLOCK_PLUGINS)
+    );
+    assert_eq!(
+        launch.needs_for(["window", "type"]),
+        Features::LAUNCH.union(Features::BLOCK_PLUGINS)
+    );
 }

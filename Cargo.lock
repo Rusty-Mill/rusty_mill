@@ -10831,6 +10831,7 @@ dependencies = [
  "rusty_http",
  "rusty_libc",
  "rusty_multimodal_db_engine",
+ "rusty_mux_block",
  "rusty_mux_core",
  "rusty_mux_proto",
  "rusty_mux_script",

@@ -1,0 +1,386 @@
+//! Block plugins (C66, `docs/projects/mux/C66-BLOCK-PLUGINS.md`): blocks of a
+//! type the owner configured, served by a separate process.
+//!
+//! The process runs on a thread of its own, because starting one and waiting
+//! on it blocks and the server's thread must not. The thread turns what the
+//! plugin does into [`Note`]s for a task on the server's thread, and the
+//! server's commands into frames. A command waits at most [`TICK`] to be
+//! sent.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::time::Duration;
+
+use rusty_mux_block::{Event, Host, Limits};
+use rusty_tokio::sync::mpsc::UnboundedSender;
+
+/// How long the thread waits for the plugin before it looks for a command.
+const TICK: Duration = Duration::from_millis(20);
+
+/// A plugin the owner named: its type, and the program that serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDef {
+    /// The block type: lowercase ASCII letters, digits and `-`.
+    pub name: String,
+    /// An absolute path: the server never searches `PATH` for a plugin.
+    pub exec: PathBuf,
+}
+
+impl PluginDef {
+    /// `NAME=EXEC`, as `--plugin` gives it.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let (name, exec) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("--plugin {spec}: expected NAME=ABSOLUTE_PATH"))?;
+        let def = Self {
+            name: name.into(),
+            exec: PathBuf::from(exec),
+        };
+        def.check().map_err(|e| format!("--plugin {spec}: {e}"))?;
+        Ok(def)
+    }
+
+    /// Whether the type is 1 to 32 lowercase letters, digits or `-`, and the
+    /// program an absolute path: the server never searches `PATH` for one.
+    fn check(&self) -> Result<(), String> {
+        let ok = !self.name.is_empty()
+            && self.name.len() <= 32
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !ok {
+            return Err("a type is 1 to 32 lowercase letters, digits or `-`".into());
+        }
+        if !self.exec.is_absolute() {
+            return Err("the program must be an absolute path".into());
+        }
+        Ok(())
+    }
+}
+
+/// The plugins a server was started with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plugins(Vec<PluginDef>);
+
+impl Plugins {
+    /// A set of plugins; a type named twice, a bad type name or a program
+    /// that is not an absolute path is refused, whoever built the
+    /// definitions.
+    pub fn new(defs: Vec<PluginDef>) -> Result<Self, String> {
+        for (i, def) in defs.iter().enumerate() {
+            def.check()
+                .map_err(|e| format!("plugin `{}`: {e}", def.name))?;
+            if defs[..i].iter().any(|d| d.name == def.name) {
+                return Err(format!("--plugin: type `{}` is named twice", def.name));
+            }
+        }
+        Ok(Self(defs))
+    }
+
+    /// These plugins and the config file's: a type already here keeps its
+    /// program, so `--plugin` wins over the file.
+    pub(crate) fn with_file(&self, file: &[(String, String)]) -> Result<Self, String> {
+        let mut all = self.0.clone();
+        for (name, exec) in file {
+            if all.iter().all(|d| &d.name != name) {
+                all.push(PluginDef {
+                    name: name.clone(),
+                    exec: PathBuf::from(exec),
+                });
+            }
+        }
+        Self::new(all)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<&PluginDef> {
+        self.0.iter().find(|d| d.name == name)
+    }
+}
+
+/// How long a call waits for its answer: the host's own reply limit, plus
+/// room for the thread to get to it.
+const CALL_WAIT: Duration = Duration::from_secs(15);
+
+/// What the server tells a plugin.
+enum Cmd {
+    Input(Vec<u8>),
+    Resize(u16, u16),
+    /// A call of a described method; the answer goes back on `reply`.
+    Call {
+        method: String,
+        args: Vec<(String, String)>,
+        reply: SyncSender<Result<String, String>>,
+    },
+}
+
+/// The most calls a plugin may have open at once.
+pub(crate) const MAX_OPEN_CALLS: usize = 64;
+
+/// A handle that calls a plugin's methods from any thread.
+#[derive(Clone)]
+pub(crate) struct Caller {
+    commands: Sender<Cmd>,
+    open: Arc<AtomicUsize>,
+}
+
+/// Counts a call as open until dropped.
+struct Open<'a>(&'a AtomicUsize);
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Caller {
+    /// Whether the plugin is at its [`MAX_OPEN_CALLS`].
+    pub(crate) fn full(&self) -> bool {
+        self.open.load(Ordering::Acquire) >= MAX_OPEN_CALLS
+    }
+
+    /// Calls `method` and waits for its answer. A plugin that has ended, or
+    /// that does not answer in time, is an `Err`.
+    pub(crate) fn call(&self, method: &str, args: Vec<(String, String)>) -> Result<String, String> {
+        self.open.fetch_add(1, Ordering::AcqRel);
+        let _open = Open(&self.open);
+        let (reply, answer) = mpsc::sync_channel(1);
+        let cmd = Cmd::Call {
+            method: method.into(),
+            args,
+            reply,
+        };
+        self.commands
+            .send(cmd)
+            .map_err(|_| "the plugin has ended")?;
+        answer
+            .recv_timeout(CALL_WAIT)
+            .map_err(|_| "the plugin did not answer".to_owned())?
+    }
+}
+
+/// What a plugin did, for the server's thread.
+#[derive(Debug)]
+pub(crate) enum Note {
+    /// VT bytes for the block's screen.
+    Draw(Vec<u8>),
+    /// The block ends.
+    Exit,
+    /// The plugin failed or broke the protocol: why. The block ends.
+    Failed(String),
+}
+
+/// A running plugin, as the server holds it. Dropping it hangs the plugin up.
+pub(crate) struct Running {
+    commands: Sender<Cmd>,
+    open: Arc<AtomicUsize>,
+    ty: String,
+}
+
+impl Running {
+    /// Starts `def` for a block of `cols` by `rows`, whose notes go to `notes`.
+    /// The plugin is not yet running when this returns: a failure to start
+    /// arrives as a [`Note::Failed`].
+    pub(crate) fn start(
+        def: &PluginDef,
+        cols: u16,
+        rows: u16,
+        owner: bool,
+        notes: UnboundedSender<Note>,
+    ) -> std::io::Result<Self> {
+        let (commands, inbox) = mpsc::channel();
+        let exec = def.exec.clone();
+        std::thread::Builder::new()
+            .name(format!("rusty-mux-plugin-{}", def.name))
+            .spawn(move || drive(exec, (cols, rows, owner), inbox, notes))?;
+        Ok(Self {
+            commands,
+            open: Arc::default(),
+            ty: def.name.clone(),
+        })
+    }
+
+    /// The block type this plugin serves.
+    pub(crate) fn ty(&self) -> &str {
+        &self.ty
+    }
+
+    /// A handle for calling the plugin's methods off the server's thread.
+    pub(crate) fn caller(&self) -> Caller {
+        Caller {
+            commands: self.commands.clone(),
+            open: self.open.clone(),
+        }
+    }
+
+    /// Typing for the plugin. A plugin that has ended takes none.
+    pub(crate) fn input(&self, bytes: Vec<u8>) {
+        let _ = self.commands.send(Cmd::Input(bytes));
+    }
+
+    /// The block's size changed.
+    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        let _ = self.commands.send(Cmd::Resize(cols, rows));
+    }
+}
+
+/// The plugin's thread: start it, then pass frames until either side ends.
+fn drive(
+    exec: PathBuf,
+    (cols, rows, owner): (u16, u16, bool),
+    inbox: Receiver<Cmd>,
+    notes: UnboundedSender<Note>,
+) {
+    let mut host = match Host::start(&mut Command::new(exec), Limits::default()) {
+        Ok(host) => host,
+        Err(e) => {
+            let _ = notes.send(Note::Failed(e.to_string()));
+            return;
+        }
+    };
+    if let Err(e) = host.welcome(cols, rows, owner) {
+        let _ = notes.send(Note::Failed(e.to_string()));
+        return;
+    }
+    loop {
+        loop {
+            let sent = match inbox.try_recv() {
+                Ok(Cmd::Input(bytes)) => host.input(&bytes),
+                Ok(Cmd::Resize(c, r)) => host.resize(c, r),
+                Ok(Cmd::Call {
+                    method,
+                    args,
+                    reply,
+                }) => match host.call(&method, &args) {
+                    Ok(result) => {
+                        let _ = reply.send(result);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e.to_string()));
+                        Err(e)
+                    }
+                },
+                Err(TryRecvError::Empty) => break,
+                // The block is gone: hang up.
+                Err(TryRecvError::Disconnected) => return host.close(),
+            };
+            if let Err(e) = sent {
+                let _ = notes.send(Note::Failed(e.to_string()));
+                return;
+            }
+        }
+        match host.poll(TICK) {
+            Ok(Some(Event::Draw(bytes))) => {
+                if notes.send(Note::Draw(bytes)).is_err() {
+                    return host.close();
+                }
+            }
+            Ok(Some(Event::Exit(_))) => {
+                let _ = notes.send(Note::Exit);
+                return host.close();
+            }
+            // Events are not carried yet (C66 slice 3).
+            Ok(Some(Event::Event { .. }) | None) => {}
+            Err(e) => {
+                let _ = notes.send(Note::Failed(e.to_string()));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An absolute path on any platform: `/opt/p` is not one on Windows.
+    fn abs(name: &str) -> PathBuf {
+        std::env::temp_dir().join(name)
+    }
+
+    /// `--plugin NAME=PATH` with `PATH` from [`abs`].
+    fn spec(name: &str, exec: &str) -> String {
+        format!("{name}={}", abs(exec).display())
+    }
+
+    #[test]
+    fn a_spec_is_a_type_and_an_absolute_path() {
+        let def = PluginDef::parse(&spec("counter", "counter")).unwrap();
+        assert_eq!(def.name, "counter");
+        assert_eq!(def.exec, abs("counter"));
+        for bad in [
+            "counter".to_owned(),
+            spec("", "p"),
+            spec("Counter", "p"),
+            spec("a b", "p"),
+            "counter=relative/path".to_owned(),
+            "counter=".to_owned(),
+        ] {
+            assert!(PluginDef::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_set_built_by_hand_is_checked_too() {
+        let bare = PluginDef {
+            name: "counter".into(),
+            exec: "counter".into(),
+        };
+        assert!(Plugins::new(vec![bare]).unwrap_err().contains("absolute"));
+        let loud = PluginDef {
+            name: "Counter".into(),
+            exec: "/opt/p".into(),
+        };
+        assert!(Plugins::new(vec![loud]).is_err());
+    }
+
+    #[test]
+    fn the_command_line_wins_over_the_file() {
+        let flags = Plugins::new(vec![PluginDef::parse(&spec("a", "flag-a")).unwrap()]).unwrap();
+        let file = [
+            ("a".to_owned(), abs("file-a").display().to_string()),
+            ("b".to_owned(), abs("file-b").display().to_string()),
+        ];
+        let both = flags.with_file(&file).unwrap();
+        assert_eq!(both.find("a").unwrap().exec, abs("flag-a"));
+        assert_eq!(both.find("b").unwrap().exec, abs("file-b"));
+    }
+
+    #[test]
+    fn calls_are_counted_while_open_and_capped() {
+        let (commands, inbox) = mpsc::channel();
+        let caller = Caller {
+            commands,
+            open: Arc::default(),
+        };
+        assert!(!caller.full());
+        // Nothing answers, so each call waits out its own thread; count by hand.
+        caller.open.store(MAX_OPEN_CALLS, Ordering::Release);
+        assert!(caller.full());
+        caller.open.store(MAX_OPEN_CALLS - 1, Ordering::Release);
+        assert!(!caller.full());
+        // A plugin that has ended answers `Err`, and the count returns.
+        drop(inbox);
+        assert!(caller.call("m", Vec::new()).is_err());
+        assert_eq!(caller.open.load(Ordering::Acquire), MAX_OPEN_CALLS - 1);
+    }
+
+    #[test]
+    fn a_type_named_twice_is_refused() {
+        let a = PluginDef::parse(&spec("x", "a")).unwrap();
+        let b = PluginDef::parse(&spec("x", "b")).unwrap();
+        assert!(Plugins::new(vec![a.clone(), b]).is_err());
+        let ok = Plugins::new(vec![a.clone()]).unwrap();
+        assert_eq!(ok.find("x"), Some(&a));
+        assert_eq!(ok.find("y"), None);
+        assert!(Plugins::default().is_empty());
+    }
+}
