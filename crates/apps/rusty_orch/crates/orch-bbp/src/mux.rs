@@ -98,7 +98,7 @@ impl Ctl {
     /// When the call fails: the mux is unreachable, or too old to offer
     /// launch keys, and its answer is unknown, not "none".
     pub fn lookup(&self, key: &str) -> Result<Keyed, MuxError> {
-        find_key(&self.call(&["launch-key", key])?)
+        find_key(&self.call(&["launch-key", key])?, key)
     }
 
     /// The window named `window` in the first session named `session`,
@@ -130,26 +130,33 @@ pub enum Keyed {
     Ended(String),
 }
 
-/// What `launch-key --json` printed for a key: one object with `block` and
-/// `state`, both null when no block carries the key. A line that is not that
-/// is an error, never "none": only the ctl's own answer proves absence.
+/// What `launch-key --json` printed for `key`: one object whose `key` is the
+/// one asked for and whose `block` and `state` are both null (no block carries
+/// it), or both text with `state` `running` or `exited`. Anything else, a
+/// missing field, a mismatched key, a null beside a text, is an error and
+/// never "none": only the ctl's exact answer proves absence.
 ///
 /// # Errors
 /// When there is no such line.
-pub fn find_key(lines: &[String]) -> Result<Keyed, MuxError> {
+pub fn find_key(lines: &[String], key: &str) -> Result<Keyed, MuxError> {
     let line = lines
         .iter()
         .find(|l| !l.trim().is_empty())
         .ok_or_else(|| MuxError::Ctl("launch-key printed nothing".into()))?;
+    let bad = || MuxError::Ctl(format!("launch-key: unexpected answer {line}"));
     let v = Value::parse(line).map_err(|e| MuxError::Ctl(format!("launch-key: {e}")))?;
-    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-    match (text("block"), text("state").as_deref()) {
-        (None, _) if v.get("block").is_some_and(Value::is_null) => Ok(Keyed::None),
-        (Some(block), Some("exited")) => Ok(Keyed::Ended(block)),
-        (Some(block), Some("running")) => Ok(Keyed::Live(block)),
-        _ => Err(MuxError::Ctl(format!(
-            "launch-key: unexpected answer {line}"
-        ))),
+    if v.get("key").and_then(Value::as_str) != Some(key) {
+        return Err(bad());
+    }
+    let (block, state) = (
+        v.get("block").ok_or_else(bad)?,
+        v.get("state").ok_or_else(bad)?,
+    );
+    match (block.as_str(), state.as_str()) {
+        (None, None) if block.is_null() && state.is_null() => Ok(Keyed::None),
+        (Some(block), Some("exited")) => Ok(Keyed::Ended(block.to_owned())),
+        (Some(block), Some("running")) => Ok(Keyed::Live(block.to_owned())),
+        _ => Err(bad()),
     }
 }
 

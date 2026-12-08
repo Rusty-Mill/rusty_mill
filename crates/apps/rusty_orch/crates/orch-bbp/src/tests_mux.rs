@@ -342,27 +342,39 @@ fn a_launch_key_is_a_field_only_when_set() {
 #[test]
 fn find_key_tells_none_live_and_ended_apart_and_never_guesses() {
     let line = |s: &str| vec![s.to_owned()];
+    let find = |s: &str| mux::find_key(&line(s), "k");
     assert_eq!(
-        mux::find_key(&line(r#"{"key":"k","block":null,"state":null}"#)),
+        find(r#"{"key":"k","block":null,"state":null}"#),
         Ok(mux::Keyed::None)
     );
     assert_eq!(
-        mux::find_key(&line(r#"{"key":"k","block":"B2","state":"running"}"#)),
+        find(r#"{"key":"k","block":"B2","state":"running"}"#),
         Ok(mux::Keyed::Live("B2".into()))
     );
     assert_eq!(
-        mux::find_key(&line(r#"{"key":"k","block":"B2","state":"exited"}"#)),
+        find(r#"{"key":"k","block":"B2","state":"exited"}"#),
         Ok(mux::Keyed::Ended("B2".into()))
     );
     for bad in [
         "",
         "not json",
+        // Absence is exactly both null, with the asked key.
         r#"{"key":"k"}"#,
-        r#"{"block":"B2","state":"?"}"#,
+        r#"{"key":"k","block":null}"#,
+        r#"{"key":"k","state":null}"#,
+        r#"{"block":null,"state":null}"#,
+        r#"{"key":"k","block":null,"state":"running"}"#,
+        r#"{"key":"k","block":null,"state":7}"#,
+        r#"{"key":"k","block":"B2","state":null}"#,
+        r#"{"key":"k","block":"B2","state":"?"}"#,
+        r#"{"key":"k","block":5,"state":"running"}"#,
+        // An answer for another key, absence or presence, proves nothing.
+        r#"{"key":"other","block":null,"state":null}"#,
+        r#"{"key":"other","block":"B2","state":"exited"}"#,
     ] {
-        assert!(mux::find_key(&line(bad)).is_err(), "{bad:?}");
+        assert!(find(bad).is_err(), "{bad:?}");
     }
-    assert!(mux::find_key(&[]).is_err());
+    assert!(mux::find_key(&[], "k").is_err());
 }
 
 #[test]
