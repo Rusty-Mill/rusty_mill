@@ -579,6 +579,7 @@ dependencies = [
  "ai_env_app",
  "ai_env_core",
  "ai_env_fs",
+ "ai_env_manifest",
 ]
 
 [[package]]
@@ -591,6 +592,13 @@ version = "0.1.0"
 dependencies = [
  "ai_env_core",
  "rusty_sha2",
+]
+
+[[package]]
+name = "ai_env_manifest"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
 ]
 
 [[package]]
@@ -10823,6 +10831,7 @@ dependencies = [
  "rusty_http",
  "rusty_libc",
  "rusty_multimodal_db_engine",
+ "rusty_mux_block",
  "rusty_mux_core",
  "rusty_mux_proto",
  "rusty_mux_script",

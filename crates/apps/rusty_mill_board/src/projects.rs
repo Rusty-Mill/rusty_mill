@@ -62,6 +62,11 @@ impl Statuses {
         ))
     }
 
+    /// Every project that is not active.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     /// `project`'s status: [`ProjectStatus::Active`] unless listed.
     pub fn of(&self, project: &str) -> ProjectStatus {
         self.0.get(project).copied().unwrap_or_default()

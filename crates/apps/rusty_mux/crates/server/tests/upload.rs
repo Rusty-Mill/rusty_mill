@@ -38,6 +38,7 @@ fn serve(state: Option<PathBuf>) -> PathBuf {
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
         ..shell()
     })
 }

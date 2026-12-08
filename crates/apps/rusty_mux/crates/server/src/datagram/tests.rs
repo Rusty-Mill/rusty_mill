@@ -40,6 +40,7 @@ async fn server_on(bind: &str, idle: Duration) -> (Shared, Registry, SocketAddr)
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     };
@@ -440,6 +441,7 @@ fn a_hard_lifetime_ends_an_association_that_keeps_being_heard() {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         };
@@ -478,6 +480,7 @@ fn a_hard_lifetime_cannot_be_renewed_over_udp() {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         };
@@ -575,6 +578,7 @@ async fn bare_link(peer: &mut Peer, server: Rc<UdpSocket>, registry: Registry) -
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         },
@@ -742,6 +746,7 @@ fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -756,6 +761,7 @@ fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
