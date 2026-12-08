@@ -120,6 +120,7 @@ fn rerun_parses_like_run_and_only_run_is_not_a_rerun() {
     assert!(options(a).expect("rerun").rerun);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_rerun_needs_an_earlier_ended_session_on_the_claim() {
     let ok = [ended(1, End::Aborted)];
@@ -134,6 +135,7 @@ fn a_rerun_needs_an_earlier_ended_session_on_the_claim() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_rerun_refusal_before_any_effect_creates_nothing() {
     let r = Reader::new("rerun-empty");

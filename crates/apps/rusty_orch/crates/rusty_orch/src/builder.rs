@@ -296,6 +296,7 @@ pub(crate) fn read_sessions(state: &Path, board: &str) -> Result<Vec<Session>, S
 /// `builder rerun` needs an earlier session on the claim and none still
 /// live: the old run is over, and its credentials with it (#1635, design §2
 /// step 3). Admission's per-claim limit alone would allow a second live one.
+#[cfg(target_os = "linux")]
 pub(crate) fn check_rerun(sessions: &[Session], claim: MsgId) -> Result<(), String> {
     let mut mine = sessions.iter().filter(|s| s.claim == claim).peekable();
     if mine.peek().is_none() {
