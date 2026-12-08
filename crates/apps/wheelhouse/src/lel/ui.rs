@@ -152,6 +152,11 @@ impl LelUi {
         })
     }
 
+    /// Whether Approve on the selection would show the D58 confirm.
+    fn approve_confirms(&self) -> bool {
+        self.tab.as_ref().is_some_and(|t| t.approve_confirms())
+    }
+
     /// The tab key for button `n` of [`Self::confirm`].
     fn pick(&self, n: usize) -> Option<Key> {
         let button = *self.tab.as_ref()?.confirm()?.buttons.get(n)?;
@@ -333,7 +338,10 @@ impl ExternalTab for LelHost {
         let key = match key {
             TabKey::Up => Key::Up,
             TabKey::Down => Key::Down,
-            TabKey::Approve => Key::Approve,
+            // Anything else would wait on a preview the window can't show,
+            // with no key to leave it: not wired yet.
+            TabKey::Approve if self.ui.approve_confirms() => Key::Approve,
+            TabKey::Approve => return,
             TabKey::Pick(n) => match self.ui.pick(n) {
                 Some(key) => key,
                 None => return,

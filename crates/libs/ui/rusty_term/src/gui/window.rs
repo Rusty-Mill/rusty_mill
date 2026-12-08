@@ -7064,14 +7064,22 @@ impl WindowState<'_> {
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection; the
-    /// rest is dropped ("let em loose", D105).
+    /// A key while the hosted tab is open: arrows move its selection and A
+    /// approves (D58); the rest is dropped ("let em loose", D105).
     fn tab_key(&mut self, key: &Key) {
         use winit::keyboard::NamedKey;
         let mapped = match key {
             Key::Named(NamedKey::ArrowUp) => TabKey::Up,
             Key::Named(NamedKey::ArrowDown) => TabKey::Down,
-            Key::Character(c) if c.eq_ignore_ascii_case("a") => TabKey::Approve,
+            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
+            Key::Character(c)
+                if c.eq_ignore_ascii_case("a")
+                    && !(self.mods.control_key()
+                        || self.mods.alt_key()
+                        || self.mods.super_key()) =>
+            {
+                TabKey::Approve
+            }
             _ => return,
         };
         self.tab_send(mapped);

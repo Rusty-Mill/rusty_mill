@@ -103,6 +103,14 @@ impl Tab {
         }
     }
 
+    /// Whether Approve on the selected decision ends in the D58 confirm:
+    /// only an irreversible claim does; the rest have no preview a hosting
+    /// window can show yet.
+    pub(crate) fn approve_confirms(&self) -> bool {
+        self.selected_row()
+            .is_some_and(|row| Confirm::approve(row).is_some())
+    }
+
     /// Whether a previewed decision awaits [`Key::Confirm`].
     pub(crate) fn reviewing(&self) -> bool {
         matches!(self.phase, Phase::Review { .. })
@@ -285,6 +293,16 @@ mod tests {
             Some("T1/msg:12/3")
         );
         assert_eq!(t.key(Key::Refresh), Some(Call::Inbox));
+    }
+
+    #[test]
+    fn only_an_irreversible_selection_approves_into_the_confirm() {
+        let mut t = tab();
+        assert!(t.approve_confirms(), "T1 is irreversible");
+        t.key(Key::Down);
+        assert!(!t.approve_confirms(), "T2 can be undone");
+        t.key(Key::Down);
+        assert!(!t.approve_confirms(), "T3 does not say");
     }
 
     #[test]
