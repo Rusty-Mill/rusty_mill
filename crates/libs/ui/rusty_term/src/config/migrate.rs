@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::theme_import::hex;
-use super::{SettingEdit, save_settings, toml_string, upsert};
+use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
 pub const SOURCES: &[&str] = &["ghostty"];
@@ -65,8 +65,10 @@ fn ghostty(text: &str) -> Mapped {
         let (key, value) = (key.trim(), value.trim().trim_matches('"'));
         match key {
             "font-size" => match value.parse::<f32>() {
-                Ok(px) if px > 0.0 => out.set("window", "font_size", value.to_owned()),
-                _ => out.skip(n, line, "not a size"),
+                Ok(px) if (FONT_PX.0..=FONT_PX.1).contains(&px) => {
+                    out.set("window", "font_size", value.to_owned())
+                }
+                _ => out.skip(n, line, "not 4 to 512"),
             },
             "background-opacity" => match value.parse::<f32>() {
                 Ok(o) if (0.0..=1.0).contains(&o) => out.set("window", "opacity", value.to_owned()),
@@ -230,10 +232,13 @@ mod tests {
     #[test]
     fn bad_values_are_listed_not_fatal() {
         let m = ghostty(
-            "font-size = big\nbackground = red\nbackground-opacity = 3\nwindow-padding-x = 99\nno equals sign\n",
+            "font-size = big\nfont-size = 2\nfont-size = 600\nbackground = red\nbackground-opacity = 3\nwindow-padding-x = 99\nno equals sign\n",
         );
         assert!(m.edits.is_empty());
-        assert_eq!(m.unmapped.len(), 5);
+        assert_eq!(m.unmapped.len(), 7);
+        let edge = ghostty("font-size = 4\nfont-size = 512\n");
+        assert!(edge.unmapped.is_empty());
+        assert!(upsert("", &edge.edits).contains("font_size = 512"));
     }
 
     #[test]

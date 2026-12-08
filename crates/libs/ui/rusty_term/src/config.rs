@@ -47,6 +47,8 @@ pub enum ReduceMotion {
 
 /// `[window] line_height` bounds (a multiple of the font's natural height).
 pub const LINE_HEIGHT: (f32, f32) = (0.8, 2.0);
+/// `[window] font_size` bounds, in px.
+pub const FONT_PX: (f32, f32) = (4.0, 512.0);
 /// `[window] letter_spacing` bounds, in device px.
 pub const LETTER_SPACING: (i32, i32) = (-2, 8);
 /// Most `font_fallback` entries read; the rest are ignored.
@@ -1029,7 +1031,7 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
                 Value::Int(i) => i as f64,
                 _ => return Err(format!("{key}: expected a number")),
             };
-            if !(4.0..=512.0).contains(&px) {
+            if !(f64::from(FONT_PX.0)..=f64::from(FONT_PX.1)).contains(&px) {
                 return Err(format!("{key}: {px} out of range (4-512)"));
             }
             cfg.font_size = Some(px as f32);

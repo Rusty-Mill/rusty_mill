@@ -61,6 +61,25 @@ const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--migrate-write", false),
 ];
 
+/// `--migrate <tool>`: `None` when the flag is absent, an error when it has no
+/// tool after it (so a bare `--migrate` can never fall through to starting a
+/// shell or the GUI).
+fn migrate_flag(args: &[String]) -> Option<Result<&str, String>> {
+    let present = args
+        .iter()
+        .any(|a| a == "--migrate" || a.starts_with("--migrate="));
+    present.then(|| {
+        flag_value(args, "--migrate")
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or_else(|| {
+                format!(
+                    "--migrate needs a tool: {}",
+                    config::migrate::SOURCES.join(", ")
+                )
+            })
+    })
+}
+
 fn print_help() {
     println!("rusty_term {}", env!("CARGO_PKG_VERSION"));
     println!("A terminal emulator written from scratch in Rust.");
@@ -363,7 +382,11 @@ fn main() -> Result<(), std::io::Error> {
 
     // `--migrate <tool>`: map another terminal's config to ours and exit,
     // before any config load (C60). Dry run unless `--migrate-write`.
-    if let Some(from) = flag_value(args, "--migrate") {
+    if let Some(from) = migrate_flag(args) {
+        let from = from.unwrap_or_else(|e| {
+            eprintln!("rusty_term: {e}");
+            std::process::exit(1);
+        });
         let Some(target) = config::target_path(args) else {
             eprintln!("rusty_term: no config directory");
             std::process::exit(1);
@@ -505,6 +528,30 @@ fn tui_grid(config: &Config, cols: u16, rows: u16) -> Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bare_migrate_is_an_error_not_a_normal_start() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::migrate_flag(&args(&["--gui"])).is_none());
+        assert_eq!(
+            super::migrate_flag(&args(&["--migrate", "ghostty"])),
+            Some(Ok("ghostty"))
+        );
+        assert_eq!(
+            super::migrate_flag(&args(&["--migrate=ghostty"])),
+            Some(Ok("ghostty"))
+        );
+        for bad in [
+            &["--migrate"][..],
+            &["--migrate", "--migrate-write"],
+            &["--gui", "--migrate"],
+        ] {
+            assert!(
+                matches!(super::migrate_flag(&args(bad)), Some(Err(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
     use super::*;
 
     /// DECRQM's reply for mode 2027 after `bytes` on a TUI grid.
