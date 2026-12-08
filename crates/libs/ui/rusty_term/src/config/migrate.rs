@@ -198,48 +198,89 @@ const NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-/// A TOML value that runs on past its line: the text up to its end is not settings.
-#[derive(Clone, Copy)]
-enum Open {
-    /// A `"""` or `'''` string, ended by the same quotes.
-    Str(&'static str),
-    /// A `[` array with its `]` on a later line.
-    Array,
-}
+/// What a multi-line string becomes in [`statements`]: it has a space, so no
+/// setting takes it as a number, colour or program.
+const MULTI: &str = "\"<multi-line string>\"";
 
-/// Whether `value` starts a multi-line string or array it does not finish.
-fn opens(value: &str) -> Option<Open> {
-    let value = value.trim();
-    for q in ["\"\"\"", "'''"] {
-        if value.matches(q).count() % 2 == 1 {
-            return Some(Open::Str(q));
+/// Splits TOML into one statement per header or `key = value`, with comments
+/// dropped, multi-line strings replaced by [`MULTI`] and arrays or inline
+/// tables that span lines joined. Each comes with its first line number.
+fn statements(text: &str) -> Vec<(usize, String)> {
+    let c: Vec<char> = text.chars().collect();
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut i, mut line, mut first, mut depth) = (0, 1, 1, 0usize);
+    let at = |i: usize, q: char| c.get(i..i + 3) == Some(&[q, q, q]);
+    while i < c.len() {
+        match c[i] {
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            q @ ('"' | '\'') if at(i, q) => {
+                i += 3;
+                while i < c.len() && !at(i, q) {
+                    line += usize::from(c[i] == '\n');
+                    i += if q == '"' && c[i] == '\\' { 2 } else { 1 };
+                }
+                i += 3;
+                cur.push_str(MULTI);
+                continue;
+            }
+            q @ ('"' | '\'') => {
+                cur.push(q);
+                i += 1;
+                while i < c.len() && c[i] != q && c[i] != '\n' {
+                    let esc = q == '"' && c[i] == '\\';
+                    cur.push(c[i]);
+                    i += 1;
+                    if esc && i < c.len() && c[i] != '\n' {
+                        cur.push(c[i]);
+                        i += 1;
+                    }
+                }
+                if i < c.len() && c[i] == q {
+                    cur.push(q);
+                    i += 1;
+                }
+                continue;
+            }
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            '\n' => {
+                line += 1;
+                if depth == 0 {
+                    if !cur.trim().is_empty() {
+                        out.push((first, cur.trim().to_owned()));
+                    }
+                    cur.clear();
+                    first = line;
+                    i += 1;
+                    continue;
+                }
+                cur.push(' ');
+                i += 1;
+                continue;
+            }
+            _ => {}
         }
+        cur.push(c[i]);
+        i += 1;
     }
-    (value.starts_with('[') && !value.contains(']')).then_some(Open::Array)
+    if !cur.trim().is_empty() {
+        out.push((first, cur.trim().to_owned()));
+    }
+    out
 }
 
-/// Maps the text of an `alacritty.toml`: `[section]` headers and `key = value`.
-/// Multi-line strings and arrays are skipped whole, so their text is never read
-/// as settings.
+/// Maps the text of an `alacritty.toml`: `[section]` headers and `key = value`,
+/// read through [`statements`] so comments and multi-line values hide nothing.
 fn alacritty(text: &str) -> Mapped {
     let mut out = Mapped::default();
     let mut section = String::new();
-    let mut open: Option<Open> = None;
-    for (i, raw) in text.lines().enumerate() {
-        let (n, line) = (i + 1, raw.trim());
-        if let Some(o) = open {
-            let done = match o {
-                Open::Str(q) => line.contains(q),
-                Open::Array => line.contains(']'),
-            };
-            if done {
-                open = None;
-            }
-            continue;
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    for (n, line) in statements(text) {
+        let line = line.as_str();
         if line.starts_with('[') {
             let name = line.split(']').next().unwrap_or_default();
             section = name.trim_start_matches('[').trim().to_owned();
@@ -250,11 +291,6 @@ fn alacritty(text: &str) -> Mapped {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        if let Some(o) = opens(value) {
-            open = Some(o);
-            out.skip(n, line, "multi-line value, skipped whole");
-            continue;
-        }
         let slot = |names: &[&str]| names.iter().position(|x| *x == key);
         match (section.as_str(), key) {
             ("font", "size") => font_size(&mut out, n, line, scalar(value)),
@@ -516,6 +552,28 @@ mod tests {
             .collect();
         assert_eq!(got, vec![("window", "opacity", "0.9".to_owned())]);
         assert_eq!(m.unmapped.len(), 3, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_comments_and_quoted_brackets_hide_and_break_nothing() {
+        let m = alacritty(
+            "[window]\nopacity = 0.9 # triple quotes: \"\"\" and ]\n# size = 99\n[terminal.shell]\nargs = [\"a]\", \"b # c\",\n  '''x\ny = 1'''] # end\nprogram = \"/bin/sh\" # login\n[font]\nsize = 12\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("window", "opacity", "0.9".to_owned()),
+                ("", "shell", "\"/bin/sh\"".to_owned()),
+                ("window", "font_size", "12".to_owned()),
+            ]
+        );
+        assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
+        assert!(m.unmapped[0].starts_with("line 5:"), "{:?}", m.unmapped);
     }
 
     #[test]
