@@ -208,6 +208,23 @@ fn a_running_plugin_is_not_archived() {
 }
 
 #[test]
+fn block_types_lists_what_the_plugins_describe() {
+    let socket = serving(callable("types"));
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    match client.answer(|req| Message::BlockTypes { req }).as_slice() {
+        [Message::Text { text, .. }] => assert!(text.contains("x.ping()"), "{text}"),
+        other => panic!("expected Text, got {other:?}"),
+    }
+    // A plugin that cannot start is listed with its reason, not hidden.
+    let socket = serving(PathBuf::from("/nonexistent/plugin"));
+    let mut client = Client::connect_with(&socket, PLUGINS, None);
+    match client.answer(|req| Message::BlockTypes { req }).as_slice() {
+        [Message::Text { text, .. }] => assert!(text.contains("x: unavailable"), "{text}"),
+        other => panic!("expected Text, got {other:?}"),
+    }
+}
+
+#[test]
 fn a_method_the_plugin_did_not_describe_is_refused() {
     let socket = serving(callable("unknown"));
     let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
