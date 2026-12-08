@@ -177,6 +177,13 @@ pub fn reconcile(sessions: &[Session], launches: &[Launch], now: u64) -> Vec<Ver
         .collect()
 }
 
+/// The idempotency key the mux stamps on the block a launch opens (D691):
+/// `<claim>:<n>:<generation>`, so the reconciler can ask whether that launch
+/// happened. A generation that moved (an abort) names no block.
+pub fn key(claim: MsgId, n: u32, generation: u64) -> String {
+    format!("{}:{n}:{generation}", claim.0)
+}
+
 /// End `launch`'s session `aborted` at `now` if its generation is still
 /// `generation`, and bump the generation so a late launcher is stopped.
 ///
@@ -224,6 +231,11 @@ mod tests {
 
     fn launch() -> Launch {
         Launch::new(&session(Phase::Admitted), 100, 1_000)
+    }
+
+    #[test]
+    fn the_key_names_the_session_and_its_generation() {
+        assert_eq!(key(MsgId(7), 2, 3), "7:2:3");
     }
 
     #[test]

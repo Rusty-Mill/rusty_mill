@@ -1,0 +1,330 @@
+//! `builder reconcile` (#1635, design §6 step 0, D~lel:1635:reconciler-command-and-mux-key):
+//! one pass over the board's launch records that ends the sessions a crash
+//! left stuck, then exits. It is a one-shot: no loop, no long-lived process
+//! (D398). The decisions are `orch_lens::launch::reconcile`'s; this is their
+//! effects over the store and the mux, each a compare-and-set under the
+//! store lock, so a launcher that resumes afterwards finds its generation
+//! stale and stops.
+//!
+//! What an abort frees: the row ends `aborted`, so admission stops counting
+//! it, and the launch's generation moves on, so the launcher's next fenced
+//! step or save is refused. The BBP slot and the credentials the launch
+//! held die with its process (the slot lock is the process's descriptor, and
+//! a token is revoked when its process ends); a launcher that is alive but
+//! hung is stopped by the fence, not killed.
+
+use orch_bbp::mux::{Ctl, Keyed};
+use orch_lens::launch::{self, Launch, Verdict};
+use orch_store::Store;
+use rusty_bbp::MsgId;
+
+use super::{with_store, ReconcileOptions};
+
+/// Where a launch's key is looked up: the mux, or a double in a test.
+pub trait Lookup {
+    /// # Errors
+    /// When the mux cannot be asked, so the answer is unknown, not "none".
+    fn find(&mut self, key: &str) -> Result<Keyed, String>;
+}
+
+impl Lookup for Ctl {
+    fn find(&mut self, key: &str) -> Result<Keyed, String> {
+        self.lookup(key).map_err(|e| e.to_string())
+    }
+}
+
+/// Reconcile the board's launches at `now`, one line per decision.
+///
+/// # Errors
+/// When the store cannot be read or written.
+pub fn pass(
+    store: &mut Store,
+    board: &str,
+    now: u64,
+    mux: &mut dyn Lookup,
+) -> Result<Vec<String>, String> {
+    let sessions = store
+        .load_builder_sessions(board)
+        .map_err(|e| e.to_string())?;
+    let launches = store
+        .load_builder_launches(board)
+        .map_err(|e| e.to_string())?;
+    let verdicts = launch::reconcile(&sessions, &launches, now);
+    let mut lines = Vec::new();
+    for verdict in verdicts {
+        let (claim, n, found) = match &verdict {
+            Verdict::Abort { claim, n } => (*claim, *n, None),
+            Verdict::LookUp { claim, n } => {
+                let Some(l) = find(&launches, *claim, *n) else {
+                    continue;
+                };
+                let key = launch::key(*claim, *n, l.generation);
+                match mux.find(&key) {
+                    Ok(found) => (*claim, *n, Some(found)),
+                    Err(why) => {
+                        lines.push(line(
+                            claim,
+                            *n,
+                            "left",
+                            &format!("the mux was not reachable: {why}"),
+                        ));
+                        continue;
+                    }
+                }
+            }
+        };
+        lines.push(apply(store, board, (claim, n), found, now)?);
+    }
+    Ok(lines)
+}
+
+/// Apply one decision as a compare-and-set on the row and record just read.
+fn apply(
+    store: &mut Store,
+    board: &str,
+    (claim, n): (MsgId, u32),
+    found: Option<Keyed>,
+    now: u64,
+) -> Result<String, String> {
+    let sessions = store
+        .load_builder_sessions(board)
+        .map_err(|e| e.to_string())?;
+    let launches = store
+        .load_builder_launches(board)
+        .map_err(|e| e.to_string())?;
+    let (Some(session), Some(l)) = (
+        sessions.iter().find(|s| s.claim == claim && s.n == n),
+        find(&launches, claim, n),
+    ) else {
+        return Ok(line(&claim, n, "left", "the row or its record is gone"));
+    };
+    let generation = l.generation;
+    let bound = match &found {
+        Some(Keyed::Live(block)) => {
+            return Ok(line(
+                &claim,
+                n,
+                "left",
+                &format!("block {block} is live; adopting it is not built"),
+            ));
+        }
+        Some(Keyed::Ended(block)) => Some(block.clone()),
+        Some(Keyed::None) | None => None,
+    };
+    let (ended, record) = match launch::abort(session.clone(), l.clone(), generation, now) {
+        Ok(pair) => pair,
+        Err(stopped) => return Ok(line(&claim, n, "left", &stopped.to_string())),
+    };
+    let record = match &bound {
+        Some(block) => record.bind(block.clone()),
+        None => record,
+    };
+    let mut sessions = sessions;
+    let mut launches = launches;
+    if let Some(s) = sessions.iter_mut().find(|s| s.claim == claim && s.n == n) {
+        *s = ended;
+    }
+    if let Some(r) = launches.iter_mut().find(|r| r.claim == claim && r.n == n) {
+        *r = record;
+    }
+    store
+        .save_builder_sessions(board, &sessions)
+        .map_err(|e| e.to_string())?;
+    store
+        .save_builder_launches(board, &launches)
+        .map_err(|e| e.to_string())?;
+    let why = match bound {
+        Some(block) => format!("its block {block} had already ended"),
+        None if found.is_some() => "the mux holds no block for its launch".to_owned(),
+        None => "it was never opened and passed launch_by".to_owned(),
+    };
+    Ok(line(&claim, n, "aborted", &why))
+}
+
+fn find(launches: &[Launch], claim: MsgId, n: u32) -> Option<&Launch> {
+    launches.iter().find(|l| l.claim == claim && l.n == n)
+}
+
+fn line(claim: &MsgId, n: u32, what: &str, why: &str) -> String {
+    format!("claim {} session {n}: {what}: {why}", claim.0)
+}
+
+/// Run `builder reconcile`: the board's launches once, under the store lock.
+///
+/// # Errors
+/// When the config or board is unreadable, or the store fails.
+pub fn run(o: &ReconcileOptions) -> Result<String, String> {
+    let text = std::fs::read_to_string(&o.config)
+        .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
+    orch_lens::LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
+    let board = crate::lens::run::board(&o.dir, &o.task)?;
+    let mut ctl = Ctl {
+        bin: o.mux_ctl.clone(),
+        socket: o.mux_socket.clone(),
+    };
+    let lines = with_store(&o.state, |store| {
+        pass(store, &board, super::live::now_ms()?, &mut ctl)
+    })?;
+    Ok(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::fence;
+    use orch_bbp::builder::Step;
+    use orch_lens::builder::{End, Phase, Session};
+
+    const BOARD: &str = "b";
+    const WALL: u64 = 1_000;
+
+    struct Mux(Result<Keyed, String>, Vec<String>);
+
+    impl Lookup for Mux {
+        fn find(&mut self, key: &str) -> Result<Keyed, String> {
+            self.1.push(key.to_owned());
+            self.0.clone()
+        }
+    }
+
+    fn admitted() -> Session {
+        Session {
+            claim: MsgId(7),
+            n: 1,
+            started: 100,
+            phase: Phase::Admitted,
+            tokens_in: 0,
+            tokens_out: 0,
+            run: None,
+        }
+    }
+
+    /// A store holding admitted session 1 and its record (`launch_by` 1_100);
+    /// with `opened`, its open was authorized at 1_000 (`open_by` 1_500).
+    fn store(tag: &str, opened: bool) -> (Store, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("orch-reconcile-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        let mut store =
+            crate::test_lock::retry_locked(|| Store::open(&d).map_err(|e| e.to_string()))
+                .expect("store");
+        let s = admitted();
+        store
+            .save_builder_sessions(BOARD, std::slice::from_ref(&s))
+            .expect("row");
+        fence::record(&mut store, BOARD, &s, 100, WALL).expect("record");
+        if opened {
+            fence::step(&mut store, BOARD, (MsgId(7), 1), 1, Step::Open, 500, || {
+                Ok(1_000)
+            })
+            .expect("open");
+        }
+        (store, d)
+    }
+
+    fn row(store: &Store) -> (Session, Launch) {
+        (
+            store.load_builder_sessions(BOARD).expect("rows").remove(0),
+            store
+                .load_builder_launches(BOARD)
+                .expect("records")
+                .remove(0),
+        )
+    }
+
+    fn mux(found: Result<Keyed, String>) -> Mux {
+        Mux(found, Vec::new())
+    }
+
+    #[test]
+    fn an_unopened_session_past_launch_by_is_aborted_and_its_generation_moves() {
+        let (mut store, d) = store("unopened", false);
+        let mut m = mux(Ok(Keyed::None));
+        let lines = pass(&mut store, BOARD, 1_101, &mut m).expect("pass");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("aborted"), "{lines:?}");
+        assert!(m.1.is_empty(), "no lookup for a launch that never opened");
+        let (s, l) = row(&store);
+        assert!(matches!(
+            s.phase,
+            Phase::Ended {
+                end: End::Aborted,
+                at: 1_101
+            }
+        ));
+        assert_eq!(l.generation, 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_session_before_its_deadline_is_untouched() {
+        let (mut store, d) = store("young", false);
+        let lines = pass(&mut store, BOARD, 1_100, &mut mux(Ok(Keyed::None))).expect("pass");
+        assert!(lines.is_empty());
+        assert!(row(&store).0.live());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_late_launcher_is_refused_after_the_abort() {
+        let (mut store, d) = store("late", false);
+        pass(&mut store, BOARD, 1_101, &mut mux(Ok(Keyed::None))).expect("pass");
+        let late = admitted();
+        let err = fence::save(&mut store, BOARD, &late, 1, None).expect_err("fenced");
+        assert!(err.contains("fenced"), "{err}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_opened_session_is_looked_up_by_its_key_and_aborted_when_none_exists() {
+        let (mut store, d) = store("none", true);
+        let mut m = mux(Ok(Keyed::None));
+        assert!(pass(&mut store, BOARD, 1_500, &mut m)
+            .expect("pass")
+            .is_empty());
+        let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
+        assert!(
+            lines[0].contains("aborted") && lines[0].contains("no block"),
+            "{lines:?}"
+        );
+        assert_eq!(m.1, ["7:1:1"]);
+        assert_eq!(row(&store).1.generation, 2);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_ended_block_binds_and_ends_the_session() {
+        let (mut store, d) = store("ended", true);
+        let lines = pass(
+            &mut store,
+            BOARD,
+            1_501,
+            &mut mux(Ok(Keyed::Ended("B9".into()))),
+        )
+        .expect("pass");
+        assert!(
+            lines[0].contains("B9") && lines[0].contains("aborted"),
+            "{lines:?}"
+        );
+        let (s, l) = row(&store);
+        assert!(!s.live());
+        assert_eq!(l.block.as_deref(), Some("B9"));
+        // Bound and ended: the next pass has nothing to decide.
+        let again = pass(&mut store, BOARD, 9_999, &mut mux(Ok(Keyed::None))).expect("pass");
+        assert!(again.is_empty(), "{again:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_live_block_or_an_unreachable_mux_leaves_the_row_for_the_next_pass() {
+        let (mut store, d) = store("left", true);
+        for found in [Ok(Keyed::Live("B9".into())), Err("no socket".to_owned())] {
+            let lines = pass(&mut store, BOARD, 1_501, &mut mux(found)).expect("pass");
+            assert!(lines[0].contains("left"), "{lines:?}");
+            let (s, l) = row(&store);
+            assert!(s.live());
+            assert_eq!((l.generation, l.block), (1, None));
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

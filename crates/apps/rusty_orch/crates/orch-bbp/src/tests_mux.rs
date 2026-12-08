@@ -148,6 +148,7 @@ fn builder_launch() -> Launch {
         hold: true,
         owner_only: true,
         meta: Some(["claude-builder".into(), "builder".into(), "C1/7/1".into()]),
+        key: None,
     }
 }
 
@@ -325,4 +326,41 @@ fn own_lines_parse_into_answers_and_events() {
     ));
     assert!(mux::parse_line("{}").is_err());
     assert!(mux::parse_line("garbage").is_err());
+}
+
+#[test]
+fn a_launch_key_is_a_field_only_when_set() {
+    let mut launch = builder_launch();
+    assert!(launch.fields().get("key").is_none());
+    launch.key = Some("7:1:1".into());
+    assert_eq!(
+        launch.fields().get("key").and_then(Value::as_str),
+        Some("7:1:1")
+    );
+}
+
+#[test]
+fn find_key_tells_none_live_and_ended_apart() {
+    let list = |state: &str| {
+        vec![
+            r#"{"kind":"block","block":"B1","state":"running"}"#.to_owned(),
+            format!(r#"{{"kind":"block","block":"B2","state":"{state}"}}"#),
+            r#"{"kind":"launch-key","launch-key":"B2","key":"7:1:1"}"#.to_owned(),
+        ]
+    };
+    assert_eq!(
+        mux::find_key(&list("running"), "7:2:1"),
+        Ok(mux::Keyed::None)
+    );
+    assert_eq!(
+        mux::find_key(&list("running"), "7:1:1"),
+        Ok(mux::Keyed::Live("B2".into()))
+    );
+    assert_eq!(
+        mux::find_key(&list("exited"), "7:1:1"),
+        Ok(mux::Keyed::Ended("B2".into()))
+    );
+    // A key with no block entry is an error, never "none".
+    let orphan = [r#"{"kind":"launch-key","launch-key":"B9","key":"k"}"#.to_owned()];
+    assert!(mux::find_key(&orphan, "k").is_err());
 }

@@ -92,6 +92,14 @@ impl Ctl {
         Ok(stdout.lines().map(str::to_owned).collect())
     }
 
+    /// Whether a block carries `key` (D691), from one `list`.
+    ///
+    /// # Errors
+    /// When the call fails, so the mux is unreachable, not empty.
+    pub fn lookup(&self, key: &str) -> Result<Keyed, MuxError> {
+        find_key(&self.call(&["list"])?, key)
+    }
+
     /// The window named `window` in the first session named `session`,
     /// made if either is missing. One session per project is orch's
     /// convention; the mux doesn't enforce unique names (#1571 §2).
@@ -107,6 +115,53 @@ impl Ctl {
         };
         created(&self.call(&["create-window", "--session", &session_id, "--name", window])?)
     }
+}
+
+/// What the mux holds for a launch key (D691).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    /// No block carries the key: the launch did not happen.
+    None,
+    /// A block carries it and its program is still running.
+    Live(String),
+    /// A block carries it and its program has exited (a held block
+    /// survives its exit, so existence alone proves nothing).
+    Ended(String),
+}
+
+/// The block `key` names in `list --json` lines, and whether it exited.
+///
+/// # Errors
+/// When a line is not a JSON object, or the key's block has no entry.
+pub fn find_key(lines: &[String], key: &str) -> Result<Keyed, MuxError> {
+    let entries: Vec<Value> = lines
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Value::parse(l).map_err(|e| MuxError::Ctl(format!("list: {e}"))))
+        .collect::<Result<_, _>>()?;
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let Some(block) = entries
+        .iter()
+        .find(|e| {
+            text(e, "kind").as_deref() == Some("launch-key")
+                && text(e, "key").as_deref() == Some(key)
+        })
+        .and_then(|e| text(e, "launch-key"))
+    else {
+        return Ok(Keyed::None);
+    };
+    let state = entries
+        .iter()
+        .find(|e| {
+            text(e, "kind").as_deref() == Some("block")
+                && text(e, "block").as_deref() == Some(block.as_str())
+        })
+        .map(|e| text(e, "state"))
+        .ok_or_else(|| MuxError::Ctl(format!("block {block} has a key but no entry")))?;
+    Ok(match state.as_deref() {
+        Some("exited") => Keyed::Ended(block),
+        _ => Keyed::Live(block),
+    })
 }
 
 /// What `list` holds of a session and window by name.
@@ -173,6 +228,8 @@ pub struct Launch {
     pub owner_only: bool,
     /// `agent`, `role` and `card` (D336), all or none.
     pub meta: Option<[String; 3]>,
+    /// The mux's idempotency key for this launch (D691).
+    pub key: Option<String>,
 }
 
 impl Launch {
@@ -207,6 +264,9 @@ impl Launch {
             m.insert("agent".into(), Value::from(agent.as_str()));
             m.insert("role".into(), Value::from(role.as_str()));
             m.insert("card".into(), Value::from(card.as_str()));
+        }
+        if let Some(key) = &self.key {
+            m.insert("key".into(), Value::from(key.as_str()));
         }
         m
     }
@@ -472,6 +532,7 @@ pub fn viewer(window: &str, acp_log: &str) -> Launch {
         hold: true,
         owner_only: true,
         meta: None,
+        key: None,
     }
 }
 

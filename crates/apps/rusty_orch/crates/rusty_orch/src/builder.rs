@@ -29,6 +29,8 @@ pub mod fence;
 #[cfg(target_os = "linux")]
 pub mod live;
 #[cfg(target_os = "linux")]
+pub mod reconcile;
+#[cfg(target_os = "linux")]
 pub mod token;
 
 /// `<state>/tokens`: session tokens and orch's revoked list, not the store.
@@ -46,6 +48,72 @@ const LOCK_WAIT: Duration = Duration::from_secs(30);
 pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port>\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]...\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
 pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory, or one holding only `tokens/` (no store yet), prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
+
+pub const RECONCILE_USAGE: &str = "usage: rusty_orch builder reconcile <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n\nEnd, once and then exit, the builder sessions a crash left stuck (#1635): an admitted\nsession never opened and past its launch_by, and one whose block open was authorized but\nnot bound and is past open_by. The latter asks the mux for the block carrying the launch's\nkey: none ends the session aborted, an ended block binds it and ends it, a live block is\nleft (adopting it is not built), and an unreachable mux leaves it for the next pass. Each\nchange is a compare-and-set that moves the launch's generation, so a launcher that wakes\nlater is refused. Prints one line per decision. Linux only.";
+
+/// What `builder reconcile` runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileOptions {
+    pub config: PathBuf,
+    pub dir: PathBuf,
+    pub task: String,
+    pub state: PathBuf,
+    pub mux_ctl: PathBuf,
+    pub mux_socket: Option<PathBuf>,
+}
+
+/// Parse `reconcile <config> --dir … --task … --state … --mux-ctl …`.
+///
+/// # Errors
+///
+/// [`ArgsError::Help`] for `-h`, else a usage error naming the problem.
+pub fn reconcile_options(
+    argv: impl IntoIterator<Item = String>,
+) -> Result<ReconcileOptions, ArgsError> {
+    const FLAGS: [&str; 5] = ["--dir", "--task", "--state", "--mux-ctl", "--mux-socket"];
+    let mut args = argv.into_iter();
+    match args.next().as_deref() {
+        Some("reconcile") => {}
+        Some("-h" | "--help") | None => return Err(ArgsError::Help),
+        Some(other) => {
+            return Err(ArgsError::Usage(format!(
+                "unknown builder command {other:?}"
+            )))
+        }
+    }
+    let Parsed {
+        config, mut flags, ..
+    } = parse(args, &FLAGS)?;
+    let mut take = |f: &str| flags.remove(f);
+    Ok(ReconcileOptions {
+        config,
+        dir: required(take("--dir"), "--dir")?.into(),
+        task: required(take("--task"), "--task")?,
+        state: required(take("--state"), "--state")?.into(),
+        mux_ctl: required(take("--mux-ctl"), "--mux-ctl")?.into(),
+        mux_socket: take("--mux-socket").map(PathBuf::from),
+    })
+}
+
+/// Run `builder reconcile`; Linux only.
+///
+/// # Errors
+///
+/// As [`reconcile::run`]; always off Linux.
+#[cfg(target_os = "linux")]
+pub fn reconcile(o: &ReconcileOptions) -> Result<String, String> {
+    reconcile::run(o)
+}
+
+/// Run `builder reconcile`; Linux only.
+///
+/// # Errors
+///
+/// Always: builders need Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn reconcile(_: &ReconcileOptions) -> Result<String, String> {
+    Err("builder reconcile needs Linux".into())
+}
 
 /// What `builder sessions` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]

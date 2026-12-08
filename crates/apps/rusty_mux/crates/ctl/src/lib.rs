@@ -1660,7 +1660,12 @@ impl<S: io::Read + Write> Session<'_, S> {
 
     /// `overview`: every block under the card its agent works on.
     fn overview(&mut self) -> Result<Exit, Failure> {
-        let (features, _) = self.hello(Features::INSPECT.union(Features::AGENT_META), None)?;
+        let (features, _) = self.hello(
+            Features::INSPECT
+                .union(Features::AGENT_META)
+                .union(Features::LAUNCH_KEY),
+            None,
+        )?;
         let entries = self.list(features, 1)?;
         let overview = overview::Overview::of(&entries, self.here);
         let lines = if self.json {
