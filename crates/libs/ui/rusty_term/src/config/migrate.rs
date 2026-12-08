@@ -200,7 +200,7 @@ fn alacritty_colour(v: &str) -> String {
 
 /// The number after `name =` inside an inline table such as `{ x = 6, y = 2 }`.
 fn inline_num<'a>(v: &'a str, name: &str) -> Option<&'a str> {
-    let rest = v.split_once('{')?.1.split('}').next()?;
+    let rest = v.trim().strip_prefix('{')?.strip_suffix('}')?;
     rest.split(',').find_map(|kv| {
         let (k, n) = kv.split_once('=')?;
         (k.trim() == name).then(|| n.trim())
@@ -238,6 +238,10 @@ fn statements(text: &str) -> Vec<(usize, String)> {
                     i += if q == '"' && c[i] == '\\' { 2 } else { 1 };
                 }
                 i += 3;
+                // Up to two more quotes at the end belong to the string.
+                for _ in 0..2 {
+                    i += usize::from(c.get(i) == Some(&q));
+                }
                 cur.push_str(MULTI);
                 continue;
             }
@@ -607,6 +611,24 @@ mod tests {
             "{:?}",
             m.unmapped
         );
+    }
+
+    #[test]
+    fn alacritty_padding_must_be_an_inline_table_and_multiline_ends_may_hold_quotes() {
+        for v in ["\"{ x = 6, y = 2 }\"", "[{ x = 6, y = 2 }]", "6"] {
+            let m = alacritty(&format!("[window]\npadding = {v}\n"));
+            assert!(
+                m.edits.is_empty() && m.unmapped.len() == 1,
+                "{v}: {:?}",
+                m.edits.len()
+            );
+        }
+        let m = alacritty(
+            "[terminal.shell]\nargs = [\"\"\"a\"\"\"\"]\nnote = '''b'''''\nprogram = \"/bin/sh\"\n[window]\nopacity = 0.5\n",
+        );
+        let got: Vec<_> = m.edits.iter().map(|e| e.key).collect();
+        assert_eq!(got, vec!["shell", "opacity"], "{:?}", m.unmapped);
+        assert_eq!(m.unmapped.len(), 2, "{:?}", m.unmapped);
     }
 
     #[test]
