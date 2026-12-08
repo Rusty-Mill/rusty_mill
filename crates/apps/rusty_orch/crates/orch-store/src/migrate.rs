@@ -38,10 +38,7 @@ use rusty_multimodal_db_engine::dir_lock::{DirLock, DirLockError};
 use rusty_multimodal_db_engine::durability::{sync_parent_dir, DurabilityError};
 use rusty_multimodal_db_engine::generic::migrate::{migrate_to_map, migrate_to_segments};
 use rusty_multimodal_db_engine::generic::segment_store::HeapOptions;
-use rusty_multimodal_db_engine::generic::traits::{IndexedField, ScannableField, SchemaTag};
 use rusty_multimodal_db_engine::generic::GenericMmapStore;
-use serde::de::DeserializeOwned;
-use serde::Serialize;
 
 use crate::assignments::AssignmentRecord;
 use crate::builder_launches::BuilderLaunchRecord;
@@ -59,7 +56,7 @@ use crate::settlements::SettlementSeenRecord;
 use crate::shadows::ShadowRecord;
 use crate::taints::TaintRecord;
 use crate::watch::WatchRecord;
-use crate::{StoreError, LEGACY_ASSIGNMENTS_FILE, LOCK_FILE, MIGRATING_FILE};
+use crate::{OrchRecord, StoreError, LEGACY_ASSIGNMENTS_FILE, LOCK_FILE, MIGRATING_FILE};
 
 pub use crate::fold::Folded;
 
@@ -71,7 +68,7 @@ const MIGRATION_FILE: &str = "migration.json";
 pub enum Layout {
     /// The paged-records segment layout (`migrate`).
     Segments,
-    /// The map layout orch-store opens today (`rollback`).
+    /// The map layout builds before #1354 slice 3 open (`rollback`).
     Map,
 }
 
@@ -173,27 +170,6 @@ struct Table {
     close_map: Close,
 }
 
-/// Bounds every orch-store record type meets.
-trait OrchRecord:
-    IndexedField<ById, Id = i64>
-    + ScannableField<Revision, ScanValue = i64>
-    + SchemaTag
-    + Clone
-    + Serialize
-    + DeserializeOwned
-{
-}
-
-impl<R> OrchRecord for R where
-    R: IndexedField<ById, Id = i64>
-        + ScannableField<Revision, ScanValue = i64>
-        + SchemaTag
-        + Clone
-        + Serialize
-        + DeserializeOwned
-{
-}
-
 const fn table<R: OrchRecord>(file: &'static str) -> Table {
     Table {
         file,
@@ -236,6 +212,11 @@ const TABLES: [Table; 15] = [
     table::<ShadowRecord>(crate::SHADOWS_FILE),
     table::<QuestionRecord>(crate::QUESTIONS_FILE),
 ];
+
+/// The file of every table, for the layout check in [`crate::Store::open`].
+pub(crate) fn table_files() -> impl Iterator<Item = &'static str> {
+    TABLES.iter().map(|t| t.file)
+}
 
 /// Syncs the directory holding a path; a seam for the marker crash test
 /// (D380).
@@ -490,3 +471,17 @@ fn json_string(s: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// A map-layout store in `root/map`, made the way an operator gets one:
+/// `fill` writes a segment store in `root/map-src`, which is copied by
+/// [`to_map`]. Map-layout stores can no longer be written through `Store`.
+#[cfg(test)]
+pub(crate) fn map_dir(root: &Path, fill: impl FnOnce(&mut crate::Store)) -> PathBuf {
+    let seg = root.join("map-src");
+    let mut store = crate::Store::open(&seg).expect("open");
+    fill(&mut store);
+    drop(store);
+    let map = root.join("map");
+    to_map(&seg, &map).expect("to map");
+    map
+}

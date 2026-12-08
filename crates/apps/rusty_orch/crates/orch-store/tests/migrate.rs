@@ -172,7 +172,30 @@ fn taints() -> Taints {
     Taints::from_entries([(3, Sensitive)])
 }
 
-/// A map-layout store in `d` with a record in every one of its tables.
+/// A map-layout store in `root/map`, copied by `to_map` from a segment store
+/// in `root/map-src`: this build writes only segment stores. With `full`,
+/// every table holds a record.
+fn map_store(root: &Path, full: bool) -> PathBuf {
+    let seg = root.join("map-src");
+    if full {
+        populate(&seg);
+    } else {
+        drop(Store::open(&seg).expect("open"));
+    }
+    let map = root.join("map");
+    migrate::to_map(&seg, &map).expect("to map");
+    map
+}
+
+/// The map-layout store in `map` still holds what `populate` saved: checked
+/// on a segment copy in `root/<label>`, since `Store` refuses the map layout.
+fn assert_map_populated(root: &Path, map: &Path, label: &str) {
+    let check = root.join(label);
+    migrate::to_segments(map, &check).expect("check copy");
+    assert_populated(&check);
+}
+
+/// A segment store in `d` with a record in every one of its tables.
 fn populate(d: &Path) {
     let goal = GoalId::from_raw(1);
     let mut s = Store::open(d).expect("open");
@@ -233,7 +256,7 @@ fn populate(d: &Path) {
     s.save_question(&question()).expect("question");
 }
 
-/// What `populate` saved, read back from the map-layout store in `d`.
+/// What `populate` saved, read back from the segment store in `d`.
 fn assert_populated(d: &Path) {
     let goal = GoalId::from_raw(1);
     let mut s = Store::open(d).expect("open");
@@ -286,8 +309,15 @@ fn refused(r: Result<migrate::Report, StoreError>) -> String {
 #[test]
 fn every_table_round_trips_through_segments_and_back() {
     let root = dir("round_trip");
-    let (src, seg, back) = (root.join("map"), root.join("seg"), root.join("back"));
-    populate(&src);
+    let (src, seg, back) = (map_store(&root, true), root.join("seg"), root.join("back"));
+    assert!(matches!(
+        Store::open(&src),
+        Err(StoreError::NeedsMigration(_))
+    ));
+    assert!(matches!(
+        Store::read_taints(&src, "T"),
+        Err(StoreError::NeedsMigration(_))
+    ));
 
     let there = migrate::to_segments(&src, &seg).expect("migrate");
     assert_eq!(there.to, Layout::Segments);
@@ -301,26 +331,19 @@ fn every_table_round_trips_through_segments_and_back() {
     let record = std::fs::read_to_string(seg.join("migration.json")).expect("record");
     assert!(record.contains("\"layout\": \"segments\""), "{record}");
     assert!(record.contains("\"goals.mmap\": 1"), "{record}");
-    assert!(
-        matches!(
-            Store::open(&seg),
-            Err(StoreError::Engine(DurabilityError::LayoutMismatch { .. }))
-        ),
-        "this build opens only the map layout"
-    );
+    assert_populated(&seg);
 
     let home = migrate::to_map(&seg, &back).expect("rollback");
     assert_eq!(home.to, Layout::Map);
     assert_eq!(home.tables, there.tables);
-    assert_populated(&back);
-    assert_populated(&src);
+    assert_map_populated(&root, &back, "back-check");
+    assert_map_populated(&root, &src, "src-check");
 }
 
 #[test]
 fn a_table_the_source_never_made_stays_absent() {
     let root = dir("lazy");
-    let (src, dst) = (root.join("map"), root.join("seg"));
-    drop(Store::open(&src).expect("open"));
+    let (src, dst) = (map_store(&root, false), root.join("seg"));
     let report = migrate::to_segments(&src, &dst).expect("migrate");
     for lazy in ["settlement-seen.mmap", "shadows.mmap", "questions.mmap"] {
         let t = report.tables.iter().find(|t| t.file == lazy).expect("row");
@@ -334,8 +357,8 @@ fn a_table_the_source_never_made_stays_absent() {
 #[test]
 fn a_running_orch_makes_both_commands_fail_locked() {
     let root = dir("locked");
-    let (src, seg) = (root.join("map"), root.join("seg"));
-    let held = Store::open(&src).expect("open");
+    let (src, seg) = (map_store(&root, false), root.join("seg"));
+    let held = DirLock::acquire(&src, "lock").expect("hold");
     assert!(matches!(
         migrate::to_segments(&src, &seg),
         Err(StoreError::Locked(_))
@@ -343,8 +366,8 @@ fn a_running_orch_makes_both_commands_fail_locked() {
     assert!(!seg.exists(), "nothing made");
     drop(held);
     migrate::to_segments(&src, &seg).expect("migrate once free");
-    // The slice 3 build's orch holds the segment directory the same way.
-    let held = DirLock::acquire(&seg, "lock").expect("hold");
+    // A running orch holds the segment directory.
+    let held = Store::open(&seg).expect("open");
     assert!(matches!(
         migrate::to_map(&seg, &root.join("back")),
         Err(StoreError::Locked(_))
@@ -355,8 +378,7 @@ fn a_running_orch_makes_both_commands_fail_locked() {
 #[test]
 fn a_non_empty_target_is_refused_and_left_alone() {
     let root = dir("non_empty");
-    let (src, dst) = (root.join("map"), root.join("seg"));
-    drop(Store::open(&src).expect("open"));
+    let (src, dst) = (map_store(&root, false), root.join("seg"));
     std::fs::create_dir_all(&dst).expect("dst");
     std::fs::write(dst.join("keep.txt"), b"mine").expect("write");
     assert!(refused(migrate::to_segments(&src, &dst)).contains("not empty"));
@@ -366,8 +388,7 @@ fn a_non_empty_target_is_refused_and_left_alone() {
 #[test]
 fn a_target_inside_the_source_is_refused_and_not_made() {
     let root = dir("nested");
-    let src = root.join("map");
-    populate(&src);
+    let src = map_store(&root, true);
     let before = names(&src);
     for to in [src.join("seg"), src.join("a").join("..").join("seg2")] {
         assert!(refused(migrate::to_segments(&src, &to)).contains("inside the source"));
@@ -389,8 +410,7 @@ fn a_missing_source_is_missing_and_makes_no_target() {
 #[test]
 fn a_bad_legacy_table_and_unknown_files_are_refused() {
     let root = dir("unknown");
-    let src = root.join("map");
-    drop(Store::open(&src).expect("open"));
+    let src = map_store(&root, false);
     std::fs::write(src.join("assignments.mmap"), b"v1").expect("legacy");
     assert!(
         refused(migrate::to_map(&src, &root.join("a"))).contains("only"),
@@ -415,8 +435,7 @@ fn a_bad_legacy_table_and_unknown_files_are_refused() {
 #[test]
 fn an_interrupted_copy_is_closed_to_every_entry_point() {
     let root = dir("interrupted");
-    let (src, dst) = (root.join("map"), root.join("out"));
-    populate(&src);
+    let (src, dst) = (map_store(&root, true), root.join("out"));
     // A map-layout source fails rollback after the marker is written, the
     // way a crash mid-copy would leave it.
     assert!(matches!(
@@ -437,14 +456,13 @@ fn an_interrupted_copy_is_closed_to_every_entry_point() {
     ));
     assert!(marked(migrate::to_map(&dst, &root.join("b")).map(drop)));
     assert!(refused(migrate::to_segments(&src, &dst)).contains("not empty"));
-    assert_populated(&src);
+    assert_map_populated(&root, &src, "check");
 }
 
 #[test]
 fn rolling_back_a_map_store_or_migrating_a_segment_store_fails() {
     let root = dir("wrong_layout");
-    let (src, seg) = (root.join("map"), root.join("seg"));
-    populate(&src);
+    let (src, seg) = (map_store(&root, true), root.join("seg"));
     migrate::to_segments(&src, &seg).expect("migrate");
     assert!(matches!(
         migrate::to_segments(&seg, &root.join("again")),
@@ -454,4 +472,36 @@ fn rolling_back_a_map_store_or_migrating_a_segment_store_fails() {
         !root.join("again").join("migrating").exists(),
         "refused before the marker"
     );
+}
+
+/// Plan §3.3: a write made after cutover survives a rollback, and a
+/// directory that mixes layouts is refused as the old layout.
+#[test]
+fn a_write_after_cutover_survives_rollback_and_a_mixed_directory_is_refused() {
+    let root = dir("after_cutover");
+    let (src, seg, back) = (map_store(&root, true), root.join("seg"), root.join("back"));
+    migrate::to_segments(&src, &seg).expect("migrate");
+    let later = Taints::from_entries([(9, Sensitive)]);
+    Store::open(&seg)
+        .and_then(|mut s| s.save_taints("U", &later))
+        .expect("write after cutover");
+    migrate::to_map(&seg, &back).expect("rollback");
+    let check = root.join("check");
+    migrate::to_segments(&back, &check).expect("check copy");
+    assert_eq!(Store::read_taints(&check, "U").expect("read"), later);
+    assert_populated(&check);
+
+    std::fs::copy(
+        src.join("taints.mmap.records"),
+        seg.join("taints.mmap.records"),
+    )
+    .expect("a map companion beside segments");
+    assert!(matches!(
+        Store::open(&seg),
+        Err(StoreError::NeedsMigration(_))
+    ));
+    assert!(matches!(
+        Store::read_taints(&seg, "T"),
+        Err(StoreError::NeedsMigration(_))
+    ));
 }
