@@ -148,6 +148,7 @@ fn kitty(text: &str) -> Mapped {
             "cursor" => colour(&mut out, "cursor", n, line, value),
             _ => match key
                 .strip_prefix("color")
+                .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|d| d.parse::<usize>().ok())
             {
                 Some(i) if i < 16 => colour(&mut out, ANSI[i], n, line, value),
@@ -317,6 +318,23 @@ mod tests {
         assert_eq!(got.len(), 7, "{got:?}");
         assert_eq!(m.unmapped.len(), 6, "{:?}", m.unmapped);
         assert!(m.unmapped[0].starts_with("line 5:"), "cursor none");
+        assert!(m.unmapped[2].contains("font file path"), "{:?}", m.unmapped);
+        assert!(m.unmapped[4].contains("includes are not followed"));
+        let (cfg, warnings) = parse(&upsert("", &m.edits));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.font_size, Some(12.5));
+        assert_eq!(cfg.padding, Some(4));
+        assert_eq!(cfg.theme.bg, 0x1d1f21);
+        assert_eq!(cfg.theme.fg, 0xc5c8c6);
+        assert_eq!(cfg.theme.palette16[1], 0xcc6666);
+    }
+
+    #[test]
+    fn kitty_colour_keys_need_a_plain_index() {
+        let m = kitty("color+1 #010203\ncolor #010203\ncolor15 #0a0b0c\n");
+        assert_eq!(m.edits.len(), 1);
+        assert_eq!(m.edits[0].key, "color15");
+        assert_eq!(m.unmapped.len(), 2, "{:?}", m.unmapped);
     }
 
     #[test]
