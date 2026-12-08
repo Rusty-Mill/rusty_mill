@@ -17,6 +17,22 @@ use winit::window::WindowId;
 pub enum TabKey {
     Up,
     Down,
+    /// Approve the selected decision.
+    Approve,
+    /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
+    /// (also Esc or a click off the panel).
+    Pick(usize),
+}
+
+/// A confirm the tab asks the window to show (gui-design D19, D58): the
+/// window draws it as its own popover and answers with [`TabKey::Pick`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabConfirm {
+    pub title: String,
+    pub body: String,
+    /// Left to right; the first cancels and has focus, `lead` is primary.
+    pub buttons: Vec<String>,
+    pub lead: usize,
 }
 
 /// What waits on a tab, shown as a chip in the strip: the count, and the
@@ -54,6 +70,10 @@ pub trait ExternalTab {
     fn title(&self) -> &'static str;
     /// What waits on the tab, for the strip chip; `None`: nothing, no chip.
     fn badge(&self) -> Option<Badge> {
+        None
+    }
+    /// The confirm to show now, if the tab wants one.
+    fn confirm(&self) -> Option<TabConfirm> {
         None
     }
     /// The window is up: start whatever the chip needs (a first read),

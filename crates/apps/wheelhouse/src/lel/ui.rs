@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
+use super::act::Button;
 use super::feed::{Board, NO_BOARD, Reply};
 use super::inbox::chip;
 use super::poll::Poll;
@@ -16,7 +17,7 @@ use super::view::{Painted, paint};
 use rusty_term::gui::Chrome;
 use rusty_term::gui::Pixmap;
 use rusty_term::gui::UiText;
-use rusty_term::gui::{Badge, ExternalTab, Poster, TabKey};
+use rusty_term::gui::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
 
 /// The strip above the view and the view's inset from it and the sides (D47).
 const STRIP_H: f32 = 52.0;
@@ -133,6 +134,37 @@ impl LelUi {
         }
         self.painted = None;
         self.out = None;
+    }
+
+    /// The D58 confirm the tab wants shown now.
+    pub(crate) fn confirm(&self) -> Option<TabConfirm> {
+        let c = self.tab.as_ref()?.confirm()?;
+        let label = |b: &Button| match b {
+            Button::Cancel => "Cancel",
+            Button::Reject => "Reject",
+            Button::Accept => "Accept claim",
+        };
+        Some(TabConfirm {
+            title: c.title.clone(),
+            body: c.body.to_owned(),
+            buttons: c.buttons.iter().map(|b| label(b).to_owned()).collect(),
+            lead: c.buttons.iter().position(|b| *b == Button::Accept)?,
+        })
+    }
+
+    /// Whether Approve on the selection would show the D58 confirm.
+    fn approve_confirms(&self) -> bool {
+        self.tab.as_ref().is_some_and(|t| t.approve_confirms())
+    }
+
+    /// The tab key for button `n` of [`Self::confirm`].
+    fn pick(&self, n: usize) -> Option<Key> {
+        let button = *self.tab.as_ref()?.confirm()?.buttons.get(n)?;
+        Some(match button {
+            Button::Cancel => Key::Cancel,
+            Button::Reject => Key::Reject(None),
+            Button::Accept => Key::Confirm,
+        })
     }
 
     /// A key the tab understands: `None` while closed, else the board call
@@ -306,10 +338,22 @@ impl ExternalTab for LelHost {
         let key = match key {
             TabKey::Up => Key::Up,
             TabKey::Down => Key::Down,
+            // Anything else would wait on a preview the window can't show,
+            // with no key to leave it: not wired yet.
+            TabKey::Approve if self.ui.approve_confirms() => Key::Approve,
+            TabKey::Approve => return,
+            TabKey::Pick(n) => match self.ui.pick(n) {
+                Some(key) => key,
+                None => return,
+            },
         };
         if let Some(ask) = self.ui.key(key) {
             self.send(ask, poster);
         }
+    }
+
+    fn confirm(&self) -> Option<TabConfirm> {
+        self.ui.confirm()
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
@@ -415,6 +459,32 @@ mod tests {
             host.badge().map(|b| b.label).as_deref(),
             Some("3 decisions waiting")
         );
+    }
+
+    #[test]
+    fn the_confirm_names_its_buttons_and_picks_answer_the_tab() {
+        let mut ui = LelUi::new().expect("font");
+        let open = ui.open().expect("read");
+        ui.reply(
+            Instant::now(),
+            open.seq,
+            ok(include_str!("testdata/lel_inbox.json")),
+        );
+        assert_eq!(ui.confirm(), None);
+        let Some(Some(ask)) = ui.key(Key::Approve) else {
+            panic!("approve asks for a dry run");
+        };
+        let dry = r#"{"dry_run":{"step":{"verb":"claim","args":[]},"response":{"Accepted":"Ok"},"events":[],"then":[]}}"#;
+        ui.reply(Instant::now(), ask.seq, ok(dry));
+        let c = ui.confirm().expect("D58 confirm");
+        assert_eq!(c.buttons, ["Cancel", "Reject", "Accept claim"]);
+        assert_eq!(c.lead, 2);
+        assert_eq!(ui.pick(0), Some(Key::Cancel));
+        assert_eq!(ui.pick(1), Some(Key::Reject(None)));
+        assert_eq!(ui.pick(2), Some(Key::Confirm));
+        assert_eq!(ui.pick(3), None);
+        assert_eq!(ui.key(Key::Cancel), Some(None));
+        assert_eq!(ui.confirm(), None);
     }
 
     #[test]
