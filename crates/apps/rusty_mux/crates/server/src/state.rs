@@ -626,6 +626,8 @@ pub(crate) struct State {
     hosts: pty::Hosts,
     /// Set by [`State::stop`]: no block starts any more.
     stopping: bool,
+    /// Plugin blocks whose end the stopping server has audited already.
+    plugin_ends: std::collections::HashSet<BlockId>,
     /// What `reload-config` reads the file with.
     pub(crate) loader: crate::settings::Loader,
     /// The keymap in the config file as last read (C43).
@@ -728,6 +730,7 @@ impl State {
             silenced: HashMap::new(),
             hosts: Default::default(),
             stopping: false,
+            plugin_ends: Default::default(),
             loader: crate::settings::reloader(),
             keymap: None,
             reloading: false,
@@ -937,6 +940,20 @@ impl State {
     pub(crate) fn stop(&mut self) -> pty::Hosts {
         self.save_now();
         self.stopping = true;
+        // Synchronously: the pumps that would record these may not get to run
+        // before the server exits.
+        let plugins: Vec<(BlockId, String)> = self
+            .blocks
+            .iter()
+            .filter_map(|(b, rt)| rt.plugin.as_ref().map(|p| (*b, p.ty().to_owned())))
+            .collect();
+        for (block, ty) in plugins {
+            self.audit(
+                "plugin-end",
+                &[("block", &block), ("type", &ty), ("how", &"stopped")],
+            );
+            self.plugin_ends.insert(block);
+        }
         for (block, rt) in self.blocks.drain() {
             let owned = self.mux.block(block).is_some_and(|b| b.owner().is_some());
             match rt.release(true) {
@@ -2546,8 +2563,8 @@ impl State {
                 .is_some_and(|rest| rest.starts_with('.'))
         }) {
             let bare = method[plugin.ty().len() + 1..].to_owned();
-            let caller = plugin.caller();
-            return self.plugin_call(client, block, method, bare, caller, args);
+            let (caller, known) = (plugin.caller(), plugin.describes(&bare));
+            return self.plugin_call(client, block, (method, known), bare, caller, args);
         }
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
@@ -3880,7 +3897,11 @@ impl State {
         rt.agent = launch.agent.clone();
         rt.plugin = Some(running);
         self.adopt(block, rt);
-        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, inbox));
+        self.audit(
+            "plugin-start",
+            &[("block", &block), ("type", &ty), ("client", &client)],
+        );
+        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, ty.to_owned(), inbox));
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
@@ -3892,7 +3913,7 @@ impl State {
         &mut self,
         client: ClientId,
         block: BlockId,
-        full: &str,
+        (full, known): (&str, bool),
         bare: String,
         caller: plugin::Caller,
         args: Vec<(String, Value)>,
@@ -3913,6 +3934,13 @@ impl State {
             };
             return Err(self.limited(client, limit));
         }
+        // Only a method the plugin described is named: any other is what the
+        // client typed, which may be a secret.
+        let logged = if known { full } else { "-" };
+        self.audit(
+            "plugin-call",
+            &[("block", &block), ("method", &logged), ("client", &client)],
+        );
         let text = args
             .into_iter()
             .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
@@ -3921,6 +3949,17 @@ impl State {
             method: "plugin.call",
             work: Box::new(move || caller.call(&bare, text)),
         })
+    }
+
+    /// What a plugin described, for [`plugin::Running::describes`].
+    fn plugin_methods(&mut self, block: BlockId, methods: Vec<String>) {
+        if let Some(plugin) = self
+            .blocks
+            .get_mut(&block)
+            .and_then(|rt| rt.plugin.as_mut())
+        {
+            plugin.set_methods(methods);
+        }
     }
 
     /// A plugin's block ended, by its own exit or a failure: a held block
@@ -5236,29 +5275,51 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
 }
 
 /// Feeds a plugin's drawing to its block until it ends (C66).
-async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+async fn plugin_pump(
+    shared: Shared,
+    block: BlockId,
+    ty: String,
+    mut notes: UnboundedReceiver<Note>,
+) {
     // A plugin draws on the same budget as a client types (C23): one that
     // outruns it is ended, not slowed, since its notes queue without bound.
     let controls = shared.borrow().config.controls;
     let mut budget = crate::controls::Bucket::new(&controls, Instant::now());
+    let mut how = "closed";
     while let Some(note) = notes.recv().await {
         match note {
             Note::Draw(bytes) if budget.take(&controls, Instant::now(), bytes.len()).is_err() => {
                 let line =
                     "\r\n\x1b[31mplugin failed: it draws faster than the rate limit\x1b[0m\r\n";
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "rate-limit";
                 break;
             }
+            Note::Methods(methods) => shared.borrow_mut().plugin_methods(block, methods),
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
-            Note::Exit => break,
+            Note::Exit => {
+                how = "exit";
+                break;
+            }
             Note::Failed(why) => {
                 let line = format!("\r\n\x1b[31mplugin failed: {why}\x1b[0m\r\n");
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "failed";
                 break;
             }
         }
     }
-    shared.borrow_mut().plugin_ended(block);
+    // The audit comes first and whatever became of the block: a closed block
+    // is already gone from the map, and its plugin's end is still recorded.
+    let mut state = shared.borrow_mut();
+    // A server stopping has recorded it already: this pump may never run.
+    if !state.plugin_ends.remove(&block) {
+        state.audit(
+            "plugin-end",
+            &[("block", &block), ("type", &ty), ("how", &how)],
+        );
+    }
+    state.plugin_ended(block);
 }
 
 /// Feeds one read's output to the block and writes the terminal's replies

@@ -271,6 +271,8 @@ impl Caller {
 /// What a plugin did, for the server's thread.
 #[derive(Debug)]
 pub(crate) enum Note {
+    /// The names of the methods the plugin described, once it has started.
+    Methods(Vec<String>),
     /// VT bytes for the block's screen.
     Draw(Vec<u8>),
     /// The block ends.
@@ -284,6 +286,8 @@ pub(crate) struct Running {
     commands: Sender<Cmd>,
     open: Arc<AtomicUsize>,
     ty: String,
+    /// The methods the plugin described; empty until it has started.
+    methods: Vec<String>,
 }
 
 impl Running {
@@ -306,7 +310,19 @@ impl Running {
             commands,
             open: Arc::default(),
             ty: def.name.clone(),
+            methods: Vec::new(),
         })
+    }
+
+    /// Records what the plugin described.
+    pub(crate) fn set_methods(&mut self, methods: Vec<String>) {
+        self.methods = methods;
+    }
+
+    /// Whether the plugin described `method`: the only names fit for a log,
+    /// since any other is whatever a client typed.
+    pub(crate) fn describes(&self, method: &str) -> bool {
+        self.methods.iter().any(|m| m == method)
     }
 
     /// The block type this plugin serves.
@@ -347,6 +363,8 @@ fn drive(
             return;
         }
     };
+    let methods = host.describe.methods.iter().map(|m| m.name.clone());
+    let _ = notes.send(Note::Methods(methods.collect()));
     if let Err(e) = host.welcome(cols, rows, owner) {
         let _ = notes.send(Note::Failed(e.to_string()));
         return;
