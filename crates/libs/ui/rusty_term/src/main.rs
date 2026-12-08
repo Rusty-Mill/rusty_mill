@@ -56,6 +56,9 @@ const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--single-instance", false),
     ("--setup", false),
     ("--import-theme", true),
+    ("--migrate", true),
+    ("--migrate-file", true),
+    ("--migrate-write", false),
 ];
 
 fn print_help() {
@@ -84,6 +87,16 @@ fn print_help() {
     println!("        --gpu                     Use the wgpu GPU renderer (with --gui)");
     println!("        --single-instance         Ignored since local mode retired");
     println!("        --setup                   Open first-run setup (with --gui)");
+    println!(
+        "        --migrate <tool>          Print another terminal's config as ours (ghostty);"
+    );
+    println!(
+        "                                  nothing is written unless --migrate-write is given"
+    );
+    println!(
+        "        --migrate-file <file>     The other tool's config, if not in its usual place"
+    );
+    println!("        --migrate-write           Add the settings to config.toml after a .bak copy");
     println!("        --import-theme <file>     Import a Ghostty or .itermcolors theme into");
     println!("                                  themes/ beside the config, then exit");
     println!();
@@ -344,6 +357,29 @@ fn main() -> Result<(), std::io::Error> {
                 eprintln!("rusty_term: {e}");
                 std::process::exit(1);
             }
+        }
+        return Ok(());
+    }
+
+    // `--migrate <tool>`: map another terminal's config to ours and exit,
+    // before any config load (C60). Dry run unless `--migrate-write`.
+    if let Some(from) = flag_value(args, "--migrate") {
+        let Some(target) = config::target_path(args) else {
+            eprintln!("rusty_term: no config directory");
+            std::process::exit(1);
+        };
+        let source = flag_value(args, "--migrate-file").map(std::path::Path::new);
+        let request = config::migrate::Request {
+            from,
+            source,
+            target: &target,
+            write: args.iter().any(|a| a == "--migrate-write"),
+        };
+        if let Err(e) =
+            config::migrate::run(&request, &mut std::io::stdout(), &mut std::io::stderr())
+        {
+            eprintln!("rusty_term: {e}");
+            std::process::exit(1);
         }
         return Ok(());
     }
