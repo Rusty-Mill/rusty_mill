@@ -329,14 +329,15 @@ impl Registry {
             .collect()
     }
 
-    /// Free one slot of `connector` by forgetting its longest-unused agent, if that one has been
-    /// unused over [`RECLAIM_MS`]; whether a slot was freed. A recently used agent is never
-    /// taken.
+    /// Free one slot of `connector` by forgetting its longest-idle agent, if that one has written
+    /// before and has been unused over [`RECLAIM_MS`]; whether a slot was freed. Reads carry no
+    /// agent key, so an agent that never wrote may be reading: its idleness is unknown and it
+    /// is never reclaimed here (only [`IDLE_MS`] expiry takes it).
     fn reclaim(&mut self, connector: &str, now: i64) -> bool {
         let oldest = self
             .agents
             .iter()
-            .filter(|(_, a)| a.connector == connector)
+            .filter(|(_, a)| a.connector == connector && a.seen_ms > a.created_ms)
             .min_by_key(|(_, a)| a.last_use_upper_bound())
             .map(|(id, a)| (id.clone(), a.last_use_upper_bound()));
         match oldest {
@@ -388,24 +389,44 @@ mod tests {
     }
 
     #[test]
-    fn a_full_connector_reclaims_the_longest_unused_slot_but_never_a_live_one() {
+    fn a_full_connector_reclaims_a_written_then_idle_slot_never_a_live_or_unknown_one() {
         let mut r = Registry::default();
-        let (first, _) = r.register("c", Grant::default(), 0).expect("first");
+        let (idle, k) = r.register("c", Grant::default(), 0).expect("idle");
+        assert!(r.verify("c", &idle, &k, 1).is_some(), "it wrote once");
+        let mut readers = vec![];
         for i in 1..MAX_PER_CONNECTOR {
-            r.register("c", Grant::default(), i as i64).expect("fill");
+            readers.push(r.register("c", Grant::default(), i as i64).expect("fill").0);
         }
-        let at = RECLAIM_MS;
+        let late = RECLAIM_MS + 10;
+        let (new, _) = r.register("c", Grant::default(), late).expect("reclaimed");
         assert!(
-            r.register("c", Grant::default(), at).is_err(),
-            "all within the reclaim age: full"
+            !r.contains(&idle),
+            "written once, idle over the age: reclaimed"
         );
-        let (new, _) = r
-            .register("c", Grant::default(), at + 1)
-            .expect("reclaimed");
-        assert!(!r.contains(&first), "the longest unused went");
         assert!(r.contains(&new));
-        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
-        assert!(r.register("other", Grant::default(), at + 1).is_ok());
+        assert!(
+            readers.iter().all(|id| r.contains(id)),
+            "never-written agents may be reading: kept"
+        );
+        assert!(
+            r.register("c", Grant::default(), late + 1).is_err(),
+            "only unknown-activity agents left: full, nothing taken"
+        );
+        let (w, kw) = (readers[0].clone(), r.verify("c", &readers[0], "x", late));
+        assert!(
+            kw.is_none() && r.contains(&w),
+            "a wrong key changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_recently_written_agent_is_not_reclaimed() {
+        let mut r = Registry::default();
+        for i in 0..MAX_PER_CONNECTOR {
+            let (id, k) = r.register("c", Grant::default(), i as i64).expect("fill");
+            assert!(r.verify("c", &id, &k, 100 + i as i64).is_some());
+        }
+        assert!(r.register("c", Grant::default(), RECLAIM_MS).is_err());
     }
 
     #[test]
