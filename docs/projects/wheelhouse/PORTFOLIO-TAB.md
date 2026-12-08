@@ -1,8 +1,10 @@
 # Wheelhouse: Portfolio Intelligence tab (design note, #1707)
 
-Design note, with slice 0 findings folded in (2026-12-08). Code is no longer held: Nano
-lifted the #1707 hold on 2026-12-07 (relayed by the project coordinator) and slice 1 merged
-as #2215. Server launch and live data stay out of scope. The plan approval is recorded in
+Design note, with slice 0 findings folded in (2026-12-08). Only the offline, adapter-free
+view model (slice 1) has merged, as #2215. A wider lift of the #1707 implementation hold is
+not established here: the project coordinator relayed a go for the next slice, and that relay
+was not independently verified. This note authorises no subprocess adapter, server launch or
+live data. The plan approval is recorded in
 DECISIONS.md `pi-tab-plan` as reported, not as direct provenance.
 Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
 Intelligence tab" (PT2 to PT7 open; PT1 decided). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
