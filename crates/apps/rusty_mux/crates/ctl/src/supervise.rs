@@ -1,0 +1,197 @@
+//! `supervise COMMAND [ARG]...`: tells the server it supervises re-runs
+//! (card #1635, D641) and runs COMMAND once for each `RerunRequested` it is
+//! sent, for a block whose owner can no longer be asked.
+//!
+//! It holds no keys and starts no agent itself: COMMAND is what the user
+//! points at the orchestrator (a script that runs `rusty_orch builder
+//! rerun` with its flags). Each run gets `RUSTY_MUX_BLOCK`,
+//! `RUSTY_MUX_CARD` (the agent's card, empty when the block names none) and
+//! `RUSTY_MUX_RESUME` (`1` or `0`) in its environment, and a re-run may take
+//! as long as the agent does, so it is not waited for: a thread reaps it.
+//! One JSON line per `rerun-started`, `rerun-failed` (COMMAND could not
+//! start) and `rerun-finished` (with the exit `status`, null when a signal
+//! ended it) goes to stdout. Needs the server's own account; others are
+//! never sent a request. Exits [`Exit::Unreachable`] when the connection
+//! ends: run it under a supervisor that restarts it.
+
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::Command;
+
+use rusty_json::{Map, Value};
+use rusty_mux_proto::older::Older;
+use rusty_mux_proto::{Features, Message};
+
+use crate::conn::{Conn, connect};
+use crate::{Exit, Failure, Stop};
+
+/// What the server must grant for a request to ever arrive.
+const NEEDED: Features = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
+
+/// One request: the block, its agent's card and whether to resume.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Ask {
+    pub(crate) block: String,
+    pub(crate) card: String,
+    pub(crate) resume: bool,
+}
+
+pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
+    if program.is_empty() {
+        return Err(Failure::Failed("supervise needs a command".into()));
+    }
+    let stream = connect(socket, &Stop::default())?;
+    let mut conn = Conn::new(stream, Stop::default());
+    conn.send(&Message::Hello {
+        lazy_images: false,
+        version: Some(rusty_mux_proto::VERSION.into()),
+        features: NEEDED,
+        resume: None,
+        takeover: None,
+    })?;
+    let Message::Welcome {
+        version, features, ..
+    } = conn.recv()?
+    else {
+        return Err(Failure::Failed("expected Welcome".into()));
+    };
+    if let Some(older) = Older::check(NEEDED, features, version.as_deref()) {
+        eprintln!("rusty-mux-ctl: {}", older.line("the server"));
+    }
+    if !features.contains(NEEDED) {
+        return Err(Failure::Failed(format!(
+            "the server cannot send re-run requests to a supervisor: needs feature bits {:#x}",
+            NEEDED.bits()
+        )));
+    }
+    loop {
+        match conn.recv() {
+            Ok(Message::RerunRequested {
+                block,
+                resume,
+                card,
+                ..
+            }) => start(
+                program,
+                &Ask {
+                    block: block.to_string(),
+                    card,
+                    resume,
+                },
+            ),
+            Ok(_) => {}
+            Err(_) => return Ok(Exit::Unreachable),
+        }
+    }
+}
+
+/// Starts COMMAND for `ask` and a thread that reports how it ended.
+fn start(program: &[String], ask: &Ask) {
+    let mut command = command(program, ask);
+    match command.spawn() {
+        Ok(mut child) => {
+            say(&line(
+                "rerun-started",
+                ask,
+                [("pid", Value::from(u64::from(child.id())))],
+            ));
+            let ask = Ask {
+                block: ask.block.clone(),
+                card: ask.card.clone(),
+                resume: ask.resume,
+            };
+            std::thread::spawn(move || {
+                let status = child.wait().ok().and_then(|s| s.code());
+                say(&line(
+                    "rerun-finished",
+                    &ask,
+                    [(
+                        "status",
+                        status.map_or(Value::Null, |c| Value::from(i64::from(c))),
+                    )],
+                ));
+            });
+        }
+        Err(e) => say(&line(
+            "rerun-failed",
+            ask,
+            [(
+                "error",
+                Value::from(format!("{}: {e}", program[0]).as_str()),
+            )],
+        )),
+    }
+}
+
+/// COMMAND with the request in its environment.
+fn command(program: &[String], ask: &Ask) -> Command {
+    let mut command = Command::new(&program[0]);
+    command
+        .args(&program[1..])
+        .env("RUSTY_MUX_BLOCK", &ask.block)
+        .env("RUSTY_MUX_CARD", &ask.card)
+        .env("RUSTY_MUX_RESUME", if ask.resume { "1" } else { "0" });
+    command
+}
+
+fn line<const N: usize>(kind: &str, ask: &Ask, extra: [(&str, Value); N]) -> String {
+    let mut map = Map::new();
+    map.insert("event".into(), Value::from(kind));
+    map.insert("block".into(), Value::from(ask.block.as_str()));
+    map.insert("card".into(), Value::from(ask.card.as_str()));
+    map.insert("resume".into(), Value::from(ask.resume));
+    for (key, value) in extra {
+        map.insert(key.into(), value);
+    }
+    Value::Object(map).to_json_string()
+}
+
+fn say(line: &str) {
+    let mut out = io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(resume: bool) -> Ask {
+        Ask {
+            block: "b".into(),
+            card: "1635".into(),
+            resume,
+        }
+    }
+
+    #[test]
+    fn the_request_is_in_the_commands_environment() {
+        let program = ["/bin/true".to_owned(), "x".to_owned()];
+        let c = command(&program, &ask(true));
+        let env: Vec<_> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(env.contains(&("RUSTY_MUX_CARD".into(), Some("1635".into()))));
+        assert!(env.contains(&("RUSTY_MUX_RESUME".into(), Some("1".into()))));
+        assert!(env.contains(&("RUSTY_MUX_BLOCK".into(), Some("b".into()))));
+        assert_eq!(c.get_args().collect::<Vec<_>>(), ["x"]);
+    }
+
+    #[test]
+    fn a_line_names_the_event_and_the_request() {
+        let l = line(
+            "rerun-finished",
+            &ask(false),
+            [("status", Value::from(0_i64))],
+        );
+        let v = Value::from_json_str(&l).expect("json");
+        assert_eq!(v["event"].as_str(), Some("rerun-finished"));
+        assert_eq!(v["card"].as_str(), Some("1635"));
+        assert_eq!(v["resume"], Value::Bool(false));
+    }
+}

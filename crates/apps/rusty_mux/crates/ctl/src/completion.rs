@@ -123,6 +123,7 @@ const COMMAND_WORDS: &[(&str, &[&str])] = &[
         ],
     ),
     ("bridge", &[]),
+    ("supervise", &[]),
     ("own", &[]),
     ("overview", &[]),
     ("endpoint", &[]),
