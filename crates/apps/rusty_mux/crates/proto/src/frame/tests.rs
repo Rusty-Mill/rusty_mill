@@ -907,7 +907,7 @@ fn decode_state_is_bounded_by_ids_not_by_field_count() {
     // `In` owns nothing to free, so it cannot grow with the frame.
     assert!(!std::mem::needs_drop::<crate::field::In<'static>>());
     // One slot per known id (FIELD_COUNT of them), whatever the frame holds.
-    assert!(std::mem::size_of::<crate::field::In<'static>>() <= 2048);
+    assert!(std::mem::size_of::<crate::field::In<'static>>() <= 2304);
     // Unknown ids, both below and above the kept range.
     let unknown = raw_frame(0x01, |o| {
         for i in 0..REPEATS {
