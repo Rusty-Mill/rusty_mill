@@ -1,6 +1,6 @@
 // rusty_mux web client, C15 W2: attach to one block over C56's WebSocket and
 // paint its screen. All protocol work is in rusty_mux_web.wasm; this file
-// moves bytes and draws cells. Serve this folder with rusty_mux_web.wasm
+// moves bytes, turns keys into bytes and draws cells. Serve this folder with rusty_mux_web.wasm
 // beside it (cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release).
 const FG_DEFAULT = 1 << 14, BG_DEFAULT = 1 << 15;
 const BOLD = 1 << 1, UNDERLINE = 1 << 4, REVERSE = 1 << 6, HIDDEN = 1 << 7, WIDE_TRAILER = 1;
@@ -9,7 +9,7 @@ const FONT = "16px ui-monospace, Menlo, Consolas, monospace";
 
 const $ = (id) => document.getElementById(id);
 const hex = (n) => "#" + (n & 0xffffff).toString(16).padStart(6, "0");
-const bytesOf = (s) => Uint8Array.from(s.replace(/-/g, "").match(/../g), (h) => parseInt(h, 16));
+const bytesOf = (s) => Uint8Array.from(s.replace(/-/g, "").match(/../g) ?? [], (h) => parseInt(h, 16));
 
 const { instance } = await WebAssembly.instantiateStreaming(fetch("rusty_mux_web.wasm"));
 const x = instance.exports;
@@ -81,13 +81,80 @@ function refused(view) {
   };
 }
 
+// Keys to the bytes a terminal program expects. Cursor keys are the normal
+// (not application) forms; modifiers other than Ctrl and Alt on letters are
+// not sent (W3 limits, D684).
+const NAMED = {
+  Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b",
+  ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D",
+  Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~",
+};
+
+function keyBytes(e) {
+  if (e.isComposing || e.metaKey) return null;
+  if (NAMED[e.key]) return NAMED[e.key];
+  if ([...e.key].length !== 1) return null;
+  if (e.ctrlKey && /^[a-zA-Z[\\\]^_@]$/.test(e.key)) return String.fromCharCode(e.key.toUpperCase().charCodeAt(0) & 31);
+  if (e.ctrlKey) return null;
+  return e.altKey ? "\x1b" + e.key : e.key;
+}
+
+let typing = () => {};
+let current = null; // the socket the handlers below belong to
+
+// The screen is the keyboard stop (Tab reaches it, Shift+Tab leaves it). Keys
+// go to the block only while it is captured, by click or Enter/Space on the
+// screen with a connection; Ctrl+] hands them back (Tab is a terminal key then).
+function capture() {
+  if (current) $("keys").focus();
+}
+$("screen").addEventListener("click", capture);
+$("screen").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    capture();
+  }
+});
+$("keys").addEventListener("focus", () => $("screen").classList.add("capturing"));
+$("keys").addEventListener("blur", () => $("screen").classList.remove("capturing"));
+$("keys").addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.key === "]") {
+    e.preventDefault();
+    $("screen").focus();
+    return;
+  }
+  const s = keyBytes(e);
+  if (s === null) return;
+  e.preventDefault();
+  typing(s);
+});
+$("keys").addEventListener("compositionend", (e) => {
+  typing(e.data);
+  e.target.value = "";
+});
+$("keys").addEventListener("paste", (e) => {
+  e.preventDefault();
+  typing(e.clipboardData.getData("text"));
+});
+
 let retry = () => {};
 let flush = () => {};
 $("retry").addEventListener("click", () => retry());
 
 $("f").addEventListener("submit", (e) => {
   e.preventDefault();
+  const block = bytesOf($("block").value);
+  if (block.length !== 16) {
+    $("status").textContent = "Error: the block id is not a uuid.";
+    return;
+  }
+  if (current) current.close();
+  // The old connection's view is freed when its socket closes: nothing may
+  // reach it from now on, Retry included.
+  typing = retry = flush = () => {};
+  $("retry").hidden = true;
   const ws = new WebSocket($("url").value);
+  current = ws;
   ws.binaryType = "arraybuffer";
   const view = x.mux_new();
   flush = () => {
@@ -95,30 +162,45 @@ $("f").addEventListener("submit", (e) => {
     if (n) ws.send(new Uint8Array(x.memory.buffer, x.mux_out(view), n).slice());
     x.mux_sent(view);
   };
+  typing = (text) => {
+    const bytes = new TextEncoder().encode(text), p = put(bytes);
+    const r = x.mux_input(view, p, bytes.length);
+    x.mux_free(p, bytes.length);
+    if (r < 0) return fail(view, ws);
+    flush();
+  };
   ws.onopen = () => {
+    if (current !== ws) return;
     $("status").textContent = "Connected, attaching…";
     ws.send(bytesOf($("token").value)); // C56: the token is the first 32 bytes
-    const p = put(bytesOf($("block").value));
-    if (x.mux_start(view, p) < 0) return fail(view, ws);
+    const p = put(block), r = x.mux_start(view, p);
     x.mux_free(p, 16);
+    if (r < 0) return fail(view, ws);
     flush();
   };
   ws.onmessage = (m) => {
+    if (current !== ws) return;
     x.mux_now(performance.now()); // wasm32 has no clock of its own (D682)
     const bytes = new Uint8Array(m.data), p = put(bytes);
     const r = x.mux_push(view, p, bytes.length);
     x.mux_free(p, bytes.length);
     if (r < 0) return fail(view, ws);
-    if (r > 0) return refused(view);
+    if (r === 2) $("status").textContent = `Typing refused: ${errorText(view)}. The owner must grant this client the lease (C14, C77).`;
+    else if (r > 0) return refused(view);
     $("retry").hidden = true;
     flush();
     if (x.mux_ready(view)) {
-      $("status").textContent = "Attached (view only).";
+      if (r !== 2) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
       paint(view);
     }
   };
   ws.onclose = () => {
-    if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
+    if (current === ws) {
+      if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
+      typing = retry = flush = () => {}; // the view is about to be freed
+      current = null;
+      if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
+    }
     x.mux_drop(view);
   };
 });

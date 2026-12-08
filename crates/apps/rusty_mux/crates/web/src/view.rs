@@ -1,4 +1,4 @@
-use rusty_mux_core::BlockId;
+use rusty_mux_core::{BlockId, Event};
 use rusty_mux_proto::{Features, Message, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
 use rusty_uuid::Uuid;
@@ -15,6 +15,19 @@ pub struct Cursor {
     pub visible: bool,
 }
 
+/// Most bytes kept while the lease is being asked for.
+const WAITING_MAX: usize = 64 << 10;
+
+/// Whether this connection may type into the block (C77).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lease {
+    #[default]
+    None,
+    /// `AcquireLease` sent with this request number.
+    Asking(u64),
+    Held,
+}
+
 /// One block's screen, built from its frames.
 #[derive(Default)]
 pub struct View {
@@ -27,8 +40,16 @@ pub struct View {
     block: Option<BlockId>,
     out: Vec<u8>,
     client: Option<[u8; 16]>,
+    next_req: u64,
     attach_req: u64,
     refusal: Option<String>,
+    lease: Lease,
+    waiting: Vec<u8>,
+    typing_refusal: Option<String>,
+    /// The `AcquireLease` request that won the held lease.
+    held_from: u64,
+    /// The last `Input` request sent.
+    last_input: u64,
 }
 
 impl View {
@@ -51,9 +72,9 @@ impl View {
     /// once the owner shares a session with it, C14).
     pub fn attach(&mut self) -> Result<(), String> {
         let block = self.block.ok_or("attach before start")?;
-        self.attach_req += 1;
+        let req = self.req();
+        self.attach_req = req;
         self.refusal = None;
-        let req = self.attach_req;
         self.send(&Message::Attach { req, block })
     }
 
@@ -66,6 +87,71 @@ impl View {
     /// names to share a session with it.
     pub fn client(&self) -> Option<[u8; 16]> {
         self.client
+    }
+
+    fn req(&mut self) -> u64 {
+        self.next_req += 1;
+        self.next_req
+    }
+
+    /// Type `data` (committed text or key bytes) into the block. The first
+    /// call asks for the input lease and holds `data` until the answer; a
+    /// refusal drops it and shows in [`typing_refusal`](Self::typing_refusal).
+    /// A guest types only with a lease its owner granted (C14, C77).
+    pub fn input(&mut self, data: &[u8]) -> Result<(), String> {
+        let block = self.block.ok_or("input before start")?;
+        if data.is_empty() || !self.ready() {
+            return Ok(());
+        }
+        self.typing_refusal = None;
+        if self.lease == Lease::Held {
+            let req = self.req();
+            self.last_input = req;
+            return self.send(&Message::Input {
+                req,
+                block,
+                data: data.to_vec(),
+            });
+        }
+        if self.waiting.len() + data.len() > WAITING_MAX {
+            return Err("too much input while the lease is asked for".into());
+        }
+        self.waiting.extend_from_slice(data);
+        if self.lease == Lease::None {
+            let req = self.req();
+            self.lease = Lease::Asking(req);
+            return self.send(&Message::AcquireLease { req, block });
+        }
+        Ok(())
+    }
+
+    /// Whether the connection holds the input lease.
+    pub fn lease(&self) -> Lease {
+        self.lease
+    }
+
+    /// Why the last typing was refused, if it was (no grant, another
+    /// holder, an input gate).
+    pub fn typing_refusal(&self) -> Option<&str> {
+        self.typing_refusal.as_deref()
+    }
+
+    fn leased(&mut self, req: u64) -> Result<(), String> {
+        self.lease = Lease::Held;
+        self.held_from = req;
+        let block = self.block.ok_or("lease before start")?;
+        let data = std::mem::take(&mut self.waiting);
+        if data.is_empty() {
+            return Ok(());
+        }
+        let req = self.req();
+        self.last_input = req;
+        self.send(&Message::Input { req, block, data })
+    }
+
+    /// Whether `req` is an `Input` sent under the lease held now.
+    fn input_under_lease(&self, req: u64) -> bool {
+        self.lease == Lease::Held && req > self.held_from && req <= self.last_input
     }
 
     fn send(&mut self, message: &Message) -> Result<(), String> {
@@ -129,6 +215,28 @@ impl View {
             }
             Message::Failed { req, reason, .. } if req == self.attach_req => {
                 self.refusal = Some(reason);
+                Ok(())
+            }
+            Message::Done { req, .. } if self.lease == Lease::Asking(req) => self.leased(req),
+            // The lease ask, or typing under the held lease, was refused: the
+            // next typing asks again. Late answers to older requests are
+            // ignored so they cannot wipe a newer ask or its bytes.
+            Message::Failed { req, reason, .. }
+                if self.lease == Lease::Asking(req) || self.input_under_lease(req) =>
+            {
+                self.lease = Lease::None;
+                self.waiting.clear();
+                self.typing_refusal = Some(reason);
+                Ok(())
+            }
+            Message::Event {
+                event: Event::LeaseChanged { block, holder },
+                ..
+            } if Some(block) == self.block => {
+                let mine = holder.map(|h| *h.uuid().as_bytes()) == self.client;
+                if !mine && self.lease == Lease::Held {
+                    self.lease = Lease::None;
+                }
                 Ok(())
             }
             Message::Checkpoint {
