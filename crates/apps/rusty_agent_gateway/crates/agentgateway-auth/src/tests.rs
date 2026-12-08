@@ -26,10 +26,11 @@ fn keys() -> (EncodingKey, Value) {
 }
 
 fn generate_keys() -> (Vec<u8>, Value) {
-    use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+    use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+    // rsa 0.10 takes a rand_core 0.10 RNG: its own OS RNG, through its re-exports.
+    use rsa::sha2::digest::common::getrandom::SysRng;
 
-    let mut rng = rand::thread_rng();
-    let private = RsaPrivateKey::new(&mut rng, 2048).expect("should generate a key");
+    let private = PrivateKey::new(&mut SysRng, 2048).expect("should generate a key");
     let der = private
         .to_pkcs1_der()
         .expect("should encode the key")
@@ -42,8 +43,8 @@ fn generate_keys() -> (Vec<u8>, Value) {
             "use": "sig",
             "alg": "RS256",
             "kid": KID,
-            "n": base64_url(private.n().to_bytes_be()),
-            "e": base64_url(private.e().to_bytes_be()),
+            "n": base64_url(private.n().to_be_bytes_trimmed_vartime().into_vec()),
+            "e": base64_url(private.e().to_be_bytes_trimmed_vartime().into_vec()),
         }]
     });
 
@@ -199,9 +200,10 @@ async fn a_token_signed_by_an_unknown_key_is_rejected() {
 
     // A different keypair, published nowhere. The signature is well-formed but
     // verifies against nothing we trust.
-    use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey};
-    let mut rng = rand::thread_rng();
-    let other = RsaPrivateKey::new(&mut rng, 2048).expect("should generate a key");
+    use rsa::{PrivateKey, pkcs1::EncodeRsaPrivateKey};
+    // rsa 0.10 takes a rand_core 0.10 RNG: its own OS RNG, through its re-exports.
+    use rsa::sha2::digest::common::getrandom::SysRng;
+    let other = PrivateKey::new(&mut SysRng, 2048).expect("should generate a key");
     let der = other
         .to_pkcs1_der()
         .expect("should encode")

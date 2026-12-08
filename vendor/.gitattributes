@@ -1,3 +1,2 @@
 # Preserve the exact published bytes, especially CRLF PEM and signing fixtures.
 # These rules do not suppress diffs or whitespace diagnostics.
-jsonwebtoken/** -text

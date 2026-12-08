@@ -156,7 +156,7 @@ impl Field {
     }
 }
 
-fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> String {
+pub(crate) fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> String {
     let mut map = Map::new();
     for (key, value) in fields {
         map.insert(key.into(), value);

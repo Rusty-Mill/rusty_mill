@@ -11,6 +11,7 @@ use rusty_mux_proto::{Message, decode, encode};
 #[cfg(any(unix, windows))]
 pub(crate) use rusty_mux_client::dial::connect;
 use rusty_mux_client::stop::{Stop, is_wait};
+use rusty_mux_client::trace::{self, Way};
 
 /// What [`connect`] returns.
 #[cfg(any(unix, windows))]
@@ -36,6 +37,7 @@ impl<S: Read + Write> Conn<S> {
 
     pub(crate) fn send(&mut self, message: &Message) -> io::Result<()> {
         let frame = encode(message).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        trace::note(Way::Sent, message, frame.len());
         let mut rest = frame.as_slice();
         while !rest.is_empty() {
             self.stop.check()?;
@@ -73,6 +75,7 @@ impl<S: Read + Write> Conn<S> {
             let decoded =
                 decode(&self.buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             if let Some((message, used)) = decoded {
+                trace::note(Way::Received, &message, used);
                 self.buf.drain(..used);
                 return Ok(Some(message));
             }

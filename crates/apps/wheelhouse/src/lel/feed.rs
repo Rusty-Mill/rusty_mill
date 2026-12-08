@@ -66,39 +66,62 @@ impl Reply {
 impl Board {
     /// The board the config names, if it names one (`[lel]`).
     pub fn from_config(cfg: &rusty_term::config::Config) -> Option<Self> {
+        Self::from_settings(
+            cfg.hosted("lel", "board_url"),
+            cfg.hosted("lel", "board_client"),
+        )
+    }
+
+    /// The board at `url` (none: no board), run by `client` (default
+    /// `rusty_mill_board`, found on `PATH`).
+    fn from_settings(url: Option<&str>, client: Option<&str>) -> Option<Self> {
         Some(Self {
-            url: cfg.lel_board_url.clone()?,
-            client: cfg
-                .lel_board_client
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_CLIENT)),
+            url: url?.to_owned(),
+            client: PathBuf::from(client.unwrap_or(DEFAULT_CLIENT)),
         })
     }
 
     /// The client's arguments for `call`.
     pub(crate) fn args(&self, call: &Call) -> Vec<String> {
-        let mut args = vec!["--call".to_owned()];
         match call {
-            Call::Inbox => args.push("inbox_list".to_owned()),
-            Call::Act(json) => {
-                args.push("inbox_act".to_owned());
-                args.push("--call-args".to_owned());
-                args.push(json.clone());
-            }
+            Call::Inbox => self.argv("inbox_list", None),
+            Call::Act(json) => self.argv("inbox_act", Some(json)),
         }
-        args.push("--board-url".to_owned());
-        args.push(self.url.clone());
-        args
+    }
+
+    /// The client's arguments for operation `op` with optional JSON `args`.
+    fn argv(&self, op: &str, args: Option<&str>) -> Vec<String> {
+        let mut argv = vec!["--call".to_owned(), op.to_owned()];
+        if let Some(json) = args {
+            argv.push("--call-args".to_owned());
+            argv.push(json.to_owned());
+        }
+        argv.push("--board-url".to_owned());
+        argv.push(self.url.clone());
+        argv
     }
 
     /// Runs `call` and waits for the reply, at most [`LIMIT`].
     pub(crate) fn run(&self, call: &Call) -> Reply {
-        self.run_within(call, LIMIT)
+        self.exec(self.args(call), LIMIT)
     }
 
+    /// Runs a Mill Board tab read, at most [`LIMIT`]. Same client, limits and
+    /// token handling as [`Board::run`]; the closed [`Read`] enum is what
+    /// keeps this to reads.
+    #[expect(dead_code)] // wired by the tab shell in S2 (#1706)
+    pub(crate) fn run_read(&self, read: &crate::board::Read) -> Reply {
+        self.exec(self.argv(read.op(), read.args().as_deref()), LIMIT)
+    }
+
+    #[cfg(test)]
     fn run_within(&self, call: &Call, limit: Duration) -> Reply {
+        self.exec(self.args(call), limit)
+    }
+
+    fn exec(&self, argv: Vec<String>, limit: Duration) -> Reply {
         let mut cmd = Command::new(&self.client);
-        cmd.args(self.args(call))
+        cmd.args(argv)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -347,22 +370,42 @@ mod tests {
     }
 
     #[test]
-    fn the_config_names_the_board() {
-        let mut cfg = rusty_term::config::Config::default();
-        assert_eq!(Board::from_config(&cfg), None);
-        cfg.lel_board_url = Some("https://b".to_owned());
+    fn the_settings_name_the_board() {
+        assert_eq!(Board::from_settings(None, Some("/opt/mb")), None);
         assert_eq!(
-            Board::from_config(&cfg),
+            Board::from_settings(Some("https://b"), None),
             Some(Board {
                 client: PathBuf::from("rusty_mill_board"),
                 url: "https://b".to_owned(),
             })
         );
-        cfg.lel_board_client = Some(PathBuf::from("/opt/mb"));
         assert_eq!(
-            Board::from_config(&cfg).map(|b| b.client),
+            Board::from_settings(Some("https://b"), Some("/opt/mb")).map(|b| b.client),
             Some(PathBuf::from("/opt/mb"))
         );
+    }
+
+    #[test]
+    fn a_saved_lel_section_names_the_board() {
+        let dir = std::env::temp_dir().join(format!("wheelhouse-lel-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("config.toml");
+        std::fs::write(
+            &file,
+            "[window]\nfont_size = 14\n\n[lel]\nboard_url = \"https://b\"\nboard_client = \"/opt/mb\"\n",
+        )
+        .expect("write");
+        let args = ["--config".to_owned(), file.display().to_string()];
+        let (cfg, warnings) = rusty_term::config::Config::load(&args);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            Board::from_config(&cfg),
+            Some(Board {
+                client: PathBuf::from("/opt/mb"),
+                url: "https://b".to_owned(),
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -440,6 +483,35 @@ mod tests {
             !r.ok && r.body.starts_with("The board client"),
             "{}",
             r.body
+        );
+    }
+
+    #[test]
+    fn a_tab_read_names_its_operation_and_arguments() {
+        use crate::board::Read;
+        let b = board("rusty_mill_board");
+        assert_eq!(
+            b.argv(Read::Columns.op(), Read::Columns.args().as_deref()),
+            [
+                "--call",
+                "board_columns",
+                "--board-url",
+                "https://board.example"
+            ]
+        );
+        let m = Read::Milestones {
+            project: "w".into(),
+        };
+        assert_eq!(
+            b.argv(m.op(), m.args().as_deref()),
+            [
+                "--call",
+                "board_milestones",
+                "--call-args",
+                r#"{"project":"w"}"#,
+                "--board-url",
+                "https://board.example"
+            ]
         );
     }
 

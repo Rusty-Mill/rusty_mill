@@ -1485,6 +1485,8 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: cargo build -p rusty_mux_web --target wasm32-unknown-unknown
         run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
+      - name: run the wasm module on a recorded stream
+        run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
 
   rusty-config-no-std-check:
     concurrency:
