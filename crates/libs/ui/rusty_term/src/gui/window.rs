@@ -6183,44 +6183,45 @@ impl WindowState<'_> {
 
     /// Ask the host to start the focused block's ended command again
     /// (gui-design D101): a source that can't, or a refusal, says so in a
-    /// notice and the lease stays. A block an agent works asks first, since
-    /// the run is paid (rusty_term D690).
+    /// notice and the lease stays. Only a block the overview positively
+    /// shows as no agent's re-runs at once; any other asks first, since the
+    /// run may be paid (rusty_term D690), and sends nothing when it can't.
     fn rerun_focused(&mut self) {
         let Some(key) = self.focused().filter(|&k| self.source.reruns(k)) else {
             return;
         };
-        let Some((agent, role, card)) = self.agent_of(key) else {
-            return self.send_rerun(key);
-        };
         let s = self.scale_factor as f32;
-        let Some((right, bottom)) = self.body.painted().and_then(|b| b.header_edge(key, s)) else {
-            return self.send_rerun(key);
-        };
-        self.popover.close();
-        let top = self.chrome_h() as f32 + bottom + confirm::DROP * s;
-        self.confirm = Confirm::rerun(
-            key,
-            confirm::rerun_copy(&agent, &role, &card),
-            right,
-            top,
-            s,
-        );
-        if let Some(window) = &self.window {
-            window.request_redraw();
+        let edge = self.body.painted().and_then(|b| b.header_edge(key, s));
+        match rerun_plan(self.rerun_class(key), edge.is_some()) {
+            Rerun::Send => self.send_rerun(key),
+            Rerun::Nothing => {}
+            Rerun::Ask(copy) => {
+                let Some((right, bottom)) = edge else {
+                    return;
+                };
+                self.popover.close();
+                let top = self.chrome_h() as f32 + bottom + confirm::DROP * s;
+                self.confirm = Confirm::rerun(key, copy, right, top, s);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
         }
     }
 
-    /// The agent, role and card that work block `key`, as the session
-    /// overview tells it; `None` for a block no agent works.
-    fn agent_of(&self, key: u64) -> Option<(String, String, String)> {
-        let cards = self.strip.session().overview.as_ref()?;
-        cards.iter().find_map(|c| {
-            let t = c
-                .tiles
-                .iter()
-                .find(|t| t.key == key && !t.role.is_empty())?;
-            Some((t.name.clone(), t.role.clone(), c.card.clone()?))
-        })
+    /// What the session overview says block `key` is.
+    fn rerun_class(&self, key: u64) -> Class {
+        let Some(cards) = self.strip.session().overview.as_ref() else {
+            return Class::Unknown;
+        };
+        let found = cards
+            .iter()
+            .find_map(|c| Some((c, c.tiles.iter().find(|t| t.key == key)?)));
+        match found {
+            None => Class::Unknown,
+            Some((c, t)) if t.role.is_empty() && c.card.is_none() => Class::Plain,
+            Some((c, t)) => Class::Agent(t.name.clone(), t.role.clone(), c.card.clone()),
+        }
     }
 
     fn send_rerun(&mut self, key: u64) {
@@ -9650,8 +9651,72 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
     reads_allowed(policy) && !serves
 }
 
+/// What the session overview says a block is, for a re-run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Class {
+    /// Positively no agent's: no role and no card.
+    Plain,
+    /// An agent's (name, role, card), any of them possibly missing.
+    Agent(String, String, Option<String>),
+    /// The source can't say, or doesn't list the block.
+    Unknown,
+}
+
+/// What the re-run key does.
+#[derive(Debug, PartialEq, Eq)]
+enum Rerun {
+    Send,
+    Ask((String, String)),
+    Nothing,
+}
+
+/// The re-run key's step: only a plain block sends at once; anything else
+/// asks, or sends nothing when the confirm has nowhere to hang.
+fn rerun_plan(class: Class, anchored: bool) -> Rerun {
+    match class {
+        Class::Plain => Rerun::Send,
+        _ if !anchored => Rerun::Nothing,
+        Class::Agent(name, role, Some(card)) if !name.is_empty() && !role.is_empty() => {
+            Rerun::Ask(confirm::rerun_copy(&name, &role, &card))
+        }
+        _ => Rerun::Ask(confirm::rerun_unknown_copy()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_positively_plain_block_reruns_without_asking() {
+        use super::{Class, Rerun, rerun_plan};
+        let agent =
+            |c: Option<&str>| Class::Agent("claude".into(), "builder".into(), c.map(Into::into));
+        for anchored in [true, false] {
+            assert_eq!(
+                rerun_plan(Class::Plain, anchored),
+                Rerun::Send,
+                "plain sends one"
+            );
+        }
+        // No anchor, or nothing known: no request at all.
+        assert_eq!(rerun_plan(agent(Some("#1")), false), Rerun::Nothing);
+        assert_eq!(rerun_plan(Class::Unknown, false), Rerun::Nothing);
+        assert_eq!(rerun_plan(agent(None), false), Rerun::Nothing);
+        // Anchored: a known agent names itself, anything else asks generically.
+        assert!(
+            matches!(rerun_plan(agent(Some("#1")), true), Rerun::Ask((t, _)) if t == "Start claude again?")
+        );
+        let generic = Rerun::Ask(super::confirm::rerun_unknown_copy());
+        assert_eq!(rerun_plan(Class::Unknown, true), generic);
+        assert_eq!(rerun_plan(agent(None), true), generic);
+        assert_eq!(
+            rerun_plan(
+                Class::Agent("claude".into(), String::new(), Some("#1".into())),
+                true
+            ),
+            generic
+        );
+    }
+
     #[test]
     fn auto_picks_the_pairing_for_the_system_appearance() {
         use super::paired_theme;

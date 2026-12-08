@@ -99,6 +99,14 @@ pub(crate) fn rerun_copy(agent: &str, role: &str, card: &str) -> (String, String
     )
 }
 
+/// The copy when the block may be an agent's but the source can't say which.
+pub(crate) fn rerun_unknown_copy() -> (String, String) {
+    (
+        "Start this block again?".to_owned(),
+        "This may start a paid, clean run. Details are not available.".to_owned(),
+    )
+}
+
 /// The copy for opening `link` (C63, D70): the whole URL, never cut, then
 /// what "Always trust" would remember.
 pub(crate) fn link_copy(link: &Link) -> (String, String) {
