@@ -5,7 +5,7 @@
 //! connector's writes then carry both, so every claim, comment and move names one agent that
 //! nobody else can pose as. The `#` is not a character an actor name or a step-1 label may
 //! hold, so no bearer-token holder can write under a registered id. Entries idle for [`IDLE_MS`] expire; a connector holds at most
-//! [`MAX_PER_CONNECTOR`] live agents. The file is private (it holds the keys).
+//! [`MAX_PER_CONNECTOR`] live agents, and a full one reclaims the slot unused over [`RECLAIM_MS`]. The file is private (it holds the keys).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,6 +19,9 @@ use crate::identities::new_token;
 pub const MAX_PER_CONNECTOR: usize = 64;
 /// An agent idle this long (30 days) is forgotten.
 pub const IDLE_MS: i64 = 30 * 24 * 3600 * 1000;
+/// A full connector reclaims the slot of an agent unused this long (24 hours, the default stale
+/// age) when another registers, so dead registrations never need a manual revoke-stale.
+pub const RECLAIM_MS: i64 = 24 * 3600 * 1000;
 /// Longest nickname, in characters.
 pub const MAX_NICKNAME: usize = 40;
 /// How stale the *saved* `seen_ms` may get before a use is written back to the file. Stale
@@ -152,7 +155,7 @@ impl Registry {
             .values()
             .filter(|a| a.connector == connector)
             .count();
-        if live >= MAX_PER_CONNECTOR {
+        if live >= MAX_PER_CONNECTOR && !self.reclaim(connector, now) {
             return Err(format!(
                 "{connector} already has {MAX_PER_CONNECTOR} registered agents; revoke one in Settings"
             ));
@@ -326,6 +329,22 @@ impl Registry {
             .collect()
     }
 
+    /// Free one slot of `connector` by forgetting its longest-unused agent, if that one has been
+    /// unused over [`RECLAIM_MS`]; whether a slot was freed. A recently used agent is never
+    /// taken.
+    fn reclaim(&mut self, connector: &str, now: i64) -> bool {
+        let oldest = self
+            .agents
+            .iter()
+            .filter(|(_, a)| a.connector == connector)
+            .min_by_key(|(_, a)| a.last_use_upper_bound())
+            .map(|(id, a)| (id.clone(), a.last_use_upper_bound()));
+        match oldest {
+            Some((id, used)) if now - used > RECLAIM_MS => self.agents.remove(&id).is_some(),
+            _ => false,
+        }
+    }
+
     fn expire(&mut self, now: i64) {
         self.agents.retain(|_, a| now - a.seen_ms <= IDLE_MS);
     }
@@ -366,6 +385,25 @@ mod tests {
         let a = r.register("c", Grant::default(), 0).expect("a").0;
         let b = r.register("c", Grant::default(), 0).expect("b").0;
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_full_connector_reclaims_the_longest_unused_slot_but_never_a_live_one() {
+        let mut r = Registry::default();
+        let (first, _) = r.register("c", Grant::default(), 0).expect("first");
+        for i in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), i as i64).expect("fill");
+        }
+        let at = RECLAIM_MS;
+        assert!(
+            r.register("c", Grant::default(), at).is_err(),
+            "all within the reclaim age: full"
+        );
+        let (new, _) = r.register("c", Grant::default(), at + 1).expect("reclaimed");
+        assert!(!r.contains(&first), "the longest unused went");
+        assert!(r.contains(&new));
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
+        assert!(r.register("other", Grant::default(), at + 1).is_ok());
     }
 
     #[test]
