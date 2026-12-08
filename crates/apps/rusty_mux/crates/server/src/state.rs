@@ -3843,7 +3843,11 @@ impl State {
         rt.agent = launch.agent.clone();
         rt.plugin = Some(running);
         self.adopt(block, rt);
-        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, inbox));
+        self.audit(
+            "plugin-start",
+            &[("block", &block), ("type", &ty), ("client", &client)],
+        );
+        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, ty.to_owned(), inbox));
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
@@ -3876,6 +3880,10 @@ impl State {
             };
             return Err(self.limited(client, limit));
         }
+        self.audit(
+            "plugin-call",
+            &[("block", &block), ("method", &full), ("client", &client)],
+        );
         let text = args
             .into_iter()
             .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
@@ -5199,29 +5207,47 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
 }
 
 /// Feeds a plugin's drawing to its block until it ends (C66).
-async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+async fn plugin_pump(
+    shared: Shared,
+    block: BlockId,
+    ty: String,
+    mut notes: UnboundedReceiver<Note>,
+) {
     // A plugin draws on the same budget as a client types (C23): one that
     // outruns it is ended, not slowed, since its notes queue without bound.
     let controls = shared.borrow().config.controls;
     let mut budget = crate::controls::Bucket::new(&controls, Instant::now());
+    let mut how = "closed";
     while let Some(note) = notes.recv().await {
         match note {
             Note::Draw(bytes) if budget.take(&controls, Instant::now(), bytes.len()).is_err() => {
                 let line =
                     "\r\n\x1b[31mplugin failed: it draws faster than the rate limit\x1b[0m\r\n";
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "rate-limit";
                 break;
             }
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
-            Note::Exit => break,
+            Note::Exit => {
+                how = "exit";
+                break;
+            }
             Note::Failed(why) => {
                 let line = format!("\r\n\x1b[31mplugin failed: {why}\x1b[0m\r\n");
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "failed";
                 break;
             }
         }
     }
-    shared.borrow_mut().plugin_ended(block);
+    // The audit comes first and whatever became of the block: a closed block
+    // is already gone from the map, and its plugin's end is still recorded.
+    let mut state = shared.borrow_mut();
+    state.audit(
+        "plugin-end",
+        &[("block", &block), ("type", &ty), ("how", &how)],
+    );
+    state.plugin_ended(block);
 }
 
 /// Feeds one read's output to the block and writes the terminal's replies

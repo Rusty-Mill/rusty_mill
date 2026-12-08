@@ -93,7 +93,9 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts the plugins together for their `Describe` (2 s each at most), strips control characters, and cuts the text at 256 KiB.
 
-**Not yet:** `Describe` entries inside the static catalog (`api list`), events to clients, `plugin reload` and `plugin list`, audit lines.
+**Not yet:** `Describe` entries inside the static catalog (`api list`), events to clients, `plugin reload` and `plugin list`.
+
+**Slice 6:** audit lines `plugin-start` (block, type, client), `plugin-call` (block, method, client; never the arguments) and `plugin-end` (block, type, how: `exit`, `failed`, `rate-limit` or `closed`).
 
 **Config file (slice 4):** the config's `server.plugins` object (`{"counter": "/abs/path"}`; JSON, like the rest of the file, so not `[[plugin]]`) names plugins beside `--plugin`; the flag wins for a type named in both. It is read at start and on `reload-config`, so a reload changes which types new blocks may use. `rusty_mux_script::Defaults` gains a `plugins` field (public API). Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
 

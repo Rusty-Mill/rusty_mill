@@ -225,6 +225,59 @@ fn block_types_lists_what_the_plugins_describe() {
 }
 
 #[test]
+fn a_plugins_start_calls_and_end_are_audited_without_arguments() {
+    let dir = std::env::temp_dir().join(format!("rusty-mux-plugin-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: callable("audited"),
+        }])
+        .expect("plugins"),
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    let answer = client.answer(|req| Message::BlockCall {
+        req,
+        block,
+        method: "x.ping".into(),
+        args: vec![(
+            "secret".into(),
+            rusty_mux_proto::schema::Value::Text("hunter2".into()),
+        )],
+    });
+    assert!(
+        matches!(answer.as_slice(), [Message::Text { .. }]),
+        "{answer:?}"
+    );
+    client.request(|req| Message::CloseBlock { req, block });
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let text = loop {
+        let text = std::fs::read_to_string(dir.join("audit").join("audit.log")).unwrap_or_default();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never audited: {text}"
+        );
+        if ["plugin-start", "plugin-call", "plugin-end"]
+            .iter()
+            .all(|e| text.contains(&format!("\"event\":\"{e}\"")))
+        {
+            break text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(text.contains("\"method\":\"x.ping\""), "{text}");
+    assert!(
+        !text.contains("hunter2"),
+        "an argument reached the log: {text}"
+    );
+}
+
+#[test]
 fn a_method_the_plugin_did_not_describe_is_refused() {
     let socket = serving(callable("unknown"));
     let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
