@@ -10,13 +10,14 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod iterm2;
 mod wezterm;
 
 use super::theme_import::hex;
 use super::{FONT_PX, SettingEdit, parse_quoted, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty", "wezterm"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty", "wezterm", "iterm2"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -384,6 +385,7 @@ fn map(from: &str, text: &str) -> Option<Mapped> {
         "kitty" => Some(kitty(text)),
         "alacritty" => Some(alacritty(text)),
         "wezterm" => Some(wezterm::wezterm(text)),
+        "iterm2" => Some(iterm2::iterm2(text)),
         _ => None,
     }
 }
@@ -396,6 +398,10 @@ fn default_source(from: &str) -> Option<PathBuf> {
         "kitty" => Some(base.join("kitty").join("kitty.conf")),
         "alacritty" => Some(base.join("alacritty").join("alacritty.toml")),
         "wezterm" => Some(base.join("wezterm").join("wezterm.lua")),
+        "iterm2" => {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            Some(home.join("Library/Preferences/com.googlecode.iterm2.plist"))
+        }
         _ => None,
     }
 }
@@ -414,10 +420,21 @@ pub struct Request<'a> {
 pub fn run(req: &Request<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
     let source = match req.source {
         Some(p) => p.to_owned(),
-        None => default_source(req.from).ok_or_else(|| unknown(req.from))?,
+        None if !SOURCES.contains(&req.from) => return Err(unknown(req.from)),
+        None => default_source(req.from).ok_or_else(|| {
+            format!(
+                "no usual place for {}'s file here: pass --migrate-file PATH",
+                req.from
+            )
+        })?,
     };
+    let bytes = std::fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    // A binary plist is not UTF-8: say what to do before decoding fails.
+    if req.from == "iterm2" && bytes.starts_with(b"bplist") {
+        return Err(format!("{}: {}", source.display(), iterm2::BINARY));
+    }
     let text =
-        std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", source.display()))?;
     let mapped = map(req.from, &text).ok_or_else(|| unknown(req.from))?;
     let io = |e: std::io::Error| e.to_string();
     for line in &mapped.unmapped {
@@ -702,6 +719,44 @@ mod tests {
             (Some(500), Some(14.0), Some(6))
         );
         let _gone = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_binary_plist_gets_the_conversion_hint_not_a_utf8_error() {
+        let dir = temp("binplist");
+        let file = dir.join("p.plist");
+        std::fs::write(&file, b"bplist00\xff\xfe\x80").unwrap();
+        let target = dir.join("config.toml");
+        let req = Request {
+            from: "iterm2",
+            source: Some(&file),
+            target: &target,
+            write: true,
+        };
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let err = run(&req, &mut o, &mut e).unwrap_err();
+        assert!(err.contains("plutil -convert xml1"), "{err}");
+        assert!(!target.exists());
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        let err = run(&req, &mut o, &mut e).unwrap_err();
+        assert!(err.contains("not UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn only_iterm2_gets_the_binary_plist_check() {
+        let dir = temp("bplistlua");
+        let file = dir.join("wezterm.lua");
+        std::fs::write(&file, "bplist = 1\nconfig.font_size = 12\n").unwrap();
+        let target = dir.join("config.toml");
+        let req = Request {
+            from: "wezterm",
+            source: Some(&file),
+            target: &target,
+            write: false,
+        };
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        run(&req, &mut o, &mut e).unwrap();
+        assert!(String::from_utf8(o).unwrap().contains("font_size"));
     }
 
     #[test]
