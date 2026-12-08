@@ -329,12 +329,13 @@ pub fn run_process(args: &[String], env: &Env) -> Exit {
                 Err((exit, reason)) => report(&mut err, exit, &reason),
             };
         }
-        Ok(invocation) if matches!(invocation.command, Command::Supervise(_)) => {
-            let program = match &invocation.command {
-                Command::Supervise(program) => program.as_slice(),
-                _ => &[],
-            };
-            return match socket(&invocation, env, &Stop::default()) {
+        Ok(
+            ref invocation @ Invocation {
+                command: Command::Supervise(ref program),
+                ..
+            },
+        ) => {
+            return match socket(invocation, env, &Stop::default()) {
                 Ok(reached) => finish(
                     supervise::run(&reached.socket, program),
                     &reached.socket,

@@ -172,7 +172,7 @@ fn a_re_run_with_no_owner_runs_the_supervisors_command_with_the_request() {
     );
     let done = tmp("done");
     let script = format!(
-        r#"echo "$RUSTY_MUX_CARD:$RUSTY_MUX_RESUME:$RUSTY_MUX_BLOCK" > {}"#,
+        r#"echo not-json; echo "$RUSTY_MUX_CARD:$RUSTY_MUX_RESUME:$RUSTY_MUX_BLOCK" > {}"#,
         done.display()
     );
     let mut supervisor = Command::new(env!("CARGO_BIN_EXE_rusty-mux-ctl"))

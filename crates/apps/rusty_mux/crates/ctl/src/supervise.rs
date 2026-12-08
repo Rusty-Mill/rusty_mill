@@ -10,13 +10,18 @@
 //! as long as the agent does, so it is not waited for: a thread reaps it.
 //! One JSON line per `rerun-started`, `rerun-failed` (COMMAND could not
 //! start) and `rerun-finished` (with the exit `status`, null when a signal
-//! ended it) goes to stdout. Needs the server's own account; others are
-//! never sent a request. Exits [`Exit::Unreachable`] when the connection
-//! ends: run it under a supervisor that restarts it.
+//! ended it) goes to stdout. COMMAND's own stdout goes to this process's
+//! stderr and its stdin is empty, so stdout holds those lines alone. While a
+//! run for a block has not ended, another request for that block is not
+//! started: a `rerun-skipped` line says so. Needs the server's own account;
+//! others are never sent a request. Exits [`Exit::Unreachable`] when the
+//! connection ends: run it under a supervisor that restarts it.
 
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusty_json::{Map, Value};
 use rusty_mux_proto::older::Older;
@@ -29,7 +34,7 @@ use crate::{Exit, Failure, Stop};
 const NEEDED: Features = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
 
 /// One request: the block, its agent's card and whether to resume.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ask {
     pub(crate) block: String,
     pub(crate) card: String,
@@ -64,6 +69,7 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
             NEEDED.bits()
         )));
     }
+    let running = Running::default();
     loop {
         match conn.recv() {
             Ok(Message::RerunRequested {
@@ -73,6 +79,7 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
                 ..
             }) => start(
                 program,
+                &running,
                 &Ask {
                     block: block.to_string(),
                     card,
@@ -85,8 +92,38 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
     }
 }
 
+/// The blocks whose run has started and not yet ended: a request for one
+/// of them is skipped, so repeated requests never stack up runs.
+#[derive(Debug, Default, Clone)]
+struct Running(Arc<Mutex<HashSet<String>>>);
+
+impl Running {
+    /// Marks `block` running; false when it already was.
+    fn claim(&self, block: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(block.to_owned())
+    }
+
+    fn release(&self, block: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(block);
+    }
+}
+
 /// Starts COMMAND for `ask` and a thread that reports how it ended.
-fn start(program: &[String], ask: &Ask) {
+fn start(program: &[String], running: &Running, ask: &Ask) {
+    if !running.claim(&ask.block) {
+        say(&line(
+            "rerun-skipped",
+            ask,
+            [("reason", Value::from("a run for this block has not ended"))],
+        ));
+        return;
+    }
     let mut command = command(program, ask);
     match command.spawn() {
         Ok(mut child) => {
@@ -95,13 +132,11 @@ fn start(program: &[String], ask: &Ask) {
                 ask,
                 [("pid", Value::from(u64::from(child.id())))],
             ));
-            let ask = Ask {
-                block: ask.block.clone(),
-                card: ask.card.clone(),
-                resume: ask.resume,
-            };
+            let ask = ask.clone();
+            let running = running.clone();
             std::thread::spawn(move || {
                 let status = child.wait().ok().and_then(|s| s.code());
+                running.release(&ask.block);
                 say(&line(
                     "rerun-finished",
                     &ask,
@@ -112,22 +147,28 @@ fn start(program: &[String], ask: &Ask) {
                 ));
             });
         }
-        Err(e) => say(&line(
-            "rerun-failed",
-            ask,
-            [(
-                "error",
-                Value::from(format!("{}: {e}", program[0]).as_str()),
-            )],
-        )),
+        Err(e) => {
+            running.release(&ask.block);
+            say(&line(
+                "rerun-failed",
+                ask,
+                [(
+                    "error",
+                    Value::from(format!("{}: {e}", program[0]).as_str()),
+                )],
+            ));
+        }
     }
 }
 
-/// COMMAND with the request in its environment.
+/// COMMAND with the request in its environment, its stdin empty and its
+/// stdout on this process's stderr, so it cannot break the JSON lines.
 fn command(program: &[String], ask: &Ask) -> Command {
     let mut command = Command::new(&program[0]);
     command
         .args(&program[1..])
+        .stdin(Stdio::null())
+        .stdout(io::stderr())
         .env("RUSTY_MUX_BLOCK", &ask.block)
         .env("RUSTY_MUX_CARD", &ask.card)
         .env("RUSTY_MUX_RESUME", if ask.resume { "1" } else { "0" });
@@ -180,6 +221,16 @@ mod tests {
         assert!(env.contains(&("RUSTY_MUX_RESUME".into(), Some("1".into()))));
         assert!(env.contains(&("RUSTY_MUX_BLOCK".into(), Some("b".into()))));
         assert_eq!(c.get_args().collect::<Vec<_>>(), ["x"]);
+    }
+
+    #[test]
+    fn a_block_runs_once_at_a_time() {
+        let running = Running::default();
+        assert!(running.claim("b"));
+        assert!(!running.claim("b"), "a second run of the block");
+        assert!(running.claim("c"), "another block is not held up");
+        running.release("b");
+        assert!(running.claim("b"), "free again once it ended");
     }
 
     #[test]
