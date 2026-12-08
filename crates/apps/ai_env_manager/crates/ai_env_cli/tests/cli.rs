@@ -631,3 +631,37 @@ fn manifest_check_refuses_a_domain_pack_that_is_not_a_regular_file_like_the_runt
         assert!(run_full(&l, &t.home()).0.is_err(), "a symlink");
     }
 }
+
+#[test]
+fn manifest_check_refuses_undecodable_text_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    fs::write(t.0.join("DOMAIN.md"), [0xff, 0xfe]).unwrap();
+    assert!(run_full(&l, &t.home()).0.is_err(), "DOMAIN.md");
+    fs::remove_file(t.0.join("DOMAIN.md")).unwrap();
+    fs::write(f.join("knowledge/rust.md"), [0xff; 10]).unwrap();
+    assert!(
+        run_full(&l, &t.home()).0.is_err()
+            || !matches!(run_full(&l, &t.home()).0, Ok(Outcome::Done)),
+        "knowledge"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_check_refuses_a_symlinked_domain_map() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let real = t.0.join("map.json");
+    fs::rename(f.join("domains.json"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, f.join("domains.json")).unwrap();
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    assert!(run_full(&l, &t.home()).0.is_err());
+}
