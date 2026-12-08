@@ -557,7 +557,7 @@ Precise contracts used by this guide:
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
-| D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness from Live::let_go, best effort | [stated] 2026-12-08 (1382) |
+| D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4078,9 +4078,9 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 **Source.** let-em-loose-expert, 2026-12-08, answering the #1382 PR C build thread. D367 item 4, D365, OPEN_QUESTIONS Q92.
 
-## D402. #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness from Live::let_go, best effort
+## D402. #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort
 
-**Decision.** Nano chose "Optional flag". `rusty_orch builder run` and `builder rerun` take `--call-log <absolute dir>`, the gateway's `lelPolicy.callLog` directory (D366). Unset, there is no witness and the builder runs unchanged. Set, orch reads `<dir>/<jti>/<session>.jsonl` and `.head` with its own verifier and posts the call-log head per session and the denials as host `finding`s (D401, C-R13) from `Live::let_go`. Posting is best effort: a missing, unsealed or unverifiable log, or a failed post, is reported and never changes the run's verdict or end path. This is the flag D199's ask-first gate covered for PR C. No new executor and no BBP schema change.
+**Decision.** Nano chose "Optional flag". `rusty_orch builder run` and `builder rerun` take `--call-log <absolute dir>`, the gateway's `lelPolicy.callLog` directory (D366). Unset, there is no witness and the builder runs unchanged. Set, orch reads `<dir>/<jti>/<session>.jsonl` and `.head` with its own verifier and posts the call-log head per session and the denials as host `finding`s (D401, C-R13). It runs once, after the session's result is saved and not in `Live::let_go` (review of PR #2255): orch revokes the token first and reads or posts nothing if the revocation fails, and it reads only once the cgroup is confirmed empty and the holder is gone, otherwise it reports the skip. Revocation is not a sealed log: the gateway writes a session's `.head` when it ends that session after reloading the revoked list, so a head read at once can still be unsealed, and the finding says so. Posting is best effort: a missing, unsealed or unverifiable log, or a failed post, is reported and never changes the run's verdict or end path. This is the flag D199's ask-first gate covered for PR C. No new executor and no BBP schema change.
 
 **Why.** The card's reason: smallest surface, nothing existing breaks, and it can become required later.
 
