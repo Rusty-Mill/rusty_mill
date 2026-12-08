@@ -31,6 +31,7 @@ use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
+use super::witness;
 use super::{
     builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
     Options, AGENT, PROGRAM, SUBMIT,
@@ -131,6 +132,7 @@ pub fn run(o: &Options) -> Result<String, String> {
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    ports.witness();
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -185,6 +187,8 @@ struct Live<'a> {
     deps: Vec<(MsgId, String)>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
+    /// The minted token's id, for the witness (#1382 slice 5).
+    jti: Option<String>,
     /// The session's Claude config dir once made; removed when the ports
     /// drop, after the end path (D251).
     config: Option<SessionDir>,
@@ -241,6 +245,7 @@ impl<'a> Live<'a> {
             model: None,
             deps: Vec::new(),
             token: None,
+            jti: None,
             config: None,
             tmp: None,
         }
@@ -270,7 +275,34 @@ impl<'a> Live<'a> {
             "rusty_orch builder: token jti={} sub={}",
             minted.jti, minted.sub
         );
+        self.jti = Some(minted.jti.clone());
         Ok(token::slot(file.path()))
+    }
+
+    /// The witness (#1382 slice 5, D401, D402), once the session is over and
+    /// saved: the token is revoked first, then the log is read and reported
+    /// only if the cgroup is confirmed empty and the holder is gone. A
+    /// failure is a stderr line and never changes how the session ended
+    /// (D188). Nothing runs without `--call-log` or a token.
+    fn witness(&mut self) {
+        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
+        let to = witness::Target {
+            bbp: &self.o.bbp,
+            dir: &self.o.dir,
+            task: &self.o.task,
+            claim: self.session.claim.0,
+        };
+        let token = self.token.take();
+        let notes = witness::after_session(
+            self.o.call_log.as_deref(),
+            self.jti.as_deref(),
+            torn_down,
+            move || token.map_or(Ok(()), TokenFile::finish),
+            &to,
+        );
+        for note in notes {
+            eprintln!("rusty_orch builder: {note}");
+        }
     }
 
     fn jail_path(&self) -> PathBuf {

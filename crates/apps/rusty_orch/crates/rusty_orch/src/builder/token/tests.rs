@@ -392,3 +392,28 @@ fn a_revoked_list_that_cannot_be_written_still_removes_the_token() {
 fn jti_is_random() {
     assert_ne!(jti().expect("jti"), jti().expect("jti"));
 }
+
+#[test]
+fn finish_reports_a_failed_revocation_and_a_good_one_once() {
+    let state = scratch("finish");
+    let file = path(&state, "42", 4);
+    let mut held = acquire(&file).expect("acquires");
+    held.write(&minted("secret")).expect("writes");
+    held.finish().expect("revoked and removed");
+    let list = std::fs::read_to_string(state.join("tokens").join(REVOKED)).expect("list");
+    assert_eq!(list.lines().count(), 1, "revoked once, not again on drop");
+    assert!(!file.exists());
+
+    let file = path(&state, "42", 5);
+    let mut held = acquire(&file).expect("acquires");
+    held.write(&minted("secret")).expect("writes");
+    let list = state.join("tokens").join(REVOKED);
+    std::fs::remove_file(&list).expect("remove the list");
+    std::fs::create_dir(&list).expect("a directory where the list was");
+    let err = held
+        .finish()
+        .expect_err("the failed revocation is reported");
+    assert!(err.contains("not revoked"), "{err}");
+    assert!(!file.exists(), "the token file is gone regardless");
+    let _ = std::fs::remove_dir_all(&state);
+}
