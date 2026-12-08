@@ -3342,6 +3342,7 @@ mod tests {
                 protected: Default::default(),
                 git_bases: Default::default(),
                 park_after: None,
+                plugins: Default::default(),
                 controls: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
