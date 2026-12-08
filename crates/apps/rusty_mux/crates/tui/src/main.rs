@@ -138,7 +138,7 @@ mod client {
         WindowId,
     };
     use rusty_mux_proto::schema::Value;
-    use rusty_mux_proto::{Entry, Features, Launch, Message, Takeover};
+    use rusty_mux_proto::{AgentMeta, Entry, Features, Launch, Message, Takeover};
     use rusty_mux_tui::actions;
     use rusty_mux_tui::explorer::{self, Call, Explorer, Step as Explored};
     use rusty_mux_tui::find::{Find, Step};
@@ -1070,6 +1070,8 @@ mod client {
             split: None,
             arriving: None,
             cards: shape.cards.into_iter().collect(),
+            agents: shape.agents.into_iter().collect(),
+            rerun_line: None,
             opened: 0,
             mirrored: None,
             passed: None,
@@ -1400,6 +1402,40 @@ mod client {
     /// How many workspace listings a block's connection remembers asking
     /// for, until each is answered.
     const LISTINGS: usize = 8;
+
+    /// A line on the focused block's bottom row about its re-run (card
+    /// #1635): the question before a paid run (`asking`), or why the server
+    /// refused. The next key answers or dismisses it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RerunLine {
+        block: BlockId,
+        text: String,
+        asking: bool,
+    }
+
+    impl RerunLine {
+        /// The question before starting `who`'s run again: a paid run from
+        /// one key, so it names the agent and card. No saved conversation is
+        /// captured yet, so only a clean start is offered.
+        fn ask(block: BlockId, who: &AgentMeta) -> Self {
+            Self {
+                block,
+                text: format!(
+                    "y = start a paid, clean run of {} ({}) for card {}; any other key cancels",
+                    who.agent, who.role, who.card
+                ),
+                asking: true,
+            }
+        }
+
+        fn refused(block: BlockId, reason: &str) -> Self {
+            Self {
+                block,
+                text: format!("Not re-run: {reason}  (any key)"),
+                asking: false,
+            }
+        }
+    }
 
     /// The workspace tree open over `block`, and the listing request it
     /// waits on.
@@ -1742,6 +1778,11 @@ mod client {
         arriving: Option<BlockId>,
         /// The card each block is worked for, as the last List told.
         cards: HashMap<BlockId, String>,
+        /// Who works each agent's block, for the re-run's confirmation.
+        agents: HashMap<BlockId, AgentMeta>,
+        /// The re-run's confirmation, or why it was refused, on the focused
+        /// block's bottom row until the next key (card #1635).
+        rerun_line: Option<RerunLine>,
         /// Block connections opened so far, to tag each.
         opened: u64,
         /// The input modes last mirrored from the focused block while
@@ -1892,6 +1933,7 @@ mod client {
                 // then the client detaches as by Ctrl-] d, once keys waiting
                 // on a lease or a move are sent, or at its time.
                 Input::Keys(bytes) if bytes.is_empty() => self.end_of_input(),
+                Input::Keys(bytes) if self.rerun_line.is_some() => self.rerun_answered(&bytes),
                 Input::Keys(bytes) if self.finding.is_some() => self.found(&bytes),
                 Input::Keys(bytes) if self.exploring.is_some() => self.explored(&bytes),
                 Input::Keys(bytes) if self.pairing.is_some() => self.paired(&bytes),
@@ -2102,6 +2144,7 @@ mod client {
             self.relayout(shape.layout, shape.zoomed);
             self.refloat(shape.floats);
             self.cards = shape.cards.into_iter().collect();
+            self.agents = shape.agents.into_iter().collect();
             self.take_focus(shape.focused);
             true
         }
@@ -2344,6 +2387,7 @@ mod client {
                 (self.layout, self.zoomed) = (shape.layout, shape.zoomed);
                 self.floats = shape.floats;
                 self.cards = shape.cards.into_iter().collect();
+                self.agents = shape.agents.into_iter().collect();
                 if let Some(focused) = shape.focused.filter(|_| self.focusing) {
                     self.focus = focused;
                 }
@@ -2782,16 +2826,28 @@ mod client {
             }
         }
 
-        /// Asks the server to start the focused block's ended command
-        /// again (D338): it needs the call and the lease, and the server
-        /// refuses a block still running, which rings the bell.
+        /// Starts the focused block's ended command again (D338): it needs
+        /// the call and the lease, and the server refuses a block still
+        /// running, which shows why. An agent's block asks first (card
+        /// #1635): its run is paid and one key would start it.
         fn rerun(&mut self) {
             let block = self.focus;
-            let Some(pane) = self
+            let ready = self
                 .panes
-                .get_mut(&block)
-                .filter(|p| p.rerun && p.leased && p.rerunning.is_none())
-            else {
+                .get(&block)
+                .is_some_and(|p| p.rerun && p.leased && p.rerunning.is_none());
+            if !ready {
+                return bell();
+            }
+            let Some(who) = self.agents.get(&block) else {
+                return self.send_rerun(block);
+            };
+            self.show_rerun_line(RerunLine::ask(block, who));
+        }
+
+        /// Sends `terminal.rerun` for `block`, as the gate allowed.
+        fn send_rerun(&mut self, block: BlockId) {
+            let Some(pane) = self.panes.get_mut(&block) else {
                 return bell();
             };
             pane.rerunning = Some(pane.send(|req| Message::BlockCall {
@@ -2800,6 +2856,23 @@ mod client {
                 method: "terminal.rerun".into(),
                 args: Vec::new(),
             }));
+        }
+
+        fn show_rerun_line(&mut self, line: RerunLine) {
+            self.rerun_line = Some(line);
+            self.browsing = true;
+            self.sync();
+            self.draw();
+        }
+
+        /// Takes the keyboard `bytes` that answer the re-run line: `y` to its
+        /// question starts the run; anything else only ends the line.
+        fn rerun_answered(&mut self, bytes: &[u8]) {
+            let line = self.rerun_line.take();
+            self.live();
+            if let Some(line) = line.filter(|l| l.asking && matches!(bytes, b"y" | b"Y")) {
+                self.send_rerun(line.block);
+            }
         }
 
         /// Opens the workspace tree over the focused block: it asks for the
@@ -3144,6 +3217,7 @@ mod client {
             self.browsing = false;
             self.finding = None;
             self.pairing = None;
+            self.rerun_line = None;
             // A tree moved to another block of its card gives the focus back.
             let origin = self.exploring.take().map(|o| o.origin);
             if let Some(origin) = origin.filter(|o| *o != self.focus && self.panes.contains_key(o))
@@ -3466,7 +3540,9 @@ mod client {
                     let answer = answer.as_ref().map(String::as_str).map_err(String::as_str);
                     self.listed_workspace(block, req, answer);
                 }
-                Ok(Change::Reran(Err(_))) => bell(),
+                Ok(Change::Reran(Err(reason))) => {
+                    self.show_rerun_line(RerunLine::refused(block, &reason));
+                }
                 Ok(Change::Reran(Ok(()))) => {}
                 Ok(Change::Started(id)) => {
                     if self.exploring.as_ref().is_some_and(|o| o.block == block) {
@@ -3839,6 +3915,16 @@ mod client {
             frame.bar(*rect, &format!("/{}{place}", find.query()));
         }
 
+        /// The re-run line, on the bottom row of the block it is about.
+        fn paint_rerun_line(&self, frame: &mut Frame, visible: &[(BlockId, Rect)]) {
+            let Some(line) = &self.rerun_line else {
+                return;
+            };
+            if let Some((_, rect)) = visible.iter().find(|(block, _)| *block == line.block) {
+                frame.bar(*rect, &line.text);
+            }
+        }
+
         /// The predictions to draw over `block`: the focused block's, on a
         /// slow path.
         fn overlay(&self, block: BlockId) -> Option<Overlay> {
@@ -3905,6 +3991,7 @@ mod client {
             self.paint_find(&mut frame, &visible);
             self.paint_explorer(&mut frame, &visible);
             self.paint_pair(&mut frame, &visible);
+            self.paint_rerun_line(&mut frame, &visible);
             let mut bytes = screen::render(last.as_ref(), &frame);
             // With no frame before (the layout or focus changed), `render`
             // takes the cursor to have the terminal's own colour; one the
@@ -4374,6 +4461,8 @@ mod client {
                 split: None,
                 arriving: None,
                 cards: HashMap::new(),
+                agents: HashMap::new(),
+                rerun_line: None,
                 opened: 0,
                 mirrored: None,
                 passed: None,
@@ -5940,6 +6029,75 @@ mod client {
             assert!(app.panes[&a].rerunning.is_none());
             app.act(Action::Rerun);
             assert_eq!(rerun(&far[1]).len(), 1, "asked again once answered");
+        }
+
+        fn agent_of(card: &str) -> AgentMeta {
+            AgentMeta {
+                agent: "claude-builder".into(),
+                role: "builder".into(),
+                card: card.into(),
+            }
+        }
+
+        /// An agent's block is a paid run from one key: the re-run names the
+        /// agent and card first, `y` sends it and any other key cancels
+        /// (card #1635).
+        #[cfg(unix)]
+        #[test]
+        fn an_agents_re_run_asks_first_and_only_y_sends_it() {
+            let (mut app, _inbox, far) = app(None);
+            let a = block(1);
+            app.agents.insert(a, agent_of("1635"));
+            let calls = |far: &UnixStream| {
+                sent(far)
+                    .into_iter()
+                    .filter(|m| matches!(m, Message::BlockCall { method, .. } if method == "terminal.rerun"))
+                    .count()
+            };
+            app.act(Action::Rerun);
+            let line = app.rerun_line.clone().expect("a question");
+            assert!(line.asking);
+            assert!(line.text.contains("claude-builder") && line.text.contains("1635"));
+            assert_eq!(calls(&far[1]), 0, "nothing sent before the answer");
+            app.take(Input::Keys(b"n".to_vec()));
+            assert!(app.rerun_line.is_none());
+            assert_eq!(calls(&far[1]), 0, "cancelled");
+            app.act(Action::Rerun);
+            app.take(Input::Keys(b"y".to_vec()));
+            assert!(app.rerun_line.is_none());
+            assert_eq!(calls(&far[1]), 1, "y starts it");
+        }
+
+        /// A refusal is shown, not only rung, and the next key dismisses it.
+        #[cfg(unix)]
+        #[test]
+        fn a_re_runs_refusal_is_shown_until_a_key() {
+            let (mut app, _inbox, far) = app(None);
+            let a = block(1);
+            app.act(Action::Rerun);
+            let req = sent(&far[1])
+                .into_iter()
+                .find_map(|m| match m {
+                    Message::BlockCall { req, method, .. } if method == "terminal.rerun" => {
+                        Some(req)
+                    }
+                    _ => None,
+                })
+                .expect("asked");
+            pane_says(
+                &mut app,
+                a,
+                Message::Failed {
+                    req,
+                    reason: "start the run again from its card".into(),
+                    code: None,
+                },
+            );
+            let line = app.rerun_line.clone().expect("shown");
+            assert!(!line.asking);
+            assert!(line.text.contains("from its card"), "{}", line.text);
+            app.take(Input::Keys(b"x".to_vec()));
+            assert!(app.rerun_line.is_none());
         }
 
         /// At the bound on unanswered listings no more are asked, so none is
