@@ -159,7 +159,12 @@ fn cut(mut text: String) -> String {
     if text.len() <= LISTING_MAX {
         return text;
     }
-    let end = text[..LISTING_MAX].rfind('\n').map_or(0, |i| i + 1);
+    // Searched as bytes: the cut may fall inside a multibyte character, and a
+    // newline is one byte, so the end after it is always a boundary.
+    let end = text.as_bytes()[..LISTING_MAX]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
     text.truncate(end);
     text.push_str("(listing cut: too long)\n");
     text
@@ -479,6 +484,15 @@ mod tests {
         assert!(cut.ends_with("(listing cut: too long)\n"));
         assert!(cut.lines().all(|l| l.len() == 99 || l.starts_with('(')));
         assert_eq!(super::cut("short\n".into()), "short\n");
+    }
+
+    #[test]
+    fn a_cut_inside_a_multibyte_character_does_not_panic() {
+        // Lines of 3-byte characters, so byte LISTING_MAX is mid-character.
+        let line = format!("{}\n", "é".repeat(50));
+        let long = line.repeat(LISTING_MAX / 50 + 10);
+        assert!(!long.is_char_boundary(LISTING_MAX));
+        assert!(cut(long).ends_with("(listing cut: too long)\n"));
     }
 
     #[test]
