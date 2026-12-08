@@ -15,6 +15,7 @@ use crate::domain::{
 use crate::external::{Observation, Provider, RefState};
 use crate::milestones::MilestoneEdit;
 use crate::page::{Cursor, Key, checked_limit, page, query_hash};
+use crate::repos::RepoState;
 use crate::store::Store;
 
 /// The board every surface shares.
@@ -1072,7 +1073,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_projects",
-            "List the repositories this board serves, their projects (applications) and the repository paths each project may change: {repos: {repo: {project: [paths]}}}, plus `projects`: {project: {repos: {repo: [paths]}, default_repo}} (a project may span repositories). Cards belong to one project; a repository's own project (named like it) owns every path no other project of that repository does.",
+            "List the repositories this board serves, their projects (applications) and the repository paths each project may change: {repos: {repo: {project: [paths]}}}, plus `projects`: {project: {repos: {repo: [paths]}, default_repo}} (a project may span repositories), and `repo_flags`: {project: [{state: archived|missing|renamed, repo, slug...}]} for projects whose GitHub repository was archived, vanished or renamed (the cards are untouched). Cards belong to one project; a repository's own project (named like it) owns every path no other project of that repository does.",
             |b, i, _: Nothing| {
                 // A limited credential is told only about the projects it may work in.
                 let mut repos = serde_json::to_value(b.projects())
@@ -1101,14 +1102,43 @@ pub fn ops() -> Vec<Op> {
                         Some((n.to_owned(), serde_json::to_value(registry.info(n)?).ok()?))
                     })
                     .collect();
+                // Projects whose repository GitHub says is archived, gone or renamed (#1716).
+                let flagged = b.repo_states().into_iter().filter(RepoState::is_flag).fold(
+                    std::collections::BTreeMap::<String, Vec<RepoState>>::new(),
+                    |mut by_repo, s| {
+                        by_repo
+                            .entry(s.repo().unwrap_or_default().to_owned())
+                            .or_default()
+                            .push(s);
+                        by_repo
+                    },
+                );
+                let repo_flags: serde_json::Map<String, Value> = registry
+                    .names()
+                    .filter(|n| in_scope(scope(i), n))
+                    .filter_map(|n| {
+                        let states: Vec<&RepoState> = registry
+                            .repos_of(n)
+                            .filter_map(|r| flagged.get(r))
+                            .flatten()
+                            .collect();
+                        (!states.is_empty()).then(|| (n.to_owned(), json!(states)))
+                    })
+                    .collect();
                 to_json(json!({
                     "repos": repos,
                     "projects": projects,
+                    "repo_flags": repo_flags,
                     "status": status,
                     "default": DEFAULT_PROJECT,
                     "count": b.projects().names().count(),
                 }))
             },
+        ),
+        op(
+            "board_project_spellings",
+            "Project names that differ only in spelling (`-`, `.`, space or case), such as `portfolio-intelligence` beside `portfolio_intelligence`: {groups: [{canonical, spellings: [{name, open, done, archived, status, repos}]}]}. A dry run over the whole board; nothing is merged or changed, and merging waits for a person's go.",
+            |b, _, _: Nothing| to_json(json!({ "groups": b.project_spellings()? })),
         ),
         op(
             "board_roadmap",
