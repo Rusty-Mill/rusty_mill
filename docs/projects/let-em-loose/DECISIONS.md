@@ -555,6 +555,7 @@ Precise contracts used by this guide:
 | D396 | #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag; `builder_session` untouched | [stated] 2026-12-07 (1635) |
 | D398 | #1635: re-running an ended agent block starts from the card (`rusty_orch builder rerun`); no long-lived orch owner process | [stated] 2026-12-08 (1635) |
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
+| D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4046,3 +4047,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:rerun-supervisor-watcher
 
 **Source.** Nano, tap on option A of the decision card "How should an ended agent block's re-run request reach `builder rerun`?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wVUv3tohs4gW89bPgXaDYPq` in the project thread, 2026-12-08T02:16Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports the platform wrote the tap as Nano's own). Refines D398; D332, D338; `1635-agent-block-rerun-design.md` § 1, § 2, § 6. Nano confirmed this choice as his own directly on 2026-12-08 (AskUserQuestion answer "Yes, both mine", Claude Code session session_017VLiNheFXTuFS2ZHyKdugS; remind-me mem_e3f816f1e83c45d8a5907bb3a471fcb5).
+
+## D400. #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time
+
+**Decision.** The standing watcher of D399 (PR #2236) makes no trust decision and validates nothing; it hands each `RerunRequested` to COMMAND and orch decides. (1) Besides `RUSTY_MUX_BLOCK`, `RUSTY_MUX_CARD` and `RUSTY_MUX_RESUME` it sets `RUSTY_MUX_PRINCIPAL` and `RUSTY_MUX_CLIENT` from the request (empty when absent). It does not filter requests by account: the mux's `terminal.rerun` gate (lease holder, rusty_term handoff D640) is design § 3's "key shown only to a lease holder". (2) The card is passed through as given (environment, no shell); orch's `--claim` parse and `check_rerun` refuse a malformed or unknown claim. (3) One live run per block: while a block's run has not ended, another request for it starts nothing and prints `rerun-skipped`. This is not approval of any paid run: starting a paid `rusty_orch builder rerun` through `supervise` stays on the ask-first list (D399, D25).
+
+**Why.** Keeps the watcher keyless and policy-free (D399: orch is the only executor). The requester is the input orch needs to tell a human re-run from an agent's (D33: over budget, an agent's is refused and a human's becomes an inbox escalation; design § 2 step 3). Orch already parses and checks the claim, so a second format check would only duplicate it. Repeated keypresses must not stack paid runs. All three are reversible.
+
+**Rejected.** Accepting only requests from the server's own account in `supervise` (a trust decision in the watcher, and it would drop lease-holding humans the design allows); a claim-id format check in `supervise`; queueing or running every repeated request.
+
+**Tag.** [default] · remind-me: mem_207409349f58497d9d2d2adb1a47b425
+
+**Key.** lel:1635:supervise-request-handling
+
+**Source.** let-em-loose-expert, 2026-12-08, review questions on PR #2236. D399, D33, D25; `1635-agent-block-rerun-design.md` § 2 step 3 and § 3; rusty_term handoff D640, D641; `rusty_orch` `builder.rs` `check_rerun`.

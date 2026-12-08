@@ -9,7 +9,7 @@
 //! `RUSTY_MUX_RESUME` (`1` or `0`), and who asked, `RUSTY_MUX_PRINCIPAL`
 //! (the account's stable id, such as `uid:1000`) and `RUSTY_MUX_CLIENT`, in
 //! its environment. It checks none of them: the orchestrator decides (D33
-//! treats an agent's request and a person's differently). A re-run may take
+//! treats an agent's request and a person's differently; D400). A re-run may take
 //! as long as the agent does, so it is not waited for: a thread reaps it.
 //! One JSON line per `rerun-started`, `rerun-failed` (COMMAND could not
 //! start) and `rerun-finished` (with the exit `status`, null when a signal

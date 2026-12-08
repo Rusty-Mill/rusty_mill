@@ -4,6 +4,7 @@
 //! [`Poster`]. The "let em loose" tab is the first implementor.
 
 use std::any::Any;
+use std::time::Instant;
 
 use super::chrome::Chrome;
 use super::paint::Pixmap;
@@ -16,6 +17,16 @@ use winit::window::WindowId;
 pub enum TabKey {
     Up,
     Down,
+}
+
+/// What waits on a tab, shown as a chip in the strip: the count, and the
+/// tab's own words for it ("3 decisions waiting"). The strip falls back
+/// to the count alone where the words do not fit. `None` from
+/// [`ExternalTab::badge`] draws no chip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Badge {
+    pub count: usize,
+    pub label: String,
 }
 
 /// Where a tab's worker thread sends its result: back to the tab's own
@@ -41,6 +52,18 @@ impl Poster {
 pub trait ExternalTab {
     /// The strip label.
     fn title(&self) -> &'static str;
+    /// What waits on the tab, for the strip chip; `None`: nothing, no chip.
+    fn badge(&self) -> Option<Badge> {
+        None
+    }
+    /// The window is up: start whatever the chip needs (a first read),
+    /// so it shows without the tab ever being opened (D53, D129).
+    fn start(&mut self, _poster: &Poster) {}
+    /// The window's timers ran at `now`: start whatever is due (the chip's
+    /// next read) and say when to run them again; `None`: no need.
+    fn tick(&mut self, _now: Instant, _poster: &Poster) -> Option<Instant> {
+        None
+    }
     /// Whether the tab's page is the one shown.
     fn is_open(&self) -> bool;
     /// Show the page.
