@@ -701,7 +701,7 @@ function bulkAction(){
 }
 function renderBulk(){
   const f=$("bulk"),list=pickedCards();f.hidden=!picking;if(!picking)return;
-  const key=FLOW.columns.map(c=>c.id+":"+c.kind).join();
+  const key=FLOW.columns.map(c=>c.id+":"+c.kind+":"+c.label).join();
   if(f.dataset.key!==key){   // built again when the workflow changes, keeping the choices still on offer
     const keep=f.firstChild&&{k:f.querySelector(".bk").value,to:f.querySelector(".bto").value,tag:f.querySelector(".btag").value,rs:f.querySelector(".brs").value};
     f.replaceChildren();f.dataset.key=key;
