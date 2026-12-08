@@ -131,26 +131,43 @@ pub(crate) fn describe_all(defs: &[PluginDef]) -> String {
     out
 }
 
+/// Plugin text as one safe line: control characters (an escape sequence
+/// would reach a client's terminal) become spaces, and it is cut at 200
+/// characters.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect()
+}
+
 fn render(name: &str, d: &Describe) -> String {
-    let mut out = format!("{name}: {}\n", d.title);
+    let mut out = format!("{name}: {}\n", plain(&d.title));
     for m in &d.methods {
         let params: Vec<String> = m
             .params
             .iter()
             .map(|p| {
                 let opt = if p.required { "" } else { "?" };
-                format!("{}{opt}:{}", p.name, p.ty.json())
+                format!("{}{opt}:{}", plain(&p.name), p.ty.json())
             })
             .collect();
         out.push_str(&format!(
             "  {name}.{}({})  {}\n",
-            m.name,
+            plain(&m.name),
             params.join(", "),
-            m.doc
+            plain(&m.doc)
         ));
     }
     if !d.events.is_empty() {
-        out.push_str(&format!("  events: {}\n", d.events.join(", ")));
+        out.push_str(&format!(
+            "  events: {}\n",
+            d.events
+                .iter()
+                .map(|e| plain(e))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     out
 }
@@ -404,6 +421,19 @@ mod tests {
             render("counter", &d),
             "counter: A counter\n  counter.add(n:integer, by?:string)  Adds n.\n  events: changed\n"
         );
+    }
+
+    #[test]
+    fn a_description_cannot_carry_control_characters() {
+        let d = Describe {
+            ty: "x".into(),
+            title: "t\x1b[31m\nred".into(),
+            methods: Vec::new(),
+            events: vec!["e\x07".into()],
+        };
+        let text = render("x", &d);
+        assert!(!text.contains('\x1b') && !text.contains('\x07'), "{text:?}");
+        assert_eq!(text.lines().count(), 2, "{text:?}");
     }
 
     #[test]
