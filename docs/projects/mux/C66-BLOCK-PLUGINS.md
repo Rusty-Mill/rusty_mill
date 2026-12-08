@@ -91,7 +91,7 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 3:** at most 64 open calls per block (past that, `limit_reached` and an audit line `plugin-calls`), and a plugin that draws faster than the input-rate budget (C23, one bucket per block) is ended with `plugin failed: it draws faster than the rate limit`: ended, not slowed, since its notes queue without bound.
 
-**Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts each plugin for its `Describe`.
+**Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts the plugins together for their `Describe` (2 s each at most), strips control characters, and cuts the text at 256 KiB.
 
 **Not yet:** `Describe` entries inside the static catalog (`api list`), events to clients, `plugin reload` and `plugin list`, audit lines.
 

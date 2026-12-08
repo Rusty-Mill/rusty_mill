@@ -113,22 +113,56 @@ impl Plugins {
 /// room for the thread to get to it.
 const CALL_WAIT: Duration = Duration::from_secs(15);
 
+/// The most text `block-types` answers with, cut at a line.
+const LISTING_MAX: usize = 256 << 10;
+
+/// What discovery waits for a plugin: its start and describe, and its
+/// hang-up. The plugins are asked together, so the whole listing takes
+/// about `hello + grace`, inside the server's deadline for a blocking read.
+const DISCOVERY: Limits = Limits {
+    hello: Duration::from_secs(2),
+    reply: Duration::from_secs(2),
+    grace: Duration::from_millis(300),
+};
+
 /// What each plugin describes, as text: a line per type, then one per method
 /// (`TYPE.verb(param, param?)  doc`) and one for the events. A plugin that
 /// does not start or describe itself is listed with its reason. Starts every
-/// plugin in turn, so it blocks: for a thread of its own.
+/// plugin (together), so it blocks: for a thread of its own. The text is cut
+/// at [`LISTING_MAX`].
 pub(crate) fn describe_all(defs: &[PluginDef]) -> String {
+    let asked: Vec<_> = defs
+        .iter()
+        .cloned()
+        .map(|def| std::thread::spawn(move || describe_one(&def)))
+        .collect();
     let mut out = String::new();
-    for def in defs {
-        match Host::start(&mut Command::new(&def.exec), Limits::default()) {
-            Ok(host) => {
-                out.push_str(&render(&def.name, &host.describe));
-                host.close();
-            }
-            Err(e) => out.push_str(&format!("{}: unavailable: {e}\n", def.name)),
-        }
+    for part in asked {
+        out.push_str(&part.join().unwrap_or_else(|_| "a plugin panicked\n".into()));
     }
-    out
+    cut(out)
+}
+
+fn describe_one(def: &PluginDef) -> String {
+    match Host::start(&mut Command::new(&def.exec), DISCOVERY) {
+        Ok(host) => {
+            let text = render(&def.name, &host.describe);
+            host.close();
+            text
+        }
+        Err(e) => format!("{}: unavailable: {}\n", def.name, plain(&e.to_string())),
+    }
+}
+
+/// `text` cut to [`LISTING_MAX`] bytes at a line end, with a note when cut.
+fn cut(mut text: String) -> String {
+    if text.len() <= LISTING_MAX {
+        return text;
+    }
+    let end = text[..LISTING_MAX].rfind('\n').map_or(0, |i| i + 1);
+    text.truncate(end);
+    text.push_str("(listing cut: too long)\n");
+    text
 }
 
 /// Plugin text as one safe line: control characters (an escape sequence
@@ -434,6 +468,17 @@ mod tests {
         let text = render("x", &d);
         assert!(!text.contains('\x1b') && !text.contains('\x07'), "{text:?}");
         assert_eq!(text.lines().count(), 2, "{text:?}");
+    }
+
+    #[test]
+    fn a_long_listing_is_cut_at_a_line() {
+        let line = format!("{}\n", "m".repeat(99));
+        let long = line.repeat(LISTING_MAX / 100 + 50);
+        let cut = cut(long);
+        assert!(cut.len() <= LISTING_MAX + 40, "{}", cut.len());
+        assert!(cut.ends_with("(listing cut: too long)\n"));
+        assert!(cut.lines().all(|l| l.len() == 99 || l.starts_with('(')));
+        assert_eq!(super::cut("short\n".into()), "short\n");
     }
 
     #[test]
