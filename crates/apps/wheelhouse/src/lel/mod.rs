@@ -21,7 +21,7 @@ mod ui;
 mod view;
 
 pub use feed::Board;
-pub use ui::LelHost;
+pub use ui::{LelHost, Waiting};
 
 /// A decision-inbox row, one open escalation.
 #[derive(Debug, Clone, PartialEq, Eq)]

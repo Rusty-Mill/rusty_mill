@@ -34,26 +34,14 @@ pub struct TabConfirm {
     pub lead: usize,
 }
 
-/// A count the tab shows in a chip in the strip while it has something
-/// waiting: "{count} {singular|plural} waiting". `None` from
+/// What waits on a tab, shown as a chip in the strip: the count, and the
+/// tab's own words for it ("3 decisions waiting"). The strip falls back
+/// to the count alone where the words do not fit. `None` from
 /// [`ExternalTab::badge`] draws no chip.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Badge {
     pub count: usize,
-    pub singular: &'static str,
-    pub plural: &'static str,
-}
-
-impl Badge {
-    /// The chip's text.
-    pub fn label(&self) -> String {
-        let word = if self.count == 1 {
-            self.singular
-        } else {
-            self.plural
-        };
-        format!("{} {word} waiting", self.count)
-    }
+    pub label: String,
 }
 
 /// Where a tab's worker thread sends its result: back to the tab's own
@@ -87,6 +75,9 @@ pub trait ExternalTab {
     fn confirm(&self) -> Option<TabConfirm> {
         None
     }
+    /// The window is up: start whatever the chip needs (a first read),
+    /// so it shows without the tab ever being opened (D53, D129).
+    fn start(&mut self, _poster: &Poster) {}
     /// Whether the tab's page is the one shown.
     fn is_open(&self) -> bool;
     /// Show the page.

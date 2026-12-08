@@ -375,9 +375,26 @@ impl Features {
     /// feature of the second word.
     pub const KEYMAP: Self = Self::hi(1);
 
+    /// Re-running an agent's block through its owner (D338, card #1635):
+    /// `terminal.rerun` on a block with an owner that has negotiated this
+    /// is passed on as [`Message::RerunRequested`] instead of refused. The
+    /// owner (the orchestrator, through `rusty-mux-ctl own`) decides and
+    /// starts the new run; the server starts nothing.
+    pub const RERUN_REQUESTS: Self = Self::hi(1 << 3);
+
     /// The server's recent API calls: [`Message::ApiHistory`] (C67, D570).
     /// Bit 1 of the second word.
     pub const API_HISTORY: Self = Self::hi(2);
+
+    /// Removing a window: [`Message::CloseWindow`] (C65, D595). Bit 2 of the
+    /// second word.
+    pub const CLOSE_WINDOW: Self = Self::hi(4);
+
+    /// Blocks of a plugin's type (C66, D608): [`Launch::block_type`]. A
+    /// server grants it only when it has plugins configured. The process
+    /// that serves a type is the owner's, never the client's: a launch names
+    /// a type, not a program.
+    pub const BLOCK_PLUGINS: Self = Self::hi(1 << 8);
 
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
@@ -529,7 +546,10 @@ const NAMES: &[(Features, &str)] = &[
     (Features::IMAGES, "image placements"),
     (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
     (Features::KEYMAP, "keymap change events"),
+    (Features::RERUN_REQUESTS, "re-run requests"),
     (Features::API_HISTORY, "recent API calls"),
+    (Features::CLOSE_WINDOW, "closing a window"),
+    (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -622,6 +642,11 @@ pub struct Launch {
     /// [`Features::LAUNCH_IN_WORKSPACE`]; the server needs the input lease
     /// on that block and refuses an agent's block.
     pub workspace_of: Option<BlockId>,
+    /// The block is of this plugin's type (C66, D608), not a terminal: the
+    /// server runs the plugin the owner configured under that name. Excludes
+    /// `program`, `cwd`, `env`, `fds` and `workspace_of`, which are a
+    /// terminal's. Negotiated with [`Features::BLOCK_PLUGINS`].
+    pub block_type: Option<String>,
 }
 
 /// Who works a block, as the launcher names them (D336): the server keeps
@@ -970,6 +995,13 @@ pub enum Message {
     /// Makes `window` its session's active window. Negotiated with
     /// [`Features::ACTIVE_WINDOW`].
     SelectWindow {
+        req: u64,
+        window: WindowId,
+    },
+    /// Closes `window` and its blocks (D595). Every block in it must be one
+    /// the caller may close; otherwise nothing is closed. Negotiated with
+    /// [`Features::CLOSE_WINDOW`].
+    CloseWindow {
         req: u64,
         window: WindowId,
     },
@@ -1401,6 +1433,17 @@ pub enum Message {
         action: String,
         by: ClientId,
     },
+    /// `client`, verified as `principal`, asks to run `block`'s agent again
+    /// (`terminal.rerun`, D338); sent to the block's owner only, and never
+    /// an event. `resume` asks to continue the saved conversation rather
+    /// than start clean (D332). Negotiated with
+    /// [`Features::RERUN_REQUESTS`].
+    RerunRequested {
+        block: BlockId,
+        client: ClientId,
+        principal: Principal,
+        resume: bool,
+    },
     /// The block's [`Echo`] changed, or the client just attached; it
     /// precedes the Output read after the change. Negotiated with
     /// [`Features::ECHO_ACK`].
@@ -1537,6 +1580,8 @@ const FEATURES_HI: u32 = 81;
 const KEYMAP_HASH: u32 = 82;
 /// How many bindings a keymap holds (C43).
 const KEYMAP_COUNT: u32 = 83;
+/// 1 when a re-run asks to resume the saved conversation (D332).
+const RESUME: u32 = 84;
 /// Bytes of credit a [`Message::ForwardAck`] gives back.
 const CREDIT: u32 = 76;
 /// An archive record's id (C84).
@@ -1547,8 +1592,10 @@ const WORKSPACE_OF: u32 = 78;
 const FLOATS: u32 = 67;
 /// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
 const TOP: u32 = 68;
-// IDs 1..=KEYMAP_COUNT are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = KEYMAP_COUNT as usize;
+/// A launch's block type, the name of a configured plugin (C66, D608).
+const BLOCK_TYPE: u32 = 85;
+// IDs 1..=BLOCK_TYPE are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = BLOCK_TYPE as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1574,6 +1621,7 @@ mod ty {
     pub const OPEN_DATAGRAM: u8 = 0x15;
     pub const WHOAMI: u8 = 0x16;
     pub const API_HISTORY: u8 = 0x39;
+    pub const CLOSE_WINDOW: u8 = 0x3a;
     pub const SELECT_WINDOW: u8 = 0x17;
     pub const RELOAD_CONFIG: u8 = 0x18;
     pub const RESIZE_SPLIT: u8 = 0x19;
@@ -1627,6 +1675,7 @@ mod ty {
     pub const CLIPBOARD_READ: u8 = 0x91;
     pub const SESSION_SHOWN: u8 = 0x92;
     pub const ACTION_RUN: u8 = 0x93;
+    pub const RERUN_REQUESTED: u8 = 0x94;
 }
 
 impl Message {
@@ -1759,6 +1808,10 @@ impl Message {
             M::SelectWindow { req, window } => {
                 out.varint(REQ, *req).uuid(WINDOW, window.uuid());
                 ty::SELECT_WINDOW
+            }
+            M::CloseWindow { req, window } => {
+                out.varint(REQ, *req).uuid(WINDOW, window.uuid());
+                ty::CLOSE_WINDOW
             }
             M::ReloadConfig { req } => {
                 out.varint(REQ, *req);
@@ -2021,6 +2074,19 @@ impl Message {
                 out.uuid(SESSION, session.uuid()).uuid(CLIENT, by.uuid());
                 ty::SESSION_SHOWN
             }
+            M::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+            } => {
+                out.uuid(BLOCK, block.uuid()).uuid(CLIENT, client.uuid());
+                put_principal(out, principal);
+                if *resume {
+                    out.varint(RESUME, 1);
+                }
+                ty::RERUN_REQUESTED
+            }
             M::ActionRun { action, by } => {
                 out.bytes(ACTION, action.as_bytes()).uuid(CLIENT, by.uuid());
                 ty::ACTION_RUN
@@ -2239,6 +2305,10 @@ impl Message {
                 req: f.varint(REQ)?,
                 window: window(&f, WINDOW)?,
             },
+            ty::CLOSE_WINDOW => M::CloseWindow {
+                req: f.varint(REQ)?,
+                window: window(&f, WINDOW)?,
+            },
             ty::RELOAD_CONFIG => M::ReloadConfig {
                 req: f.varint(REQ)?,
             },
@@ -2332,6 +2402,12 @@ impl Message {
                 req: f.varint(REQ)?,
                 client: client(&f, CLIENT)?,
                 action: f.string(ACTION)?,
+            },
+            ty::RERUN_REQUESTED => M::RerunRequested {
+                block: block(&f, BLOCK)?,
+                client: client(&f, CLIENT)?,
+                principal: principal(&f, PRINCIPAL)?,
+                resume: f.opt(RESUME, In::varint)? == Some(1),
             },
             ty::ACTION_RUN => M::ActionRun {
                 action: f.string(ACTION)?,
@@ -2548,6 +2624,9 @@ fn put_launch(out: &mut Out, launch: &Launch) {
     if let Some(block) = launch.workspace_of {
         out.uuid(WORKSPACE_OF, block.uuid());
     }
+    if let Some(ty) = &launch.block_type {
+        out.bytes(BLOCK_TYPE, ty.as_bytes());
+    }
     put_input(out, launch.input);
     if let Some(env) = &launch.env {
         out.bytes(ENV, &strings(env.iter().flat_map(|(k, v)| [k, v])));
@@ -2609,6 +2688,7 @@ fn get_launch(f: &In<'_>) -> Result<Launch, Error> {
         hold: f.opt(HOLD, In::varint)? == Some(1),
         agent: get_meta(f)?,
         workspace_of: f.opt(WORKSPACE_OF, In::uuid)?.map(BlockId::from_uuid),
+        block_type: f.opt(BLOCK_TYPE, In::string)?,
     })
 }
 
@@ -3585,6 +3665,28 @@ impl Echo {
             2 => Self::Hidden,
             3 => Self::Program,
             _ => Self::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod feature_bits {
+    use super::{Features, NAMES};
+
+    /// `hi`/`lo` take a mask, not a bit number: `hi(3)` would be two bits
+    /// that other features own. Every named feature is one bit, its own.
+    #[test]
+    fn every_named_feature_is_one_bit_no_other_has() {
+        let mut seen = Features::default();
+        for (feature, name) in NAMES {
+            let ones = feature.bits().count_ones() + feature.high_bits().count_ones();
+            assert_eq!(ones, 1, "{name} is not a single bit");
+            assert_eq!(
+                seen.intersection(*feature),
+                Features::default(),
+                "{name} reuses a bit"
+            );
+            seen = seen.union(*feature);
         }
     }
 }

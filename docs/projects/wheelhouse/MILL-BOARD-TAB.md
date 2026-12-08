@@ -86,8 +86,9 @@ credential that sees only some projects.
 Reviewed against the GUI design pack (`docs/projects/term/gui-design/DECISIONS.md`):
 
 - A dedicated tab, as LEL is (D53), with the tab pattern of D10. No split-tree block.
-- Cell-grid chrome (D38). Fixed surface and text tokens, accent from the terminal theme
-  (D34). Status is never colour alone (D7, D26): a glyph and a word with every colour.
+- Pixel-drawn chrome, not the terminal's cell grid (Nano, voice, 2026-12-07, card #1706: "pixel-based for
+  the app tabs, with the terminal staying on cells"; this replaces the D38 cell-grid default). Fixed
+  surface and text tokens, accent from the terminal theme (D34). Status is never colour alone (D7, D26): a glyph and a word with every colour.
 - Layout: a column strip (one column per board column, count in the header) with the card
   list under the selected column; cards show number, title, project, claim and tags. A
   Needs Nano list sits first. A progress strip shows each milestone as `done/total` text and

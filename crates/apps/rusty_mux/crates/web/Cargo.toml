@@ -17,8 +17,6 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rusty_mux_proto = { workspace = true, features = ["screen"] }
-rusty_term_core = { workspace = true }
-
-[dev-dependencies]
 rusty_mux_core = { workspace = true }
+rusty_term_core = { workspace = true }
 rusty_uuid = { workspace = true }

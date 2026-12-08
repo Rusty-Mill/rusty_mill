@@ -414,7 +414,7 @@ mod tests {
         let mut t = Tab::default();
         t.loaded(Ok("[]"));
         assert_eq!(t.key(Key::Approve), None);
-        assert_eq!(t.list().chip(), "No decisions waiting");
+        assert!(t.list().items().is_empty());
     }
 
     #[test]

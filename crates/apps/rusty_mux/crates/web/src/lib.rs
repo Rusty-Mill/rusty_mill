@@ -13,4 +13,4 @@
 pub mod ffi;
 mod view;
 
-pub use view::{CELL_WORDS, Cursor, View};
+pub use view::{CELL_WORDS, Cursor, Lease, View};

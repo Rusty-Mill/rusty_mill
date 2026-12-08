@@ -3,6 +3,7 @@
 
 use crate::args::{Change, Command, Scope, USAGE};
 use crate::edit::{edit, Session};
+use crate::manifest::manifest;
 use crate::push::push;
 use ai_env_app::{apply, find_entry, load_entries, observe, plan, select_tools, Op};
 use ai_env_core::{Action, Observed, Plan};
@@ -134,5 +135,6 @@ pub fn run(
         Command::Disable(c) => change(c, Op::Disable, home, out, err),
         Command::Edit(c) => edit(c, home, session, out, err),
         Command::Push(c) => push(c, home, out, err),
+        Command::Manifest(c) => manifest(c, out, err),
     }
 }

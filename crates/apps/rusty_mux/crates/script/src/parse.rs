@@ -171,7 +171,7 @@ impl Check {
         let Some(map) = self.object(
             at,
             value,
-            &["command", "args", "cwd", "grapheme_clustering"],
+            &["command", "args", "cwd", "grapheme_clustering", "plugins"],
         ) else {
             return Defaults::default();
         };
@@ -216,12 +216,51 @@ impl Check {
         let grapheme_clustering = map
             .get("grapheme_clustering")
             .and_then(|v| self.boolean(&format!("{at}.grapheme_clustering"), v));
+        let plugins = match map.get("plugins") {
+            Some(value) => self.plugins(&format!("{at}.plugins"), value),
+            None => Vec::new(),
+        };
         Defaults {
             command: command.map(str::to_owned),
             args,
             cwd: cwd.map(str::to_owned),
             grapheme_clustering,
+            plugins,
         }
+    }
+
+    /// The `plugins` object: a block type's name to the absolute path of its
+    /// program. The server never searches `PATH` for one.
+    fn plugins(&mut self, at: &str, value: &Value) -> Vec<(String, String)> {
+        let Some(map) = value.as_object() else {
+            self.problem(at, "expected an object");
+            return Vec::new();
+        };
+        let mut plugins = Vec::new();
+        for (name, path) in map.iter() {
+            let here = format!("{at}.{name}");
+            let named = !name.is_empty()
+                && name.len() <= 32
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !named {
+                self.problem(
+                    at,
+                    format!(
+                        "`{name}` is not a type name (1 to 32 lowercase letters, digits or `-`)"
+                    ),
+                );
+            }
+            let Some(path) = self.string(&here, Some(path)) else {
+                continue;
+            };
+            if !std::path::Path::new(path).is_absolute() || path.contains('\0') {
+                self.problem(&here, format!("`{path}` is not an absolute path"));
+            }
+            plugins.push((name.clone(), path.to_owned()));
+        }
+        plugins
     }
 
     fn action(&mut self, at: &str, value: &Value) -> Option<Action> {

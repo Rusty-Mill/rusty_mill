@@ -263,6 +263,47 @@ impl Grid {
         Some((s.w, s.h))
     }
 
+    /// The stubs the viewport shows, by id: those with a placement on a
+    /// viewport row or a placeholder cell in view. Only these are fetched
+    /// (D463: per visible placement); one scrolled out of view waits.
+    #[cfg(any(test, feature = "gui"))]
+    pub fn visible_stubs(&self) -> Vec<u32> {
+        if self.image_stubs.is_empty() {
+            return Vec::new();
+        }
+        let rows = self.rows as isize;
+        let mut ids: Vec<u32> = self
+            .placements
+            .iter()
+            .filter(|p| {
+                let top = self.placement_top_row(p);
+                top < rows && top + p.rows as isize > 0
+            })
+            .map(|p| p.image)
+            .collect();
+        if let Some(cells) = self.placeholder_map() {
+            ids.extend(cells.iter().flatten().map(|&(id, _, _)| id));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.retain(|id| self.image_stubs.iter().any(|s| s.id == *id));
+        ids
+    }
+
+    /// Give up on stub `id`, whose pixels could not be fetched: its
+    /// placements go with it and nothing is drawn (gui-design D116). A later
+    /// declaration of the id makes a new stub. Returns whether it was one.
+    pub fn drop_stub(&mut self, id: u32) -> bool {
+        let before = self.image_stubs.len();
+        self.image_stubs.retain(|s| s.id != id);
+        let dropped = self.image_stubs.len() != before;
+        if dropped {
+            self.touch_images();
+            self.prune_placements();
+        }
+        dropped
+    }
+
     /// Learn from the server that image `id` now exists with this shape (a
     /// private `a=s` command). The server keeps its own caps and sends a
     /// delete for every image it evicts, so nothing is evicted here: a
@@ -463,6 +504,33 @@ mod tests {
         let (mut g, mut p) = (Grid::new(cols, rows), AnsiParser::new());
         p.advance(&mut g, data);
         (g, p)
+    }
+
+    #[test]
+    fn only_stubs_placed_in_view_are_wanted() {
+        let mut g = Grid::new(20, 5);
+        g.set_accepts_stubs(true);
+        g.set_scrollback_max(100);
+        let mut p = AnsiParser::new();
+        p.advance(&mut g, b"\x1b_Ga=s,i=7,s=1,v=2,n=1\x1b\\");
+        p.advance(&mut g, b"\x1b_Ga=s,i=8,s=1,v=2,n=1\x1b\\");
+        assert!(g.visible_stubs().is_empty(), "declared, not placed");
+        p.advance(&mut g, b"\x1b_Ga=p,i=7,c=2,r=1\x1b\\");
+        assert_eq!(g.visible_stubs(), [7]);
+        p.advance(&mut g, &b"\r\n".repeat(10));
+        assert!(g.visible_stubs().is_empty(), "scrolled out of view");
+        g.scroll_view_up(100);
+        assert_eq!(g.visible_stubs(), [7], "scrolled back into view");
+    }
+
+    #[test]
+    fn dropping_a_stub_removes_it_once() {
+        let mut g = Grid::new(20, 10);
+        g.set_accepts_stubs(true);
+        let mut p = AnsiParser::new();
+        p.advance(&mut g, b"\x1b_Ga=s,i=7,s=1,v=2,n=1\x1b\\");
+        assert!(g.drop_stub(7));
+        assert!(!g.drop_stub(7));
     }
 
     #[test]

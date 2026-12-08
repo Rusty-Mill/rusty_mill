@@ -34,7 +34,10 @@
 //! what another client typed into an owner-only one, `lease-requested`
 //! (`block`, `client`, and the asker's verified `principal` and `user`)
 //! when a viewer asks for a grant, which `own` leaves to its caller to
-//! answer with `grant` or not at all, `reconnected`
+//! answer with `grant` or not at all, `rerun-requested` (`block`, `client`,
+//! `principal`, `user` and `resume`) when a client with the block's lease
+//! presses re-run on an ended block of its own, which `own` leaves to its
+//! caller to do through the agent's profile (D338), `reconnected`
 //! after a reconnect inside the server's grace, and `lost` when the
 //! connection, and with it the ownership, is gone; `own` then exits with
 //! [`Exit::Unreachable`]. A `launch` in flight when the connection drops
@@ -429,6 +432,21 @@ impl Owner<'_> {
                     ("user", Value::from(principal.user())),
                 ],
             )),
+            Message::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+            } => self.print(&event(
+                "rerun-requested",
+                [
+                    ("block", Value::from(block.to_string())),
+                    ("client", Value::from(client.to_string())),
+                    ("principal", Value::from(principal.id())),
+                    ("user", Value::from(principal.user())),
+                    ("resume", Value::from(resume)),
+                ],
+            )),
             _ => Ok(()),
         }
     }
@@ -520,6 +538,7 @@ fn open(
         .union(Features::AGENT_META)
         .union(Features::SIGNAL_RELEASE)
         .union(Features::LEASE_REQUESTS)
+        .union(Features::RERUN_REQUESTS)
         .union(Features::ARCHIVE);
     conn.send(&Message::Hello {
         lazy_images: false,
@@ -822,6 +841,7 @@ fn launch(value: &Value) -> Result<Launch, String> {
         hold,
         agent: agent_meta(value)?,
         workspace_of: None,
+        block_type: None,
     })
 }
 

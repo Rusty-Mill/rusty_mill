@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::backfill::{Lookup, Merged, plain};
 use crate::http::Http;
 use crate::mergewatch::{MergedPr, MergedPulls, Recent};
+use crate::repos::{Observed, Owner, RepoSource, SourceError};
 use crate::sync::{Draft, Forge, Issue, SyncError};
 
 const PAGE: usize = 100;
@@ -409,6 +410,151 @@ impl Forge for GithubForge {
     }
 }
 
+/// Pages read per owner, so a runaway listing cannot loop forever (100 repositories a page).
+const REPO_PAGES: usize = 50;
+
+/// The repository list over `GET /orgs/ORG/repos` and `GET /user/repos` (read-only; a
+/// fine-grained token with Metadata read is enough, and should be a token of its own).
+pub struct GithubRepos {
+    api: String,
+    token: String,
+    http: Http,
+}
+
+impl fmt::Debug for GithubRepos {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GithubRepos")
+            .field("api", &self.api)
+            .field("token", &"***redacted***")
+            .finish_non_exhaustive()
+    }
+}
+
+impl GithubRepos {
+    /// # Errors
+    /// If the API base is not http(s), the token is empty, or the runtime cannot start.
+    pub fn new(api: &str, token: &str) -> Result<Self, String> {
+        let (api, token) = base(api, token)?;
+        Ok(Self {
+            api,
+            token,
+            http: Http::new(Duration::from_secs(30))?,
+        })
+    }
+
+    fn pages(&self, path: &str, owner: &str) -> Result<Vec<Observed>, SourceError> {
+        let mut out = Vec::new();
+        for page in 1..=REPO_PAGES {
+            let url = format!("{}{path}per_page={PAGE}&page={page}", self.api);
+            let (status, text) =
+                send(&self.http, &self.token, "GET", &url, None).map_err(SourceError)?;
+            if status != 200 {
+                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
+                return Err(SourceError(format!(
+                    "GET {} -> {status}: {snippet}",
+                    url_path(&url)
+                )));
+            }
+            let got = parse_repos(&text)?;
+            let n = got.len();
+            out.extend(got.into_iter().filter(|r| owned_by(&r.slug, owner)));
+            if n < PAGE {
+                return Ok(out);
+            }
+        }
+        Err(SourceError(format!(
+            "{owner}: more than {REPO_PAGES} pages of repositories"
+        )))
+    }
+}
+
+impl GithubRepos {
+    /// The login of the account the token belongs to (`GET /user`), or `None` when GitHub
+    /// will not say (an app or installation token).
+    fn token_login(&self) -> Result<Option<String>, SourceError> {
+        let url = format!("{}/user", self.api);
+        let (status, text) =
+            send(&self.http, &self.token, "GET", &url, None).map_err(SourceError)?;
+        if status != 200 {
+            return Ok(None);
+        }
+        #[derive(Deserialize)]
+        struct Me {
+            login: String,
+        }
+        let me: Me = serde_json::from_str(&text).map_err(|e| SourceError(e.to_string()))?;
+        Ok(Some(me.login))
+    }
+}
+
+impl RepoSource for GithubRepos {
+    fn list(&self, owners: &[Owner]) -> Result<Vec<Observed>, SourceError> {
+        // `/user/repos` lists whoever the token belongs to, not the owner named here, so it is
+        // read only when they are the same account; any other user is read from their public
+        // list (`/users/{o}/repos`), never through someone else's account (#1716).
+        let login = if owners.iter().any(|o| matches!(o, Owner::User(_))) {
+            self.token_login()?
+        } else {
+            None
+        };
+        let mut out = Vec::new();
+        for owner in owners {
+            match owner {
+                Owner::Org(o) if plain(o) => {
+                    out.extend(self.pages(&format!("/orgs/{o}/repos?type=all&"), o)?);
+                }
+                Owner::User(o)
+                    if plain(o) && login.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(o)) =>
+                {
+                    out.extend(self.pages("/user/repos?affiliation=owner&", o)?);
+                }
+                Owner::User(o) if plain(o) => {
+                    out.extend(self.pages(&format!("/users/{o}/repos?type=owner&"), o)?);
+                }
+                Owner::Org(o) | Owner::User(o) => {
+                    return Err(SourceError(format!("{o}: not an owner name")));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn owned_by(slug: &str, owner: &str) -> bool {
+    slug.split_once('/')
+        .is_some_and(|(o, _)| o.eq_ignore_ascii_case(owner))
+}
+
+#[derive(Deserialize)]
+struct RawRepo {
+    id: u64,
+    full_name: String,
+    default_branch: Option<String>,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    private: bool,
+}
+
+/// One page of repositories. Anything unexpected (a bad name, a missing field) fails the
+/// whole page: a list is all or an error.
+fn parse_repos(text: &str) -> Result<Vec<Observed>, SourceError> {
+    let raw: Vec<RawRepo> = serde_json::from_str(text).map_err(|e| SourceError(e.to_string()))?;
+    raw.into_iter()
+        .map(|r| match r.full_name.split_once('/') {
+            Some((o, n)) if plain(o) && plain(n) => Ok(Observed {
+                id: r.id,
+                slug: r.full_name,
+                default_branch: r.default_branch.unwrap_or_default(),
+                archived: r.archived,
+                private: r.private,
+                former: Vec::new(),
+            }),
+            _ => Err(SourceError("a repository with a bad name".into())),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +757,89 @@ mod tests {
         assert!(forge.recent_merged("o/r").expect_err("404").contains("404"));
         assert!(forge.recent_merged("o/r").is_err());
         server.join().expect("server");
+    }
+
+    #[test]
+    fn parses_a_page_and_rejects_bad_names_whole() {
+        let ok = r#"[{"id":7,"full_name":"a/b","default_branch":"main","archived":true,"private":false}]"#;
+        let got = parse_repos(ok).expect("parses");
+        assert_eq!(
+            (got[0].id, got[0].archived, got[0].default_branch.as_str()),
+            (7, true, "main")
+        );
+        let bad = r#"[{"id":1,"full_name":"a/b","default_branch":"m"},{"id":2,"full_name":"../x","default_branch":"m"}]"#;
+        assert!(parse_repos(bad).is_err(), "one bad name fails the page");
+        assert!(parse_repos("{}").is_err());
+    }
+
+    #[test]
+    fn a_user_owner_is_read_through_the_token_only_when_it_is_their_token() {
+        let page = r#"[{"id":1,"full_name":"me/a","default_branch":"main"},{"id":2,"full_name":"other/b","default_branch":"main"}]"#;
+        let (base, server) = serve(&[(200, r#"{"login":"Me"}"#), (200, page)]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        let got = lister.list(&[Owner::User("me".into())]).expect("list");
+        assert_eq!(
+            got.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
+            ["me/a"]
+        );
+        let seen = server.join().expect("server");
+        assert!(seen[0].starts_with("GET /user "), "{seen:?}");
+        assert!(
+            seen[1].starts_with("GET /user/repos?affiliation=owner&"),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn another_users_repositories_are_never_read_through_this_token() {
+        let page = r#"[{"id":3,"full_name":"other/b","default_branch":"main"}]"#;
+        let (base, server) = serve(&[(200, r#"{"login":"me"}"#), (200, page)]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        let got = lister.list(&[Owner::User("other".into())]).expect("list");
+        assert_eq!(
+            got.iter().map(|r| r.slug.as_str()).collect::<Vec<_>>(),
+            ["other/b"]
+        );
+        let seen = server.join().expect("server");
+        assert!(
+            seen[1].starts_with("GET /users/other/repos?type=owner&"),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.starts_with("GET /user/repos")),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_token_that_names_no_user_reads_only_public_lists() {
+        let (base, server) = serve(&[
+            (
+                403,
+                r#"{"message":"Resource not accessible by integration"}"#,
+            ),
+            (200, "[]"),
+        ]);
+        let lister = GithubRepos::new(&base, "hunter2").expect("client");
+        assert!(
+            lister
+                .list(&[Owner::User("me".into())])
+                .expect("list")
+                .is_empty()
+        );
+        let seen = server.join().expect("server");
+        assert!(
+            seen[1].starts_with("GET /users/me/repos?type=owner&"),
+            "{seen:?}"
+        );
+    }
+
+    #[test]
+    fn owner_filter_and_token_redaction() {
+        assert!(owned_by("Rusty-Mill/x", "rusty-mill"));
+        assert!(!owned_by("other/x", "rusty-mill"));
+        let r = GithubRepos::new("https://api.github.com", "hunter2").expect("client");
+        assert!(!format!("{r:?}").contains("hunter2"));
+        assert!(GithubRepos::new("https://api.github.com", " ").is_err());
     }
 }

@@ -47,6 +47,7 @@ pub fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -61,6 +62,7 @@ pub fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -94,6 +96,7 @@ pub fn start_server_on(host: ConsoleHost) -> PathBuf {
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
         ..shell()
     })
 }
