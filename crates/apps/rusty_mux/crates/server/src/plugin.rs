@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::Duration;
 
-use rusty_mux_block::{Event, Host, Limits};
+use rusty_mux_block::{Describe, Event, Host, Limits};
 use rusty_tokio::sync::mpsc::UnboundedSender;
 
 /// How long the thread waits for the plugin before it looks for a command.
@@ -96,6 +96,10 @@ impl Plugins {
         Self::new(all)
     }
 
+    pub(crate) fn defs(&self) -> Vec<PluginDef> {
+        self.0.clone()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -108,6 +112,104 @@ impl Plugins {
 /// How long a call waits for its answer: the host's own reply limit, plus
 /// room for the thread to get to it.
 const CALL_WAIT: Duration = Duration::from_secs(15);
+
+/// The most text `block-types` answers with, cut at a line.
+const LISTING_MAX: usize = 256 << 10;
+
+/// What discovery waits for a plugin: its start and describe, and its
+/// hang-up. The plugins are asked together, so the whole listing takes
+/// about `hello + grace`, inside the server's deadline for a blocking read.
+const DISCOVERY: Limits = Limits {
+    hello: Duration::from_secs(2),
+    reply: Duration::from_secs(2),
+    grace: Duration::from_millis(300),
+};
+
+/// What each plugin describes, as text: a line per type, then one per method
+/// (`TYPE.verb(param, param?)  doc`) and one for the events. A plugin that
+/// does not start or describe itself is listed with its reason. Starts every
+/// plugin (together), so it blocks: for a thread of its own. The text is cut
+/// at [`LISTING_MAX`].
+pub(crate) fn describe_all(defs: &[PluginDef]) -> String {
+    let asked: Vec<_> = defs
+        .iter()
+        .cloned()
+        .map(|def| std::thread::spawn(move || describe_one(&def)))
+        .collect();
+    let mut out = String::new();
+    for part in asked {
+        out.push_str(&part.join().unwrap_or_else(|_| "a plugin panicked\n".into()));
+    }
+    cut(out)
+}
+
+fn describe_one(def: &PluginDef) -> String {
+    match Host::start(&mut Command::new(&def.exec), DISCOVERY) {
+        Ok(host) => {
+            let text = render(&def.name, &host.describe);
+            host.close();
+            text
+        }
+        Err(e) => format!("{}: unavailable: {}\n", def.name, plain(&e.to_string())),
+    }
+}
+
+/// `text` cut to [`LISTING_MAX`] bytes at a line end, with a note when cut.
+fn cut(mut text: String) -> String {
+    if text.len() <= LISTING_MAX {
+        return text;
+    }
+    // Searched as bytes: the cut may fall inside a multibyte character, and a
+    // newline is one byte, so the end after it is always a boundary.
+    let end = text.as_bytes()[..LISTING_MAX]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    text.truncate(end);
+    text.push_str("(listing cut: too long)\n");
+    text
+}
+
+/// Plugin text as one safe line: control characters (an escape sequence
+/// would reach a client's terminal) become spaces, and it is cut at 200
+/// characters.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(200)
+        .collect()
+}
+
+fn render(name: &str, d: &Describe) -> String {
+    let mut out = format!("{name}: {}\n", plain(&d.title));
+    for m in &d.methods {
+        let params: Vec<String> = m
+            .params
+            .iter()
+            .map(|p| {
+                let opt = if p.required { "" } else { "?" };
+                format!("{}{opt}:{}", plain(&p.name), p.ty.json())
+            })
+            .collect();
+        out.push_str(&format!(
+            "  {name}.{}({})  {}\n",
+            plain(&m.name),
+            params.join(", "),
+            plain(&m.doc)
+        ));
+    }
+    if !d.events.is_empty() {
+        out.push_str(&format!(
+            "  events: {}\n",
+            d.events
+                .iter()
+                .map(|e| plain(e))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    out
+}
 
 /// What the server tells a plugin.
 enum Cmd {
@@ -326,6 +428,71 @@ mod tests {
         ] {
             assert!(PluginDef::parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_described_type_is_listed_with_its_methods() {
+        use rusty_mux_block::{Method, Param, Ty};
+        let d = Describe {
+            ty: "counter".into(),
+            title: "A counter".into(),
+            methods: vec![Method {
+                name: "add".into(),
+                doc: "Adds n.".into(),
+                params: vec![
+                    Param {
+                        name: "n".into(),
+                        ty: Ty::Int,
+                        required: true,
+                        doc: String::new(),
+                    },
+                    Param {
+                        name: "by".into(),
+                        ty: Ty::Text,
+                        required: false,
+                        doc: String::new(),
+                    },
+                ],
+            }],
+            events: vec!["changed".into()],
+        };
+        assert_eq!(
+            render("counter", &d),
+            "counter: A counter\n  counter.add(n:integer, by?:string)  Adds n.\n  events: changed\n"
+        );
+    }
+
+    #[test]
+    fn a_description_cannot_carry_control_characters() {
+        let d = Describe {
+            ty: "x".into(),
+            title: "t\x1b[31m\nred".into(),
+            methods: Vec::new(),
+            events: vec!["e\x07".into()],
+        };
+        let text = render("x", &d);
+        assert!(!text.contains('\x1b') && !text.contains('\x07'), "{text:?}");
+        assert_eq!(text.lines().count(), 2, "{text:?}");
+    }
+
+    #[test]
+    fn a_long_listing_is_cut_at_a_line() {
+        let line = format!("{}\n", "m".repeat(99));
+        let long = line.repeat(LISTING_MAX / 100 + 50);
+        let cut = cut(long);
+        assert!(cut.len() <= LISTING_MAX + 40, "{}", cut.len());
+        assert!(cut.ends_with("(listing cut: too long)\n"));
+        assert!(cut.lines().all(|l| l.len() == 99 || l.starts_with('(')));
+        assert_eq!(super::cut("short\n".into()), "short\n");
+    }
+
+    #[test]
+    fn a_cut_inside_a_multibyte_character_does_not_panic() {
+        // Lines of 3-byte characters, so byte LISTING_MAX is mid-character.
+        let line = format!("{}\n", "é".repeat(50));
+        let long = line.repeat(LISTING_MAX / 50 + 10);
+        assert!(!long.is_char_boundary(LISTING_MAX));
+        assert!(cut(long).ends_with("(listing cut: too long)\n"));
     }
 
     #[test]
