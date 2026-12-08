@@ -11,7 +11,10 @@
 //! changes how the session ended (D188). A chain that does not verify is
 //! reported as broken, never dropped (fail closed).
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -34,14 +37,25 @@ const MAX_DENIALS: usize = 20;
 const TOOL_MAX: usize = 120;
 /// One `bbp finding` call's bound.
 const POST_WAIT: Duration = Duration::from_secs(60);
+/// One session's log, bytes. A larger one is reported, not read.
+const MAX_LOG_BYTES: u64 = 8 << 20;
+/// A head file, bytes.
+const MAX_HEAD_BYTES: u64 = 4 << 10;
+/// Every log of one token together, bytes.
+const MAX_TOTAL_BYTES: u64 = 32 << 20;
+/// Directory entries looked at, and sessions read.
+const MAX_ENTRIES: usize = 4096;
+const MAX_SESSIONS: usize = 64;
 
 /// What a session's log verified to.
 #[derive(Debug, PartialEq, Eq)]
 struct Log {
     count: u64,
     head: String,
-    /// `(seq, tool, reason)` of each `deny` line.
+    /// `(seq, tool, reason)` of the first [`MAX_DENIALS`] `deny` lines.
     denials: Vec<(u64, String, String)>,
+    /// Every `deny` line, kept or not.
+    denied: u64,
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -59,6 +73,7 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
 fn verify(jti: &str, bytes: &[u8]) -> Result<Log, (u64, String)> {
     let mut prev = ZERO.to_owned();
     let mut denials = Vec::new();
+    let mut denied = 0u64;
     let mut n = 0u64;
     let mut rest = bytes;
     while !rest.is_empty() {
@@ -84,7 +99,12 @@ fn verify(jti: &str, bytes: &[u8]) -> Result<Log, (u64, String)> {
         let tool = field(&v, "tool").map_err(fail)?;
         match decision {
             "allow" => {}
-            "deny" => denials.push((n, tool.to_owned(), reason.to_owned())),
+            "deny" => {
+                denied += 1;
+                if denials.len() < MAX_DENIALS {
+                    denials.push((n, tool.to_owned(), reason.to_owned()));
+                }
+            }
             _ => return Err((n, "unknown decision".into())),
         }
         prev = sha(line);
@@ -94,6 +114,7 @@ fn verify(jti: &str, bytes: &[u8]) -> Result<Log, (u64, String)> {
         count: n,
         head: prev,
         denials,
+        denied,
     })
 }
 
@@ -120,44 +141,119 @@ fn session_name_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// A regular file's bytes; a symlink or anything else is refused.
-fn read_regular(path: &Path) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.file_type().is_file() {
-        return Err("not a regular file".into());
-    }
-    fs::read(path).map_err(|e| e.to_string())
+/// What reading one piece of evidence found.
+enum Read1 {
+    Missing,
+    /// Present but not readable as evidence: a symlink or non-regular file,
+    /// an I/O error, or over its size bound.
+    Unreadable(String),
+    Bytes(Vec<u8>),
 }
 
-/// The findings for one session: its head note, then its denials.
-fn session_findings(jti: &str, session: &str, dir: &Path) -> Vec<Finding> {
+/// The token's log directory, held open: opened without following a final
+/// symlink, and every file is then opened by name through the held
+/// descriptor, so a swap of the directory's name changes nothing.
+struct Held {
+    dir: File,
+}
+
+impl Held {
+    fn open(call_log: &Path, jti: &str) -> std::io::Result<Self> {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                rusty_libc::fd::O_DIRECTORY
+                    | rusty_libc::fd::O_NOFOLLOW
+                    | rusty_libc::fd::O_CLOEXEC,
+            )
+            .open(call_log.join(jti))?;
+        Ok(Self { dir })
+    }
+
+    fn path(&self) -> String {
+        format!("/proc/self/fd/{}", self.dir.as_raw_fd())
+    }
+
+    /// Entry names, at most [`MAX_ENTRIES`]; more is an error.
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(self.path())? {
+            let e = e?;
+            if out.len() == MAX_ENTRIES {
+                return Err(std::io::Error::other("too many entries"));
+            }
+            if let Ok(n) = e.file_name().into_string() {
+                out.push(n);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `name`'s bytes, at most `limit`: opened with `O_NOFOLLOW`, then
+    /// checked to be a regular file on the open descriptor, then read with
+    /// the bound, never the whole file first.
+    fn read(&self, name: &str, limit: u64) -> Read1 {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                rusty_libc::fd::O_NOFOLLOW | rusty_libc::fd::O_NONBLOCK | rusty_libc::fd::O_CLOEXEC,
+            )
+            .open(format!("{}/{name}", self.path()));
+        let file = match file {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Read1::Missing,
+            Err(e) => return Read1::Unreadable(e.to_string()),
+        };
+        match file.metadata() {
+            Ok(m) if m.is_file() => {}
+            Ok(_) => return Read1::Unreadable("not a regular file".into()),
+            Err(e) => return Read1::Unreadable(e.to_string()),
+        }
+        let mut bytes = Vec::new();
+        match file.take(limit + 1).read_to_end(&mut bytes) {
+            Ok(_) if bytes.len() as u64 > limit => Read1::Unreadable(format!("over {limit} bytes")),
+            Ok(_) => Read1::Bytes(bytes),
+            Err(e) => Read1::Unreadable(e.to_string()),
+        }
+    }
+}
+
+/// The findings for one session: its head note, then its denials. `budget`
+/// is what is left of [`MAX_TOTAL_BYTES`].
+fn session_findings(jti: &str, session: &str, held: &Held, budget: &mut u64) -> Vec<Finding> {
     let op = |what: String| format!("witness-{jti}-{session}-{what}");
     let head = |text: String| Finding {
         op: op("head".into()),
         text: format!("witness: call-log session {session} {text}"),
     };
-    let log = match read_regular(&dir.join(format!("{session}.jsonl")))
-        .map_err(|e| (0, e))
-        .and_then(|b| verify(jti, &b))
-    {
+    let limit = MAX_LOG_BYTES.min(*budget);
+    let bytes = match held.read(&format!("{session}.jsonl"), limit) {
+        Read1::Bytes(b) => b,
+        Read1::Missing => return vec![head("UNREADABLE: the log vanished".into())],
+        Read1::Unreadable(why) => return vec![head(format!("UNREADABLE: {why}"))],
+    };
+    *budget -= bytes.len() as u64;
+    let log = match verify(jti, &bytes) {
         Ok(log) => log,
         Err((seq, why)) => return vec![head(format!("BROKEN at seq {seq}: {why}"))],
     };
-    let sealed = match read_regular(&dir.join(format!("{session}.head"))) {
-        Err(_) => "unsealed".to_owned(),
-        Ok(b) => match read_head(&b) {
+    let last = log.count.saturating_sub(1);
+    let sealed = match held.read(&format!("{session}.head"), MAX_HEAD_BYTES) {
+        Read1::Missing => "unsealed".to_owned(),
+        Read1::Unreadable(why) => format!("UNREADABLE head file: {why}, last verified seq {last}"),
+        Read1::Bytes(b) => match read_head(&b) {
             Some((c, h)) if c == log.count && h == log.head => "sealed".to_owned(),
-            _ => format!(
-                "BROKEN: head file disagrees with the log, last verified seq {}",
-                log.count.saturating_sub(1)
-            ),
+            Some(_) => {
+                format!("BROKEN: head file disagrees with the log, last verified seq {last}")
+            }
+            None => format!("BROKEN: head file is not valid, last verified seq {last}"),
         },
     };
     let mut out = vec![head(format!(
         "{sealed}, count {}, head {}",
         log.count, log.head
     ))];
-    for (seq, tool, reason) in log.denials.iter().take(MAX_DENIALS) {
+    for (seq, tool, reason) in &log.denials {
         out.push(Finding {
             op: op(format!("deny-{seq}")),
             text: format!(
@@ -167,52 +263,82 @@ fn session_findings(jti: &str, session: &str, dir: &Path) -> Vec<Finding> {
             ),
         });
     }
-    if log.denials.len() > MAX_DENIALS {
+    if log.denied > log.denials.len() as u64 {
         out.push(Finding {
             op: op("deny-more".into()),
             text: format!(
                 "witness: +{} more denials, see call log (session {session})",
-                log.denials.len() - MAX_DENIALS
+                log.denied - log.denials.len() as u64
             ),
         });
     }
     out
 }
 
-/// What the call log holds for `jti`, as findings. Zero session files is one
-/// "no calls" note. `route.jsonl` is shared by every claim and is not read.
-pub fn findings(call_log: &Path, jti: &str) -> Result<Vec<Finding>, String> {
+fn note(jti: &str, what: &str, text: String) -> Vec<Finding> {
+    vec![Finding {
+        op: format!("witness-{jti}-{what}"),
+        text: format!("witness: {text}"),
+    }]
+}
+
+/// What the call log holds for `jti`, as findings. Only a directory that
+/// does not exist, or holds no session file, is "no calls"; anything
+/// unreadable or invalid is its own finding. `route.jsonl` is shared by
+/// every claim and is not read.
+pub fn findings(call_log: &Path, jti: &str) -> Vec<Finding> {
     if !session_name_ok(jti) {
-        return Err(format!("jti {jti:?} is not a log directory name"));
+        return note(
+            jti.get(..16).unwrap_or(""),
+            "unreadable",
+            "call log UNREADABLE: the token id is not a directory name".into(),
+        );
     }
-    let dir = call_log.join(jti);
-    let entries = match fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(vec![Finding {
-                op: format!("witness-{jti}-none"),
-                text: "witness: call log has no sessions for this token, count 0".into(),
-            }]);
+    let held = match Held::open(call_log, jti) {
+        Ok(h) => h,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return note(
+                jti,
+                "none",
+                "call log has no directory for this token, count 0".into(),
+            );
         }
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
+        Err(e) => return note(jti, "unreadable", format!("call log UNREADABLE: {e}")),
     };
-    let mut sessions: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|n| n.strip_suffix(".jsonl").map(str::to_owned))
+    let names = match held.names() {
+        Ok(n) => n,
+        Err(e) => return note(jti, "unreadable", format!("call log UNREADABLE: {e}")),
+    };
+    let mut sessions: Vec<&str> = names
+        .iter()
+        .filter_map(|n| n.strip_suffix(".jsonl"))
         .filter(|s| session_name_ok(s))
         .collect();
-    sessions.sort();
+    sessions.sort_unstable();
     if sessions.is_empty() {
-        return Ok(vec![Finding {
-            op: format!("witness-{jti}-none"),
-            text: "witness: call log has no sessions for this token, count 0".into(),
-        }]);
+        return note(
+            jti,
+            "none",
+            "call log has no sessions for this token, count 0".into(),
+        );
     }
-    Ok(sessions
+    let mut budget = MAX_TOTAL_BYTES;
+    let mut out: Vec<Finding> = sessions
         .iter()
-        .flat_map(|s| session_findings(jti, s, &dir))
-        .collect())
+        .take(MAX_SESSIONS)
+        .flat_map(|s| session_findings(jti, s, &held, &mut budget))
+        .collect();
+    if sessions.len() > MAX_SESSIONS {
+        out.extend(note(
+            jti,
+            "sessions-more",
+            format!(
+                "call log UNREAD: {} sessions past the first {MAX_SESSIONS}",
+                sessions.len() - MAX_SESSIONS
+            ),
+        ));
+    }
+    out
 }
 
 /// `bbp finding` for one note. BBP answers a refusal (a terminal task, a
@@ -229,9 +355,10 @@ fn post_one(bbp: &Path, dir: &Path, task: &str, claim: u64, f: &Finding) -> Resu
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
     let body = String::from_utf8_lossy(&out.stdout);
+    // Only `{"Posted":N}` is a posted note (a replay answers the same).
     match Value::parse(body.trim()) {
-        Ok(v) if v.get("Rejected").is_some() => Err(format!("refused: {}", body.trim())),
-        Ok(_) => Ok(()),
+        Ok(v) if v.get("Posted").and_then(Value::as_u64).is_some() => Ok(()),
+        Ok(_) => Err(format!("not posted: {}", body.trim())),
         Err(e) => Err(format!("unreadable answer: {e}")),
     }
 }
@@ -247,11 +374,7 @@ pub struct Target<'a> {
 /// Read the call log and post its findings. Returns the notes for stderr:
 /// one per read or post that failed; empty means every finding posted.
 pub fn run(call_log: &Path, jti: &str, to: &Target<'_>) -> Vec<String> {
-    let found = match findings(call_log, jti) {
-        Ok(f) => f,
-        Err(e) => return vec![format!("witness: {e}")],
-    };
-    found
+    findings(call_log, jti)
         .iter()
         .filter_map(|f| {
             post_one(to.bbp, to.dir, to.task, to.claim, f)

@@ -40,7 +40,7 @@ fn one(entries: &[(&str, &str, &str)], sealed: bool, name: &str) -> Vec<Finding>
     if sealed {
         fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
     }
-    findings(&root, JTI).expect("findings")
+    findings(&root, JTI)
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn a_dropped_last_line_disagrees_with_the_head_file() {
         + 1;
     fs::write(root.join(JTI).join("s1.jsonl"), &bytes[..cut]).expect("log");
     fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
-    let f = findings(&root, JTI).expect("findings");
+    let f = findings(&root, JTI);
     assert!(
         f[0].text.contains("BROKEN: head file disagrees"),
         "{}",
@@ -149,25 +149,23 @@ fn a_symlinked_log_is_refused_not_followed() {
     let (bytes, _, _) = chain(&[("allow", "a", "ok")]);
     fs::write(&target, bytes).expect("target");
     symlink(&target, root.join(JTI).join("s1.jsonl")).expect("link");
-    let f = findings(&root, JTI).expect("findings");
-    assert!(
-        f[0].text.contains("BROKEN at seq 0: not a regular file"),
-        "{}",
-        f[0].text
-    );
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("UNREADABLE:"), "{}", f[0].text);
+    assert!(!f[0].text.contains("count"), "{}", f[0].text);
 }
 
 #[test]
 fn no_directory_is_a_no_calls_note() {
     let root = temp("none");
     fs::remove_dir_all(root.join(JTI)).expect("rm");
-    let f = findings(&root, JTI).expect("findings");
-    assert!(f[0].text.contains("no sessions"));
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("no directory for this token, count 0"));
 }
 
 #[test]
 fn a_bad_jti_is_refused_before_any_path_is_built() {
-    assert!(findings(Path::new("/x"), "../etc").is_err());
+    let f = findings(Path::new("/x"), "../etc");
+    assert!(f[0].text.contains("UNREADABLE"), "{}", f[0].text);
 }
 
 #[test]
@@ -220,15 +218,91 @@ fn run_posts_each_finding_with_its_op() {
 }
 
 #[test]
-fn a_refusal_on_a_zero_exit_is_a_note_not_a_success() {
+fn anything_but_a_posted_answer_is_a_note_not_a_success() {
     let root = temp("refused");
     let (bytes, _, _) = chain(&[("allow", "x", "ok")]);
     fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
-    let bbp = fake_bbp(
-        &root,
+    for answer in [
         "{\"Rejected\":{\"code\":\"task_ended\",\"detail\":\"\"}}",
+        "\"Ok\"",
+        "{\"Posted\":\"x\"}",
+        "{}",
+        "not json",
+    ] {
+        let bbp = fake_bbp(&root, answer);
+        let notes = run(&root, JTI, &target(&bbp, &root));
+        assert_eq!(notes.len(), 1, "{answer}");
+        assert!(
+            notes[0].contains("not posted") || notes[0].contains("unreadable answer"),
+            "{notes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_symlinked_token_directory_is_unreadable_not_missing() {
+    let root = temp("dirlink");
+    fs::rename(root.join(JTI), root.join("real")).expect("mv");
+    symlink(root.join("real"), root.join(JTI)).expect("link");
+    let f = findings(&root, JTI);
+    assert_eq!(f.len(), 1);
+    assert!(f[0].text.contains("call log UNREADABLE"), "{}", f[0].text);
+}
+
+#[test]
+fn a_directory_in_a_log_slot_is_unreadable() {
+    let root = temp("dirslot");
+    fs::create_dir(root.join(JTI).join("s1.jsonl")).expect("dir");
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("UNREADABLE:"), "{}", f[0].text);
+}
+
+#[test]
+fn a_log_over_the_bound_is_reported_not_read() {
+    let root = temp("big");
+    let big = fs::File::create(root.join(JTI).join("s1.jsonl")).expect("file");
+    big.set_len(MAX_LOG_BYTES + 1).expect("sparse");
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("UNREADABLE: over"), "{}", f[0].text);
+}
+
+#[test]
+fn a_head_that_is_a_symlink_or_invalid_is_not_unsealed() {
+    let root = temp("badhead");
+    let (bytes, _, _) = chain(&[("allow", "a", "ok")]);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    fs::write(root.join("elsewhere"), "{}").expect("target");
+    symlink(root.join("elsewhere"), root.join(JTI).join("s1.head")).expect("link");
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("UNREADABLE head file"), "{}", f[0].text);
+    fs::remove_file(root.join(JTI).join("s1.head")).expect("rm");
+    fs::write(root.join(JTI).join("s1.head"), "garbage").expect("head");
+    let f = findings(&root, JTI);
+    assert!(
+        f[0].text.contains("BROKEN: head file is not valid"),
+        "{}",
+        f[0].text
     );
-    let notes = run(&root, JTI, &target(&bbp, &root));
-    assert_eq!(notes.len(), 1);
-    assert!(notes[0].contains("refused"), "{notes:?}");
+}
+
+#[test]
+fn verify_keeps_only_the_capped_denials_but_counts_all() {
+    let many = vec![("deny", "t", "rules"); MAX_DENIALS * 10];
+    let (b, _, _) = chain(&many);
+    let log = verify(JTI, &b).expect("verifies");
+    assert_eq!(
+        (log.denials.len(), log.denied),
+        (MAX_DENIALS, (MAX_DENIALS * 10) as u64)
+    );
+}
+
+#[test]
+fn an_unreadable_log_still_posts_a_finding() {
+    let root = temp("postunread");
+    fs::remove_dir_all(root.join(JTI)).expect("rm");
+    fs::write(root.join(JTI), "a file, not a directory").expect("file");
+    let bbp = fake_bbp(&root, "{\"Posted\":3}");
+    assert!(run(&root, JTI, &target(&bbp, &root)).is_empty());
+    let argv = fs::read_to_string(root.join("argv")).expect("argv");
+    assert!(argv.contains("call log UNREADABLE"), "{argv}");
 }
