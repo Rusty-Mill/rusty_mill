@@ -154,7 +154,12 @@ impl Registry {
             .values()
             .filter(|a| a.connector == connector)
             .count();
-        if live >= MAX_PER_CONNECTOR && !self.reclaim_idle(connector, now) {
+        let reclaimed = if live >= MAX_PER_CONNECTOR {
+            self.reclaim_idle(connector, now)
+        } else {
+            None
+        };
+        if live >= MAX_PER_CONNECTOR && reclaimed.is_none() {
             let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
             return Err(format!(
                 "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
@@ -175,7 +180,13 @@ impl Registry {
         if self.agents.insert(id.clone(), agent).is_some() {
             return Err("agent id collided; try again".into());
         }
-        self.save()?;
+        if let Err(e) = self.save() {
+            // Nothing changed on disk, so nothing may change in memory: the reclaimed agent
+            // stays, and a later revoke-stale never skips a removal the file lacks.
+            self.agents.remove(&id);
+            self.agents.extend(reclaimed);
+            return Err(e);
+        }
         Ok((id, key))
     }
 
@@ -336,8 +347,8 @@ impl Registry {
     }
 
     /// Forget `connector`'s longest-unused agent if it is unused for more than [`RECLAIM_MS`];
-    /// whether a slot was freed. The file is written by the registration that follows.
-    fn reclaim_idle(&mut self, connector: &str, now: i64) -> bool {
+    /// the agent removed, for the caller to restore if the registration then fails.
+    fn reclaim_idle(&mut self, connector: &str, now: i64) -> Option<(String, Agent)> {
         let oldest = self
             .agents
             .iter()
@@ -345,7 +356,7 @@ impl Registry {
             .min_by_key(|(_, a)| a.last_use_upper_bound())
             .filter(|(_, a)| now - a.last_use_upper_bound() > RECLAIM_MS)
             .map(|(id, _)| id.clone());
-        oldest.is_some_and(|id| self.agents.remove(&id).is_some())
+        self.agents.remove_entry(&oldest?)
     }
 
     fn expire(&mut self, now: i64) {
@@ -424,6 +435,22 @@ mod tests {
             r.register("c", Grant::default(), RECLAIM_MS + 2).is_err(),
             "the rest are recent"
         );
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_reclaimed_agent_in_place() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        let (old, _) = r.register("c", Grant::default(), 0).expect("old");
+        for _ in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), 1).expect("fill");
+        }
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+        assert!(r.register("c", Grant::default(), RECLAIM_MS + 2).is_err());
+        assert!(r.contains(&old), "memory still matches the file");
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
+        assert!(!r.has_unsaved_revoke());
     }
 
     #[test]
