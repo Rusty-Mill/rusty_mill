@@ -10,13 +10,14 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod iterm2;
 mod wezterm;
 
 use super::theme_import::hex;
 use super::{FONT_PX, SettingEdit, parse_quoted, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty", "wezterm"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty", "wezterm", "iterm2"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -384,6 +385,7 @@ fn map(from: &str, text: &str) -> Option<Mapped> {
         "kitty" => Some(kitty(text)),
         "alacritty" => Some(alacritty(text)),
         "wezterm" => Some(wezterm::wezterm(text)),
+        "iterm2" => Some(iterm2::iterm2(text)),
         _ => None,
     }
 }
@@ -396,6 +398,10 @@ fn default_source(from: &str) -> Option<PathBuf> {
         "kitty" => Some(base.join("kitty").join("kitty.conf")),
         "alacritty" => Some(base.join("alacritty").join("alacritty.toml")),
         "wezterm" => Some(base.join("wezterm").join("wezterm.lua")),
+        "iterm2" => {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            Some(home.join("Library/Preferences/com.googlecode.iterm2.plist"))
+        }
         _ => None,
     }
 }
@@ -414,7 +420,13 @@ pub struct Request<'a> {
 pub fn run(req: &Request<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
     let source = match req.source {
         Some(p) => p.to_owned(),
-        None => default_source(req.from).ok_or_else(|| unknown(req.from))?,
+        None if !SOURCES.contains(&req.from) => return Err(unknown(req.from)),
+        None => default_source(req.from).ok_or_else(|| {
+            format!(
+                "no usual place for {}'s file here: pass --migrate-file PATH",
+                req.from
+            )
+        })?,
     };
     let text =
         std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
