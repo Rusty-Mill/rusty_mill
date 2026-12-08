@@ -399,7 +399,9 @@ mod tests {
             r.register("c", Grant::default(), at).is_err(),
             "all within the reclaim age: full"
         );
-        let (new, _) = r.register("c", Grant::default(), at + 1).expect("reclaimed");
+        let (new, _) = r
+            .register("c", Grant::default(), at + 1)
+            .expect("reclaimed");
         assert!(!r.contains(&first), "the longest unused went");
         assert!(r.contains(&new));
         assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
