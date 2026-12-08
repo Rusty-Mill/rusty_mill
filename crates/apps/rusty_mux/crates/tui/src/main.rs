@@ -2654,6 +2654,10 @@ mod client {
             if let (Some(_), Action::Input(data)) = (&self.pairing, &action) {
                 return self.paired(data);
             }
+            // And the answer to a re-run's question typed with its key.
+            if let (Some(_), Action::Input(data)) = (&self.rerun_line, &action) {
+                return self.rerun_answered(data);
+            }
             if self.browsing
                 && !matches!(
                     action,
@@ -3660,6 +3664,7 @@ mod client {
             }
             self.browsing = self.exploring.is_some()
                 || self.pairing.is_some()
+                || self.rerun_line.is_some()
                 || (self.browsing && self.grid(self.focus).is_some_and(|g| g.view_offset > 0));
             let shown = match visible.as_slice() {
                 [(only, _)] if !self.browsing && self.float_of(*only).is_none() => {
@@ -6059,6 +6064,10 @@ mod client {
             let line = app.rerun_line.clone().expect("a question");
             assert!(line.asking);
             assert!(line.text.contains("claude-builder") && line.text.contains("1635"));
+            assert!(
+                matches!(app.shown, Shown::Composed(_)),
+                "a lone block is composed so the line is drawn"
+            );
             assert_eq!(calls(&far[1]), 0, "nothing sent before the answer");
             app.take(Input::Keys(b"n".to_vec()));
             assert!(app.rerun_line.is_none());
@@ -6067,6 +6076,26 @@ mod client {
             app.take(Input::Keys(b"y".to_vec()));
             assert!(app.rerun_line.is_none());
             assert_eq!(calls(&far[1]), 1, "y starts it");
+        }
+
+        /// The key and its answer read in one batch still answer the question.
+        #[cfg(unix)]
+        #[test]
+        fn a_re_run_key_and_its_answer_in_one_read_start_it() {
+            let (mut app, _inbox, far) = app(None);
+            let a = block(1);
+            app.agents.insert(a, agent_of("1635"));
+            app.take(Input::Keys(b"\x1dry".to_vec()));
+            assert!(app.rerun_line.is_none(), "answered");
+            let calls = sent(&far[1])
+                .into_iter()
+                .filter(|m| matches!(m, Message::BlockCall { method, .. } if method == "terminal.rerun"))
+                .count();
+            assert_eq!(calls, 1);
+            let typed = sent(&far[1])
+                .into_iter()
+                .any(|m| matches!(m, Message::Input { .. }));
+            assert!(!typed, "the y was not typed into the block");
         }
 
         /// A refusal is shown, not only rung, and the next key dismisses it.
