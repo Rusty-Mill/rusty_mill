@@ -554,6 +554,7 @@ Precise contracts used by this guide:
 | D395 | #1635: prerequisites may add optional fields to the stored `builder_session` under v1 (superseded by D396) | [stated] 2026-12-07 (1635) |
 | D396 | #1635: the launch fence is stored in a new `builder_launch` table with its own v1 tag; `builder_session` untouched | [stated] 2026-12-07 (1635) |
 | D~lel:1635:rerun-owner-process | #1635: re-running an ended agent block starts from the card (`rusty_orch builder rerun`); no long-lived orch owner process | [stated] 2026-12-08 (1635) |
+| D~lel:1635:rerun-supervisor-watcher | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4031,3 +4032,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:rerun-owner-process
 
 **Source.** Nano, tap on option A of the decision card "Which process should own re-running an ended agent block on card #1635?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wSS6x2FTAPL1AqGDk9WBteB` in the project thread, 2026-12-08T01:51Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports the platform wrote the tap as Nano's own). D332, D338, D396; `1635-agent-block-rerun-design.md` § 1 and § 2.
+
+## D~lel:1635:rerun-supervisor-watcher. #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun`
+
+**Decision.** Asked "How should an ended agent block's re-run request reach `builder rerun`?", Nano chose option A, "Standing watcher, mux relays". A small keyless, opt-in standing watcher (in the style of `rusty-mux-ctl own`, run by the user or systemd) registers with the mux as a supervisor. The mux relays `RerunRequested` for an agent block with no owner to it, and the watcher execs `rusty_orch builder rerun`. The watcher holds no orch credentials and is opt-in per machine. It needs a new mux wire change, a one-time `supervisor` registration kind; Nano's tap approves that as the direction, and the exact wire shape is still to design and flag on the PR. The mux never calls a service, orch stays the only executor, and no keys are held while idle. This replaces the "configured supervisor hook" wording in D~lel:1635:rerun-owner-process and in design § 1, § 2 and § 6 step 1; that decision otherwise stands. Until a watcher is registered the mux refusal that points to the card stays. This is not approval of the design as a whole or of any paid run (D25).
+
+**Why.** It is the only option that keeps the mux a relay and orch the only executor, with no keys held while idle.
+
+**Rejected.** The mux spawning a configured command (`rerun_hook`): smallest change, but the mux becomes a launcher, against "the mux never calls a service". No hook now: `builder rerun` stays a CLI and the refusal stays until #1320's loop is approved.
+
+**Tag.** [stated] · remind-me: mem_d427f431300c4630b6ff05afc5241e7c
+
+**Key.** lel:1635:rerun-supervisor-watcher
+
+**Source.** Nano, tap on option A of the decision card "How should an ended agent block's re-run request reach `builder rerun`?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wVUv3tohs4gW89bPgXaDYPq` in the project thread, 2026-12-08T02:16Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports the platform wrote the tap as Nano's own). Refines D~lel:1635:rerun-owner-process; D332, D338; `1635-agent-block-rerun-design.md` § 1, § 2, § 6.
