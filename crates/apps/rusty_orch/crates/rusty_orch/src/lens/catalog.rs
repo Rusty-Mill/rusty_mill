@@ -102,7 +102,7 @@ impl Catalog {
         let domain_pack = read(repo, DOMAIN_PACK, limits.file_bytes, Need::Optional)?;
         let warnings = match &manifest {
             None => Vec::new(),
-            Some(m) => verify(m, &map, &texts, lenses, repo)?,
+            Some(m) => verify(m, &map, &texts, domain_pack.as_ref(), lenses, repo)?,
         };
         Ok(Self {
             map,
@@ -186,12 +186,18 @@ fn verify(
     m: &Manifest,
     map: &DomainMap,
     texts: &BTreeMap<String, Text>,
+    domain_pack: Option<&Text>,
     lenses: &BTreeSet<String>,
     repo: &Path,
 ) -> Result<Vec<String>, String> {
-    let size = |p: &String| match texts.get(p) {
-        Some(Text::Loaded(t)) => t.len(),
-        _ => m.budget.file_bytes + 1, // over the read cap
+    let sized = |t: &Text| match t {
+        Text::Loaded(t) => t.len(),
+        Text::OverCap => m.budget.file_bytes.saturating_add(1), // over the read cap
+    };
+    let size = |p: &String| {
+        texts
+            .get(p)
+            .map_or(m.budget.file_bytes.saturating_add(1), sized)
     };
     let files = |paths: &[String]| {
         paths
@@ -214,6 +220,7 @@ fn verify(
                 (d.clone(), pack)
             })
             .collect(),
+        pack_bytes: domain_pack.map(sized),
     };
     let shown = repo.join(ai_env_manifest::FILE);
     let report = check(m, Some(&facts));
@@ -546,7 +553,7 @@ mod tests {
     fn the_manifest_budget_sets_the_limits_and_undigested_files_warn() {
         let f = factory("m-budget");
         let repo = scratch("m-budget-repo");
-        let text = r#"{"version":1,"budget":{"prompt_bytes":100,"file_bytes":20},
+        let text = r#"{"version":1,"budget":{"prompt_bytes":200,"file_bytes":20},
                        "lenses":[{"id":"architect","domains":["rust","terminal"]}]}"#;
         let c = Catalog::open_with_manifest(&f, &repo, &manifest(text), &lenses()).expect("opens");
         // knowledge/rust.md is 16 bytes, terminal.md 22 (over 20): warned, no digest.
@@ -569,5 +576,43 @@ mod tests {
             .expect("builds");
         assert!(b.composed.prompt.contains("Ownership first."));
         assert!(b.composed.prompt.contains("Dedup 20 TB."));
+    }
+
+    /// The same numbers as the CLI test `manifest_check_counts_headings_and_the_domain_pack`:
+    /// a 100-byte knowledge file (path 17) composes to 13 + (17 + 4 + 100 + 1) + 1 lead =
+    /// 136 bytes beyond the lens prompt, and a 50-byte `DOMAIN.md` adds 11 + 51 = 62.
+    /// At the limit nothing is dropped; one byte under, the open is refused.
+    #[test]
+    fn the_runtime_check_agrees_with_the_composer_at_the_exact_limit() {
+        for (pack, limit) in [(false, 136), (true, 198)] {
+            let f = scratch(&format!("m-exact-{limit}"));
+            write(&f, MAP, r#"{"rust": {"knowledge": ["knowledge/rust.md"]}}"#);
+            write(&f, "knowledge/rust.md", &"k".repeat(100));
+            let repo = scratch(&format!("m-exact-repo-{limit}"));
+            if pack {
+                write(&repo, DOMAIN_PACK, &"d".repeat(50));
+            }
+            let text = |prompt: usize| {
+                format!(
+                    r#"{{"version":1,"budget":{{"prompt_bytes":{prompt},"file_bytes":100}},
+                        "lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+                )
+            };
+            let c = Catalog::open_with_manifest(&f, &repo, &manifest(&text(limit)), &lenses())
+                .expect("fits exactly");
+            let b = c
+                .build_for("architect", "p", &doms(&["rust"]))
+                .expect("builds");
+            assert!(b.composed.dropped.is_empty(), "{:?}", b.composed.dropped);
+            assert_eq!(
+                b.composed.prompt.len() - 1,
+                limit,
+                "the model matches the renderer"
+            );
+            let err =
+                Catalog::open_with_manifest(&f, &repo, &manifest(&text(limit - 1)), &lenses())
+                    .unwrap_err();
+            assert!(err.contains("composed bytes"), "{err}");
+        }
     }
 }
