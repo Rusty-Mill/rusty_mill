@@ -127,7 +127,11 @@ pub fn run(o: &Options) -> Result<String, String> {
 }
 
 /// `builder rerun` needs an earlier session on the claim (#1635).
-pub(super) fn rerun_has_a_session(rerun: bool, sessions: &[Session], claim: MsgId) -> Result<(), String> {
+pub(super) fn rerun_has_a_session(
+    rerun: bool,
+    sessions: &[Session],
+    claim: MsgId,
+) -> Result<(), String> {
     if rerun && !sessions.iter().any(|s| s.claim == claim) {
         return Err(format!(
             "claim {claim} has no earlier session to re-run; use `builder run`"

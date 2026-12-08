@@ -128,7 +128,10 @@ fn a_rerun_needs_an_earlier_session_on_the_claim() {
     assert!(rerun_has_a_session(true, &mine, MsgId(7)).is_ok());
     let err = rerun_has_a_session(true, &mine, MsgId(8)).expect_err("other claim");
     assert!(err.contains("no earlier session"), "{err}");
-    assert!(rerun_has_a_session(false, &[], MsgId(7)).is_ok(), "run needs none");
+    assert!(
+        rerun_has_a_session(false, &[], MsgId(7)).is_ok(),
+        "run needs none"
+    );
 }
 
 #[test]
