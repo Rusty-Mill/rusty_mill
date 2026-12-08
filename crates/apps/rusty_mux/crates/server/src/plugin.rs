@@ -35,26 +35,30 @@ impl PluginDef {
         let (name, exec) = spec
             .split_once('=')
             .ok_or_else(|| format!("--plugin {spec}: expected NAME=ABSOLUTE_PATH"))?;
-        let ok = !name.is_empty()
-            && name.len() <= 32
-            && name
+        let def = Self {
+            name: name.into(),
+            exec: PathBuf::from(exec),
+        };
+        def.check().map_err(|e| format!("--plugin {spec}: {e}"))?;
+        Ok(def)
+    }
+
+    /// Whether the type is 1 to 32 lowercase letters, digits or `-`, and the
+    /// program an absolute path: the server never searches `PATH` for one.
+    fn check(&self) -> Result<(), String> {
+        let ok = !self.name.is_empty()
+            && self.name.len() <= 32
+            && self
+                .name
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if !ok {
-            return Err(format!(
-                "--plugin {spec}: a type is 1 to 32 lowercase letters, digits or `-`"
-            ));
+            return Err("a type is 1 to 32 lowercase letters, digits or `-`".into());
         }
-        let exec = PathBuf::from(exec);
-        if !exec.is_absolute() {
-            return Err(format!(
-                "--plugin {spec}: the program must be an absolute path"
-            ));
+        if !self.exec.is_absolute() {
+            return Err("the program must be an absolute path".into());
         }
-        Ok(Self {
-            name: name.into(),
-            exec,
-        })
+        Ok(())
     }
 }
 
@@ -63,9 +67,13 @@ impl PluginDef {
 pub struct Plugins(Vec<PluginDef>);
 
 impl Plugins {
-    /// A set of plugins; a type named twice is refused.
+    /// A set of plugins; a type named twice, a bad type name or a program
+    /// that is not an absolute path is refused, whoever built the
+    /// definitions.
     pub fn new(defs: Vec<PluginDef>) -> Result<Self, String> {
         for (i, def) in defs.iter().enumerate() {
+            def.check()
+                .map_err(|e| format!("plugin `{}`: {e}", def.name))?;
             if defs[..i].iter().any(|d| d.name == def.name) {
                 return Err(format!("--plugin: type `{}` is named twice", def.name));
             }
@@ -75,7 +83,7 @@ impl Plugins {
 
     /// These plugins and the config file's: a type already here keeps its
     /// program, so `--plugin` wins over the file.
-    pub(crate) fn with_file(&self, file: &[(String, String)]) -> Self {
+    pub(crate) fn with_file(&self, file: &[(String, String)]) -> Result<Self, String> {
         let mut all = self.0.clone();
         for (name, exec) in file {
             if all.iter().all(|d| &d.name != name) {
@@ -85,7 +93,7 @@ impl Plugins {
                 });
             }
         }
-        Self(all)
+        Self::new(all)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -321,13 +329,27 @@ mod tests {
     }
 
     #[test]
+    fn a_set_built_by_hand_is_checked_too() {
+        let bare = PluginDef {
+            name: "counter".into(),
+            exec: "counter".into(),
+        };
+        assert!(Plugins::new(vec![bare]).unwrap_err().contains("absolute"));
+        let loud = PluginDef {
+            name: "Counter".into(),
+            exec: "/opt/p".into(),
+        };
+        assert!(Plugins::new(vec![loud]).is_err());
+    }
+
+    #[test]
     fn the_command_line_wins_over_the_file() {
         let flags = Plugins::new(vec![PluginDef::parse(&spec("a", "flag-a")).unwrap()]).unwrap();
         let file = [
             ("a".to_owned(), abs("file-a").display().to_string()),
             ("b".to_owned(), abs("file-b").display().to_string()),
         ];
-        let both = flags.with_file(&file);
+        let both = flags.with_file(&file).unwrap();
         assert_eq!(both.find("a").unwrap().exec, abs("flag-a"));
         assert_eq!(both.find("b").unwrap().exec, abs("file-b"));
     }

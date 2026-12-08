@@ -178,6 +178,36 @@ fn a_described_method_is_called_by_the_lease_holder() {
 }
 
 #[test]
+fn a_running_plugin_is_not_archived() {
+    let dir = std::env::temp_dir().join(format!("rusty-mux-plugin-archive-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("state dir");
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: script("archive"),
+        }])
+        .expect("plugins"),
+        state_dir: Some(dir),
+        ..shell()
+    });
+    let features = PLUGINS
+        .union(Features::INSPECT)
+        .union(Features::HOLD)
+        .union(Features::ARCHIVE);
+    let mut client = Client::connect_with(&socket, features, None);
+    let block = plugin_block(&mut client);
+    let answer = client.answer(|req| Message::ArchiveBlock {
+        req,
+        block,
+        card: Some("c".into()),
+        label: Some("good".into()),
+        why: Some("done".into()),
+    });
+    assert!(reason(&answer).contains("still running"), "{answer:?}");
+}
+
+#[test]
 fn a_method_the_plugin_did_not_describe_is_refused() {
     let socket = serving(callable("unknown"));
     let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);

@@ -3586,7 +3586,7 @@ impl State {
             .rouse()
             .map_err(Refusal::from)?;
         let rt = &self.blocks[&block];
-        if rt.live.is_some() || rt.released || rt.reaping {
+        if rt.live.is_some() || rt.plugin.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
         if let Some(id) = &rt.replay {

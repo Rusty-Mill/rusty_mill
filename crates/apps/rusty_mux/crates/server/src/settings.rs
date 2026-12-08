@@ -125,7 +125,7 @@ pub(crate) fn read(base: &Config, when: When) -> Result<Config, String> {
             path.display()
         ));
     }
-    Ok(overlay(base, &defaults))
+    overlay(base, &defaults).map_err(|e| format!("{}: server.plugins: {e}", path.display()))
 }
 
 /// `text` of the config at `path` with its overlay (C59) laid over it; the
@@ -178,7 +178,7 @@ fn open_regular(path: &Path) -> io::Result<std::fs::File> {
 
 /// `base` with what `defaults` sets: a command replaces the program and
 /// its arguments together, a directory the working directory.
-fn overlay(base: &Config, defaults: &Defaults) -> Config {
+fn overlay(base: &Config, defaults: &Defaults) -> Result<Config, String> {
     let mut config = base.clone();
     if let Some(command) = &defaults.command {
         config.program = command.into();
@@ -190,8 +190,8 @@ fn overlay(base: &Config, defaults: &Defaults) -> Config {
     if let Some(on) = defaults.grapheme_clustering {
         config.grapheme_clustering = on;
     }
-    config.plugins = config.plugins.with_file(&defaults.plugins);
-    config
+    config.plugins = config.plugins.with_file(&defaults.plugins)?;
+    Ok(config)
 }
 
 #[cfg(test)]
