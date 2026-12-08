@@ -198,12 +198,45 @@ const NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
+/// A TOML value that runs on past its line: the text up to its end is not settings.
+#[derive(Clone, Copy)]
+enum Open {
+    /// A `"""` or `'''` string, ended by the same quotes.
+    Str(&'static str),
+    /// A `[` array with its `]` on a later line.
+    Array,
+}
+
+/// Whether `value` starts a multi-line string or array it does not finish.
+fn opens(value: &str) -> Option<Open> {
+    let value = value.trim();
+    for q in ["\"\"\"", "'''"] {
+        if value.matches(q).count() % 2 == 1 {
+            return Some(Open::Str(q));
+        }
+    }
+    (value.starts_with('[') && !value.contains(']')).then_some(Open::Array)
+}
+
 /// Maps the text of an `alacritty.toml`: `[section]` headers and `key = value`.
+/// Multi-line strings and arrays are skipped whole, so their text is never read
+/// as settings.
 fn alacritty(text: &str) -> Mapped {
     let mut out = Mapped::default();
     let mut section = String::new();
+    let mut open: Option<Open> = None;
     for (i, raw) in text.lines().enumerate() {
         let (n, line) = (i + 1, raw.trim());
+        if let Some(o) = open {
+            let done = match o {
+                Open::Str(q) => line.contains(q),
+                Open::Array => line.contains(']'),
+            };
+            if done {
+                open = None;
+            }
+            continue;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -217,6 +250,11 @@ fn alacritty(text: &str) -> Mapped {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
+        if let Some(o) = opens(value) {
+            open = Some(o);
+            out.skip(n, line, "multi-line value, skipped whole");
+            continue;
+        }
         let slot = |names: &[&str]| names.iter().position(|x| *x == key);
         match (section.as_str(), key) {
             ("font", "size") => font_size(&mut out, n, line, scalar(value)),
@@ -464,6 +502,20 @@ mod tests {
         assert!(got.contains(&("", "shell", "\"/bin/zsh\"".into())));
         assert_eq!(got.len(), 8, "{got:?}");
         assert_eq!(m.unmapped.len(), 5, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_multiline_values_are_skipped_whole() {
+        let m = alacritty(
+            "[general]\ncomment = \"\"\"\n[window]\nopacity = 0.1\n\"\"\"\nnote = '''\nsize = 99\n'''\n[terminal.shell]\nargs = [\n  \"program = 1\",\n]\n[window]\nopacity = 0.9\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert_eq!(got, vec![("window", "opacity", "0.9".to_owned())]);
+        assert_eq!(m.unmapped.len(), 3, "{:?}", m.unmapped);
     }
 
     #[test]
