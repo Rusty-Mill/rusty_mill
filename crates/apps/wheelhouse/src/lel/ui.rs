@@ -4,12 +4,14 @@
 //! feed (`lel_feed`) and hands the reply back to [`LelUi::reply`].
 
 use std::any::Any;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use super::act::Button;
 use super::feed::{Board, NO_BOARD, Reply};
 use super::inbox::chip;
+use super::poll::Poll;
 use super::tab::{Call, Key, Tab};
 use super::view::{Painted, paint};
 use rusty_term::gui::Chrome;
@@ -25,18 +27,22 @@ const INSET: f32 = 8.0;
 type Look = (Chrome, f32, usize, usize);
 
 /// Decisions the last good inbox read found waiting, shared by every
-/// window's tab so a read in one shows in all (D53, D129). Stale until the
-/// next read.
+/// window's tab so a read in one shows in all (D53, D129), and the one
+/// schedule their chip reads keep ([`Poll`]).
 #[derive(Debug, Clone, Default)]
-pub struct Waiting(Arc<AtomicUsize>);
+pub struct Waiting(Arc<(AtomicUsize, Mutex<Poll>)>);
 
 impl Waiting {
     fn get(&self) -> usize {
-        self.0.load(Ordering::Relaxed)
+        self.0.0.load(Ordering::Relaxed)
     }
 
     fn set(&self, n: usize) {
-        self.0.store(n, Ordering::Relaxed);
+        self.0.0.store(n, Ordering::Relaxed);
+    }
+
+    fn poll<R>(&self, f: impl FnOnce(&mut Poll) -> R) -> R {
+        f(&mut self.0.1.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -84,13 +90,25 @@ impl LelUi {
         self.waiting.get()
     }
 
-    /// Read the inbox for the chip alone, while the tab is closed and
-    /// nothing is out (D129); the open tab reads for itself.
-    pub(crate) fn peek(&mut self) -> Option<Ask> {
-        if self.tab.is_some() || self.out.is_some() {
-            return None;
+    /// Whether this tab's call out is the chip's read.
+    fn peeking(&self) -> bool {
+        self.tab.is_none() && self.out.is_some()
+    }
+
+    /// Read the inbox for the chip alone when the process's schedule says
+    /// so (D129, rusty_term D661), and when to look again. Never while
+    /// this tab shows: it reads for itself.
+    pub(crate) fn tick(&mut self, now: Instant) -> (Option<Ask>, Option<Instant>) {
+        if self.tab.is_some() {
+            return (None, None);
         }
-        self.ask(Some(Call::Inbox))
+        let go = self.out.is_none() && self.waiting.poll(|p| p.start(now));
+        let ask = if go {
+            self.ask(Some(Call::Inbox))
+        } else {
+            None
+        };
+        (ask, self.waiting.poll(|p| p.due(now)))
     }
 
     /// Show the tab and read the inbox; opening again keeps what it has
@@ -98,6 +116,9 @@ impl LelUi {
     pub(crate) fn open(&mut self) -> Option<Ask> {
         if self.tab.is_some() {
             return None;
+        }
+        if self.peeking() {
+            self.waiting.poll(Poll::abandon);
         }
         let mut tab = Tab::default();
         let call = tab.key(Key::Refresh);
@@ -108,7 +129,9 @@ impl LelUi {
 
     /// Hide the tab. A reply to a call still out is dropped when it comes.
     pub(crate) fn close(&mut self) {
-        self.tab = None;
+        if self.tab.take().is_none() {
+            return;
+        }
         self.painted = None;
         self.out = None;
     }
@@ -148,9 +171,10 @@ impl LelUi {
         Some(self.ask(call))
     }
 
-    /// The board's reply to ask `seq`: dropped unless it is the call out.
-    /// Returns the next call the tab asks for (a re-read after a decision).
-    pub(crate) fn reply(&mut self, seq: u64, reply: Reply) -> Option<Ask> {
+    /// The board's reply at `now` to ask `seq`: dropped unless it is the
+    /// call out. Returns the next call the tab asks for (a re-read after a
+    /// decision).
+    pub(crate) fn reply(&mut self, now: Instant, seq: u64, reply: Reply) -> Option<Ask> {
         let call = match (&mut self.tab, self.out.take()) {
             (Some(tab), Some(out)) if out.seq == seq => {
                 self.painted = None;
@@ -173,9 +197,11 @@ impl LelUi {
             }
             // A peek while closed: the count alone; a bad read keeps the last.
             (None, Some(out)) if out.seq == seq => {
-                if let Some(rows) = reply.ok.then(|| super::parse(&reply.body).ok()).flatten() {
+                let rows = reply.ok.then(|| super::parse(&reply.body).ok()).flatten();
+                if let Some(rows) = &rows {
                     self.waiting.set(rows.len());
                 }
+                self.waiting.poll(|p| p.done(now, rows.is_some()));
                 None
             }
             (_, out) => {
@@ -223,6 +249,15 @@ impl LelUi {
     }
 }
 
+impl Drop for LelUi {
+    /// A window going: its chip read will never answer.
+    fn drop(&mut self) {
+        if self.peeking() {
+            self.waiting.poll(Poll::abandon);
+        }
+    }
+}
+
 /// The tab as the window hosts it: the controller and painting
 /// ([`LelUi`]) plus the board its calls go to, each run on a worker thread
 /// whose reply comes back as an [`ExternalTab::event`] payload.
@@ -246,7 +281,7 @@ impl LelHost {
     fn send(&mut self, mut ask: Option<Ask>, poster: &Poster) {
         while let Some(Ask { seq, call }) = ask {
             let Some(board) = self.board.clone() else {
-                ask = self.ui.reply(seq, Reply::failed(NO_BOARD));
+                ask = self.ui.reply(Instant::now(), seq, Reply::failed(NO_BOARD));
                 continue;
             };
             let poster = poster.clone();
@@ -270,8 +305,15 @@ impl ExternalTab for LelHost {
     }
 
     fn start(&mut self, poster: &Poster) {
-        let ask = self.ui.peek();
+        self.tick(Instant::now(), poster);
+    }
+
+    /// The chip's read when due, only with a board set (rusty_term D661).
+    fn tick(&mut self, now: Instant, poster: &Poster) -> Option<Instant> {
+        self.board.as_ref()?;
+        let (ask, next) = self.ui.tick(now);
         self.send(ask, poster);
+        next
     }
 
     fn is_open(&self) -> bool {
@@ -311,7 +353,7 @@ impl ExternalTab for LelHost {
             return;
         };
         let (seq, reply) = *reply;
-        let ask = self.ui.reply(seq, reply);
+        let ask = self.ui.reply(Instant::now(), seq, reply);
         self.send(ask, poster);
     }
 
@@ -326,6 +368,7 @@ impl ExternalTab for LelHost {
 
 #[cfg(test)]
 mod tests {
+    use super::super::poll::EVERY;
     use super::*;
     use rusty_term::core::Theme;
 
@@ -374,7 +417,7 @@ mod tests {
         let ask = ui.open().expect("a read on open");
         assert_eq!(ask.call, Call::Inbox);
         assert_eq!(ui.open(), None, "already open: nothing more to ask");
-        assert_eq!(ui.reply(ask.seq, ok(INBOX)), None);
+        assert_eq!(ui.reply(Instant::now(), ask.seq, ok(INBOX)), None);
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
     }
 
@@ -383,16 +426,16 @@ mod tests {
         let mut ui = LelUi::new().expect("font");
         assert_eq!(ui.waiting(), 0);
         let ask = ui.open().expect("read");
-        ui.reply(ask.seq, ok(INBOX));
+        ui.reply(Instant::now(), ask.seq, ok(INBOX));
         assert_eq!(ui.waiting(), 3);
         ui.close();
         assert_eq!(ui.waiting(), 3, "the chip keeps the last read");
         let again = ui.open().expect("read again");
-        ui.reply(again.seq, Reply::failed("board down"));
+        ui.reply(Instant::now(), again.seq, Reply::failed("board down"));
         assert_eq!(ui.waiting(), 3, "a failed read leaves the count alone");
         ui.close();
         let again = ui.open().expect("read again");
-        ui.reply(again.seq, ok("not json"));
+        ui.reply(Instant::now(), again.seq, ok("not json"));
         assert_eq!(ui.waiting(), 3, "an unreadable body leaves it alone too");
     }
 
@@ -434,53 +477,91 @@ mod tests {
 
     #[test]
     fn a_window_reads_the_inbox_for_its_chip_without_opening_the_tab() {
+        let t0 = Instant::now();
         let mut ui = LelUi::new().expect("font");
-        let ask = ui.peek().expect("a read at start");
+        let (Some(ask), None) = ui.tick(t0) else {
+            panic!("a read at start, and the reply wakes the loop");
+        };
         assert_eq!(ask.call, Call::Inbox);
-        assert_eq!(ui.peek(), None, "one read out at a time");
-        assert_eq!(ui.reply(ask.seq, ok(INBOX)), None);
+        assert_eq!(ui.tick(t0), (None, None), "one read out at a time");
+        assert_eq!(ui.reply(t0, ask.seq, ok(INBOX)), None);
         assert!(!ui.is_open(), "the tab stays closed");
         assert_eq!(ui.waiting(), 3);
-        let again = ui.peek().expect("read again");
-        ui.reply(again.seq, ok("not json"));
+        assert_eq!(ui.tick(t0), (None, Some(t0 + EVERY)), "next in 60 s");
+        let again = ui.tick(t0 + EVERY).0.expect("read again");
+        ui.reply(t0 + EVERY, again.seq, ok("not json"));
         assert_eq!(ui.waiting(), 3, "an unreadable body keeps the count");
-        let again = ui.peek().expect("read again");
-        ui.reply(again.seq, Reply::failed("board down"));
+        let t1 = t0 + EVERY * 3;
+        assert_eq!(ui.tick(t0 + EVERY).1, Some(t1), "and backs off");
+        let again = ui.tick(t1).0.expect("read again");
+        ui.reply(t1, again.seq, Reply::failed("board down"));
         assert_eq!(ui.waiting(), 3, "so does a failed read");
     }
 
     #[test]
     fn opening_the_tab_supersedes_a_peek() {
+        let t0 = Instant::now();
         let mut ui = LelUi::new().expect("font");
-        let peek = ui.peek().expect("a read at start");
+        let peek = ui.tick(t0).0.expect("a read at start");
         let read = ui.open().expect("the tab's own read");
-        assert_eq!(ui.peek(), None, "open: the tab reads for itself");
-        assert_eq!(ui.reply(peek.seq, ok(INBOX)), None);
+        assert_eq!(ui.tick(t0), (None, None), "open: the tab reads for itself");
+        assert_eq!(ui.reply(t0, peek.seq, ok(INBOX)), None);
         assert_eq!(ui.waiting(), 0, "the peek's reply is dropped");
-        ui.reply(read.seq, ok(INBOX));
+        ui.reply(t0, read.seq, ok(INBOX));
         assert_eq!(ui.waiting(), 3);
+        ui.close();
+        assert!(ui.tick(t0).0.is_some(), "closed: the chip reads again");
     }
 
     #[test]
     fn a_second_window_shows_the_chip_without_opening_its_tab() {
+        let t0 = Instant::now();
         let waiting = Waiting::default();
         let mut first = LelHost::new(None, waiting.clone()).expect("font");
-        let second = LelHost::new(None, waiting).expect("font");
+        let mut second = LelHost::new(None, waiting).expect("font");
         assert_eq!(second.badge(), None);
-        let ask = first.ui.peek().expect("first window's start read");
-        first.ui.reply(ask.seq, ok(INBOX));
+        let ask = first.ui.tick(t0).0.expect("first window's start read");
+        assert_eq!(second.ui.tick(t0), (None, None), "one read per process");
+        first.ui.reply(t0, ask.seq, ok(INBOX));
         assert!(!second.is_open());
         assert_eq!(
             second.badge().map(|b| (b.count, b.label)),
             Some((3, "3 decisions waiting".to_owned()))
         );
+        assert_eq!(second.ui.tick(t0).1, Some(t0 + EVERY), "one schedule");
+    }
+
+    #[test]
+    fn a_window_showing_its_tab_skips_the_chip_read() {
+        let t0 = Instant::now();
+        let waiting = Waiting::default();
+        let mut first = LelUi::new().expect("font");
+        first.waiting = waiting.clone();
+        let mut second = LelUi::new().expect("font");
+        second.waiting = waiting;
+        first.open();
+        assert_eq!(first.tick(t0), (None, None), "its tab reads for itself");
+        assert!(second.tick(t0).0.is_some(), "a window without it reads");
+    }
+
+    #[test]
+    fn a_window_going_frees_its_read() {
+        let t0 = Instant::now();
+        let waiting = Waiting::default();
+        let mut first = LelUi::new().expect("font");
+        first.waiting = waiting.clone();
+        let mut second = LelUi::new().expect("font");
+        second.waiting = waiting;
+        assert!(first.tick(t0).0.is_some());
+        drop(first);
+        assert!(second.tick(t0).0.is_some(), "the next window reads");
     }
 
     #[test]
     fn a_failed_read_shows_why() {
         let mut ui = LelUi::new().expect("font");
         let ask = ui.open().expect("read");
-        ui.reply(ask.seq, Reply::failed("No board set"));
+        ui.reply(Instant::now(), ask.seq, Reply::failed("No board set"));
         assert_eq!(ui.tab.as_ref().and_then(Tab::note), Some("No board set"));
     }
 
@@ -491,11 +572,15 @@ mod tests {
         ui.close();
         let second = ui.open().expect("read again");
         assert_ne!(first.seq, second.seq);
-        assert_eq!(ui.reply(first.seq, ok(INBOX)), None);
+        assert_eq!(ui.reply(Instant::now(), first.seq, ok(INBOX)), None);
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(0));
-        ui.reply(second.seq, ok(INBOX));
+        ui.reply(Instant::now(), second.seq, ok(INBOX));
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
-        assert_eq!(ui.reply(second.seq, ok("[]")), None, "answered once");
+        assert_eq!(
+            ui.reply(Instant::now(), second.seq, ok("[]")),
+            None,
+            "answered once"
+        );
         assert_eq!(ui.tab.as_ref().map(|t| t.list().items().len()), Some(3));
     }
 
@@ -503,13 +588,13 @@ mod tests {
     fn a_decision_reply_asks_for_a_reread() {
         let mut ui = LelUi::new().expect("font");
         let read = ui.open().expect("read");
-        ui.reply(read.seq, ok(INBOX));
+        ui.reply(Instant::now(), read.seq, ok(INBOX));
         let Some(Some(act)) = ui.key(Key::Approve) else {
             panic!("an approve previews");
         };
         assert!(matches!(act.call, Call::Act(_)));
         let stale = Reply::failed("stale_rev: moved on");
-        let again = ui.reply(act.seq, stale).expect("re-read");
+        let again = ui.reply(Instant::now(), act.seq, stale).expect("re-read");
         assert_eq!(again.call, Call::Inbox);
     }
 
@@ -529,7 +614,7 @@ mod tests {
             let chrome = Chrome::from_theme(&theme);
             let mut ui = LelUi::new().expect("font");
             let ask = ui.open().expect("read");
-            ui.reply(ask.seq, ok(INBOX));
+            ui.reply(Instant::now(), ask.seq, ok(INBOX));
             ui.repaint(chrome, 1.0, (w as f32, h as f32));
             let (view, at) = ui.painted().expect("painted");
             let mut win = vec![chrome.base; w * h];

@@ -67,7 +67,7 @@ use super::source::{
     Show, Source, Tree, Uploaded,
 };
 use super::strip::{self, Spot, StripState};
-use super::tab::{ExternalTab, Poster, TabKey};
+use super::tab::{Badge, ExternalTab, Poster, TabKey};
 use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
@@ -882,6 +882,9 @@ struct WindowState<'a> {
     overview: OverviewUi,
     /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
     tab: Option<Box<dyn ExternalTab>>,
+    /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
+    /// window's read can change it, so a change repaints this one.
+    tab_badge: Option<Badge>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -5198,13 +5201,29 @@ impl WindowState<'_> {
         let compact = self.tick_compact(now);
         let paced = self.tick_paced(now);
         let record = self.tick_record(now);
+        let tab = self.tick_tab(now);
         cursor
             .into_iter()
             .chain(sync)
             .chain(compact)
             .chain(paced)
             .chain(record)
+            .chain(tab)
             .min()
+    }
+
+    /// The hosted tab's timers (the chip's read every 60 s), and a repaint
+    /// when its chip changed, wherever the read ran.
+    fn tick_tab(&mut self, now: Instant) -> Option<Instant> {
+        let poster = self.poster()?;
+        let tab = self.tab.as_mut()?;
+        let next = tab.tick(now, &poster);
+        let badge = tab.badge();
+        if badge != self.tab_badge {
+            self.tab_badge = badge;
+            self.redraw_window();
+        }
+        next
     }
 
     /// Paint output held back by the [`Pacer`] once its frame is due; return
@@ -8520,6 +8539,7 @@ impl<'a> App<'a> {
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
             tab: (self.tab)(),
+            tab_badge: None,
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),

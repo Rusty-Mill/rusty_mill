@@ -15,6 +15,7 @@ mod act;
 mod feed;
 mod inbox;
 mod map;
+mod poll;
 mod spend;
 mod tab;
 mod ui;

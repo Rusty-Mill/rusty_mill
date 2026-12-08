@@ -4,6 +4,7 @@
 //! [`Poster`]. The "let em loose" tab is the first implementor.
 
 use std::any::Any;
+use std::time::Instant;
 
 use super::chrome::Chrome;
 use super::paint::Pixmap;
@@ -78,6 +79,11 @@ pub trait ExternalTab {
     /// The window is up: start whatever the chip needs (a first read),
     /// so it shows without the tab ever being opened (D53, D129).
     fn start(&mut self, _poster: &Poster) {}
+    /// The window's timers ran at `now`: start whatever is due (the chip's
+    /// next read) and say when to run them again; `None`: no need.
+    fn tick(&mut self, _now: Instant, _poster: &Poster) -> Option<Instant> {
+        None
+    }
     /// Whether the tab's page is the one shown.
     fn is_open(&self) -> bool;
     /// Show the page.
