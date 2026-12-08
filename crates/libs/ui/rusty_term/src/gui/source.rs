@@ -184,8 +184,8 @@ pub struct OverviewTile {
     pub name: String,
     /// The agent's role; empty for a block no agent works.
     pub role: String,
-    /// An agent works the block, whatever its role and card say: the one
-    /// positive sign of a plain block is `false` here.
+    /// An agent may work the block: it has agent meta, or the source can't
+    /// yet say. `false` is the source's positive word that none does.
     pub agent: bool,
     /// The program has ended and the block is held.
     pub exited: bool,

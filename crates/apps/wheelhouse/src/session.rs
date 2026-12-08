@@ -57,6 +57,10 @@ struct Blk {
     detached: Option<Instant>,
     /// Who works it, when the server says (D336).
     agent: Option<AgentMeta>,
+    /// Its list was read to the end, so a missing `agent` means no agent
+    /// works it. A block seen only by a live event, or by a list entry not
+    /// yet followed by its `Entry::Agent`, is not settled.
+    settled: bool,
     /// Its program ended and the server holds the block (C78).
     exited: bool,
     /// Whose input lease it is.
@@ -183,7 +187,14 @@ impl Model {
                 model.take(e);
             }
         }
+        model.settle();
         Ok(model)
+    }
+
+    /// The whole list is read: each block's `Entry::Agent`, if any, has been
+    /// seen, so a block with none is no agent's.
+    fn settle(&mut self) {
+        self.blocks.values_mut().for_each(|b| b.settled = true);
     }
 
     /// The same session from a fresh List's `entries`, after a reconnect
@@ -211,6 +222,7 @@ impl Model {
         for (id, b) in &mut model.blocks {
             b.detached = self.blocks.get(id).and_then(|old| old.detached);
         }
+        model.settle();
         let kept = model.window(self.shown).map(|w| w.id);
         let first = model.window_to_show(model.session);
         let shown = match self.follows_active {
@@ -457,7 +469,8 @@ impl Model {
                 window: keys.windows.key(b.window),
                 name,
                 role: b.agent.as_ref().map(|m| m.role.clone()).unwrap_or_default(),
-                agent: b.agent.is_some(),
+                // False only when the whole list was read and none works it.
+                agent: b.agent.is_some() || !b.settled,
                 exited: b.exited,
                 detached: b.detached.is_some() || !self.laid_out(id),
                 holder: b
@@ -627,12 +640,14 @@ impl Model {
                 let detached = old.and_then(|b| b.detached);
                 // An Agent entry follows its block's, so what is known stays.
                 let agent = old.and_then(|b| b.agent.clone());
+                let settled = old.is_some_and(|b| b.settled);
                 let blk = Blk {
                     window: *window,
                     name: name.clone(),
                     title: title.clone(),
                     detached,
                     agent,
+                    settled,
                     exited: *exited,
                     holder: *holder,
                 };
@@ -755,6 +770,7 @@ impl Model {
                     title: String::new(),
                     detached: None,
                     agent: None,
+                    settled: false,
                     exited: false,
                     holder: None,
                 };
@@ -1478,6 +1494,41 @@ mod tests {
                 (None, vec![("", "")]),
             ]
         );
+    }
+
+    #[test]
+    fn only_a_listed_block_with_no_agent_meta_is_positively_plain() {
+        let (s, w, b) = (
+            SessionId::from_uuid(Uuid::new_v4()),
+            ids(WindowId::from_uuid),
+            ids(BlockId::from_uuid),
+        );
+        let mut m = model(s, &w, &b);
+        m.set_knows_agents(true);
+        let flags = |m: &Model| -> Vec<bool> {
+            let cards = strip(m).overview.expect("known");
+            cards
+                .iter()
+                .flat_map(|c| &c.tiles)
+                .map(|t| t.agent)
+                .collect()
+        };
+        assert_eq!(
+            flags(&m),
+            [false, false, false],
+            "listed to the end, none an agent's"
+        );
+        // A block a live event made has no list behind it yet.
+        let live = BlockId::from_uuid(Uuid::new_v4());
+        m.apply(&Event::BlockCreated {
+            block: live,
+            window: w[0],
+            size: rusty_mux_core::Size::new(80, 24).expect("a size"),
+        });
+        assert!(m.blocks.get(&live).is_some_and(|b| !b.settled));
+        // A relist settles every block again.
+        let again = m.relisted(&list(s, &w, &b, w[0]));
+        assert!(again.blocks.values().all(|b| b.settled));
     }
 
     #[test]
