@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Slices 1 and 2 in draft (D379).** Nothing has merged, and no migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2); E3 approved 2026-12-08 (D~lel:1354:switch-approved). Slices 1 and 2 merged as PR #2118 (2026-12-07); slice 3 built, not merged.** Slice 3 merges after #1649 and #1112 land (D379) and Nano has the rehearsal report (§8). No migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -13,7 +13,8 @@ inside the design are D333. §8 lists what needs Nano's yes.
 
 Code starts only when all of these are true. Since 2026-12-05, slices 1 and 2 may be built as draft PRs
 before #1649 and #1112 land; nothing merges until they do or Nano says so, and slice 3 stays gated
-(D379).
+(D379). E3 is approved (D~lel:1354:switch-approved), so slice 3 may be built; its merge still waits on
+#1649, #1112 and the rehearsal report (§8).
 
 | Needs | Card / PR | State 2026-12-05 |
 |---|---|---|
@@ -43,10 +44,11 @@ One directory (`--state`, `RUSTY_ORCH_STATE`; `/srv/lel/orch-state` on BaileyAi,
 | lens states | `lens-states.mmap` | #594 |
 | watch, lens records, lessons | `watch.mmap`, `lens-records.mmap`, `lessons.mmap` | #599, #1414 |
 | builder sessions | `builder-sessions.mmap` | #600 |
+| builder launches | `builder-launch.mmap` | #1635 (D396) |
 | settlement seen, shadows, questions (created lazily) | `settlement-seen.mmap`, `shadows.mmap`, `questions.mmap` | #1397, #596 |
 
-That is 14 tables plus the legacy one, not the "three stores" the card names (D381;
-the plan first listed 11). All 14 migrate in one
+That is 15 tables plus the legacy one, not the "three stores" the card names. The plan first listed
+11; D381 counted 14, and #1635 added `builder-launch.mmap`. All 15 migrate in one
 command. The legacy table is retired before that (slice 1), so the segment code never sees it.
 
 Five static readers (`read_builder_sessions`, `read_lens_reviews`, `read_meter`, `read_taints`,
@@ -108,7 +110,11 @@ Each slice is one PR with a change fragment.
      the "writes nothing" doc comments are reworded to "writes no record".
    - Tests: the whole orch-store suite on segments; a migrate, write, rollback round trip keeps every
      write made after cutover; `NeedsMigration` on old and mixed directories.
-   - Gated: a schema/data change (§8 E3). Its change fragment carries the §6 operator steps.
+   - Built as: D~lel:1354:switch-defaults (old layout detected by file name before any table opens;
+     no read-only engine opener).
+   - Gated: a schema/data change (§8 E3, approved D~lel:1354:switch-approved). Merge still waits on
+     #1649 and #1112 (D379) and on the rehearsal report going to Nano with the green PR. Its change
+     fragment carries the §6 operator steps.
 
 ## 4. The migrate command
 
@@ -133,7 +139,7 @@ Each slice is one PR with a change fragment.
 4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is
    therefore durable before any partial table can be. While it exists, no entry point opens `D`.
    `rollback` follows the same order.
-5. For each of the 14 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
+5. For each of the 15 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
 6. Sync `D`, write `D/migration.json` (source path, layout, orch-store crate version, per-table counts and, after a fold,
    `folded: {copied, retired_as}`), remove
@@ -199,7 +205,7 @@ D197's toy-run state under `~baileyrd` follows the same steps, or is simply recr
 
 ## 8. Ask Nano
 
-D25, E1 and E2 were approved on 2026-11-30 (D334). E3 is still open.
+D25, E1 and E2 were approved on 2026-11-30 (D334). E3 was approved on 2026-12-08 (D~lel:1354:switch-approved).
 
 - **D25.** Approve this plan, so slices start once §1's dependencies land.
 - **E1.** Add `rusty_orch store migrate` and `rusty_orch store rollback` as new public commands (D199
@@ -208,5 +214,6 @@ D25, E1 and E2 were approved on 2026-11-30 (D334). E3 is still open.
 - **E2.** Slice 1's legacy fold merging and running on real state, if Q79 finds the file. Recommended:
   yes. `load_factory` gives the same result before and after, and the file is renamed, not deleted.
   Alternative: no fold; refuse such directories and decide case by case.
-- **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Asked again when its PR is
-  green, with the rehearsal report.
+- **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Approved
+  (D~lel:1354:switch-approved). The rehearsal report still goes to Nano with the green PR, and the
+  merge waits on #1649 and #1112 (D379).

@@ -557,6 +557,8 @@ Precise contracts used by this guide:
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
+| D~lel:1354:switch-approved | #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report | [stated] 2026-12-08 (1354) |
+| D~lel:1354:switch-defaults | #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result` | [default] 2026-12-08 (1354) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4076,3 +4078,39 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1382:s5-pr-c-split
 
 **Source.** let-em-loose-expert, 2026-12-08, answering the #1382 PR C build thread. D367 item 4, D365, OPEN_QUESTIONS Q92.
+
+## D~lel:1354:switch-approved. #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report
+
+**Decision.** Nano approves `1354-orch-store-segments-plan.md` §8 E3: slice 3 (§3.3: `Store::open` and the static readers on the engine's segment stores, `StoreError::NeedsMigration` for an old-layout or mixed directory) may be built and merged, and is deployed by the §6 steps. This closes the last of D334's asks (D25, E1, E2, now E3). It answers E3 only. In the expert's judgement it does not settle:
+1. **#1649 and #1112.** D379 ("nothing merges until #1649 and #1112 land, or Nano says so") and plan §1 stand. The message he answered listed them as separate waits next to "your yes on the switch", so the yes does not waive them. Building slice 3 now as an unmerged PR is within this yes and D379's reasoning (reversible, no real data).
+2. **The rehearsal report.** Plan §8 said E3 is asked again when the PR is green, with the rehearsal report. His yes answers the question early; the report (§6 step 3, from the slice 3 build on a throwaway copy) still goes to him with the green PR before merge, unless he waives it.
+3. **#2111** (engine: preserve the source on a failed reverse migration, reject overlapping prefixes) no longer waits: PR #2143 fixed it, merged 2026-12-07 (`507f2046`). The GitHub issue is still open and needs closing with a pointer to #2143.
+4. **Q79** does not gate the merge. The fold runs in `store migrate` only if the v1 file is there (D334 E2, D383); Q79's read-only `ls` is answered by §6 at the latest.
+5. **Running §6 on BaileyAi** (drain, back up, rehearse, migrate, swap, flip, check) is Nano's step. Agents run nothing on real state (plan §7).
+
+**Why.** The plan held slice 3 for Nano's yes (E3), and he gave it. The other waits come from [stated] entries and the approved plan, and his words do not reach them.
+
+**Rejected.** Reading "yes on the switch" as a yes to merge before #1649 and #1112 land (it would reverse D379 without his words). Reading it as approval to run §6 by an agent.
+
+**Tag.** [stated] · remind-me: mem_02fe7a060f37477093a48b9234a4b2e5
+
+**Key.** lel:1354:switch-approved
+
+**Source.** Nano, hearthbot thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`, message `cmsg_014AqbZs58L565hMV2pFkCX5Vf6Cm8MQy7aCfFHNPoyMpF` (author Nano, `user_017VLiNhKozoDrKfnzzxWqhg`), 2026-12-08T19:42:50Z, verbatim "yes on the switch". It answers the agent's message `cmsg_014AqbZs58L565hMV2pFkCX5Wo8G9ypNDWUn8fD4ruqZTF` (19:25:36Z): "slice 3 waits on #1649, #1112, #2111, Q79 and your yes on the switch." The expert read both bodies. Plan §1, §6, §7, §8 E3; D334, D379, D383. Note: slices 1 and 2 merged as PR #2118 on 2026-12-07, before #1649 and #1112, against D379.
+
+## D~lel:1354:switch-defaults. #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result`
+
+**Decision.** Implementation choices in slice 3 (plan §3.3), inside the approved E3 (D~lel:1354:switch-approved):
+1. **Static readers.** They call `open_segments` while holding the orch directory `lock`. There is no read-only segment reader; adding one is an engine public API change (ask-first), so it is not added. Read-only tests ignore `<file>.hint-*` files, which the engine may write on close (housekeeping, no record; plan §3.3).
+2. **Old-layout detection.** `Store::open` and the static readers return `StoreError::NeedsMigration(dir)` when the directory holds the v1 `assignments.mmap` or any known table's `<file>.records`, checked before any table is opened. The engine's `DurabilityError::NeedsMigration` maps to the same error as a backstop.
+3. **Store API and tests.** `Store::revision` returns `Result`, so an engine `Corrupt` surfaces as `StoreError::Engine` (plan §3.3). `Store`'s v1 read-through is gone; only the fold reads v1. Tests build map-layout fixtures by writing a segment store and running `to_map`.
+
+**Why.** No new engine API. Checking names before any open leaves an old-layout directory exactly as it was. The engine mapping catches a case the name check misses. Fixtures made through `to_map` exercise the real reverse path.
+
+**Rejected.** A read-only segment opener in the engine (public API change). Detecting the layout by opening a table and catching the engine error alone (the open may already have written housekeeping files into an old-layout directory).
+
+**Tag.** [default] · remind-me: mem_1075b7b174234abbaf8491ae2b6b9f4c
+
+**Key.** lel:1354:switch-defaults
+
+**Source.** let-em-loose-expert, 2026-12-08; slice 3 working tree, `crates/apps/rusty_orch/crates/orch-store/src/lib.rs` (`StoreError::NeedsMigration`, `revision`, engine error mapping). Plan §3.3. Builds on D333 (point 4) and D381.
