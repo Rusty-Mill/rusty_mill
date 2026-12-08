@@ -273,19 +273,40 @@ pub fn sessions(o: &SessionsOptions) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     orch_lens::LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    let entries = std::fs::read_dir(&o.state)
-        .map_err(|e| format!("{} is not a readable directory: {e}", o.state.display()))?;
     let board = crate::lens::run::board(&o.dir, &o.task)?;
-    // `tokens/` is the session tokens' and the gateway's revoked list (D362
-    // item 9), there before any store. An unreadable entry counts as a store.
+    let rows = read_sessions(&o.state, &board)?;
+    Ok(session_lines(rows, o.claim))
+}
+
+/// The board's saved sessions, read-only: none when `state` holds no store
+/// yet. `tokens/` is the session tokens' and the gateway's revoked list (D362
+/// item 9), there before any store; an unreadable entry counts as a store.
+pub(crate) fn read_sessions(state: &Path, board: &str) -> Result<Vec<Session>, String> {
+    let entries = std::fs::read_dir(state)
+        .map_err(|e| format!("{} is not a readable directory: {e}", state.display()))?;
     let has_store = entries
         .into_iter()
         .any(|e| e.map_or(true, |e| !is_tokens_dir(&e)));
     if !has_store {
-        return Ok(String::new()); // no store yet: known empty
+        return Ok(Vec::new());
     }
-    let rows = read_waiting(&o.state, &board, LOCK_WAIT)?;
-    Ok(session_lines(rows, o.claim))
+    read_waiting(state, board, LOCK_WAIT)
+}
+
+/// `builder rerun` needs an earlier session on the claim and none still
+/// live: the old run is over, and its credentials with it (#1635, design §2
+/// step 3). Admission's per-claim limit alone would allow a second live one.
+pub(crate) fn check_rerun(sessions: &[Session], claim: MsgId) -> Result<(), String> {
+    let mut mine = sessions.iter().filter(|s| s.claim == claim).peekable();
+    if mine.peek().is_none() {
+        return Err(format!(
+            "claim {claim} has no earlier session to re-run; use `builder run`"
+        ));
+    }
+    if mine.any(Session::live) {
+        return Err(format!("claim {claim} still has a live session"));
+    }
+    Ok(())
 }
 
 /// Whether `entry` is the `tokens/` directory itself: a real directory, not
