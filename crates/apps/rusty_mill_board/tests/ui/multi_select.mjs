@@ -51,18 +51,30 @@ await page.locator("#bulkd").getByRole("button", { name: /^Apply/ }).click();
 await page.waitForSelector("#bulkd h2:has-text('changed')");
 check((await get(a)).tags.includes("swept") && (await get(b)).tags.includes("swept"), "tag applied to every selected card");
 
-// partial refusal: close a (backlog) and c (started), c is refused, a still goes
 await page.locator("#bulkd").getByRole("button", { name: "Close" }).click();
+
+// partial refusal across two columns: A in Backlog, C in Work (phone shows one column at a time)
+const work = (await api("board_columns")).columns.find((x) => x.kind === "work").id;
 await api("card_claim", { id: c.id });
-await api("card_move", { id: c.id, to: (await api("board_columns")).columns.find((x) => x.kind === "work").id });
-await page.waitForTimeout(1500);
-await tile("a").tap(); await tile("c").tap();
+await api("card_move", { id: c.id, to: work });
+const strip = (id) => page.locator(`#strip .patch[data-jump="${id}"]`);
+await strip("backlog").tap();
+await tile("a").tap();
+await strip(work).tap();
+await tile("c").waitFor();   // the board has caught up with the move
+await tile("c").tap();
+check((await bar.locator(".bn").textContent()) === "2 cards selected", "a selection survives switching columns on the phone strip");
 await bar.locator(".bk").selectOption("close");
 await bar.locator(".bgo").click();
+const listed = await page.locator("#bulkd li").allTextContents();
+check(listed.length === 2 && listed.some((t) => t.includes("Bulk a")) && listed.some((t) => t.includes("Bulk c")) && !listed.some((t) => t.includes("Bulk b")), "the confirm lists exactly A and C: " + listed.join(" | "));
+check((await get(a)).column === "backlog" && (await get(c)).column === work, "neither card changes before Apply");
 await page.locator("#bulkd").getByRole("button", { name: /^Apply/ }).click();
 await page.waitForSelector("#bulkd h2:has-text('refused')");
 check((await get(a)).column === "done", "the closable card closed");
-check((await get(c)).column !== "done" && (await page.locator("#bulkd li.no").count()) === 1, "the refused card is reported and left alone");
+check((await get(c)).column === work && (await page.locator("#bulkd li.no").count()) === 1, "the refused card is reported and left alone");
+await page.locator("#bulkd").getByRole("button", { name: "Close" }).click();
+check((await bar.locator(".bn").textContent()) === "1 card selected" && (await tile("c").locator(".pk").isChecked()), "only the refused card stays selected");
 check(errors.length === 0, "no page errors: " + errors.join("; "));
 await browser.close();
 process.exit(failures.length ? 1 : 0);
