@@ -30,6 +30,7 @@ pub mod fence;
 pub mod live;
 #[cfg(target_os = "linux")]
 pub mod token;
+pub mod witness;
 
 /// `<state>/tokens`: session tokens and orch's revoked list, not the store.
 pub const TOKENS_DIR: &str = "tokens";

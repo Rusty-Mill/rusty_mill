@@ -1,0 +1,234 @@
+use super::*;
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+
+const JTI: &str = "aabbccdd";
+
+fn line(prev: &str, seq: u64, decision: &str, tool: &str, reason: &str) -> String {
+    format!(
+        "{{\"prev\":\"{prev}\",\"seq\":{seq},\"ts_ms\":1,\"session\":\"s1\",\"jti\":\"{JTI}\",\"sub\":\"x\",\"claim\":\"c\",\"tool\":\"{tool}\",\"decision\":\"{decision}\",\"reason\":\"{reason}\"}}"
+    )
+}
+
+/// A chained log of `(decision, tool, reason)` entries, one line each.
+fn chain(entries: &[(&str, &str, &str)]) -> (Vec<u8>, u64, String) {
+    let (mut out, mut prev) = (String::new(), ZERO.to_owned());
+    for (i, (d, t, r)) in entries.iter().enumerate() {
+        let l = line(&prev, i as u64, d, t, r);
+        prev = sha(l.as_bytes());
+        out.push_str(&l);
+        out.push('\n');
+    }
+    (out.into_bytes(), entries.len() as u64, prev)
+}
+
+fn head_file(count: u64, head: &str) -> String {
+    format!("{{\"count\":{count},\"head\":\"{head}\"}}\n")
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("witness-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join(JTI)).expect("temp dir");
+    d
+}
+
+fn one(entries: &[(&str, &str, &str)], sealed: bool, name: &str) -> Vec<Finding> {
+    let root = temp(name);
+    let (bytes, count, head) = chain(entries);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    if sealed {
+        fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
+    }
+    findings(&root, JTI).expect("findings")
+}
+
+#[test]
+fn a_sealed_log_posts_one_head_note() {
+    let f = one(&[("allow", "t", "ok")], true, "sealed");
+    assert_eq!(f.len(), 1);
+    assert!(
+        f[0].text.contains("sealed, count 1, head "),
+        "{}",
+        f[0].text
+    );
+    assert_eq!(f[0].op, format!("witness-{JTI}-s1-head"));
+}
+
+#[test]
+fn a_log_without_a_head_file_is_unsealed() {
+    let f = one(&[("allow", "t", "ok")], false, "unsealed");
+    assert!(f[0].text.contains("unsealed, count 1"), "{}", f[0].text);
+}
+
+#[test]
+fn an_empty_log_is_sealed_with_the_zero_head() {
+    let f = one(&[], true, "empty");
+    assert!(f[0].text.contains(&format!("sealed, count 0, head {ZERO}")));
+}
+
+#[test]
+fn each_denial_is_a_note_with_its_seq_tool_and_reason() {
+    let f = one(
+        &[("allow", "a", "ok"), ("deny", "git_push", "rules")],
+        true,
+        "deny",
+    );
+    assert_eq!(f.len(), 2);
+    assert_eq!(f[1].op, format!("witness-{JTI}-s1-deny-1"));
+    assert!(f[1]
+        .text
+        .contains("denied seq 1 tool git_push reason rules"));
+}
+
+#[test]
+fn denials_past_the_cap_become_one_summary() {
+    let many = vec![("deny", "t", "rules"); MAX_DENIALS + 3];
+    let f = one(&many, true, "cap");
+    assert_eq!(f.len(), 1 + MAX_DENIALS + 1);
+    assert!(f.last().expect("last").text.contains("+3 more denials"));
+}
+
+#[test]
+fn a_tampered_line_is_broken_at_the_next_seq() {
+    let (mut b, _, _) = chain(&[("allow", "tool_a", "ok"), ("allow", "tool_b", "ok")]);
+    let at = b.windows(6).position(|w| w == b"tool_a").expect("tool_a");
+    b[at + 5] = b'z';
+    assert_eq!(verify(JTI, &b).expect_err("broken").0, 1);
+}
+
+#[test]
+fn a_dropped_last_line_disagrees_with_the_head_file() {
+    let root = temp("trunc");
+    let (bytes, count, head) = chain(&[("allow", "a", "ok"), ("allow", "b", "ok")]);
+    let cut = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .expect("nl")
+        + 1;
+    fs::write(root.join(JTI).join("s1.jsonl"), &bytes[..cut]).expect("log");
+    fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
+    let f = findings(&root, JTI).expect("findings");
+    assert!(
+        f[0].text.contains("BROKEN: head file disagrees"),
+        "{}",
+        f[0].text
+    );
+}
+
+#[test]
+fn a_torn_last_line_is_broken() {
+    let (mut b, _, _) = chain(&[("allow", "a", "ok")]);
+    b.pop();
+    assert_eq!(
+        verify(JTI, &b).expect_err("torn"),
+        (0, "torn last line".into())
+    );
+}
+
+#[test]
+fn reordered_lines_are_broken() {
+    let (b, _, _) = chain(&[("allow", "a", "ok"), ("allow", "b", "ok")]);
+    let s = String::from_utf8(b).expect("utf8");
+    let mut lines: Vec<&str> = s.lines().collect();
+    lines.swap(0, 1);
+    let swapped = format!("{}\n", lines.join("\n"));
+    assert!(verify(JTI, swapped.as_bytes()).is_err());
+}
+
+#[test]
+fn a_line_naming_another_token_is_broken() {
+    let (b, _, _) = chain(&[("allow", "a", "ok")]);
+    assert_eq!(verify("other", &b).expect_err("jti").0, 0);
+}
+
+#[test]
+fn a_symlinked_log_is_refused_not_followed() {
+    let root = temp("link");
+    let target = root.join("elsewhere");
+    let (bytes, _, _) = chain(&[("allow", "a", "ok")]);
+    fs::write(&target, bytes).expect("target");
+    symlink(&target, root.join(JTI).join("s1.jsonl")).expect("link");
+    let f = findings(&root, JTI).expect("findings");
+    assert!(
+        f[0].text.contains("BROKEN at seq 0: not a regular file"),
+        "{}",
+        f[0].text
+    );
+}
+
+#[test]
+fn no_directory_is_a_no_calls_note() {
+    let root = temp("none");
+    fs::remove_dir_all(root.join(JTI)).expect("rm");
+    let f = findings(&root, JTI).expect("findings");
+    assert!(f[0].text.contains("no sessions"));
+}
+
+#[test]
+fn a_bad_jti_is_refused_before_any_path_is_built() {
+    assert!(findings(Path::new("/x"), "../etc").is_err());
+}
+
+#[test]
+fn tool_names_are_ascii_and_short() {
+    let t = tame(&format!("é{}", "a".repeat(300)));
+    assert!(t.len() <= TOOL_MAX && t.starts_with('?'));
+}
+
+/// A fake `bbp` that records argv and answers as `body`.
+fn fake_bbp(root: &Path, body: &str) -> PathBuf {
+    let bin = root.join("bbp");
+    let log = root.join("argv");
+    fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {}\necho '{body}'\n",
+            log.display()
+        ),
+    )
+    .expect("script");
+    let mut p = fs::metadata(&bin).expect("meta").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut p, 0o755);
+    fs::set_permissions(&bin, p).expect("chmod");
+    bin
+}
+
+fn target<'a>(bbp: &'a Path, dir: &'a Path) -> Target<'a> {
+    Target {
+        bbp,
+        dir,
+        task: "t1",
+        claim: 7,
+    }
+}
+
+#[test]
+fn run_posts_each_finding_with_its_op() {
+    let root = temp("post");
+    let (bytes, count, head) = chain(&[("deny", "x", "rules")]);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    fs::write(root.join(JTI).join("s1.head"), head_file(count, &head)).expect("head");
+    let bbp = fake_bbp(&root, "{\"Posted\":9}");
+    let notes = run(&root, JTI, &target(&bbp, &root));
+    assert!(notes.is_empty(), "{notes:?}");
+    let argv = fs::read_to_string(root.join("argv")).expect("argv");
+    assert_eq!(argv.lines().count(), 2);
+    assert!(argv.contains("finding --dir"));
+    assert!(argv.contains("--task t1 --claim 7 --op witness-aabbccdd-s1-head"));
+    assert!(argv.contains(&format!("--op witness-{JTI}-s1-deny-0")));
+}
+
+#[test]
+fn a_refusal_on_a_zero_exit_is_a_note_not_a_success() {
+    let root = temp("refused");
+    let (bytes, _, _) = chain(&[("allow", "x", "ok")]);
+    fs::write(root.join(JTI).join("s1.jsonl"), bytes).expect("log");
+    let bbp = fake_bbp(
+        &root,
+        "{\"Rejected\":{\"code\":\"task_ended\",\"detail\":\"\"}}",
+    );
+    let notes = run(&root, JTI, &target(&bbp, &root));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("refused"), "{notes:?}");
+}
