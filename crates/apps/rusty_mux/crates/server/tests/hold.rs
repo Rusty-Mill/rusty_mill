@@ -705,6 +705,21 @@ fn a_listening_owner_is_asked_before_the_supervisor() {
     assert_eq!(asked.map(|a| a.0), Some(block), "the owner was told");
 }
 
+/// Only an agent's block has a card to run again: an owned command's
+/// re-run is refused, not passed to the supervisor (D399).
+#[test]
+fn a_command_s_re_run_is_not_passed_to_the_supervisor() {
+    let socket = start_server();
+    let mut owner = Client::connect_with(&socket, OWNING, None);
+    let _supervisor = Client::connect_with(&socket, SUPERVISING, None);
+    let block = ended_owned_block(&mut owner);
+    let (answer, _) = rerun_resume(&mut owner, block, false);
+    assert!(
+        matches!(answer.as_slice(), [Message::Failed { reason, .. }] if reason.contains("from its card")),
+        "{answer:?}"
+    );
+}
+
 #[test]
 fn a_supervisor_that_did_not_negotiate_both_features_is_not_asked() {
     let socket = start_server();

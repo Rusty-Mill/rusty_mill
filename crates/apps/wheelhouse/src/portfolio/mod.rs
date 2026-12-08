@@ -1,14 +1,19 @@
-//! The Portfolio Intelligence tab's model (card #1707, slice 1): the port the
+//! The Portfolio Intelligence tab's model (card #1707, slices 1 and 2): the port the
 //! tab reads through and the pure view built from its answers.
 //!
 //! Portfolio Intelligence (PI) is the only source of truth: this module ranks,
 //! thresholds and scores nothing. It keeps PI's hedges (candidate, advisory,
-//! evidence) and refuses to show an item that lost them (PT5). No I/O here;
-//! the `portfolio-cli` adapter is a later slice, behind [`PortfolioSource`].
+//! evidence) and refuses to show an item that lost them (PT5). The view and the
+//! wire parsing do no I/O; only [`CliSource`] (slice 2) runs `portfolio-cli`,
+//! behind [`PortfolioSource`].
 
+mod cli;
 mod view;
+mod wire;
 
+pub use cli::{CliSource, Config, Output, Process, Runner};
 pub use view::{Snapshot, View, headline};
+pub use wire::Scope;
 
 /// A reply that does not use PI's `schema_version` 2 fails closed (PI D21).
 pub const SCHEMA_VERSION: u32 = 2;

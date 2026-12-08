@@ -56,7 +56,29 @@ const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--single-instance", false),
     ("--setup", false),
     ("--import-theme", true),
+    ("--migrate", true),
+    ("--migrate-file", true),
+    ("--migrate-write", false),
 ];
+
+/// `--migrate <tool>`: `None` when the flag is absent, an error when it has no
+/// tool after it (so a bare `--migrate` can never fall through to starting a
+/// shell or the GUI).
+fn migrate_flag(args: &[String]) -> Option<Result<&str, String>> {
+    let present = args
+        .iter()
+        .any(|a| a == "--migrate" || a.starts_with("--migrate="));
+    present.then(|| {
+        flag_value(args, "--migrate")
+            .filter(|v| !v.is_empty() && !v.starts_with("--"))
+            .ok_or_else(|| {
+                format!(
+                    "--migrate needs a tool: {}",
+                    config::migrate::SOURCES.join(", ")
+                )
+            })
+    })
+}
 
 fn print_help() {
     println!("rusty_term {}", env!("CARGO_PKG_VERSION"));
@@ -84,6 +106,16 @@ fn print_help() {
     println!("        --gpu                     Use the wgpu GPU renderer (with --gui)");
     println!("        --single-instance         Ignored since local mode retired");
     println!("        --setup                   Open first-run setup (with --gui)");
+    println!(
+        "        --migrate <tool>          Print another terminal's config as ours (ghostty);"
+    );
+    println!(
+        "                                  nothing is written unless --migrate-write is given"
+    );
+    println!(
+        "        --migrate-file <file>     The other tool's config, if not in its usual place"
+    );
+    println!("        --migrate-write           Add the settings to config.toml after a .bak copy");
     println!("        --import-theme <file>     Import a Ghostty or .itermcolors theme into");
     println!("                                  themes/ beside the config, then exit");
     println!();
@@ -348,6 +380,33 @@ fn main() -> Result<(), std::io::Error> {
         return Ok(());
     }
 
+    // `--migrate <tool>`: map another terminal's config to ours and exit,
+    // before any config load (C60). Dry run unless `--migrate-write`.
+    if let Some(from) = migrate_flag(args) {
+        let from = from.unwrap_or_else(|e| {
+            eprintln!("rusty_term: {e}");
+            std::process::exit(1);
+        });
+        let Some(target) = config::target_path(args) else {
+            eprintln!("rusty_term: no config directory");
+            std::process::exit(1);
+        };
+        let source = flag_value(args, "--migrate-file").map(std::path::Path::new);
+        let request = config::migrate::Request {
+            from,
+            source,
+            target: &target,
+            write: args.iter().any(|a| a == "--migrate-write"),
+        };
+        if let Err(e) =
+            config::migrate::run(&request, &mut std::io::stdout(), &mut std::io::stderr())
+        {
+            eprintln!("rusty_term: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     // `rusty_term ctl`: retired with the GUI's local mode (D159).
     if args.first().map(String::as_str) == Some("ctl") {
         retired_ctl();
@@ -469,6 +528,30 @@ fn tui_grid(config: &Config, cols: u16, rows: u16) -> Grid {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bare_migrate_is_an_error_not_a_normal_start() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(super::migrate_flag(&args(&["--gui"])).is_none());
+        assert_eq!(
+            super::migrate_flag(&args(&["--migrate", "ghostty"])),
+            Some(Ok("ghostty"))
+        );
+        assert_eq!(
+            super::migrate_flag(&args(&["--migrate=ghostty"])),
+            Some(Ok("ghostty"))
+        );
+        for bad in [
+            &["--migrate"][..],
+            &["--migrate", "--migrate-write"],
+            &["--gui", "--migrate"],
+        ] {
+            assert!(
+                matches!(super::migrate_flag(&args(bad)), Some(Err(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
     use super::*;
 
     /// DECRQM's reply for mode 2027 after `bytes` on a TUI grid.

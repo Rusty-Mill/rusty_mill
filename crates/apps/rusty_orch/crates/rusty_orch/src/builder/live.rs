@@ -32,7 +32,8 @@ use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::{
-    builder_prompt, dep_texts, fence, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT,
+    builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
+    Options, AGENT, PROGRAM, SUBMIT,
 };
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
@@ -76,6 +77,11 @@ pub fn run(o: &Options) -> Result<String, String> {
     let base = Repo::open(&o.repo)?;
     let base = rev_parse(base.root(), &o.base)?;
     let board = board(&o.dir, &o.task)?;
+    if o.rerun {
+        // Read-only and before any BBP read or store write: a refusal here
+        // changes nothing (design §2 step 3). The locked recheck follows.
+        check_rerun(&read_sessions(&o.state, &board)?, o.claim)?;
+    }
     let child = BbpChild::spawn(&o.bbp, &o.dir, &o.task, AGENT)?;
     let mut seat = Seat::new(AGENT, child, &run_id()?).follow_every_domain();
     seat.refresh(&config)?;
@@ -104,6 +110,9 @@ pub fn run(o: &Options) -> Result<String, String> {
         let sessions = store
             .load_builder_sessions(&board)
             .map_err(|e| e.to_string())?;
+        if o.rerun {
+            check_rerun(&sessions, card.id)?;
+        }
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
         // The launch record goes first: a row with none is never fenced, and
@@ -755,6 +764,7 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let mut env = i.env.clone();
     env.insert(CONFIG_VAR.to_owned(), config.clone());
     env.insert(TMP_VAR.to_owned(), tmp.clone());
+    env.insert(ZSH_TMP_VAR.to_owned(), format!("{tmp}/zsh"));
     env.insert(
         BASE_URL_VAR.to_owned(),
         format!("http://127.0.0.1:{GATEWAY_PORT}"),
@@ -788,6 +798,10 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
 const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// Where the agent and its tools put temporary files: the jail has no `/tmp`.
 const TMP_VAR: &str = "TMPDIR";
+/// zsh ignores `TMPDIR` and puts each heredoc in `$TMPPREFIX*`, `/tmp/zsh` by
+/// default. With no `/tmp` the heredoc fails after its `> file` made the
+/// file, which is left empty (the 2026-12-07 `toy-1412f` run).
+const ZSH_TMP_VAR: &str = "TMPPREFIX";
 /// Where the CLI sends its model requests.
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
 /// The model the CLI asks for. Without a login it has no account default,
@@ -1458,6 +1472,11 @@ mod tests {
             file.env.get("TMPDIR").map(String::as_str),
             Some("/s/builders/7/1/tmp"),
             "the jail has no /tmp (D351)"
+        );
+        assert_eq!(
+            file.env.get("TMPPREFIX").map(String::as_str),
+            Some("/s/builders/7/1/tmp/zsh"),
+            "zsh heredocs go to the session's temp dir, not /tmp"
         );
         assert_eq!(
             file.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
