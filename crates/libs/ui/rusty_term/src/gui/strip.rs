@@ -73,7 +73,7 @@ pub(crate) enum Spot {
 }
 
 /// How to draw the strip: colours, DPI scale and pointer state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     pub chrome: Chrome,
     pub scale: f32,
@@ -84,7 +84,7 @@ pub(crate) struct Look {
     /// The hosted tab's label and whether it is the one shown (D103);
     /// `None`: no such tab.
     pub tab: Option<(&'static str, bool)>,
-    /// What waits on the hosted tab (its chip, D53, D106).
+    /// What waits on the hosted tab (its chip, D53, D106, D129).
     pub badge: Option<super::tab::Badge>,
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
@@ -234,11 +234,6 @@ pub(crate) fn paint(
         spots.push((r, Spot::Detached));
         right = r.x - CAPTION_SPACE * s;
     }
-    if let Some(badge) = look.badge {
-        let r = inbox_chip(&mut p, look, font, &badge.label(), right);
-        spots.push((r, Spot::Inbox));
-        right = r.x - CAPTION_SPACE * s;
-    }
 
     // The session chip.
     let mut x = LEFT * s;
@@ -286,9 +281,22 @@ pub(crate) fn paint(
     );
     x += DIVIDER_SPACE * s + 1.0;
 
-    // The tabs, then "+".
     // "+" and the LEL tab keep their room: the LEL tab is the only way in.
     let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(look.tab, font, s);
+    // The inbox chip yields first: its count alone, then nothing (D129).
+    if let Some(badge) = &look.badge {
+        let count = badge.count.to_string();
+        let fits = [badge.label.as_str(), count.as_str()]
+            .into_iter()
+            .find(|l| right - inbox_width(font, l, s) - CAPTION_SPACE * s >= x + reserve);
+        if let Some(label) = fits {
+            let r = inbox_chip(&mut p, look, font, label, right);
+            spots.push((r, Spot::Inbox));
+            right = r.x - CAPTION_SPACE * s;
+        }
+    }
+
+    // The tabs, then "+".
     let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
         if x + plan.w > right - reserve {
@@ -472,14 +480,19 @@ fn detached_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, right
     r
 }
 
-/// The hosted tab's waiting chip ending at `right` (D53, D106, D22 pattern):
-/// its count text on a raised rest, lit on hover.
+/// The inbox chip's width for `label`: icon, gap, text.
+fn inbox_width(font: &UiText, label: &str, s: f32) -> f32 {
+    (DETACHED_PAD + ICON + GAP + DETACHED_PAD) * s + font.width(label, Weight::Medium, SMALL_PX * s)
+}
+
+/// The hosted tab's inbox chip ending at `right` (D53, D129, D22 pattern):
+/// the inbox icon and `label` on a raised rest, lit on hover. No chevron:
+/// it selects the tab until the D53 popover exists.
 fn inbox_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, label: &str, right: f32) -> Rect {
     let s = look.scale;
     let c = &look.chrome;
     let mid = HEIGHT * s / 2.0;
-    let text_w = font.width(label, Weight::Medium, SMALL_PX * s);
-    let w = (DETACHED_PAD * 2.0) * s + text_w;
+    let w = inbox_width(font, label, s);
     let r = Rect {
         x: right - w,
         y: mid - DETACHED_H * s / 2.0,
@@ -495,13 +508,22 @@ fn inbox_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, label: &str, right
         Some(if lit { c.raised } else { c.base }),
     );
     p.border(r, CHIP_R * s, s.max(1.0).round(), c.line);
+    let x = r.x + DETACHED_PAD * s;
+    p.icon(
+        icons::INBOX,
+        x,
+        mid - ICON * s / 2.0,
+        ICON * s,
+        ICON_STROKE * s,
+        c.muted,
+    );
     let base = mid + font.centre_drop(SMALL_PX * s);
     p.text(
         font,
         label,
         Weight::Medium,
         SMALL_PX * s,
-        r.x + DETACHED_PAD * s,
+        x + (ICON + GAP) * s,
         base,
         c.text,
     );
@@ -990,5 +1012,70 @@ mod tests {
             assert!(has(Spot::Hosted), "{width}px: LEL tab");
             assert!(has(Spot::NewWindow), "{width}px: +");
         }
+    }
+
+    fn waiting(n: usize) -> Look {
+        Look {
+            badge: Some(super::super::tab::Badge {
+                count: n,
+                label: format!("{n} decisions waiting"),
+            }),
+            ..look(1.0)
+        }
+    }
+
+    fn spot_rect(strip: &super::Strip, spot: Spot) -> Option<crate::gui::paint::Rect> {
+        strip
+            .spots
+            .iter()
+            .find(|&&(_, k)| k == spot)
+            .map(|&(r, _)| r)
+    }
+
+    #[test]
+    fn the_inbox_chip_draws_the_inbox_icon_before_its_text() {
+        let mut f = font();
+        let look = waiting(3);
+        let strip = paint(&session(1), &[], &look, 1400, &mut f);
+        let r = spot_rect(&strip, Spot::Inbox).expect("an inbox chip");
+        let px = strip.pixmap.pixels();
+        let w = strip.pixmap.width;
+        let (x0, y0) = (
+            (r.x + super::DETACHED_PAD) as usize,
+            (super::HEIGHT / 2.0 - super::ICON / 2.0) as usize,
+        );
+        let icon = super::ICON as usize;
+        let inked = (y0..y0 + icon)
+            .flat_map(|y| (x0..x0 + icon).map(move |x| y * w + x))
+            .filter(|&i| px[i] != look.chrome.base)
+            .count();
+        assert!(inked > 10, "the icon's strokes: {inked} px");
+    }
+
+    #[test]
+    fn the_inbox_chip_yields_before_the_lel_tab_and_plus() {
+        let mut f = font();
+        let mut shown = Vec::new();
+        for width in [700, 760, 900, 1100, 1400] {
+            for windows in [1, 3, 12] {
+                let strip = paint(&session(windows), &[], &waiting(12), width, &mut f);
+                let has = |spot| spot_rect(&strip, spot).is_some();
+                assert!(has(Spot::Hosted), "{width}px, {windows}: LEL tab");
+                assert!(has(Spot::NewWindow), "{width}px, {windows}: +");
+                let Some(chip) = spot_rect(&strip, Spot::Inbox) else {
+                    continue;
+                };
+                shown.push((width, windows, chip.w));
+                for &(r, k) in &strip.spots {
+                    let apart = r.x + r.w <= chip.x || chip.x + chip.w <= r.x;
+                    assert!(k == Spot::Inbox || apart, "{width}px: chip over {k:?}");
+                }
+            }
+        }
+        let widest = |w| shown.iter().find(|s| s.0 == w && s.1 == 1).map(|s| s.2);
+        let full = widest(1400).expect("roomy: the words");
+        let narrow = widest(760).expect("tighter: the count alone");
+        assert!(narrow < full);
+        assert_eq!(widest(700), None, "tightest: the chip goes first");
     }
 }
