@@ -1,0 +1,6 @@
+{"contract":"portfolio-agent-query-v2","schema_version":2,"snapshot":"cc","availability":"available_or_unknown","partial":false,
+ "items":[{"label":"Auth","capability_ids":["cap:auth"],"repositories":["repo:a/alpha","repo:a/beta"],
+  "provisions":[{"implementation_id":"impl:1","implementation_label":"Auth","repositories":["repo:a/alpha"],"status":"observed","basis":"observed","claim_id":"c1","evidence_ids":["ev:1"],"stale":false,"applicability":"current","selection":"candidate"},
+                {"implementation_id":"impl:2","implementation_label":"Auth","repositories":["repo:a/beta"],"status":"observed","basis":"observed","claim_id":"c2","evidence_ids":["ev:2"],"stale":false,"applicability":"current","selection":"candidate"}],
+  "verified_duplicate":false,"note":"Provisions share a documented label; behaviour has not been compared."}],
+ "next_cursor":null}
