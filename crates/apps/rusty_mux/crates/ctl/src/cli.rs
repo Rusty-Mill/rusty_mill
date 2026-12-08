@@ -84,6 +84,9 @@ pub enum Command {
     /// Holds one connection that owns the blocks it launches, driven by
     /// JSON lines on stdin (C46).
     Own,
+    /// Runs a command for each re-run request the server sends a
+    /// supervisor (card #1635, D641).
+    Supervise(Vec<String>),
     /// Tunnels loopback ports to the server's host (C81).
     Forward(Forward),
     /// Sends a file of this machine to the server's host (C82).
@@ -464,6 +467,8 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "bridge" => Err("bridge takes no arguments".into()),
         "own" if rest.is_empty() => Ok(Command::Own),
         "own" => Err("own takes no arguments".into()),
+        "supervise" if rest.is_empty() => Err("usage: supervise COMMAND [ARG]...".into()),
+        "supervise" => Ok(Command::Supervise(rest.to_vec())),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
         "endpoint" if rest.is_empty() => Ok(Command::Endpoint(None)),
@@ -1700,6 +1705,12 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
         "bridge",
         "Join stdin and stdout to the socket, for a client that runs\n\
          \x20                  `ssh HOST rusty-mux-ctl bridge`",
+    ),
+    (
+        "supervise",
+        "Run COMMAND for each re-run request the server sends: the\n\
+         \x20                  block, card and resume choice are in RUSTY_MUX_BLOCK,\n\
+         \x20                  RUSTY_MUX_CARD and RUSTY_MUX_RESUME; holds no keys",
     ),
     (
         "own",

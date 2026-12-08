@@ -649,6 +649,9 @@ pub(crate) struct State {
     /// The server's own account, set by [`State::serve_as`]: unrestricted
     /// on a server other principals share (D164).
     account: Option<Principal>,
+    /// The connection told of re-runs with no owner to ask, kept while it
+    /// qualifies so a later supervisor does not take over mid-run.
+    rerun_supervisor: Option<ClientId>,
     /// The account [`State::share_leases`] made this a shared server for,
     /// applied again to a mux restored from the store.
     shared: Option<Principal>,
@@ -741,6 +744,7 @@ impl State {
             saved_at: None,
             generation: 0,
             account: None,
+            rerun_supervisor: None,
             shared: None,
             shutdown: None,
             audit,
@@ -3626,21 +3630,34 @@ impl State {
     }
 
     /// The connection that supervises re-runs: one of the server's own
-    /// account that negotiated both re-run features. The lowest id, so two
-    /// supervisors are never both asked.
-    fn rerun_supervisor(&self) -> Option<ClientId> {
-        let account = self.account.as_ref()?;
-        let both = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
-        self.clients
-            .keys()
-            .filter(|c| self.has(**c, both))
-            .filter(|c| {
-                self.mux
-                    .client(**c)
-                    .is_some_and(|k| k.principal().id() == account.id())
+    /// account that negotiated both re-run features. The one chosen stays
+    /// chosen while it qualifies, so a supervisor that connects later never
+    /// takes over while the first still runs a command; when it goes, the
+    /// lowest id of those left takes its place.
+    fn rerun_supervisor(&mut self) -> Option<ClientId> {
+        let fit = |s: &Self, c: ClientId| {
+            let both = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
+            s.account.as_ref().is_some_and(|account| {
+                s.clients.contains_key(&c)
+                    && s.has(c, both)
+                    && s.mux
+                        .client(c)
+                        .is_some_and(|k| k.principal().id() == account.id())
             })
-            .min_by_key(|c| c.uuid())
-            .copied()
+        };
+        let kept = self.rerun_supervisor.filter(|c| fit(self, *c));
+        let chosen = kept.or_else(|| {
+            let mut fits: Vec<ClientId> = self
+                .clients
+                .keys()
+                .copied()
+                .filter(|c| fit(self, *c))
+                .collect();
+            fits.sort_by_key(|c| c.uuid());
+            fits.first().copied()
+        });
+        self.rerun_supervisor = chosen;
+        chosen
     }
 
     /// `archive-block` (C84): saves a block whose program is gone, then
@@ -6891,17 +6908,34 @@ mod regression {
             };
             let stranger = Principal::unix(1001, Some("other".into())).expect("valid");
             let (_other, _o) = connect(stranger, both);
-            assert_eq!(shared.borrow().rerun_supervisor(), None, "no account yet");
+            assert_eq!(
+                shared.borrow_mut().rerun_supervisor(),
+                None,
+                "no account yet"
+            );
             shared.borrow_mut().serve_as(test_owner());
-            assert_eq!(shared.borrow().rerun_supervisor(), None, "a stranger");
+            assert_eq!(shared.borrow_mut().rerun_supervisor(), None, "a stranger");
             let (half, _h) = connect(test_owner(), Features::RERUN_SUPERVISOR);
             assert_ne!(
-                shared.borrow().rerun_supervisor(),
+                shared.borrow_mut().rerun_supervisor(),
                 Some(half),
                 "one feature"
             );
             let (own, _w) = connect(test_owner(), both);
-            assert_eq!(shared.borrow().rerun_supervisor(), Some(own));
+            assert_eq!(shared.borrow_mut().rerun_supervisor(), Some(own));
+            // A later supervisor, whatever its id, does not take over.
+            let others: Vec<_> = (0..8).map(|_| connect(test_owner(), both)).collect();
+            assert_eq!(shared.borrow_mut().rerun_supervisor(), Some(own));
+            // When the chosen one goes, one of the rest takes its place.
+            shared.borrow_mut().clients.remove(&own);
+            let next = shared.borrow_mut().rerun_supervisor().expect("one left");
+            assert_ne!(next, own);
+            assert!(others.iter().any(|(id, _)| *id == next));
+            assert_eq!(
+                shared.borrow_mut().rerun_supervisor(),
+                Some(next),
+                "and stays"
+            );
         });
     }
 

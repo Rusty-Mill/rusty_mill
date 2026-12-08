@@ -76,6 +76,7 @@ mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
+mod supervise;
 mod sync;
 pub mod target;
 mod terminfo;
@@ -304,6 +305,10 @@ const BRIDGE_ONLY: &str =
 const OWN_ONLY: &str =
     "own runs only as the rusty-mux-ctl program: it takes over the process's stdin and stdout";
 
+/// Why [`run`] refuses `supervise`.
+const SUPERVISE_ONLY: &str =
+    "supervise runs only as the rusty-mux-ctl program: it runs until the server goes away";
+
 /// Runs a command line (without the program name) in `env`; output goes to
 /// `out`, diagnostics to `err`. `bridge` is refused: see [`run_process`].
 pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Exit {
@@ -321,6 +326,21 @@ pub fn run_process(args: &[String], env: &Env) -> Exit {
         Ok(invocation) if matches!(invocation.command, Command::Own) => {
             return match socket(&invocation, env, &Stop::default()) {
                 Ok(reached) => finish(own(&reached.socket), &reached.socket, &mut err),
+                Err((exit, reason)) => report(&mut err, exit, &reason),
+            };
+        }
+        Ok(
+            ref invocation @ Invocation {
+                command: Command::Supervise(ref program),
+                ..
+            },
+        ) => {
+            return match socket(invocation, env, &Stop::default()) {
+                Ok(reached) => finish(
+                    supervise::run(&reached.socket, program),
+                    &reached.socket,
+                    &mut err,
+                ),
                 Err((exit, reason)) => report(&mut err, exit, &reason),
             };
         }
@@ -585,6 +605,7 @@ fn run_with(
         // through `stop` and `out`.
         Command::Bridge => return report(err, Exit::Usage, BRIDGE_ONLY),
         Command::Own => return report(err, Exit::Usage, OWN_ONLY),
+        Command::Supervise(_) => return report(err, Exit::Usage, SUPERVISE_ONLY),
         Command::Layout(_)
         | Command::Calls(_)
         | Command::Events { .. }
@@ -948,6 +969,7 @@ fn execute(
         | Command::Watch { .. }
         | Command::Bridge
         | Command::Own
+        | Command::Supervise(_)
         | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
