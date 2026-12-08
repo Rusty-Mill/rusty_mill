@@ -1,15 +1,17 @@
 # Wheelhouse: Portfolio Intelligence tab (design note, #1707)
 
-Design only. The #1707 implementation hold stays: no code PR, server launch or live data
-until Nano lifts it explicitly (card #1707 acceptance 5). The plan approval is recorded in
-DECISIONS.md `pi-tab-plan` as reported, not as direct provenance.
+Design note, with slice 0 findings folded in (2026-12-08). The view model (slice 1) merged as
+#2215. Nano lifted the #1707 implementation hold himself on 2026-12-08 (his direct answer in a
+Claude Code session; remind-me mem_4d0da94aaaea4aeab82f572b063031e9), recorded in
+DECISIONS.md `pi-hold-lifted`. The plan approval is recorded in DECISIONS.md `pi-tab-plan`.
 Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
 Intelligence tab" (PT2 to PT7 open; PT1 decided). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
 
 Contracts below were read in `baileyrd/portfolio_intelligence` at `541a9148` (main,
 2026-12-07, after its #112 and #113): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`,
 `WORKBENCH.md`, `docs/UI-PROPOSAL.md` and `docs/handoff/DECISIONS.md` (D127 to D135). Source
-was read only: nothing was built, launched or run against live data. Re-check at slice 0;
+was read only: nothing was built, launched or run against live data. Slice 0 re-checked
+them at `51a2f4d` with PI's expert: no drift in `contracts/v2`, corrections below;
 PI has its own expert and decisions. (The first draft of this note read `4b9893e` and was
 out of date; this revision corrects it.)
 
@@ -122,8 +124,10 @@ PI's access model is part of the contract. The tab must respect it:
   only. Unset means the tab shows a setup state naming the missing key (PT6).
 - The data held in the tab is as sensitive as PI's most sensitive source (UI-PROPOSAL
   option A). It stays in memory, is never written to disk or logs, and is dropped when the
-  tab closes. The tab header shows the knowledge and effective times and the grant size PI
-  reports, so the access scope is visible on every view.
+  tab closes. The tab header shows the knowledge and effective times, so the access scope is
+  visible on every view. Slice 0: no CLI query reports the grant size (only the workbench
+  bundle does), so the tab says "scope not reported" and never counts the policy's sources
+  itself. Showing it needs a PI-side change, PI's call.
 
 ## Shape: port plus pure view model
 
@@ -138,7 +142,9 @@ takes the reply back. Here the call is a `portfolio-cli` invocation.
 - `View` (pure, no I/O): `Unconfigured | Loading | Empty | Failed(reason) | Ready { scope,
   lists, partial, truncated }`. A stale `Ready` always carries its `as_of`; `Failed` keeps
   the last good snapshot only as a labelled, dimmed one.
-- Exit 2 is `Ready` with `partial: true` and a Partial banner, not a failure. Exit 1 is
+- Exit 2 is `Ready` with `partial: true` and a Partial banner, not a failure. Only
+  `agent-query` exits 2: `registry-query` exits 0 or 1 and its reply has no `partial`
+  (slice 0). An empty read that is partial or truncated is `Ready`, never `Empty`. Exit 1 is
   `Failed` with PI's stderr line shown as text (no markup). A derived-file binding mismatch
   ("run development and derive again") is shown as that instruction.
 - Cursors are PI's opaque tokens, copied unchanged. A changed registry invalidates them:
@@ -194,6 +200,24 @@ a recommendation stays in PI or the board. The paused city view is out of scope.
 | 5 | Further PI views one reader at a time (resume, evidence, what-if, knowledge, proposals). A bundle adapter (B) only if PI approves a standalone JSON contract. | Slice 0 check per reader; PI approves its side |
 
 One card, one PR; docs and code never share a PR.
+
+## Slice 0 findings (2026-12-08, PI `51a2f4d`)
+
+Confirmed: `agent-query` v2 and `registry-query` are published, versioned read contracts
+(AGENT-QUERY.md, QUERIES.md; PI D21, D115, D116), so a subprocess call counts for acceptance 2.
+Corrections to this note's first draft:
+
+1. `registry-query` never exits 2 and has no `partial` field; only `agent-query` does.
+2. The grant size is in the workbench bundle only, not in either query.
+3. PI's `WORKBENCH.md` still says `workbench-serve` has no token, against PI D134/D135. It
+   does not affect approach A.
+4. Activity items cite `evidence` as entity ids, not records. `decision_required` is on
+   `recommend_consolidation` and activity items, not on `identify_duplicates`; the adapter sets
+   `Finding::hedged` from whichever hedge the item carries (`verified_duplicate: false`,
+   `advisory`, `decision_required`).
+5. `get_activity_candidates` needs the derived document; `mcp-serve` does not take one.
+
+Slice 1 landed as `wheelhouse::portfolio` (#2215).
 
 ## Out of scope
 
