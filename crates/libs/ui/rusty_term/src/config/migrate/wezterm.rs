@@ -7,6 +7,8 @@
 //! concatenation or variable, and any key assigned twice is listed and maps
 //! nothing.
 
+use std::collections::HashMap;
+
 use super::{ANSI, Mapped, colour, font_size, opacity, toml_string};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -339,17 +341,19 @@ pub(super) fn wezterm(text: &str) -> Mapped {
     let src: Vec<&str> = text.lines().collect();
     let at = |n: usize| src.get(n - 1).map_or("", |l| l.trim());
     let items = scan(text);
-    let twice = |key: &str| {
-        items
-            .iter()
-            .filter(|i| matches!(i, Item::Set(_, k, _) if k == key))
-            .count()
-            > 1
-    };
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for item in &items {
+        if let Item::Set(_, key, v) = item {
+            for t in targets(key, v) {
+                *count.entry(t).or_default() += 1;
+            }
+        }
+    }
+    let twice = |key: &str, v: &Val| targets(key, v).iter().any(|t| count[t] > 1);
     for item in &items {
         match item {
             Item::Skip(n, why) => out.skip(*n, at(*n), why),
-            Item::Set(n, key, _) if twice(key) => out.skip(
+            Item::Set(n, key, v) if twice(key, v) => out.skip(
                 *n,
                 at(*n),
                 "assigned more than once: no way to know which wins",
@@ -358,6 +362,34 @@ pub(super) fn wezterm(text: &str) -> Mapped {
         }
     }
     out
+}
+
+/// The `config.toml` settings an assignment would write, one per write: a
+/// setting named twice, in any form, shows up twice.
+fn targets(key: &str, v: &Val) -> Vec<String> {
+    let one = |t: &str| vec![t.to_owned()];
+    match (key, v) {
+        ("font_size", _) => one("font_size"),
+        ("window_background_opacity", _) => one("opacity"),
+        ("default_prog", _) => one("shell"),
+        ("colors.foreground", _) => one("foreground"),
+        ("colors.background", _) => one("background"),
+        ("colors.cursor_bg", _) => one("cursor"),
+        ("colors.ansi", _) => (0..8).map(|i| format!("color{i}")).collect(),
+        ("colors.brights", _) => (8..16).map(|i| format!("color{i}")).collect(),
+        ("colors", Val::Table(t)) => t
+            .iter()
+            .flat_map(|(name, _)| match name.as_deref() {
+                Some("foreground") => one("foreground"),
+                Some("background") => one("background"),
+                Some("cursor_bg") => one("cursor"),
+                Some("ansi") => (0..8).map(|i| format!("color{i}")).collect(),
+                Some("brights") => (8..16).map(|i| format!("color{i}")).collect(),
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn set(out: &mut Mapped, n: usize, line: &str, key: &str, v: &Val) {
@@ -494,5 +526,23 @@ config.font_size = [[14]]
         let m = wezterm("if x then\n  config.font_size = 20\nend\nconfig.font_size = 12\n");
         assert_eq!(got(&m), vec![("window", "font_size", "12".into())]);
         assert_eq!(m.unmapped.len(), 1);
+    }
+
+    #[test]
+    fn overlapping_targets_map_nothing_in_either_order() {
+        for lua in [
+            "config.colors.foreground = '#111111'\nconfig.colors = { foreground = '#222222' }\n",
+            "config.colors = { foreground = '#222222' }\nconfig.colors.foreground = '#111111'\n",
+            "config.colors = { foreground = '#222222', foreground = '#333333' }\n",
+            "config.colors = { ansi = { '#000000','#000000','#000000','#000000','#000000','#000000','#000000','#000000' } }\nconfig.colors.ansi = { '#111111','#111111','#111111','#111111','#111111','#111111','#111111','#111111' }\n",
+        ] {
+            let m = wezterm(lua);
+            assert!(m.edits.is_empty(), "{lua}: {:?}", got(&m));
+            assert!(!m.unmapped.is_empty(), "{lua}");
+        }
+        let m = wezterm(
+            "config.colors.foreground = '#111111'\nconfig.colors = { background = '#222222' }\n",
+        );
+        assert_eq!(m.edits.len(), 2, "{:?}", m.unmapped);
     }
 }
