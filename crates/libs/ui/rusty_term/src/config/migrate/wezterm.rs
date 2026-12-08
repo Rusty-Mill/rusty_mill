@@ -213,7 +213,7 @@ impl Parser {
                 self.i += 1;
                 Val::Bad
             }
-            Some(Tok::P(p)) if p == "{" => return self.table(),
+            Some(Tok::P(p)) if p == "{" => self.table(),
             Some(Tok::Id(k)) if k == "function" => {
                 self.i += 1;
                 self.skip_block(1, false);
@@ -252,6 +252,18 @@ impl Parser {
                 let name = self.id().map(str::to_owned);
                 self.i += 2;
                 items.push((name, self.value()));
+            } else if let (Some((Tok::P(o), _)), Some((Tok::Str(k), _)), Some((Tok::P(c), _))) = (
+                self.t.get(self.i),
+                self.t.get(self.i + 1),
+                self.t.get(self.i + 2),
+            ) && o == "["
+                && c == "]"
+                && matches!(self.t.get(self.i + 3), Some((Tok::P(e), _)) if e == "=")
+            {
+                // `['name'] = v` is the same entry as `name = v`.
+                let name = k.clone();
+                self.i += 4;
+                items.push((Some(name), self.value()));
             } else if self.is_p("[") {
                 self.skip_group();
                 if self.is_p("=") {
@@ -592,5 +604,20 @@ config.font_size = [[14]]
         let m = wezterm(&format!("config.colors = {{ ansi = {{ {row} }} }}\n"));
         assert!(m.edits.is_empty(), "{:?}", got(&m));
         assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn tables_followed_by_an_expression_and_bracketed_names_are_checked() {
+        for tail in ["and { '/bin/bash' }", "or { '/bin/bash' }", ".x", "[1]"] {
+            let m = wezterm(&format!("config.default_prog = {{ '/bin/zsh' }} {tail}\n"));
+            assert!(m.edits.is_empty(), "{tail}: {:?}", got(&m));
+        }
+        let m = wezterm("config.colors = { foreground = '#111111', ['foreground'] = '#222222' }\n");
+        assert!(m.edits.is_empty(), "{:?}", got(&m));
+        let m = wezterm("config.colors = { ['background'] = '#222222' }\n");
+        assert_eq!(
+            got(&m),
+            vec![("colors", "background", "\"#222222\"".into())]
+        );
     }
 }
