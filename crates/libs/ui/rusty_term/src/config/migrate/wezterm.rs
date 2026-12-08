@@ -349,10 +349,27 @@ pub(super) fn wezterm(text: &str) -> Mapped {
             }
         }
     }
+    // `config.colors = {..}` replaces the whole table: a subfield set before
+    // it, or a second whole assignment, is discarded in a way we do not track.
+    let at_key = |f: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        let sets = items.iter().enumerate();
+        sets.filter_map(|(i, it)| matches!(it, Item::Set(_, k, _) if f(k)).then_some(i))
+            .collect()
+    };
+    let whole = at_key(&|k| k == "colors");
+    let subs = at_key(&|k| k.starts_with("colors."));
+    let replaced = whole.len() > 1 || subs.iter().any(|s| whole.iter().any(|w| s < w));
     let twice = |key: &str, v: &Val| targets(key, v).iter().any(|t| count[t] > 1);
     for item in &items {
         match item {
             Item::Skip(n, why) => out.skip(*n, at(*n), why),
+            Item::Set(n, key, _) if replaced && (key == "colors" || key.starts_with("colors.")) => {
+                out.skip(
+                    *n,
+                    at(*n),
+                    "a whole `colors` table replaces earlier colour settings",
+                )
+            }
             Item::Set(n, key, v) if twice(key, v) => out.skip(
                 *n,
                 at(*n),
@@ -541,8 +558,26 @@ config.font_size = [[14]]
             assert!(!m.unmapped.is_empty(), "{lua}");
         }
         let m = wezterm(
-            "config.colors.foreground = '#111111'\nconfig.colors = { background = '#222222' }\n",
+            "config.colors = { background = '#222222' }\nconfig.colors.foreground = '#111111'\n",
         );
         assert_eq!(m.edits.len(), 2, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn a_whole_colors_table_replaces_earlier_subfields() {
+        let before = wezterm(
+            "config.colors.foreground = '#111111'\nconfig.colors = { background = '#222222' }\n",
+        );
+        assert!(before.edits.is_empty(), "{:?}", got(&before));
+        let nonliteral = wezterm("config.colors.foreground = '#111111'\nconfig.colors = make()\n");
+        assert!(nonliteral.edits.is_empty(), "{:?}", got(&nonliteral));
+        let twice = wezterm(
+            "config.colors = { foreground = '#111111' }\nconfig.colors = { background = '#222222' }\n",
+        );
+        assert!(twice.edits.is_empty(), "{:?}", got(&twice));
+        let after = wezterm(
+            "config.colors = { background = '#222222' }\nconfig.colors.foreground = '#111111'\n",
+        );
+        assert_eq!(after.edits.len(), 2, "{:?}", after.unmapped);
     }
 }
