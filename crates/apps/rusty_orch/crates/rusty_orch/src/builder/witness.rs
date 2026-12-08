@@ -381,6 +381,30 @@ fn post_one(bbp: &Path, dir: &Path, task: &str, claim: u64, f: &Finding) -> Resu
     }
 }
 
+/// What runs once a session is over and saved. Without a call-log directory
+/// or a token id nothing happens, and `revoke` is not called. Otherwise
+/// `revoke` runs first, so no finding is read or posted while the credential
+/// is still valid; then, only if teardown is confirmed (`torn_down`), the
+/// log is read and posted. An unconfirmed teardown reports nothing from the
+/// log, since a live session's log is not post-session evidence. Returns
+/// the notes for stderr; none of it changes how the session ended.
+pub fn after_session(
+    call_log: Option<&Path>,
+    jti: Option<&str>,
+    torn_down: bool,
+    revoke: impl FnOnce(),
+    to: &Target<'_>,
+) -> Vec<String> {
+    let (Some(dir), Some(jti)) = (call_log, jti) else {
+        return Vec::new();
+    };
+    revoke();
+    if !torn_down {
+        return vec!["witness: skipped, teardown was not confirmed".into()];
+    }
+    run(dir, jti, to)
+}
+
 /// Where the notes go.
 pub struct Target<'a> {
     pub bbp: &'a Path,

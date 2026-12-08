@@ -132,6 +132,7 @@ pub fn run(o: &Options) -> Result<String, String> {
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    ports.witness();
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -278,20 +279,28 @@ impl<'a> Live<'a> {
         Ok(token::slot(file.path()))
     }
 
-    /// Post the token's call-log witness on the claim (#1382 slice 5, D401).
-    /// Best effort: a failure is a line on stderr and never changes how the
-    /// session ends (D188). Nothing runs without `--call-log` or a token.
-    fn witness(&self) {
-        let (Some(dir), Some(jti)) = (&self.o.call_log, &self.jti) else {
-            return;
-        };
+    /// The witness (#1382 slice 5, D401, D402), once the session is over and
+    /// saved: the token is revoked first, then the log is read and reported
+    /// only if the cgroup is confirmed empty and the holder is gone. A
+    /// failure is a stderr line and never changes how the session ended
+    /// (D188). Nothing runs without `--call-log` or a token.
+    fn witness(&mut self) {
+        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
             task: &self.o.task,
             claim: self.session.claim.0,
         };
-        for note in witness::run(dir, jti, &to) {
+        let token = self.token.take();
+        let notes = witness::after_session(
+            self.o.call_log.as_deref(),
+            self.jti.as_deref(),
+            torn_down,
+            move || drop(token),
+            &to,
+        );
+        for note in notes {
             eprintln!("rusty_orch builder: {note}");
         }
     }
@@ -656,9 +665,7 @@ impl Ports for Live<'_> {
     }
 
     fn let_go(&mut self) -> Result<(), String> {
-        let gone = self.holder.take().map_or(Ok(()), let_go);
-        self.witness();
-        gone
+        self.holder.take().map_or(Ok(()), let_go)
     }
 
     /// Archives the builder block once the mux has seen its program exit,
