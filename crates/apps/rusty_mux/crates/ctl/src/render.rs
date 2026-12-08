@@ -475,6 +475,18 @@ fn describe(event: &Event) -> (&'static str, Vec<(&'static str, Field)>) {
                 ("selection", Field::Word(selection.name())),
             ],
         ),
+        E::PluginEvent {
+            block,
+            ref name,
+            ref value,
+        } => (
+            "plugin-event",
+            vec![
+                ("block", Id(block.uuid())),
+                ("name", Text(name.clone())),
+                ("value", Text(value.clone())),
+            ],
+        ),
         E::StatusRemoved { block, ref id } => (
             "status-removed",
             vec![("block", Id(block.uuid())), ("id", Text(id.clone()))],
@@ -748,6 +760,11 @@ mod tests {
             Event::StatusRemoved {
                 block,
                 id: "build".into(),
+            },
+            Event::PluginEvent {
+                block,
+                name: "changed".into(),
+                value: "7".into(),
             },
             Event::KeymapChanged {
                 hash: 0xab,

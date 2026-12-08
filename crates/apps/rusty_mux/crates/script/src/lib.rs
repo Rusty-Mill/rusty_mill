@@ -265,6 +265,7 @@ pub const EVENTS: &[(&str, &[&str])] = &[
     ),
     ("clipboard-written", &["block", "selection"]),
     ("status-removed", &["block", "id"]),
+    ("plugin-event", &["block", "name", "value"]),
     ("keymap-changed", &["hash", "count"]),
     ("config-reloaded", &[]),
     ("tailscale-status-changed", &["state", "node"]),

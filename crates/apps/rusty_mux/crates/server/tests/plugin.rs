@@ -73,6 +73,24 @@ fn callable_drawing(name: &str, drawn: &str) -> PathBuf {
     path
 }
 
+/// A plugin of type `x` that describes the event `changed` and raises it with
+/// the value `v` once its Welcome arrives, then raises `other`, which it did
+/// not describe.
+fn eventful(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("rusty-mux-plugin-{}-{name}", std::process::id()));
+    let body = "#!/bin/sh\n\
+         printf '\\000\\000\\000\\013\\001\\001\\000\\000\\000\\001x\\000\\000\\000\\000'\n\
+         printf '\\000\\000\\000\\031\\002\\000\\000\\000\\001x\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000\\007changed'\n\
+         head -c 10 >/dev/null\n\
+         head -c 6 >/dev/null\n\
+         printf '\\000\\000\\000\\021\\005\\000\\000\\000\\007changed\\000\\000\\000\\001v'\n\
+         printf '\\000\\000\\000\\017\\005\\000\\000\\000\\005other\\000\\000\\000\\001v'\n\
+         cat >/dev/null\n";
+    std::fs::write(&path, body).expect("write the plugin");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
 fn serving(exec: PathBuf) -> PathBuf {
     start_server_with(Config {
         plugins: Plugins::new(vec![PluginDef {
@@ -277,6 +295,45 @@ fn a_plugins_start_calls_and_end_are_audited_without_arguments() {
         !text.contains("hunter2"),
         "an argument reached the log: {text}"
     );
+}
+
+#[test]
+fn a_described_event_reaches_the_clients_that_asked_and_no_others() {
+    let socket = serving(eventful("events"));
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::EVENT_SEQ), None);
+    let mut old = Client::connect_with(
+        &socket,
+        Features::CHECKPOINT_V6
+            .union(Features::LAUNCH)
+            .union(Features::EVENT_SEQ),
+        None,
+    );
+    let block = plugin_block(&mut client);
+    // The plugin raises its events once it is typed to, so the client is
+    // attached to hear them.
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    client.input(block, b"q");
+    let said = |client: &Client| {
+        client
+            .events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                rusty_mux_core::Event::PluginEvent { name, value, .. } => {
+                    Some((name.clone(), value.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    while said(&client).is_empty() {
+        client.recv();
+    }
+    // `other` was not described, so it never left the server.
+    client.request(|req| Message::Sync { req });
+    assert_eq!(said(&client), vec![("changed".to_owned(), "v".to_owned())]);
+    old.request(|req| Message::Sync { req });
+    assert!(said(&old).is_empty(), "a client without the feature saw it");
 }
 
 #[test]

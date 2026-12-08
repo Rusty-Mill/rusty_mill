@@ -2976,6 +2976,7 @@ mod kind {
     pub const FLOATS_CHANGED: u64 = 36;
     pub const PORTS_CHANGED: u64 = 37;
     pub const KEYMAP_CHANGED: u64 = 38;
+    pub const PLUGIN_EVENT: u64 = 39;
 }
 
 fn put_event(out: &mut Out, event: &Event) {
@@ -3162,6 +3163,16 @@ fn put_event(out: &mut Out, event: &Event) {
                 .uuid(BLOCK, block.uuid())
                 .varint(SELECTION, selection_wire(selection));
         }
+        E::PluginEvent {
+            block,
+            ref name,
+            ref value,
+        } => {
+            out.varint(KIND, kind::PLUGIN_EVENT)
+                .uuid(BLOCK, block.uuid())
+                .bytes(NAME, name.as_bytes())
+                .bytes(BODY, value.as_bytes());
+        }
         E::StatusRemoved { block, ref id } => {
             out.varint(KIND, kind::STATUS_REMOVED)
                 .uuid(BLOCK, block.uuid())
@@ -3347,6 +3358,11 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
         kind::CLIPBOARD_WRITTEN => E::ClipboardWritten {
             block: block(f, BLOCK)?,
             selection: selection(f)?,
+        },
+        kind::PLUGIN_EVENT => E::PluginEvent {
+            block: block(f, BLOCK)?,
+            name: f.string(NAME)?,
+            value: f.string(BODY)?,
         },
         kind::STATUS_REMOVED => E::StatusRemoved {
             block: block(f, BLOCK)?,
