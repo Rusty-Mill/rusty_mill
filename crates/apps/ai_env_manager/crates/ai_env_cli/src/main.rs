@@ -18,8 +18,8 @@ fn main() -> ExitCode {
             return ExitCode::from(USAGE);
         }
     };
-    // Help needs no home folder.
-    let home = if cmd == Command::Help {
+    // Help and the manifest check need no home folder.
+    let home = if matches!(cmd, Command::Help | Command::Manifest(_)) {
         Some(PathBuf::new())
     } else {
         ai_env_app::home_dir()

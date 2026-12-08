@@ -77,6 +77,9 @@ pub struct Defaults {
     /// Start new blocks with DEC mode 2027 (grapheme clustering) set;
     /// `None` keeps the server's default, off.
     pub grapheme_clustering: Option<bool>,
+    /// Block plugins (C66): each type's name and the absolute path of the
+    /// program that serves it.
+    pub plugins: Vec<(String, String)>,
 }
 
 /// The config file: `$RUSTY_MUX_CONFIG`, else `rusty_mux/config.json` under

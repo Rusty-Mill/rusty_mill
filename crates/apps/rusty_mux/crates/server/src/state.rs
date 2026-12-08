@@ -24,6 +24,7 @@ use rusty_mux_proto::{
 };
 use rusty_mux_status::{Parts, Status};
 use rusty_term_core::{AnsiParser, Grid};
+use rusty_tokio::sync::mpsc::UnboundedReceiver;
 use rusty_tokio::sync::{Notify, oneshot};
 use rusty_tokio::task::JoinHandle;
 use rusty_uuid::Uuid;
@@ -41,6 +42,7 @@ use crate::keys;
 use crate::listing;
 use crate::outbox::Outbox;
 use crate::passed::{Fd, Passed};
+use crate::plugin::{self, Note};
 use crate::ports;
 use crate::process;
 use crate::pty::{self, Process, Pty};
@@ -77,6 +79,10 @@ const _: () = assert!(archive::MAX_TRANSCRIPT + 2048 + REPLY_FRAME <= REPLY_MAX)
 /// it tells a restore to drop the block (the archive is not loaded at a
 /// start, D339).
 pub(crate) const REPLAY_PROGRAM: &str = "rusty-mux:archive-replay";
+
+/// What a plugin block's [`Started::program`] starts with, followed by its
+/// type (C66): never run, so a restored block stays read-only.
+pub(crate) const PLUGIN_PROGRAM: &str = "rusty-mux:plugin:";
 
 /// Events kept for clients that reconnect.
 const HISTORY: usize = 4096;
@@ -127,6 +133,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::OWNERSHIP)
     .union(Features::INPUT_GATE)
     .union(Features::LEASE_REQUESTS)
+    .union(Features::RERUN_REQUESTS)
     .union(Features::SHUTDOWN)
     .union(Features::BACKGROUND_HISTORY)
     .union(Features::AGENT_LAUNCH)
@@ -147,6 +154,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::CLIENT_ACTIONS)
     .union(Features::KEYMAP)
     .union(Features::API_HISTORY)
+    .union(Features::CLOSE_WINDOW)
     .union(UNIX_ONLY);
 
 /// What a float edit needs: floating takes a block out of the layout, as a
@@ -337,6 +345,10 @@ struct BlockRt {
     /// The archive record it replays (C84 slice 2): it never had a program,
     /// is not archived again and is not kept across a restart.
     replay: Option<String>,
+    /// The plugin serving it, for a block of a plugin's type (C66): the
+    /// block has no PTY, so `live` stays `None`. Dropping it hangs the
+    /// plugin up.
+    plugin: Option<plugin::Running>,
     /// When the block was last used: output, input, a call, a resize or an
     /// attach. Idle time is counted from here (C22).
     active: Instant,
@@ -447,6 +459,7 @@ impl BlockRt {
             exit: None,
             reaping: false,
             replay: None,
+            plugin: None,
             active: Instant::now(),
             parked: None,
         }
@@ -940,9 +953,13 @@ impl State {
 
     /// What this server offers: [`OFFERED`], and `DATAGRAM` with `--udp`.
     fn offered(&self) -> Features {
-        match self.datagrams {
+        let offered = match self.datagrams {
             Some(_) => OFFERED.union(Features::DATAGRAM),
             None => OFFERED,
+        };
+        match self.config.plugins.is_empty() {
+            true => offered,
+            false => offered.union(Features::BLOCK_PLUGINS),
         }
     }
 
@@ -1552,6 +1569,16 @@ impl State {
                 self.require(client, Features::ACTIVE_WINDOW, "select-window")
                     .and_then(|()| done(self.mux.select_window(window))),
             ),
+            M::CloseWindow { req, window } => (
+                req,
+                self.require(client, Features::CLOSE_WINDOW, "close-window")
+                    .and_then(|()| {
+                        self.mux
+                            .authorize_close_window(client, window)
+                            .map_err(Refusal::from)
+                    })
+                    .and_then(|()| done(self.mux.close_window(window))),
+            ),
             M::ResizeSplit {
                 req,
                 block,
@@ -1714,10 +1741,7 @@ impl State {
             } if method == "terminal.rerun" => (
                 req,
                 self.require(client, Features::BLOCK_CALL.union(Features::HOLD), &method)
-                    .and_then(|()| match args.is_empty() {
-                        true => self.rerun(shared, client, block),
-                        false => Err(String::from("terminal.rerun takes no arguments").into()),
-                    }),
+                    .and_then(|()| self.rerun(shared, client, block, &args)),
             ),
             M::BlockCall {
                 req,
@@ -2399,6 +2423,28 @@ impl State {
         if launch.own {
             self.require(client, Features::OWNERSHIP, "an owned launch")?;
         }
+        if let Some(ty) = &launch.block_type {
+            self.require(
+                client,
+                Features::BLOCK_PLUGINS,
+                "a launch of a plugin's type",
+            )?;
+            if self.config.plugins.find(ty).is_none() {
+                return Err(format!("bad_launch(type): no plugin serves the type `{ty}`").into());
+            }
+            if launch.program.is_some()
+                || launch.cwd.is_some()
+                || launch.env.is_some()
+                || launch.fds > 0
+                || launch.workspace_of.is_some()
+                || launch.input == InputMode::OwnerOnly
+            {
+                return Err(
+                    "bad_launch(type): a plugin's block takes no program, cwd, environment,                      descriptors, workspace or owner-only input"
+                        .into(),
+                );
+            }
+        }
         if launch.hold {
             self.require(client, Features::HOLD, "a held launch")?;
         }
@@ -2474,6 +2520,15 @@ impl State {
             .rouse()
             .map_err(Refusal::from)?;
         let rt = &self.blocks[&block];
+        if let Some(plugin) = rt.plugin.as_ref().filter(|p| {
+            method
+                .strip_prefix(p.ty())
+                .is_some_and(|rest| rest.starts_with('.'))
+        }) {
+            let bare = method[plugin.ty().len() + 1..].to_owned();
+            let caller = plugin.caller();
+            return self.plugin_call(client, block, method, bare, caller, args);
+        }
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
             code: Some(Code::MethodNotFound),
@@ -3176,6 +3231,9 @@ impl State {
             .ok_or(rusty_mux_core::Error::UnknownWindow(window))?
             .session();
         self.check_block_limit(client, session)?;
+        if let Some(ty) = &launch.block_type {
+            return self.create_plugin_block(shared, client, window, size, launch, ty, beside);
+        }
         let config = launched(&self.config, launch)?;
         // The id is chosen first so the program starts knowing it.
         let block = BlockId::from_uuid(Uuid::new_v4());
@@ -3330,8 +3388,15 @@ impl State {
         shared: &Shared,
         client: ClientId,
         block: BlockId,
+        args: &[(String, Value)],
     ) -> Result<Outcome, Refusal> {
         const METHOD: &str = "terminal.rerun";
+        // `resume` (D332) is for an agent's block alone; see below.
+        let resume = match args {
+            [] => None,
+            [(name, Value::Flag(resume))] if name == "resume" => Some(*resume),
+            _ => return Err(format!("{METHOD} takes no arguments but resume").into()),
+        };
         if self.stopping {
             return Err(String::from("the server is stopping").into());
         }
@@ -3369,12 +3434,13 @@ impl State {
             return Err(format!("{METHOD}: the block's last run has not finished ending").into());
         }
         // Not on the launcher's word: what the launch passed is what decides.
+        // Its tokens are scoped and short-lived, so the program is never
+        // replayed: the owner is asked to run it again through its profile.
         if rt.custom || rt.agent.is_some() {
-            return Err(format!(
-                "{METHOD}: a block launched with its own environment, descriptors or \
-                 owner (an agent's, say) is re-run through its launcher"
-            )
-            .into());
+            return self.relay_rerun(client, block, resume.unwrap_or(false));
+        }
+        if resume.is_some() {
+            return Err(format!("{METHOD} takes no arguments").into());
         }
         let target = self
             .mux
@@ -3439,6 +3505,54 @@ impl State {
         Ok(Outcome::Done(None))
     }
 
+    /// Passes a re-run of an agent's block on to its owner (D338, card
+    /// #1635): one [`Message::RerunRequested`], to the owner only. Done
+    /// once the owner has been told, which starts nothing: the owner (the
+    /// orchestrator) checks, mints fresh credentials and launches a new
+    /// block. Refused while no owner can be told.
+    fn relay_rerun(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        resume: bool,
+    ) -> Result<Outcome, Refusal> {
+        const HOW: &str = "re-run: an agent's block is re-run by its orchestrator through the \
+                           agent's profile; start the run again from its card";
+        let owner = self
+            .mux
+            .block(block)
+            .and_then(|b| b.owner()?.client())
+            .filter(|o| self.has(*o, Features::RERUN_REQUESTS))
+            .ok_or_else(|| Refusal::from(HOW.to_string()))?;
+        // Gone (in its takeover grace) or too far behind: not told, so not Done.
+        if !self
+            .clients
+            .get(&owner)
+            .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT)
+        {
+            return Err(
+                format!("owner_unreachable: block {block}'s owner can't be asked now").into(),
+            );
+        }
+        let principal = self
+            .mux
+            .client(client)
+            .ok_or(Error::UnknownClient(client))?
+            .principal()
+            .clone();
+        self.send(
+            owner,
+            &Message::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+            },
+        );
+        self.flush();
+        Ok(Outcome::Done(None))
+    }
+
     /// `archive-block` (C84): saves a block whose program is gone, then
     /// closes it, for whoever may close it. The record is written first, so
     /// a failed write leaves the block as it was.
@@ -3472,7 +3586,7 @@ impl State {
             .rouse()
             .map_err(Refusal::from)?;
         let rt = &self.blocks[&block];
-        if rt.live.is_some() || rt.released || rt.reaping {
+        if rt.live.is_some() || rt.plugin.is_some() || rt.released || rt.reaping {
             return Err("archive-block: the block's program is still running".into());
         }
         if let Some(id) = &rt.replay {
@@ -3643,6 +3757,112 @@ impl State {
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
+    /// A block of the plugin type `ty` (C66): no PTY and no program of the
+    /// client's naming. The plugin the owner configured draws its screen, and
+    /// starts on a thread of its own, so a slow start never holds the server;
+    /// a failure to start ends the block with the reason on its screen. Saved
+    /// and restored read-only, like a block whose program ended.
+    #[allow(clippy::too_many_arguments)]
+    fn create_plugin_block(
+        &mut self,
+        shared: &Shared,
+        client: ClientId,
+        window: WindowId,
+        size: Size,
+        launch: &Launch,
+        ty: &str,
+        beside: Option<(BlockId, Side)>,
+    ) -> Result<Outcome, Refusal> {
+        let def = self
+            .config
+            .plugins
+            .find(ty)
+            .ok_or_else(|| format!("bad_launch(type): no plugin serves the type `{ty}`"))?
+            .clone();
+        let block = BlockId::from_uuid(Uuid::new_v4());
+        let (notes, inbox) = rusty_tokio::sync::mpsc::unbounded_channel();
+        let running = plugin::Running::start(&def, size.cols(), size.rows(), launch.own, notes)
+            .map_err(|e| format!("starting the plugin `{ty}`: {e}"))?;
+        match beside {
+            None => self.mux.add_block(block, window, size)?,
+            Some((target, side)) => self.mux.split_block(block, target, side, size)?,
+        }
+        if launch.own {
+            in_step("own", self.mux.own(client, block, launch.input));
+        }
+        let mut grid = crate::checkpoint::grid(size);
+        grid.set_scrollback_max(self.config.controls.scrollback_lines());
+        let (grid, parser) = fresh_screen(grid, self.config.grapheme_clustering);
+        let started = Started {
+            shell: false,
+            read_only: true,
+            program: format!("{PLUGIN_PROGRAM}{ty}"),
+            args: Vec::new(),
+            cwd: String::new(),
+            workspace: listing::Workspace::default(),
+        };
+        let mut rt = BlockRt::read_only(grid, parser, started);
+        rt.hold = launch.hold;
+        rt.custom = launch.own;
+        rt.agent = launch.agent.clone();
+        rt.plugin = Some(running);
+        self.adopt(block, rt);
+        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, inbox));
+        Ok(Outcome::Done(Some(block.uuid())))
+    }
+
+    /// `TYPE.verb` on a plugin's block (C66): the plugin's own catalog entry,
+    /// checked by the plugin's Describe, not by the static catalog. It acts
+    /// for the lease holder, like typing does, and runs off the server's
+    /// thread, because the plugin answers when it likes.
+    fn plugin_call(
+        &mut self,
+        client: ClientId,
+        block: BlockId,
+        full: &str,
+        bare: String,
+        caller: plugin::Caller,
+        args: Vec<(String, Value)>,
+    ) -> Result<Outcome, Refusal> {
+        self.require(
+            client,
+            Features::BLOCK_CALL.union(Features::BLOCK_PLUGINS),
+            full,
+        )?;
+        self.mux
+            .authorize_input(client, block)
+            .map_err(Refusal::from)?;
+        if caller.full() {
+            let max = plugin::MAX_OPEN_CALLS as u64;
+            let limit = crate::controls::Limit {
+                what: "plugin-calls",
+                max,
+            };
+            return Err(self.limited(client, limit));
+        }
+        let text = args
+            .into_iter()
+            .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Outcome::Blocking {
+            method: "plugin.call",
+            work: Box::new(move || caller.call(&bare, text)),
+        })
+    }
+
+    /// A plugin's block ended, by its own exit or a failure: a held block
+    /// stays, read-only, with its screen (C78); another is closed.
+    fn plugin_ended(&mut self, block: BlockId) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        if rt.plugin.take().is_none() {
+            return;
+        }
+        rt.unsaved = true;
+        self.exited(block, None);
+    }
+
     /// Where a block's program is, for `rusty-mux-ctl` run inside it.
     fn block_env(
         &self,
@@ -3678,6 +3898,10 @@ impl State {
             .get_mut(&block)
             .ok_or_else(|| format!("block {block} has no PTY"))?;
         rt.touch();
+        if let Some(plugin) = &rt.plugin {
+            plugin.input(data);
+            return Ok(Outcome::Done(None));
+        }
         let live = rt.live()?;
         let (pty, revoke) = (live.pty.clone(), live.revoke.clone());
         let report = self.reporting(client, block)?;
@@ -3946,6 +4170,9 @@ impl State {
             .ok_or_else(|| format!("block {block} has no PTY"))?;
         // Wake first: a failed wake must leave every geometry unchanged.
         rt.rouse()?;
+        if let Some(plugin) = &rt.plugin {
+            plugin.resize(size.cols(), size.rows());
+        }
         // A read-only block's grid resizes alone.
         if let Some(live) = &rt.live {
             live.pty
@@ -4652,6 +4879,19 @@ enum Outcome {
 /// What a [`Outcome::Blocking`] runs.
 type Blocking = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
+/// A call argument as the text a plugin takes: its values travel as text.
+fn plugin_arg(value: Value) -> Result<String, &'static str> {
+    Ok(match value {
+        Value::Text(t) => t,
+        Value::Id(id) => id.to_string(),
+        Value::Cells(n) => n.to_string(),
+        Value::Lines(n) => n.to_string(),
+        Value::Flag(b) => b.to_string(),
+        Value::Words(w) => w.join(" "),
+        Value::Bytes(_) => return Err("a plugin takes no byte arguments"),
+    })
+}
+
 /// The line count `param` holds, 0 when left out.
 fn lines(named: &[(&str, Value)], param: &str) -> u32 {
     named
@@ -4849,6 +5089,32 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
     shared.borrow_mut().exited(block, status);
 }
 
+/// Feeds a plugin's drawing to its block until it ends (C66).
+async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+    // A plugin draws on the same budget as a client types (C23): one that
+    // outruns it is ended, not slowed, since its notes queue without bound.
+    let controls = shared.borrow().config.controls;
+    let mut budget = crate::controls::Bucket::new(&controls, Instant::now());
+    while let Some(note) = notes.recv().await {
+        match note {
+            Note::Draw(bytes) if budget.take(&controls, Instant::now(), bytes.len()).is_err() => {
+                let line =
+                    "\r\n\x1b[31mplugin failed: it draws faster than the rate limit\x1b[0m\r\n";
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                break;
+            }
+            Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
+            Note::Exit => break,
+            Note::Failed(why) => {
+                let line = format!("\r\n\x1b[31mplugin failed: {why}\x1b[0m\r\n");
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                break;
+            }
+        }
+    }
+    shared.borrow_mut().plugin_ended(block);
+}
+
 /// Feeds one read's output to the block and writes the terminal's replies
 /// to queries back. Whether to go on reading: not at the end of the output
 /// or after an error.
@@ -4933,6 +5199,7 @@ mod regression {
                     git_bases: Default::default(),
                     park_after: None,
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -4967,6 +5234,7 @@ mod regression {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: clustering,
                 config_file: None,
             },
@@ -5339,6 +5607,7 @@ mod regression {
                 grapheme_clustering: false,
                 config_file: None,
                 controls: Default::default(),
+                plugins: Default::default(),
             };
             let first = State::shared(config(), None);
             first.borrow_mut().restore(&first);
@@ -6084,6 +6353,7 @@ mod regression {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: Some("/stalled.json".into()),
         };
@@ -6431,6 +6701,7 @@ mod regression {
                     git_bases: Default::default(),
                     park_after: None,
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },

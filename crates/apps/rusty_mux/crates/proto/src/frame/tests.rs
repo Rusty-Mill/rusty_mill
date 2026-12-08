@@ -335,6 +335,7 @@ fn every_message_round_trips() {
         Message::Zoom { req: 22, block },
         Message::Unzoom { req: 23, window },
         Message::SelectWindow { req: 24, window },
+        Message::CloseWindow { req: 37, window },
         Message::ReloadConfig { req: 25 },
         Message::ResizeSplit {
             req: 26,
@@ -515,6 +516,12 @@ fn every_message_round_trips() {
             block,
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+        },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: true,
         },
         Message::ClipboardRead {
             block,
@@ -1764,6 +1771,19 @@ fn a_launch_in_a_blocks_workspace_round_trips() {
         side: Side::Right,
         launch: Launch {
             workspace_of: Some(BlockId::from_uuid(Uuid::from_bytes([6; 16]))),
+            ..Launch::default()
+        },
+    });
+}
+
+#[test]
+fn a_launch_of_a_plugins_block_type_round_trips() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            block_type: Some("counter".into()),
             ..Launch::default()
         },
     });

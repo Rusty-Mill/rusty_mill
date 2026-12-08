@@ -16,6 +16,7 @@ name = "rusty-mux-server"
 path = "src/main.rs"
 
 [dependencies]
+rusty_mux_block = { workspace = true }
 rusty_mux_core = { workspace = true }
 rusty_mux_proto = { workspace = true, features = ["screen"] }
 # The config file's `server` section, parsed as ctl parses the rest.
@@ -45,9 +46,9 @@ uuid = { workspace = true }
 [features]
 # `rusty-mux-server --hub` (Linux): runs the mesh hub instead of a server.
 hub = ["dep:ts-hub"]
-# Grants pixel-free image attaches (`lazy_images`, C53 S2b). Off until part 2
-# (live filter, placement against stubs, eviction deletes) lands: without it a
-# Hello asking for them gets the full checkpoint it always got.
+# Grants pixel-free image attaches (`lazy_images`, C53 S2b). Off by default
+# until the server-wide image cap (C53 part 3a, PR #2190) is on main: without
+# it a Hello asking for them gets the full checkpoint it always got.
 lazy-images = []
 
 # Linux and Windows (ConPTY or rusty_conhost, over AF_UNIX); other targets

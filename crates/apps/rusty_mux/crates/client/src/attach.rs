@@ -129,6 +129,9 @@ pub struct Welcomed {
     pub takeover: Option<Takeover>,
     /// The server's version, if it sent one (C36).
     pub version: Option<String>,
+    /// The server granted pixel-free image checkpoints (C53 S2b): Kitty
+    /// pixels come by `terminal.blob-read`.
+    pub lazy_images: bool,
 }
 
 #[cfg(unix)]
@@ -459,12 +462,12 @@ pub fn take_over_with(
         .resumes
         .into_iter()
         .map(|(block, resume)| {
-            reach_with(&socket, block, Some(resume), pane, by, cancel).map_err(
-                |missed| match missed {
+            reach_with(&socket, block, Some(resume), pane, false, by, cancel).map_err(|missed| {
+                match missed {
                     Missed::Retry(why) | Missed::Broken(why, _) => Missed::Broken(why, me),
                     Missed::Dropped => Missed::Dropped,
-                },
-            )
+                }
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Back {
@@ -504,6 +507,8 @@ pub struct Opened {
     /// The client taken over, if this continues one.
     pub resumed: Option<Takeover>,
     pub features: Features,
+    /// The server granted pixel-free image checkpoints.
+    pub lazy_images: bool,
 }
 
 /// Connects to `socket` for `block`, taking `resume`'s client over if
@@ -515,16 +520,19 @@ pub fn reach(
     by: Instant,
     cancel: &AtomicBool,
 ) -> Result<Opened, Missed> {
-    reach_with(socket, block, resume, PANE, by, cancel)
+    reach_with(socket, block, resume, PANE, false, by, cancel)
 }
 
 /// [`reach`], saying Hello with `features`: a client taken over must ask
-/// for exactly the features it was made with.
+/// for exactly the features it was made with. `lazy_images` asks for
+/// checkpoints and output without Kitty pixels (C53 S2b); the Welcome says
+/// whether it was granted.
 pub fn reach_with(
     socket: &Path,
     block: BlockId,
     resume: Option<Takeover>,
     features: Features,
+    lazy_images: bool,
     by: Instant,
     cancel: &AtomicBool,
 ) -> Result<Opened, Missed> {
@@ -533,7 +541,7 @@ pub fn reach_with(
     let mut conn = Conn::new(clone(&stream).map_err(retry)?);
     let writer = Conn::new(clone(&stream).map_err(retry)?);
     conn.send(&Message::Hello {
-        lazy_images: false,
+        lazy_images,
         version: Some(rusty_mux_proto::VERSION.into()),
         features,
         resume: None,
@@ -555,6 +563,7 @@ pub fn reach_with(
         takeover: welcomed.takeover,
         resumed: resume,
         features: welcomed.features,
+        lazy_images: welcomed.lazy_images,
     })
 }
 
@@ -566,15 +575,23 @@ pub fn welcomed(message: Message) -> Result<Welcomed, String> {
             client,
             token,
             version,
+            lazy_images,
             ..
         } => Ok(Welcomed {
             features,
             client,
             takeover: token.map(|token| Takeover { client, token }),
             version,
+            lazy_images,
         }),
         other => Err(format!("expected Welcome, got {other:?}")),
     }
+}
+
+/// Decodes standard base64 (a blob-read page); `Err` on malformed input.
+pub fn decode_base64(text: &str) -> std::io::Result<Vec<u8>> {
+    rusty_base64::decode_standard(text)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e:?}")))
 }
 
 #[cfg(test)]

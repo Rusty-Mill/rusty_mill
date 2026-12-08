@@ -24,6 +24,7 @@ fn config(program: &str, args: &[&str]) -> Config {
         git_bases: Default::default(),
         park_after: None,
         controls: Default::default(),
+        plugins: Default::default(),
         grapheme_clustering: false,
         config_file: None,
     }

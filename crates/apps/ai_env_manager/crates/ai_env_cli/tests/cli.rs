@@ -504,3 +504,164 @@ fn the_editor_temp_folder_is_private_and_never_reused() {
     let dir = fs::read_to_string(&where_).unwrap();
     assert!(!Path::new(dir.trim()).exists(), "temp folder removed");
 }
+
+/// A Factory checkout with one lens and one domain, and a manifest beside it.
+fn factory(t: &Tmp, manifest: &str) -> (PathBuf, PathBuf) {
+    let f = t.0.join("factory");
+    fs::create_dir_all(f.join("knowledge")).unwrap();
+    fs::write(f.join("lens.json"), r#"{"lenses":[{"id":"architect"}]}"#).unwrap();
+    fs::write(
+        f.join("domains.json"),
+        r#"{"rust":{"knowledge":["knowledge/rust.md"]}}"#,
+    )
+    .unwrap();
+    fs::write(f.join("knowledge/rust.md"), "x".repeat(100)).unwrap();
+    let m = t.0.join("lel.manifest.json");
+    fs::write(&m, manifest).unwrap();
+    (f, m)
+}
+
+#[test]
+fn manifest_check_passes_a_good_manifest_against_factory() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, out, err) = run_full(&l, &t.home());
+    assert!(matches!(r, Ok(Outcome::Done)), "{err}");
+    assert!(
+        out.contains("valid (against Factory)") && err.is_empty(),
+        "{out}{err}"
+    );
+}
+
+#[test]
+fn manifest_check_names_the_unknown_domain_and_exits_invalid() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["gpu"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, out, err) = run_full(&l, &t.home());
+    assert!(matches!(r, Ok(Outcome::Refused)));
+    assert!(
+        out.is_empty() && err.contains("\"gpu\" not in domains.json"),
+        "{err}"
+    );
+}
+
+#[test]
+fn manifest_check_without_factory_checks_shape_only_and_reports_bad_json() {
+    let t = Tmp::new();
+    let (_, m) = factory(&t, r#"{"version":1,"lenses":[{"id":"x","domains":["y"]}]}"#);
+    let (r, out, _) = run_full(&format!("manifest check {}", m.display()), &t.home());
+    assert!(matches!(r, Ok(Outcome::Done)) && out.contains("shape and budget only"));
+    fs::write(&m, "{").unwrap();
+    let (r, _, err) = run_full(&format!("manifest check {}", m.display()), &t.home());
+    assert!(
+        matches!(r, Ok(Outcome::Refused)) && err.contains("not JSON"),
+        "{err}"
+    );
+    let (r, _, _) = run_full("manifest check /nonexistent/m.json", &t.home());
+    assert!(r.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_check_refuses_a_symlinked_catalog_file_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let real = t.0.join("elsewhere.md");
+    fs::write(&real, "x").unwrap();
+    fs::remove_file(f.join("knowledge/rust.md")).unwrap();
+    std::os::unix::fs::symlink(&real, f.join("knowledge/rust.md")).unwrap();
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    let (r, _, err) = run_full(&l, &t.home());
+    assert!(r.is_err(), "{err}");
+}
+
+/// Fully composed bytes decide the budget: the raw files are small, but the
+/// headings, paths and `DOMAIN.md` cross the limit. The factory has one
+/// 100-byte knowledge file `knowledge/rust.md` (path 17).
+/// Knowledge: 13 + (17 + 4 + 100 + 1) = 135. With a 50-byte DOMAIN.md: 11 + 51 = 62.
+/// Plus one lead byte: 136 without the pack, 198 with it.
+#[test]
+fn manifest_check_counts_headings_and_the_domain_pack() {
+    let t = Tmp::new();
+    let check = |prompt: usize, pack: bool| {
+        let (f, m) = factory(
+            &t,
+            &format!(
+                r#"{{"version":1,"budget":{{"prompt_bytes":{prompt},"file_bytes":100}},"lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+            ),
+        );
+        let dp = t.0.join("DOMAIN.md");
+        let _ = fs::remove_file(&dp);
+        if pack {
+            fs::write(&dp, "d".repeat(50)).unwrap();
+        }
+        let l = format!("manifest check --factory {} {}", f.display(), m.display());
+        matches!(run_full(&l, &t.home()).0, Ok(Outcome::Done))
+    };
+    assert!(check(136, false) && !check(135, false));
+    assert!(check(198, true) && !check(197, true));
+}
+
+#[test]
+fn manifest_check_refuses_a_domain_pack_that_is_not_a_regular_file_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    fs::create_dir(t.0.join("DOMAIN.md")).unwrap();
+    assert!(run_full(&l, &t.home()).0.is_err(), "a directory");
+    #[cfg(unix)]
+    {
+        fs::remove_dir(t.0.join("DOMAIN.md")).unwrap();
+        fs::write(t.0.join("real.md"), "x").unwrap();
+        std::os::unix::fs::symlink(t.0.join("real.md"), t.0.join("DOMAIN.md")).unwrap();
+        assert!(run_full(&l, &t.home()).0.is_err(), "a symlink");
+    }
+}
+
+#[test]
+fn manifest_check_refuses_undecodable_text_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    fs::write(t.0.join("DOMAIN.md"), [0xff, 0xfe]).unwrap();
+    assert!(run_full(&l, &t.home()).0.is_err(), "DOMAIN.md");
+    fs::remove_file(t.0.join("DOMAIN.md")).unwrap();
+    fs::write(f.join("knowledge/rust.md"), [0xff; 10]).unwrap();
+    assert!(
+        run_full(&l, &t.home()).0.is_err()
+            || !matches!(run_full(&l, &t.home()).0, Ok(Outcome::Done)),
+        "knowledge"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_check_refuses_a_symlinked_domain_map() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let real = t.0.join("map.json");
+    fs::rename(f.join("domains.json"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, f.join("domains.json")).unwrap();
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    assert!(run_full(&l, &t.home()).0.is_err());
+}

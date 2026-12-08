@@ -156,7 +156,56 @@ pub fn attach_with(
     block: Option<BlockId>,
     start: Start,
 ) -> Result<Attached, String> {
-    let start_cwd = start.first.cwd.clone();
+    let hub = Arc::new(OnceLock::new());
+    let at = At {
+        base: 0,
+        far: None,
+        keep: None,
+        hub: Arc::clone(&hub),
+    };
+    let attached = attach_at(socket, block, &start, at)?;
+    *lock(&attached.source.0.start) = start.clone();
+    if let Some(Hosts {
+        names,
+        dial,
+        current,
+    }) = start.hosts.filter(|h| !h.names.is_empty())
+    {
+        // Told through the window once it follows; before that, nowhere.
+        let told = Arc::downgrade(&attached.source.0);
+        let made = Hub::new(names, current, dial, hub::PATIENCE, move |groups| {
+            let Some(cell) = told.upgrade() else {
+                return false;
+            };
+            let remote = lock(&cell.current().remote).clone();
+            remote.is_none_or(|remote| remote.hosts(groups))
+        });
+        let _ = hub.set(made);
+    }
+    Ok(attached)
+}
+
+/// Where an attach goes: past the keys already given out, to this host
+/// (`None` for the machine the window started on), keeping the way to it
+/// alive, and listing the hub's hosts.
+struct At {
+    base: u64,
+    far: Option<String>,
+    keep: Option<Box<dyn std::any::Any + Send>>,
+    hub: Arc<OnceLock<Hub>>,
+}
+
+fn attach_at(
+    socket: &Path,
+    block: Option<BlockId>,
+    start: &Start,
+    at: At,
+) -> Result<Attached, String> {
+    let start = start.clone();
+    let start_cwd = match at.far {
+        Some(_) => None,
+        None => start.first.cwd.clone(),
+    };
     let host = host_id(socket);
     // Pinned: this and every later connection of the client go to one place.
     let socket = host.as_deref().map_or(socket, Path::new);
@@ -183,7 +232,8 @@ pub fn attach_with(
     };
     let entries = req.call(|req| Message::List { req })?;
     let follows_active = welcomed.features.contains(Features::ACTIVE_WINDOW);
-    let mut model = Model::from_list(&entries, block, local_host(), follows_active)?;
+    let label = at.far.clone().unwrap_or_else(local_host);
+    let mut model = Model::from_list(&entries, block, label, follows_active)?;
     model.set_me(welcomed.client);
     model.set_knows_agents(welcomed.features.contains(Features::AGENT_META));
     let calls_blocks = welcomed.features.contains(Features::BLOCK_CALL);
@@ -208,29 +258,21 @@ pub fn attach_with(
             .features
             .contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)),
         archive_asks: Mutex::new(HashMap::new()),
+        pair: rusty_mux_client::pair::Settings::from_env(|name| std::env::var(name).ok()).ok(),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
-        shown: Mutex::new(Shown::default()),
+        shown: Mutex::new(Shown::at(at.base)),
         asks: Mutex::new(asks),
         cwd: start_cwd,
         folders: Mutex::new(HashMap::new()),
         shell: start.shell,
         remote: Mutex::new(None),
         workspace: Mutex::new(None),
-        hub: OnceLock::new(),
+        hub: at.hub,
+        far: at.far.is_some(),
+        dead: AtomicBool::new(false),
+        _keep: Mutex::new(at.keep),
     });
-    if let Some(Hosts { names, dial }) = start.hosts.filter(|h| !h.names.is_empty()) {
-        // Told through the window once it follows; before that, nowhere.
-        let told = Arc::downgrade(&state);
-        let hub = Hub::new(names, dial, hub::PATIENCE, move |groups| {
-            let Some(state) = told.upgrade() else {
-                return false;
-            };
-            let remote = lock(&state.remote).clone();
-            remote.is_none_or(|remote| remote.hosts(groups))
-        });
-        let _ = state.hub.set(hub);
-    }
     let (first, focus) = {
         let mut shown = state.shown();
         let first = tree(&layout, &mut shown.keys);
@@ -256,7 +298,11 @@ pub fn attach_with(
     Ok(Attached {
         block,
         focus,
-        source: MuxSource(state),
+        source: MuxSource(Arc::new(Cell {
+            cur: Mutex::new(state),
+            start: Mutex::new(Start::default()),
+            latest: AtomicU64::new(0),
+        })),
         first,
         events,
     })
@@ -335,6 +381,8 @@ struct State {
     archives: bool,
     /// Who waits for an archive listing or replay, by request number.
     archive_asks: Mutex<HashMap<u64, ListDone>>,
+    /// Where ctl makes pairing tokens, when `RUSTY_MUX_PAIR_*` says (C57).
+    pair: Option<rusty_mux_client::pair::Settings>,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -354,11 +402,16 @@ struct State {
     /// The open explorer tree and its block's key (gui-design D99).
     workspace: Mutex<Option<(u64, Arc<Workspace>)>>,
     /// The other hosts the switcher lists (C58).
-    hub: OnceLock<Hub>,
+    hub: Arc<OnceLock<Hub>>,
+    /// The server is on another host: its folders are not this machine's.
+    far: bool,
+    /// The window has been pointed elsewhere: this state's events end.
+    dead: AtomicBool,
+    /// What keeps the way to the host open (an ssh forward, a TLS relay).
+    _keep: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
 
 /// The blocks shown and which has the focus.
-#[derive(Default)]
 struct Shown {
     keys: Keys,
     /// The strip's tab keys for the session's windows.
@@ -386,6 +439,22 @@ fn anchor(tiled: &[BlockId], focused: Option<BlockId>) -> Option<BlockId> {
         .or_else(|| tiled.first().copied())
 }
 
+impl Shown {
+    /// Nothing shown yet, every key from `base` on.
+    fn at(base: u64) -> Self {
+        Self {
+            keys: Keys::from(base),
+            windows: Keys::from(base),
+            sessions: Keys::from(base),
+            peers: Keys::from(base),
+            blocks: HashMap::new(),
+            focus: None,
+            window: None,
+            tiled: Vec::new(),
+        }
+    }
+}
+
 impl State {
     fn shown(&self) -> MutexGuard<'_, Shown> {
         lock(&self.shown)
@@ -395,9 +464,10 @@ impl State {
     /// `block`'s folder when it is known and is one here (the server
     /// refuses any other), else in the start folder.
     fn launch(&self, block: Option<BlockId>) -> Launch {
+        // Another host's folders can't be checked here; its server picks.
         let folder = block
             .and_then(|b| lock(&self.folders).get(&b).cloned())
-            .filter(|dir| Path::new(dir).is_dir());
+            .filter(|dir| self.far || Path::new(dir).is_dir());
         Launch {
             program: self.shell.clone(),
             cwd: folder.or_else(|| self.cwd.clone()),
@@ -540,13 +610,67 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The server window's blocks, opened on demand by the GUI window.
-pub struct MuxSource(Arc<State>);
+pub struct MuxSource(Arc<Cell>);
+
+/// The state the window's source runs on, swapped when the user picks a
+/// session of another host (C58, gui-design D102).
+struct Cell {
+    cur: Mutex<Arc<State>>,
+    /// What new blocks run, for the state made on another host.
+    start: Mutex<Start>,
+    /// The newest pick of a session of another host; an older one that
+    /// finishes later is dropped.
+    latest: AtomicU64,
+}
+
+impl Cell {
+    fn current(&self) -> Arc<State> {
+        Arc::clone(&lock(&self.cur))
+    }
+}
+
+/// Reaches host `name` and attaches to its `block` for pick `serial`: the
+/// state the window moves to, or `None` once a newer pick has begun.
+fn reattach(
+    cell: &Cell,
+    dial: &dyn hub::Dial,
+    name: &str,
+    block: BlockId,
+    serial: u64,
+) -> Result<Option<Attached>, String> {
+    let stop = rusty_mux_client::stop::Stop::after(hub::PATIENCE);
+    let Ok(reached) = dial.reach(name, &stop) else {
+        return Err(format!(
+            "Check the network and that rusty_mux is running on {name}."
+        ));
+    };
+    // A newer pick finished or began meanwhile: this one is stale.
+    if cell.latest.load(Ordering::SeqCst) != serial {
+        return Ok(None);
+    }
+    let start = lock(&cell.start).clone();
+    let home = start.hosts.as_ref().and_then(|h| h.current.clone());
+    let far = home.as_deref() != Some(name);
+    let at = At {
+        base: serial << 32,
+        far: far.then(|| name.to_owned()),
+        keep: Some(reached.keep),
+        hub: Arc::clone(&cell.current().hub),
+    };
+    let attached = attach_at(&reached.socket, Some(block), &start, at)?;
+    Ok((cell.latest.load(Ordering::SeqCst) == serial).then_some(attached))
+}
 
 impl MuxSource {
+    /// The state in use now.
+    fn s(&self) -> Arc<State> {
+        self.0.current()
+    }
+
     /// Opens the explorer tree on pane `key`'s block, replacing any other;
     /// `peek` reads it for listing only, a card peer (gui-design D109).
     fn open_workspace(&self, key: u64, peek: bool) {
-        let (Some(block), Some(remote)) = (self.pane(key), lock(&self.0.remote).clone()) else {
+        let (Some(block), Some(remote)) = (self.pane(key), lock(&self.s().remote).clone()) else {
             return;
         };
         self.close_workspace();
@@ -575,12 +699,12 @@ impl MuxSource {
                 (ws, hook)
             },
         );
-        *lock(&self.0.workspace) = Some((key, ws));
+        *lock(&self.s().workspace) = Some((key, ws));
     }
 
     /// Ends the open explorer tree, if any: its replies show nothing more.
     fn close_workspace(&self) {
-        if let Some((key, ws)) = lock(&self.0.workspace).take() {
+        if let Some((key, ws)) = lock(&self.s().workspace).take() {
             ws.close();
             if let Some(block) = self.pane(key) {
                 block.holding.detach();
@@ -590,7 +714,7 @@ impl MuxSource {
 
     /// Pane `key`'s block connection, while the window has it open.
     fn pane(&self, key: u64) -> Option<Arc<Block>> {
-        self.0
+        self.s()
             .shown()
             .blocks
             .get(&key)
@@ -601,14 +725,14 @@ impl MuxSource {
     /// gui-design D91): the window follows the `FloatsChanged` it causes. A
     /// place the server refuses is told back, so the float snaps to where it is.
     fn float(&self, key: u64, act: Act) {
-        let block = self.0.shown().keys.id(key);
-        let (true, Some(block)) = (self.0.edits_floats(), block) else {
-            return self.0.floats_told_again(&act);
+        let block = self.s().shown().keys.id(key);
+        let (true, Some(block)) = (self.s().edits_floats(), block) else {
+            return self.s().floats_told_again(&act);
         };
         match act {
             Act::Float(_) => {
                 if let Some(at) = floats::first() {
-                    self.0.send(|req| Message::PlaceFloat { req, block, at });
+                    self.s().send(|req| Message::PlaceFloat { req, block, at });
                 }
             }
             Act::Place { at, .. } => {
@@ -616,16 +740,16 @@ impl MuxSource {
                     // Told before it is sent: a refusal can come back before
                     // `send` does, and one not found here would be lost.
                     Some(at) => {
-                        self.0.send(|req| {
-                            lock(&self.0.edits).insert(req);
+                        self.s().send(|req| {
+                            lock(&self.s().edits).insert(req);
                             Message::PlaceFloat { req, block, at }
                         });
                     }
-                    None => self.0.floats_told_again(&act),
+                    None => self.s().floats_told_again(&act),
                 }
             }
             Act::Stack { top, .. } => {
-                self.0.send(|req| Message::StackFloat { req, block, top });
+                self.s().send(|req| Message::StackFloat { req, block, top });
             }
             _ => {}
         }
@@ -635,7 +759,7 @@ impl MuxSource {
     /// (gui-design D64, handoff D153).
     fn take(&self, key: u64, act: Act) {
         let block = self
-            .0
+            .s()
             .shown()
             .blocks
             .get(&key)
@@ -659,14 +783,15 @@ impl Source for MuxSource {
 
     fn open(&self, key: u64, cols: u16, rows: u16) -> std::io::Result<PaneIo> {
         let block = self
-            .0
+            .s()
             .shown()
             .keys
             .id(key)
             .ok_or_else(|| std::io::Error::other(format!("no block has key {key}")))?;
         let (pane, feed) =
-            Block::open(&self.0.socket, block, (cols, rows)).map_err(std::io::Error::other)?;
-        let mut shown = self.0.shown();
+            Block::open(&self.s().socket, block, (cols, rows)).map_err(std::io::Error::other)?;
+        let st = self.s();
+        let mut shown = st.shown();
         shown.blocks.retain(|_, b| b.strong_count() > 0);
         shown.blocks.insert(key, Arc::downgrade(&pane.0));
         pane.0.want_lease(shown.focus == Some(key));
@@ -676,8 +801,8 @@ impl Source for MuxSource {
         // window's: its headers are read again once everything sent so far is
         // answered.
         // Recorded before it is sent: the answer can come back first.
-        self.0.send(|req| {
-            lock(&self.0.opened).insert(req);
+        self.s().send(|req| {
+            lock(&self.s().opened).insert(req);
             Message::Sync { req }
         });
         Ok(PaneIo {
@@ -690,7 +815,7 @@ impl Source for MuxSource {
     }
 
     fn floating(&self) -> bool {
-        self.0.floats
+        self.s().floats
     }
 
     fn lists(&self, key: u64) -> bool {
@@ -705,11 +830,44 @@ impl Source for MuxSource {
     }
 
     fn archives(&self) -> bool {
-        self.0.archives
+        self.s().archives
+    }
+
+    fn pairs(&self) -> bool {
+        self.s().pair.is_some()
+    }
+
+    fn pair_consent(&self, principal: &str) -> Result<String, String> {
+        use rusty_mux_client::pair::{consent, principal_ok};
+        match principal_ok(principal) {
+            true => Ok(consent(principal)),
+            false => Err("use ts:LOGIN or ts-node:NAME, with no spaces".into()),
+        }
+    }
+
+    /// Runs ctl on its own thread, since it waits on the pairing file (or
+    /// on ssh); the token is in the answer only and is never logged.
+    fn pair(&self, principal: String, done: ListDone) {
+        let Some(settings) = self.s().pair.clone() else {
+            return done(Err("pairing is not set up: set RUSTY_MUX_PAIR_FILE".into()));
+        };
+        let slot = Arc::new(Mutex::new(Some(done)));
+        let worker = Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("rusty-mux-pair".into())
+            .spawn(move || {
+                let made = settings.mint(&principal).map(|lines| lines.join("\n"));
+                if let Some(done) = lock(&worker).take() {
+                    done(made);
+                }
+            });
+        if let (Err(e), Some(done)) = (spawned, lock(&slot).take()) {
+            done(Err(format!("pair: {e}")));
+        }
     }
 
     fn archive_list(&self, done: ListDone) {
-        self.0.archive_ask(
+        self.s().archive_ask(
             |req| {
                 Some(Message::ArchiveList {
                     req,
@@ -724,9 +882,9 @@ impl Source for MuxSource {
     /// Opens the replay in the window shown, at the first block's size;
     /// the server sizes it to its tile once the window lays it out.
     fn archive_replay(&self, id: String, done: ListDone) {
-        let window = self.0.shown().window;
+        let window = self.s().shown().window;
         let size = Size::new(FIRST_SIZE.0, FIRST_SIZE.1).ok();
-        self.0.archive_ask(
+        self.s().archive_ask(
             |req| {
                 Some(Message::ArchiveReplay {
                     req,
@@ -753,7 +911,7 @@ impl Source for MuxSource {
             Explored::Peek => self.open_workspace(key, true),
             Explored::Close => self.close_workspace(),
             Explored::Do(intent) => {
-                let open = lock(&self.0.workspace).clone();
+                let open = lock(&self.s().workspace).clone();
                 if let Some((_, ws)) = open.filter(|(k, _)| *k == key) {
                     ws.intent(intent);
                 }
@@ -771,7 +929,7 @@ impl Source for MuxSource {
     /// forward trust belongs to.
     fn host_id(&self, key: u64) -> Option<String> {
         self.pane(key)?;
-        self.0.host.clone()
+        self.s().host.clone()
     }
 
     fn uploads(&self, key: u64) -> bool {
@@ -850,19 +1008,19 @@ impl Source for MuxSource {
     }
 
     fn focus(&self, key: u64) {
-        let block = self.0.shown().keys.id(key);
+        let block = self.s().shown().keys.id(key);
         if let Some(block) = block {
-            self.0.tell_focus(block);
-            self.0.focus(key);
+            self.s().tell_focus(block);
+            self.s().focus(key);
         }
     }
 
     /// Makes window `key` the session's active one; the window follows
     /// when the server says so, as it does for another client's pick.
     fn select(&self, key: u64) {
-        let window = self.0.shown().windows.id(key);
-        if let (Some(window), true) = (window, self.0.selects) {
-            self.0.send(|req| Message::SelectWindow { req, window });
+        let window = self.s().shown().windows.id(key);
+        if let (Some(window), true) = (window, self.s().selects) {
+            self.s().send(|req| Message::SelectWindow { req, window });
         }
     }
 
@@ -876,7 +1034,8 @@ impl Source for MuxSource {
             return self.float(key, act);
         }
         let (block, window, focused, tiled) = {
-            let shown = self.0.shown();
+            let st = self.s();
+            let shown = st.shown();
             let key = match act {
                 Act::Split { key, .. } | Act::Zoom(key) | Act::Close(key) | Act::Reattach(key) => {
                     Some(key)
@@ -897,7 +1056,7 @@ impl Source for MuxSource {
                 shown.tiled.clone(),
             )
         };
-        self.0.try_send(|req| match act {
+        self.s().try_send(|req| match act {
             Act::Split { dir, .. } => block.map(|block| Message::Split {
                 req,
                 block,
@@ -905,7 +1064,7 @@ impl Source for MuxSource {
                     Dir::Vertical => Side::Right,
                     Dir::Horizontal => Side::Down,
                 },
-                launch: self.0.launch(Some(block)),
+                launch: self.s().launch(Some(block)),
             }),
             Act::Zoom(_) => block.map(|block| Message::Zoom { req, block }),
             Act::Close(_) => block.map(|block| Message::CloseBlock { req, block }),
@@ -931,40 +1090,90 @@ impl Source for MuxSource {
     /// window at it, woken by the answer to a List sent here. No
     /// `SelectWindow`: the pick changes only what this client shows.
     fn switch(&self, key: u64) {
-        let Some(session) = self.0.shown().sessions.id(key) else {
+        let Some(session) = self.s().shown().sessions.id(key) else {
             return;
         };
-        *lock(&self.0.switch) = Some(session);
-        self.0.send(|req| Message::List { req });
+        *lock(&self.s().switch) = Some(session);
+        self.s().send(|req| Message::List { req });
+    }
+
+    fn switch_on(&self, host: u64, key: u64) {
+        let now = self.s();
+        let Some(hub) = now.hub.get() else {
+            return;
+        };
+        let Some((name, listed)) = hub.pick(host, key) else {
+            return;
+        };
+        let Some(block) = listed.block else {
+            return;
+        };
+        let (cell, dial) = (Arc::clone(&self.0), hub.dial());
+        let serial = cell.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        // Off the window's loop, and bounded here: resolving a host may
+        // block where no deadline reaches (the TLS relay).
+        std::thread::spawn(move || {
+            let shown = format!("{} on {name}", listed.name);
+            let told = |why: String| {
+                let remote = lock(&cell.current().remote).clone();
+                if let Some(remote) = remote {
+                    remote.notice(Some(Notice {
+                        title: format!("Can't show {shown}"),
+                        detail: why,
+                    }));
+                }
+            };
+            let attached = match reattach(&cell, dial.as_ref(), &name, block, serial) {
+                Ok(Some(attached)) => attached,
+                Ok(None) => return,
+                Err(why) => return told(why),
+            };
+            let old = cell.current();
+            let Some(remote) = lock(&old.remote).clone() else {
+                return;
+            };
+            let new = attached.source.0.current();
+            // The old state's events end; the window takes the new one's.
+            old.dead.store(true, Ordering::Release);
+            let _ = lock(&old.control).get_ref().shutdown(Shutdown::Both);
+            *lock(&cell.cur) = new;
+            if let Some(hub) = old.hub.get() {
+                hub.show(Some(name));
+            }
+            remote.layout(Some(attached.first), Vec::new());
+            remote.focus(attached.focus);
+            attached.events.follow(remote);
+        });
     }
 
     fn switcher(&self, open: bool) {
-        if let Some(hub) = self.0.hub.get() {
+        if let Some(hub) = self.s().hub.get() {
             hub.switcher(open);
         }
     }
 
     fn retry_host(&self, host: u64) {
-        if let Some(hub) = self.0.hub.get() {
+        if let Some(hub) = self.s().hub.get() {
             hub.retry(host);
         }
     }
 
     fn retry(&self) {
-        self.0.ask(Ask::Retry);
+        self.s().ask(Ask::Retry);
     }
 
     fn stop(&self) {
-        self.0.ask(Ask::Stop);
+        self.s().ask(Ask::Stop);
     }
 
     /// Asks the other windows to show session `key` (C64).
     fn show_in(&self, key: u64, to: Show) -> bool {
-        if !self.0.shows {
+        if !self.s().shows {
             return false;
         }
         let (session, to) = {
-            let shown = self.0.shown();
+            let st = self.s();
+            let shown = st.shown();
             let to = match to {
                 Show::All => Some(ShowTo::Others),
                 Show::Window(peer) => shown.peers.id(peer).map(ShowTo::Client),
@@ -974,17 +1183,18 @@ impl Source for MuxSource {
         let (Some(session), Some(to)) = (session, to) else {
             return false;
         };
-        self.0.send(|req| Message::ShowSession { req, session, to });
+        self.s()
+            .send(|req| Message::ShowSession { req, session, to });
         true
     }
 
     /// Opens session `key` in a window of its own: another `wheelhouse`
     /// on that session's first block (C64).
     fn open_window(&self, key: u64) -> bool {
-        let Some(session) = self.0.shown().sessions.id(key) else {
+        let Some(session) = self.s().shown().sessions.id(key) else {
             return false;
         };
-        let socket = self.0.socket.clone();
+        let socket = self.s().socket.clone();
         std::thread::Builder::new()
             .name("mux-open-window".into())
             .spawn(move || {
@@ -999,12 +1209,13 @@ impl Source for MuxSource {
     /// Creates a window with one block and selects it, on a connection of
     /// its own so the UI never waits for the server.
     fn new_window(&self) {
-        let (socket, session) = (self.0.socket.clone(), *lock(&self.0.session));
+        let (socket, session) = (self.s().socket.clone(), *lock(&self.s().session));
         let focused = {
-            let shown = self.0.shown();
+            let st = self.s();
+            let shown = st.shown();
             shown.focus.and_then(|k| shown.keys.id(k))
         };
-        let launch = self.0.launch(focused);
+        let launch = self.s().launch(focused);
         let spawned = std::thread::Builder::new()
             .name("mux-new-window".into())
             .spawn(move || {
@@ -1221,8 +1432,11 @@ impl Events {
     /// session's end, or the connection's, closes the window.
     pub fn follow(self, remote: Remote) {
         *lock(&self.state.remote) = Some(remote.clone());
+        let state = Arc::clone(&self.state);
         std::thread::spawn(move || {
             self.run(|out| match out {
+                // The window was pointed at another server (C58).
+                _ if state.dead.load(Ordering::Acquire) => false,
                 Out::Layout(t, floats) => remote.layout(t, floats),
                 Out::Floats(floats) => remote.floats(floats),
                 Out::Focus(k) => remote.focus(k),
@@ -1504,6 +1718,7 @@ impl Events {
             features,
             version,
             client,
+            ..
         } = req.welcome()?;
         // A new connection, perhaps to an upgraded server: told afresh.
         self.older = Older::check(GUI, features, version.as_deref());
@@ -1669,6 +1884,7 @@ impl Events {
             blocks: &mut shown.keys,
         });
         session.hosts = self.state.hub.get().map(Hub::groups).unwrap_or_default();
+        session.local &= !self.state.far;
         if self.state.edits_layout {
             session.detached = self
                 .model
@@ -1831,6 +2047,12 @@ struct Block {
     clipboard: bool,
     /// Who waits for a listing, by request number.
     listings: Mutex<HashMap<u64, ListDone>>,
+    /// The server sends this connection's screens and output without Kitty
+    /// pixels (C53 S2b), so the grid accepts shape declarations and the
+    /// pixels are fetched.
+    lazy_images: AtomicBool,
+    /// Images being fetched, so one is asked for once.
+    fetching: Mutex<std::collections::HashSet<u32>>,
     /// The server takes files on this connection (C82).
     uploads: bool,
     /// The server gives files on this connection (C83).
@@ -2000,10 +2222,11 @@ impl Block {
         place: (u16, u16),
     ) -> Result<(PaneWriter, Inbox<Feed>), String> {
         let by = Instant::now() + HANDSHAKE;
-        let opened = reach_with(socket, block, None, BLOCK, by, &NEVER).map_err(|m| match m {
-            Missed::Retry(why) | Missed::Broken(why, _) => why,
-            Missed::Dropped => "the server let the client go".into(),
-        })?;
+        let opened =
+            reach_with(socket, block, None, BLOCK, true, by, &NEVER).map_err(|m| match m {
+                Missed::Retry(why) | Missed::Broken(why, _) => why,
+                Missed::Dropped => "the server let the client go".into(),
+            })?;
         bound_writes(&opened.stream)?;
         let (revive, revived) = std::sync::mpsc::channel();
         let shared = Arc::new(Block {
@@ -2031,6 +2254,8 @@ impl Block {
                 ),
             holding: Follow::default(),
             listings: Mutex::new(HashMap::new()),
+            lazy_images: AtomicBool::new(opened.lazy_images),
+            fetching: Mutex::new(Default::default()),
             clipboard: opened.features.contains(Features::CLIPBOARD),
             uploads: opened
                 .features
@@ -2270,6 +2495,80 @@ impl Block {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// Fetches the pixels of each of `ids` not already being fetched, from
+    /// a thread each, and tells the window: [`Feed::Image`], or
+    /// [`Feed::ImageGone`] when the server cannot give it (C53 S2b).
+    fn fetch_images(self: &Arc<Self>, ids: &[u32]) {
+        for &id in ids {
+            if !lock(&self.fetching).insert(id) {
+                continue;
+            }
+            let block = Arc::clone(self);
+            std::thread::spawn(move || {
+                let step = match block.read_image(id) {
+                    Ok((w, h, pixels)) => Feed::Image { id, w, h, pixels },
+                    Err(why) => {
+                        eprintln!("wheelhouse: image {id}: {why}");
+                        Feed::ImageGone(id)
+                    }
+                };
+                if let Some(tell) = &*lock(&block.to_window) {
+                    let _ = tell.send(step);
+                }
+                lock(&block.fetching).remove(&id);
+            });
+        }
+    }
+
+    /// Reads image `id` whole with `terminal.blob-read`: its size line and
+    /// base64 pages, until the size is in. The image must not change
+    /// between pages; a changed size fails the read.
+    fn read_image(&self, id: u32) -> Result<(usize, usize, Vec<Option<u32>>), String> {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut total = None;
+        loop {
+            let args = vec![
+                ("image".to_owned(), Value::Lines(id)),
+                ("offset".to_owned(), Value::Lines(bytes.len() as u32)),
+            ];
+            let text = self.blob_call(args)?;
+            let (size, body) = text.split_once('\n').ok_or("a reply without a size")?;
+            let size: usize = size.parse().map_err(|_| "a bad size")?;
+            if size > IMAGE_BYTES_MAX || total.is_some_and(|t| t != size) {
+                return Err("the image changed or is too large".into());
+            }
+            total = Some(size);
+            let page = rusty_mux_client::attach::decode_base64(body).map_err(|_| "bad base64")?;
+            if page.is_empty() {
+                return Err("the image ended early".into());
+            }
+            bytes.extend(page);
+            if bytes.len() >= size {
+                break;
+            }
+        }
+        decode_image(&bytes)
+    }
+
+    /// Calls `terminal.blob-read` and waits for its answer text.
+    fn blob_call(&self, args: Vec<(String, Value)>) -> Result<String, String> {
+        let (tx, rx) = channel();
+        let mut args = Some(args);
+        let block = self.block;
+        let req = self.send(|req| {
+            lock(&self.uploading).insert(req, tx);
+            Message::BlockCall {
+                req,
+                block,
+                method: "terminal.blob-read".into(),
+                args: args.take().unwrap_or_default(),
+            }
+        });
+        let answer = rx.recv_timeout(UPLOAD_WAIT);
+        lock(&self.uploading).remove(&req);
+        answer.map_err(|_| "the server did not answer".to_owned())?
     }
 
     /// Answers every waiting listing with `why`: its connection is gone.
@@ -2568,7 +2867,10 @@ impl Block {
                 }
                 Message::Ready { block: b } if b == block => {
                     match checkpoint.take().map(Receiver::finish) {
-                        Some(Ok((grid, parser))) => Feed::Screen(Box::new(grid), Box::new(parser)),
+                        Some(Ok((mut grid, parser))) => {
+                            grid.set_accepts_stubs(self.lazy_images.load(Ordering::SeqCst));
+                            Feed::Screen(Box::new(grid), Box::new(parser))
+                        }
                         _ => {
                             eprintln!("wheelhouse: block {block}: a bad checkpoint");
                             return Read::Ended;
@@ -2713,7 +3015,38 @@ impl WorkspacePort for BlockPort {
     }
 }
 
+/// The most bytes of one image a fetch takes: the store's pixel cap at four
+/// bytes each, and the header.
+const IMAGE_BYTES_MAX: usize = 16 * 1024 * 1024 * 4 + 8;
+
+/// An image as `terminal.blob-read` serializes it: width and height as
+/// little-endian `u32`, then RGBA8 rows, an empty pixel all zero.
+fn decode_image(bytes: &[u8]) -> Result<(usize, usize, Vec<Option<u32>>), String> {
+    let head = bytes.get(..8).ok_or("no header")?;
+    let word = |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (w, h) = (word(0) as usize, word(4) as usize);
+    let pixels = w
+        .checked_mul(h)
+        .filter(|&n| n > 0 && n <= IMAGE_BYTES_MAX / 4);
+    let n = pixels.ok_or("a bad size")?;
+    let rgba = bytes.get(8..8 + n * 4).ok_or("the image is short")?;
+    let pixels = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| {
+            (p[3] != 0).then(|| u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]))
+        })
+        .collect();
+    Ok((w, h, pixels))
+}
+
 impl BackendHandle for PaneWriter {
+    /// Fetches what the pane knows by shape only (C53 S2b).
+    fn want_images(&mut self, ids: &[u32]) {
+        self.0.fetch_images(ids);
+    }
+
     fn read_into(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
         Ok(0) // the block's output comes through the feed
     }
@@ -2796,6 +3129,23 @@ mod tests {
     #[test]
     fn the_gui_asks_for_both_archive_bits() {
         assert!(GUI.contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)));
+    }
+
+    fn image(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+        [w.to_le_bytes().as_slice(), &h.to_le_bytes(), rgba].concat()
+    }
+
+    #[test]
+    fn a_blob_decodes_with_transparent_pixels_as_none() {
+        let bytes = image(2, 1, &[1, 2, 3, 255, 0, 0, 0, 0]);
+        assert_eq!(decode_image(&bytes), Ok((2, 1, vec![Some(0x010203), None])));
+    }
+
+    #[test]
+    fn a_short_or_empty_blob_is_refused() {
+        assert!(decode_image(&image(2, 1, &[0; 4])).is_err());
+        assert!(decode_image(&image(0, 1, &[])).is_err());
+        assert!(decode_image(&[1, 2]).is_err());
     }
 
     #[cfg(unix)]
@@ -3089,5 +3439,175 @@ mod tests {
         let b = blocks();
         assert_eq!(anchor(&[], Some(b[0])), None, "floats alone");
         assert_eq!(anchor(&[], None), None);
+    }
+
+    /// Switching to a session of another host (C58 3c) against real servers.
+    #[cfg(target_os = "linux")]
+    mod switch_on {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        use rusty_mux_client::stop::Stop;
+        use rusty_mux_server::{Config, ConsoleHost, serve};
+        use rusty_term::gui::source::Source;
+        use rusty_tokio::io::UnixListener;
+        use rusty_tokio::{Builder, LocalOptions};
+
+        use super::super::{Attached, Start, attach, attach_with, reattach};
+        use crate::hub::{Dial, Fail, Hosts, Listed, Reach};
+
+        const PATIENCE: Duration = Duration::from_secs(20);
+
+        /// Starts a server running `/bin/sh` on a fresh socket.
+        fn start_server() -> PathBuf {
+            use std::sync::atomic::AtomicUsize;
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("wheelhouse-switch-{}-{n}.sock", std::process::id()));
+            let config = Config {
+                program: "/bin/sh".into(),
+                args: Vec::new(),
+                cwd: "/".into(),
+                console_host: ConsoleHost::default(),
+                state_dir: None,
+                protected: Default::default(),
+                git_bases: Default::default(),
+                park_after: None,
+                plugins: Default::default(),
+                controls: Default::default(),
+                grapheme_clustering: false,
+                config_file: None,
+            };
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let bind = path.clone();
+            std::thread::spawn(move || {
+                let runtime = Builder::new_current_thread()
+                    .build_local(&LocalOptions::default())
+                    .expect("runtime");
+                runtime.block_on(async move {
+                    let listener = UnixListener::bind(&bind).expect("bind");
+                    ready_tx.send(()).expect("ready");
+                    serve(listener, config).await.expect("serve");
+                });
+            });
+            ready_rx.recv_timeout(PATIENCE).expect("server bound");
+            path
+        }
+
+        /// Reaches the hosts it knows by their sockets; any other is down.
+        struct Known(HashMap<String, PathBuf>);
+
+        impl Dial for Known {
+            fn list(&self, _: &str, _: &Stop) -> Result<Vec<Listed>, Fail> {
+                Ok(Vec::new())
+            }
+
+            fn reach(&self, name: &str, _: &Stop) -> Result<Reach, Fail> {
+                let socket = self.0.get(name).cloned().ok_or(Fail::Down)?;
+                Ok(Reach {
+                    socket,
+                    keep: Box::new(()),
+                })
+            }
+        }
+
+        /// A window on `home`, listing `home` and `far` as hosts.
+        fn window(home: &Path, far: &Path) -> (Attached, Arc<dyn Dial>) {
+            let dial: Arc<dyn Dial> = Arc::new(Known(HashMap::from([
+                ("home".to_owned(), home.to_path_buf()),
+                ("far".to_owned(), far.to_path_buf()),
+            ])));
+            let start = Start {
+                hosts: Some(Hosts {
+                    names: vec!["home".into(), "far".into()],
+                    current: Some("home".into()),
+                    dial: Arc::clone(&dial),
+                }),
+                ..Start::default()
+            };
+            let attached = attach_with(home, None, start).expect("attach home");
+            (attached, dial)
+        }
+
+        /// A new pick's serial, as `switch_on` takes one.
+        fn pick(attached: &Attached) -> u64 {
+            attached.source.0.latest.fetch_add(1, Ordering::SeqCst) + 1
+        }
+
+        #[test]
+        fn a_session_of_another_host_is_attached_there_past_the_keys_given_out() {
+            let (home, far) = (start_server(), start_server());
+            let there = attach(&far, None).expect("a session on far");
+            let (here, dial) = window(&home, &far);
+            let serial = pick(&here);
+            let moved = reattach(&here.source.0, dial.as_ref(), "far", there.block, serial)
+                .expect("far answers")
+                .expect("the newest pick");
+            assert_eq!(moved.block, there.block);
+            assert!(moved.focus >= serial << 32, "keys start past the old ones");
+            let state = moved.source.s();
+            assert!(state.far, "another host's folders are not checked here");
+            assert!(Arc::ptr_eq(&state.hub, &here.source.s().hub), "one hub");
+        }
+
+        #[test]
+        fn the_host_the_window_started_on_is_not_far() {
+            let (home, far) = (start_server(), start_server());
+            let (here, dial) = window(&home, &far);
+            let serial = pick(&here);
+            let back = reattach(&here.source.0, dial.as_ref(), "home", here.block, serial)
+                .expect("home answers")
+                .expect("the newest pick");
+            assert_eq!(back.block, here.block);
+            assert!(!back.source.s().far);
+        }
+
+        #[test]
+        fn an_unknown_host_or_block_is_told_and_a_stale_pick_is_dropped() {
+            let (home, far) = (start_server(), start_server());
+            let (here, dial) = window(&home, &far);
+            let gone = reattach(
+                &here.source.0,
+                dial.as_ref(),
+                "nowhere",
+                here.block,
+                pick(&here),
+            );
+            assert!(
+                matches!(&gone, Err(why) if why.contains("nowhere")),
+                "{:?}",
+                gone.as_ref().map(Option::is_some)
+            );
+            // far is up, but the block is home's: it has no such block.
+            let missing = reattach(
+                &here.source.0,
+                dial.as_ref(),
+                "far",
+                here.block,
+                pick(&here),
+            );
+            assert!(missing.is_err());
+            // A newer pick began meanwhile: the older one attaches nothing.
+            let stale = pick(&here);
+            pick(&here);
+            let dropped = reattach(&here.source.0, dial.as_ref(), "home", here.block, stale);
+            assert!(matches!(dropped, Ok(None)));
+        }
+
+        #[test]
+        fn a_pick_of_no_listed_host_starts_nothing() {
+            let (home, far) = (start_server(), start_server());
+            let (here, _) = window(&home, &far);
+            here.source.switch_on(9, 9);
+            // No hub at all: nothing to pick from.
+            let bare = attach(&far, None).expect("attach far");
+            bare.source.switch_on(0, 0);
+            assert_eq!(here.source.0.latest.load(Ordering::SeqCst), 0);
+            assert_eq!(bare.source.0.latest.load(Ordering::SeqCst), 0);
+        }
     }
 }

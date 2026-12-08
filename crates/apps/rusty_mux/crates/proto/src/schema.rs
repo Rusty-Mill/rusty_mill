@@ -454,6 +454,7 @@ impl Args<'_> {
             hold: false,
             agent: None,
             workspace_of: None,
+            block_type: self.opt_text("type")?,
         })
     }
 
@@ -712,6 +713,14 @@ const CWD: Param = launch(
     Ty::Text,
     "The absolute path to start in, instead of the server's directory.",
 );
+const TYPE: Param = Param {
+    name: "type",
+    ty: Ty::Text,
+    doc: "A block of this plugin's type (C66) instead of a terminal; a type the server's plugins name. Not with `command`, `arg` or `cwd`.",
+    presence: Presence::Optional {
+        needs: Features::LAUNCH.union(Features::BLOCK_PLUGINS),
+    },
+};
 const COLS: Param = required("cols", Ty::Cells, "Width in cells.");
 const ROWS: Param = required("rows", Ty::Cells, "Height in cells.");
 
@@ -772,6 +781,7 @@ pub static CATALOG: &[Method] = &[
             COMMAND,
             ARG,
             CWD,
+            TYPE,
         ],
         needs: Features::NONE,
         returns: Returns::Created(Entity::Block),
@@ -1059,6 +1069,7 @@ pub static CATALOG: &[Method] = &[
             COMMAND,
             ARG,
             CWD,
+            TYPE,
         ],
         needs: Features::LAYOUT,
         returns: Returns::Created(Entity::Block),
@@ -1344,6 +1355,24 @@ pub static CATALOG: &[Method] = &[
         returns: Returns::Nothing,
         build: |req, a| {
             Ok(Message::SelectWindow {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+            })
+        },
+    },
+    Method {
+        name: "close-window",
+        doc: "Close a window and every block in it (D595). Refused, closing nothing, if any \
+              block in it is one the caller may not close.",
+        params: &[required(
+            "window",
+            Ty::Id(Entity::Window),
+            "The window to close.",
+        )],
+        needs: Features::CLOSE_WINDOW,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::CloseWindow {
                 req,
                 window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
             })
