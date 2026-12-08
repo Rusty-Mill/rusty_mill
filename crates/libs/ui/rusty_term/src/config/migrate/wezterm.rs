@@ -257,7 +257,8 @@ impl Parser {
                 if self.is_p("=") {
                     self.i += 1;
                 }
-                items.push((None, self.value()));
+                // An explicit `[key]` is not a list item: no setting takes it.
+                items.push((Some("[key]".to_owned()), self.value()));
             } else {
                 items.push((None, self.value()));
             }
@@ -579,5 +580,17 @@ config.font_size = [[14]]
             "config.colors = { background = '#222222' }\nconfig.colors.foreground = '#111111'\n",
         );
         assert_eq!(after.edits.len(), 2, "{:?}", after.unmapped);
+    }
+
+    #[test]
+    fn bracketed_entries_are_not_list_items() {
+        let m = wezterm("config.default_prog = { [2] = '/bin/zsh' }\n");
+        assert!(m.edits.is_empty(), "{:?}", got(&m));
+        let m = wezterm("config.default_prog = { [1] = '/bin/zsh' }\n");
+        assert!(m.edits.is_empty(), "{:?}", got(&m));
+        let row = "[8] = '#000000', [7] = '#111111', [6] = '#222222', [5] = '#333333', [4] = '#444444', [3] = '#555555', [2] = '#666666', [1] = '#777777'";
+        let m = wezterm(&format!("config.colors = {{ ansi = {{ {row} }} }}\n"));
+        assert!(m.edits.is_empty(), "{:?}", got(&m));
+        assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
     }
 }
