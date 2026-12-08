@@ -355,6 +355,10 @@ struct BlockRt {
     /// Its screen, encoded, while `grid` and `parser` are stand-ins (C22).
     /// Everything that reads or writes them calls [`BlockRt::rouse`] first.
     parked: Option<idle::Parked>,
+    /// When the server took the block on, as a count: the image budget
+    /// drops the oldest block's images first (D395, D463). A restored block
+    /// counts from its restore.
+    born: u64,
 }
 
 /// A block's running program: its PTY and the task reading it.
@@ -462,6 +466,7 @@ impl BlockRt {
             plugin: None,
             active: Instant::now(),
             parked: None,
+            born: 0,
         }
     }
 
@@ -576,6 +581,10 @@ pub(crate) struct State {
     socket: Option<PathBuf>,
     mux: Mux,
     blocks: HashMap<BlockId, BlockRt>,
+    /// The server-wide image budget, in bytes ([`IMAGE_CAP`]).
+    image_cap: usize,
+    /// The next block's [`BlockRt::born`].
+    next_born: u64,
     clients: HashMap<ClientId, Outbox>,
     features: HashMap<ClientId, Features>,
     /// Clients sent checkpoints without image pixels (C53 S2b, D463).
@@ -677,6 +686,9 @@ pub(crate) enum Kept {
 /// Whether a Hello's `lazy_images` is honoured (C53 S2b). Off in a shipped
 /// build until part 2 lands: the wire mode is only a checkpoint format so far,
 /// and live `Output` still carries pixels.
+/// The most bytes of Kitty images all blocks together may hold (C53, D395).
+const IMAGE_CAP: usize = 256 << 20;
+
 const LAZY_IMAGES_GRANTED: bool = cfg!(any(test, feature = "lazy-images"));
 impl State {
     pub(crate) fn shared(config: Config, socket: Option<PathBuf>) -> Shared {
@@ -691,6 +703,8 @@ impl State {
             socket,
             mux: Mux::new(),
             blocks: HashMap::new(),
+            image_cap: IMAGE_CAP,
+            next_born: 0,
             clients: HashMap::new(),
             features: HashMap::new(),
             lazy_images: std::collections::HashSet::new(),
@@ -3336,6 +3350,13 @@ impl State {
             Some(store) => rt.keep_history(block, store.spool(block)),
             None => rt.stop_history(),
         }
+        self.hold(block, rt);
+    }
+
+    /// Holds `rt` as `block`'s, the newest block for the image budget.
+    fn hold(&mut self, block: BlockId, mut rt: BlockRt) {
+        rt.born = self.next_born;
+        self.next_born += 1;
         self.blocks.insert(block, rt);
     }
 
@@ -3748,7 +3769,7 @@ impl State {
         rt.replay = Some(id.to_owned());
         let block = BlockId::from_uuid(Uuid::new_v4());
         self.mux.add_block(block, window, size)?;
-        self.blocks.insert(block, rt);
+        self.hold(block, rt);
         in_step(
             "replay name",
             self.mux
@@ -4241,6 +4262,7 @@ impl State {
             eprintln!("rusty-mux-server: block {block}: {e}; its output is dropped");
             return Vec::new();
         }
+        let stamp = rt.grid.image_stamp();
         // A pixel-free client is sent the output with Kitty payloads cut out
         // and what each command left in the store told after it.
         let lazy_data = if LAZY_IMAGES_GRANTED {
@@ -4250,6 +4272,7 @@ impl State {
             rt.parser.advance(&mut rt.grid, data);
             None
         };
+        let images_changed = rt.grid.image_stamp() != stamp;
         rt.spill(block);
         rt.unsaved = true;
         let replies = rt.parser.take_responses();
@@ -4302,6 +4325,11 @@ impl State {
                 eprintln!("rusty-mux-server: encoding output of block {block}: {err}")
             }
         }
+        // After the output the images came with, so a client is not told to
+        // drop an image before it hears of it.
+        if images_changed {
+            self.enforce_image_cap();
+        }
         // After the output, so a holder has the bytes (an OSC 52 set before
         // the query) before it is asked.
         if !reads.is_empty() {
@@ -4309,6 +4337,70 @@ impl State {
         }
         self.flush();
         replies
+    }
+
+    /// Keeps the images of all blocks within [`IMAGE_CAP`], dropping the
+    /// oldest block's oldest images first, and tells each pixel-free client
+    /// of the block what went (D395).
+    fn enforce_image_cap(&mut self) {
+        let total = |blocks: &HashMap<BlockId, BlockRt>| -> usize {
+            blocks.values().map(BlockRt::image_bytes).sum()
+        };
+        let mut over = total(&self.blocks).saturating_sub(self.image_cap);
+        if over == 0 {
+            return;
+        }
+        let mut touched = std::collections::BTreeSet::new();
+        // A block that cannot be woken is left alone rather than retried.
+        let mut stuck = std::collections::HashSet::new();
+        while over > 0 {
+            let Some((oldest, rt)) = self
+                .blocks
+                .iter_mut()
+                .filter(|(id, rt)| rt.image_bytes() > 0 && !stuck.contains(*id))
+                .min_by_key(|(_, rt)| rt.born)
+                .map(|(&id, rt)| (id, rt))
+            else {
+                break;
+            };
+            if let Err(e) = rt.rouse() {
+                eprintln!("rusty-mux-server: block {oldest}: {e}; its images stay");
+                stuck.insert(oldest);
+                continue;
+            }
+            let before = rt.grid.image_bytes();
+            rt.grid.drop_oldest_image();
+            over = over.saturating_sub(before - rt.grid.image_bytes());
+            // A saved screen must forget them too.
+            rt.unsaved = true;
+            touched.insert(oldest);
+        }
+        for id in touched {
+            self.tell_dropped(id);
+        }
+    }
+
+    /// Tells `block`'s pixel-free clients which images the store dropped,
+    /// if its parser is between sequences; else its next output does.
+    fn tell_dropped(&mut self, block: BlockId) {
+        let Some(rt) = self.blocks.get_mut(&block) else {
+            return;
+        };
+        let deletes = rt.lazy.dropped(&rt.grid, &rt.parser);
+        if deletes.is_empty() {
+            return;
+        }
+        let Ok(frame) = encode(&Message::Output {
+            block,
+            data: deletes,
+        }) else {
+            return;
+        };
+        for c in self.attached(block) {
+            if self.lazy_images.contains(&c) {
+                self.send_frame(c, frame.clone());
+            }
+        }
     }
 
     /// Feeds `bytes` of the server's own to `block`'s terminal and to every
@@ -4486,6 +4578,8 @@ impl State {
         {
             self.drop_client(client);
         }
+        // Waking a parked block can bring its images back over the budget.
+        self.enforce_image_cap();
     }
 
     fn send(&mut self, client: ClientId, message: &Message) {
@@ -5268,6 +5362,193 @@ mod regression {
         };
         drop(state);
         (shared, client, BlockId::from_uuid(id), inbox)
+    }
+
+    /// All blocks together keep to the image budget: the oldest block's
+    /// oldest images go first (C53, D395, D463), the oldest by when the
+    /// server took the block on, not by id.
+    #[test]
+    fn the_server_wide_image_budget_drops_the_oldest_blocks_images() {
+        const IMAGE: &str = "\x1b_Ga=t,f=32,s=1,v=2,i=";
+        let put = |id: u32| format!("{IMAGE}{id};/wAA//8AAP8=\x1b\\").into_bytes();
+        runtime().block_on(async {
+            let (shared, client, first, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            let session = state.mux.create_session("s2").unwrap();
+            let window = state.mux.create_window(session, "w2").unwrap();
+            let Outcome::Done(Some(id)) = state
+                .create_block(
+                    &shared,
+                    client,
+                    window,
+                    Size::new(80, 24).unwrap(),
+                    &Launch::default(),
+                    Vec::new(),
+                    None,
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let second = BlockId::from_uuid(id);
+            assert!(
+                state.blocks[&first].born < state.blocks[&second].born,
+                "a later block is younger"
+            );
+            // Age, not id: the block with the higher id is made the older,
+            // so a pick by lowest id would drop the wrong block's images.
+            let (older, newer) = if first < second {
+                (second, first)
+            } else {
+                (first, second)
+            };
+            state.blocks.get_mut(&older).unwrap().born = 0;
+            state.blocks.get_mut(&newer).unwrap().born = 1;
+            // One image is 1 x 2 pixels, 8 bytes; room for three.
+            state.image_cap = 24;
+            state.blocks.get_mut(&older).unwrap().unsaved = false;
+            state.output(older, &put(1));
+            state.output(newer, &put(1));
+            state.output(newer, &put(2));
+            assert_eq!(state.blocks[&older].grid.image_bytes(), 8);
+            state.blocks.get_mut(&older).unwrap().unsaved = false;
+            state.output(newer, &put(3));
+            let bytes = |state: &State, b| state.blocks[&b].grid.image_bytes();
+            assert_eq!((bytes(&state, older), bytes(&state, newer)), (0, 24));
+            state.output(newer, &put(4));
+            let ids: Vec<u32> = state.blocks[&newer]
+                .grid
+                .image_shapes()
+                .iter()
+                .map(|s| s.id)
+                .collect();
+            assert_eq!(ids, [2, 3, 4], "then its own oldest");
+            assert!(
+                state.blocks[&older].unsaved,
+                "a saved screen forgets them too"
+            );
+        });
+    }
+
+    /// The Output bytes for `block` queued in `inbox` so far.
+    async fn queued_output(inbox: &mut Inbox, block: BlockId) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while let Ok(Some(frame)) =
+            rusty_tokio::time::timeout(Duration::from_millis(50), inbox.next()).await
+        {
+            if let Ok(Some((Message::Output { block: b, data }, _))) =
+                rusty_mux_proto::decode(&frame)
+                && b == block
+            {
+                bytes.extend(data);
+            }
+        }
+        bytes
+    }
+
+    /// A pixel-free client hears of a budget drop as a delete: after the
+    /// output that declared the newer image, and, for a block whose output
+    /// stopped inside a sequence, only where that sequence ends (C53, D463).
+    #[test]
+    fn a_budget_drop_reaches_a_pixel_free_client_as_a_delete_in_order() {
+        let put =
+            |id: u32| format!("\x1b_Ga=t,f=32,s=1,v=2,i={id};/wAA//8AAP8=\x1b\\").into_bytes();
+        let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+        runtime().block_on(async {
+            let (shared, owner, victim, _owner_inbox) = fixture();
+            let (out, mut inbox, _) = outbox();
+            {
+                let mut state = shared.borrow_mut();
+                let client = state.connect_with(
+                    out,
+                    test_owner(),
+                    Transport::Socket,
+                    Features::CHECKPOINT_V6.union(Features::IMAGES),
+                    None,
+                    None,
+                    true,
+                );
+                assert!(state.lazy_images.contains(&client), "granted");
+                state.mux.attach(client, victim).unwrap();
+                state.send_snapshot(client, victim);
+                state.output(victim, &put(1));
+            }
+            queued_output(&mut inbox, victim).await;
+
+            // Same block: the declaration of 2 goes before the delete of 1.
+            {
+                let mut state = shared.borrow_mut();
+                state.image_cap = 8;
+                state.output(victim, &put(2));
+            }
+            let got = queued_output(&mut inbox, victim).await;
+            let declared = find(&got, b"a=s,i=2").expect("2 declared");
+            let deleted = find(&got, &rusty_term_core::kitty_lazy::delete(1)).expect("1 deleted");
+            assert!(declared < deleted, "{got:?}");
+
+            // Another block's image drops this one's while its output is
+            // inside an OSC: the delete waits for the OSC's end.
+            {
+                let mut state = shared.borrow_mut();
+                state.output(victim, b"\x1b]0;ti");
+                let session = state.mux.create_session("s2").unwrap();
+                let window = state.mux.create_window(session, "w2").unwrap();
+                let Outcome::Done(Some(id)) = state
+                    .create_block(
+                        &shared,
+                        owner,
+                        window,
+                        Size::new(80, 24).unwrap(),
+                        &Launch::default(),
+                        Vec::new(),
+                        None,
+                    )
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                state.output(BlockId::from_uuid(id), &put(3));
+                assert_eq!(state.blocks[&victim].grid.image_bytes(), 0, "dropped");
+            }
+            let got = queued_output(&mut inbox, victim).await;
+            assert_eq!(
+                find(&got, &rusty_term_core::kitty_lazy::delete(2)),
+                None,
+                "{got:?}"
+            );
+            shared.borrow_mut().output(victim, b"tle\x07z");
+            let got = queued_output(&mut inbox, victim).await;
+            let mut want = b"tle\x07".to_vec();
+            want.extend(rusty_term_core::kitty_lazy::delete(2));
+            want.push(b'z');
+            assert_eq!(got, want);
+        });
+    }
+
+    /// A parked block's images count, and the block is woken to drop them.
+    #[test]
+    fn parked_images_count_toward_the_budget() {
+        let put =
+            |id: u32| format!("\x1b_Ga=t,f=32,s=1,v=2,i={id};/wAA//8AAP8=\x1b\\").into_bytes();
+        runtime().block_on(async {
+            let (shared, _client, block, _inbox) = fixture();
+            let mut state = shared.borrow_mut();
+            state.output(block, &put(1));
+            state.output(block, &put(2));
+            let rt = state.blocks.get_mut(&block).unwrap();
+            rt.unsaved = false;
+            assert_eq!(state.park_idle(Duration::ZERO), 1);
+            assert!(state.blocks[&block].is_parked());
+            assert_eq!(
+                state.blocks[&block].image_bytes(),
+                16,
+                "counted while parked"
+            );
+            state.image_cap = 8;
+            state.enforce_image_cap();
+            assert!(!state.blocks[&block].is_parked(), "woken to drop");
+            assert_eq!(state.blocks[&block].image_bytes(), 8);
+        });
     }
 
     /// An idle block parks, and its next output or attach finds the
