@@ -1,11 +1,9 @@
 # Wheelhouse: Portfolio Intelligence tab (design note, #1707)
 
-Design note, with slice 0 findings folded in (2026-12-08). Only the offline, adapter-free
-view model (slice 1) has merged, as #2215. A wider lift of the #1707 implementation hold is
-not established here: the project coordinator relayed a go for the next slice, and that relay
-was not independently verified. This note authorises no subprocess adapter, server launch or
-live data. The plan approval is recorded in
-DECISIONS.md `pi-tab-plan` as reported, not as direct provenance.
+Design note, with slice 0 findings folded in (2026-12-08). The view model (slice 1) merged as
+#2215. Nano lifted the #1707 implementation hold himself on 2026-12-08 (his direct answer in a
+Claude Code session; remind-me mem_4d0da94aaaea4aeab82f572b063031e9), recorded in
+DECISIONS.md `pi-hold-lifted`. The plan approval is recorded in DECISIONS.md `pi-tab-plan`.
 Questions with recommended defaults: [QUESTIONS.md](QUESTIONS.md), section "Portfolio
 Intelligence tab" (PT2 to PT7 open; PT1 decided). Roadmap root: Mill Board #1014 (Portfolio Intelligence).
 
@@ -13,7 +11,7 @@ Contracts below were read in `baileyrd/portfolio_intelligence` at `541a9148` (ma
 2026-12-07, after its #112 and #113): `contracts/v2/AGENT-QUERY.md`, `QUERIES.md`,
 `WORKBENCH.md`, `docs/UI-PROPOSAL.md` and `docs/handoff/DECISIONS.md` (D127 to D135). Source
 was read only: nothing was built, launched or run against live data. Slice 0 re-checked
-them at `51a2f4d` with PI's expert: no drift in `contracts/v2`, three corrections below;
+them at `51a2f4d` with PI's expert: no drift in `contracts/v2`, corrections below;
 PI has its own expert and decisions. (The first draft of this note read `4b9893e` and was
 out of date; this revision corrects it.)
 
