@@ -93,8 +93,16 @@ NET_CHECK = (
 )
 
 
+# The 2026-12-07 toy-1412f run: zsh put heredocs in /tmp, which the jail lacks, and left the
+# target files empty. Each shell the agent may run must write a heredoc to a file.
+HEREDOC_CHECK = ('for s in sh bash zsh; do command -v "$s" >/dev/null || continue; '
+                 '"$s" -c \'cat >"$TMPDIR/heredoc" <<EOF\nok\nEOF\n[ "$(cat "$TMPDIR/heredoc")" = ok ]\' '
+                 '|| { echo "heredoc failed in $s" >&2; exit 96; }; done; rm -f "$TMPDIR/heredoc"; ')
+
+
 def net_check(jail: str, gateway: str, work: str, own: str, wt: str, dirs: tuple, extra: list) -> None:
-    """D351 item 3: a login shell runs inside the builder's jail. Then D322 item 6
+    """D351 item 3: a login shell runs inside the builder's jail, and each shell's
+    heredoc writes its file. Then D322 item 6
     and #1412 S4, inside the same jail: an outside address is
     unreachable (refused, not timed out), and the gateway port answers 401 to a
     request without a token. The gateway refuses it before using the login, so it
@@ -104,7 +112,7 @@ def net_check(jail: str, gateway: str, work: str, own: str, wt: str, dirs: tuple
     cgroup = capped_cgroup(own, "net-check")
     spec = jail_spec(cgroup, status, gateway, wt, dirs, extra)
     spec["args"] = ["-c", 'sh -lc "echo ok >/dev/null" || { echo "login shell failed" >&2; exit 97; }; '
-                    'exec node -e "$0"', NET_CHECK]
+                    + HEREDOC_CHECK + 'exec node -e "$0"', NET_CHECK]
     with open(spec_path, "w") as f:
         json.dump(spec, f)
     null = os.open(os.devnull, os.O_RDONLY)
@@ -127,7 +135,7 @@ def net_check(jail: str, gateway: str, work: str, own: str, wt: str, dirs: tuple
     print("net:", err[-500:] or "(no output)")
     if code != 0:
         raise SystemExit(f"STOP: the jail's shell or network check failed (exit {code}): want a "
-                         f"working login shell, outside unreachable and gateway 401")
+                         f"working login shell and heredocs, outside unreachable and gateway 401")
 
 
 def session_dirs(work: str, model: str) -> tuple:
@@ -156,6 +164,7 @@ def jail_spec(cgroup: str, status: str, gateway: str, wt: str, dirs: tuple, extr
     cfg, tmp = dirs
     env["CLAUDE_CONFIG_DIR"] = cfg
     env["TMPDIR"] = tmp
+    env["TMPPREFIX"] = f"{tmp}/zsh"
     env["ANTHROPIC_BASE_URL"] = f"http://127.0.0.1:{GATEWAY_PORT}"
     return {
         "cgroup": cgroup, "status": status, "cwd": wt, "read": read, "write": [wt, cfg, tmp],
