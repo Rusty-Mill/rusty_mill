@@ -1,0 +1,5 @@
+cmd = "python3"
+args = ["-I", "{golden}/driver.py", "png_vs_bmp"]
+
+[expect]
+json_file = "want.json"
