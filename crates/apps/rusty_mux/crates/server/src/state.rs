@@ -134,6 +134,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::INPUT_GATE)
     .union(Features::LEASE_REQUESTS)
     .union(Features::RERUN_REQUESTS)
+    .union(Features::RERUN_SUPERVISOR)
     .union(Features::SHUTDOWN)
     .union(Features::BACKGROUND_HISTORY)
     .union(Features::AGENT_LAUNCH)
@@ -625,6 +626,8 @@ pub(crate) struct State {
     hosts: pty::Hosts,
     /// Set by [`State::stop`]: no block starts any more.
     stopping: bool,
+    /// Plugin blocks whose end the stopping server has audited already.
+    plugin_ends: std::collections::HashSet<BlockId>,
     /// What `reload-config` reads the file with.
     pub(crate) loader: crate::settings::Loader,
     /// The keymap in the config file as last read (C43).
@@ -727,6 +730,7 @@ impl State {
             silenced: HashMap::new(),
             hosts: Default::default(),
             stopping: false,
+            plugin_ends: Default::default(),
             loader: crate::settings::reloader(),
             keymap: None,
             reloading: false,
@@ -936,6 +940,20 @@ impl State {
     pub(crate) fn stop(&mut self) -> pty::Hosts {
         self.save_now();
         self.stopping = true;
+        // Synchronously: the pumps that would record these may not get to run
+        // before the server exits.
+        let plugins: Vec<(BlockId, String)> = self
+            .blocks
+            .iter()
+            .filter_map(|(b, rt)| rt.plugin.as_ref().map(|p| (*b, p.ty().to_owned())))
+            .collect();
+        for (block, ty) in plugins {
+            self.audit(
+                "plugin-end",
+                &[("block", &block), ("type", &ty), ("how", &"stopped")],
+            );
+            self.plugin_ends.insert(block);
+        }
         for (block, rt) in self.blocks.drain() {
             let owned = self.mux.block(block).is_some_and(|b| b.owner().is_some());
             match rt.release(true) {
@@ -2545,8 +2563,8 @@ impl State {
                 .is_some_and(|rest| rest.starts_with('.'))
         }) {
             let bare = method[plugin.ty().len() + 1..].to_owned();
-            let caller = plugin.caller();
-            return self.plugin_call(client, block, method, bare, caller, args);
+            let (caller, known) = (plugin.caller(), plugin.describes(&bare));
+            return self.plugin_call(client, block, (method, known), bare, caller, args);
         }
         let unknown = || Refusal {
             reason: format!("terminal blocks have no method `{method}`"),
@@ -3541,11 +3559,12 @@ impl State {
         Ok(Outcome::Done(None))
     }
 
-    /// Passes a re-run of an agent's block on to its owner (D338, card
-    /// #1635): one [`Message::RerunRequested`], to the owner only. Done
-    /// once the owner has been told, which starts nothing: the owner (the
-    /// orchestrator) checks, mints fresh credentials and launches a new
-    /// block. Refused while no owner can be told.
+    /// Passes a re-run of an agent's block on (D338, card #1635): one
+    /// [`Message::RerunRequested`], to its owner, or, for an agent's block
+    /// with no owner that handles it, to the supervisor (D399).
+    /// Done once that one has been told, which starts nothing: the orchestrator
+    /// checks, mints fresh credentials and launches a new block. Refused
+    /// while no one can be told.
     fn relay_rerun(
         &mut self,
         client: ClientId,
@@ -3558,16 +3577,26 @@ impl State {
             .mux
             .block(block)
             .and_then(|b| b.owner()?.client())
-            .filter(|o| self.has(*o, Features::RERUN_REQUESTS))
-            .ok_or_else(|| Refusal::from(HOW.to_string()))?;
+            .filter(|o| self.has(*o, Features::RERUN_REQUESTS));
+        // Only an agent's block has a card a supervisor can run again (D399).
+        let agent = self.blocks.get(&block).is_some_and(|rt| rt.agent.is_some());
+        let (to, who) = match owner {
+            Some(o) => (o, "owner"),
+            None => (
+                self.rerun_supervisor()
+                    .filter(|_| agent)
+                    .ok_or_else(|| Refusal::from(HOW.to_string()))?,
+                "supervisor",
+            ),
+        };
         // Gone (in its takeover grace) or too far behind: not told, so not Done.
         if !self
             .clients
-            .get(&owner)
+            .get(&to)
             .is_some_and(|out| out.queued() <= INPUT_REPORT_LIMIT)
         {
             return Err(
-                format!("owner_unreachable: block {block}'s owner can't be asked now").into(),
+                format!("owner_unreachable: block {block}'s {who} can't be asked now").into(),
             );
         }
         let principal = self
@@ -3576,17 +3605,42 @@ impl State {
             .ok_or(Error::UnknownClient(client))?
             .principal()
             .clone();
+        let card = self
+            .blocks
+            .get(&block)
+            .and_then(|rt| rt.agent.as_ref())
+            .map(|a| a.card.clone())
+            .unwrap_or_default();
         self.send(
-            owner,
+            to,
             &Message::RerunRequested {
                 block,
                 client,
                 principal,
                 resume,
+                card,
             },
         );
         self.flush();
         Ok(Outcome::Done(None))
+    }
+
+    /// The connection that supervises re-runs: one of the server's own
+    /// account that negotiated both re-run features. The lowest id, so two
+    /// supervisors are never both asked.
+    fn rerun_supervisor(&self) -> Option<ClientId> {
+        let account = self.account.as_ref()?;
+        let both = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
+        self.clients
+            .keys()
+            .filter(|c| self.has(**c, both))
+            .filter(|c| {
+                self.mux
+                    .client(**c)
+                    .is_some_and(|k| k.principal().id() == account.id())
+            })
+            .min_by_key(|c| c.uuid())
+            .copied()
     }
 
     /// `archive-block` (C84): saves a block whose program is gone, then
@@ -3843,7 +3897,11 @@ impl State {
         rt.agent = launch.agent.clone();
         rt.plugin = Some(running);
         self.adopt(block, rt);
-        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, inbox));
+        self.audit(
+            "plugin-start",
+            &[("block", &block), ("type", &ty), ("client", &client)],
+        );
+        rusty_tokio::task::spawn_local(plugin_pump(shared.clone(), block, ty.to_owned(), inbox));
         Ok(Outcome::Done(Some(block.uuid())))
     }
 
@@ -3855,7 +3913,7 @@ impl State {
         &mut self,
         client: ClientId,
         block: BlockId,
-        full: &str,
+        (full, known): (&str, bool),
         bare: String,
         caller: plugin::Caller,
         args: Vec<(String, Value)>,
@@ -3876,6 +3934,13 @@ impl State {
             };
             return Err(self.limited(client, limit));
         }
+        // Only a method the plugin described is named: any other is what the
+        // client typed, which may be a secret.
+        let logged = if known { full } else { "-" };
+        self.audit(
+            "plugin-call",
+            &[("block", &block), ("method", &logged), ("client", &client)],
+        );
         let text = args
             .into_iter()
             .map(|(name, value)| Ok((name, plugin_arg(value).map_err(|e| format!("{full}: {e}"))?)))
@@ -3884,6 +3949,17 @@ impl State {
             method: "plugin.call",
             work: Box::new(move || caller.call(&bare, text)),
         })
+    }
+
+    /// What a plugin described, for [`plugin::Running::describes`].
+    fn plugin_methods(&mut self, block: BlockId, methods: Vec<String>) {
+        if let Some(plugin) = self
+            .blocks
+            .get_mut(&block)
+            .and_then(|rt| rt.plugin.as_mut())
+        {
+            plugin.set_methods(methods);
+        }
     }
 
     /// A plugin's block ended, by its own exit or a failure: a held block
@@ -5199,29 +5275,51 @@ async fn pump(shared: Shared, block: BlockId, pty: Rc<Pty>, wake: Rc<Notify>) {
 }
 
 /// Feeds a plugin's drawing to its block until it ends (C66).
-async fn plugin_pump(shared: Shared, block: BlockId, mut notes: UnboundedReceiver<Note>) {
+async fn plugin_pump(
+    shared: Shared,
+    block: BlockId,
+    ty: String,
+    mut notes: UnboundedReceiver<Note>,
+) {
     // A plugin draws on the same budget as a client types (C23): one that
     // outruns it is ended, not slowed, since its notes queue without bound.
     let controls = shared.borrow().config.controls;
     let mut budget = crate::controls::Bucket::new(&controls, Instant::now());
+    let mut how = "closed";
     while let Some(note) = notes.recv().await {
         match note {
             Note::Draw(bytes) if budget.take(&controls, Instant::now(), bytes.len()).is_err() => {
                 let line =
                     "\r\n\x1b[31mplugin failed: it draws faster than the rate limit\x1b[0m\r\n";
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "rate-limit";
                 break;
             }
+            Note::Methods(methods) => shared.borrow_mut().plugin_methods(block, methods),
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
-            Note::Exit => break,
+            Note::Exit => {
+                how = "exit";
+                break;
+            }
             Note::Failed(why) => {
                 let line = format!("\r\n\x1b[31mplugin failed: {why}\x1b[0m\r\n");
                 drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "failed";
                 break;
             }
         }
     }
-    shared.borrow_mut().plugin_ended(block);
+    // The audit comes first and whatever became of the block: a closed block
+    // is already gone from the map, and its plugin's end is still recorded.
+    let mut state = shared.borrow_mut();
+    // A server stopping has recorded it already: this pump may never run.
+    if !state.plugin_ends.remove(&block) {
+        state.audit(
+            "plugin-end",
+            &[("block", &block), ("type", &ty), ("how", &how)],
+        );
+    }
+    state.plugin_ended(block);
 }
 
 /// Feeds one read's output to the block and writes the terminal's replies
@@ -6770,6 +6868,41 @@ mod regression {
             None,
         );
         (client, inbox)
+    }
+
+    /// D399: only a connection of the server's own account that negotiated
+    /// both re-run features supervises re-runs.
+    #[test]
+    fn only_the_servers_own_account_can_supervise_re_runs() {
+        runtime().block_on(async {
+            let (shared, ..) = stalled_reloads();
+            let both = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
+            let connect = |principal: Principal, features: Features| {
+                let (out, inbox, _) = outbox();
+                let id = shared.borrow_mut().connect(
+                    out,
+                    principal,
+                    Transport::Socket,
+                    features,
+                    None,
+                    None,
+                );
+                (id, inbox)
+            };
+            let stranger = Principal::unix(1001, Some("other".into())).expect("valid");
+            let (_other, _o) = connect(stranger, both);
+            assert_eq!(shared.borrow().rerun_supervisor(), None, "no account yet");
+            shared.borrow_mut().serve_as(test_owner());
+            assert_eq!(shared.borrow().rerun_supervisor(), None, "a stranger");
+            let (half, _h) = connect(test_owner(), Features::RERUN_SUPERVISOR);
+            assert_ne!(
+                shared.borrow().rerun_supervisor(),
+                Some(half),
+                "one feature"
+            );
+            let (own, _w) = connect(test_owner(), both);
+            assert_eq!(shared.borrow().rerun_supervisor(), Some(own));
+        });
     }
 
     /// C36b: only the server's own account may stop it, once; anyone else

@@ -113,6 +113,39 @@ fn the_gateway_is_a_literal_address_with_a_port() {
 }
 
 #[test]
+fn rerun_parses_like_run_and_only_run_is_not_a_rerun() {
+    assert!(!options(argv(&[])).expect("run").rerun);
+    let mut a = argv(&[]);
+    a[0] = "rerun".into();
+    assert!(options(a).expect("rerun").rerun);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_needs_an_earlier_ended_session_on_the_claim() {
+    let ok = [ended(1, End::Aborted)];
+    assert!(check_rerun(&ok, MsgId(7)).is_ok());
+    let err = check_rerun(&ok, MsgId(8)).expect_err("other claim");
+    assert!(err.contains("no earlier session"), "{err}");
+    assert!(check_rerun(&[], MsgId(7)).is_err());
+    for live in [Phase::Admitted, Phase::Running] {
+        let both = [ended(1, End::Aborted), session(2, live)];
+        let err = check_rerun(&both, MsgId(7)).expect_err("live");
+        assert!(err.contains("still has a live session"), "{err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_refusal_before_any_effect_creates_nothing() {
+    let r = Reader::new("rerun-empty");
+    let board = "b";
+    let rows = read_sessions(&r.o.state, board).expect("empty state");
+    assert!(check_rerun(&rows, MsgId(7)).is_err());
+    assert!(r.snapshot().is_empty(), "no lock or table was made");
+}
+
+#[test]
 fn a_bad_command_line_is_a_usage_error() {
     let usage = |a: Vec<String>| matches!(options(a), Err(ArgsError::Usage(_)));
     assert!(usage(argv(&["--claim", "8"])), "duplicate flag");

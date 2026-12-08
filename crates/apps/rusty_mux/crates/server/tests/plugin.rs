@@ -48,14 +48,26 @@ fn script(name: &str) -> PathBuf {
 /// A plugin of type `x` that describes one method, `ping`, and answers a call
 /// of it with `pong`.
 fn callable(name: &str) -> PathBuf {
+    callable_drawing(name, "")
+}
+
+/// [`callable`], drawing `drawn` once its Welcome arrives.
+fn callable_drawing(name: &str, drawn: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("rusty-mux-plugin-{}-{name}", std::process::id()));
-    let body = "#!/bin/sh\n\
+    let draw = match drawn.len() {
+        0 => String::new(),
+        n => format!("printf '\\000\\000\\000\\{:03o}\\003{drawn}'\n", n + 1),
+    };
+    let body = format!(
+        "#!/bin/sh\n\
          printf '\\000\\000\\000\\013\\001\\001\\000\\000\\000\\001x\\000\\000\\000\\000'\n\
          printf '\\000\\000\\000\\034\\002\\000\\000\\000\\001x\\000\\000\\000\\000\\000\\001\\000\\000\\000\\004ping\\000\\000\\000\\000\\000\\000\\000\\000'\n\
          head -c 10 >/dev/null\n\
+         {draw}\
          head -c 19 >/dev/null\n\
          printf '\\000\\000\\000\\016\\004\\000\\000\\000\\000\\001\\000\\000\\000\\004pong'\n\
-         cat >/dev/null\n";
+         cat >/dev/null\n"
+    );
     std::fs::write(&path, body).expect("write the plugin");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
@@ -221,6 +233,101 @@ fn block_types_lists_what_the_plugins_describe() {
     match client.answer(|req| Message::BlockTypes { req }).as_slice() {
         [Message::Text { text, .. }] => assert!(text.contains("x: unavailable"), "{text}"),
         other => panic!("expected Text, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_plugins_start_calls_and_end_are_audited_without_arguments() {
+    let dir = std::env::temp_dir().join(format!("rusty-mux-plugin-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: callable_drawing("audited", "ready"),
+        }])
+        .expect("plugins"),
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    // The server learns the plugin's methods from its first note, and a call
+    // ahead of it is logged without a name. The drawing follows that note.
+    client.wait_for(block, "ready");
+    let answer = client.answer(|req| Message::BlockCall {
+        req,
+        block,
+        method: "x.ping".into(),
+        args: vec![(
+            "secret".into(),
+            rusty_mux_proto::schema::Value::Text("hunter2".into()),
+        )],
+    });
+    assert!(
+        matches!(answer.as_slice(), [Message::Text { .. }]),
+        "{answer:?}"
+    );
+    client.request(|req| Message::CloseBlock { req, block });
+    let text = audited(&dir, &["plugin-start", "plugin-call", "plugin-end"]);
+    assert!(text.contains("\"method\":\"x.ping\""), "{text}");
+    assert!(text.contains("\"how\":\"closed\""), "{text}");
+    assert!(
+        !text.contains("hunter2"),
+        "an argument reached the log: {text}"
+    );
+}
+
+#[test]
+fn a_method_the_plugin_did_not_describe_is_audited_without_its_name() {
+    let dir = std::env::temp_dir().join(format!("rusty-mux-plugin-unnamed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "x".into(),
+            exec: callable_drawing("unnamed", "ready"),
+        }])
+        .expect("plugins"),
+        state_dir: Some(dir.clone()),
+        ..shell()
+    });
+    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::BLOCK_CALL), None);
+    let block = plugin_block(&mut client);
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    client.wait_for(block, "ready");
+    // A name the plugin never described is whatever the client typed.
+    client.answer(|req| Message::BlockCall {
+        req,
+        block,
+        method: "x.hunter2".into(),
+        args: Vec::new(),
+    });
+    let text = audited(&dir, &["plugin-call"]);
+    assert!(text.contains("\"method\":\"-\""), "{text}");
+    assert!(
+        !text.contains("hunter2"),
+        "client input reached the log: {text}"
+    );
+}
+
+/// The audit log under `dir` once it holds every one of `events`.
+fn audited(dir: &std::path::Path, events: &[&str]) -> String {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let text = std::fs::read_to_string(dir.join("audit").join("audit.log")).unwrap_or_default();
+        if events
+            .iter()
+            .all(|e| text.contains(&format!("\"event\":\"{e}\"")))
+        {
+            return text;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never audited: {text}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 

@@ -32,7 +32,8 @@ use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::{
-    builder_prompt, dep_texts, fence, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT,
+    builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
+    Options, AGENT, PROGRAM, SUBMIT,
 };
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
@@ -76,6 +77,11 @@ pub fn run(o: &Options) -> Result<String, String> {
     let base = Repo::open(&o.repo)?;
     let base = rev_parse(base.root(), &o.base)?;
     let board = board(&o.dir, &o.task)?;
+    if o.rerun {
+        // Read-only and before any BBP read or store write: a refusal here
+        // changes nothing (design §2 step 3). The locked recheck follows.
+        check_rerun(&read_sessions(&o.state, &board)?, o.claim)?;
+    }
     let child = BbpChild::spawn(&o.bbp, &o.dir, &o.task, AGENT)?;
     let mut seat = Seat::new(AGENT, child, &run_id()?).follow_every_domain();
     seat.refresh(&config)?;
@@ -104,6 +110,9 @@ pub fn run(o: &Options) -> Result<String, String> {
         let sessions = store
             .load_builder_sessions(&board)
             .map_err(|e| e.to_string())?;
+        if o.rerun {
+            check_rerun(&sessions, card.id)?;
+        }
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
         // The launch record goes first: a row with none is never fenced, and

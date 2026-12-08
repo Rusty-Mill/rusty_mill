@@ -71,6 +71,9 @@ pub(crate) struct Tab {
     list: List,
     phase: Phase,
     note: Option<String>,
+    /// A Reject pressed in the D58 confirm: its dry run applies at once, the
+    /// human having decided (no second confirm for a reject).
+    reject_now: bool,
 }
 
 impl Tab {
@@ -98,6 +101,14 @@ impl Tab {
             Phase::Review { preview, .. } => Some(preview),
             _ => None,
         }
+    }
+
+    /// Whether Approve on the selected decision ends in the D58 confirm:
+    /// only an irreversible claim does; the rest have no preview a hosting
+    /// window can show yet.
+    pub(crate) fn approve_confirms(&self) -> bool {
+        self.selected_row()
+            .is_some_and(|row| Confirm::approve(row).is_some())
     }
 
     /// Whether a previewed decision awaits [`Key::Confirm`].
@@ -141,6 +152,12 @@ impl Tab {
                 self.phase = Phase::Browse;
                 None
             }
+            (Phase::Review { .. }, Key::Reject(why)) => {
+                self.phase = Phase::Browse;
+                let call = self.preview(Act::Reject(why));
+                self.reject_now = call.is_some();
+                call
+            }
             (Phase::Review { .. }, _) => None,
             (Phase::Browse, Key::Up) => self.step(-1),
             (Phase::Browse, Key::Down) => self.step(1),
@@ -162,7 +179,17 @@ impl Tab {
                 return None;
             }
         };
-        match answer(&req, ok, body) {
+        let previewed = answer(&req, ok, body);
+        if previewed != Answer::Previewed {
+            self.reject_now = false;
+        }
+        match previewed {
+            Answer::Previewed if std::mem::take(&mut self.reject_now) => {
+                let req = req.apply();
+                let call = Call::Act(req.args());
+                self.phase = Phase::Applying(req);
+                Some(call)
+            }
             Answer::Previewed => {
                 let confirm = shown.flatten();
                 let preview = body.to_owned();
@@ -269,6 +296,16 @@ mod tests {
     }
 
     #[test]
+    fn only_an_irreversible_selection_approves_into_the_confirm() {
+        let mut t = tab();
+        assert!(t.approve_confirms(), "T1 is irreversible");
+        t.key(Key::Down);
+        assert!(!t.approve_confirms(), "T2 can be undone");
+        t.key(Key::Down);
+        assert!(!t.approve_confirms(), "T3 does not say");
+    }
+
+    #[test]
     fn a_bad_read_keeps_the_list_and_says_why() {
         let mut t = tab();
         t.loaded(Ok("not json"));
@@ -296,6 +333,42 @@ mod tests {
         );
         assert_eq!(t.acted(true, DONE), Some(Call::Inbox));
         assert!(!t.reviewing());
+    }
+
+    #[test]
+    fn reject_in_the_confirm_drops_the_claim_after_its_own_dry_run() {
+        let mut t = tab();
+        args(t.key(Key::Approve));
+        t.acted(true, DRY);
+        let a = args(t.key(Key::Reject(None)));
+        assert!(
+            a.contains("\"reject\"") && a.contains("\"dry_run\":true"),
+            "{a}"
+        );
+        assert!(t.confirm().is_none(), "no second confirm for a reject");
+        // The reject's dry run applies at once.
+        let a = args(t.acted(true, DRY));
+        assert!(
+            a.contains("\"reject\"") && a.contains("\"dry_run\":false"),
+            "{a}"
+        );
+        assert_eq!(t.acted(true, DONE), Some(Call::Inbox));
+    }
+
+    #[test]
+    fn a_refused_reject_dry_run_does_not_leave_the_next_one_to_apply() {
+        let mut t = tab();
+        args(t.key(Key::Approve));
+        t.acted(true, DRY);
+        args(t.key(Key::Reject(None)));
+        assert_eq!(t.acted(false, "no"), None);
+        args(t.key(Key::Approve));
+        assert_eq!(
+            t.acted(true, DRY),
+            None,
+            "an approve still waits for its confirm"
+        );
+        assert!(t.reviewing());
     }
 
     #[test]
@@ -359,7 +432,7 @@ mod tests {
         let mut t = Tab::default();
         t.loaded(Ok("[]"));
         assert_eq!(t.key(Key::Approve), None);
-        assert_eq!(t.list().chip(), "No decisions waiting");
+        assert!(t.list().items().is_empty());
     }
 
     #[test]

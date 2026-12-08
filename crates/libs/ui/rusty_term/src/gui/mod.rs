@@ -63,6 +63,6 @@ mod window;
 
 pub use chrome::Chrome;
 pub use paint::{Pixmap, Rect, icons};
-pub use tab::{ExternalTab, Poster, TabKey};
+pub use tab::{Badge, ExternalTab, Poster, TabConfirm, TabKey};
 pub use text::{UiText, Weight};
 pub use window::run_attached;

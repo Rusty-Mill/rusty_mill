@@ -67,7 +67,7 @@ use super::source::{
     Show, Source, Tree, Uploaded,
 };
 use super::strip::{self, Spot, StripState};
-use super::tab::{ExternalTab, Poster, TabKey};
+use super::tab::{Badge, ExternalTab, Poster, TabKey};
 use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
@@ -338,6 +338,9 @@ enum Hit {
     Hosted,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
+    /// The hosted tab's inbox chip: selects the tab until the D53 popover
+    /// exists (gui-design D129).
+    Inbox,
     /// A control on an attached window's blocks: a zoom button, "Exit
     /// zoom" or a rail chip (gui-design D49).
     Block(blocks::Spot),
@@ -352,6 +355,7 @@ impl Hit {
             Hit::NewWindow => Spot::NewWindow,
             Hit::Hosted => Spot::Hosted,
             Hit::Detached => Spot::Detached,
+            Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
             Hit::Close => Spot::Close,
@@ -376,6 +380,7 @@ impl From<Spot> for Hit {
             Spot::NewWindow => Hit::NewWindow,
             Spot::Hosted => Hit::Hosted,
             Spot::Detached => Hit::Detached,
+            Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
             Spot::Close => Hit::Close,
@@ -877,6 +882,9 @@ struct WindowState<'a> {
     overview: OverviewUi,
     /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
     tab: Option<Box<dyn ExternalTab>>,
+    /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
+    /// window's read can change it, so a change repaints this one.
+    tab_badge: Option<Badge>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1944,6 +1952,7 @@ impl WindowState<'_> {
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
             tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
+            badge: self.tab.as_deref().and_then(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2535,7 +2544,7 @@ impl WindowState<'_> {
                 self.tab_close();
                 self.source.new_window();
             }
-            Hit::Hosted => {
+            Hit::Hosted | Hit::Inbox => {
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
@@ -5192,13 +5201,29 @@ impl WindowState<'_> {
         let compact = self.tick_compact(now);
         let paced = self.tick_paced(now);
         let record = self.tick_record(now);
+        let tab = self.tick_tab(now);
         cursor
             .into_iter()
             .chain(sync)
             .chain(compact)
             .chain(paced)
             .chain(record)
+            .chain(tab)
             .min()
+    }
+
+    /// The hosted tab's timers (the chip's read every 60 s), and a repaint
+    /// when its chip changed, wherever the read ran.
+    fn tick_tab(&mut self, now: Instant) -> Option<Instant> {
+        let poster = self.poster()?;
+        let tab = self.tab.as_mut()?;
+        let next = tab.tick(now, &poster);
+        let badge = tab.badge();
+        if badge != self.tab_badge {
+            self.tab_badge = badge;
+            self.redraw_window();
+        }
+        next
     }
 
     /// Paint output held back by the [`Pacer`] once its frame is due; return
@@ -5409,6 +5434,7 @@ impl WindowState<'_> {
             self.proxy.clone(),
         );
         self.access = Some(super::access::AccessState::new(adapter));
+        self.tab_start();
         window.set_visible(true);
         window.request_redraw();
         true
@@ -6915,7 +6941,15 @@ impl WindowState<'_> {
     fn confirm_answer(&mut self, answer: Answer) {
         match answer {
             Answer::Stay => {}
-            Answer::Cancel => self.confirm = None,
+            Answer::Cancel => {
+                if self
+                    .confirm
+                    .take()
+                    .is_some_and(|c| c.subject == Subject::Hosted)
+                {
+                    self.tab_send(TabKey::Pick(0));
+                }
+            }
             Answer::Pick(n) => {
                 if let Some(c) = self.confirm.take() {
                     self.confirm_pick(c.subject, n);
@@ -6929,6 +6963,7 @@ impl WindowState<'_> {
 
     fn confirm_pick(&mut self, subject: Subject, n: usize) {
         match subject {
+            Subject::Hosted => self.tab_send(TabKey::Pick(n)),
             Subject::Block(key) => self.source.act(Act::TakeOver(key)),
             Subject::Forward(key, target) => {
                 self.trust_forward(key, target.port);
@@ -7008,6 +7043,17 @@ impl WindowState<'_> {
         Some(Poster::new(self.proxy.clone(), self.window_id()?))
     }
 
+    /// The window is up: the hosted tab starts what its chip needs, so
+    /// every window shows it from startup (gui-design D53, D129).
+    fn tab_start(&mut self) {
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.start(&poster);
+        }
+    }
+
     /// Show the hosted tab's page.
     fn tab_open_page(&mut self) {
         let Some(poster) = self.poster() else {
@@ -7018,23 +7064,69 @@ impl WindowState<'_> {
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection; the
-    /// rest is dropped ("let em loose", D105).
+    /// A key while the hosted tab is open: arrows move its selection and A
+    /// approves (D58); the rest is dropped ("let em loose", D105).
     fn tab_key(&mut self, key: &Key) {
         use winit::keyboard::NamedKey;
         let mapped = match key {
             Key::Named(NamedKey::ArrowUp) => TabKey::Up,
             Key::Named(NamedKey::ArrowDown) => TabKey::Down,
+            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
+            Key::Character(c)
+                if c.eq_ignore_ascii_case("a")
+                    && !(self.mods.control_key()
+                        || self.mods.alt_key()
+                        || self.mods.super_key()) =>
+            {
+                TabKey::Approve
+            }
             _ => return,
         };
+        self.tab_send(mapped);
+    }
+
+    /// Give the tab `key`, then show or drop its confirm.
+    fn tab_send(&mut self, key: TabKey) {
         let Some(poster) = self.poster() else {
             return;
         };
         if let Some(tab) = &mut self.tab {
-            tab.key(mapped, &poster);
+            tab.key(key, &poster);
         }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
+        }
+    }
+
+    /// Show the confirm the tab wants (D58), under the strip at the right;
+    /// drop ours when it wants none. A confirm that is not the tab's is left.
+    fn tab_sync_confirm(&mut self) {
+        let want = self.tab.as_ref().and_then(|t| t.confirm());
+        let ours = self
+            .confirm
+            .as_ref()
+            .is_some_and(|c| c.subject == Subject::Hosted);
+        match want {
+            None if ours => self.confirm = None,
+            Some(c) if !ours && self.confirm.is_none() => {
+                let s = self.scale_factor as f32;
+                let width = self
+                    .window
+                    .as_ref()
+                    .map_or(f32::MAX, |w| w.inner_size().width as f32);
+                let top = self.chrome_h() as f32 + confirm::DROP * s;
+                self.confirm = Confirm::new(
+                    Subject::Hosted,
+                    (c.title, c.body),
+                    c.buttons,
+                    (c.lead, 0, confirm::WIDTH),
+                    width - 16.0 * s,
+                    top,
+                    s,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -7046,6 +7138,7 @@ impl WindowState<'_> {
         if let Some(tab) = &mut self.tab {
             tab.event(payload, &poster);
         }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -8454,6 +8547,7 @@ impl<'a> App<'a> {
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
             tab: (self.tab)(),
+            tab_badge: None,
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
