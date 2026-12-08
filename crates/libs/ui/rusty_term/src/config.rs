@@ -276,7 +276,7 @@ pub struct Config {
     /// ([`Config::keep_failed_themes`]); a bad profile theme is only a warning.
     pub theme_failed: Vec<ThemeSlot>,
     /// Keys of sections this crate has no use for, kept for a tab the window
-    /// hosts (`[lel]` for "let em loose"): (section, key) to the quoted
+    /// hosts (Wheelhouse's `[lel]` section, say): (section, key) to the quoted
     /// string, in a name-sorted map. Read them with [`Config::hosted`].
     pub hosted: BTreeMap<(String, String), String>,
 }

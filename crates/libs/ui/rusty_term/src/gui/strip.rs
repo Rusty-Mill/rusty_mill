@@ -65,7 +65,7 @@ pub(crate) enum Spot {
     Detached,
     /// The hosted tab's waiting-count chip: opens the tab (D53, D106).
     Inbox,
-    /// The client-local "let em loose" tab (D103).
+    /// The hosted app tab (D103); Wheelhouse supplies it.
     Hosted,
     Minimize,
     Maximize,

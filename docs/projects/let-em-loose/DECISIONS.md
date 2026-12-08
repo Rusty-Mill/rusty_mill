@@ -557,6 +557,7 @@ Precise contracts used by this guide:
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
+| D~lel:1705:lel-tab-in-wheelhouse | #1705: the LEL tab (view models, painter, controller, board feed) lives in the Wheelhouse app at `crates/apps/wheelhouse/src/lel`, not `rusty_term/src/gui`; board access is unchanged | [agreed] 2026-12-07 (1705) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4076,3 +4077,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1382:s5-pr-c-split
 
 **Source.** let-em-loose-expert, 2026-12-08, answering the #1382 PR C build thread. D367 item 4, D365, OPEN_QUESTIONS Q92.
+
+## D~lel:1705:lel-tab-in-wheelhouse. #1705: the LEL tab lives in the Wheelhouse app, not in `rusty_term`
+
+**Decision.** The Let Em Loose tab (view models, painter, controller, board feed) now lives in the Wheelhouse app at `crates/apps/wheelhouse/src/lel`, no longer in `crates/libs/ui/rusty_term/src/gui`. It landed through PRs #2175, #2191 and #2205. How the tab reaches Mill Board (the spawned board client, token isolation) is unchanged. `rusty_term::gui` keeps only the small tab seam and Wheelhouse supplies the tab (tab-seam). Old config locations and `[lel]` keys are read as fallbacks for one release, with one warning, and only the new ones are written (config-fallback).
+
+**Why.** Keeps the terminal library single-purpose (move-lel-tab). The seam was added only once the LEL tab was its first real caller (tab-seam). Existing configs keep working through the move (config-fallback).
+
+**Rejected.** Leaving the tab in `rusty_term` (move-lel-tab); an abstraction before a real call site (tab-seam); dropping the old config locations at once (config-fallback).
+
+**Tag.** [agreed] · remind-me: pending
+
+**Key.** lel:1705:lel-tab-in-wheelhouse
+
+**Source.** `docs/projects/wheelhouse/DECISIONS.md` rows `move-lel-tab` (2026-12-06), `tab-seam` and `config-fallback` (2026-12-07), recorded there as Nano's ("Wheelhouse decision record"; `tab-seam` "5. Concur", `config-fallback` "3. Agree"). That file is the cited evidence; no thread message id was passed, and the rows' own text says `move-lel-tab` authorises nothing by itself, since #1705 is owner-gated. The PR numbers are the caller's report. Related D25, D94.

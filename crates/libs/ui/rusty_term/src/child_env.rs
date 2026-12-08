@@ -1,6 +1,6 @@
 //! What the terminal's own helper processes may inherit.
 //!
-//! The "let em loose" tab's board client reads its bearer from
+//! The hosted tab's board client (Wheelhouse's Let Em Loose tab) reads its bearer from
 //! [`BOARD_TOKEN`] in this process's environment. Every other child the GUI
 //! starts (the auto-started mux server, whose blocks take its environment,
 //! the link opener, notifications, the editor, settings probes) has it
