@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2); E3 approved 2026-12-08 (D~lel:1354:switch-approved). Slices 1 and 2 merged as PR #2118 (2026-12-07); slice 3 built, not merged.** Slice 3 merges after #1649 and #1112 land (D379) and Nano has the rehearsal report (§8). No migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2); E3 approved 2026-12-08 (D~lel:1354:switch-approved). Slices 1 and 2 merged as PR #2118 (2026-12-07); slice 3 built, not merged.** Slice 3 merges once CI is green and Nano has sent the rehearsal report (§8); it no longer waits for #1649 or #1112 (D~lel:1354:merge-before-1649-1112). No migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -13,8 +13,8 @@ inside the design are D333. §8 lists what needs Nano's yes.
 
 Code starts only when all of these are true. Since 2026-12-05, slices 1 and 2 may be built as draft PRs
 before #1649 and #1112 land; nothing merges until they do or Nano says so, and slice 3 stays gated
-(D379). E3 is approved (D~lel:1354:switch-approved), so slice 3 may be built; its merge still waits on
-#1649, #1112 and the rehearsal report (§8).
+(D379). E3 is approved (D~lel:1354:switch-approved), so slice 3 may be built. Its merge waits only on green
+CI and the rehearsal report (§8); #1649 and #1112 no longer hold it (D~lel:1354:merge-before-1649-1112).
 
 | Needs | Card / PR | State 2026-12-05 |
 |---|---|---|
@@ -112,8 +112,8 @@ Each slice is one PR with a change fragment.
      write made after cutover; `NeedsMigration` on old and mixed directories.
    - Built as: D~lel:1354:switch-defaults (old layout detected by file name before any table opens;
      no read-only engine opener).
-   - Gated: a schema/data change (§8 E3, approved D~lel:1354:switch-approved). Merge still waits on
-     #1649 and #1112 (D379) and on the rehearsal report going to Nano with the green PR. Its change
+   - Gated: a schema/data change (§8 E3, approved D~lel:1354:switch-approved). Merge waits only on
+     green CI and the rehearsal report going to Nano (D~lel:1354:merge-before-1649-1112). Its change
      fragment carries the §6 operator steps.
 
 ## 4. The migrate command
@@ -215,5 +215,5 @@ D25, E1 and E2 were approved on 2026-11-30 (D334). E3 was approved on 2026-12-08
   yes. `load_factory` gives the same result before and after, and the file is renamed, not deleted.
   Alternative: no fold; refuse such directories and decide case by case.
 - **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Approved
-  (D~lel:1354:switch-approved). The rehearsal report still goes to Nano with the green PR, and the
-  merge waits on #1649 and #1112 (D379).
+  (D~lel:1354:switch-approved). The merge waits only on green CI and Nano's §6 step 3 rehearsal
+  report, not on #1649 or #1112 (D~lel:1354:merge-before-1649-1112).

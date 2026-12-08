@@ -559,6 +559,7 @@ Precise contracts used by this guide:
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
 | D~lel:1354:switch-approved | #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report | [stated] 2026-12-08 (1354) |
 | D~lel:1354:switch-defaults | #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result` | [default] 2026-12-08 (1354) |
+| D~lel:1354:merge-before-1649-1112 | #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3) | [stated] 2026-12-08 (1354) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4114,3 +4115,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1354:switch-defaults
 
 **Source.** let-em-loose-expert, 2026-12-08; slice 3 working tree, `crates/apps/rusty_orch/crates/orch-store/src/lib.rs` (`StoreError::NeedsMigration`, `revision`, engine error mapping). Plan §3.3. Builds on D333 (point 4) and D381.
+
+## D~lel:1354:merge-before-1649-1112. #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3)
+
+**Decision.** Slice 3 of `1354-orch-store-segments-plan.md` (PR #2258, the switch to segment stores) may merge once its CI is green and Nano has sent the §6 step 3 rehearsal report. It no longer waits for #1649 (server backup and metrics) or #1112 (phase M). This supersedes D379's merge hold for slice 3 only, and point 1 of D~lel:1354:switch-approved. It changes nothing else: review and merge rules still apply (agents never queue or merge; dottiusmaximus queues), and §6 on real state is still Nano's step (plan §7).
+
+**Why.** #1112 is parked with no PR, so waiting could hold the switch indefinitely, and neither card changes orch-store's code. The rehearsal report stays as the check on real-shaped data.
+
+**Rejected.** Keep waiting for both cards (D379). Waive #1649 only and still wait for #1112.
+
+**Tag.** [stated] · remind-me: mem_e758bb40f46745c4b0c82e53296481a0
+
+**Key.** lel:1354:merge-before-1649-1112
+
+**Source.** Nano, hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX546guZXap1UJWv5HNnWERCE` in thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`, question "Merge slice 3 before #1649 and #1112 land?". The tap record `cmsg_014AqbZs58L565hMV2pFkCX5UrQ9FMX7LDaPK8RjjjjYB5` (2026-12-08T20:08:32Z, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, option_index 1) chose "Merge once green + rehearsal in": "Merge after CI is green and you've sent the §6 step 3 rehearsal report; neither card changes orch-store's code." Other options: "Keep waiting (D379)", "Waive #1649 only". The expert read the card and the tap record. Supersedes D379 (slice 3 only) and D~lel:1354:switch-approved point 1; plan status, §1, §3.3, §8 E3.
