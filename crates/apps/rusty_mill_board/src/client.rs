@@ -38,7 +38,8 @@ fn origin(base: &str) -> Result<&str, String> {
     Ok(base)
 }
 
-fn loopback(host: &str) -> bool {
+/// Whether `host` (no brackets, no port) is exactly a loopback name or address.
+pub(crate) fn loopback(host: &str) -> bool {
     host == "localhost"
         || host == "::1"
         || host

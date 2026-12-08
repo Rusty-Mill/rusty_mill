@@ -589,6 +589,7 @@ fn card_of(parts: Parts) -> Result<Card, BoardError> {
             .into_iter()
             .map(ExternalRef::from)
             .collect(),
+        log_refs: Vec::new(),
         created_ms: task.created_ms,
         updated_ms: task.updated_ms,
         // Only shipped work has a ship date; won't-do is closed but never shipped.

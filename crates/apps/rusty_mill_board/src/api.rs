@@ -707,6 +707,10 @@ struct UpdateArgs {
     summary: Option<String>,
     /// Where the work stands now (`""` clears it; one line, at most 200 bytes).
     state: Option<String>,
+    /// Decisions and questions in remind-me's log this card points at, by number: `D1004`,
+    /// `Q1007`, or `rusty_term D44` for a legacy number (replaces all; `[]` clears; at most 8).
+    /// The card stores only the pointer; `card_get` looks the text up.
+    log_refs: Option<Vec<String>>,
     /// The card revision you last saw. If the card has moved on, the update is refused (409)
     /// so you can look at what changed instead of overwriting it.
     rev: Option<u64>,
@@ -903,8 +907,35 @@ fn checked_project(
     Ok(())
 }
 
-fn card(c: Card) -> Result<Value, BoardError> {
-    serde_json::to_value(json!({ "card": c })).map_err(|e| BoardError::Storage(e.to_string()))
+/// A card as every op returns it: the stored card plus `log_blocked` (#1711), so the flag
+/// reads the same in `card_get`, a write's reply and a full or summary listing, paged or not.
+#[derive(serde::Serialize)]
+struct CardOut<'a> {
+    #[serde(flatten)]
+    card: &'a Card,
+    /// An open, blocking question it points at, from the lookup cache; left out unless true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    log_blocked: bool,
+}
+
+impl<'a> CardOut<'a> {
+    fn new(b: &Shared, card: &'a Card) -> Self {
+        Self {
+            card,
+            log_blocked: b.log_blocked(card),
+        }
+    }
+}
+
+fn card(b: &Shared, c: &Card) -> Result<Value, BoardError> {
+    to_json(json!({ "card": CardOut::new(b, c) }))
+}
+
+/// A card's summary, flagged when a question it points at is open and blocking.
+fn summary(b: &Shared, c: &Card) -> CardSummary {
+    let mut s = CardSummary::from(c);
+    s.log_blocked = b.log_blocked(c);
+    s
 }
 
 /// `board_list`'s result: every card, or a page of them, as `view` asks.
@@ -913,9 +944,12 @@ fn list_result(b: &Shared, a: &ListArgs, cards: Vec<Card>) -> Result<Value, Boar
     let unpaged = a.limit.is_none() && a.cursor.is_none();
     if unpaged {
         return match a.view {
-            View::Full => to_json(json!({ "cards": cards })),
+            View::Full => {
+                let cards: Vec<CardOut> = cards.iter().map(|c| CardOut::new(b, c)).collect();
+                to_json(json!({ "cards": cards }))
+            }
             View::Summary => {
-                let cards: Vec<CardSummary> = cards.iter().map(CardSummary::from).collect();
+                let cards: Vec<CardSummary> = cards.iter().map(|c| summary(b, c)).collect();
                 to_json(json!({ "cards": cards }))
             }
         };
@@ -929,16 +963,19 @@ fn list_result(b: &Shared, a: &ListArgs, cards: Vec<Card>) -> Result<Value, Boar
         .transpose()?
         .map(|c| c.after);
     match a.view {
-        View::Full => paged(
-            cards,
-            |c| (c.created_ms, c.id),
-            after,
-            limit,
-            query,
-            as_of_ms,
-        ),
+        View::Full => {
+            let cards: Vec<CardOut> = cards.iter().map(|c| CardOut::new(b, c)).collect();
+            paged(
+                cards,
+                |c| (c.card.created_ms, c.card.id),
+                after,
+                limit,
+                query,
+                as_of_ms,
+            )
+        }
         View::Summary => {
-            let cards: Vec<CardSummary> = cards.iter().map(CardSummary::from).collect();
+            let cards: Vec<CardSummary> = cards.iter().map(|c| summary(b, c)).collect();
             paged(
                 cards,
                 |c| (c.created_ms, c.id),
@@ -1244,12 +1281,13 @@ pub fn ops() -> Vec<Op> {
             |b, i, a: TakeArgs| {
                 let who = acting(b, i, &a.who)?;
                 let id = a.id.as_deref().map(|r| card_ref(b, r)).transpose()?;
-                to_json(json!({ "card": b.take_in(&who, id, a.project.as_deref())? }))
+                let taken = b.take_in(&who, id, a.project.as_deref())?;
+                to_json(json!({ "card": taken.as_ref().map(|c| CardOut::new(b, c)) }))
             },
         ),
         op(
             "card_get",
-            "Fetch one card with its comments, and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
+            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
             |b, i, a: GetCardArgs| {
                 let c = b.get(card_ref(b, &a.id)?)?;
                 if !in_scope(scope(i), &c.project) {
@@ -1260,16 +1298,19 @@ pub fn ops() -> Vec<Op> {
                     ViewProfile::Agent => "recent",
                     ViewProfile::Full => "all",
                 });
-                match history {
-                    "all" => to_json(json!({ "card": c, "text_digest": digest })),
+                let log = b.resolve_logs(&c);
+                let mut out = match history {
+                    "all" => json!({ "card": CardOut::new(b, &c), "text_digest": digest }),
                     "recent" => {
                         let (c, omitted) = c.recent();
-                        to_json(
-                            json!({ "card": c, "text_digest": digest, "comments_omitted": omitted }),
-                        )
+                        json!({ "card": CardOut::new(b, &c), "text_digest": digest, "comments_omitted": omitted })
                     }
-                    _ => Err(BoardError::Invalid("history is `all` or `recent`")),
+                    _ => return Err(BoardError::Invalid("history is `all` or `recent`")),
+                };
+                if !log.is_empty() {
+                    out["log"] = json!(log);
                 }
+                to_json(out)
             },
         ),
         op(
@@ -1303,7 +1344,10 @@ pub fn ops() -> Vec<Op> {
                         a.tags.unwrap_or_default(),
                     )
                 };
-                card(b.add_card(&who, a.project.as_deref().unwrap_or(DEFAULT_PROJECT), new)?)
+                card(
+                    b,
+                    &b.add_card(&who, a.project.as_deref().unwrap_or(DEFAULT_PROJECT), new)?,
+                )
             },
         ),
         op(
@@ -1312,7 +1356,7 @@ pub fn ops() -> Vec<Op> {
             |b, i, a: BindExecutionArgs| {
                 let (who, card_id, link) = a.link();
                 let who = acting(b, i, &who)?;
-                card(b.bind_execution(card_ref(b, &card_id)?, link, &who)?)
+                card(b, &b.bind_execution(card_ref(b, &card_id)?, link, &who)?)
             },
         ),
         op(
@@ -1322,7 +1366,10 @@ pub fn ops() -> Vec<Op> {
                 let expected = a.expected_generation;
                 let (who, card_id, link) = a.link.link();
                 let who = acting(b, i, &who)?;
-                card(b.recover_execution(card_ref(b, &card_id)?, expected, link, &who)?)
+                card(
+                    b,
+                    &b.recover_execution(card_ref(b, &card_id)?, expected, link, &who)?,
+                )
             },
         ),
         op(
@@ -1331,7 +1378,7 @@ pub fn ops() -> Vec<Op> {
             |b, i, a: ObserveArgs| {
                 let (who, card_id, obs) = a.observation();
                 let who = acting(b, i, &who)?;
-                card(b.observe_execution(card_ref(b, &card_id)?, obs, &who)?)
+                card(b, &b.observe_execution(card_ref(b, &card_id)?, obs, &who)?)
             },
         ),
         op(
@@ -1348,7 +1395,10 @@ pub fn ops() -> Vec<Op> {
             "Move a card to another project (needs `triage`, or `project` for a card nobody else has claimed; a Done card needs `triage` or `close` and stays Done). Drops any claim.",
             |b, i, a: AssignArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.assign_in(card_ref(b, &a.id)?, &a.project, a.repo.as_deref(), &who)?)
+                card(
+                    b,
+                    &b.assign_in(card_ref(b, &a.id)?, &a.project, a.repo.as_deref(), &who)?,
+                )
             },
         ),
         op(
@@ -1359,7 +1409,10 @@ pub fn ops() -> Vec<Op> {
                 let id = card_ref(b, &a.id)?;
                 // Checked before the move, so a bad state never leaves a half-done call.
                 a.state.as_deref().map(check_state).transpose()?;
-                card(b.move_card_with_state(id, &a.to, &who, a.state.as_deref())?)
+                card(
+                    b,
+                    &b.move_card_with_state(id, &a.to, &who, a.state.as_deref())?,
+                )
             },
         ),
         op(
@@ -1367,7 +1420,7 @@ pub fn ops() -> Vec<Op> {
             "Claim a card so only you move it. Fails if someone else holds it.",
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.claim(card_ref(b, &a.id)?, &who)?)
+                card(b, &b.claim(card_ref(b, &a.id)?, &who)?)
             },
         ),
         op(
@@ -1375,7 +1428,7 @@ pub fn ops() -> Vec<Op> {
             "Release your claim on a card.",
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.release(card_ref(b, &a.id)?, &who)?)
+                card(b, &b.release(card_ref(b, &a.id)?, &who)?)
             },
         ),
         op(
@@ -1383,7 +1436,7 @@ pub fn ops() -> Vec<Op> {
             "Add evidence that a card's work shipped: a merged PR, or any http(s) page that shows it (at most 8 per card; links already there are kept). A Done card counts as shipped in `board_metrics` only with evidence; without, it is reported as a prototype. Needs `close`, `merge` or `triage`.",
             |b, i, a: EvidenceArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.add_evidence(card_ref(b, &a.id)?, &a.links, &who)?)
+                card(b, &b.add_evidence(card_ref(b, &a.id)?, &a.links, &who)?)
             },
         ),
         op(
@@ -1391,7 +1444,7 @@ pub fn ops() -> Vec<Op> {
             "Review the work in a card's current work column: `pass: true` passes it, `false` asks for changes, with an optional `note`. Recorded on the card's duty ledger. Refused if you, or anyone on your provider, authored the card (separation of duties). A design gate needs a passing review after the last authoring claim. Needs `review`.",
             |b, i, a: ReviewArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.review(card_ref(b, &a.id)?, &who, a.pass, &a.note)?)
+                card(b, &b.review(card_ref(b, &a.id)?, &who, a.pass, &a.note)?)
             },
         ),
         op(
@@ -1423,7 +1476,7 @@ pub fn ops() -> Vec<Op> {
                     crate::duties::Outcome::Stays => "recorded",
                     crate::duties::Outcome::Expired => "expired",
                 };
-                Ok(json!({ "card": c, "outcome": outcome }))
+                Ok(json!({ "card": CardOut::new(b, &c), "outcome": outcome }))
             },
         ),
         op(
@@ -1462,7 +1515,10 @@ pub fn ops() -> Vec<Op> {
             "Close an unstarted card (in backlog or a queue) without shipping it. `reason` is required: `wont_do`, `duplicate` or `superseded`; an optional `note` is added as your comment. The card goes to done with no ship time, counts as dropped in `board_metrics`, never as shipped. Needs `triage`. Refused for started, blocked or done cards.",
             |b, i, a: CloseArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.close(card_ref(b, &a.id)?, a.reason, a.note.as_deref(), &who)?)
+                card(
+                    b,
+                    &b.close(card_ref(b, &a.id)?, a.reason, a.note.as_deref(), &who)?,
+                )
             },
         ),
         op(
@@ -1470,7 +1526,7 @@ pub fn ops() -> Vec<Op> {
             "Archive a Done card: it leaves the board's default views but stays Done, counts in roadmap and metrics, and `card_get` still finds it. Needs `close`. Refused for an open card.",
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.archive(card_ref(b, &a.id)?, &who)?)
+                card(b, &b.archive(card_ref(b, &a.id)?, &who)?)
             },
         ),
         op(
@@ -1478,7 +1534,7 @@ pub fn ops() -> Vec<Op> {
             "Put an archived card back on the board's default views. Needs `close`.",
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.restore(card_ref(b, &a.id)?, &who)?)
+                card(b, &b.restore(card_ref(b, &a.id)?, &who)?)
             },
         ),
         op(
@@ -1486,7 +1542,7 @@ pub fn ops() -> Vec<Op> {
             "Undo a wrong close by the merge watch: the card goes back to the column it was in, keeps its evidence, and a comment records who undid it. Only for a card whose current Done is the merge watch's close; any other close is refused. Needs `triage`.",
             |b, i, a: IdArgs| {
                 let who = acting(b, i, &a.who)?;
-                card(b.unclose(card_ref(b, &a.id)?, &who)?)
+                card(b, &b.unclose(card_ref(b, &a.id)?, &who)?)
             },
         ),
         op(
@@ -1514,8 +1570,9 @@ pub fn ops() -> Vec<Op> {
                     why: a.why.as_deref(),
                     summary: a.summary.as_deref(),
                     state: a.state.as_deref(),
+                    log_refs: a.log_refs,
                 };
-                card(b.edit_at(card_ref(b, &a.id)?, &who, a.rev, &edit)?)
+                card(b, &b.edit_at(card_ref(b, &a.id)?, &who, a.rev, &edit)?)
             },
         ),
         op(
@@ -1546,7 +1603,7 @@ pub fn ops() -> Vec<Op> {
                         .transpose()?,
                     target_ms: a.target_ms,
                 };
-                card(b.plan(card_ref(b, &a.id)?, &who, &plan)?)
+                card(b, &b.plan(card_ref(b, &a.id)?, &who, &plan)?)
             },
         ),
         op(
@@ -1616,7 +1673,7 @@ pub fn ops() -> Vec<Op> {
                     kind,
                     resolves,
                 };
-                card(b.comment_with(card_ref(b, &a.id)?, &who, &new)?)
+                card(b, &b.comment_with(card_ref(b, &a.id)?, &who, &new)?)
             },
         ),
     ]
@@ -1624,6 +1681,8 @@ pub fn ops() -> Vec<Op> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::board::Roles;
     use crate::domain::Capability;
@@ -1645,6 +1704,114 @@ mod tests {
             .find(|o| o.name == name)
             .expect("op")
             .call(board, who, args)
+    }
+
+    /// A board whose log has `Q1007` as an open blocking question, and a card `a` pointing at
+    /// it and a card `b` pointing at nothing; `Q1007` is looked up once, as a read would.
+    fn blocked_board() -> (Shared, String, String) {
+        use crate::logref::{Cached, FakeLog, LogEntry};
+        let fake = Arc::new(FakeLog::default());
+        fake.set(
+            "Q1007",
+            Ok(Some(LogEntry {
+                text: "which store?".into(),
+                live: true,
+                superseded_by: None,
+                answered_by: None,
+                blocking: true,
+                url: None,
+            })),
+        )
+        .expect("ref");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn crate::store::Store>,
+            Roles::default(),
+        )
+        .with_log(Arc::new(Cached::new(
+            fake,
+            std::time::Duration::from_secs(60),
+        )));
+        let human = |extra: Value| {
+            let mut args = json!({"actor": "nano", "role": "human"});
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            args
+        };
+        let add = |title: &str| {
+            call_as(&board, None, "card_add", human(json!({"title": title}))).expect("add")["card"]
+                ["id"]
+                .as_str()
+                .expect("id")
+                .to_owned()
+        };
+        let (a, b) = (add("blocked"), add("free"));
+        let updated = call_as(
+            &board,
+            None,
+            "card_update",
+            human(json!({"id": a, "log_refs": ["Q1007"]})),
+        )
+        .expect("point");
+        assert!(
+            updated["card"].get("log_blocked").is_none(),
+            "not looked up yet: a write never calls the log"
+        );
+        let got = call_as(&board, None, "card_get", json!({"id": a})).expect("get");
+        assert_eq!(got["card"]["log_blocked"], true, "card_get looks it up");
+        (board, a, b)
+    }
+
+    #[test]
+    fn log_blocked_reads_the_same_wherever_a_card_is_serialized() {
+        let (board, a, b) = blocked_board();
+        let flag = |cards: &Value, id: &str| {
+            cards
+                .as_array()
+                .expect("cards")
+                .iter()
+                .find(|c| c["id"] == id)
+                .expect("card listed")
+                .get("log_blocked")
+                .cloned()
+        };
+        for args in [
+            json!({}),
+            json!({"view": "full"}),
+            json!({"view": "summary"}),
+            json!({"view": "full", "limit": 10}),
+            json!({"view": "summary", "limit": 10}),
+        ] {
+            let list = call_as(&board, None, "board_list", args.clone()).expect("list");
+            assert_eq!(flag(&list["cards"], &a), Some(json!(true)), "{args}");
+            assert_eq!(
+                flag(&list["cards"], &b),
+                None,
+                "{args}: not blocked, left out"
+            );
+        }
+        let get = |id: &str, history: &str| {
+            call_as(
+                &board,
+                None,
+                "card_get",
+                json!({"id": id, "history": history}),
+            )
+            .expect("get")
+        };
+        assert_eq!(get(&a, "recent")["card"]["log_blocked"], true);
+        assert!(get(&b, "all")["card"].get("log_blocked").is_none());
+        let commented = call_as(
+            &board,
+            None,
+            "card_comment",
+            json!({"actor": "nano", "role": "human", "id": a, "text": "still waiting"}),
+        )
+        .expect("comment");
+        assert_eq!(
+            commented["card"]["log_blocked"], true,
+            "a write's reply too"
+        );
     }
 
     #[test]
