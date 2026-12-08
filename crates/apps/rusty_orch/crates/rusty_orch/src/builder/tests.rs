@@ -554,3 +554,28 @@ fn call_log_is_optional_and_absolute() {
         );
     }
 }
+
+#[test]
+fn reconcile_takes_the_board_the_store_and_the_mux() {
+    let o = reconcile_options(
+        [
+            "reconcile",
+            "lens.json",
+            "--dir",
+            "/d",
+            "--task",
+            "t",
+            "--state",
+            "/s",
+            "--mux-ctl",
+            "ctl",
+        ]
+        .map(String::from),
+    )
+    .expect("parse");
+    assert_eq!((o.task.as_str(), o.mux_socket), ("t", None));
+    let missing = reconcile_options(["reconcile", "lens.json", "--dir", "/d"].map(String::from));
+    assert!(matches!(missing, Err(ArgsError::Usage(_))), "{missing:?}");
+    let other = reconcile_options(["run"].map(String::from));
+    assert!(matches!(other, Err(ArgsError::Usage(_))), "{other:?}");
+}
