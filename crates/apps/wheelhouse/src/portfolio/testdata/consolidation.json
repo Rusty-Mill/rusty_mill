@@ -1,0 +1,5 @@
+{"contract":"portfolio-agent-query-v2","schema_version":2,"snapshot":"dd","availability":"available_or_unknown","partial":true,
+ "items":[{"label":"Auth","capability_ids":["cap:auth"],"repositories":["repo:a/alpha","repo:a/beta"],
+  "provisions":[{"implementation_id":"impl:1","evidence_ids":["ev:1"]}],
+  "verified_duplicate":false,"decision_required":true,"advisory_only":true,"tradeoffs":["x"],"possible_loss":["y"],"note":"n"}],
+ "next_cursor":null}

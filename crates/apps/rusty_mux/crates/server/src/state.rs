@@ -1783,6 +1783,11 @@ impl State {
                 self.require(client, Features::API_HISTORY, "api-history")
                     .and_then(|()| self.api_history(client, req)),
             ),
+            M::BlockTypes { req } => (
+                req,
+                self.require(client, Features::BLOCK_PLUGINS, "block-types")
+                    .and_then(|()| self.block_types()),
+            ),
             M::Rename { req, target, name } => (
                 req,
                 self.require(client, Features::LABELS, "rename")
@@ -3179,6 +3184,16 @@ impl State {
         reply("api-history", &[Message::Text { req, text }])
     }
 
+    /// The plugins' described types (C66): each is started for its `Describe`
+    /// and hung up, off the server's thread.
+    fn block_types(&self) -> Result<Outcome, Refusal> {
+        let defs = self.config.plugins.defs();
+        Ok(Outcome::Blocking {
+            method: "block-types",
+            work: Box::new(move || Ok(plugin::describe_all(&defs))),
+        })
+    }
+
     /// The caller's own client entry.
     fn whoami(&self, client: ClientId, req: u64) -> Result<Outcome, Refusal> {
         let me = self
@@ -3528,8 +3543,8 @@ impl State {
     }
 
     /// Passes a re-run of an agent's block on (D338, card #1635): one
-    /// [`Message::RerunRequested`], to its owner, or, when it has none that
-    /// handles it, to the supervisor (D~lel:1635:rerun-supervisor-watcher).
+    /// [`Message::RerunRequested`], to its owner, or, for an agent's block
+    /// with no owner that handles it, to the supervisor (D399).
     /// Done once that one has been told, which starts nothing: the orchestrator
     /// checks, mints fresh credentials and launches a new block. Refused
     /// while no one can be told.
@@ -3546,10 +3561,13 @@ impl State {
             .block(block)
             .and_then(|b| b.owner()?.client())
             .filter(|o| self.has(*o, Features::RERUN_REQUESTS));
+        // Only an agent's block has a card a supervisor can run again (D399).
+        let agent = self.blocks.get(&block).is_some_and(|rt| rt.agent.is_some());
         let (to, who) = match owner {
             Some(o) => (o, "owner"),
             None => (
                 self.rerun_supervisor()
+                    .filter(|_| agent)
                     .ok_or_else(|| Refusal::from(HOW.to_string()))?,
                 "supervisor",
             ),
@@ -6791,8 +6809,8 @@ mod regression {
         (client, inbox)
     }
 
-    /// C36b: only the server's own account may stop it, once; anyone else
-    /// is refused and the stop does not start.
+    /// D399: only a connection of the server's own account that negotiated
+    /// both re-run features supervises re-runs.
     #[test]
     fn only_the_servers_own_account_can_supervise_re_runs() {
         runtime().block_on(async {
@@ -6826,6 +6844,8 @@ mod regression {
         });
     }
 
+    /// C36b: only the server's own account may stop it, once; anyone else
+    /// is refused and the stop does not start.
     #[test]
     fn only_the_servers_own_account_stops_it_and_only_once() {
         runtime().block_on(async {

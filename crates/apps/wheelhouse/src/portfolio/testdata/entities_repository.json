@@ -1,0 +1,3 @@
+{"contract":"portfolio-registry-query-v1","snapshot":"bb","knowledge":"2026-12-07T00:00:00Z","effective":"2026-12-07T00:00:00Z","availability":"available_or_unknown","source_coverage":"unknown","unavailable_sources":"not_enumerated","truncated":true,
+ "items":[{"entity":{"id":"repo:a/alpha","kind":"repository","label":"a/alpha"},"support":{"claims":[],"evidence":[],"decisions":[],"conflicts":[]},"missing":[]}],
+ "next_cursor":"h:100"}

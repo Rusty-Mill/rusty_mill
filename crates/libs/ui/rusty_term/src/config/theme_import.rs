@@ -71,7 +71,7 @@ impl Build {
 }
 
 /// `#rrggbb` or `rrggbb` (what Ghostty writes). Names and `#rgb` are refused.
-fn hex(s: &str) -> Result<u32, String> {
+pub(super) fn hex(s: &str) -> Result<u32, String> {
     let h = s.trim().trim_start_matches('#');
     if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("`{s}` is not a #RRGGBB colour"));

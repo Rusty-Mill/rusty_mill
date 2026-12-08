@@ -1533,6 +1533,16 @@ pub static CATALOG: &[Method] = &[
         build: |req, _| Ok(Message::ApiHistory { req }),
     },
     Method {
+        name: "block-types",
+        doc: "List the block types the server's plugins serve (C66), each with the \
+              methods and events its plugin describes. Call a method as `TYPE.method` on \
+              a block of that type.",
+        params: &[],
+        needs: Features::BLOCK_PLUGINS,
+        returns: Returns::Text,
+        build: |req, _| Ok(Message::BlockTypes { req }),
+    },
+    Method {
         name: "terminal.format",
         doc: "Read the terminal's screen as text, after some lines of its history: one line \
               per row, without trailing blanks.",

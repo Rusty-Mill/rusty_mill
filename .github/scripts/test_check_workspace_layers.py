@@ -85,6 +85,18 @@ class WorkspaceLayerTests(unittest.TestCase):
             pkg["manifest_path"] = f"{md['workspace_root']}/crates/{pkg['name']}/Cargo.toml"
         self.assertEqual(workspace_layer_violations(md), [])
 
+    def test_an_approved_edge_is_exact(self) -> None:
+        pkgs = [("rusty_orch", "apps", "orch"), ("ai_env_manifest", "apps", "ai_env"),
+                ("other", "apps", "other")]
+        md = metadata(pkgs, [("rusty_orch", "ai_env_manifest")])
+        self.assertEqual(workspace_layer_violations(md), [])
+        md = metadata(pkgs, [("other", "ai_env_manifest")])
+        self.assertEqual(workspace_layer_violations(md), [
+            "cross-family apps dependency: other (apps) -> ai_env_manifest (apps)"
+        ])
+        md = metadata(pkgs, [("rusty_orch", "other")])
+        self.assertEqual(len(workspace_layer_violations(md)), 1)
+
     def test_external_edges_ignored(self) -> None:
         md = metadata([("base", "foundation", "base")], [("base", "external")])
         md["packages"].append({"id": "external", "name": "external"})
