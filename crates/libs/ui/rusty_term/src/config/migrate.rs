@@ -430,7 +430,7 @@ pub fn run(req: &Request<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Resul
     };
     let bytes = std::fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
     // A binary plist is not UTF-8: say what to do before decoding fails.
-    if bytes.starts_with(b"bplist") {
+    if req.from == "iterm2" && bytes.starts_with(b"bplist") {
         return Err(format!("{}: {}", source.display(), iterm2::BINARY));
     }
     let text =
@@ -740,6 +740,23 @@ mod tests {
         std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
         let err = run(&req, &mut o, &mut e).unwrap_err();
         assert!(err.contains("not UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn only_iterm2_gets_the_binary_plist_check() {
+        let dir = temp("bplistlua");
+        let file = dir.join("wezterm.lua");
+        std::fs::write(&file, "bplist = 1\nconfig.font_size = 12\n").unwrap();
+        let target = dir.join("config.toml");
+        let req = Request {
+            from: "wezterm",
+            source: Some(&file),
+            target: &target,
+            write: false,
+        };
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        run(&req, &mut o, &mut e).unwrap();
+        assert!(String::from_utf8(o).unwrap().contains("font_size"));
     }
 
     #[test]

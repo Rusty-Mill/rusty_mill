@@ -40,12 +40,22 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// Steps over the layout between elements; a string's own text is read by
+    /// [`Reader::text`], which does not skip.
+    fn skip_ws(&mut self) {
+        while matches!(self.t.get(self.i), Some(Tok::Text(s)) if s.trim().is_empty()) {
+            self.i += 1;
+        }
+    }
+
     fn next(&mut self) -> Option<&Tok<'a>> {
+        self.skip_ws();
         self.i += 1;
         self.t.get(self.i - 1)
     }
 
-    fn peek_open(&self, name: &str) -> bool {
+    fn peek_open(&mut self, name: &str) -> bool {
+        self.skip_ws();
         matches!(self.t.get(self.i), Some(Tok::Open(n)) if *n == name)
     }
 
@@ -80,7 +90,10 @@ impl<'a> Reader<'a> {
             }),
             Tok::Open("dict") => {
                 let mut d = Vec::new();
-                while !matches!(self.t.get(self.i), Some(Tok::Close("dict"))) {
+                while {
+                    self.skip_ws();
+                    !matches!(self.t.get(self.i), Some(Tok::Close("dict")))
+                } {
                     if !self.peek_open("key") {
                         return Err("expected <key> in a <dict>".into());
                     }
@@ -96,7 +109,10 @@ impl<'a> Reader<'a> {
             }
             Tok::Open("array") => {
                 let mut a = Vec::new();
-                while !matches!(self.t.get(self.i), Some(Tok::Close("array"))) {
+                while {
+                    self.skip_ws();
+                    !matches!(self.t.get(self.i), Some(Tok::Close("array")))
+                } {
                     if self.i >= self.t.len() {
                         return Err("unterminated <array>".into());
                     }
@@ -358,6 +374,23 @@ mod tests {
         assert_eq!(g.len(), 6, "{g:?}");
         assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
         assert!(m.unmapped[0].contains("PB"), "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn a_pretty_printed_plist_reads_and_string_whitespace_is_kept() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Default Bookmark Guid</key>\n\t<string>A</string>\n\t<key>New Bookmarks</key>\n\t<array>\n\t\t<dict>\n\t\t\t<key>Guid</key>\n\t\t\t<string>A</string>\n\t\t\t<key>Transparency</key>\n\t\t\t<real>0.25</real>\n\t\t\t<key>Custom Command</key>\n\t\t\t<string>Yes</string>\n\t\t\t<key>Command</key>\n\t\t\t<string> </string>\n\t\t\t<key>Empty</key>\n\t\t\t<array/>\n\t\t</dict>\n\t</array>\n</dict>\n</plist>\n";
+        let m = iterm2(xml);
+        assert_eq!(
+            got(&m),
+            vec![("window", "opacity", "0.75".into())],
+            "{:?}",
+            m.unmapped
+        );
+        assert!(
+            m.unmapped.iter().any(|u| u.contains("Command")),
+            "{:?}",
+            m.unmapped
+        );
     }
 
     #[test]
