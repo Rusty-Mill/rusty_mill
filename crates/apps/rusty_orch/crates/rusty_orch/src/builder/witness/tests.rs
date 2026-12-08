@@ -326,15 +326,24 @@ fn rejected_files_still_spend_the_total_budget() {
 }
 
 #[test]
-fn an_oversize_probe_is_debited() {
+fn the_total_budget_is_never_passed_not_even_by_the_probe() {
     let root = temp("probe");
     for n in 0..4 {
         fs::write(root.join(JTI).join(format!("s{n}.jsonl")), vec![b'x'; 5000]).expect("log");
     }
-    // A 600-byte total: the first read consumes 601 bytes (limit + 1 probe)
-    // and is refused as over; nothing is left for the others.
+    // 600 total, per-log limit above it: the budget is the limit, so no probe
+    // byte is read and the full read is refused as unconfirmed.
+    let mut budget = 600;
+    let held = Held::open(&root, JTI).expect("held");
+    let r = held.read("s0.jsonl", MAX_LOG_BYTES, &mut budget);
+    assert!(matches!(r, Read1::Unreadable(w) if w.contains("ran out")));
+    assert_eq!(budget, 0);
+    // A per-file limit under the budget does probe, and pays for it.
+    let mut budget = 600;
+    let r = held.read("s0.jsonl", 100, &mut budget);
+    assert!(matches!(r, Read1::Unreadable(w) if w.contains("over 100")));
+    assert_eq!(budget, 499);
     let f = findings_within(&root, JTI, 600);
-    assert!(f[0].text.contains("UNREADABLE: over 600"), "{}", f[0].text);
     assert!(
         f[1..]
             .iter()

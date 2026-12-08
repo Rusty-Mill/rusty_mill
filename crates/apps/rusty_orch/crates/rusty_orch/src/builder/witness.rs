@@ -192,13 +192,16 @@ impl Held {
     /// `name`'s bytes, at most `limit` and what is left of `budget`: opened
     /// with `O_NOFOLLOW`, checked to be a regular file on the open
     /// descriptor, then read with the bound, never the whole file first.
-    /// Every byte read is debited from `budget`, the one-byte overflow probe
-    /// and the bytes of a file then refused included.
+    /// Every byte read is debited from `budget`, and the total never passes
+    /// it: the one-byte overflow probe is read only when the budget can pay
+    /// for it, and a read that fills the budget exactly is refused, because
+    /// its end was not confirmed.
     fn read(&self, name: &str, limit: u64, budget: &mut u64) -> Read1 {
-        let limit = limit.min(*budget);
-        if limit == 0 {
+        if *budget == 0 {
             return Read1::Unreadable("the byte budget is spent".into());
         }
+        let probe = *budget > limit;
+        let want = if probe { limit + 1 } else { *budget };
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(
@@ -216,10 +219,14 @@ impl Held {
             Err(e) => return Read1::Unreadable(e.to_string()),
         }
         let mut bytes = Vec::new();
-        let read = file.take(limit + 1).read_to_end(&mut bytes);
-        *budget = budget.saturating_sub(bytes.len() as u64);
+        let read = file.take(want).read_to_end(&mut bytes);
+        let got = bytes.len() as u64;
+        *budget -= got;
         match read {
-            Ok(_) if bytes.len() as u64 > limit => Read1::Unreadable(format!("over {limit} bytes")),
+            Ok(_) if probe && got > limit => Read1::Unreadable(format!("over {limit} bytes")),
+            Ok(_) if !probe && got == want => {
+                Read1::Unreadable("the byte budget ran out before the end of the file".into())
+            }
             Ok(_) => Read1::Bytes(bytes),
             Err(e) => Read1::Unreadable(e.to_string()),
         }
