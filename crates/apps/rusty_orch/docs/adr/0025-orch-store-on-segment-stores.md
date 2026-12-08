@@ -14,7 +14,7 @@ full plan is `docs/projects/let-em-loose/1354-orch-store-segments-plan.md`.
 
 ## Decision
 
-- **One layout per build.** `Store::open` opens all 15 tables with
+- **One layout per build.** `Store::open` opens all 16 tables with
   `open_segments` and creates missing ones with `create_segments`. There is
   no dual-layout path and no migrate-on-open.
 - **Old layouts are refused, not read.** A directory that holds
@@ -39,9 +39,10 @@ full plan is `docs/projects/let-em-loose/1354-orch-store-segments-plan.md`.
 
 ## Consequences
 
-- A live state directory must be migrated (plan §6: drain, back up,
-  rehearse on a copy, migrate, swap, flip, check) before this build runs on
-  it. Rolling back after orch has written to the new directory uses
+- A live state directory must be migrated (plan §6: rehearse on a
+  throwaway copy before merge; then drain, back up, migrate, swap, flip,
+  check, with every writer held until the check passes) before this build
+  runs on it. Rolling back after orch has written to the new directory uses
   `rusty_orch store rollback` and an older build.
 - Read-only checks compare files without `*.hint-*`.
 - Map-layout test fixtures are made by writing a segment store and running

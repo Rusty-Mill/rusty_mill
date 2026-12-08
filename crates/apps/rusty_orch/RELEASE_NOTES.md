@@ -9,8 +9,9 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 - orch now keeps its state in the engine's segment stores. An old state
   directory is refused with a message to run `rusty_orch store migrate`
-  first; follow the operator steps in the change note (drain, back up,
-  rehearse on a copy, migrate, swap, flip, check).
+  first; follow the operator steps in the change note (rehearse on a
+  throwaway copy, then drain and hold writers, back up, migrate, swap,
+  flip, check, release).
 
 ## Heredocs write their files in the jail
 **2026-12-08**
