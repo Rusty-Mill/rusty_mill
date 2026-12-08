@@ -54,7 +54,16 @@ await page.click("#gear");
 await page.waitForSelector("#settings[open]");
 await dialog.getByRole("button", { name: "Repositories" }).click();
 check((await dialog.getByText("3 repositories, read").count()) === 1, "the panel counts what GitHub lists");
-check((await dialog.getByText("On GitHub, in no repository here: rusty-mill/fresh").count()) === 1, "a repository in no registry entry is shown as unassigned");
+const unlinked = dialog.locator("details", { hasText: "in no repository here" });
+const fresh = unlinked.getByRole("listitem").filter({ hasText: "rusty-mill/fresh" });
+check((await unlinked.getByText("1 on GitHub, in no repository here").count()) === 1 && !(await fresh.isVisible()), "unassigned repositories are counted and start closed");
+await unlinked.locator("summary").click();
+check(await fresh.isVisible(), "opening the list shows a repository in no registry entry");
+const filter = unlinked.getByRole("searchbox");
+await filter.fill("nothing-like-this");
+check(!(await fresh.isVisible()) && (await unlinked.getByText("0 of 1 match").count()) === 1, "the filter hides what does not match");
+await filter.fill("FRESH");
+check(await fresh.isVisible(), "the filter ignores case");
 check((await dialog.getByText("archived on GitHub").count()) === 1, "an archived repository is flagged");
 check((await dialog.getByText("not on GitHub any more").count()) === 1, "a vanished repository is flagged, not removed");
 

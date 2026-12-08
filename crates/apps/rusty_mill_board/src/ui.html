@@ -1567,6 +1567,18 @@ function registeredAgents(){
 /* Repositories and Projects are two tabs over one registry (cfg.registry, the version 2 form). Each button
    sends one change at once; the server validates the whole registry. */
 const registryWith=edit=>{const r=JSON.parse(JSON.stringify(cfg.registry));edit(r);return setting("settings_projects_set",{registry:r})};
+/* Repositories GitHub lists that the registry doesn't. An owner can have hundreds, so closed until asked for. */
+function unlinkedList(slugs){
+  const d=el("details"),sum=el("summary",slugs.length+" on GitHub, in no repository here"),
+        q=field("input",{type:"search",size:36,placeholder:"Filter by name"}),count=el("p",null,"note"),ul=el("ul");
+  q.setAttribute("aria-label","filter unlinked repositories");count.setAttribute("role","status");
+  ul.style.cssText="max-height:16rem;overflow:auto;overflow-wrap:anywhere";
+  const items=slugs.map(s=>el("li",s));ul.append(...items);
+  q.oninput=()=>{const t=q.value.trim().toLowerCase();let n=0;
+    for(const li of items){li.hidden=!li.textContent.toLowerCase().includes(t);if(!li.hidden)n++}
+    count.textContent=t?n+" of "+items.length+" match":""};
+  d.append(sum,q,count,ul);return d;
+}
 /* The repository list GitHub owns (#1716): owners and a read-only token in, each repository's state out. */
 function githubListBox(err){
   const box=el("fieldset"),rl=cfg.repo_list||{},c=rl.configured;box.append(el("legend","From GitHub"));
@@ -1582,7 +1594,7 @@ function githubListBox(err){
   const row=el("div",null,"row");row.append(save);if(c)row.append(" ",now," ",off);
   box.append(lab("Owners",owners),lab("Every (minutes)",mins),lab("Token",tok),row);
   const states=rl.states||[],un=states.filter(x=>x.state==="unassigned");
-  if(un.length)box.append(el("p","On GitHub, in no repository here: "+un.map(x=>x.slug).join(", "),"note"));
+  if(un.length)box.append(unlinkedList(un.map(x=>x.slug)));
   box.append(el("p","The token is stored in repos.json, readable only by the account running the board, and is never shown again. Archived, renamed or vanished repositories are flagged, never removed; cards stay.","note"));
   return box;
 }
