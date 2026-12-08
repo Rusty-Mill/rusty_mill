@@ -1,8 +1,8 @@
 ---
-category: Fixed
-changelog: Mill Board reclaims the slot of a registered agent unused for 24 hours when its connector is full, so dead registrations no longer pile up to the cap.
+category: Changed
+changelog: Mill Board's registered-agent cap error now says how many agents look unused over 24 hours and where to revoke them.
 ---
-## 2026-12-08 - Mill Board reclaims idle registered-agent slots
+## 2026-12-08 - Mill Board explains a full registered-agent cap
 
-- **Fixed:** `agent_register` on a connector at its 64-agent cap now forgets the longest-idle agent that has written before and been unused over 24 hours (the default stale age), instead of failing until an admin runs revoke-stale. A recently used agent is never taken, and neither is one that never wrote, since it may only be reading.
-- **Known limitations:** reads carry no agent key, so a read-only agent still shows stale in Settings (it is just never reclaimed); its claims, if any, stay until the revoke-stale preview releases them. Card #1752.
+- **Changed:** `agent_register` on a connector at its 64-agent cap says how many registrations look unused over 24 hours and points to Settings > Agents (revoke stale). Nothing is revoked automatically.
+- **Known limitations:** reads carry no agent key, so an agent that only reads, or wrote once and is reading, looks idle; the board therefore never revokes on idleness alone. Active-agent-aware reclaim and stale marks need a trustworthy read-activity signal (card #1752 stays open).
