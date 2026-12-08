@@ -76,13 +76,30 @@ One crate, `rusty_mux_block` (proposed name, Q130): the frame types, a `Plugin` 
 It depends only on `rusty_mux_proto` and `rusty_mux_core` (types), no async runtime: a
 plugin is a plain blocking loop, which keeps samples small. The process side, `Host` (spawn, handshake, calls, deadlines, kill), is in the same crate: it has no server internals, and the crate's tests need it. The server's slice 1 wraps it.
 
-## Built so far (this PR)
+## Built so far
 
-`crates/apps/rusty_mux/crates/block`: the frames and codec, `Plugin` and `serve`/`run` (with `--describe`), `Host`, and the `rusty-mux-block-counter` sample. Tests cover every frame's round trip, partial, oversize, empty, unknown and malformed frames, and the host against the sample and against plugins that are silent, exit, send an oversize frame, draw before describing, or never reply. Not yet: the 64-open-call cap and the draw-rate bucket (they need the server's connections), `Launch.block_type`, the `Features` bit, `block types`, `plugin reload`, audit lines.
+**SDK (#2173, merged).** `crates/apps/rusty_mux/crates/block`: the frames and codec, `Plugin` and `serve`/`run` (with `--describe`), `Host`, and the `rusty-mux-block-counter` sample.
+
+**Server wiring, slice 1 (Nano: "Go", 2026-12-07 15:55Z; pack D608, D609).**
+- **Wire.** `Features::BLOCK_PLUGINS` (second word, `1 << 8`) and `Launch.block_type` (field 85). The server grants the bit only when started with a plugin; a client's "older server" notice does not count it, as for UDP. `rusty-mux-ctl create-block --type NAME` and `split-block --type NAME` (and the MCP tools) come from the catalog's new optional `type` parameter.
+- **Configuration.** `rusty-mux-server --plugin NAME=ABSOLUTE_PATH`, repeatable. A name is 1 to 32 lowercase letters, digits or `-`; the path is never searched in `PATH`; a type named twice is refused; the front door takes none. The config file's `[[plugin]]` table and `plugin reload` are slice 3.
+- **A launch of a type** is refused without the bit, for an unknown type, and with a `program`, `cwd`, `env`, `fds`, `workspace_of` or owner-only input (a type's block has none of those). `own`, `hold` and `agent` work.
+- **Running.** The plugin starts on a thread of its own (the server's thread never waits on it); a failure to start, a broken protocol or a silent plugin ends the block with `plugin failed: REASON` on its screen. `Draw` goes through the same path as a PTY's output, so grid, status, clients and the store see it unchanged. Typing and resizes are sent as frames, up to 20 ms late. The plugin's `Exit` ends the block, or leaves it read-only if launched with `hold`. Closing the block, or the server stopping, hangs the plugin up.
+- **Restart.** A plugin block is saved and comes back read-only with its screen, like a block whose program ended; it is not started again, and a server without the plugin still restores it.
+
+**Slice 2:** a `BlockCall` of `TYPE.verb` on a plugin's block runs the plugin's described method, for the lease holder, off the server's thread; a method the plugin did not describe is refused by the host without being sent. Arguments travel as text (a byte argument is refused). The static catalog does not list them yet.
+
+**Slice 3:** at most 64 open calls per block (past that, `limit_reached` and an audit line `plugin-calls`), and a plugin that draws faster than the input-rate budget (C23, one bucket per block) is ended with `plugin failed: it draws faster than the rate limit`: ended, not slowed, since its notes queue without bound.
+
+**Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts the plugins together for their `Describe` (2 s each at most), strips control characters, and cuts the text at 256 KiB.
+
+**Not yet:** `Describe` entries inside the static catalog (`api list`), events to clients, `plugin reload` and `plugin list`, audit lines.
+
+**Config file (slice 4):** the config's `server.plugins` object (`{"counter": "/abs/path"}`; JSON, like the rest of the file, so not `[[plugin]]`) names plugins beside `--plugin`; the flag wins for a type named in both. It is read at start and on `reload-config`, so a reload changes which types new blocks may use. `rusty_mux_script::Defaults` gains a `plugins` field (public API). Owner-only input is refused rather than half-supported, and a plugin that exits before the first `Welcome` shows only its failure line.
 
 ## Slices
 
-1. Protocol, host module, `Launch.block_type`, `Describe` into the catalog, `block types`.
+1. (Built.) Protocol, host module, `Launch.block_type`, `Describe` into the catalog, `block types`.
    Wire: new `Features` bit (second word, next free from main) and one Launch field.
 2. The SDK crate and one sample plugin (`counter`: draws a number, `counter.add`, `counter.get`),
    with tests: host against the sample, a malformed-frame plugin, a hung plugin, a plugin

@@ -88,6 +88,7 @@ fn start(dir: &Path, allow: &str) -> Server {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
             };

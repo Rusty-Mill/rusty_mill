@@ -13,9 +13,14 @@ usage: aienv list --skills DIR... [--tool ID]...
        aienv disable ID --skills DIR... [--tool ID]... [--yes]
        aienv edit ID FILE --skills DIR... [--tool ID] [--from PATH|-] [--yes]
        aienv push ID [FILE] --tool ID --skills DIR... [--yes]
+       aienv manifest check [--factory DIR] [FILE]
 
   --skills DIR  a folder whose subfolders (each with a SKILL.md) are skills; repeatable
   --tool ID     limit to one tool from the catalog; repeatable (default: every tool)
+  manifest check  validate a Let Em Loose manifest (FILE, default lel.manifest.json). With
+                --factory DIR (a Factory checkout) it also checks lens ids, domain tokens and
+                the byte budget against lens.json and domains.json; without it, shape and
+                budget only. Warnings do not change the exit status.
   --yes         apply the plan; without it enable and disable only show the plan
   edit          change one text file of a skill (FILE is relative to the skill folder). The
                 new text comes from --from (a file, or - for stdin), else from $VISUAL or
@@ -25,7 +30,7 @@ usage: aienv list --skills DIR... [--tool ID]...
                 every changed file). It shows the diff and writes only on --yes. The source
                 is overwritten, including any change made there since the copy was taken.
 
-exit status: 0 done, 1 a link plan held a refusal (nothing changed there), 2 usage (or the
+exit status: 0 done (manifest check: valid), 1 a link plan held a refusal (nothing changed there; manifest check: invalid), 2 usage (or the
 editor with no terminal to confirm on), 3 error (including an edit or push that was refused)";
 
 /// One entry to change, and whether to apply the plan.
@@ -66,6 +71,13 @@ pub struct Push {
     pub yes: bool,
 }
 
+/// Check a Let Em Loose manifest, against a Factory checkout when given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestCheck {
+    pub factory: Option<PathBuf>,
+    pub file: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
@@ -74,6 +86,7 @@ pub enum Command {
     Disable(Change),
     Edit(EditFile),
     Push(Push),
+    Manifest(ManifestCheck),
 }
 
 /// A command line that could not be understood, with what to fix.
@@ -105,6 +118,9 @@ pub fn from_os(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, 
 
 /// Parses everything after the program name.
 pub fn parse(args: &[String]) -> Result<Command, UsageError> {
+    if args.first().map(String::as_str) == Some("manifest") {
+        return manifest(&args[1..]);
+    }
     let mut it = args.iter();
     let verb = match it.next().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => return Ok(Command::Help),
@@ -166,6 +182,30 @@ pub fn parse(args: &[String]) -> Result<Command, UsageError> {
         ("push", Some(entry)) => push(entry, file, scope, yes),
         (_, Some(entry)) => Ok(Command::Disable(Change { entry, scope, yes })),
     }
+}
+
+fn manifest(args: &[String]) -> Result<Command, UsageError> {
+    let [sub, rest @ ..] = args else {
+        return err("manifest needs a subcommand (check)");
+    };
+    if sub != "check" {
+        return err(format!("unknown manifest subcommand {sub:?}"));
+    }
+    let (mut factory, mut file) = (None, None);
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--factory" if factory.is_some() => return err("--factory given twice"),
+            "--factory" => factory = Some(PathBuf::from(value(&mut it, "--factory")?)),
+            flag if flag.starts_with('-') => return err(format!("unknown option {flag:?}")),
+            _ if file.is_some() => return err(format!("unexpected argument {arg:?}")),
+            _ => file = Some(PathBuf::from(arg)),
+        }
+    }
+    Ok(Command::Manifest(ManifestCheck {
+        factory,
+        file: file.unwrap_or_else(|| PathBuf::from(ai_env_manifest::FILE)),
+    }))
 }
 
 fn push(
@@ -262,6 +302,29 @@ mod tests {
             panic!("not edit")
         };
         assert_eq!(e.text, NewText::Editor);
+    }
+
+    #[test]
+    fn parses_manifest_check() {
+        let Command::Manifest(m) = p("manifest check").unwrap() else {
+            panic!("not manifest")
+        };
+        assert!(m.factory.is_none() && m.file == std::path::Path::new("lel.manifest.json"));
+        let Command::Manifest(m) = p("manifest check --factory f x.json").unwrap() else {
+            panic!("not manifest")
+        };
+        assert_eq!(m.factory, Some(PathBuf::from("f")));
+        assert_eq!(m.file, PathBuf::from("x.json"));
+        for bad in [
+            "manifest",
+            "manifest lint",
+            "manifest check a b",
+            "manifest check --factory",
+            "manifest check --factory a --factory b",
+            "manifest check --skills a",
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

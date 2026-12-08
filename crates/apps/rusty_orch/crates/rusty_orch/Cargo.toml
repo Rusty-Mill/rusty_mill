@@ -35,6 +35,7 @@ rusty_time = { workspace = true }
 rusty_sandbox = { workspace = true }
 rusty_worktree = { workspace = true }
 rusty_confined_fs = { workspace = true }
+ai_env_manifest = { path = "../../../ai_env_manager/crates/ai_env_manifest" }
 rusty_json = { path = "../../../../foundation/rusty_json", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -390,6 +390,12 @@ impl Features {
     /// second word.
     pub const CLOSE_WINDOW: Self = Self::hi(4);
 
+    /// Blocks of a plugin's type (C66, D608): [`Launch::block_type`]. A
+    /// server grants it only when it has plugins configured. The process
+    /// that serves a type is the owner's, never the client's: a launch names
+    /// a type, not a program.
+    pub const BLOCK_PLUGINS: Self = Self::hi(1 << 8);
+
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
     }
@@ -543,6 +549,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::RERUN_REQUESTS, "re-run requests"),
     (Features::API_HISTORY, "recent API calls"),
     (Features::CLOSE_WINDOW, "closing a window"),
+    (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -635,6 +642,11 @@ pub struct Launch {
     /// [`Features::LAUNCH_IN_WORKSPACE`]; the server needs the input lease
     /// on that block and refuses an agent's block.
     pub workspace_of: Option<BlockId>,
+    /// The block is of this plugin's type (C66, D608), not a terminal: the
+    /// server runs the plugin the owner configured under that name. Excludes
+    /// `program`, `cwd`, `env`, `fds` and `workspace_of`, which are a
+    /// terminal's. Negotiated with [`Features::BLOCK_PLUGINS`].
+    pub block_type: Option<String>,
 }
 
 /// Who works a block, as the launcher names them (D336): the server keeps
@@ -929,6 +941,12 @@ pub enum Message {
     /// the result and how long it took, never a body (C67). Answered with
     /// [`Message::Text`]. Negotiated with [`Features::API_HISTORY`].
     ApiHistory {
+        req: u64,
+    },
+    /// The block types the server's plugins serve, with each one's methods
+    /// and events as the plugin describes them (C66). Answered with
+    /// [`Message::Text`]. Negotiated with [`Features::BLOCK_PLUGINS`].
+    BlockTypes {
         req: u64,
     },
     /// Runs `method`, one of the methods of the block's type such as
@@ -1580,8 +1598,10 @@ const WORKSPACE_OF: u32 = 78;
 const FLOATS: u32 = 67;
 /// A [`Message::StackFloat`]'s end: 1 top, 0 bottom.
 const TOP: u32 = 68;
-// IDs 1..=RESUME are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = RESUME as usize;
+/// A launch's block type, the name of a configured plugin (C66, D608).
+const BLOCK_TYPE: u32 = 85;
+// IDs 1..=BLOCK_TYPE are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = BLOCK_TYPE as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -1607,6 +1627,7 @@ mod ty {
     pub const OPEN_DATAGRAM: u8 = 0x15;
     pub const WHOAMI: u8 = 0x16;
     pub const API_HISTORY: u8 = 0x39;
+    pub const BLOCK_TYPES: u8 = 0x3b;
     pub const CLOSE_WINDOW: u8 = 0x3a;
     pub const SELECT_WINDOW: u8 = 0x17;
     pub const RELOAD_CONFIG: u8 = 0x18;
@@ -1752,6 +1773,10 @@ impl Message {
             M::ApiHistory { req } => {
                 out.varint(REQ, *req);
                 ty::API_HISTORY
+            }
+            M::BlockTypes { req } => {
+                out.varint(REQ, *req);
+                ty::BLOCK_TYPES
             }
             M::BlockCall {
                 req,
@@ -2258,6 +2283,9 @@ impl Message {
             ty::API_HISTORY => M::ApiHistory {
                 req: f.varint(REQ)?,
             },
+            ty::BLOCK_TYPES => M::BlockTypes {
+                req: f.varint(REQ)?,
+            },
             ty::BLOCK_CALL => M::BlockCall {
                 req: f.varint(REQ)?,
                 block: block(&f, BLOCK)?,
@@ -2610,6 +2638,9 @@ fn put_launch(out: &mut Out, launch: &Launch) {
     if let Some(block) = launch.workspace_of {
         out.uuid(WORKSPACE_OF, block.uuid());
     }
+    if let Some(ty) = &launch.block_type {
+        out.bytes(BLOCK_TYPE, ty.as_bytes());
+    }
     put_input(out, launch.input);
     if let Some(env) = &launch.env {
         out.bytes(ENV, &strings(env.iter().flat_map(|(k, v)| [k, v])));
@@ -2671,6 +2702,7 @@ fn get_launch(f: &In<'_>) -> Result<Launch, Error> {
         hold: f.opt(HOLD, In::varint)? == Some(1),
         agent: get_meta(f)?,
         workspace_of: f.opt(WORKSPACE_OF, In::uuid)?.map(BlockId::from_uuid),
+        block_type: f.opt(BLOCK_TYPE, In::string)?,
     })
 }
 

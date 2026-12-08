@@ -556,6 +556,7 @@ fn every_message_round_trips() {
             actions: Vec::new(),
         },
         Message::ApiHistory { req: 36 },
+        Message::BlockTypes { req: 39 },
         Message::ListActions {
             req: 38,
             client: ClientId::from_uuid(Uuid::new_v4()),
@@ -1771,6 +1772,19 @@ fn a_launch_in_a_blocks_workspace_round_trips() {
         side: Side::Right,
         launch: Launch {
             workspace_of: Some(BlockId::from_uuid(Uuid::from_bytes([6; 16]))),
+            ..Launch::default()
+        },
+    });
+}
+
+#[test]
+fn a_launch_of_a_plugins_block_type_round_trips() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            block_type: Some("counter".into()),
             ..Launch::default()
         },
     });

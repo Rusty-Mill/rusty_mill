@@ -38,6 +38,7 @@ fn start_server() -> PathBuf {
         controls: Default::default(),
         grapheme_clustering: false,
         config_file: None,
+        plugins: Default::default(),
     };
     let (ready_tx, ready_rx) = channel();
     let bind = path.clone();

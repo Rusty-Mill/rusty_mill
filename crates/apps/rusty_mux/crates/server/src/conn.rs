@@ -309,6 +309,7 @@ mod regression {
                     git_bases: Default::default(),
                     park_after: None,
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                 },
@@ -411,6 +412,7 @@ mod tests {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
             };
@@ -514,6 +516,7 @@ mod tests {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: false,
                 config_file: Some("/stalled.json".into()),
             };
