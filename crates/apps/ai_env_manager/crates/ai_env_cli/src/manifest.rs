@@ -24,15 +24,21 @@ pub(crate) fn manifest(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let facts = c.factory.as_deref().map(|f| facts(f, repo)).transpose()?;
     let shown = c.file.display();
-    let report = match Manifest::parse(&text) {
-        Ok(m) => check(&m, facts.as_ref()),
+    let m = match Manifest::parse(&text) {
+        Ok(m) => m,
         Err(e) => {
             writeln!(err, "error: {shown}: {e}")?;
             return Ok(Outcome::Refused);
         }
     };
+    let cap = m.budget.file_bytes;
+    let facts = c
+        .factory
+        .as_deref()
+        .map(|f| facts(f, repo, cap))
+        .transpose()?;
+    let report = check(&m, facts.as_ref());
     for w in &report.warnings {
         writeln!(err, "warning: {shown}: {w}")?;
     }
@@ -52,16 +58,18 @@ pub(crate) fn manifest(
 }
 
 /// `repo` is the folder holding the manifest, so its `DOMAIN.md` is the one orch composes.
-fn facts(factory: &Path, repo: &Path) -> Result<Facts, Error> {
-    let lens = read(&factory.join(LENS), MAX_BYTES)?;
-    let map = read(&factory.join(MAP), MAX_BYTES)?;
-    let mut facts = Facts::parse(&lens, &map, |rel| plain_size(factory, rel)).map_err(|e| {
-        Error::from(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("{}: {e}", factory.display()),
-        ))
-    })?;
-    facts.pack_bytes = pack_size(repo)?;
+/// `cap` is the manifest's `file_bytes`: the runtime reads (and decodes) a file only up to it.
+fn facts(factory: &Path, repo: &Path, cap: usize) -> Result<Facts, Error> {
+    let lens = read_plain(factory, LENS)?;
+    let map = read_plain(factory, MAP)?;
+    let mut facts =
+        Facts::parse(&lens, &map, |rel| plain_size(factory, rel, cap)).map_err(|e| {
+            Error::from(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{}: {e}", factory.display()),
+            ))
+        })?;
+    facts.pack_bytes = pack_size(repo, cap)?;
     Ok(facts)
 }
 
@@ -88,10 +96,25 @@ fn with_path(path: &Path, e: std::io::Error) -> Error {
     ))
 }
 
+/// A catalog input (`lens.json`, `domains.json`) read with the runtime's
+/// confinement rule: no symlink anywhere below `root`.
+fn read_plain(root: &Path, rel: &str) -> Result<String, Error> {
+    let path = root.join(rel);
+    plain_size(root, rel, MAX_BYTES).ok_or_else(|| {
+        with_path(
+            &path,
+            std::io::Error::other("is missing or not a plain file"),
+        )
+    })?;
+    read(&path, MAX_BYTES)
+}
+
 /// The size of `root/rel` when it is a regular file reached without a symlink
-/// anywhere below `root`: the runtime catalog's confinement rule, so a
-/// checkout that passes here cannot fail `Catalog::open` on a link.
-fn plain_size(root: &Path, rel: &str) -> Option<usize> {
+/// anywhere below `root` and, within `cap`, valid UTF-8: the runtime
+/// catalog's rules, so a checkout that passes here cannot fail `Catalog::open`
+/// on a link or on undecodable text. An over-cap file is never read there, so
+/// only its size is taken.
+fn plain_size(root: &Path, rel: &str, cap: usize) -> Option<usize> {
     let mut path = root.to_path_buf();
     for part in Path::new(rel).components() {
         path.push(part);
@@ -100,13 +123,17 @@ fn plain_size(root: &Path, rel: &str) -> Option<usize> {
         }
     }
     let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
-    usize::try_from(meta.len()).ok()
+    let len = usize::try_from(meta.len()).ok()?;
+    if len > cap {
+        return Some(len);
+    }
+    read(&path, cap).ok().map(|t| t.len())
 }
 
 /// The size of the repo's `DOMAIN.md`: `None` only when it is absent, as in
 /// the runtime catalog. A symlink or a non-regular file is an error there, so
 /// it is one here.
-fn pack_size(repo: &Path) -> Result<Option<usize>, Error> {
+fn pack_size(repo: &Path, cap: usize) -> Result<Option<usize>, Error> {
     let path = repo.join("DOMAIN.md");
     let meta = match fs::symlink_metadata(&path) {
         Ok(m) => m,
@@ -117,5 +144,9 @@ fn pack_size(repo: &Path) -> Result<Option<usize>, Error> {
         let why = "must be a regular file, not a symlink or a directory";
         return Err(with_path(&path, std::io::Error::other(why)));
     }
-    Ok(usize::try_from(meta.len()).ok())
+    let len = usize::try_from(meta.len()).ok();
+    if len.is_some_and(|n| n <= cap) {
+        read(&path, cap)?;
+    }
+    Ok(len)
 }
