@@ -93,7 +93,7 @@ plugin is a plain blocking loop, which keeps samples small. The process side, `H
 
 **Slice 5:** `block-types` (D611): one request, type 0x3b, gated by `BLOCK_PLUGINS`, answers a text listing of each plugin's types, methods and events. It starts the plugins together for their `Describe` (2 s each at most), strips control characters, and cuts the text at 256 KiB.
 
-**Slice 7:** events (D612). A plugin's described events reach clients with `BLOCK_PLUGINS` as event kind 39, `plugin-event` in ctl and in rules; an undescribed event is dropped, the value is cut to 1024 characters and cleaned, and events share the drawing budget.
+**Slice 7:** events (D612). A plugin's described events reach only clients that negotiate `PLUGIN_EVENTS` (second word, `1 << 9`, offered with `BLOCK_PLUGINS`) as event kind 39, `plugin-event` in ctl and in rules; an undescribed event is dropped, the value is cut to 1024 characters and cleaned, and events share the drawing budget.
 
 **Not yet:** `Describe` entries inside the static catalog (`api list`), `plugin reload` and `plugin list`.
 

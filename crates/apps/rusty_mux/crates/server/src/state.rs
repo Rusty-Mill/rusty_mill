@@ -995,7 +995,9 @@ impl State {
         };
         match self.config.plugins.is_empty() {
             true => offered,
-            false => offered.union(Features::BLOCK_PLUGINS),
+            false => offered
+                .union(Features::BLOCK_PLUGINS)
+                .union(Features::PLUGIN_EVENTS),
         }
     }
 
@@ -4948,7 +4950,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         Event::ClipboardWritten { .. } | Event::StatusRemoved { .. } => {
             Features::MORE_PROGRAM_EVENTS
         }
-        Event::PluginEvent { .. } => Features::BLOCK_PLUGINS,
+        Event::PluginEvent { .. } => Features::PLUGIN_EVENTS,
         Event::ActiveWindowChanged { .. } => Features::ACTIVE_WINDOW,
         Event::ConfigReloaded => Features::CONFIG_RELOAD,
         Event::WindowMoved { .. } => Features::LAYOUT_EDIT,

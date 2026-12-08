@@ -403,6 +403,13 @@ impl Features {
     /// a type, not a program.
     pub const BLOCK_PLUGINS: Self = Self::hi(1 << 8);
 
+    /// A plugin's events (C66, D612): [`Event::PluginEvent`], event kind 39.
+    /// Separate from [`Features::BLOCK_PLUGINS`] because clients that
+    /// negotiate that bit already shipped and reject an event kind they do not
+    /// know; only a client that asks for this bit is sent one. A server
+    /// grants it only when it has plugins configured.
+    pub const PLUGIN_EVENTS: Self = Self::hi(1 << 9);
+
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
     }
@@ -558,6 +565,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::API_HISTORY, "recent API calls"),
     (Features::CLOSE_WINDOW, "closing a window"),
     (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
+    (Features::PLUGIN_EVENTS, "plugin events"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the

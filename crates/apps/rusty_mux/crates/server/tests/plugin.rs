@@ -300,18 +300,20 @@ fn a_plugins_start_calls_and_end_are_audited_without_arguments() {
 #[test]
 fn a_described_event_reaches_the_clients_that_asked_and_no_others() {
     let socket = serving(eventful("events"));
-    let mut client = Client::connect_with(&socket, PLUGINS.union(Features::EVENT_SEQ), None);
-    let mut old = Client::connect_with(
+    let mut client = Client::connect_with(
         &socket,
-        Features::CHECKPOINT_V6
-            .union(Features::LAUNCH)
+        PLUGINS
+            .union(Features::PLUGIN_EVENTS)
             .union(Features::EVENT_SEQ),
         None,
     );
+    // A released client that knows plugins but not their events.
+    let mut old = Client::connect_with(&socket, PLUGINS.union(Features::EVENT_SEQ), None);
     let block = plugin_block(&mut client);
     // The plugin raises its events once it is typed to, so the client is
     // attached to hear them.
     client.request(|req| Message::Attach { req, block });
+    old.request(|req| Message::Attach { req, block });
     client.request(|req| Message::AcquireLease { req, block });
     client.input(block, b"q");
     let said = |client: &Client| {
@@ -333,7 +335,10 @@ fn a_described_event_reaches_the_clients_that_asked_and_no_others() {
     client.request(|req| Message::Sync { req });
     assert_eq!(said(&client), vec![("changed".to_owned(), "v".to_owned())]);
     old.request(|req| Message::Sync { req });
-    assert!(said(&old).is_empty(), "a client without the feature saw it");
+    assert!(
+        said(&old).is_empty(),
+        "a client that never asked for plugin events saw one"
+    );
 }
 
 #[test]
