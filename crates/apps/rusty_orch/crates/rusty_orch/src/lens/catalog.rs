@@ -18,6 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::Path;
 
+use super::port::{self as manifest, ManifestSource};
+use ai_env_manifest::{check, Facts, FileFact, Manifest, Pack};
 use orch_lens::compose::{self, Composed, DomainMap, Limits, Plan, Selection, Text};
 
 /// The domain map's file name, at the catalog root.
@@ -34,6 +36,10 @@ pub struct Catalog {
     texts: BTreeMap<String, Text>,
     domain_pack: Option<Text>,
     limits: Limits,
+    /// The target repo's LEL manifest, when it has one (#723).
+    manifest: Option<Manifest>,
+    /// Manifest warnings, for the caller's log.
+    warnings: Vec<String>,
 }
 
 /// One composed lens prompt, with what selected it.
@@ -51,6 +57,34 @@ impl Catalog {
     /// `repo/DOMAIN.md`. Either file may be absent: no map selects
     /// nothing, and no pack composes no project section.
     pub fn open(factory: &Path, repo: &Path, limits: Limits) -> Result<Self, String> {
+        Self::open_checked(factory, repo, limits, None, &BTreeSet::new())
+    }
+
+    /// As [`Catalog::open`], with the target repo's manifest from `source`.
+    /// A manifest sets the limits from its budget and is checked against
+    /// this catalog and `lenses` (the lens ids in `lens.json`), by the same
+    /// check as `aienv manifest check`. Any error fails the open, so no
+    /// lens is composed from a manifest that does not hold (fail closed).
+    pub fn open_with_manifest(
+        factory: &Path,
+        repo: &Path,
+        source: &dyn ManifestSource,
+        lenses: &BTreeSet<String>,
+    ) -> Result<Self, String> {
+        let manifest = source.load()?;
+        let limits = manifest
+            .as_ref()
+            .map_or_else(Limits::default, manifest::limits);
+        Self::open_checked(factory, repo, limits, manifest, lenses)
+    }
+
+    fn open_checked(
+        factory: &Path,
+        repo: &Path,
+        limits: Limits,
+        manifest: Option<Manifest>,
+        lenses: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         let shown = factory.join(MAP);
         let map = match read(factory, MAP, MAP_BYTES, Need::Optional)? {
             Some(Text::Loaded(text)) => {
@@ -66,17 +100,45 @@ impl Catalog {
         };
         let texts = read_all(factory, &map, limits.file_bytes)?;
         let domain_pack = read(repo, DOMAIN_PACK, limits.file_bytes, Need::Optional)?;
+        let warnings = match &manifest {
+            None => Vec::new(),
+            Some(m) => verify(m, &map, &texts, domain_pack.as_ref(), lenses, repo)?,
+        };
         Ok(Self {
             map,
             texts,
             domain_pack,
             limits,
+            manifest,
+            warnings,
         })
     }
 
-    /// Compose `lens_prompt` for a question touching `domains`.
+    /// Manifest warnings found at open (none without a manifest).
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The claim `domains` `lens` may load: all of them without a manifest.
+    fn allowed(&self, lens: &str, domains: &[String]) -> Vec<String> {
+        manifest::allowed(self.manifest.as_ref(), lens, domains)
+    }
+
+    /// Compose `lens_prompt` for a question touching `domains`, for no
+    /// particular lens: with a manifest, that is a lens it does not list.
     pub fn build(&self, lens_prompt: &str, domains: &[String]) -> Result<Built, String> {
-        let (selection, unknown) = compose::select(&self.map, domains);
+        self.build_for("", lens_prompt, domains)
+    }
+
+    /// As [`Catalog::build`] for `lens`, limited to the domains its manifest
+    /// entry allows.
+    pub fn build_for(
+        &self,
+        lens: &str,
+        lens_prompt: &str,
+        domains: &[String],
+    ) -> Result<Built, String> {
+        let (selection, unknown) = compose::select(&self.map, &self.allowed(lens, domains));
         let composed = compose::compose(
             lens_prompt,
             self.domain_pack.as_ref(),
@@ -96,7 +158,18 @@ impl Catalog {
     /// caller can fit each provider's window without cutting the card and
     /// render only the prefix it picks.
     pub fn plan(&self, lens_prompt: &str, domains: &[String]) -> Result<Plan, String> {
-        let (selection, _) = compose::select(&self.map, domains);
+        self.plan_for("", lens_prompt, domains)
+    }
+
+    /// As [`Catalog::plan`] for `lens`, limited to the domains its manifest
+    /// entry allows.
+    pub fn plan_for(
+        &self,
+        lens: &str,
+        lens_prompt: &str,
+        domains: &[String],
+    ) -> Result<Plan, String> {
+        let (selection, _) = compose::select(&self.map, &self.allowed(lens, domains));
         Plan::new(
             lens_prompt,
             self.domain_pack.as_ref(),
@@ -106,6 +179,59 @@ impl Catalog {
         )
         .map_err(|e| e.to_string())
     }
+}
+
+/// Run the shared check over what was just read. Errors fail the open.
+fn verify(
+    m: &Manifest,
+    map: &DomainMap,
+    texts: &BTreeMap<String, Text>,
+    domain_pack: Option<&Text>,
+    lenses: &BTreeSet<String>,
+    repo: &Path,
+) -> Result<Vec<String>, String> {
+    let sized = |t: &Text| match t {
+        Text::Loaded(t) => t.len(),
+        Text::OverCap => m.budget.file_bytes.saturating_add(1), // over the read cap
+    };
+    let size = |p: &String| {
+        texts
+            .get(p)
+            .map_or(m.budget.file_bytes.saturating_add(1), sized)
+    };
+    let files = |paths: &[String]| {
+        paths
+            .iter()
+            .map(|p| FileFact {
+                path: p.clone(),
+                bytes: size(p),
+            })
+            .collect()
+    };
+    let facts = Facts {
+        lenses: lenses.clone(),
+        domains: map
+            .iter()
+            .map(|(d, p)| {
+                let pack = Pack {
+                    knowledge: files(&p.knowledge),
+                    standards: files(&p.standards),
+                };
+                (d.clone(), pack)
+            })
+            .collect(),
+        pack_bytes: domain_pack.map(sized),
+    };
+    let shown = repo.join(ai_env_manifest::FILE);
+    let report = check(m, Some(&facts));
+    if !report.ok() {
+        return Err(format!("{}: {}", shown.display(), report.errors.join("; ")));
+    }
+    Ok(report
+        .warnings
+        .into_iter()
+        .map(|w| format!("{}: {w}", shown.display()))
+        .collect())
 }
 
 fn read_all(factory: &Path, map: &DomainMap, cap: usize) -> Result<BTreeMap<String, Text>, String> {
@@ -124,7 +250,7 @@ fn read_all(factory: &Path, map: &DomainMap, cap: usize) -> Result<BTreeMap<Stri
 
 /// Whether a missing file is an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Need {
+pub(super) enum Need {
     Optional,
     Required,
 }
@@ -132,7 +258,7 @@ enum Need {
 /// Read `root/rel` if it is a regular file reached without a symlink
 /// below `root`: its UTF-8 text, or [`Text::OverCap`] past `cap` bytes. A
 /// missing file, or a missing root, is `None` when `need` allows it.
-fn read(root: &Path, rel: &str, cap: usize, need: Need) -> Result<Option<Text>, String> {
+pub(super) fn read(root: &Path, rel: &str, cap: usize, need: Need) -> Result<Option<Text>, String> {
     let shown = root.join(rel);
     let shown = shown.display();
     let file = match rusty_confined_fs::open_for_read(root, Path::new(rel)) {
@@ -143,7 +269,7 @@ fn read(root: &Path, rel: &str, cap: usize, need: Need) -> Result<Option<Text>, 
         Err(e) => return Err(format!("cannot open {shown}: {e}")),
     };
     let mut bytes = Vec::new();
-    file.take(cap as u64 + 1)
+    file.take((cap as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("cannot read {shown}: {e}"))?;
     if bytes.len() > cap {
@@ -348,5 +474,145 @@ mod tests {
             err.contains(MAP) && err.contains("inside the catalog"),
             "{err}"
         );
+    }
+
+    struct Fixed(Result<Option<Manifest>, String>);
+
+    impl ManifestSource for Fixed {
+        fn load(&self) -> Result<Option<Manifest>, String> {
+            self.0.clone()
+        }
+    }
+
+    fn manifest(text: &str) -> Fixed {
+        Fixed(Ok(Some(Manifest::parse(text).expect("parses"))))
+    }
+
+    fn lenses() -> BTreeSet<String> {
+        ["architect", "research"].map(str::to_owned).into()
+    }
+
+    const ARCH_RUST: &str = r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#;
+
+    #[test]
+    fn a_manifest_limits_each_lens_to_its_domains() {
+        let f = factory("m-limits");
+        let repo = scratch("m-limits-repo");
+        let c =
+            Catalog::open_with_manifest(&f, &repo, &manifest(ARCH_RUST), &lenses()).expect("opens");
+        let both = doms(&["rust", "terminal"]);
+        let arch = c
+            .build_for("architect", "find faults", &both)
+            .expect("builds");
+        assert!(arch.composed.prompt.contains("Ownership first."));
+        assert!(!arch.composed.prompt.contains("VT is a state machine."));
+        // Not listed: the prompt alone, no knowledge, no standards.
+        let other = c
+            .build_for("research", "find faults", &both)
+            .expect("builds");
+        assert!(!other.composed.prompt.contains("Ownership first."));
+        assert!(!other.composed.prompt.contains("no unwrap"));
+    }
+
+    #[test]
+    fn no_manifest_keeps_every_lens_loading_everything() {
+        let f = factory("m-none");
+        let repo = scratch("m-none-repo");
+        let c = Catalog::open_with_manifest(&f, &repo, &Fixed(Ok(None)), &lenses()).expect("opens");
+        let b = c
+            .build_for("research", "p", &doms(&["rust", "terminal"]))
+            .expect("builds");
+        assert!(
+            b.composed.prompt.contains("Ownership first.") && b.composed.prompt.contains("VT is")
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_fails_the_check_fails_the_open() {
+        let f = factory("m-bad");
+        let repo = scratch("m-bad-repo");
+        for text in [
+            r#"{"version":1,"lenses":[{"id":"ghost","domains":["rust"]}]}"#,
+            r#"{"version":1,"lenses":[{"id":"architect","domains":["gpu"]}]}"#,
+            r#"{"version":1,"budget":{"prompt_bytes":10,"file_bytes":20},"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+        ] {
+            let err =
+                Catalog::open_with_manifest(&f, &repo, &manifest(text), &lenses()).unwrap_err();
+            assert!(err.contains("lel.manifest.json"), "{err}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_manifest_fails_the_open() {
+        let (f, repo) = (factory("m-err"), scratch("m-err-repo"));
+        let src = Fixed(Err("lel.manifest.json: not JSON".to_owned()));
+        assert!(Catalog::open_with_manifest(&f, &repo, &src, &lenses()).is_err());
+    }
+
+    #[test]
+    fn the_manifest_budget_sets_the_limits_and_undigested_files_warn() {
+        let f = factory("m-budget");
+        let repo = scratch("m-budget-repo");
+        let text = r#"{"version":1,"budget":{"prompt_bytes":200,"file_bytes":20},
+                       "lenses":[{"id":"architect","domains":["rust","terminal"]}]}"#;
+        let c = Catalog::open_with_manifest(&f, &repo, &manifest(text), &lenses()).expect("opens");
+        // knowledge/rust.md is 16 bytes, terminal.md 22 (over 20): warned, no digest.
+        assert_eq!(c.warnings().len(), 1, "{:?}", c.warnings());
+        assert!(c.warnings()[0].contains("knowledge/terminal.md"));
+    }
+
+    #[test]
+    fn an_enormous_budget_does_not_overflow_the_read_cap() {
+        let (f, repo) = (factory("m-huge"), scratch("m-huge-repo"));
+        write(&repo, DOMAIN_PACK, "Dedup 20 TB.");
+        let max = u64::MAX;
+        let text = format!(
+            r#"{{"version":1,"budget":{{"prompt_bytes":{max},"file_bytes":{max}}},
+                "lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+        );
+        let c = Catalog::open_with_manifest(&f, &repo, &manifest(&text), &lenses()).expect("opens");
+        let b = c
+            .build_for("architect", "p", &doms(&["rust"]))
+            .expect("builds");
+        assert!(b.composed.prompt.contains("Ownership first."));
+        assert!(b.composed.prompt.contains("Dedup 20 TB."));
+    }
+
+    /// The same numbers as the CLI test `manifest_check_counts_headings_and_the_domain_pack`:
+    /// a 100-byte knowledge file (path 17) composes to 13 + (17 + 4 + 100 + 1) + 1 lead =
+    /// 136 bytes beyond the lens prompt, and a 50-byte `DOMAIN.md` adds 11 + 51 = 62.
+    /// At the limit nothing is dropped; one byte under, the open is refused.
+    #[test]
+    fn the_runtime_check_agrees_with_the_composer_at_the_exact_limit() {
+        for (pack, limit) in [(false, 136), (true, 198)] {
+            let f = scratch(&format!("m-exact-{limit}"));
+            write(&f, MAP, r#"{"rust": {"knowledge": ["knowledge/rust.md"]}}"#);
+            write(&f, "knowledge/rust.md", &"k".repeat(100));
+            let repo = scratch(&format!("m-exact-repo-{limit}"));
+            if pack {
+                write(&repo, DOMAIN_PACK, &"d".repeat(50));
+            }
+            let text = |prompt: usize| {
+                format!(
+                    r#"{{"version":1,"budget":{{"prompt_bytes":{prompt},"file_bytes":100}},
+                        "lenses":[{{"id":"architect","domains":["rust"]}}]}}"#
+                )
+            };
+            let c = Catalog::open_with_manifest(&f, &repo, &manifest(&text(limit)), &lenses())
+                .expect("fits exactly");
+            let b = c
+                .build_for("architect", "p", &doms(&["rust"]))
+                .expect("builds");
+            assert!(b.composed.dropped.is_empty(), "{:?}", b.composed.dropped);
+            assert_eq!(
+                b.composed.prompt.len() - 1,
+                limit,
+                "the model matches the renderer"
+            );
+            let err =
+                Catalog::open_with_manifest(&f, &repo, &manifest(&text(limit - 1)), &lenses())
+                    .unwrap_err();
+            assert!(err.contains("composed bytes"), "{err}");
+        }
     }
 }

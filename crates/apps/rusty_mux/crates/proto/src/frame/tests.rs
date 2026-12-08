@@ -556,6 +556,7 @@ fn every_message_round_trips() {
             actions: Vec::new(),
         },
         Message::ApiHistory { req: 36 },
+        Message::BlockTypes { req: 39 },
         Message::ListActions {
             req: 38,
             client: ClientId::from_uuid(Uuid::new_v4()),

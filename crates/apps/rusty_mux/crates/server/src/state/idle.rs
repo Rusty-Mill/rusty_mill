@@ -24,6 +24,8 @@ pub(super) struct Parked {
     /// drains after every output, and client views, none of which it keeps).
     scrollback_max: usize,
     shell_phase: Option<ShellPhase>,
+    /// Bytes of Kitty images in the snapshot, for the server-wide budget.
+    pub(super) image_bytes: usize,
 }
 
 impl BlockRt {
@@ -56,6 +58,13 @@ impl BlockRt {
         }
     }
 
+    /// Bytes of Kitty images the block holds, parked or not.
+    pub(super) fn image_bytes(&self) -> usize {
+        self.parked
+            .as_ref()
+            .map_or_else(|| self.grid.image_bytes(), |p| p.image_bytes)
+    }
+
     /// Whether the block's screen is parked.
     #[cfg(test)]
     pub(super) fn is_parked(&self) -> bool {
@@ -83,12 +92,14 @@ impl BlockRt {
         stand_in.cwd = std::mem::take(&mut self.grid.cwd);
         let scrollback_max = self.grid.scrollback_max();
         let shell_phase = self.grid.shell_phase();
+        let image_bytes = self.grid.image_bytes();
         self.grid = stand_in;
         self.parser = AnsiParser::new();
         self.parked = Some(Parked {
             snapshot,
             scrollback_max,
             shell_phase,
+            image_bytes,
         });
         Ok(())
     }

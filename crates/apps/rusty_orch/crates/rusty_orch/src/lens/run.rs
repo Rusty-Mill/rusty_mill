@@ -37,7 +37,7 @@ use orch_lens::ask::{Asked, QuestionRow};
 use orch_lens::breaker::{judge, Breaker, Mark, Outcome};
 use orch_lens::call::{Ctx, End, Models};
 use orch_lens::card::Card;
-use orch_lens::compose::{domain_set, Limits};
+use orch_lens::compose::domain_set;
 use orch_lens::config::Tools;
 use orch_lens::context::{Frame, Line};
 use orch_lens::meter::{Meter, Stop};
@@ -56,6 +56,7 @@ use super::bbp::{run_id, Child, Diffs, Rpc, Session};
 use super::catalog::Catalog;
 use super::check::DEFAULT_ASSERTIONS;
 use super::hunts::{Kit, Ordinary};
+use super::manifest::FileManifest;
 use super::registry::Registry;
 use super::survey::{Base as SurveyBase, BaseTree, Kit as SurveyKit, Surveying, Tainting};
 use crate::args::ArgsError;
@@ -399,7 +400,7 @@ impl Prefixes {
             if plans.contains_key(&set) {
                 continue;
             }
-            let plan = catalog.plan(prompt, &set)?;
+            let plan = catalog.plan_for(lens, prompt, &set)?;
             for d in plan.dropped() {
                 let _ = writeln!(log, "{lens} [{}]: {d} left out to fit", set.join(", "));
             }
@@ -411,6 +412,23 @@ impl Prefixes {
         };
         Ok(BTreeMap::from([(lens.to_owned(), composing)]))
     }
+}
+
+/// Every lens id in `config`, the alien, Survey and Intent lenses included:
+/// the ids a manifest may name.
+fn lens_ids(config: &LensConfig) -> BTreeSet<String> {
+    let extra = [
+        config.alien.as_ref().map(|a| &a.id),
+        config.survey.as_ref().map(|s| &s.id),
+        config.intent.as_ref().map(|i| &i.id),
+    ];
+    config
+        .lenses
+        .iter()
+        .map(|l| &l.id)
+        .chain(extra.into_iter().flatten())
+        .cloned()
+        .collect()
 }
 
 /// The directory holding `config`, `.` for a bare file name, so a root
@@ -749,6 +767,21 @@ pub fn run(o: &Options) -> Result<String, String> {
         None => String::new(),
     };
     let mut log = String::new();
+    // A bad manifest refuses the run before the store is opened or locked.
+    let catalog = if config.compose {
+        let c = Catalog::open_with_manifest(
+            &base,
+            &o.repo,
+            &FileManifest::new(&o.repo),
+            &lens_ids(&config),
+        )?;
+        for w in c.warnings() {
+            let _ = writeln!(log, "manifest warning: {w}");
+        }
+        Some(c)
+    } else {
+        None
+    };
     let grants = match assertions::load(&o.assertions) {
         Ok(g) => g,
         Err(e) => {
@@ -769,11 +802,6 @@ pub fn run(o: &Options) -> Result<String, String> {
         None => Meter::new(config.ceilings, 0),
     };
     let mut seats: BTreeMap<String, Box<dyn Seat>> = BTreeMap::new();
-    let catalog = if config.compose {
-        Some(Catalog::open(&base, &o.repo, Limits::default())?)
-    } else {
-        None
-    };
     let mut prompts = Prompts {
         rules,
         lens: BTreeMap::new(),
@@ -1078,6 +1106,7 @@ mod tests {
     use rusty_bbp::{ClaimStatus, Direction, EvidenceBody, EvidenceKind, MsgId, Stakes};
 
     use super::*;
+    use orch_lens::compose::Limits;
 
     /// Open the test store, waiting out a lock that a child process forked
     /// by another test may briefly inherit before it execs.
