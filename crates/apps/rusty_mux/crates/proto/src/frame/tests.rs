@@ -335,6 +335,7 @@ fn every_message_round_trips() {
         Message::Zoom { req: 22, block },
         Message::Unzoom { req: 23, window },
         Message::SelectWindow { req: 24, window },
+        Message::CloseWindow { req: 37, window },
         Message::ReloadConfig { req: 25 },
         Message::ResizeSplit {
             req: 26,
@@ -515,6 +516,12 @@ fn every_message_round_trips() {
             block,
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+        },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: true,
         },
         Message::ClipboardRead {
             block,

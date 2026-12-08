@@ -1,8 +1,8 @@
 ---
 category: Added
-changelog: Records Nano's confirmation of the LEL manifest v1 answers and the ai_env_manifest dependency edge in the decision logs.
+changelog: Logs the LEL manifest v1 answers (D397) and the Ai Env Manager D56 record of the one dependency edge from rusty_orch to ai_env_manifest.
 ---
 ## 2026-12-07 - LEL manifest decisions logged
 
-- **Added:** a Let Em Loose decision entry (pending id, stamped before queueing) and Ai Env Manager D56 with Q17, covering the app-to-app edge from `rusty_orch` to `ai_env_manifest`.
-- **Known limitations:** docs only; sits on #2210.
+- **Added:** Let Em Loose D397 (the six manifest answers) and Ai Env Manager D56 with Q17. D56 and D397 separate the relayed approval and Nano's card tap for the one edge `rusty_orch` -> `ai_env_manifest` from any authority to implement or roll out.
+- **Known limitations:** docs only; no code, crate or deployment is approved by these entries.

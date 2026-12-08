@@ -1,8 +1,8 @@
 # LEL manifest: format spec (v1)
 
 Status: decided by Nano 2026-12-07 (six answers, below), docs only; checked against baileyrd/Factory `domains.json`, `lens.json` and `knowledge/digests/` (2026-12-07). Unblocks the manifest piece of Let Em Loose #723 (D186: the
-composition's project layer is `DOMAIN.md` plus the Ai Env Manager manifest). Choices are
-`[default]` until logged through `ai-env-manager-expert` and `let-em-loose-expert`.
+composition's project layer is `DOMAIN.md` plus the Ai Env Manager manifest). Nano's six answers
+are logged `[stated]` as D49-D54 in `handoff/DECISIONS.md`; the rest of the format is D55 `[default]`.
 
 ## What the repo already settles
 
@@ -68,13 +68,14 @@ Ai Env Manager writes `lel.manifest.json` into the target repo; orch reads it. P
 or HTTP: orch already reads `domains.json` and `DOMAIN.md` as confined files, a file diffs and
 reviews as a PR, and MCP/HTTP add a runtime dependency with a single consumer.
 
-Port, in `orch-lens` (pure, no I/O):
+Port, in `rusty_orch/src/lens/port.rs` (pure, no I/O). It stays out of `orch-lens` so that
+`rusty_orch` is orch's only crate depending on `ai_env_manifest` (one app-to-app edge, D52):
 
 ```rust
-pub trait ManifestSource { fn load(&self) -> Result<Option<Manifest>, ManifestError>; }
+pub trait ManifestSource { fn load(&self) -> Result<Option<Manifest>, String>; }
 ```
 
-One adapter, `FileManifest`, in `rusty_orch/src/lens/catalog.rs`'s neighbour, reading through
+One adapter, `FileManifest`, in `rusty_orch/src/lens/manifest.rs` beside `catalog.rs`, reading through
 `rusty_confined_fs::open_for_read` as the catalog does (no symlink below the repo root, regular
 file, byte cap). It runs once at `Catalog::open`, so a bad manifest fails before any call.
 
@@ -94,8 +95,10 @@ file, byte cap). It runs once at `Catalog::open`, so a bad manifest fails before
 1. valid JSON, `version == 1`, no unknown key, no duplicate lens id, size ≤ 64 KiB;
 2. every lens `id` exists in `lens.json`; every domain token exists in `domains.json`;
 3. `budget.file_bytes` ≤ `budget.prompt_bytes`, both > 0;
-4. per lens, over **every allowed domain**, the files that fit `file_bytes` sum to at most
-   `prompt_bytes` (worst case, so no question can hit `TooLarge`);
+4. per lens, over **every allowed domain**, the files that fit `file_bytes`, plus the composer's
+   own overhead (each section and path heading, separators: `Draft::size` in `orch-lens/src/compose.rs`)
+   and the target repo's `DOMAIN.md` size, sum to at most `prompt_bytes` (worst case, so no
+   question can hit `TooLarge`). The caller passes the `DOMAIN.md` size as a fact, as it does file sizes;
 5. warning: a knowledge file over `file_bytes` with no digest after it (it will be dropped).
 
 ## 6. Example
@@ -127,7 +130,7 @@ for neither. `research` and `operator`, absent from the file, get the lens promp
 
 1. Bindings stay in `lens.json` only; a per-project override is a second call site that does not exist yet.
 2. No `tools` field in v1: #1378 is done through the gateway and nothing would read it.
-3. No `context_tokens` check in `check`; the composer already fits windows at run time.
+3. No `context_tokens` check in `check` for now.
 4. `check` lives in a new crate `ai_env_manifest` under Ai Env Manager (`rusty_json` only); orch depends on it. This is the app-to-app dependency edge.
 5. A lens not listed gets no knowledge or standards (fail safe).
-6. No manifest path flag or env var; repo root only.
+6. No manifest path flag yet.

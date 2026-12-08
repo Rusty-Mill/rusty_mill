@@ -98,10 +98,12 @@ impl JwtVerifier {
     /// mode is actually usable (`hs256_secret` absent and `jwks_url`
     /// unset), so the caller can log a startup warning and leave JWT auth
     /// disabled entirely, the same soft-failure pattern a misconfigured
-    /// provider or moderation backend already gets.
+    /// provider or moderation backend already gets. An empty secret counts
+    /// as absent: anyone could sign with it, and `jsonwebtoken` refuses it.
     pub fn new(cfg: &JwtConfig, hs256_secret: Option<String>) -> Option<Self> {
+        let hs256_secret = hs256_secret.filter(|secret| !secret.is_empty());
         let mode = if let Some(secret) = hs256_secret {
-            Mode::Hs256(DecodingKey::from_secret(secret.as_bytes()))
+            Mode::Hs256(DecodingKey::from_secret(secret.as_bytes()).ok()?)
         } else if let Some(url) = &cfg.jwks_url {
             Mode::Jwks {
                 url: url.clone(),
@@ -275,7 +277,7 @@ mod tests {
         encode(
             &Header::new(Algorithm::HS256),
             claims,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap()
     }
@@ -304,6 +306,17 @@ mod tests {
             client_claim: None,
         };
         assert!(JwtVerifier::new(&cfg, None).is_none());
+    }
+
+    #[test]
+    fn new_treats_an_empty_hs256_secret_as_absent() {
+        assert!(JwtVerifier::new(&hs256_config(), Some(String::new())).is_none());
+        let cfg = JwtConfig {
+            jwks_url: Some("https://issuer.example/jwks".to_string()),
+            ..hs256_config()
+        };
+        let verifier = JwtVerifier::new(&cfg, Some(String::new())).unwrap();
+        assert!(matches!(verifier.mode, Mode::Jwks { .. }));
     }
 
     #[test]

@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{
     Receiver as Inbox, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -55,6 +55,7 @@ use rusty_term::gui::source::{
 
 use crate::floats;
 use crate::headers::{Call, Effect, Headers};
+use crate::hub::{self, Hosts, Hub};
 use crate::keys::Keys;
 use crate::lease::{Ask as LeaseAsk, Lease};
 use crate::session::{Change, Model, StripKeys, local_host};
@@ -137,6 +138,9 @@ pub struct Start {
     /// The program of the blocks made later, by a split or a new window;
     /// `None` is the server's default shell.
     pub shell: Option<Program>,
+    /// The other hosts the switcher lists and how to ask them (C58);
+    /// `None` lists none.
+    pub hosts: Option<Hosts>,
 }
 
 /// Connects to the server at `socket` and picks `block`'s window, or that
@@ -204,6 +208,7 @@ pub fn attach_with(
             .features
             .contains(Features::ARCHIVE.union(Features::ARCHIVE_REPLAY)),
         archive_asks: Mutex::new(HashMap::new()),
+        pair: rusty_mux_client::pair::Settings::from_env(|name| std::env::var(name).ok()).ok(),
         session: Mutex::new(model.session_id()),
         switch: Mutex::new(None),
         shown: Mutex::new(Shown::default()),
@@ -213,7 +218,20 @@ pub fn attach_with(
         shell: start.shell,
         remote: Mutex::new(None),
         workspace: Mutex::new(None),
+        hub: OnceLock::new(),
     });
+    if let Some(Hosts { names, dial }) = start.hosts.filter(|h| !h.names.is_empty()) {
+        // Told through the window once it follows; before that, nowhere.
+        let told = Arc::downgrade(&state);
+        let hub = Hub::new(names, dial, hub::PATIENCE, move |groups| {
+            let Some(state) = told.upgrade() else {
+                return false;
+            };
+            let remote = lock(&state.remote).clone();
+            remote.is_none_or(|remote| remote.hosts(groups))
+        });
+        let _ = state.hub.set(hub);
+    }
     let (first, focus) = {
         let mut shown = state.shown();
         let first = tree(&layout, &mut shown.keys);
@@ -318,6 +336,8 @@ struct State {
     archives: bool,
     /// Who waits for an archive listing or replay, by request number.
     archive_asks: Mutex<HashMap<u64, ListDone>>,
+    /// Where ctl makes pairing tokens, when `RUSTY_MUX_PAIR_*` says (C57).
+    pair: Option<rusty_mux_client::pair::Settings>,
     /// The session shown, where a new window goes.
     session: Mutex<SessionId>,
     /// The session the user picked, for the events reader to show.
@@ -336,6 +356,8 @@ struct State {
     remote: Mutex<Option<Remote>>,
     /// The open explorer tree and its block's key (gui-design D99).
     workspace: Mutex<Option<(u64, Arc<Workspace>)>>,
+    /// The other hosts the switcher lists (C58).
+    hub: OnceLock<Hub>,
 }
 
 /// The blocks shown and which has the focus.
@@ -689,6 +711,39 @@ impl Source for MuxSource {
         self.0.archives
     }
 
+    fn pairs(&self) -> bool {
+        self.0.pair.is_some()
+    }
+
+    fn pair_consent(&self, principal: &str) -> Result<String, String> {
+        use rusty_mux_client::pair::{consent, principal_ok};
+        match principal_ok(principal) {
+            true => Ok(consent(principal)),
+            false => Err("use ts:LOGIN or ts-node:NAME, with no spaces".into()),
+        }
+    }
+
+    /// Runs ctl on its own thread, since it waits on the pairing file (or
+    /// on ssh); the token is in the answer only and is never logged.
+    fn pair(&self, principal: String, done: ListDone) {
+        let Some(settings) = self.0.pair.clone() else {
+            return done(Err("pairing is not set up: set RUSTY_MUX_PAIR_FILE".into()));
+        };
+        let slot = Arc::new(Mutex::new(Some(done)));
+        let worker = Arc::clone(&slot);
+        let spawned = std::thread::Builder::new()
+            .name("rusty-mux-pair".into())
+            .spawn(move || {
+                let made = settings.mint(&principal).map(|lines| lines.join("\n"));
+                if let Some(done) = lock(&worker).take() {
+                    done(made);
+                }
+            });
+        if let (Err(e), Some(done)) = (spawned, lock(&slot).take()) {
+            done(Err(format!("pair: {e}")));
+        }
+    }
+
     fn archive_list(&self, done: ListDone) {
         self.0.archive_ask(
             |req| {
@@ -917,6 +972,18 @@ impl Source for MuxSource {
         };
         *lock(&self.0.switch) = Some(session);
         self.0.send(|req| Message::List { req });
+    }
+
+    fn switcher(&self, open: bool) {
+        if let Some(hub) = self.0.hub.get() {
+            hub.switcher(open);
+        }
+    }
+
+    fn retry_host(&self, host: u64) {
+        if let Some(hub) = self.0.hub.get() {
+            hub.retry(host);
+        }
     }
 
     fn retry(&self) {
@@ -1637,6 +1704,7 @@ impl Events {
             windows: &mut shown.windows,
             blocks: &mut shown.keys,
         });
+        session.hosts = self.state.hub.get().map(Hub::groups).unwrap_or_default();
         if self.state.edits_layout {
             session.detached = self
                 .model

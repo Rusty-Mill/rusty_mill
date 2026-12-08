@@ -1,0 +1,321 @@
+//! Board replies as display data. One parser per [`super::Read`]; each takes
+//! the client's stdout. A malformed reply is an [`Error`], never a guess, so
+//! the tab keeps its last good data and says why.
+
+use rusty_json::Value;
+
+/// Why a reply could not be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Error {
+    /// The text is not JSON.
+    Json(String),
+    /// A required field is missing or has the wrong type.
+    Field(&'static str),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Json(e) => write!(f, "the board's reply is not JSON: {e}"),
+            Self::Field(n) => write!(f, "the board's reply has no usable `{n}`"),
+        }
+    }
+}
+
+type Res<T> = Result<T, Error>;
+
+/// A board column, in display order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Column {
+    pub id: String,
+    pub label: String,
+    /// `backlog`, `queue`, `work`, `done` or `blocked`.
+    pub kind: String,
+}
+
+/// A card as a list row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Card {
+    pub number: Option<u64>,
+    pub title: String,
+    pub project: String,
+    pub column: String,
+    pub claim: Option<String>,
+    pub tags: Vec<String>,
+    /// Where the work stands; empty when unset.
+    pub state: String,
+}
+
+/// One page of cards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Page {
+    pub cards: Vec<Card>,
+    /// Pass back as the next read's `cursor`; `None` on the last page.
+    pub next: Option<String>,
+}
+
+/// A milestone with its cards' progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Milestone {
+    pub title: String,
+    pub total: u64,
+    pub done: u64,
+    pub blocked: u64,
+    pub ready_to_close: bool,
+    /// Closed (reached).
+    pub closed: bool,
+}
+
+/// What `board_events` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Changes {
+    /// Events since the cursor asked for.
+    pub count: usize,
+    /// The cursor to ask from next; `None` for an empty log.
+    pub cursor: Option<String>,
+    /// The cursor was unknown: changes may have been missed, re-read all.
+    pub resync: bool,
+}
+
+impl Changes {
+    /// Whether the cards and progress must be read again.
+    pub(crate) fn stale(&self) -> bool {
+        self.count > 0 || self.resync
+    }
+}
+
+fn root(text: &str) -> Res<Value> {
+    Value::parse(text).map_err(|e| Error::Json(e.to_string()))
+}
+
+fn str_of(v: &Value, k: &'static str) -> Res<String> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(Error::Field(k))
+}
+
+fn list<'a>(v: &'a Value, k: &'static str) -> Res<&'a Vec<Value>> {
+    v.get(k).and_then(Value::as_array).ok_or(Error::Field(k))
+}
+
+/// Project names from `board_projects`, sorted. The reply's `projects` map
+/// names them; an older shape lists them under each repository in `repos`.
+pub(crate) fn projects(text: &str) -> Res<Vec<String>> {
+    let v = root(text)?;
+    let mut names: Vec<String> = match v.get("projects").and_then(Value::as_object) {
+        Some(m) => m.keys().cloned().collect(),
+        None => v
+            .get("repos")
+            .and_then(Value::as_object)
+            .ok_or(Error::Field("projects"))?
+            .values()
+            .filter_map(Value::as_object)
+            .flat_map(|p| p.keys().cloned())
+            .collect(),
+    };
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Columns from `board_columns`, in the board's order.
+pub(crate) fn columns(text: &str) -> Res<Vec<Column>> {
+    list(&root(text)?, "columns")?
+        .iter()
+        .map(|c| {
+            Ok(Column {
+                id: str_of(c, "id")?,
+                label: str_of(c, "label")?,
+                kind: str_of(c, "kind")?,
+            })
+        })
+        .collect()
+}
+
+/// One page of `board_list` summaries. One bad card refuses the page: a
+/// half-shown column could hide work.
+pub(crate) fn cards(text: &str) -> Res<Page> {
+    let v = root(text)?;
+    let cards = list(&v, "cards")?
+        .iter()
+        .map(|c| {
+            Ok(Card {
+                number: c.get("number").and_then(Value::as_u64),
+                title: str_of(c, "title")?,
+                project: str_of(c, "project")?,
+                column: str_of(c, "column")?,
+                claim: c.get("claim").and_then(Value::as_str).map(str::to_owned),
+                tags: c
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|t| {
+                        t.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                state: c
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect::<Res<_>>()?;
+    // Absent or null is the last page; a present non-text cursor is a bad reply.
+    let next = match v.get("next_cursor") {
+        None => None,
+        Some(c) if c.is_null() => None,
+        Some(c) => Some(c.as_str().ok_or(Error::Field("next_cursor"))?.to_owned()),
+    };
+    Ok(Page { cards, next })
+}
+
+/// Milestones from `board_milestones`.
+pub(crate) fn milestones(text: &str) -> Res<Vec<Milestone>> {
+    list(&root(text)?, "milestones")?
+        .iter()
+        .map(|m| {
+            let p = m.get("progress").ok_or(Error::Field("progress"))?;
+            let n = |k: &'static str| p.get(k).and_then(Value::as_u64).ok_or(Error::Field(k));
+            Ok(Milestone {
+                title: str_of(m, "title")?,
+                total: n("total")?,
+                done: n("done")?,
+                blocked: n("blocked")?,
+                ready_to_close: p
+                    .get("ready_to_close")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                closed: m.get("done_ms").is_some_and(|d| !d.is_null()),
+            })
+        })
+        .collect()
+}
+
+/// The change check from `board_events`.
+pub(crate) fn changes(text: &str) -> Res<Changes> {
+    let v = root(text)?;
+    // The cursor is a number or text, depending on the board's log.
+    let cursor = match v.get("cursor") {
+        Some(c) if c.is_string() => c.as_str().map(str::to_owned),
+        Some(c) if c.is_number() => c.as_u64().map(|n| n.to_string()),
+        _ => None,
+    };
+    Ok(Changes {
+        count: list(&v, "events")?.len(),
+        cursor,
+        resync: v.get("resync").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_come_from_the_projects_map_or_the_repos() {
+        let new = r#"{"repos":{},"projects":{"wheelhouse":{},"mill_board":{}}}"#;
+        assert_eq!(projects(new).unwrap(), ["mill_board", "wheelhouse"]);
+        let old = r#"{"repos":{"r":{"b":["x"],"a":[]},"s":{"a":[]}}}"#;
+        assert_eq!(projects(old).unwrap(), ["a", "b"]);
+        assert_eq!(projects(r#"{"repos":{}}"#).unwrap(), Vec::<String>::new());
+        assert_eq!(projects("{}"), Err(Error::Field("projects")));
+    }
+
+    #[test]
+    fn columns_keep_the_boards_order() {
+        let t = r#"{"columns":[{"id":"backlog","label":"Backlog","kind":"backlog"},
+            {"id":"ready","label":"Ready","kind":"queue"}],"movement":"on"}"#;
+        let c = columns(t).unwrap();
+        assert_eq!(
+            c.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["backlog", "ready"]
+        );
+        assert_eq!(c[1].kind, "queue");
+        assert_eq!(
+            columns(r#"{"columns":[{"id":"x"}]}"#),
+            Err(Error::Field("label"))
+        );
+    }
+
+    const PAGE: &str = r#"{"cards":[
+        {"number":1706,"title":"Tab","project":"wheelhouse","column":"ready","claim":null,
+         "tags":["gate:owner","gui"],"state":"design merged"},
+        {"title":"No number","project":"wheelhouse","column":"backlog","claim":"claude#1","tags":[]}],
+        "next_cursor":"abc","as_of_ms":5}"#;
+
+    #[test]
+    fn a_card_page_reads_rows_and_the_next_cursor() {
+        let p = cards(PAGE).unwrap();
+        assert_eq!(p.next.as_deref(), Some("abc"));
+        assert_eq!(p.cards[0].number, Some(1706));
+        assert_eq!(p.cards[0].tags, ["gate:owner", "gui"]);
+        assert_eq!(p.cards[0].claim, None);
+        assert_eq!(
+            (p.cards[1].number, p.cards[1].claim.as_deref()),
+            (None, Some("claude#1"))
+        );
+        assert_eq!(p.cards[1].state, "");
+    }
+
+    #[test]
+    fn an_empty_board_is_an_empty_page() {
+        let p = cards(r#"{"cards":[]}"#).unwrap();
+        assert_eq!((p.cards.len(), p.next), (0, None));
+    }
+
+    #[test]
+    fn a_cursor_of_the_wrong_type_is_refused_not_taken_for_the_last_page() {
+        assert_eq!(
+            cards(r#"{"cards":[],"next_cursor":42}"#),
+            Err(Error::Field("next_cursor"))
+        );
+        assert_eq!(
+            cards(r#"{"cards":[],"next_cursor":null}"#).unwrap().next,
+            None
+        );
+    }
+
+    #[test]
+    fn one_bad_card_refuses_the_page() {
+        let t =
+            r#"{"cards":[{"title":"a","project":"p","column":"c"},{"project":"p","column":"c"}]}"#;
+        assert_eq!(cards(t), Err(Error::Field("title")));
+    }
+
+    #[test]
+    fn milestones_carry_progress() {
+        let t = r#"{"milestones":[
+            {"title":"M1","done_ms":null,"progress":{"total":4,"done":4,"blocked":0,"ready_to_close":true}},
+            {"title":"M2","done_ms":9,"progress":{"total":2,"done":1,"blocked":1,"ready_to_close":false}}]}"#;
+        let m = milestones(t).unwrap();
+        assert_eq!(
+            (m[0].done, m[0].total, m[0].ready_to_close, m[0].closed),
+            (4, 4, true, false)
+        );
+        assert_eq!((m[1].blocked, m[1].closed), (1, true));
+        assert_eq!(
+            milestones(r#"{"milestones":[{"title":"x"}]}"#),
+            Err(Error::Field("progress"))
+        );
+    }
+
+    #[test]
+    fn events_say_whether_to_read_again() {
+        let quiet = changes(r#"{"events":[],"cursor":7,"resync":false}"#).unwrap();
+        assert_eq!((quiet.cursor.as_deref(), quiet.stale()), (Some("7"), false));
+        let busy = changes(r#"{"events":[{"id":8}],"cursor":"8","resync":false}"#).unwrap();
+        assert!(busy.stale());
+        let lost = changes(r#"{"events":[],"cursor":null,"resync":true}"#).unwrap();
+        assert!(lost.stale() && lost.cursor.is_none());
+    }
+
+    #[test]
+    fn replies_that_are_not_json_are_named() {
+        assert!(matches!(cards("nope"), Err(Error::Json(_))));
+        assert_eq!(changes("{}"), Err(Error::Field("events")));
+    }
+}
