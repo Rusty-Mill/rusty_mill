@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::time::Duration;
 
-use rusty_mux_block::{Event, Host, Limits};
+use rusty_mux_block::{Describe, Event, Host, Limits};
 use rusty_tokio::sync::mpsc::UnboundedSender;
 
 /// How long the thread waits for the plugin before it looks for a command.
@@ -96,6 +96,10 @@ impl Plugins {
         Self::new(all)
     }
 
+    pub(crate) fn defs(&self) -> Vec<PluginDef> {
+        self.0.clone()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -108,6 +112,48 @@ impl Plugins {
 /// How long a call waits for its answer: the host's own reply limit, plus
 /// room for the thread to get to it.
 const CALL_WAIT: Duration = Duration::from_secs(15);
+
+/// What each plugin describes, as text: a line per type, then one per method
+/// (`TYPE.verb(param, param?)  doc`) and one for the events. A plugin that
+/// does not start or describe itself is listed with its reason. Starts every
+/// plugin in turn, so it blocks: for a thread of its own.
+pub(crate) fn describe_all(defs: &[PluginDef]) -> String {
+    let mut out = String::new();
+    for def in defs {
+        match Host::start(&mut Command::new(&def.exec), Limits::default()) {
+            Ok(host) => {
+                out.push_str(&render(&def.name, &host.describe));
+                host.close();
+            }
+            Err(e) => out.push_str(&format!("{}: unavailable: {e}\n", def.name)),
+        }
+    }
+    out
+}
+
+fn render(name: &str, d: &Describe) -> String {
+    let mut out = format!("{name}: {}\n", d.title);
+    for m in &d.methods {
+        let params: Vec<String> = m
+            .params
+            .iter()
+            .map(|p| {
+                let opt = if p.required { "" } else { "?" };
+                format!("{}{opt}:{}", p.name, p.ty.json())
+            })
+            .collect();
+        out.push_str(&format!(
+            "  {name}.{}({})  {}\n",
+            m.name,
+            params.join(", "),
+            m.doc
+        ));
+    }
+    if !d.events.is_empty() {
+        out.push_str(&format!("  events: {}\n", d.events.join(", ")));
+    }
+    out
+}
 
 /// What the server tells a plugin.
 enum Cmd {
@@ -326,6 +372,38 @@ mod tests {
         ] {
             assert!(PluginDef::parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_described_type_is_listed_with_its_methods() {
+        use rusty_mux_block::{Method, Param, Ty};
+        let d = Describe {
+            ty: "counter".into(),
+            title: "A counter".into(),
+            methods: vec![Method {
+                name: "add".into(),
+                doc: "Adds n.".into(),
+                params: vec![
+                    Param {
+                        name: "n".into(),
+                        ty: Ty::Int,
+                        required: true,
+                        doc: String::new(),
+                    },
+                    Param {
+                        name: "by".into(),
+                        ty: Ty::Text,
+                        required: false,
+                        doc: String::new(),
+                    },
+                ],
+            }],
+            events: vec!["changed".into()],
+        };
+        assert_eq!(
+            render("counter", &d),
+            "counter: A counter\n  counter.add(n:integer, by?:string)  Adds n.\n  events: changed\n"
+        );
     }
 
     #[test]

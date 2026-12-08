@@ -943,6 +943,12 @@ pub enum Message {
     ApiHistory {
         req: u64,
     },
+    /// The block types the server's plugins serve, with each one's methods
+    /// and events as the plugin describes them (C66). Answered with
+    /// [`Message::Text`]. Negotiated with [`Features::BLOCK_PLUGINS`].
+    BlockTypes {
+        req: u64,
+    },
     /// Runs `method`, one of the methods of the block's type such as
     /// `terminal.format`, with named arguments. Answered with
     /// [`Message::Text`], nothing for a method that writes to the block
@@ -1621,6 +1627,7 @@ mod ty {
     pub const OPEN_DATAGRAM: u8 = 0x15;
     pub const WHOAMI: u8 = 0x16;
     pub const API_HISTORY: u8 = 0x39;
+    pub const BLOCK_TYPES: u8 = 0x3b;
     pub const CLOSE_WINDOW: u8 = 0x3a;
     pub const SELECT_WINDOW: u8 = 0x17;
     pub const RELOAD_CONFIG: u8 = 0x18;
@@ -1766,6 +1773,10 @@ impl Message {
             M::ApiHistory { req } => {
                 out.varint(REQ, *req);
                 ty::API_HISTORY
+            }
+            M::BlockTypes { req } => {
+                out.varint(REQ, *req);
+                ty::BLOCK_TYPES
             }
             M::BlockCall {
                 req,
@@ -2270,6 +2281,9 @@ impl Message {
                 req: f.varint(REQ)?,
             },
             ty::API_HISTORY => M::ApiHistory {
+                req: f.varint(REQ)?,
+            },
+            ty::BLOCK_TYPES => M::BlockTypes {
                 req: f.varint(REQ)?,
             },
             ty::BLOCK_CALL => M::BlockCall {
