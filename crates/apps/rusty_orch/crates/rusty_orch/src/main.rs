@@ -33,6 +33,13 @@ fn main() -> ExitCode {
                     builder::sessions,
                 );
             }
+            if argv.first().map(String::as_str) == Some("reconcile") {
+                return lens_command(
+                    builder::RECONCILE_USAGE,
+                    builder::reconcile_options(argv),
+                    builder::reconcile,
+                );
+            }
             return lens_command(builder::USAGE, builder::options(argv), builder::run);
         }
         Some("calibrate") => {
