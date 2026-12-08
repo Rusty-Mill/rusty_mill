@@ -14,7 +14,7 @@ use super::theme_import::hex;
 use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty", "kitty"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -167,6 +167,102 @@ fn colour(out: &mut Mapped, slot: &'static str, n: usize, line: &str, value: &st
     }
 }
 
+/// The value of a TOML `key = value` line without quotes or a trailing comment.
+fn scalar(v: &str) -> &str {
+    let v = v.trim();
+    for q in ['"', '\''] {
+        if let Some(rest) = v.strip_prefix(q) {
+            return rest.split(q).next().unwrap_or_default();
+        }
+    }
+    v.split('#').next().unwrap_or_default().trim()
+}
+
+/// Alacritty writes colours as `"#rrggbb"` or `"0xrrggbb"`.
+fn alacritty_colour(v: &str) -> String {
+    let v = scalar(v);
+    v.strip_prefix("0x")
+        .map_or(v.to_owned(), |h| format!("#{h}"))
+}
+
+/// The number after `name =` inside an inline table such as `{ x = 6, y = 2 }`.
+fn inline_num<'a>(v: &'a str, name: &str) -> Option<&'a str> {
+    let rest = v.split_once('{')?.1.split('}').next()?;
+    rest.split(',').find_map(|kv| {
+        let (k, n) = kv.split_once('=')?;
+        (k.trim() == name).then(|| n.trim())
+    })
+}
+
+const NAMES: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
+
+/// Maps the text of an `alacritty.toml`: `[section]` headers and `key = value`.
+fn alacritty(text: &str) -> Mapped {
+    let mut out = Mapped::default();
+    let mut section = String::new();
+    for (i, raw) in text.lines().enumerate() {
+        let (n, line) = (i + 1, raw.trim());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            let name = line.split(']').next().unwrap_or_default();
+            section = name.trim_start_matches('[').trim().to_owned();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            out.skip(n, line, "not `key = value`");
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let slot = |names: &[&str]| names.iter().position(|x| *x == key);
+        match (section.as_str(), key) {
+            ("font", "size") => font_size(&mut out, n, line, scalar(value)),
+            ("window", "opacity") => opacity(&mut out, n, line, scalar(value)),
+            ("window", "padding") => match inline_num(value, "x") {
+                Some(x) => padding(&mut out, n, line, x),
+                None => out.skip(n, line, "needs `{ x = N, y = N }`"),
+            },
+            ("window.padding", "x") => padding(&mut out, n, line, scalar(value)),
+            ("terminal.shell" | "shell", "program") => {
+                let v = scalar(value);
+                if v.is_empty() || v.contains(char::is_whitespace) {
+                    out.skip(n, line, "not a plain program path");
+                } else {
+                    out.set("", "shell", toml_string(v));
+                }
+            }
+            ("colors.primary", "foreground") => {
+                colour(&mut out, "foreground", n, line, &alacritty_colour(value))
+            }
+            ("colors.primary", "background") => {
+                colour(&mut out, "background", n, line, &alacritty_colour(value))
+            }
+            ("colors.cursor", "cursor") => {
+                colour(&mut out, "cursor", n, line, &alacritty_colour(value))
+            }
+            ("colors.normal", _) if slot(&NAMES).is_some() => {
+                let i = slot(&NAMES).unwrap_or_default();
+                colour(&mut out, ANSI[i], n, line, &alacritty_colour(value));
+            }
+            ("colors.bright", _) if slot(&NAMES).is_some() => {
+                let i = slot(&NAMES).unwrap_or_default() + 8;
+                colour(&mut out, ANSI[i], n, line, &alacritty_colour(value));
+            }
+            ("font" | "font.normal", "family") => {
+                out.skip(n, line, "rusty_term takes a font file path, not a family")
+            }
+            ("keyboard" | "keyboard.bindings", _) => {
+                out.skip(n, line, "key binds are not migrated yet")
+            }
+            _ => out.skip(n, line, "no rusty_term equal"),
+        }
+    }
+    out
+}
+
 fn kitty_why(key: &str) -> &'static str {
     match key {
         "include" | "globinclude" | "envinclude" => "includes are not followed; migrate each file",
@@ -194,6 +290,7 @@ fn map(from: &str, text: &str) -> Option<Mapped> {
     match from {
         "ghostty" => Some(ghostty(text)),
         "kitty" => Some(kitty(text)),
+        "alacritty" => Some(alacritty(text)),
         _ => None,
     }
 }
@@ -204,6 +301,7 @@ fn default_source(from: &str) -> Option<PathBuf> {
     match from {
         "ghostty" => Some(base.join("ghostty").join("config")),
         "kitty" => Some(base.join("kitty").join("kitty.conf")),
+        "alacritty" => Some(base.join("alacritty").join("alacritty.toml")),
         _ => None,
     }
 }
@@ -345,6 +443,27 @@ mod tests {
             assert!(m.unmapped.is_empty(), "{v:?}");
             assert_eq!(m.edits[0].value.as_deref(), Some("6"), "{v:?}");
         }
+    }
+
+    #[test]
+    fn alacritty_settings_map_and_the_rest_is_listed_with_its_line() {
+        let m = alacritty(
+            "[font]\nsize = 11.5 # pt\n[font.normal]\nfamily = \"Fira\"\n[window]\nopacity = 0.9\npadding = { x = 6, y = 2 }\n[colors.primary]\nbackground = \"0x1d1f21\"\nforeground = '#c5c8c6'\n[colors.normal]\nred = \"#cc6666\"\nbogus = \"#000000\"\n[colors.bright]\nwhite = \"#ffffff\"\n[terminal.shell]\nprogram = \"/bin/zsh\"\nargs = [\"-l\"]\n[[keyboard.bindings]]\nkey = \"N\"\n[scrolling]\nhistory = 5000\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert!(got.contains(&("window", "font_size", "11.5".into())));
+        assert!(got.contains(&("window", "padding", "6".into())));
+        assert!(got.contains(&("colors", "background", "\"#1d1f21\"".into())));
+        assert!(got.contains(&("colors", "foreground", "\"#c5c8c6\"".into())));
+        assert!(got.contains(&("colors", "color1", "\"#cc6666\"".into())));
+        assert!(got.contains(&("colors", "color15", "\"#ffffff\"".into())));
+        assert!(got.contains(&("", "shell", "\"/bin/zsh\"".into())));
+        assert_eq!(got.len(), 8, "{got:?}");
+        assert_eq!(m.unmapped.len(), 5, "{:?}", m.unmapped);
     }
 
     #[test]
