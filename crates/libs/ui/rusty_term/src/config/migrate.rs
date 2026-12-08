@@ -11,10 +11,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::theme_import::hex;
-use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
+use super::{FONT_PX, SettingEdit, parse_quoted, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty", "kitty"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -167,6 +167,192 @@ fn colour(out: &mut Mapped, slot: &'static str, n: usize, line: &str, value: &st
     }
 }
 
+/// The value of a TOML `key = value` line without quotes or a trailing comment.
+fn scalar(v: &str) -> &str {
+    let v = v.trim();
+    for q in ['"', '\''] {
+        if let Some(rest) = v.strip_prefix(q) {
+            return rest.split(q).next().unwrap_or_default();
+        }
+    }
+    v.split('#').next().unwrap_or_default().trim()
+}
+
+/// A TOML string value decoded: `"..."` with the escapes the config reader
+/// knows (`\\ \" \t \n \r`, others are an error), or `'...'` as it stands.
+fn string(v: &str) -> Result<String, String> {
+    let v = v.trim();
+    if let Some(rest) = v.strip_prefix('"') {
+        return parse_quoted(rest).map(|(s, _)| s);
+    }
+    match v.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+        Some(lit) => Ok(lit.to_owned()),
+        None => Err("not a string".into()),
+    }
+}
+
+/// Alacritty writes colours as `"#rrggbb"` or `"0xrrggbb"`.
+fn alacritty_colour(v: &str) -> String {
+    let v = scalar(v);
+    v.strip_prefix("0x")
+        .map_or(v.to_owned(), |h| format!("#{h}"))
+}
+
+/// The number after `name =` inside an inline table such as `{ x = 6, y = 2 }`.
+fn inline_num<'a>(v: &'a str, name: &str) -> Option<&'a str> {
+    let rest = v.trim().strip_prefix('{')?.strip_suffix('}')?;
+    rest.split(',').find_map(|kv| {
+        let (k, n) = kv.split_once('=')?;
+        (k.trim() == name).then(|| n.trim())
+    })
+}
+
+const NAMES: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
+
+/// What a multi-line string becomes in [`statements`]: it has a space, so no
+/// setting takes it as a number, colour or program.
+const MULTI: &str = "\"<multi-line string>\"";
+
+/// Splits TOML into one statement per header or `key = value`, with comments
+/// dropped, multi-line strings replaced by [`MULTI`] and arrays or inline
+/// tables that span lines joined. Each comes with its first line number.
+fn statements(text: &str) -> Vec<(usize, String)> {
+    let c: Vec<char> = text.chars().collect();
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut i, mut line, mut first, mut depth) = (0, 1, 1, 0usize);
+    let at = |i: usize, q: char| c.get(i..i + 3) == Some(&[q, q, q]);
+    while i < c.len() {
+        match c[i] {
+            '#' => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            q @ ('"' | '\'') if at(i, q) => {
+                i += 3;
+                while i < c.len() && !at(i, q) {
+                    line += usize::from(c[i] == '\n');
+                    i += if q == '"' && c[i] == '\\' { 2 } else { 1 };
+                }
+                i += 3;
+                // Up to two more quotes at the end belong to the string.
+                for _ in 0..2 {
+                    i += usize::from(c.get(i) == Some(&q));
+                }
+                cur.push_str(MULTI);
+                continue;
+            }
+            q @ ('"' | '\'') => {
+                cur.push(q);
+                i += 1;
+                while i < c.len() && c[i] != q && c[i] != '\n' {
+                    let esc = q == '"' && c[i] == '\\';
+                    cur.push(c[i]);
+                    i += 1;
+                    if esc && i < c.len() && c[i] != '\n' {
+                        cur.push(c[i]);
+                        i += 1;
+                    }
+                }
+                if i < c.len() && c[i] == q {
+                    cur.push(q);
+                    i += 1;
+                }
+                continue;
+            }
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth = depth.saturating_sub(1),
+            '\n' => {
+                line += 1;
+                if depth == 0 {
+                    if !cur.trim().is_empty() {
+                        out.push((first, cur.trim().to_owned()));
+                    }
+                    cur.clear();
+                    first = line;
+                    i += 1;
+                    continue;
+                }
+                cur.push(' ');
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c[i]);
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        out.push((first, cur.trim().to_owned()));
+    }
+    out
+}
+
+/// Maps the text of an `alacritty.toml`: `[section]` headers and `key = value`,
+/// read through [`statements`] so comments and multi-line values hide nothing.
+fn alacritty(text: &str) -> Mapped {
+    let mut out = Mapped::default();
+    let mut section = String::new();
+    for (n, line) in statements(text) {
+        let line = line.as_str();
+        if line.starts_with('[') {
+            let name = line.split(']').next().unwrap_or_default();
+            section = name.trim_start_matches('[').trim().to_owned();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            out.skip(n, line, "not `key = value`");
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        let slot = |names: &[&str]| names.iter().position(|x| *x == key);
+        match (section.as_str(), key) {
+            ("font", "size") => font_size(&mut out, n, line, scalar(value)),
+            ("window", "opacity") => opacity(&mut out, n, line, scalar(value)),
+            ("window", "padding") => match inline_num(value, "x") {
+                Some(x) => padding(&mut out, n, line, x),
+                None => out.skip(n, line, "needs `{ x = N, y = N }`"),
+            },
+            ("window.padding", "x") => padding(&mut out, n, line, scalar(value)),
+            ("terminal.shell" | "shell", "program") => match string(value) {
+                Ok(v) if !v.is_empty() && !v.contains(char::is_whitespace) => {
+                    out.set("", "shell", toml_string(&v));
+                }
+                Ok(_) => out.skip(n, line, "not a plain program path"),
+                Err(e) => out.skip(n, line, &e),
+            },
+            ("colors.primary", "foreground") => {
+                colour(&mut out, "foreground", n, line, &alacritty_colour(value))
+            }
+            ("colors.primary", "background") => {
+                colour(&mut out, "background", n, line, &alacritty_colour(value))
+            }
+            ("colors.cursor", "cursor") => {
+                colour(&mut out, "cursor", n, line, &alacritty_colour(value))
+            }
+            ("colors.normal", _) if slot(&NAMES).is_some() => {
+                let i = slot(&NAMES).unwrap_or_default();
+                colour(&mut out, ANSI[i], n, line, &alacritty_colour(value));
+            }
+            ("colors.bright", _) if slot(&NAMES).is_some() => {
+                let i = slot(&NAMES).unwrap_or_default() + 8;
+                colour(&mut out, ANSI[i], n, line, &alacritty_colour(value));
+            }
+            ("font" | "font.normal", "family") => {
+                out.skip(n, line, "rusty_term takes a font file path, not a family")
+            }
+            ("keyboard" | "keyboard.bindings", _) => {
+                out.skip(n, line, "key binds are not migrated yet")
+            }
+            _ => out.skip(n, line, "no rusty_term equal"),
+        }
+    }
+    out
+}
+
 fn kitty_why(key: &str) -> &'static str {
     match key {
         "include" | "globinclude" | "envinclude" => "includes are not followed; migrate each file",
@@ -194,6 +380,7 @@ fn map(from: &str, text: &str) -> Option<Mapped> {
     match from {
         "ghostty" => Some(ghostty(text)),
         "kitty" => Some(kitty(text)),
+        "alacritty" => Some(alacritty(text)),
         _ => None,
     }
 }
@@ -204,6 +391,7 @@ fn default_source(from: &str) -> Option<PathBuf> {
     match from {
         "ghostty" => Some(base.join("ghostty").join("config")),
         "kitty" => Some(base.join("kitty").join("kitty.conf")),
+        "alacritty" => Some(base.join("alacritty").join("alacritty.toml")),
         _ => None,
     }
 }
@@ -345,6 +533,102 @@ mod tests {
             assert!(m.unmapped.is_empty(), "{v:?}");
             assert_eq!(m.edits[0].value.as_deref(), Some("6"), "{v:?}");
         }
+    }
+
+    #[test]
+    fn alacritty_settings_map_and_the_rest_is_listed_with_its_line() {
+        let m = alacritty(
+            "[font]\nsize = 11.5 # pt\n[font.normal]\nfamily = \"Fira\"\n[window]\nopacity = 0.9\npadding = { x = 6, y = 2 }\n[colors.primary]\nbackground = \"0x1d1f21\"\nforeground = '#c5c8c6'\n[colors.normal]\nred = \"#cc6666\"\nbogus = \"#000000\"\n[colors.bright]\nwhite = \"#ffffff\"\n[terminal.shell]\nprogram = \"/bin/zsh\"\nargs = [\"-l\"]\n[[keyboard.bindings]]\nkey = \"N\"\n[scrolling]\nhistory = 5000\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert!(got.contains(&("window", "font_size", "11.5".into())));
+        assert!(got.contains(&("window", "padding", "6".into())));
+        assert!(got.contains(&("colors", "background", "\"#1d1f21\"".into())));
+        assert!(got.contains(&("colors", "foreground", "\"#c5c8c6\"".into())));
+        assert!(got.contains(&("colors", "color1", "\"#cc6666\"".into())));
+        assert!(got.contains(&("colors", "color15", "\"#ffffff\"".into())));
+        assert!(got.contains(&("", "shell", "\"/bin/zsh\"".into())));
+        assert_eq!(got.len(), 8, "{got:?}");
+        assert_eq!(m.unmapped.len(), 5, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_multiline_values_are_skipped_whole() {
+        let m = alacritty(
+            "[general]\ncomment = \"\"\"\n[window]\nopacity = 0.1\n\"\"\"\nnote = '''\nsize = 99\n'''\n[terminal.shell]\nargs = [\n  \"program = 1\",\n]\n[window]\nopacity = 0.9\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert_eq!(got, vec![("window", "opacity", "0.9".to_owned())]);
+        assert_eq!(m.unmapped.len(), 3, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_comments_and_quoted_brackets_hide_and_break_nothing() {
+        let m = alacritty(
+            "[window]\nopacity = 0.9 # triple quotes: \"\"\" and ]\n# size = 99\n[terminal.shell]\nargs = [\"a]\", \"b # c\",\n  '''x\ny = 1'''] # end\nprogram = \"/bin/sh\" # login\n[font]\nsize = 12\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("window", "opacity", "0.9".to_owned()),
+                ("", "shell", "\"/bin/sh\"".to_owned()),
+                ("window", "font_size", "12".to_owned()),
+            ]
+        );
+        assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
+        assert!(m.unmapped[0].starts_with("line 5:"), "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_shell_path_is_decoded_not_doubled() {
+        let one = |v: &str| alacritty(&format!("[terminal.shell]\nprogram = {v}\n"));
+        let m = one(r#""C:\\Windows\\pwsh.exe""#);
+        assert_eq!(
+            m.edits[0].value.as_deref(),
+            Some(toml_string(r"C:\Windows\pwsh.exe").as_str())
+        );
+        let m = one(r"'C:\Windows\pwsh.exe'");
+        assert_eq!(
+            m.edits[0].value.as_deref(),
+            Some(toml_string(r"C:\Windows\pwsh.exe").as_str())
+        );
+        let m = one(r#""C:\x""#);
+        assert!(
+            m.edits.is_empty() && m.unmapped.len() == 1,
+            "{:?}",
+            m.unmapped
+        );
+    }
+
+    #[test]
+    fn alacritty_padding_must_be_an_inline_table_and_multiline_ends_may_hold_quotes() {
+        for v in ["\"{ x = 6, y = 2 }\"", "[{ x = 6, y = 2 }]", "6"] {
+            let m = alacritty(&format!("[window]\npadding = {v}\n"));
+            assert!(
+                m.edits.is_empty() && m.unmapped.len() == 1,
+                "{v}: {:?}",
+                m.edits.len()
+            );
+        }
+        let m = alacritty(
+            "[terminal.shell]\nargs = [\"\"\"a\"\"\"\"]\nnote = '''b'''''\nprogram = \"/bin/sh\"\n[window]\nopacity = 0.5\n",
+        );
+        let got: Vec<_> = m.edits.iter().map(|e| e.key).collect();
+        assert_eq!(got, vec!["shell", "opacity"], "{:?}", m.unmapped);
+        assert_eq!(m.unmapped.len(), 2, "{:?}", m.unmapped);
     }
 
     #[test]
