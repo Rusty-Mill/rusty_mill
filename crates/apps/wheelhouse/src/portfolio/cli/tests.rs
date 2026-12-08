@@ -340,3 +340,44 @@ mod process {
         assert!(err.starts_with("cannot run portfolio-cli"));
     }
 }
+
+#[test]
+fn each_kind_needs_its_own_hedge() {
+    let no_decision = CONSOL.replace("\"decision_required\":true", "\"decision_required\":false");
+    let f = Fake::new(vec![
+        ("duplicates", ok(0, DUPES)),
+        ("consolidation", ok(0, &no_decision)),
+    ]);
+    let page = CliSource::new(config(false), f).findings().unwrap();
+    assert_eq!(
+        page.items.iter().map(|f| f.hedged).collect::<Vec<_>>(),
+        [true, false]
+    );
+    // A duplicate hedged only by an unrelated flag is not hedged.
+    let unrelated = DUPES.replace(
+        "\"verified_duplicate\":false",
+        "\"verified_duplicate\":true,\"decision_required\":true",
+    );
+    let f = Fake::new(vec![
+        ("duplicates", ok(0, &unrelated)),
+        ("consolidation", ok(0, CONSOL)),
+    ]);
+    let page = CliSource::new(config(false), f).findings().unwrap();
+    assert!(!page.items[0].hedged && page.items[1].hedged);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_descendant_holding_the_pipes_cannot_outlive_the_timeout() {
+    // The shell exits at once; the background sleep keeps stdout open.
+    let p = Process {
+        timeout: Duration::from_millis(300),
+        max_output: 1024,
+    };
+    let start = Instant::now();
+    let err = p
+        .run(Path::new("sh"), &["-c".into(), "sleep 5 &".into()])
+        .unwrap_err();
+    assert_eq!(err, "portfolio-cli timed out");
+    assert!(start.elapsed() < Duration::from_secs(3));
+}

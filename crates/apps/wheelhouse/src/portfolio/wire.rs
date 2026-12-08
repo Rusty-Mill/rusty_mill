@@ -174,8 +174,8 @@ pub fn findings(
     })
 }
 
-/// A duplicate or consolidation row. PI's hedge is `verified_duplicate:
-/// false`, or `decision_required` / `advisory_only` set.
+/// A duplicate row is hedged by `verified_duplicate: false`; a consolidation
+/// row also needs `decision_required` and `advisory_only`.
 fn candidate(kind: FindingKind, i: &Value) -> Result<Finding, SourceError> {
     let mut evidence = vec![];
     for p in i
@@ -186,14 +186,21 @@ fn candidate(kind: FindingKind, i: &Value) -> Result<Finding, SourceError> {
     {
         evidence.extend(strings(p, "evidence_ids")?);
     }
+    // The hedge each kind must carry; a row without it is not an insight.
     let unverified = i.get("verified_duplicate").and_then(Value::as_bool) == Some(false);
+    let hedged = match kind {
+        FindingKind::Consolidation => {
+            unverified && flag(i, "decision_required") && flag(i, "advisory_only")
+        }
+        _ => unverified,
+    };
     Ok(Finding {
         kind,
         subject: text(i, "label")?.to_owned(),
         repositories: strings(i, "repositories")?,
         evidence,
         basis: None,
-        hedged: unverified || flag(i, "decision_required") || flag(i, "advisory_only"),
+        hedged,
         since: None,
         window_days: None,
     })

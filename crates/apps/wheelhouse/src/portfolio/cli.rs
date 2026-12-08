@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// How long a query may run before it is killed.
@@ -78,6 +79,17 @@ fn drain(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
     (kept, over)
 }
 
+const TIMED_OUT: &str = "portfolio-cli timed out";
+
+/// Collects `r` on its own thread; the result arrives on the channel at EOF.
+fn collect(r: impl Read + Send + 'static, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(drain(r, cap));
+    });
+    rx
+}
+
 impl Runner for Process {
     fn run(&self, program: &Path, args: &[OsString]) -> Result<Output, String> {
         let mut child = Command::new(program)
@@ -91,26 +103,29 @@ impl Runner for Process {
             (Some(o), Some(e)) => (o, e),
             _ => return Err("cannot run portfolio-cli: no pipes".into()),
         };
-        let cap = self.max_output;
-        let out = std::thread::spawn(move || drain(out, cap));
-        let err = std::thread::spawn(move || drain(err, STDERR_KEEP));
-        let start = Instant::now();
+        let (out, err) = (collect(out, self.max_output), collect(err, STDERR_KEEP));
+        let deadline = Instant::now() + self.timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(s)) => break s,
-                Ok(None) if start.elapsed() < self.timeout => {
+                Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("portfolio-cli timed out".into());
+                    return Err(TIMED_OUT.into());
                 }
                 Err(e) => return Err(format!("cannot wait for portfolio-cli: {}", e.kind())),
             }
         };
-        let (stdout, over) = out.join().map_err(|_| "reader failed".to_owned())?;
-        let (stderr, _) = err.join().map_err(|_| "reader failed".to_owned())?;
+        // A descendant that inherited the pipes can hold them open after the
+        // child exits, so the deadline covers collecting output too. The reader
+        // threads end when the descendant closes the pipes.
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (stdout, over) = out.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (stderr, _) = err.recv_timeout(left).map_err(|_| TIMED_OUT.to_owned())?;
         if over {
             return Err("portfolio-cli reply too large".into());
         }
