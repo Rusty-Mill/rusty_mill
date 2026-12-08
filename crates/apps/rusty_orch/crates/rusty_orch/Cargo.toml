@@ -31,9 +31,6 @@ orch-store = { workspace = true }
 orch-lens = { workspace = true }
 orch-openai = { workspace = true }
 rusty_time = { workspace = true }
-# The call-log witness's sha256 and hex, as orch-token's policy digest (#1382).
-rusty_rsa = { workspace = true }
-rusty_hex = { workspace = true }
 # The alien lens runs its probes confined, in scratch worktrees (D89).
 rusty_sandbox = { workspace = true }
 rusty_worktree = { workspace = true }
@@ -50,6 +47,9 @@ platform-linux = { workspace = true }
 # #1382 slice 2 (D232): the session token: the mint, the lens policy's
 # `lens` and `role`, and the host for `iss`. All first-party.
 orch-token = { path = "../orch-token" }
+# The call-log witness's sha256 and hex, as orch-token's policy digest (#1382).
+rusty_rsa = { workspace = true }
+rusty_hex = { workspace = true }
 rusty_codec = { workspace = true }
 rusty_libc = { workspace = true, features = ["std"] }
 
