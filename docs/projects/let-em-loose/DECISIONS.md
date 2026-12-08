@@ -557,6 +557,7 @@ Precise contracts used by this guide:
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D~lel:1635:reconciler-command-and-mux-key | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved | [stated] 2026-12-08 (1635) |
+| D~lel:1635:builder-launch-keyed-flag | #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never | [stated] 2026-12-08 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4076,3 +4077,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:reconciler-command-and-mux-key
 
 **Source.** Nano, tap on option A of the decision card "May #1635 add a one-shot `builder reconcile` command and the mux idempotency-key field?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wJT7vFUvCaZLvMvJEWSbFoo` in the project thread, 2026-12-08T17:06:25Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Builds on D396, D398, D399; D27; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
+
+## D~lel:1635:builder-launch-keyed-flag. #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never
+
+**Decision.** Asked "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", Nano chose option A, "Add the keyed flag (v2 tag)". The `builder_launch` record (D396's table) gains a `keyed` flag under a new schema tag v2; v1 rows read as unkeyed. The reconciler (D~lel:1635:reconciler-command-and-mux-key) may abort an opened row that has no block under its key, past `open_by`, **only if the row is keyed**. An unkeyed opened row (a launch recorded before launch keys existed, or one paused before its mux open) is left as it is and never aborted on absence; only a never-opened session is aborted, as in PR #2254. This is a store schema change to a table with its own tag, approved here; it does not touch `builder_session`. Not approval of the design as a whole or of any paid run (D25).
+
+**Why.** Codex's review of PR #2254 found that a launch recorded before keys existed has no block under its key, so absence cannot prove it is dead and aborting would end a live run. Only a stored flag tells the two apart safely.
+
+**Rejected.** No store change, never abort on absence: reconcile would abort only unopened sessions and bind ended blocks, and an opened row with no block would stay stuck for a human, with no migration.
+
+**Tag.** [stated] · remind-me: mem_29d7fd7b3a9b4d6cbdb5f02f7c67a621
+
+**Key.** lel:1635:builder-launch-keyed-flag
+
+**Source.** Nano, tap on option A of the decision card "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wQwbah8w79mFrd9eZfg2Mjf` in the project thread, 2026-12-08T19:44:36Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Builds on D396, D398 and D~lel:1635:reconciler-command-and-mux-key; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
