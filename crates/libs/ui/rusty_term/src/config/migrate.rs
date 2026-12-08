@@ -10,11 +10,13 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+mod wezterm;
+
 use super::theme_import::hex;
 use super::{FONT_PX, SettingEdit, parse_quoted, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty", "wezterm"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -381,6 +383,7 @@ fn map(from: &str, text: &str) -> Option<Mapped> {
         "ghostty" => Some(ghostty(text)),
         "kitty" => Some(kitty(text)),
         "alacritty" => Some(alacritty(text)),
+        "wezterm" => Some(wezterm::wezterm(text)),
         _ => None,
     }
 }
@@ -392,6 +395,7 @@ fn default_source(from: &str) -> Option<PathBuf> {
         "ghostty" => Some(base.join("ghostty").join("config")),
         "kitty" => Some(base.join("kitty").join("kitty.conf")),
         "alacritty" => Some(base.join("alacritty").join("alacritty.toml")),
+        "wezterm" => Some(base.join("wezterm").join("wezterm.lua")),
         _ => None,
     }
 }
