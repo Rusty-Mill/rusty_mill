@@ -223,6 +223,9 @@ fn describe_entry(entry: &Entry) -> (&'static str, Uuid, Vec<(&'static str, Fiel
                 ("card", Text(meta.card.clone())),
             ],
         ),
+        Entry::LaunchKey { block, key } => {
+            ("launch-key", block.uuid(), vec![("key", Text(key.clone()))])
+        }
         Entry::Floats { window, floats } => (
             "floats",
             window.uuid(),

@@ -598,3 +598,33 @@ fn own_refuses_a_held_launch_a_server_cannot_hold() {
         "the held launch reached the server: {first:?}"
     );
 }
+
+#[test]
+fn own_refuses_a_launch_key_a_server_cannot_take_or_that_is_not_printable() {
+    let (tx, seen) = std::sync::mpsc::channel();
+    let socket = older_server(tx);
+    let mut own = Own::start(&socket);
+    let window = "00000000-0000-0000-0000-00000000000a";
+
+    for (id, key, why) in [
+        (1, "s7:g2", "cannot take a launch key"),
+        (2, "a\\nb", "printable"),
+    ] {
+        own.send(&format!(
+            r#"{{"id":{id},"op":"launch","window":"{window}","key":"{key}"}}"#
+        ));
+        let refused = own.answer(id);
+        assert_eq!(refused.get("ok"), Some(&Value::Bool(false)), "{refused:?}");
+        assert!(
+            refused["error"].as_str().is_some_and(|e| e.contains(why)),
+            "{refused:?}"
+        );
+    }
+
+    own.launch(3, window);
+    let first = seen.recv_timeout(PATIENCE).expect("a request");
+    assert!(
+        matches!(first, Message::CreateBlock { ref launch, .. } if launch.key.is_none()),
+        "a keyed launch reached the server: {first:?}"
+    );
+}

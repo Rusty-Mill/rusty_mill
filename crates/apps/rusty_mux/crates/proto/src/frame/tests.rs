@@ -1799,6 +1799,41 @@ fn a_launch_of_a_plugins_block_type_round_trips() {
 }
 
 #[test]
+fn a_launch_key_and_its_entry_round_trip() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            key: Some("s7:g2".into()),
+            ..Launch::default()
+        },
+    });
+    round_trip(Message::Entry {
+        req: 1,
+        entry: Entry::LaunchKey {
+            block: BlockId::from_uuid(Uuid::from_bytes([4; 16])),
+            key: "s7:g2".into(),
+        },
+    });
+}
+
+#[test]
+fn a_launch_key_that_is_empty_long_or_unprintable_is_malformed() {
+    let long = "x".repeat(Launch::KEY_MAX + 1);
+    for key in ["", long.as_str(), "a\nb", "a\u{202E}b"] {
+        let frame = raw_frame(0x04, |out| {
+            out.varint(REQ_ID, 1)
+                .bytes(3, &[9u8; 16])
+                .varint(7, 80)
+                .varint(8, 24)
+                .bytes(86, key.as_bytes());
+        });
+        assert!(decode(&frame).is_err(), "{key:?}");
+    }
+}
+
+#[test]
 fn agent_meta_is_all_three_texts_and_printable_or_malformed() {
     let create = |body: &dyn Fn(&mut Out)| {
         raw_frame(0x04, |out| {
