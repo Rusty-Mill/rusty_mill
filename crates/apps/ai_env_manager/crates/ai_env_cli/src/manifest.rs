@@ -19,7 +19,12 @@ pub(crate) fn manifest(
     err: &mut impl Write,
 ) -> Result<Outcome, Error> {
     let text = read(&c.file, MAX_BYTES)?;
-    let facts = c.factory.as_deref().map(facts).transpose()?;
+    let repo = c
+        .file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let facts = c.factory.as_deref().map(|f| facts(f, repo)).transpose()?;
     let shown = c.file.display();
     let report = match Manifest::parse(&text) {
         Ok(m) => check(&m, facts.as_ref()),
@@ -46,15 +51,18 @@ pub(crate) fn manifest(
     Ok(Outcome::Done)
 }
 
-fn facts(factory: &Path) -> Result<Facts, Error> {
+/// `repo` is the folder holding the manifest, so its `DOMAIN.md` is the one orch composes.
+fn facts(factory: &Path, repo: &Path) -> Result<Facts, Error> {
     let lens = read(&factory.join(LENS), MAX_BYTES)?;
     let map = read(&factory.join(MAP), MAX_BYTES)?;
-    Facts::parse(&lens, &map, |rel| plain_size(factory, rel)).map_err(|e| {
+    let mut facts = Facts::parse(&lens, &map, |rel| plain_size(factory, rel)).map_err(|e| {
         Error::from(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("{}: {e}", factory.display()),
         ))
-    })
+    })?;
+    facts.pack_bytes = plain_size(repo, "DOMAIN.md");
+    Ok(facts)
 }
 
 /// The file's text, refusing one over `cap` bytes.
