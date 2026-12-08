@@ -29,7 +29,7 @@ use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::durability::DurabilityError;
 use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
-const ALL_TABLES: usize = 15;
+const ALL_TABLES: usize = 16;
 
 fn dir(label: &str) -> PathBuf {
     fresh_temp_dir(&format!("orch_store_migrate_{label}")).expect("temp dir")
@@ -215,6 +215,8 @@ fn populate(d: &Path) {
         .expect("builder session");
     s.save_builder_launches("b1", &[launch()])
         .expect("builder launch");
+    s.save_builder_keyed("b1", &[(launch().claim, launch().n)])
+        .expect("builder keyed");
     s.save_watch_slot("demo", "updates", &watch())
         .expect("watch");
     s.save_lens_review("b1", &review()).expect("review");
@@ -251,6 +253,10 @@ fn assert_populated(d: &Path) {
         [session()]
     );
     assert_eq!(s.load_builder_launches("b1").expect("launches"), [launch()]);
+    assert_eq!(
+        s.load_builder_keyed("b1").expect("keyed"),
+        [(launch().claim, launch().n)]
+    );
     assert_eq!(s.watch_slot("demo", "updates").expect("watch"), watch());
     assert_eq!(s.lens_reviews("b1").expect("reviews"), [review()]);
     assert!(s
