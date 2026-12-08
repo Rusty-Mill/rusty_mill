@@ -6,6 +6,12 @@
 //! store lock, so a launcher that resumes afterwards finds its generation
 //! stale and stops.
 //!
+//! Absence is never proof. An opened session whose key the mux does not know
+//! is left as it is: the launch may predate keys, or be paused before its
+//! open. Only a session that never reached the authorized open is aborted
+//! without asking, and only a block that exists (ended) resolves one that
+//! did.
+//!
 //! What an abort frees: the row ends `aborted`, so admission stops counting
 //! it, and the launch's generation moves on, so the launcher's next fenced
 //! step or save is refused. The BBP slot and the credentials the launch
@@ -109,7 +115,18 @@ fn apply(
             ));
         }
         Some(Keyed::Ended(block)) => Some(block.clone()),
-        Some(Keyed::None) | None => None,
+        // No block under the key is not proof that none was opened: the
+        // launch may predate keys, or may still be paused before its open.
+        // Such a row is left for a human, never aborted on absence.
+        Some(Keyed::None) => {
+            return Ok(line(
+                &claim,
+                n,
+                "left",
+                "the mux holds no block under its key, which does not prove none was opened",
+            ));
+        }
+        None => None,
     };
     let (ended, record) = match launch::abort(session.clone(), l.clone(), generation, now) {
         Ok(pair) => pair,
@@ -135,7 +152,6 @@ fn apply(
         .map_err(|e| e.to_string())?;
     let why = match bound {
         Some(block) => format!("its block {block} had already ended"),
-        None if found.is_some() => "the mux holds no block for its launch".to_owned(),
         None => "it was never opened and passed launch_by".to_owned(),
     };
     Ok(line(&claim, n, "aborted", &why))
@@ -276,19 +292,51 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_session_is_looked_up_by_its_key_and_aborted_when_none_exists() {
+    fn an_opened_session_with_no_block_under_its_key_is_left_never_aborted() {
+        // Also the legacy unbound row: a launch from before keys has none, so
+        // a key-capable mux answers none, and the row must stay as it is.
         let (mut store, d) = store("none", true);
         let mut m = mux(Ok(Keyed::None));
         assert!(pass(&mut store, BOARD, 1_500, &mut m)
             .expect("pass")
             .is_empty());
         let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
+        assert!(lines[0].contains("left"), "{lines:?}");
+        assert_eq!(m.1, [launch::key(BOARD, MsgId(7), 1, 1)]);
+        let (s, l) = row(&store);
+        assert!(s.live());
+        assert_eq!((l.generation, l.block), (1, None));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A mux shared by two boards: it holds one live block, under board
+    /// `A`'s key for claim 7 session 1.
+    struct Shared(String);
+
+    impl Lookup for Shared {
+        fn find(&mut self, key: &str) -> Result<Keyed, String> {
+            Ok(match key == self.0 {
+                true => Keyed::Live("BA".into()),
+                false => Keyed::None,
+            })
+        }
+    }
+
+    #[test]
+    fn two_boards_with_the_same_ids_do_not_see_each_others_blocks() {
+        let (mut store, d) = store("shared", true);
+        let mut mux = Shared(launch::key("boardA", MsgId(7), 1, 1));
+        // Board A's own pass finds its block (live, so left).
+        let a = pass(&mut store, "boardA", 1_501, &mut mux).expect("pass");
+        assert!(a.is_empty(), "boardA has no rows here: {a:?}");
+        // The rows sit under BOARD; its key differs from A's, so it finds
+        // nothing of A's and is left, not bound to A's block.
+        let lines = pass(&mut store, BOARD, 1_501, &mut mux).expect("pass");
         assert!(
-            lines[0].contains("aborted") && lines[0].contains("no block"),
+            lines[0].contains("left") && !lines[0].contains("BA"),
             "{lines:?}"
         );
-        assert_eq!(m.1, [launch::key(BOARD, MsgId(7), 1, 1)]);
-        assert_eq!(row(&store).1.generation, 2);
+        assert_eq!(row(&store).1.block, None);
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -310,13 +310,14 @@ fn a_launch_whose_running_save_is_fenced_runs_no_turn() {
 }
 
 #[test]
-fn any_other_failed_running_save_still_runs_the_turn() {
+fn any_failed_running_save_runs_no_turn_not_just_a_fenced_one() {
     let mut fake = Fake {
         save_running: Err("store is locked".into()),
         ..Fake::default()
     };
     let out = run(&mut fake);
-    assert!(fake.calls.contains(&"turn".to_owned()), "{:?}", fake.calls);
+    assert!(!fake.calls.contains(&"turn".to_owned()), "{:?}", fake.calls);
+    assert_eq!(out.session.phase, ended(End::Aborted));
     assert!(
         out.notes.iter().any(|n| n.contains("store is locked")),
         "{:?}",
