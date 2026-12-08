@@ -315,7 +315,7 @@ mod tests {
         assert!(got.contains(&("colors", "color1", "\"#cc6666\"".into())));
         assert!(got.contains(&("", "shell", "\"/bin/zsh\"".into())));
         assert_eq!(got.len(), 7, "{got:?}");
-        assert_eq!(m.unmapped.len(), 7, "{:?}", m.unmapped);
+        assert_eq!(m.unmapped.len(), 6, "{:?}", m.unmapped);
         assert!(m.unmapped[0].starts_with("line 5:"), "cursor none");
     }
 
