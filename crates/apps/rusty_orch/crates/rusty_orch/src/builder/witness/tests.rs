@@ -384,7 +384,10 @@ fn without_call_log_nothing_is_revoked_read_or_posted() {
             dir,
             jti,
             true,
-            || Ok(revoked.set(true)),
+            || {
+                revoked.set(true);
+                Ok(())
+            },
             &target(&bbp, &root),
         );
         assert!(notes.is_empty());
@@ -403,7 +406,10 @@ fn the_token_is_revoked_before_anything_is_posted() {
         Some(&root),
         Some(JTI),
         true,
-        || Ok(*seen.borrow_mut() = Some(argv.exists())),
+        || {
+            *seen.borrow_mut() = Some(argv.exists());
+            Ok(())
+        },
         &target(&bbp, &root),
     );
     assert!(notes.is_empty(), "{notes:?}");
@@ -420,7 +426,10 @@ fn an_unconfirmed_teardown_revokes_but_reads_and_posts_nothing() {
         Some(&root),
         Some(JTI),
         false,
-        || Ok(revoked.set(true)),
+        || {
+            revoked.set(true);
+            Ok(())
+        },
         &target(&bbp, &root),
     );
     assert!(revoked.get());
