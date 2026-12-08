@@ -1009,6 +1009,59 @@ fn the_github_sync_is_configured_without_ever_showing_its_token() {
 }
 
 #[test]
+fn the_sync_token_is_never_sent_to_a_new_host() {
+    let f = start("github_host");
+    let secret = "example_sync_first";
+    let stored = || {
+        load_github(&f.file("github.json"))
+            .expect("file")
+            .expect("some")
+    };
+    let set = |body: Value| f.admin("settings_github_set", &body);
+    assert_eq!(
+        set(json!({"repo": "owner/name", "token": secret, "api": "http://127.0.0.1:9"})).0,
+        200
+    );
+    // The same base keeps the token, an omitted one too.
+    assert_eq!(
+        set(json!({"repo": "owner/name", "api": "http://127.0.0.1:9/"})).0,
+        200
+    );
+    assert_eq!(set(json!({"repo": "owner/other"})).0, 200);
+    assert_eq!(stored().token, secret);
+
+    // A new scheme, host or port without a token is refused and changes nothing.
+    for api in [
+        "https://127.0.0.1:9",
+        "http://localhost:9",
+        "http://127.0.0.1:10",
+    ] {
+        let (status, _, text) = set(json!({"repo": "owner/name", "api": api, "token": ""}));
+        assert_eq!(status, 422, "{api}: {text}");
+        assert!(text.contains("give the token again"), "{text}");
+        assert!(!text.contains(secret), "{text}");
+    }
+    assert_eq!(
+        (stored().api, stored().token),
+        ("http://127.0.0.1:9/".to_owned(), secret.to_owned())
+    );
+
+    // With a new token the move is saved.
+    let (status, _, text) = set(
+        json!({"repo": "owner/name", "api": "http://127.0.0.1:10", "token": "example_sync_second"}),
+    );
+    assert_eq!(status, 200, "{text}");
+    assert!(!text.contains("example_sync_second"), "{text}");
+    assert_eq!(
+        (stored().api, stored().token),
+        (
+            "http://127.0.0.1:10".to_owned(),
+            "example_sync_second".to_owned()
+        )
+    );
+}
+
+#[test]
 fn auto_close_is_off_unless_set_and_survives_a_save_that_omits_it() {
     let f = start("autoclose");
     let set = |extra: Value| {

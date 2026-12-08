@@ -15,7 +15,7 @@ use rusty_mill_board::domain::Capability;
 use rusty_mill_board::identities::Credentials;
 use rusty_mill_board::projects::Projects;
 use rusty_mill_board::repos::RepoState;
-use rusty_mill_board::settings::{Files, Settings};
+use rusty_mill_board::settings::{Files, Settings, load_repos};
 use rusty_mill_board::store::{MemStore, Store};
 use rusty_mill_board::syncer::Syncer;
 use serde_json::{Value, json};
@@ -312,7 +312,12 @@ fn turning_the_list_off_leaves_no_list_behind() {
     )
     .expect("set");
     r.wait_for_first_read();
-    assert!(r.dir.join("repos-observed.json").exists());
+    // The list is in memory before its copy is on disk: wait for the copy too.
+    let until = Instant::now() + Duration::from_secs(10);
+    while !r.dir.join("repos-observed.json").exists() {
+        assert!(Instant::now() < until, "the list was never saved");
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(!r.board.repo_states().is_empty());
 
     r.call("settings_repos_clear", json!({})).expect("turn off");
@@ -406,4 +411,57 @@ fn spellings_of_one_project_name_are_found_without_changing_anything() {
     let groups = r.board.project_spellings().expect("report");
     assert!(groups.is_empty(), "no duplicates in this registry");
     assert_eq!(r.board.projects(), before, "a dry run changes nothing");
+}
+
+#[test]
+fn the_stored_token_is_never_sent_to_a_new_host() {
+    let (api, _) = mock(vec![(200, listing()), (200, listing()), (200, listing())]);
+    let r = rig("new_host");
+    let owners = json!([{"kind": "org", "name": "rusty-mill"}]);
+    let stored = || {
+        load_repos(&r.dir.join("repos.json"))
+            .expect("file")
+            .expect("some")
+    };
+    r.call(
+        "settings_repos_set",
+        json!({"owners": owners, "api": api, "token": "example_first"}),
+    )
+    .expect("set");
+
+    // The same base, however spelt, keeps the token.
+    r.call(
+        "settings_repos_set",
+        json!({"owners": owners, "api": format!("{api}/"), "token": ""}),
+    )
+    .expect("same host");
+    assert_eq!(stored().token, "example_first");
+
+    // Another host without a token is refused, says why, and changes nothing.
+    let elsewhere = "http://127.0.0.1:9";
+    let err = r
+        .call(
+            "settings_repos_set",
+            json!({"owners": owners, "api": elsewhere}),
+        )
+        .expect_err("a new host needs the token again");
+    assert!(err.contains("give the token again"), "{err}");
+    assert!(!err.contains("example_first"), "{err}");
+    assert_eq!(
+        (stored().api, stored().token),
+        (format!("{api}/"), "example_first".to_owned())
+    );
+
+    // With a new token it is saved.
+    let out = r
+        .call(
+            "settings_repos_set",
+            json!({"owners": owners, "api": elsewhere, "token": "example_second"}),
+        )
+        .expect("a new host with its token");
+    assert!(!out.to_string().contains("example_second"), "{out}");
+    assert_eq!(
+        (stored().api, stored().token),
+        (elsewhere.to_owned(), "example_second".to_owned())
+    );
 }

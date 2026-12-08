@@ -59,7 +59,7 @@ PI's discovery is repo and project inventory, derived and rebuildable. Per Nano'
 
 ## 7. Security
 
-Read-only: a fine-grained token with *Metadata: read* only (a classic token needs `repo` to see private repos, which grants write; see question 2). Stored where `settings_github_set` already keeps the sync token; `has_token` only is ever returned; `Debug` redacts. No GitHub writes anywhere in this feature.
+Read-only: a fine-grained token with *Metadata: read* only (a classic token needs `repo` to see private repos, which grants write; see question 2). Stored where `settings_github_set` already keeps the sync token; `has_token` only is ever returned; `Debug` redacts. No GitHub writes anywhere in this feature. A stored token is sent only to the host it was saved for: a save that moves the API base to another scheme, host or port without the token is refused, here and in `settings_github_set` (the token is required, so dropping it would leave nothing to save).
 
 ## 8. Open questions for Nano
 

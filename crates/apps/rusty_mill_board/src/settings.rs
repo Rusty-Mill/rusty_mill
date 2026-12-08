@@ -507,7 +507,7 @@ struct ReposSet {
     owners: Vec<Owner>,
     api: Option<String>,
     interval_secs: Option<u64>,
-    /// Absent or blank: keep the stored token.
+    /// Absent or blank: keep the stored token, if the API base stays on its host.
     token: Option<String>,
 }
 
@@ -545,7 +545,7 @@ struct GithubSet {
     interval_secs: Option<u64>,
     /// Absent: keep the stored choice (off at first).
     auto_close: Option<bool>,
-    /// Absent or blank: keep the stored token.
+    /// Absent or blank: keep the stored token, if the API base stays on its host.
     token: Option<String>,
 }
 
@@ -1823,22 +1823,21 @@ impl Settings {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let token = a
-            .token
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .or_else(|| current.as_ref().map(|c| c.token.clone()))
-            .ok_or_else(|| refused("a GitHub token is required"))?;
+        let api = a
+            .api
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| current.as_ref().map(|c| c.api.clone()))
+            .unwrap_or_else(default_api);
+        let token = token_for(
+            a.token.as_deref(),
+            current.as_ref().map(|c| (c.api.as_str(), c.token.as_str())),
+            &api,
+            "a GitHub token is required",
+        )?;
         let file = GithubFile {
             repo: a.repo.trim().to_owned(),
-            api: a
-                .api
-                .clone()
-                .filter(|u| !u.trim().is_empty())
-                .or_else(|| current.as_ref().map(|c| c.api.clone()))
-                .unwrap_or_else(default_api),
+            api,
             interval_secs: a
                 .interval_secs
                 .or_else(|| current.as_ref().map(|c| c.interval_secs))
@@ -1872,21 +1871,20 @@ impl Settings {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        let token = a
-            .token
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(str::to_owned)
-            .or_else(|| current.as_ref().map(|c| c.token.clone()))
-            .ok_or_else(|| refused("a read-only GitHub token is required"))?;
+        let api = a
+            .api
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| current.as_ref().map(|c| c.api.clone()))
+            .unwrap_or_else(default_api);
+        let token = token_for(
+            a.token.as_deref(),
+            current.as_ref().map(|c| (c.api.as_str(), c.token.as_str())),
+            &api,
+            "a read-only GitHub token is required",
+        )?;
         let file = ReposFile {
-            api: a
-                .api
-                .clone()
-                .filter(|u| !u.trim().is_empty())
-                .or_else(|| current.as_ref().map(|c| c.api.clone()))
-                .unwrap_or_else(default_api),
+            api,
             owners: a.owners.clone(),
             interval_secs: a
                 .interval_secs
@@ -1964,7 +1962,94 @@ impl Settings {
     }
 }
 
+/// The token to save: the one given, else the stored one, but only while the API base stays on
+/// the stored host. A stored token is never sent to a host it was not given for: a new scheme,
+/// host or port needs the token again, and is refused without it.
+fn token_for(
+    given: Option<&str>,
+    stored: Option<(&str, &str)>,
+    api: &str,
+    missing: &str,
+) -> Result<String, BoardError> {
+    if let Some(t) = given.map(str::trim).filter(|t| !t.is_empty()) {
+        return Ok(t.to_owned());
+    }
+    match stored {
+        Some((was, _)) if origin(was) != origin(api) => Err(refused(
+            "the API base moves to another host: give the token again (the stored one is only sent to the host it was saved for)",
+        )),
+        Some((_, token)) => Ok(token.to_owned()),
+        None => Err(refused(missing)),
+    }
+}
+
+/// A URL's origin, lowercased: scheme, host and port, the port filled in from the scheme when
+/// absent. User info, path, query and fragment are dropped.
+fn origin(url: &str) -> (String, String, String) {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // A port follows the last `:` that is not inside an IPv6 `[...]`.
+    let (host, port) = match authority.rfind(':') {
+        Some(i) if !authority[i..].contains(']') => (&authority[..i], &authority[i + 1..]),
+        _ => (authority, ""),
+    };
+    let port = match (port, scheme.as_str()) {
+        ("", "https") => "443".to_owned(),
+        ("", "http") => "80".to_owned(),
+        (p, _) => p.trim_start_matches('0').to_owned(),
+    };
+    (scheme, host.to_ascii_lowercase(), port)
+}
+
 /// Arguments as the operation's type, or a bad-arguments error.
 fn parse<A: DeserializeOwned>(args: Value) -> Result<A, BoardError> {
     serde_json::from_value(args).map_err(|e| BoardError::Refused(format!("invalid arguments: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{origin, token_for};
+
+    #[test]
+    fn an_origin_is_scheme_host_and_port() {
+        let same = [
+            ("https://api.github.com", "https://API.github.com/"),
+            ("https://api.github.com", "https://api.github.com:443/v3"),
+            ("http://127.0.0.1:9", "http://127.0.0.1:9/api"),
+            ("https://[::1]", "https://[::1]:443"),
+        ];
+        for (a, b) in same {
+            assert_eq!(origin(a), origin(b), "{a} {b}");
+        }
+        let differ = [
+            ("https://api.github.com", "http://api.github.com"),
+            ("https://api.github.com", "https://evil.example"),
+            ("https://api.github.com", "https://api.github.com:8443"),
+            (
+                "https://api.github.com",
+                "https://api.github.com@evil.example",
+            ),
+            ("https://[::1]", "https://[::2]"),
+        ];
+        for (a, b) in differ {
+            assert_ne!(origin(a), origin(b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_stored_token_stays_on_its_host() {
+        let stored = Some(("https://api.github.com", "stored"));
+        let keep = token_for(None, stored, "https://api.github.com/", "need");
+        assert_eq!(keep.ok().as_deref(), Some("stored"));
+        let blank = token_for(Some("  "), stored, "https://api.github.com", "need");
+        assert_eq!(blank.ok().as_deref(), Some("stored"));
+        let moved = token_for(None, stored, "https://evil.example", "need");
+        assert!(moved.is_err_and(|e| !format!("{e:?}").contains("stored\"")));
+        let given = token_for(Some(" new "), stored, "https://evil.example", "need");
+        assert_eq!(given.ok().as_deref(), Some("new"));
+        assert!(token_for(None, None, "https://api.github.com", "need").is_err());
+    }
 }
