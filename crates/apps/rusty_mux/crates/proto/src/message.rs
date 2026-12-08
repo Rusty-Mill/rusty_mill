@@ -382,7 +382,7 @@ impl Features {
     /// starts the new run; the server starts nothing.
     pub const RERUN_REQUESTS: Self = Self::hi(1 << 3);
 
-    /// Being the supervisor of re-runs (D~lel:1635:rerun-supervisor-watcher):
+    /// Being the supervisor of re-runs (D399):
     /// with [`Features::RERUN_REQUESTS`], a connection of the server's own
     /// account that negotiates this gets [`Message::RerunRequested`] for an
     /// agent's block that has no owner to ask. The supervisor holds no
