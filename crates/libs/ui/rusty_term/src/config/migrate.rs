@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::theme_import::hex;
-use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
+use super::{FONT_PX, SettingEdit, parse_quoted, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
 pub const SOURCES: &[&str] = &["ghostty", "kitty", "alacritty"];
@@ -178,6 +178,19 @@ fn scalar(v: &str) -> &str {
     v.split('#').next().unwrap_or_default().trim()
 }
 
+/// A TOML string value decoded: `"..."` with the escapes the config reader
+/// knows (`\\ \" \t \n \r`, others are an error), or `'...'` as it stands.
+fn string(v: &str) -> Result<String, String> {
+    let v = v.trim();
+    if let Some(rest) = v.strip_prefix('"') {
+        return parse_quoted(rest).map(|(s, _)| s);
+    }
+    match v.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+        Some(lit) => Ok(lit.to_owned()),
+        None => Err("not a string".into()),
+    }
+}
+
 /// Alacritty writes colours as `"#rrggbb"` or `"0xrrggbb"`.
 fn alacritty_colour(v: &str) -> String {
     let v = scalar(v);
@@ -300,14 +313,13 @@ fn alacritty(text: &str) -> Mapped {
                 None => out.skip(n, line, "needs `{ x = N, y = N }`"),
             },
             ("window.padding", "x") => padding(&mut out, n, line, scalar(value)),
-            ("terminal.shell" | "shell", "program") => {
-                let v = scalar(value);
-                if v.is_empty() || v.contains(char::is_whitespace) {
-                    out.skip(n, line, "not a plain program path");
-                } else {
-                    out.set("", "shell", toml_string(v));
+            ("terminal.shell" | "shell", "program") => match string(value) {
+                Ok(v) if !v.is_empty() && !v.contains(char::is_whitespace) => {
+                    out.set("", "shell", toml_string(&v));
                 }
-            }
+                Ok(_) => out.skip(n, line, "not a plain program path"),
+                Err(e) => out.skip(n, line, &e),
+            },
             ("colors.primary", "foreground") => {
                 colour(&mut out, "foreground", n, line, &alacritty_colour(value))
             }
@@ -574,6 +586,27 @@ mod tests {
         );
         assert_eq!(m.unmapped.len(), 1, "{:?}", m.unmapped);
         assert!(m.unmapped[0].starts_with("line 5:"), "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn alacritty_shell_path_is_decoded_not_doubled() {
+        let one = |v: &str| alacritty(&format!("[terminal.shell]\nprogram = {v}\n"));
+        let m = one(r#""C:\\Windows\\pwsh.exe""#);
+        assert_eq!(
+            m.edits[0].value.as_deref(),
+            Some(toml_string(r"C:\Windows\pwsh.exe").as_str())
+        );
+        let m = one(r"'C:\Windows\pwsh.exe'");
+        assert_eq!(
+            m.edits[0].value.as_deref(),
+            Some(toml_string(r"C:\Windows\pwsh.exe").as_str())
+        );
+        let m = one(r#""C:\x""#);
+        assert!(
+            m.edits.is_empty() && m.unmapped.len() == 1,
+            "{:?}",
+            m.unmapped
+        );
     }
 
     #[test]
