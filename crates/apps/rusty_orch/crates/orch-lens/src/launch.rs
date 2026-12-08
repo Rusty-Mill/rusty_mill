@@ -144,7 +144,7 @@ impl Launch {
 pub enum Verdict {
     /// Admitted, nothing opened, past `launch_by`: end it `aborted`.
     Abort { claim: MsgId, n: u32 },
-    /// Running with no bound block, past `open_by`: ask the mux for a block
+    /// Opening was authorized, no block is bound, past `open_by`: ask the mux for a block
     /// carrying the session's key before deciding. A live one is adopted, an
     /// ended one terminalizes the row, none aborts it; an unreachable mux
     /// leaves it for the next pass.
@@ -163,9 +163,12 @@ pub fn reconcile(sessions: &[Session], launches: &[Launch], now: u64) -> Vec<Ver
                 return None;
             }
             let (claim, n) = (s.claim, s.n);
-            match s.phase {
-                Phase::Admitted if now > l.launch_by => Some(Verdict::Abort { claim, n }),
-                Phase::Running if l.open_by.is_some_and(|by| now > by) => {
+            // Once opening was authorized a block may exist whatever the
+            // row says (the row moves to `running` after the open), so it is
+            // looked up, never just aborted.
+            match (s.phase, l.open_by) {
+                (Phase::Admitted, None) if now > l.launch_by => Some(Verdict::Abort { claim, n }),
+                (Phase::Admitted | Phase::Running, Some(by)) if now > by => {
                     Some(Verdict::LookUp { claim, n })
                 }
                 _ => None,
@@ -291,6 +294,19 @@ mod tests {
         assert!(
             reconcile(&sessions, &[l.bind("b1".into())], 9_999).is_empty(),
             "a bound block is the launcher's to finish"
+        );
+    }
+
+    #[test]
+    fn an_admitted_row_whose_open_was_authorized_is_looked_up_not_aborted() {
+        let l = launch().authorize_open(500, 200);
+        let sessions = [session(Phase::Admitted)];
+        assert_eq!(
+            reconcile(&sessions, &[l], 9_999),
+            [Verdict::LookUp {
+                claim: MsgId(7),
+                n: 1
+            }]
         );
     }
 
