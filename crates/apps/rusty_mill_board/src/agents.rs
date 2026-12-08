@@ -154,12 +154,8 @@ impl Registry {
             .values()
             .filter(|a| a.connector == connector)
             .count();
-        let reclaimed = if live >= MAX_PER_CONNECTOR {
-            self.reclaim_idle(connector, now)
-        } else {
-            None
-        };
-        if live >= MAX_PER_CONNECTOR && reclaimed.is_none() {
+        let reclaimed = live >= MAX_PER_CONNECTOR && self.reclaim_idle(connector, now);
+        if live >= MAX_PER_CONNECTOR && !reclaimed {
             let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
             return Err(format!(
                 "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
@@ -181,10 +177,10 @@ impl Registry {
             return Err("agent id collided; try again".into());
         }
         if let Err(e) = self.save() {
-            // Nothing changed on disk, so nothing may change in memory: the reclaimed agent
-            // stays, and a later revoke-stale never skips a removal the file lacks.
+            // Fails closed, as a revoke does: the file may or may not hold the new agent or
+            // the reclaimed one, so memory keeps neither and the next revoke-stale writes it.
             self.agents.remove(&id);
-            self.agents.extend(reclaimed);
+            self.unsaved_revoke |= reclaimed;
             return Err(e);
         }
         Ok((id, key))
@@ -347,8 +343,8 @@ impl Registry {
     }
 
     /// Forget `connector`'s longest-unused agent if it is unused for more than [`RECLAIM_MS`];
-    /// the agent removed, for the caller to restore if the registration then fails.
-    fn reclaim_idle(&mut self, connector: &str, now: i64) -> Option<(String, Agent)> {
+    /// whether a slot was freed. The registration that follows writes the file.
+    fn reclaim_idle(&mut self, connector: &str, now: i64) -> bool {
         let oldest = self
             .agents
             .iter()
@@ -356,7 +352,7 @@ impl Registry {
             .min_by_key(|(_, a)| a.last_use_upper_bound())
             .filter(|(_, a)| now - a.last_use_upper_bound() > RECLAIM_MS)
             .map(|(id, _)| id.clone());
-        self.agents.remove_entry(&oldest?)
+        oldest.is_some_and(|id| self.agents.remove(&id).is_some())
     }
 
     fn expire(&mut self, now: i64) {
@@ -438,19 +434,35 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_save_leaves_the_reclaimed_agent_in_place() {
+    fn a_failed_save_fails_closed_and_the_next_write_makes_the_reclaim_durable() {
         let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
         std::fs::create_dir_all(&dir).expect("dir");
         let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
-        let (old, _) = r.register("c", Grant::default(), 0).expect("old");
+        let (old, key) = r.register("c", Grant::default(), 0).expect("old");
         for _ in 1..MAX_PER_CONNECTOR {
             r.register("c", Grant::default(), 1).expect("fill");
         }
         std::fs::remove_dir_all(&dir).expect("remove dir");
         assert!(r.register("c", Grant::default(), RECLAIM_MS + 2).is_err());
-        assert!(r.contains(&old), "memory still matches the file");
-        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
+        assert!(
+            r.verify("c", &old, &key, RECLAIM_MS + 3).is_none(),
+            "fails closed"
+        );
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR - 1, "no half-made agent");
+        assert!(r.has_unsaved_revoke());
+        std::fs::create_dir_all(&dir).expect("restore dir");
+        assert!(
+            r.revoke_stale(RECLAIM_MS + 4, IDLE_MS, None)
+                .expect("retry")
+                .is_empty()
+        );
         assert!(!r.has_unsaved_revoke());
+        let mut again = Registry::open(dir.join("agents.json"), 0).expect("reopen");
+        assert!(
+            again.verify("c", &old, &key, 5).is_none(),
+            "gone from the file"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
