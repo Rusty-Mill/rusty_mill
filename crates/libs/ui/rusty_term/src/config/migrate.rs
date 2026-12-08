@@ -428,8 +428,13 @@ pub fn run(req: &Request<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Resul
             )
         })?,
     };
+    let bytes = std::fs::read(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    // A binary plist is not UTF-8: say what to do before decoding fails.
+    if bytes.starts_with(b"bplist") {
+        return Err(format!("{}: {}", source.display(), iterm2::BINARY));
+    }
     let text =
-        std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8 text", source.display()))?;
     let mapped = map(req.from, &text).ok_or_else(|| unknown(req.from))?;
     let io = |e: std::io::Error| e.to_string();
     for line in &mapped.unmapped {
@@ -714,6 +719,27 @@ mod tests {
             (Some(500), Some(14.0), Some(6))
         );
         let _gone = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_binary_plist_gets_the_conversion_hint_not_a_utf8_error() {
+        let dir = temp("binplist");
+        let file = dir.join("p.plist");
+        std::fs::write(&file, b"bplist00\xff\xfe\x80").unwrap();
+        let target = dir.join("config.toml");
+        let req = Request {
+            from: "iterm2",
+            source: Some(&file),
+            target: &target,
+            write: true,
+        };
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let err = run(&req, &mut o, &mut e).unwrap_err();
+        assert!(err.contains("plutil -convert xml1"), "{err}");
+        assert!(!target.exists());
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        let err = run(&req, &mut o, &mut e).unwrap_err();
+        assert!(err.contains("not UTF-8"), "{err}");
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl<'a> Reader<'a> {
             _ => String::new(),
         };
         self.expect_close(name)?;
-        Ok(text)
+        decode(&text)
     }
 
     fn value(&mut self) -> Result<P, String> {
@@ -131,12 +131,46 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Text with its built-in character references decoded (`&amp; &lt; &gt;
+/// &quot; &apos;`, `&#N;`, `&#xH;`). Any other `&` is refused: a name would
+/// mean something we do not know.
+fn decode(s: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        let (name, after) = tail
+            .split_once(';')
+            .ok_or_else(|| "a `&` that is not a character reference".to_owned())?;
+        let c = match name {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
+            n => {
+                let code = match n.strip_prefix("#x").or_else(|| n.strip_prefix("#X")) {
+                    Some(h) => u32::from_str_radix(h, 16).ok(),
+                    None => n.strip_prefix('#').and_then(|d| d.parse().ok()),
+                };
+                code.and_then(char::from_u32)
+                    .ok_or_else(|| format!("the reference `&{n};` is not supported"))?
+            }
+        };
+        out.push(c);
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 fn parse(xml: &str) -> Result<P, String> {
+    if xml.contains("<![CDATA[") {
+        return Err("CDATA sections are not read".into());
+    }
     if xml.trim_start().starts_with("bplist") {
-        return Err(
-            "binary plist: run `plutil -convert xml1 -o COPY.plist FILE` and migrate COPY.plist"
-                .into(),
-        );
+        return Err(BINARY.into());
     }
     let mut r = Reader {
         t: tokens(xml)?,
@@ -180,6 +214,10 @@ fn short(v: f64) -> String {
     let s = format!("{v:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
+
+/// The hint for a binary plist, whose file is not UTF-8 text at all.
+pub(super) const BINARY: &str =
+    "binary plist: run `plutil -convert xml1 -o COPY.plist FILE` and migrate COPY.plist";
 
 pub(super) fn iterm2(text: &str) -> Mapped {
     let mut out = Mapped::default();
@@ -352,5 +390,52 @@ mod tests {
         let m = iterm2(&file("A", &[profile("A", &extra)]));
         assert!(m.edits.is_empty(), "{:?}", got(&m));
         assert_eq!(m.unmapped.len(), 5, "{:?}", m.unmapped);
+    }
+}
+
+#[cfg(test)]
+mod entity_tests {
+    use super::*;
+
+    #[test]
+    fn references_decode_and_unknown_ones_are_refused() {
+        assert_eq!(
+            decode("a&amp;b&lt;&#65;&#x42;&apos;&quot;").as_deref(),
+            Ok("a&b<AB'\"")
+        );
+        for bad in ["&nbsp;", "a & b", "&#xZZ;", "&#1114112;", "&amp"] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mapped_strings_are_decoded_and_keys_compare_decoded() {
+        let p = "<key>Guid</key><string>A</string><key>Custom Command</key><string>Yes</string><key>Command</key><string>/opt/&#x61;/zsh</string>";
+        let xml = format!(
+            "<plist><dict><key>Default Bookmark Guid</key><string>A</string><key>New Bookmarks</key><array><dict>{p}</dict></array></dict></plist>"
+        );
+        let m = iterm2(&xml);
+        assert_eq!(
+            m.edits[0].value.as_deref(),
+            Some("\"/opt/a/zsh\""),
+            "{:?}",
+            m.unmapped
+        );
+        let dup = "<plist><dict><key>Ansi&#32;1</key><string>1</string><key>Ansi 1</key><string>2</string></dict></plist>";
+        assert!(iterm2(dup).edits.is_empty());
+        assert!(
+            iterm2(dup).unmapped[0].contains("twice"),
+            "{:?}",
+            iterm2(dup).unmapped
+        );
+        let cdata = "<plist><dict><key>a</key><string><![CDATA[x]]></string></dict></plist>";
+        assert!(iterm2(cdata).unmapped[0].contains("CDATA"));
+        let guid = "<plist><dict><key>Default Bookmark Guid</key><string>A&amp;B</string><key>New Bookmarks</key><array><dict><key>Guid</key><string>A&#38;B</string><key>Transparency</key><real>0.5</real></dict></array></dict></plist>";
+        assert_eq!(iterm2(guid).edits.len(), 1);
+        assert!(
+            iterm2(guid).unmapped.iter().all(|u| !u.contains("first")),
+            "{:?}",
+            iterm2(guid).unmapped
+        );
     }
 }
