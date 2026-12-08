@@ -457,6 +457,7 @@ impl Model {
                 window: keys.windows.key(b.window),
                 name,
                 role: b.agent.as_ref().map(|m| m.role.clone()).unwrap_or_default(),
+                agent: b.agent.is_some(),
                 exited: b.exited,
                 detached: b.detached.is_some() || !self.laid_out(id),
                 holder: b

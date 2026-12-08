@@ -6219,7 +6219,7 @@ impl WindowState<'_> {
             .find_map(|c| Some((c, c.tiles.iter().find(|t| t.key == key)?)));
         match found {
             None => Class::Unknown,
-            Some((c, t)) if t.role.is_empty() && c.card.is_none() => Class::Plain,
+            Some((_, t)) if !t.agent => Class::Plain,
             Some((c, t)) => Class::Agent(t.name.clone(), t.role.clone(), c.card.clone()),
         }
     }
@@ -9654,7 +9654,7 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 /// What the session overview says a block is, for a re-run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Class {
-    /// Positively no agent's: no role and no card.
+    /// Positively no agent's: the source says no agent works it.
     Plain,
     /// An agent's (name, role, card), any of them possibly missing.
     Agent(String, String, Option<String>),
