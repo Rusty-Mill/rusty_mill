@@ -14,7 +14,7 @@ use super::theme_import::hex;
 use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
 
 /// The sources there is a mapper for.
-pub const SOURCES: &[&str] = &["ghostty"];
+pub const SOURCES: &[&str] = &["ghostty", "kitty"];
 
 /// What a mapper made of one file.
 #[derive(Default)]
@@ -64,23 +64,9 @@ fn ghostty(text: &str) -> Mapped {
         };
         let (key, value) = (key.trim(), value.trim().trim_matches('"'));
         match key {
-            "font-size" => match value.parse::<f32>() {
-                Ok(px) if (FONT_PX.0..=FONT_PX.1).contains(&px) => {
-                    out.set("window", "font_size", value.to_owned())
-                }
-                _ => out.skip(n, line, "not 4 to 512"),
-            },
-            "background-opacity" => match value.parse::<f32>() {
-                Ok(o) if (0.0..=1.0).contains(&o) => out.set("window", "opacity", value.to_owned()),
-                _ => out.skip(n, line, "not 0.0 to 1.0"),
-            },
-            "window-padding-x" | "window-padding-y" => {
-                let first = value.split(',').next().unwrap_or_default().trim();
-                match first.parse::<u32>() {
-                    Ok(px) if px <= 64 => out.set("window", "padding", px.to_string()),
-                    _ => out.skip(n, line, "not 0 to 64 px"),
-                }
-            }
+            "font-size" => font_size(&mut out, n, line, value),
+            "background-opacity" => opacity(&mut out, n, line, value),
+            "window-padding-x" | "window-padding-y" => padding(&mut out, n, line, value),
             "command" if !value.contains(char::is_whitespace) && !value.contains(':') => {
                 out.set("", "shell", toml_string(value));
             }
@@ -109,6 +95,88 @@ fn ghostty(text: &str) -> Mapped {
     out
 }
 
+/// The three window settings both terminals spell the same way.
+fn font_size(out: &mut Mapped, n: usize, line: &str, value: &str) {
+    match value.parse::<f32>() {
+        Ok(px) if (FONT_PX.0..=FONT_PX.1).contains(&px) => {
+            out.set("window", "font_size", value.to_owned())
+        }
+        _ => out.skip(n, line, "not 4 to 512"),
+    }
+}
+
+fn opacity(out: &mut Mapped, n: usize, line: &str, value: &str) {
+    match value.parse::<f32>() {
+        Ok(o) if (0.0..=1.0).contains(&o) => out.set("window", "opacity", value.to_owned()),
+        _ => out.skip(n, line, "not 0.0 to 1.0"),
+    }
+}
+
+/// The first of up to four numbers; ours is one padding for every side.
+fn padding(out: &mut Mapped, n: usize, line: &str, value: &str) {
+    let first = value
+        .split([',', ' '])
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    match first.parse::<u32>() {
+        Ok(px) if px <= 64 => out.set("window", "padding", px.to_string()),
+        _ => out.skip(n, line, "not 0 to 64 px"),
+    }
+}
+
+/// Maps the text of a kitty `kitty.conf`: `key value` lines.
+fn kitty(text: &str) -> Mapped {
+    let mut out = Mapped::default();
+    for (i, raw) in text.lines().enumerate() {
+        let (n, line) = (i + 1, raw.trim());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let value = value.trim();
+        match key {
+            "font_size" => font_size(&mut out, n, line, value),
+            "background_opacity" => opacity(&mut out, n, line, value),
+            "window_padding_width" => padding(&mut out, n, line, value),
+            "shell"
+                if !value.is_empty() && value != "." && !value.contains(char::is_whitespace) =>
+            {
+                out.set("", "shell", toml_string(value));
+            }
+            "foreground" => colour(&mut out, "foreground", n, line, value),
+            "background" => colour(&mut out, "background", n, line, value),
+            "cursor" => colour(&mut out, "cursor", n, line, value),
+            _ => match key
+                .strip_prefix("color")
+                .and_then(|d| d.parse::<usize>().ok())
+            {
+                Some(i) if i < 16 => colour(&mut out, ANSI[i], n, line, value),
+                Some(_) => out.skip(n, line, "only 0 to 15 are mapped"),
+                None => out.skip(n, line, kitty_why(key)),
+            },
+        }
+    }
+    out
+}
+
+fn colour(out: &mut Mapped, slot: &'static str, n: usize, line: &str, value: &str) {
+    match hex(value) {
+        Ok(c) => out.set("colors", slot, rgb(c)),
+        Err(e) => out.skip(n, line, &e),
+    }
+}
+
+fn kitty_why(key: &str) -> &'static str {
+    match key {
+        "include" | "globinclude" | "envinclude" => "includes are not followed; migrate each file",
+        "font_family" | "bold_font" | "italic_font" | "bold_italic_font" => {
+            "rusty_term takes a font file path, not a family"
+        }
+        "map" => "key binds are not migrated yet",
+        _ => "no rusty_term equal",
+    }
+}
+
 /// `palette = N=#rrggbb`; only 0 to 15 have a `[colors]` key.
 fn palette(out: &mut Mapped, n: usize, line: &str, value: &str) {
     let Some((index, color)) = value.split_once('=') else {
@@ -124,6 +192,7 @@ fn palette(out: &mut Mapped, n: usize, line: &str, value: &str) {
 fn map(from: &str, text: &str) -> Option<Mapped> {
     match from {
         "ghostty" => Some(ghostty(text)),
+        "kitty" => Some(kitty(text)),
         _ => None,
     }
 }
@@ -133,6 +202,7 @@ fn default_source(from: &str) -> Option<PathBuf> {
     let base = rusty_dirs::config_root()?;
     match from {
         "ghostty" => Some(base.join("ghostty").join("config")),
+        "kitty" => Some(base.join("kitty").join("kitty.conf")),
         _ => None,
     }
 }
@@ -227,6 +297,26 @@ mod tests {
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(lines[0].starts_with("line 7: palette = 200=#010203"));
         assert!(lines[2].contains("font file path"));
+    }
+
+    #[test]
+    fn kitty_settings_map_and_the_rest_is_listed_with_its_line() {
+        let m = kitty(
+            "# c\nfont_size 12.5\nbackground #1d1f21\nforeground #c5c8c6\ncursor none\ncolor1 #cc6666\ncolor99 #010203\nwindow_padding_width 4 8\nbackground_opacity 0.8\nshell /bin/zsh\nfont_family Fira Code\nmap ctrl+t new_tab\ninclude x.conf\nenable_audio_bell no\n",
+        );
+        let got: Vec<_> = m
+            .edits
+            .iter()
+            .map(|e| (e.section, e.key, e.value.clone().unwrap()))
+            .collect();
+        assert!(got.contains(&("window", "font_size", "12.5".into())));
+        assert!(got.contains(&("window", "padding", "4".into())));
+        assert!(got.contains(&("window", "opacity", "0.8".into())));
+        assert!(got.contains(&("colors", "color1", "\"#cc6666\"".into())));
+        assert!(got.contains(&("", "shell", "\"/bin/zsh\"".into())));
+        assert_eq!(got.len(), 7, "{got:?}");
+        assert_eq!(m.unmapped.len(), 7, "{:?}", m.unmapped);
+        assert!(m.unmapped[0].starts_with("line 5:"), "cursor none");
     }
 
     #[test]
