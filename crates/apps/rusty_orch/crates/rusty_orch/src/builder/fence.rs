@@ -28,6 +28,16 @@ pub fn record(
         .map_err(|e| e.to_string())?;
     launches.retain(|l| !(l.claim == admitted.claim && l.n == admitted.n));
     launches.push(Launch::new(admitted, now, wall_ms));
+    // The launch passes the mux a key (D691), so a lookup can prove its
+    // absence; written first, so a launch is never recorded unkeyed by a
+    // crash between the two saves.
+    let mut keyed = store.load_builder_keyed(board).map_err(|e| e.to_string())?;
+    if !keyed.contains(&(admitted.claim, admitted.n)) {
+        keyed.push((admitted.claim, admitted.n));
+        store
+            .save_builder_keyed(board, &keyed)
+            .map_err(|e| e.to_string())?;
+    }
     store
         .save_builder_launches(board, &launches)
         .map_err(|e| e.to_string())
@@ -167,6 +177,22 @@ mod tests {
 
     fn go(store: &mut Store, generation: u64, s: Step, now: u64) -> Result<(), String> {
         step(store, BOARD, (MsgId(7), 1), generation, s, 500, at(now))
+    }
+
+    #[test]
+    fn recording_a_launch_marks_it_keyed_once() {
+        let (mut store, d) = admitted_store("keyed");
+        assert_eq!(
+            store.load_builder_keyed(BOARD).expect("keyed"),
+            [(MsgId(7), 1)]
+        );
+        // A leftover record of the same session is replaced, not listed twice.
+        record(&mut store, BOARD, &admitted(1), 100, WALL).expect("again");
+        assert_eq!(
+            store.load_builder_keyed(BOARD).expect("keyed"),
+            [(MsgId(7), 1)]
+        );
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
