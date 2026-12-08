@@ -540,3 +540,17 @@ fn a_partial_or_corrupt_store_fails_closed() {
         assert_eq!(r.snapshot(), before, "{name}: nothing repaired or made");
     }
 }
+
+#[test]
+fn call_log_is_optional_and_absolute() {
+    assert_eq!(options(argv(&[])).expect("parse").call_log, None);
+    let o = options(argv(&["--call-log", "/srv/lel/call-log"])).expect("parse");
+    assert_eq!(o.call_log, Some(PathBuf::from("/srv/lel/call-log")));
+    for bad in ["call-log", "./x", ""] {
+        let e = options(argv(&["--call-log", bad])).expect_err(bad);
+        assert!(
+            matches!(&e, ArgsError::Usage(m) if m.contains("--call-log")),
+            "{bad}: {e:?}"
+        );
+    }
+}
