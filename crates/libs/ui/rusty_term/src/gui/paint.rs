@@ -372,6 +372,8 @@ pub mod icons {
     /// quarter arc on it in the accent.
     pub const SPINNER_RING: &str = "M3 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0";
     pub const SPINNER_ARC: &str = "M8 3a5 5 0 0 1 5 5";
+    /// The LEL inbox chip (gui-design D129, `lel.html` `i-inbox`).
+    pub const INBOX: &str = "M2.5 9.5l2-6h7l2 6v3h-11zM2.5 9.5h3.5l.8 1.5h2.4l.8-1.5h3.5";
 }
 
 /// Segments per curve or arc when flattening.

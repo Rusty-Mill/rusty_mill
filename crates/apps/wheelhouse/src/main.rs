@@ -233,8 +233,11 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     let attached = attach_with(&socket, block, start)?;
     let events = attached.events;
     let board = wheelhouse::lel::Board::from_config(&config);
+    // One count for every window's chip: a read in any window shows in all.
+    let waiting = wheelhouse::lel::Waiting::default();
     let tab = move || -> Option<Box<dyn rusty_term::gui::ExternalTab>> {
-        Some(Box::new(wheelhouse::lel::LelHost::new(board.clone())?))
+        let host = wheelhouse::lel::LelHost::new(board.clone(), waiting.clone())?;
+        Some(Box::new(host))
     };
     rusty_term::gui::run_attached(
         &attached.source,
