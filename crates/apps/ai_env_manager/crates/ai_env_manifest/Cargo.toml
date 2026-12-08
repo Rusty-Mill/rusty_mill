@@ -1,0 +1,14 @@
+[package]
+name = "ai_env_manifest"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The Let Em Loose manifest (lel.manifest.json, v1): parse and check. Pure, no I/O. Shared by `aienv manifest check` and rusty_orch, so CI and runtime cannot disagree."
+license = "MIT OR Apache-2.0"
+
+[package.metadata.rusty_mill]
+layer = "apps"
+
+[dependencies]
+# Foundation crate, serde off, as in orch-lens.
+rusty_json = { path = "../../../../foundation/rusty_json", default-features = false, features = ["std"] }
