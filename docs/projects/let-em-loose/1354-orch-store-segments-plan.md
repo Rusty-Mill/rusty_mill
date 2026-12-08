@@ -207,9 +207,9 @@ Live state, backups and `/opt/lel/current` are untouched by §6a.
 Only after slice 3 is merged and Nano authorises this run. It follows the drain-then-flip order in
 `1092-deploy-layout.md`.
 
-**Hold every writer from step 1 to step 6.** Between the two renames in step 5,
+**Hold every writer from step 1 until the step 7 check passes.** Between the two renames in step 5,
 `/srv/lel/orch-state` does not exist, and the first command to open it creates an empty store there.
-So until the flip in step 6 is done, nothing may open the state directory: no `rusty_orch` command
+So until the check in step 7 passes, nothing but that check may open the state directory: no `rusty_orch` command
 (by hand or from a script), no `rusty-mux-ctl supervise` watcher that runs `rusty_orch builder rerun`
 (D399), and no `systemctl restart mill-board` or other service restart. Stop or pause anything that
 could start one before step 1.
@@ -223,11 +223,13 @@ could start one before step 1.
    by work done since the rehearsal.
 5. **Swap:** `mv /srv/lel/orch-state /srv/lel/orch-state.map-<date>` then
    `mv /srv/lel/orch-state.segments /srv/lel/orch-state`. Nothing runs between the two.
-6. **Flip:** build to `/opt/lel/<new-sha>` and `ln -sfn` it to `current`. The hold ends here; restart
-   services (`systemctl restart mill-board`) and the watcher only now.
+6. **Flip:** build to `/opt/lel/<new-sha>` and `ln -sfn` it to `current`.
 7. **Check:** `rusty_orch lens alien report --state /srv/lel/orch-state` and `lens record` on a known
-   task give the same output as before step 3.
-8. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
+   task give the same output as before step 3. These read-only commands are the only opens allowed
+   during the hold.
+8. **Release:** only after step 7 passes, end the hold and restart services
+   (`systemctl restart mill-board`) and the watcher. If it fails, keep the hold and roll back (§5).
+9. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
 
 D197's toy-run state under `~baileyrd` follows the same steps, or is simply recreated.
 

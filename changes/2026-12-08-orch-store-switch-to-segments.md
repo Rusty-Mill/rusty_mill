@@ -21,7 +21,7 @@ On a throwaway copy, never the live state or the backup, with a build of current
 
 ### After merge: production (separately authorized; Nano runs it)
 
-On BaileyAi as `orch-runner`, live state `/srv/lel/orch-state`. From step 1 until step 7 passes, nothing may open the state directory: no `rusty_orch` command, timer, `rusty-mux-ctl supervise` watcher (D399), service restart (such as `systemctl restart mill-board`) or other writer. An open between the renames creates an empty store at the live path.
+On BaileyAi as `orch-runner`, live state `/srv/lel/orch-state`. From step 1 until the step 6 check passes, nothing but that check may open the state directory: no `rusty_orch` command, timer, `rusty-mux-ctl supervise` watcher (D399), service restart (such as `systemctl restart mill-board`) or other writer. An open between the renames creates an empty store at the live path.
 
 1. **Drain and hold.** No open tasks (`bbp inbox`); `rusty_orch run --cancel <reason>` for any left. Stop every orch timer and service and keep them stopped.
 2. **Back up.** `cp -a /srv/lel/orch-state /srv/lel/orch-state.bak-<date>`. Never touch this copy.
@@ -29,7 +29,7 @@ On BaileyAi as `orch-runner`, live state `/srv/lel/orch-state`. From step 1 unti
 4. **Swap:** `mv /srv/lel/orch-state /srv/lel/orch-state.map-<date>` then `mv /srv/lel/orch-state.segments /srv/lel/orch-state`.
 5. **Flip:** build to `/opt/lel/<new-sha>` and `ln -sfn` it to `current`.
 6. **Check:** `rusty_orch lens alien report --state /srv/lel/orch-state` and `lens record` on a known task print the same as before step 3.
-7. **Release:** restart timers and services only now.
+7. **Release:** only after step 6 passes, restart timers and services. If it fails, keep the hold and roll back.
 8. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
 
 Rollback: before orch writes to the new directory, stop and swap the names back; after, stop orch and run `rusty_orch store rollback --state /srv/lel/orch-state --to <dir>` with this build, then run the old build on `<dir>` (plan §5). D197's toy-run state under `~baileyrd` follows the same steps or is recreated.
