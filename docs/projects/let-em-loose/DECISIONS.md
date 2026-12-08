@@ -556,6 +556,7 @@ Precise contracts used by this guide:
 | D398 | #1635: re-running an ended agent block starts from the card (`rusty_orch builder rerun`); no long-lived orch owner process | [stated] 2026-12-08 (1635) |
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
+| D~lel:1635:reconciler-command-and-mux-key | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved | [stated] 2026-12-08 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4061,3 +4062,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:supervise-request-handling
 
 **Source.** let-em-loose-expert, 2026-12-08, review questions on PR #2236. D399, D33, D25; `1635-agent-block-rerun-design.md` § 2 step 3 and § 3; rusty_term handoff D640, D641; `rusty_orch` `builder.rs` `check_rerun`.
+
+## D~lel:1635:reconciler-command-and-mux-key. #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved
+
+**Decision.** Asked "May #1635 add a one-shot `builder reconcile` command and the mux idempotency-key field?", Nano chose option A, "Approve both". (1) A one-shot `rusty_orch builder reconcile` command runs the launch reconciler's effects (design § 6 step 0 and 0b): release the BBP slot, revoke recorded credentials, release the claim hold, and look the launch up in the mux. It is run once per invocation: no loop, no new long-lived process, and #1320's loop stays unapproved. (2) An additive mux wire field on `own.launch` carries the row's `(session, generation)` idempotency key, which the mux stamps on the block it creates, so a `running` row with no bound block can be resolved without launching twice. The mux field takes its own mux-pack decision id, allocated on the rusty-term-expert side, and the exact wire shape still needs Nano's D27 wire review on its PR. This is not approval of the design as a whole or of any paid run (D25). No earlier `[default]` entry existed for the pending key `lel:1635:reconciler-effects-library-first`, so nothing is superseded.
+
+**Why.** Both are additive, the command adds no long-lived process, and without the field a crashed open stays unresolved (the reason on the decision card).
+
+**Rejected.** Command only, no mux field (stuck `admitted` launches are ended, but a `running` row with no block is left alone and the gap is documented). Library only for now (effects behind existing ports, no CLI or wire; revisit with #1320's loop once approved).
+
+**Tag.** [stated] · remind-me: mem_01718bab0037433eaa7c2062945bc2ed
+
+**Key.** lel:1635:reconciler-command-and-mux-key
+
+**Source.** Nano, tap on option A of the decision card "May #1635 add a one-shot `builder reconcile` command and the mux idempotency-key field?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wJT7vFUvCaZLvMvJEWSbFoo` in the project thread, 2026-12-08T17:06:25Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Builds on D396, D398, D399; D27; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
