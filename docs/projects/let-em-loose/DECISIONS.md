@@ -556,6 +556,7 @@ Precise contracts used by this guide:
 | D398 | #1635: re-running an ended agent block starts from the card (`rusty_orch builder rerun`); no long-lived orch owner process | [stated] 2026-12-08 (1635) |
 | D399 | #1635: the mux relays an ownerless agent block's re-run to an opt-in keyless standing watcher that execs `rusty_orch builder rerun` | [stated] 2026-12-08 (1635) |
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
+| D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4061,3 +4062,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:supervise-request-handling
 
 **Source.** let-em-loose-expert, 2026-12-08, review questions on PR #2236. D399, D33, D25; `1635-agent-block-rerun-design.md` § 2 step 3 and § 3; rusty_term handoff D640, D641; `rusty_orch` `builder.rs` `check_rerun`.
+
+## D401. #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2
+
+**Decision.** Inside D367 item 4, PR C builds orch's own verifier for the gateway call log and posts the head per session and denials as host `finding`s (C-R13). The ACP `session/update` mismatch as `cited` `counter` evidence (Q92 option a, a `witness` roster role) is PR C2. Q92 stays open and C2 waits on Nano's answer.
+
+**Why.** The verifier and findings need only the host principal. The mismatch needs a new roster role and credential, which Nano has not chosen.
+
+**Rejected.** One PR with both (it builds Q92's interim option a before Nano answers).
+
+**Tag.** [default] · remind-me: mem_1c7b4bccf65441adbda74b49bb68eb88
+
+**Key.** lel:1382:s5-pr-c-split
+
+**Source.** let-em-loose-expert, 2026-12-08, answering the #1382 PR C build thread. D367 item 4, D365, OPEN_QUESTIONS Q92.
