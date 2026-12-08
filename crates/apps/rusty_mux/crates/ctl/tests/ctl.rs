@@ -3967,7 +3967,7 @@ fn named_layouts_are_saved_applied_and_deleted() {
 }
 
 /// A server that refuses a block part way through `layout apply` is taken
-/// back whole: no block and no window is left behind (C65, D580).
+/// back whole: no block and no window is left behind (C65, D595).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_apply_takes_back_its_blocks_and_its_window() {

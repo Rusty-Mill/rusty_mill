@@ -902,7 +902,7 @@ fn execute(
             session.layout_save(layouts_file(layouts)?, name, *window)
         }
         Command::Layout(LayoutCommand::Apply { name, session: id }) => {
-            session.layout_apply(layouts_file(layouts)?, name, *id)
+            session.layout_apply(layouts_file(layouts)?, name, *id, err)
         }
         Command::Endpoint(endpoint) => match endpoint {
             Some(endpoint) => session.endpoint(endpoint),

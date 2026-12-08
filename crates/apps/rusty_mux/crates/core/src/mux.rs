@@ -1584,7 +1584,7 @@ impl Mux {
 
     /// Succeeds when `client` may close `window`: it may manage it and close
     /// every block in it, so closing a window never closes what a block
-    /// close would refuse (D580).
+    /// close would refuse (D595).
     pub fn authorize_close_window(&self, client: ClientId, window: WindowId) -> Result<(), Error> {
         self.authorize_manage(client, EntityId::Window(window))?;
         let target = self

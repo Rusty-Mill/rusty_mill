@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use orch_bbp::acp::{Client, Turn, TurnError};
 use orch_bbp::bounded::output_within;
-use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
+use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused, Step};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
@@ -31,12 +31,19 @@ use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
-use super::{builder_prompt, dep_texts, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
+use super::{
+    builder_prompt, dep_texts, fence, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT,
+};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
+/// How long the steps before the block opens may take (the launch fence's
+/// `launch_by`, #1635); the reconciler aborts a row left admitted past it.
+const LAUNCH_WALL_MS: u64 = 10 * 60 * 1000;
+/// How long opening the block may take once authorized (`open_by`).
+const OPEN_WALL_MS: u64 = 2 * 60 * 1000;
 const STEP_WAIT: Duration = Duration::from_secs(120);
 /// How long orch's own kill waits for the cgroup to empty.
 const KILL_WAIT: Duration = Duration::from_secs(10);
@@ -99,6 +106,9 @@ pub fn run(o: &Options) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
+        // The launch record goes first: a row with none is never fenced, and
+        // a record with no row is harmless (the next admission replaces it).
+        fence::record(store, &board, &admitted, now, LAUNCH_WALL_MS)?;
         store
             .save_builder_sessions(&board, &replace(sessions, &admitted))
             .map_err(|e| e.to_string())?;
@@ -153,6 +163,9 @@ struct Live<'a> {
     blocks: Vec<String>,
     acp: Option<UnixStream>,
     wall_secs: u64,
+    /// The launch generation this run holds (#1635); the reconciler's abort
+    /// moves the stored one on, which stops this run's next step.
+    generation: u64,
     /// The builder block's program exited during the turn.
     exited: bool,
     /// Signs the session's gateway token; set by [`run`] before the launch.
@@ -213,6 +226,7 @@ impl<'a> Live<'a> {
             blocks: Vec::new(),
             acp: None,
             wall_secs,
+            generation: 1,
             exited: false,
             signer: None,
             model: None,
@@ -443,15 +457,28 @@ impl Ports for Live<'_> {
         now_ms().unwrap_or(0)
     }
 
+    /// The fence (#1635), under the store lock with the clock read inside it.
+    fn fence(&mut self, step: Step) -> Result<(), String> {
+        let (id, generation) = ((self.session.claim, self.session.n), self.generation);
+        with_store(&self.o.state, |store| {
+            fence::step(
+                store,
+                &self.board,
+                id,
+                generation,
+                step,
+                OPEN_WALL_MS,
+                now_ms,
+            )
+        })
+    }
+
+    /// A compare-and-set (#1635); see [`fence::save`].
     fn save(&mut self, session: &Session) -> Result<(), String> {
         self.session = session.clone();
+        let (generation, block) = (self.generation, self.blocks.first().cloned());
         with_store(&self.o.state, |store| {
-            let sessions = store
-                .load_builder_sessions(&self.board)
-                .map_err(|e| e.to_string())?;
-            store
-                .save_builder_sessions(&self.board, &replace(sessions, session))
-                .map_err(|e| e.to_string())
+            fence::save(store, &self.board, session, generation, block)
         })
     }
 

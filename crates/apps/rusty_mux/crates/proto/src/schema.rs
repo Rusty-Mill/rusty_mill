@@ -1362,7 +1362,7 @@ pub static CATALOG: &[Method] = &[
     },
     Method {
         name: "close-window",
-        doc: "Close a window and every block in it (D580). Refused, closing nothing, if any \
+        doc: "Close a window and every block in it (D595). Refused, closing nothing, if any \
               block in it is one the caller may not close.",
         params: &[required(
             "window",

@@ -386,7 +386,7 @@ impl Features {
     /// Bit 1 of the second word.
     pub const API_HISTORY: Self = Self::hi(2);
 
-    /// Removing a window: [`Message::CloseWindow`] (C65, D580). Bit 2 of the
+    /// Removing a window: [`Message::CloseWindow`] (C65, D595). Bit 2 of the
     /// second word.
     pub const CLOSE_WINDOW: Self = Self::hi(4);
 
@@ -998,7 +998,7 @@ pub enum Message {
         req: u64,
         window: WindowId,
     },
-    /// Closes `window` and its blocks (D580). Every block in it must be one
+    /// Closes `window` and its blocks (D595). Every block in it must be one
     /// the caller may close; otherwise nothing is closed. Negotiated with
     /// [`Features::CLOSE_WINDOW`].
     CloseWindow {
