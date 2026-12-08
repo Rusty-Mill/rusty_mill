@@ -457,13 +457,17 @@ mod tests {
     fn the_confirm_names_its_buttons_and_picks_answer_the_tab() {
         let mut ui = LelUi::new().expect("font");
         let open = ui.open().expect("read");
-        ui.reply(open.seq, ok(include_str!("testdata/lel_inbox.json")));
+        ui.reply(
+            Instant::now(),
+            open.seq,
+            ok(include_str!("testdata/lel_inbox.json")),
+        );
         assert_eq!(ui.confirm(), None);
         let Some(Some(ask)) = ui.key(Key::Approve) else {
             panic!("approve asks for a dry run");
         };
         let dry = r#"{"dry_run":{"step":{"verb":"claim","args":[]},"response":{"Accepted":"Ok"},"events":[],"then":[]}}"#;
-        ui.reply(ask.seq, ok(dry));
+        ui.reply(Instant::now(), ask.seq, ok(dry));
         let c = ui.confirm().expect("D58 confirm");
         assert_eq!(c.buttons, ["Cancel", "Reject", "Accept claim"]);
         assert_eq!(c.lead, 2);
