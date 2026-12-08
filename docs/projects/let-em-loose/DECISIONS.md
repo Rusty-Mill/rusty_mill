@@ -4080,14 +4080,18 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 ## D~lel:1705:lel-tab-in-wheelhouse. #1705: the LEL tab lives in the Wheelhouse app, not in `rusty_term`
 
-**Decision.** The Let Em Loose tab (view models, painter, controller, board feed) now lives in the Wheelhouse app at `crates/apps/wheelhouse/src/lel`, no longer in `crates/libs/ui/rusty_term/src/gui`. It landed through PRs #2175, #2191 and #2205. How the tab reaches Mill Board (the spawned board client, token isolation) is unchanged. `rusty_term::gui` keeps only the small tab seam and Wheelhouse supplies the tab (tab-seam). Old config locations and `[lel]` keys are read as fallbacks for one release, with one warning, and only the new ones are written (config-fallback).
+**Decision.** The Let Em Loose tab (view models, painter, controller, board feed) lives in the Wheelhouse app at `crates/apps/wheelhouse/src/lel`, no longer in `crates/libs/ui/rusty_term/src/gui`. How the tab reaches Mill Board (the spawned board client, token isolation) is unchanged in substance. `rusty_term::gui` keeps only the small tab seam and Wheelhouse supplies the tab.
 
-**Why.** Keeps the terminal library single-purpose (move-lel-tab). The seam was added only once the LEL tab was its first real caller (tab-seam). Existing configs keep working through the move (config-fallback).
+**Repo proves.** PRs #2175, #2191 and #2205 are merged (checked on GitHub 2026-12-08). The tab's `[lel]` keys (`board_url`, `board_client`) are read in `wheelhouse/src/lel/feed.rs` through `rusty_term`'s generic `Config::hosted` reader.
 
-**Rejected.** Leaving the tab in `rusty_term` (move-lel-tab); an abstraction before a real call site (tab-seam); dropping the old config locations at once (config-fallback).
+**Relayed, not checked here.** The owner's approval of the move, the seam and a one-release fallback for old config keys with one warning is recorded in `docs/projects/wheelhouse/DECISIONS.md` (rows `move-lel-tab`, `tab-seam`, `config-fallback`). No code read for this entry implements that fallback or warning; treat it as decided, not as shipped.
+
+**Why.** Keeps the terminal library single-purpose (move-lel-tab). The seam was added only once the LEL tab was its first real caller (tab-seam).
+
+**Rejected.** Leaving the tab in `rusty_term` (move-lel-tab); an abstraction before a real call site (tab-seam).
 
 **Tag.** [agreed] · remind-me: pending
 
 **Key.** lel:1705:lel-tab-in-wheelhouse
 
-**Source.** `docs/projects/wheelhouse/DECISIONS.md` rows `move-lel-tab` (2026-12-06), `tab-seam` and `config-fallback` (2026-12-07), recorded there as Nano's ("Wheelhouse decision record"; `tab-seam` "5. Concur", `config-fallback` "3. Agree"). That file is the cited evidence; no thread message id was passed, and the rows' own text says `move-lel-tab` authorises nothing by itself, since #1705 is owner-gated. The PR numbers are the caller's report. Related D25, D94.
+**Source.** `docs/projects/wheelhouse/DECISIONS.md` rows `move-lel-tab` (2026-12-06), `tab-seam` and `config-fallback` (2026-12-07), where they are recorded as Nano's; no thread message id was available to cite. `move-lel-tab` authorises nothing by itself, since #1705 is owner-gated. Related D25, D94.
