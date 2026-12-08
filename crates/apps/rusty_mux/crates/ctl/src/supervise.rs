@@ -18,7 +18,8 @@
 //! run for a block has not ended, another request for that block is not
 //! started: a `rerun-skipped` line says so. Needs the server's own account;
 //! others are never sent a request. Exits [`Exit::Unreachable`] when the
-//! connection ends: run it under a supervisor that restarts it.
+//! connection ends, once the commands still running have ended and been
+//! reported: run it under a supervisor that restarts it.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -96,7 +97,13 @@ pub(crate) fn run(socket: &Path, program: &[String]) -> Result<Exit, Failure> {
                 },
             ),
             Ok(_) => {}
-            Err(_) => return Ok(Exit::Unreachable),
+            Err(_) => {
+                // A command may outlive the connection: stay to reap it and
+                // say how it ended, so a restart never starts a second one
+                // beside it unseen.
+                running.wait_idle();
+                return Ok(Exit::Unreachable);
+            }
         }
     }
 }
@@ -113,6 +120,18 @@ impl Running {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(block.to_owned())
+    }
+
+    /// Returns once no run is left.
+    fn wait_idle(&self) {
+        while !self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+        {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 
     fn release(&self, block: &str) {
@@ -145,7 +164,6 @@ fn start(program: &[String], running: &Running, ask: &Ask) {
             let running = running.clone();
             std::thread::spawn(move || {
                 let status = child.wait().ok().and_then(|s| s.code());
-                running.release(&ask.block);
                 say(&line(
                     "rerun-finished",
                     &ask,
@@ -154,6 +172,8 @@ fn start(program: &[String], running: &Running, ask: &Ask) {
                         status.map_or(Value::Null, |c| Value::from(i64::from(c))),
                     )],
                 ));
+                // After the line, so `wait_idle` returns only once it is out.
+                running.release(&ask.block);
             });
         }
         Err(e) => {
@@ -246,6 +266,19 @@ mod tests {
         assert!(running.claim("c"), "another block is not held up");
         running.release("b");
         assert!(running.claim("b"), "free again once it ended");
+    }
+
+    #[test]
+    fn wait_idle_returns_once_the_last_run_is_released() {
+        let running = Running::default();
+        assert!(running.claim("b"));
+        assert!(!running.claim("b"), "one run per block");
+        let other = running.clone();
+        let t = std::thread::spawn(move || other.wait_idle());
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert!(!t.is_finished(), "still running");
+        running.release("b");
+        t.join().expect("returns");
     }
 
     #[test]
