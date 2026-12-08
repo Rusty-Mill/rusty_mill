@@ -306,3 +306,53 @@ fn an_unreadable_log_still_posts_a_finding() {
     let argv = fs::read_to_string(root.join("argv")).expect("argv");
     assert!(argv.contains("call log UNREADABLE"), "{argv}");
 }
+
+#[test]
+fn rejected_files_still_spend_the_total_budget() {
+    let root = temp("budget");
+    // Each log is a refused (non-chain) file bigger than a quarter of the
+    // total: three reads exhaust it, and later sessions are not read.
+    for n in 0..6 {
+        fs::write(root.join(JTI).join(format!("s{n}.jsonl")), vec![b'x'; 400]).expect("log");
+    }
+    let f = findings_within(&root, JTI, 1000);
+    assert_eq!(f.len(), 6);
+    let spent = f
+        .iter()
+        .filter(|f| f.text.contains("byte budget is spent"))
+        .count();
+    assert!(spent >= 3, "{f:?}");
+    assert!(f[0].text.contains("BROKEN"), "{}", f[0].text);
+}
+
+#[test]
+fn an_oversize_probe_is_debited() {
+    let root = temp("probe");
+    for n in 0..4 {
+        fs::write(root.join(JTI).join(format!("s{n}.jsonl")), vec![b'x'; 5000]).expect("log");
+    }
+    // A 600-byte total: the first read consumes 601 bytes (limit + 1 probe)
+    // and is refused as over; nothing is left for the others.
+    let f = findings_within(&root, JTI, 600);
+    assert!(f[0].text.contains("UNREADABLE: over 600"), "{}", f[0].text);
+    assert!(
+        f[1..]
+            .iter()
+            .all(|f| f.text.contains("byte budget is spent")),
+        "{f:?}"
+    );
+}
+
+#[test]
+fn entries_that_are_not_utf8_count_toward_the_scan_cap() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = temp("entries");
+    let dir = root.join(JTI);
+    for n in 0..=MAX_ENTRIES {
+        let mut name = format!("{n}").into_bytes();
+        name.push(0xff);
+        fs::write(dir.join(std::ffi::OsStr::from_bytes(&name)), b"").expect("entry");
+    }
+    let f = findings(&root, JTI);
+    assert!(f[0].text.contains("too many entries"), "{}", f[0].text);
+}

@@ -177,9 +177,9 @@ impl Held {
     /// Entry names, at most [`MAX_ENTRIES`]; more is an error.
     fn names(&self) -> std::io::Result<Vec<String>> {
         let mut out = Vec::new();
-        for e in fs::read_dir(self.path())? {
+        for (scanned, e) in fs::read_dir(self.path())?.enumerate() {
             let e = e?;
-            if out.len() == MAX_ENTRIES {
+            if scanned == MAX_ENTRIES {
                 return Err(std::io::Error::other("too many entries"));
             }
             if let Ok(n) = e.file_name().into_string() {
@@ -189,10 +189,16 @@ impl Held {
         Ok(out)
     }
 
-    /// `name`'s bytes, at most `limit`: opened with `O_NOFOLLOW`, then
-    /// checked to be a regular file on the open descriptor, then read with
-    /// the bound, never the whole file first.
-    fn read(&self, name: &str, limit: u64) -> Read1 {
+    /// `name`'s bytes, at most `limit` and what is left of `budget`: opened
+    /// with `O_NOFOLLOW`, checked to be a regular file on the open
+    /// descriptor, then read with the bound, never the whole file first.
+    /// Every byte read is debited from `budget`, the one-byte overflow probe
+    /// and the bytes of a file then refused included.
+    fn read(&self, name: &str, limit: u64, budget: &mut u64) -> Read1 {
+        let limit = limit.min(*budget);
+        if limit == 0 {
+            return Read1::Unreadable("the byte budget is spent".into());
+        }
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(
@@ -210,7 +216,9 @@ impl Held {
             Err(e) => return Read1::Unreadable(e.to_string()),
         }
         let mut bytes = Vec::new();
-        match file.take(limit + 1).read_to_end(&mut bytes) {
+        let read = file.take(limit + 1).read_to_end(&mut bytes);
+        *budget = budget.saturating_sub(bytes.len() as u64);
+        match read {
             Ok(_) if bytes.len() as u64 > limit => Read1::Unreadable(format!("over {limit} bytes")),
             Ok(_) => Read1::Bytes(bytes),
             Err(e) => Read1::Unreadable(e.to_string()),
@@ -219,26 +227,24 @@ impl Held {
 }
 
 /// The findings for one session: its head note, then its denials. `budget`
-/// is what is left of [`MAX_TOTAL_BYTES`].
+/// is what is left of the token's total byte budget.
 fn session_findings(jti: &str, session: &str, held: &Held, budget: &mut u64) -> Vec<Finding> {
     let op = |what: String| format!("witness-{jti}-{session}-{what}");
     let head = |text: String| Finding {
         op: op("head".into()),
         text: format!("witness: call-log session {session} {text}"),
     };
-    let limit = MAX_LOG_BYTES.min(*budget);
-    let bytes = match held.read(&format!("{session}.jsonl"), limit) {
+    let bytes = match held.read(&format!("{session}.jsonl"), MAX_LOG_BYTES, budget) {
         Read1::Bytes(b) => b,
         Read1::Missing => return vec![head("UNREADABLE: the log vanished".into())],
         Read1::Unreadable(why) => return vec![head(format!("UNREADABLE: {why}"))],
     };
-    *budget -= bytes.len() as u64;
     let log = match verify(jti, &bytes) {
         Ok(log) => log,
         Err((seq, why)) => return vec![head(format!("BROKEN at seq {seq}: {why}"))],
     };
     let last = log.count.saturating_sub(1);
-    let sealed = match held.read(&format!("{session}.head"), MAX_HEAD_BYTES) {
+    let sealed = match held.read(&format!("{session}.head"), MAX_HEAD_BYTES, budget) {
         Read1::Missing => "unsealed".to_owned(),
         Read1::Unreadable(why) => format!("UNREADABLE head file: {why}, last verified seq {last}"),
         Read1::Bytes(b) => match read_head(&b) {
@@ -287,6 +293,11 @@ fn note(jti: &str, what: &str, text: String) -> Vec<Finding> {
 /// unreadable or invalid is its own finding. `route.jsonl` is shared by
 /// every claim and is not read.
 pub fn findings(call_log: &Path, jti: &str) -> Vec<Finding> {
+    findings_within(call_log, jti, MAX_TOTAL_BYTES)
+}
+
+/// [`findings`] with an explicit total byte budget.
+fn findings_within(call_log: &Path, jti: &str, total: u64) -> Vec<Finding> {
     if !session_name_ok(jti) {
         return note(
             jti.get(..16).unwrap_or(""),
@@ -322,7 +333,7 @@ pub fn findings(call_log: &Path, jti: &str) -> Vec<Finding> {
             "call log has no sessions for this token, count 0".into(),
         );
     }
-    let mut budget = MAX_TOTAL_BYTES;
+    let mut budget = total;
     let mut out: Vec<Finding> = sessions
         .iter()
         .take(MAX_SESSIONS)
