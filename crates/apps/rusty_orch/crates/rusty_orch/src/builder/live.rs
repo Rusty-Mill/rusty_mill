@@ -292,6 +292,12 @@ impl<'a> Live<'a> {
             hold: true,
             owner_only: true,
             meta: Some([AGENT.to_owned(), "builder".to_owned(), self.card_ref()]),
+            key: Some(orch_lens::launch::key(
+                &self.board,
+                self.session.claim,
+                self.session.n,
+                self.generation,
+            )),
         }
     }
 
@@ -1002,7 +1008,7 @@ pub fn populated(events: &str) -> Result<bool, String> {
         .ok_or_else(|| format!("cgroup.events has no populated line: {events:?}"))
 }
 
-fn now_ms() -> Result<u64, String> {
+pub(super) fn now_ms() -> Result<u64, String> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())

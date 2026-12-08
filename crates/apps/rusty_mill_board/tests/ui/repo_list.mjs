@@ -54,7 +54,13 @@ await page.click("#gear");
 await page.waitForSelector("#settings[open]");
 await dialog.getByRole("button", { name: "Repositories" }).click();
 check((await dialog.getByText("3 repositories, read").count()) === 1, "the panel counts what GitHub lists");
-check((await dialog.getByText("On GitHub, in no repository here: rusty-mill/fresh").count()) === 1, "a repository in no registry entry is shown as unassigned");
+check((await dialog.locator("details.unassigned summary").innerText()) === "1 on GitHub, not in this board", "repositories in no registry entry are counted, collapsed");
+check(!(await dialog.locator("details.unassigned li").first().isVisible()), "and their names stay hidden until opened");
+await dialog.locator("details.unassigned summary").click();
+await dialog.locator("details.unassigned input").fill("zzz");
+check((await dialog.locator("details.unassigned li").count()) === 0, "the filter narrows the names");
+await dialog.locator("details.unassigned input").fill("FRESH");
+check((await dialog.locator("details.unassigned li").innerText()) === "rusty-mill/fresh", "and finds one, ignoring case");
 check((await dialog.getByText("archived on GitHub").count()) === 1, "an archived repository is flagged");
 check((await dialog.getByText("not on GitHub any more").count()) === 1, "a vanished repository is flagged, not removed");
 

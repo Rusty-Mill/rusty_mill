@@ -11,6 +11,7 @@ use crate::Features;
 /// blocks of a plugin's type (C66) only with `--plugin`.
 const CONDITIONAL: Features = Features::DATAGRAM
     .union(Features::BLOCK_PLUGINS)
+    .union(Features::PLUGIN_EVENTS)
     .union(Features::TAILSCALE_STATUS)
     .union(Features::PORTS)
     .union(Features::WORKSPACE)
@@ -102,7 +103,9 @@ mod tests {
     #[test]
     fn plugin_blocks_missing_says_nothing_about_age() {
         // A server offers them only when the owner configured a plugin.
-        let asked = Features::LAYOUT.union(Features::BLOCK_PLUGINS);
+        let asked = Features::LAYOUT
+            .union(Features::BLOCK_PLUGINS)
+            .union(Features::PLUGIN_EVENTS);
         assert_eq!(Older::check(asked, Features::LAYOUT, Some("0.1.0")), None);
     }
 

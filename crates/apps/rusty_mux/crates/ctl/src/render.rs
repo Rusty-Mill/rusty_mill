@@ -223,6 +223,9 @@ fn describe_entry(entry: &Entry) -> (&'static str, Uuid, Vec<(&'static str, Fiel
                 ("card", Text(meta.card.clone())),
             ],
         ),
+        Entry::LaunchKey { block, key } => {
+            ("launch-key", block.uuid(), vec![("key", Text(key.clone()))])
+        }
         Entry::Floats { window, floats } => (
             "floats",
             window.uuid(),
@@ -473,6 +476,18 @@ fn describe(event: &Event) -> (&'static str, Vec<(&'static str, Field)>) {
             vec![
                 ("block", Id(block.uuid())),
                 ("selection", Field::Word(selection.name())),
+            ],
+        ),
+        E::PluginEvent {
+            block,
+            ref name,
+            ref value,
+        } => (
+            "plugin-event",
+            vec![
+                ("block", Id(block.uuid())),
+                ("name", Text(name.clone())),
+                ("value", Text(value.clone())),
             ],
         ),
         E::StatusRemoved { block, ref id } => (
@@ -748,6 +763,11 @@ mod tests {
             Event::StatusRemoved {
                 block,
                 id: "build".into(),
+            },
+            Event::PluginEvent {
+                block,
+                name: "changed".into(),
+                value: "7".into(),
             },
             Event::KeymapChanged {
                 hash: 0xab,

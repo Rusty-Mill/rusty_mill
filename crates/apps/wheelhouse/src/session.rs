@@ -611,6 +611,8 @@ impl Model {
                 }
                 _ => Change::None,
             },
+            // The launch key is for a launcher's lookup, not for a strip.
+            Entry::LaunchKey { .. } => Change::None,
             Entry::Block {
                 block,
                 window,

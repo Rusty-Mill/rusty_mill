@@ -403,6 +403,17 @@ impl Features {
     /// a type, not a program.
     pub const BLOCK_PLUGINS: Self = Self::hi(1 << 8);
 
+    /// A plugin's events (C66, D612): [`Event::PluginEvent`], event kind 39.
+    /// Separate from [`Features::BLOCK_PLUGINS`] because clients that
+    /// negotiate that bit already shipped and reject an event kind they do not
+    /// know; only a client that asks for this bit is sent one. A server
+    /// grants it only when it has plugins configured.
+    pub const PLUGIN_EVENTS: Self = Self::hi(1 << 9);
+
+    /// A launch's idempotency key (card #1635, D691): [`Launch::key`], and
+    /// [`Entry::LaunchKey`] lists each block's. Bit 10 of the second word.
+    pub const LAUNCH_KEY: Self = Self::hi(1 << 10);
+
     const fn lo(bits: u64) -> Self {
         Self { lo: bits, hi: 0 }
     }
@@ -555,9 +566,11 @@ const NAMES: &[(Features, &str)] = &[
     (Features::KEYMAP, "keymap change events"),
     (Features::RERUN_REQUESTS, "re-run requests"),
     (Features::RERUN_SUPERVISOR, "re-run supervisor"),
+    (Features::LAUNCH_KEY, "launch idempotency key"),
     (Features::API_HISTORY, "recent API calls"),
     (Features::CLOSE_WINDOW, "closing a window"),
     (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
+    (Features::PLUGIN_EVENTS, "plugin events"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -655,6 +668,22 @@ pub struct Launch {
     /// `program`, `cwd`, `env`, `fds` and `workspace_of`, which are a
     /// terminal's. Negotiated with [`Features::BLOCK_PLUGINS`].
     pub block_type: Option<String>,
+    /// An idempotency key (D691): the server refuses a launch whose key is
+    /// already on a block, naming that block, so a launcher that cannot tell
+    /// whether its launch happened asks again without a second program.
+    /// Printable, at most [`Launch::KEY_MAX`] bytes. Negotiated with
+    /// [`Features::LAUNCH_KEY`].
+    pub key: Option<String>,
+}
+
+impl Launch {
+    /// The longest [`Launch::key`], in bytes.
+    pub const KEY_MAX: usize = 128;
+
+    /// Whether `key` is non-empty, short and printable.
+    pub fn key_is_valid(key: &str) -> bool {
+        !key.is_empty() && key.len() <= Self::KEY_MAX && !key.chars().any(unprintable)
+    }
 }
 
 /// Who works a block, as the launcher names them (D336): the server keeps
@@ -807,6 +836,10 @@ pub enum Entry {
     /// block launched with [`Launch::agent`] and to a client with
     /// [`Features::AGENT_META`].
     Agent { block: BlockId, meta: AgentMeta },
+    /// The key a block was launched with (D691); sent after its
+    /// [`Entry::Block`], only for a block launched with [`Launch::key`] and
+    /// to a client with [`Features::LAUNCH_KEY`]. Not kept across a restart.
+    LaunchKey { block: BlockId, key: String },
     Block {
         block: BlockId,
         window: WindowId,
@@ -1611,8 +1644,10 @@ const FLOATS: u32 = 67;
 const TOP: u32 = 68;
 /// A launch's block type, the name of a configured plugin (C66, D608).
 const BLOCK_TYPE: u32 = 85;
-// IDs 1..=BLOCK_TYPE are recognized. Extend this bound when adding field IDs.
-pub(crate) const FIELD_COUNT: usize = BLOCK_TYPE as usize;
+/// A launch's idempotency key (card #1635, D691).
+const LAUNCH_KEY_ID: u32 = 86;
+// IDs 1..=LAUNCH_KEY_ID are recognized. Extend this bound when adding field IDs.
+pub(crate) const FIELD_COUNT: usize = LAUNCH_KEY_ID as usize;
 
 mod ty {
     pub const HELLO: u8 = 0x01;
@@ -2283,7 +2318,11 @@ impl Message {
                     .bytes(ASSOCIATION)?
                     .try_into()
                     .map_err(|_| f.invalid(ASSOCIATION))?,
-                key: DatagramKey(f.bytes(KEY)?.try_into().map_err(|_| f.invalid(KEY))?),
+                key: DatagramKey(
+                    f.bytes(KEY)?
+                        .try_into()
+                        .map_err(|_| f.invalid(LAUNCH_KEY_ID))?,
+                ),
             },
             ty::CLOSE_BLOCK => M::CloseBlock {
                 req: f.varint(REQ)?,
@@ -2657,6 +2696,9 @@ fn put_launch(out: &mut Out, launch: &Launch) {
     if let Some(ty) = &launch.block_type {
         out.bytes(BLOCK_TYPE, ty.as_bytes());
     }
+    if let Some(key) = &launch.key {
+        out.bytes(LAUNCH_KEY_ID, key.as_bytes());
+    }
     put_input(out, launch.input);
     if let Some(env) = &launch.env {
         out.bytes(ENV, &strings(env.iter().flat_map(|(k, v)| [k, v])));
@@ -2719,6 +2761,14 @@ fn get_launch(f: &In<'_>) -> Result<Launch, Error> {
         agent: get_meta(f)?,
         workspace_of: f.opt(WORKSPACE_OF, In::uuid)?.map(BlockId::from_uuid),
         block_type: f.opt(BLOCK_TYPE, In::string)?,
+        key: f
+            .opt(LAUNCH_KEY_ID, In::string)?
+            .map(|key| {
+                Launch::key_is_valid(&key)
+                    .then_some(key)
+                    .ok_or_else(|| f.invalid(LAUNCH_KEY_ID))
+            })
+            .transpose()?,
     })
 }
 
@@ -2976,6 +3026,7 @@ mod kind {
     pub const FLOATS_CHANGED: u64 = 36;
     pub const PORTS_CHANGED: u64 = 37;
     pub const KEYMAP_CHANGED: u64 = 38;
+    pub const PLUGIN_EVENT: u64 = 39;
 }
 
 fn put_event(out: &mut Out, event: &Event) {
@@ -3161,6 +3212,16 @@ fn put_event(out: &mut Out, event: &Event) {
             out.varint(KIND, kind::CLIPBOARD_WRITTEN)
                 .uuid(BLOCK, block.uuid())
                 .varint(SELECTION, selection_wire(selection));
+        }
+        E::PluginEvent {
+            block,
+            ref name,
+            ref value,
+        } => {
+            out.varint(KIND, kind::PLUGIN_EVENT)
+                .uuid(BLOCK, block.uuid())
+                .bytes(NAME, name.as_bytes())
+                .bytes(BODY, value.as_bytes());
         }
         E::StatusRemoved { block, ref id } => {
             out.varint(KIND, kind::STATUS_REMOVED)
@@ -3348,6 +3409,11 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
             block: block(f, BLOCK)?,
             selection: selection(f)?,
         },
+        kind::PLUGIN_EVENT => E::PluginEvent {
+            block: block(f, BLOCK)?,
+            name: f.string(NAME)?,
+            value: f.string(BODY)?,
+        },
         kind::STATUS_REMOVED => E::StatusRemoved {
             block: block(f, BLOCK)?,
             id: f.string(STATUS)?,
@@ -3446,6 +3512,7 @@ mod entry {
     pub const CLIENT: u64 = 4;
     pub const FLOATS: u64 = 5;
     pub const AGENT: u64 = 6;
+    pub const KEY: u64 = 7;
 }
 
 fn put_entry(out: &mut Out, entry: &Entry) {
@@ -3487,6 +3554,11 @@ fn put_entry(out: &mut Out, entry: &Entry) {
         Entry::Agent { block, meta } => {
             out.varint(KIND, entry::AGENT).uuid(BLOCK, block.uuid());
             put_meta(out, meta);
+        }
+        Entry::LaunchKey { block, key } => {
+            out.varint(KIND, entry::KEY)
+                .uuid(BLOCK, block.uuid())
+                .bytes(LAUNCH_KEY_ID, key.as_bytes());
         }
         Entry::Floats { window, floats } => {
             out.varint(KIND, entry::FLOATS)
@@ -3576,6 +3648,10 @@ fn get_entry(f: &In<'_>) -> Result<Entry, Error> {
         entry::AGENT => Entry::Agent {
             block: block(f, BLOCK)?,
             meta: get_meta(f)?.ok_or_else(|| f.invalid(AGENT))?,
+        },
+        entry::KEY => Entry::LaunchKey {
+            block: block(f, BLOCK)?,
+            key: f.string(LAUNCH_KEY_ID)?,
         },
         entry::FLOATS => Entry::Floats {
             window: window(f, WINDOW)?,

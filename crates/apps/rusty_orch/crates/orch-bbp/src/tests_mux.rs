@@ -148,6 +148,7 @@ fn builder_launch() -> Launch {
         hold: true,
         owner_only: true,
         meta: Some(["claude-builder".into(), "builder".into(), "C1/7/1".into()]),
+        key: None,
     }
 }
 
@@ -325,4 +326,65 @@ fn own_lines_parse_into_answers_and_events() {
     ));
     assert!(mux::parse_line("{}").is_err());
     assert!(mux::parse_line("garbage").is_err());
+}
+
+#[test]
+fn a_launch_key_is_a_field_only_when_set() {
+    let mut launch = builder_launch();
+    assert!(launch.fields().get("key").is_none());
+    launch.key = Some("7:1:1".into());
+    assert_eq!(
+        launch.fields().get("key").and_then(Value::as_str),
+        Some("7:1:1")
+    );
+}
+
+#[test]
+fn find_key_tells_none_live_and_ended_apart_and_never_guesses() {
+    let line = |s: &str| vec![s.to_owned()];
+    let find = |s: &str| mux::find_key(&line(s), "k");
+    assert_eq!(
+        find(r#"{"key":"k","block":null,"state":null}"#),
+        Ok(mux::Keyed::None)
+    );
+    assert_eq!(
+        find(r#"{"key":"k","block":"B2","state":"running"}"#),
+        Ok(mux::Keyed::Live("B2".into()))
+    );
+    assert_eq!(
+        find(r#"{"key":"k","block":"B2","state":"exited"}"#),
+        Ok(mux::Keyed::Ended("B2".into()))
+    );
+    for bad in [
+        "",
+        "not json",
+        // Absence is exactly both null, with the asked key.
+        r#"{"key":"k"}"#,
+        r#"{"key":"k","block":null}"#,
+        r#"{"key":"k","state":null}"#,
+        r#"{"block":null,"state":null}"#,
+        r#"{"key":"k","block":null,"state":"running"}"#,
+        r#"{"key":"k","block":null,"state":7}"#,
+        r#"{"key":"k","block":"B2","state":null}"#,
+        r#"{"key":"k","block":"B2","state":"?"}"#,
+        r#"{"key":"k","block":5,"state":"running"}"#,
+        // An answer for another key, absence or presence, proves nothing.
+        r#"{"key":"other","block":null,"state":null}"#,
+        r#"{"key":"other","block":"B2","state":"exited"}"#,
+    ] {
+        assert!(find(bad).is_err(), "{bad:?}");
+    }
+    assert!(mux::find_key(&[], "k").is_err());
+}
+
+#[test]
+fn a_ctl_that_fails_leaves_the_lookup_unknown_not_none() {
+    // An older mux: `launch-key` exits non-zero, so the answer is an error.
+    // (`false` stands in for it: a script written here could race a fork.)
+    let ctl = Ctl {
+        bin: PathBuf::from("/bin/false"),
+        socket: None,
+    };
+    let err = ctl.lookup("7:1:1").expect_err("unknown");
+    assert!(err.to_string().contains("launch-key"), "{err}");
 }

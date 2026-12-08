@@ -616,6 +616,7 @@ fn run_with(
         | Command::Upload(_)
         | Command::Download(_)
         | Command::Overview
+        | Command::LaunchKey(_)
         | Command::Endpoint(_)
         | Command::ArchiveExport(_)
         | Command::ServerStop => {}
@@ -919,6 +920,7 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::LaunchKey(key) => session.launch_key(key),
         Command::Layout(LayoutCommand::Save { name, window }) => {
             session.layout_save(layouts_file(layouts)?, name, *window)
         }
@@ -1658,6 +1660,48 @@ impl<S: io::Read + Write> Session<'_, S> {
         }
     }
 
+    /// `launch-key KEY` (D691): one JSON line, `{"key":K,"block":ID|null,
+    /// "state":"running"|"exited"|null}`. A server that does not offer
+    /// launch keys fails: its listing carries none, which says nothing about
+    /// whether the key was used.
+    fn launch_key(&mut self, key: &str) -> Result<Exit, Failure> {
+        let (features, _) = self.hello(Features::INSPECT.union(Features::LAUNCH_KEY), None)?;
+        if !features.contains(Features::LAUNCH_KEY) {
+            return Err(Failure::Failed(
+                "launch-key: this server does not offer launch keys".into(),
+            ));
+        }
+        let entries = self.list(features, 1)?;
+        let block = entries.iter().find_map(|e| match e {
+            Entry::LaunchKey { block, key: k } if k == key => Some(*block),
+            _ => None,
+        });
+        let state = block.map(|id| {
+            let exited = entries
+                .iter()
+                .any(|e| matches!(e, Entry::Block { block, exited: true, .. } if *block == id));
+            if exited { "exited" } else { "running" }
+        });
+        let line = rusty_json::Value::Object(
+            [
+                ("key", rusty_json::Value::from(key)),
+                (
+                    "block",
+                    block.map_or(rusty_json::Value::Null, |b| b.uuid().to_string().into()),
+                ),
+                (
+                    "state",
+                    state.map_or(rusty_json::Value::Null, rusty_json::Value::from),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        );
+        self.line(&line.to_json_string())?;
+        Ok(Exit::Ok)
+    }
+
     /// `overview`: every block under the card its agent works on.
     fn overview(&mut self) -> Result<Exit, Failure> {
         let (features, _) = self.hello(Features::INSPECT.union(Features::AGENT_META), None)?;
@@ -1883,7 +1927,8 @@ impl<S: io::Read + Write> Session<'_, S> {
             .union(Features::FOCUS)
             .union(Features::FLOATS)
             .union(Features::TAILSCALE_STATUS)
-            .union(Features::KEYMAP);
+            .union(Features::KEYMAP)
+            .union(Features::PLUGIN_EVENTS);
         let (features, start) = self.hello(wanted, after)?;
         if let Some((kind, _)) = needs.iter().find(|(_, need)| !features.contains(*need)) {
             return Err(Failure::Failed(format!(

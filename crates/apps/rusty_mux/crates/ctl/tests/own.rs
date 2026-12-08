@@ -598,3 +598,78 @@ fn own_refuses_a_held_launch_a_server_cannot_hold() {
         "the held launch reached the server: {first:?}"
     );
 }
+
+#[test]
+fn own_refuses_a_launch_key_a_server_cannot_take_or_that_is_not_printable() {
+    let (tx, seen) = std::sync::mpsc::channel();
+    let socket = older_server(tx);
+    let mut own = Own::start(&socket);
+    let window = "00000000-0000-0000-0000-00000000000a";
+
+    for (id, key, why) in [
+        (1, "s7:g2", "cannot take a launch key"),
+        (2, "a\\nb", "printable"),
+    ] {
+        own.send(&format!(
+            r#"{{"id":{id},"op":"launch","window":"{window}","key":"{key}"}}"#
+        ));
+        let refused = own.answer(id);
+        assert_eq!(refused.get("ok"), Some(&Value::Bool(false)), "{refused:?}");
+        assert!(
+            refused["error"].as_str().is_some_and(|e| e.contains(why)),
+            "{refused:?}"
+        );
+    }
+
+    own.launch(3, window);
+    let first = seen.recv_timeout(PATIENCE).expect("a request");
+    assert!(
+        matches!(first, Message::CreateBlock { ref launch, .. } if launch.key.is_none()),
+        "a keyed launch reached the server: {first:?}"
+    );
+}
+
+#[test]
+fn launch_key_finds_the_block_a_keyed_launch_made_and_whether_it_exited() {
+    let socket = start_server();
+    let window = window(&socket);
+    let mut own = Own::start(&socket);
+    own.send(&format!(
+        r#"{{"id":1,"op":"launch","window":"{window}","program":"/bin/sh","args":["-c","exit 0"],"hold":true,"key":"7:1:1"}}"#
+    ));
+    let made = own.answer(1);
+    assert_eq!(made.get("ok"), Some(&Value::Bool(true)), "{made:?}");
+    let block = made["block"].as_str().expect("a block id").to_owned();
+
+    // The held block's program exits, and the key still names it.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let found = loop {
+        let line = Value::parse(&ok(&socket, &["--json", "launch-key", "7:1:1"])).expect("json");
+        if line["state"].as_str() == Some("exited") || std::time::Instant::now() > deadline {
+            break line;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(found["block"].as_str(), Some(block.as_str()), "{found:?}");
+    assert_eq!(found["state"].as_str(), Some("exited"), "{found:?}");
+
+    // A key nobody used is a plain absence on a server that offers keys.
+    let none = Value::parse(&ok(&socket, &["--json", "launch-key", "7:1:2"])).expect("json");
+    assert!(
+        none["block"].is_null() && none["state"].is_null(),
+        "{none:?}"
+    );
+}
+
+#[test]
+fn launch_key_fails_on_a_server_that_offers_no_keys_rather_than_say_none() {
+    let (tx, _seen) = std::sync::mpsc::channel();
+    let socket = older_server(tx);
+    let out = ctl(&socket, &["--json", "launch-key", "7:1:1"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("does not offer launch keys"),
+        "{out:?}"
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
