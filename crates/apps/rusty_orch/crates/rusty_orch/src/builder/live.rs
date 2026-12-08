@@ -297,7 +297,7 @@ impl<'a> Live<'a> {
             self.o.call_log.as_deref(),
             self.jti.as_deref(),
             torn_down,
-            move || drop(token),
+            move || token.map_or(Ok(()), TokenFile::finish),
             &to,
         );
         for note in notes {
