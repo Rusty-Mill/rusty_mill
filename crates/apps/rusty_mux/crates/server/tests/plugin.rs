@@ -241,6 +241,9 @@ fn a_plugins_start_calls_and_end_are_audited_without_arguments() {
     let block = plugin_block(&mut client);
     client.request(|req| Message::Attach { req, block });
     client.request(|req| Message::AcquireLease { req, block });
+    // The server learns the plugin's methods from its first note; a call
+    // ahead of it is logged without a name, so give the note its moment.
+    std::thread::sleep(std::time::Duration::from_millis(200));
     let answer = client.answer(|req| Message::BlockCall {
         req,
         block,
