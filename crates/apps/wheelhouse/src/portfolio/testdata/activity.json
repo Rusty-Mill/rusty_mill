@@ -1,0 +1,9 @@
+{"contract":"portfolio-agent-query-v2","schema_version":2,"snapshot":"ee","availability":"available_or_unknown","partial":false,
+ "items":[
+  {"kind":"activity_observation","basis":"observed","advisory":true,"decision_required":true,"snapshot_generated_at":"2026-12-01T00:00:00Z","snapshot_complete":true,
+   "detail":{"repository":"repo:a/alpha","activity_kind":"meaningful_work","occurred_at":"2026-11-30T00:00:00Z","description":"push","complete":true,"flags":[],"evidence":["repo:a/alpha"]}},
+  {"kind":"link_candidate","basis":"inferred","advisory":true,"decision_required":true,"snapshot_generated_at":"2026-12-01T00:00:00Z","snapshot_complete":true,
+   "detail":{"repository":"repo:a/alpha","project":"project:alpha","label":"unverified_name_match","flags":["fork"],"verified":false,"note":"A name match only","evidence":["repo:a/alpha","project:alpha"]}},
+  {"kind":"dormancy_candidate","basis":"observed","advisory":true,"decision_required":true,"snapshot_generated_at":"2026-12-01T00:00:00Z","snapshot_complete":true,
+   "detail":{"repository":"repo:a/beta","last_work_at":"2026-01-02T00:00:00Z","idle_days":333,"window_days":180,"flags":[],"note":"Observed inactivity for the window, not abandonment","evidence":["repo:a/beta"]}}],
+ "next_cursor":null}
