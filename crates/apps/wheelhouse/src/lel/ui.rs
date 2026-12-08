@@ -4,8 +4,11 @@
 //! feed (`lel_feed`) and hands the reply back to [`LelUi::reply`].
 
 use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::feed::{Board, NO_BOARD, Reply};
+use super::inbox::chip;
 use super::tab::{Call, Key, Tab};
 use super::view::{Painted, paint};
 use rusty_term::gui::Chrome;
@@ -19,6 +22,22 @@ const INSET: f32 = 8.0;
 
 /// What a painting was made for: colours, DPI scale and window size.
 type Look = (Chrome, f32, usize, usize);
+
+/// Decisions the last good inbox read found waiting, shared by every
+/// window's tab so a read in one shows in all (D53, D129). Stale until the
+/// next read.
+#[derive(Debug, Clone, Default)]
+pub struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, n: usize) {
+        self.0.store(n, Ordering::Relaxed);
+    }
+}
 
 /// A board call the window must make, numbered so only its own reply lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +56,8 @@ pub(crate) struct LelUi {
     out: Option<Ask>,
     /// The last number given to an [`Ask`].
     seq: u64,
-    /// Decisions the last good read found waiting; kept after the tab is
-    /// closed, for the strip chip (D53, D106). Stale until the next read.
-    waiting: usize,
+    /// For the strip chip; kept after the tab is closed.
+    waiting: Waiting,
 }
 
 impl LelUi {
@@ -52,7 +70,7 @@ impl LelUi {
             scale: 1.0,
             out: None,
             seq: 0,
-            waiting: 0,
+            waiting: Waiting::default(),
         })
     }
 
@@ -62,7 +80,16 @@ impl LelUi {
 
     /// Decisions the last good read found waiting.
     pub(crate) fn waiting(&self) -> usize {
-        self.waiting
+        self.waiting.get()
+    }
+
+    /// Read the inbox for the chip alone, while the tab is closed and
+    /// nothing is out (D129); the open tab reads for itself.
+    pub(crate) fn peek(&mut self) -> Option<Ask> {
+        if self.tab.is_some() || self.out.is_some() {
+            return None;
+        }
+        self.ask(Some(Call::Inbox))
     }
 
     /// Show the tab and read the inbox; opening again keeps what it has
@@ -110,12 +137,19 @@ impl LelUi {
                         // `loaded` leaves a note when the body was refused, even after
                         // a clean exit: keep the last good count then.
                         if reply.ok && tab.note().is_none() {
-                            self.waiting = tab.list().items().len();
+                            self.waiting.set(tab.list().items().len());
                         }
                         None
                     }
                     Call::Act(_) => tab.acted(reply.ok, &reply.body),
                 }
+            }
+            // A peek while closed: the count alone; a bad read keeps the last.
+            (None, Some(out)) if out.seq == seq => {
+                if let Some(rows) = reply.ok.then(|| super::parse(&reply.body).ok()).flatten() {
+                    self.waiting.set(rows.len());
+                }
+                None
             }
             (_, out) => {
                 self.out = out;
@@ -172,12 +206,12 @@ pub struct LelHost {
 
 impl LelHost {
     /// A closed tab for `board` (`None`: every call fails with
-    /// [`NO_BOARD`]); `None` if the interface font is broken.
-    pub fn new(board: Option<Board>) -> Option<Self> {
-        Some(Self {
-            ui: LelUi::new()?,
-            board,
-        })
+    /// [`NO_BOARD`]) whose chip shows `waiting`, shared with the other
+    /// windows' tabs; `None` if the interface font is broken.
+    pub fn new(board: Option<Board>, waiting: Waiting) -> Option<Self> {
+        let mut ui = LelUi::new()?;
+        ui.waiting = waiting;
+        Some(Self { ui, board })
     }
 
     /// Run `ask` on a worker thread. With no board set, the reply is that,
@@ -201,12 +235,16 @@ impl ExternalTab for LelHost {
     }
 
     fn badge(&self) -> Option<Badge> {
-        Some(Badge {
-            count: self.ui.waiting(),
-            singular: "decision",
-            plural: "decisions",
+        let count = self.ui.waiting();
+        (count > 0).then(|| Badge {
+            count,
+            label: chip(count),
         })
-        .filter(|b| b.count > 0)
+    }
+
+    fn start(&mut self, poster: &Poster) {
+        let ask = self.ui.peek();
+        self.send(ask, poster);
     }
 
     fn is_open(&self) -> bool {
@@ -324,15 +362,59 @@ mod tests {
 
     #[test]
     fn the_chip_shows_only_with_something_waiting() {
-        let mut host = LelHost::new(None).expect("font");
+        let host = LelHost::new(None, Waiting::default()).expect("font");
         assert_eq!(host.badge(), None);
-        host.ui.waiting = 1;
+        host.ui.waiting.set(1);
         let badge = host.badge().expect("one waiting");
-        assert_eq!(badge.label(), "1 decision waiting");
-        host.ui.waiting = 3;
+        assert_eq!(badge.label, "1 decision waiting");
+        host.ui.waiting.set(3);
         assert_eq!(
-            host.badge().map(|b| b.label()).as_deref(),
+            host.badge().map(|b| b.label).as_deref(),
             Some("3 decisions waiting")
+        );
+    }
+
+    #[test]
+    fn a_window_reads_the_inbox_for_its_chip_without_opening_the_tab() {
+        let mut ui = LelUi::new().expect("font");
+        let ask = ui.peek().expect("a read at start");
+        assert_eq!(ask.call, Call::Inbox);
+        assert_eq!(ui.peek(), None, "one read out at a time");
+        assert_eq!(ui.reply(ask.seq, ok(INBOX)), None);
+        assert!(!ui.is_open(), "the tab stays closed");
+        assert_eq!(ui.waiting(), 3);
+        let again = ui.peek().expect("read again");
+        ui.reply(again.seq, ok("not json"));
+        assert_eq!(ui.waiting(), 3, "an unreadable body keeps the count");
+        let again = ui.peek().expect("read again");
+        ui.reply(again.seq, Reply::failed("board down"));
+        assert_eq!(ui.waiting(), 3, "so does a failed read");
+    }
+
+    #[test]
+    fn opening_the_tab_supersedes_a_peek() {
+        let mut ui = LelUi::new().expect("font");
+        let peek = ui.peek().expect("a read at start");
+        let read = ui.open().expect("the tab's own read");
+        assert_eq!(ui.peek(), None, "open: the tab reads for itself");
+        assert_eq!(ui.reply(peek.seq, ok(INBOX)), None);
+        assert_eq!(ui.waiting(), 0, "the peek's reply is dropped");
+        ui.reply(read.seq, ok(INBOX));
+        assert_eq!(ui.waiting(), 3);
+    }
+
+    #[test]
+    fn a_second_window_shows_the_chip_without_opening_its_tab() {
+        let waiting = Waiting::default();
+        let mut first = LelHost::new(None, waiting.clone()).expect("font");
+        let second = LelHost::new(None, waiting).expect("font");
+        assert_eq!(second.badge(), None);
+        let ask = first.ui.peek().expect("first window's start read");
+        first.ui.reply(ask.seq, ok(INBOX));
+        assert!(!second.is_open());
+        assert_eq!(
+            second.badge().map(|b| (b.count, b.label)),
+            Some((3, "3 decisions waiting".to_owned()))
         );
     }
 

@@ -336,6 +336,8 @@ enum Hit {
     Hosted,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
+    /// The hosted tab's inbox chip: selects the tab until the D53 popover
+    /// exists (gui-design D129).
     Inbox,
     /// A control on an attached window's blocks: a zoom button, "Exit
     /// zoom" or a rail chip (gui-design D49).
@@ -5400,6 +5402,7 @@ impl WindowState<'_> {
             self.proxy.clone(),
         );
         self.access = Some(super::access::AccessState::new(adapter));
+        self.tab_start();
         window.set_visible(true);
         window.request_redraw();
         true
@@ -6997,6 +7000,17 @@ impl WindowState<'_> {
     /// Where the hosted tab's worker threads post to.
     fn poster(&self) -> Option<Poster> {
         Some(Poster::new(self.proxy.clone(), self.window_id()?))
+    }
+
+    /// The window is up: the hosted tab starts what its chip needs, so
+    /// every window shows it from startup (gui-design D53, D129).
+    fn tab_start(&mut self) {
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.start(&poster);
+        }
     }
 
     /// Show the hosted tab's page.

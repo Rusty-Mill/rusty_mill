@@ -3,7 +3,6 @@
 //! Pure view model over the slice 1 [`Row`]s, no UI and no I/O: the chip text
 //! (D22 pattern, D53, L3c) and the list rows with a keyboard selection that
 //! survives a refresh by id (D60). Acting on a row is slice 4.
-#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in a later slice (#1416)
 
 use super::Row;
 
@@ -84,11 +83,6 @@ impl List {
         &self.items
     }
 
-    /// The chip text for this list.
-    pub(crate) fn chip(&self) -> String {
-        chip(self.items.len())
-    }
-
     /// The selected row; `None` for an empty inbox.
     pub(crate) fn selected(&self) -> Option<&Item> {
         self.items.get(self.selected)
@@ -131,7 +125,7 @@ mod tests {
         assert!(!b.irreversible);
         assert_eq!(c.title, "Task T3");
         assert_eq!(c.detail.as_deref(), Some("The whole task waits"));
-        assert_eq!(l.chip(), "3 decisions waiting");
+        assert_eq!(l.items().len(), 3);
     }
 
     #[test]
@@ -161,6 +155,6 @@ mod tests {
         let mut l = List::new(&[], None);
         l.step(1);
         assert!(l.selected().is_none());
-        assert_eq!(l.chip(), "No decisions waiting");
+        assert!(l.items().is_empty());
     }
 }
