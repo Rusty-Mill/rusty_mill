@@ -403,6 +403,13 @@ impl Features {
     /// a type, not a program.
     pub const BLOCK_PLUGINS: Self = Self::hi(1 << 8);
 
+    /// A plugin's events (C66, D612): [`Event::PluginEvent`], event kind 39.
+    /// Separate from [`Features::BLOCK_PLUGINS`] because clients that
+    /// negotiate that bit already shipped and reject an event kind they do not
+    /// know; only a client that asks for this bit is sent one. A server
+    /// grants it only when it has plugins configured.
+    pub const PLUGIN_EVENTS: Self = Self::hi(1 << 9);
+
     /// A launch's idempotency key (card #1635, D691): [`Launch::key`], and
     /// [`Entry::LaunchKey`] lists each block's. Bit 10 of the second word.
     pub const LAUNCH_KEY: Self = Self::hi(1 << 10);
@@ -563,6 +570,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::API_HISTORY, "recent API calls"),
     (Features::CLOSE_WINDOW, "closing a window"),
     (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
+    (Features::PLUGIN_EVENTS, "plugin events"),
 ];
 
 /// A position in one server run's event stream: the run's `epoch` and the
@@ -3018,6 +3026,7 @@ mod kind {
     pub const FLOATS_CHANGED: u64 = 36;
     pub const PORTS_CHANGED: u64 = 37;
     pub const KEYMAP_CHANGED: u64 = 38;
+    pub const PLUGIN_EVENT: u64 = 39;
 }
 
 fn put_event(out: &mut Out, event: &Event) {
@@ -3204,6 +3213,16 @@ fn put_event(out: &mut Out, event: &Event) {
                 .uuid(BLOCK, block.uuid())
                 .varint(SELECTION, selection_wire(selection));
         }
+        E::PluginEvent {
+            block,
+            ref name,
+            ref value,
+        } => {
+            out.varint(KIND, kind::PLUGIN_EVENT)
+                .uuid(BLOCK, block.uuid())
+                .bytes(NAME, name.as_bytes())
+                .bytes(BODY, value.as_bytes());
+        }
         E::StatusRemoved { block, ref id } => {
             out.varint(KIND, kind::STATUS_REMOVED)
                 .uuid(BLOCK, block.uuid())
@@ -3389,6 +3408,11 @@ fn get_event(f: &In<'_>) -> Result<Event, Error> {
         kind::CLIPBOARD_WRITTEN => E::ClipboardWritten {
             block: block(f, BLOCK)?,
             selection: selection(f)?,
+        },
+        kind::PLUGIN_EVENT => E::PluginEvent {
+            block: block(f, BLOCK)?,
+            name: f.string(NAME)?,
+            value: f.string(BODY)?,
         },
         kind::STATUS_REMOVED => E::StatusRemoved {
             block: block(f, BLOCK)?,

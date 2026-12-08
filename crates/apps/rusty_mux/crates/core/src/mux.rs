@@ -857,6 +857,16 @@ impl Mux {
         self.note(block, Event::ClipboardWritten { block, selection })
     }
 
+    /// Announces that the block's plugin raised the event `name` with `value`.
+    pub fn note_plugin_event(
+        &mut self,
+        block: BlockId,
+        name: String,
+        value: String,
+    ) -> Result<(), Error> {
+        self.note(block, Event::PluginEvent { block, name, value })
+    }
+
     /// Announces that the block's status record at `id` ended.
     pub fn note_status_removed(&mut self, block: BlockId, id: String) -> Result<(), Error> {
         self.note(block, Event::StatusRemoved { block, id })

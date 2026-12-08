@@ -304,6 +304,10 @@ pub struct Shape {
     /// The card each block is worked for, from a server with
     /// [`Features::AGENT_META`]: only blocks launched with one.
     pub cards: Vec<(BlockId, String)>,
+    /// Who works each such block (agent, role and card), from the same
+    /// entries as `cards`, for a client that names the agent it is about to
+    /// start again (card #1635).
+    pub agents: Vec<(BlockId, rusty_mux_proto::AgentMeta)>,
 }
 
 /// What `window` shows, from a List's `entries`; `None` when the window
@@ -362,6 +366,16 @@ pub fn window_shape(entries: &[Message], window: WindowId) -> Option<Shape> {
                 entry: Entry::Agent { block, meta },
                 ..
             } if !meta.card.is_empty() => Some((*block, meta.card.clone())),
+            _ => None,
+        })
+        .collect();
+    shape.agents = entries
+        .iter()
+        .filter_map(|m| match m {
+            Message::Entry {
+                entry: Entry::Agent { block, meta },
+                ..
+            } => Some((*block, meta.clone())),
             _ => None,
         })
         .collect();
