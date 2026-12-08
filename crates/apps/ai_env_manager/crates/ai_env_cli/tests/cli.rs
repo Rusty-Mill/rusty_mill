@@ -612,3 +612,22 @@ fn manifest_check_counts_headings_and_the_domain_pack() {
     assert!(check(136, false) && !check(135, false));
     assert!(check(198, true) && !check(197, true));
 }
+
+#[test]
+fn manifest_check_refuses_a_domain_pack_that_is_not_a_regular_file_like_the_runtime() {
+    let t = Tmp::new();
+    let (f, m) = factory(
+        &t,
+        r#"{"version":1,"lenses":[{"id":"architect","domains":["rust"]}]}"#,
+    );
+    let l = format!("manifest check --factory {} {}", f.display(), m.display());
+    fs::create_dir(t.0.join("DOMAIN.md")).unwrap();
+    assert!(run_full(&l, &t.home()).0.is_err(), "a directory");
+    #[cfg(unix)]
+    {
+        fs::remove_dir(t.0.join("DOMAIN.md")).unwrap();
+        fs::write(t.0.join("real.md"), "x").unwrap();
+        std::os::unix::fs::symlink(t.0.join("real.md"), t.0.join("DOMAIN.md")).unwrap();
+        assert!(run_full(&l, &t.home()).0.is_err(), "a symlink");
+    }
+}

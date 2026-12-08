@@ -61,7 +61,7 @@ fn facts(factory: &Path, repo: &Path) -> Result<Facts, Error> {
             format!("{}: {e}", factory.display()),
         ))
     })?;
-    facts.pack_bytes = plain_size(repo, "DOMAIN.md");
+    facts.pack_bytes = pack_size(repo)?;
     Ok(facts)
 }
 
@@ -101,4 +101,21 @@ fn plain_size(root: &Path, rel: &str) -> Option<usize> {
     }
     let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
     usize::try_from(meta.len()).ok()
+}
+
+/// The size of the repo's `DOMAIN.md`: `None` only when it is absent, as in
+/// the runtime catalog. A symlink or a non-regular file is an error there, so
+/// it is one here.
+fn pack_size(repo: &Path) -> Result<Option<usize>, Error> {
+    let path = repo.join("DOMAIN.md");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(with_path(&path, e)),
+    };
+    if !meta.file_type().is_file() {
+        let why = "must be a regular file, not a symlink or a directory";
+        return Err(with_path(&path, std::io::Error::other(why)));
+    }
+    Ok(usize::try_from(meta.len()).ok())
 }
