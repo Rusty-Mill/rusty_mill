@@ -1,0 +1,320 @@
+//! `rusty_term --migrate FROM`: another terminal's config as ours (C60).
+//!
+//! A dry run by default: the `config.toml` lines it would write go to stdout,
+//! what it could not map to stderr, and nothing is written. With
+//! `--migrate-write` the settings are upserted into the config file (comments
+//! and unrelated keys kept) after the file is copied to `NAME.bak`.
+//! Each source is a pure text-to-[`Mapped`] function; the colour parser is
+//! [`super::theme_import`]'s.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use super::theme_import::hex;
+use super::{FONT_PX, SettingEdit, save_settings, toml_string, upsert};
+
+/// The sources there is a mapper for.
+pub const SOURCES: &[&str] = &["ghostty"];
+
+/// What a mapper made of one file.
+#[derive(Default)]
+pub(super) struct Mapped {
+    pub edits: Vec<SettingEdit>,
+    /// One line per setting left out, with its line number.
+    pub unmapped: Vec<String>,
+}
+
+impl Mapped {
+    fn set(&mut self, section: &'static str, key: &'static str, value: String) {
+        self.edits
+            .retain(|e| !(e.section == section && e.key == key));
+        self.edits.push(SettingEdit {
+            section,
+            key,
+            value: Some(value),
+            insert: true,
+        });
+    }
+
+    fn skip(&mut self, line: usize, text: &str, why: &str) {
+        self.unmapped.push(format!("line {line}: {text} ({why})"));
+    }
+}
+
+const ANSI: [&str; 16] = [
+    "color0", "color1", "color2", "color3", "color4", "color5", "color6", "color7", "color8",
+    "color9", "color10", "color11", "color12", "color13", "color14", "color15",
+];
+
+fn rgb(v: u32) -> String {
+    format!("\"#{v:06x}\"")
+}
+
+/// Maps the text of a Ghostty `config`: `key = value` lines.
+fn ghostty(text: &str) -> Mapped {
+    let mut out = Mapped::default();
+    for (i, raw) in text.lines().enumerate() {
+        let (n, line) = (i + 1, raw.trim());
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            out.skip(n, line, "not `key = value`");
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim().trim_matches('"'));
+        match key {
+            "font-size" => match value.parse::<f32>() {
+                Ok(px) if (FONT_PX.0..=FONT_PX.1).contains(&px) => {
+                    out.set("window", "font_size", value.to_owned())
+                }
+                _ => out.skip(n, line, "not 4 to 512"),
+            },
+            "background-opacity" => match value.parse::<f32>() {
+                Ok(o) if (0.0..=1.0).contains(&o) => out.set("window", "opacity", value.to_owned()),
+                _ => out.skip(n, line, "not 0.0 to 1.0"),
+            },
+            "window-padding-x" | "window-padding-y" => {
+                let first = value.split(',').next().unwrap_or_default().trim();
+                match first.parse::<u32>() {
+                    Ok(px) if px <= 64 => out.set("window", "padding", px.to_string()),
+                    _ => out.skip(n, line, "not 0 to 64 px"),
+                }
+            }
+            "command" if !value.contains(char::is_whitespace) && !value.contains(':') => {
+                out.set("", "shell", toml_string(value));
+            }
+            "foreground" | "background" | "cursor-color" => {
+                let slot = match key {
+                    "foreground" => "foreground",
+                    "background" => "background",
+                    _ => "cursor",
+                };
+                match hex(value) {
+                    Ok(c) => out.set("colors", slot, rgb(c)),
+                    Err(e) => out.skip(n, line, &e),
+                }
+            }
+            "palette" => palette(&mut out, n, line, value),
+            "theme" => out.skip(
+                n,
+                line,
+                "a named theme: export its file and `--import-theme` it",
+            ),
+            "font-family" => out.skip(n, line, "rusty_term takes a font file path, not a family"),
+            "keybind" => out.skip(n, line, "key binds are not migrated yet"),
+            _ => out.skip(n, line, "no rusty_term equal"),
+        }
+    }
+    out
+}
+
+/// `palette = N=#rrggbb`; only 0 to 15 have a `[colors]` key.
+fn palette(out: &mut Mapped, n: usize, line: &str, value: &str) {
+    let Some((index, color)) = value.split_once('=') else {
+        return out.skip(n, line, "needs `N=#RRGGBB`");
+    };
+    match (index.trim().parse::<usize>(), hex(color)) {
+        (Ok(i), Ok(c)) if i < 16 => out.set("colors", ANSI[i], rgb(c)),
+        (Ok(i), Ok(_)) if i < 256 => out.skip(n, line, "only 0 to 15 are mapped"),
+        (Err(_), _) | (Ok(_), Err(_)) | (Ok(_), Ok(_)) => out.skip(n, line, "bad index or colour"),
+    }
+}
+
+fn map(from: &str, text: &str) -> Option<Mapped> {
+    match from {
+        "ghostty" => Some(ghostty(text)),
+        _ => None,
+    }
+}
+
+/// Where `from`'s own config usually is.
+fn default_source(from: &str) -> Option<PathBuf> {
+    let base = rusty_dirs::config_root()?;
+    match from {
+        "ghostty" => Some(base.join("ghostty").join("config")),
+        _ => None,
+    }
+}
+
+/// What `--migrate` was asked.
+pub struct Request<'a> {
+    pub from: &'a str,
+    /// The other tool's file; its usual place when `None`.
+    pub source: Option<&'a Path>,
+    /// Our config file: where `write` goes.
+    pub target: &'a Path,
+    pub write: bool,
+}
+
+/// Runs the migration: lines on `out`, what was left out on `err`.
+pub fn run(req: &Request<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+    let source = match req.source {
+        Some(p) => p.to_owned(),
+        None => default_source(req.from).ok_or_else(|| unknown(req.from))?,
+    };
+    let text =
+        std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let mapped = map(req.from, &text).ok_or_else(|| unknown(req.from))?;
+    let io = |e: std::io::Error| e.to_string();
+    for line in &mapped.unmapped {
+        writeln!(err, "not mapped, {line}").map_err(io)?;
+    }
+    let counts = format!(
+        "{} settings, {} not mapped",
+        mapped.edits.len(),
+        mapped.unmapped.len()
+    );
+    if !req.write {
+        write!(out, "{}", upsert("", &mapped.edits)).map_err(io)?;
+        return writeln!(err, "{counts}; nothing written").map_err(io);
+    }
+    backup(req.target)?;
+    save_settings(req.target, &mapped.edits)
+        .map_err(|e| format!("{}: {e}", req.target.display()))?;
+    writeln!(err, "{counts}; wrote {}", req.target.display()).map_err(io)
+}
+
+fn unknown(from: &str) -> String {
+    format!("no mapper for `{from}`: {}", SOURCES.join(", "))
+}
+
+/// Copies `file` to `file.bak`, or `file.bak.N` when that is taken. A missing
+/// file has nothing to keep.
+fn backup(file: &Path) -> Result<(), String> {
+    if !file.exists() {
+        return Ok(());
+    }
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let taken = |n: u32| match n {
+        0 => file.with_file_name(format!("{name}.bak")),
+        n => file.with_file_name(format!("{name}.bak.{n}")),
+    };
+    let to = (0..)
+        .map(taken)
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| taken(0));
+    std::fs::copy(file, &to)
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", to.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::parse;
+
+    const GHOSTTY: &str = "# my config\nfont-size = 14\nbackground = 1d1f21\nforeground = \"#c5c8c6\"\ncursor-color = #aeafad\npalette = 1=#cc6666\npalette = 200=#010203\nwindow-padding-x = 6,2\nbackground-opacity = 0.9\ncommand = /bin/zsh\ntheme = tokyonight\nfont-family = JetBrains Mono\nkeybind = ctrl+t=new_tab\nmouse-hide-while-typing = true\n";
+
+    #[test]
+    fn ghostty_settings_map_and_the_rest_is_listed_with_its_line() {
+        let m = ghostty(GHOSTTY);
+        let text = upsert("", &m.edits);
+        let (cfg, warnings) = parse(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.font_size, Some(14.0));
+        assert_eq!(cfg.padding, Some(6));
+        assert_eq!(cfg.opacity, Some(0.9));
+        assert_eq!(cfg.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(cfg.theme.bg, 0x1d1f21);
+        assert_eq!(cfg.theme.fg, 0xc5c8c6);
+        assert_eq!(cfg.theme.cursor, 0xaeafad);
+        assert_eq!(cfg.theme.palette16[1], 0xcc6666);
+        let lines: Vec<&str> = m.unmapped.iter().map(String::as_str).collect();
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(lines[0].starts_with("line 7: palette = 200=#010203"));
+        assert!(lines[2].contains("font file path"));
+    }
+
+    #[test]
+    fn bad_values_are_listed_not_fatal() {
+        let m = ghostty(
+            "font-size = big\nfont-size = 2\nfont-size = 600\nbackground = red\nbackground-opacity = 3\nwindow-padding-x = 99\nno equals sign\n",
+        );
+        assert!(m.edits.is_empty());
+        assert_eq!(m.unmapped.len(), 7);
+        let edge = ghostty("font-size = 4\nfont-size = 512\n");
+        assert!(edge.unmapped.is_empty());
+        assert!(upsert("", &edge.edits).contains("font_size = 512"));
+    }
+
+    #[test]
+    fn a_later_line_for_a_setting_wins() {
+        let m = ghostty("font-size = 12\nfont-size = 16\n");
+        assert_eq!(upsert("", &m.edits).matches("font_size").count(), 1);
+        assert!(upsert("", &m.edits).contains("font_size = 16"));
+    }
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("rusty-term-migrate-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    #[test]
+    fn dry_run_writes_nothing_and_write_keeps_the_file_and_backs_it_up() {
+        let dir = temp("write");
+        let (src, conf) = (dir.join("ghostty"), dir.join("config.toml"));
+        std::fs::write(&src, GHOSTTY).expect("source");
+        let before = "# mine\nscrollback = 500\n\n[window]\nfont-size = 11\n";
+        std::fs::write(&conf, before).expect("config");
+        let req = Request {
+            from: "ghostty",
+            source: Some(&src),
+            target: &conf,
+            write: false,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(&req, &mut out, &mut err).expect("dry");
+        assert_eq!(std::fs::read_to_string(&conf).expect("read"), before);
+        assert!(
+            String::from_utf8(out)
+                .expect("utf8")
+                .contains("font_size = 14")
+        );
+        assert!(
+            String::from_utf8(err)
+                .expect("utf8")
+                .ends_with("nothing written\n")
+        );
+        let req = Request { write: true, ..req };
+        run(&req, &mut Vec::new(), &mut Vec::new()).expect("write");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.toml.bak")).expect("bak"),
+            before
+        );
+        let after = std::fs::read_to_string(&conf).expect("after");
+        assert!(after.starts_with("# mine\nscrollback = 500"), "{after}");
+        let (cfg, warnings) = parse(&after);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            (cfg.scrollback, cfg.font_size, cfg.padding),
+            (Some(500), Some(14.0), Some(6))
+        );
+        let _gone = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unknown_source_or_a_missing_file_is_an_error() {
+        let conf = std::env::temp_dir().join("rusty-term-migrate-none.toml");
+        let none = Path::new("/nonexistent/ghostty");
+        let req = Request {
+            from: "ghostty",
+            source: Some(none),
+            target: &conf,
+            write: false,
+        };
+        assert!(run(&req, &mut Vec::new(), &mut Vec::new()).is_err());
+        let req = Request {
+            from: "screen",
+            source: Some(none),
+            target: &conf,
+            write: false,
+        };
+        assert!(run(&req, &mut Vec::new(), &mut Vec::new()).is_err());
+    }
+}
