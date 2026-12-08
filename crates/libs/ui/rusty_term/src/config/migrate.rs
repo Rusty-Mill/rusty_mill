@@ -115,7 +115,7 @@ fn opacity(out: &mut Mapped, n: usize, line: &str, value: &str) {
 /// The first of up to four numbers; ours is one padding for every side.
 fn padding(out: &mut Mapped, n: usize, line: &str, value: &str) {
     let first = value
-        .split([',', ' '])
+        .split(|c: char| c == ',' || c.is_whitespace())
         .find(|s| !s.is_empty())
         .unwrap_or_default();
     match first.parse::<u32>() {
@@ -335,6 +335,16 @@ mod tests {
         assert_eq!(m.edits.len(), 1);
         assert_eq!(m.edits[0].key, "color15");
         assert_eq!(m.unmapped.len(), 2, "{:?}", m.unmapped);
+    }
+
+    #[test]
+    fn padding_takes_the_first_number_across_tabs_and_commas() {
+        for v in ["6\t,2", "6 , 2", "\t6\t8", "6,2"] {
+            let mut m = Mapped::default();
+            padding(&mut m, 1, v, v);
+            assert!(m.unmapped.is_empty(), "{v:?}");
+            assert_eq!(m.edits[0].value.as_deref(), Some("6"), "{v:?}");
+        }
     }
 
     #[test]
