@@ -382,6 +382,13 @@ impl Features {
     /// starts the new run; the server starts nothing.
     pub const RERUN_REQUESTS: Self = Self::hi(1 << 3);
 
+    /// Being the supervisor of re-runs (D~lel:1635:rerun-supervisor-watcher):
+    /// with [`Features::RERUN_REQUESTS`], a connection of the server's own
+    /// account that negotiates this gets [`Message::RerunRequested`] for an
+    /// agent's block that has no owner to ask. The supervisor holds no
+    /// keys; it only runs a command (`rusty-mux-ctl supervise`).
+    pub const RERUN_SUPERVISOR: Self = Self::hi(1 << 4);
+
     /// The server's recent API calls: [`Message::ApiHistory`] (C67, D570).
     /// Bit 1 of the second word.
     pub const API_HISTORY: Self = Self::hi(2);
@@ -547,6 +554,7 @@ const NAMES: &[(Features, &str)] = &[
     (Features::ARCHIVE_LABEL, "ratings of archived blocks"),
     (Features::KEYMAP, "keymap change events"),
     (Features::RERUN_REQUESTS, "re-run requests"),
+    (Features::RERUN_SUPERVISOR, "re-run supervisor"),
     (Features::API_HISTORY, "recent API calls"),
     (Features::CLOSE_WINDOW, "closing a window"),
     (Features::BLOCK_PLUGINS, "blocks of a plugin's type"),
@@ -1443,6 +1451,9 @@ pub enum Message {
         client: ClientId,
         principal: Principal,
         resume: bool,
+        /// The agent's card (D336), so a supervisor knows which run to
+        /// start again; empty for a block that names none.
+        card: String,
     },
     /// The block's [`Echo`] changed, or the client just attached; it
     /// precedes the Output read after the change. Negotiated with
@@ -2079,11 +2090,15 @@ impl Message {
                 client,
                 principal,
                 resume,
+                card,
             } => {
                 out.uuid(BLOCK, block.uuid()).uuid(CLIENT, client.uuid());
                 put_principal(out, principal);
                 if *resume {
                     out.varint(RESUME, 1);
+                }
+                if !card.is_empty() {
+                    out.bytes(CARD, card.as_bytes());
                 }
                 ty::RERUN_REQUESTED
             }
@@ -2408,6 +2423,7 @@ impl Message {
                 client: client(&f, CLIENT)?,
                 principal: principal(&f, PRINCIPAL)?,
                 resume: f.opt(RESUME, In::varint)? == Some(1),
+                card: f.opt(CARD, In::string)?.unwrap_or_default(),
             },
             ty::ACTION_RUN => M::ActionRun {
                 action: f.string(ACTION)?,

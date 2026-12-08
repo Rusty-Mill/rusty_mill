@@ -637,3 +637,83 @@ fn a_re_run_is_refused_while_the_owner_is_in_its_takeover_grace() {
         }
     }
 }
+
+const SUPERVISING: Features = Features::RERUN_REQUESTS.union(Features::RERUN_SUPERVISOR);
+
+/// An owned agent's block that has ended, for card `card`.
+fn ended_agent_block(owner: &mut Client, card: &str) -> BlockId {
+    let mut own = launch("exit 0", true);
+    own.own = true;
+    own.agent = Some(rusty_mux_proto::AgentMeta {
+        agent: "claude-builder".into(),
+        role: "builder".into(),
+        card: card.into(),
+    });
+    let block = created(&create(owner, own));
+    wait_exited(owner, block);
+    owner.request(|req| Message::Attach { req, block });
+    owner.wait_ready(block);
+    owner.request(|req| Message::AcquireLease { req, block });
+    block
+}
+
+#[test]
+fn a_re_run_with_no_owner_to_ask_goes_to_the_supervisor_with_the_card() {
+    let socket = start_server();
+    // The owner never negotiated re-run requests, so it can't be asked.
+    let mut owner = Client::connect_with(&socket, OWNING.union(Features::AGENT_META), None);
+    let mut supervisor = Client::connect_with(&socket, SUPERVISING, None);
+    let block = ended_agent_block(&mut owner, "1635");
+    let (answer, _) = rerun_resume(&mut owner, block, true);
+    assert!(
+        matches!(answer.as_slice(), [Message::Done { .. }]),
+        "{answer:?}"
+    );
+    loop {
+        if let Message::RerunRequested {
+            block: asked,
+            client,
+            resume,
+            card,
+            ..
+        } = supervisor.recv()
+        {
+            assert_eq!((asked, client, resume), (block, owner.id(), true));
+            assert_eq!(card, "1635");
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_listening_owner_is_asked_before_the_supervisor() {
+    let socket = start_server();
+    let mut owner = Client::connect_with(
+        &socket,
+        OWNING
+            .union(Features::RERUN_REQUESTS)
+            .union(Features::AGENT_META),
+        None,
+    );
+    let _supervisor = Client::connect_with(&socket, SUPERVISING, None);
+    let block = ended_agent_block(&mut owner, "1635");
+    let (answer, asked) = rerun_resume(&mut owner, block, false);
+    assert!(
+        matches!(answer.as_slice(), [Message::Done { .. }]),
+        "{answer:?}"
+    );
+    assert_eq!(asked.map(|a| a.0), Some(block), "the owner was told");
+}
+
+#[test]
+fn a_supervisor_that_did_not_negotiate_both_features_is_not_asked() {
+    let socket = start_server();
+    let mut owner = Client::connect_with(&socket, OWNING.union(Features::AGENT_META), None);
+    let _only_supervisor = Client::connect_with(&socket, Features::RERUN_SUPERVISOR, None);
+    let block = ended_agent_block(&mut owner, "1635");
+    let (answer, _) = rerun_resume(&mut owner, block, false);
+    assert!(
+        matches!(answer.as_slice(), [Message::Failed { reason, .. }] if reason.contains("from its card")),
+        "{answer:?}"
+    );
+}

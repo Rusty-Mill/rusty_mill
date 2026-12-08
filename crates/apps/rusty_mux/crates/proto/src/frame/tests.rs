@@ -522,6 +522,14 @@ fn every_message_round_trips() {
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
             resume: true,
+            card: "1635".into(),
+        },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: false,
+            card: String::new(),
         },
         Message::ClipboardRead {
             block,
