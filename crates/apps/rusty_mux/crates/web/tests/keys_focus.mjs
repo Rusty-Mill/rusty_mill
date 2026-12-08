@@ -27,7 +27,8 @@ const page = await browser.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 // An accepting socket that says nothing: enough for "a connection exists".
-await page.routeWebSocket(/.*/, () => {});
+const sockets = [];
+await page.routeWebSocket(/.*/, (ws) => sockets.push(ws));
 await page.goto(base);
 
 const active = () => page.evaluate(() => document.activeElement.id || document.activeElement.tagName.toLowerCase());
@@ -65,10 +66,25 @@ assert.equal(await page.evaluate(() => document.getElementById("screen").classLi
 await page.keyboard.press("Shift+Tab");
 assert.notEqual(await active(), "keys", "and the page is walkable again");
 
-// A closed connection never leaves focus on a dead capture.
+// A click captures too; then the server closing the connection moves focus
+// back to the screen and later keys reach nothing (no stale callback, no error).
 await page.click("#screen");
 assert.equal(await active(), "keys", "a click captures too");
-await page.evaluate(() => document.getElementById("keys").dispatchEvent(new Event("blur")));
+sockets.at(-1).close();
+await page.waitForFunction(() => document.getElementById("status").textContent === "Disconnected.");
+assert.equal(await active(), "screen", "a closed connection never leaves focus on a dead capture");
+assert.equal(await page.evaluate(() => document.getElementById("screen").classList.contains("capturing")), false);
+await page.keyboard.press("Enter"); // no connection again: nothing to capture
+assert.equal(await active(), "screen");
+await page.keyboard.type("x");
+
+// Reconnecting works after that, and captures again.
+await page.fill("#url", "wss://127.0.0.1:2");
+await page.keyboard.press("Shift+Tab");
+await page.click("form button:first-of-type");
+await page.waitForFunction(() => document.getElementById("status").textContent.includes("Connected"));
+await page.click("#screen");
+assert.equal(await active(), "keys", "a new connection captures");
 assert.deepEqual(errors, []);
 await browser.close();
 server.close();
