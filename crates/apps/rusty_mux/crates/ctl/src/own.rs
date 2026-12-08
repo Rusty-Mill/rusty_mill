@@ -437,6 +437,7 @@ impl Owner<'_> {
                 client,
                 principal,
                 resume,
+                ..
             } => self.print(&event(
                 "rerun-requested",
                 [
