@@ -701,7 +701,10 @@ function bulkAction(){
 }
 function renderBulk(){
   const f=$("bulk"),list=pickedCards();f.hidden=!picking;if(!picking)return;
-  if(!f.firstChild){
+  const key=FLOW.columns.map(c=>c.id+":"+c.kind).join();
+  if(f.dataset.key!==key){   // built again when the workflow changes, keeping the choices still on offer
+    const keep=f.firstChild&&{k:f.querySelector(".bk").value,to:f.querySelector(".bto").value,tag:f.querySelector(".btag").value,rs:f.querySelector(".brs").value};
+    f.replaceChildren();f.dataset.key=key;
     const sel=(cls,label,opts)=>{const s=el("select");s.className=cls;s.setAttribute("aria-label",label);for(const [v,t] of opts)s.append(new Option(t,v));return s};
     const kinds=[["move","Move to…"],["tag","Add tag"],["close","Close"]];if(parkedCol())kinds.splice(1,0,["park","Park"]);
     const kind=sel("bk","action",kinds),to=sel("bto","column",[["","Column…"],...FLOW.columns.map(c=>[c.id,c.label])]);
@@ -712,6 +715,7 @@ function renderBulk(){
     const x=el("button","Done");x.type="button";x.onclick=()=>setPicking(false);
     f.append(el("b","","bn"),kind,to,tag,rs,go,clr,x);
     kind.onchange=renderBulk;
+    if(keep){kind.value=keep.k;if(kind.value!==keep.k)kind.selectedIndex=0;to.value=keep.to;if(to.value!==keep.to)to.selectedIndex=0;tag.value=keep.tag;rs.value=keep.rs}
   }
   const k=f.querySelector(".bk").value;
   f.querySelector(".bn").textContent=list.length+(list.length===1?" card":" cards")+" selected";
