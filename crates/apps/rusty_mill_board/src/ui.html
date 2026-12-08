@@ -335,7 +335,15 @@ dialog h2{margin:0;font-size:18px}
 #toast{position:fixed;inset:auto auto 18px 50%;margin:0;border:0;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:5px;display:none;box-shadow:0 12px 30px -10px rgb(0 0 0 / .4);border-left:0;max-width:min(640px,92vw)}
 #toast:popover-open{display:block}
 #toast::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red-fill);margin-right:9px}
+/* Multi-select (#1755) */
+.card .pk{float:right;width:22px;height:22px;margin:0 0 0 8px;accent-color:var(--ink)}
+.card.picked{border-color:var(--ink);box-shadow:inset 3px 0 0 var(--ink)}
+.picking .card{cursor:pointer}
+.bulk{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:8px 12px;background:var(--card);border-top:1px solid var(--line2)}
+.bulk[hidden]{display:none}.bulk select,.bulk input,.bulk button{min-height:36px;font:inherit}
+#bulkd ul{margin:8px 0;padding-left:18px;max-height:50vh;overflow:auto}#bulkd li.no{color:#b00020}#bulkd li.skip{color:var(--mute)}
 @media (max-width:760px){
+  .bulk{padding:8px 10px}.bulk>*{flex:1 1 auto}
   header.top{padding:8px 10px}.quick{margin-left:0;width:100%}.top #title{flex:1;width:auto}
   main.board{flex-direction:column}.board>.col{max-width:none;border-right:0;padding:0;flex:none}
   .board>.col.spine{flex:none;align-items:stretch}.spine h2{writing-mode:horizontal-tb;transform:none;flex-direction:row}
@@ -354,6 +362,7 @@ dialog h2{margin:0;font-size:18px}
     <button id="boardv" type="button" aria-pressed="true">Board</button>
     <button id="view" type="button" aria-pressed="false" title="The chosen project's roadmap">Roadmap</button>
     <button id="metrics" type="button" aria-pressed="false" title="Metrics for the chosen project, or the whole board">Metrics</button>
+    <button id="pick" type="button" aria-pressed="false" title="Pick several cards, then move, park, tag or close them together">Select</button>
     <button id="archive" type="button" aria-pressed="false" title="Done cards set aside: archived, or done more than 14 days ago">Archive</button>
     <button id="decide" type="button" aria-pressed="false" hidden title="Decisions waiting for you: open BBP escalations">Decisions <span id="decide-n" class="badge"></span></button>
   </nav>
@@ -383,7 +392,9 @@ dialog h2{margin:0;font-size:18px}
 </form>
 <nav id="strip" class="strip" aria-label="columns" hidden></nav>
 <main id="board"></main>
+<div id="bulk" class="bulk" role="toolbar" aria-label="bulk actions" hidden></div>
 <dialog id="dlg"></dialog>
+<dialog id="bulkd" aria-label="confirm bulk change"></dialog>
 <dialog id="settings" aria-label="settings"></dialog>
 <dialog id="signin" aria-label="sign in"><form method="dialog">
   <h2>Sign in to Mill Board</h2>
@@ -633,9 +644,11 @@ function ticket(k){
       b.onclick=e=>{e.stopPropagation();if(confirm("Approve #"+(k.number??"")+" "+k.title+" into "+colLabel(gate.to)+"?"))act("card_move",{id:k.id,to:gate.to})};r.append(b)}
     d.append(r);
   }
-  d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
+  d.draggable=!picking;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
   // tabIndex -1, not 0: focus can return here when the dialog closes, without a Tab stop that Enter does nothing on.
-  d.dataset.id=k.id;d.tabIndex=-1;d.onclick=()=>show(k.id);
+  d.dataset.id=k.id;d.tabIndex=-1;d.onclick=()=>picking?togglePick(k.id):show(k.id);
+  if(picking){const cb=el("input");cb.type="checkbox";cb.className="pk";cb.checked=picked.has(k.id);cb.setAttribute("aria-label","select "+cardName(k));
+    cb.onclick=e=>e.stopPropagation();cb.onchange=()=>togglePick(k.id,cb.checked);d.prepend(cb);d.classList.toggle("picked",cb.checked)}
   return d;
 }
 
@@ -662,7 +675,80 @@ function renderStrip(){
   }
 }
 
+/* Multi-select (#1755): the page loops the same per-card ops a person uses one by one (card_move, card_update, card_close),
+   so every card is checked by its own rules; a refused card is reported and the rest still go through. */
+let picking=false;const picked=new Set();
+const parkedCol=()=>FLOW.columns.find(c=>c.kind==="parked")?.id;
+const pickedCards=()=>cards.filter(k=>picked.has(k.id));
+function setPicking(on){picking=on;if(!on)picked.clear();render()}
+function togglePick(id,on=!picked.has(id)){on?picked.add(id):picked.delete(id);syncPicks()}
+function syncPicks(){
+  for(const id of [...picked])if(!byId(id))picked.delete(id);
+  document.querySelectorAll("#board .card[data-id]").forEach(e=>{const on=picked.has(e.dataset.id);e.classList.toggle("picked",on);const cb=e.querySelector(".pk");if(cb)cb.checked=on});
+  document.querySelectorAll("#board .pickall").forEach(b=>{const c=b.closest(".col")?.dataset.col;b.textContent=shownIn(c).every(k=>picked.has(k.id))?"Clear column":"Select all"});
+  renderBulk();
+}
+/* What one action does to one card: {skip} says why it is left alone, else the op and its arguments. */
+function bulkStep(a,k){
+  if(a.kind==="tag")return k.tags.includes(a.tag)?{skip:"already tagged"}:{op:"card_update",args:{id:k.id,rev:k.rev,tags:[...k.tags,a.tag]},what:"+ tag "+a.tag};
+  if(a.kind==="close")return {op:"card_close",args:{id:k.id,reason:a.reason},what:"close as "+a.reasonLabel};
+  const to=a.kind==="park"?parkedCol():a.to;
+  return k.column===to?{skip:"already in "+colLabel(to)}:{op:"card_move",args:{id:k.id,to},what:colLabel(k.column)+" → "+colLabel(to)};
+}
+function bulkAction(){
+  const f=$("bulk"),rs=f.querySelector(".brs");
+  return {kind:f.querySelector(".bk").value,to:f.querySelector(".bto").value,tag:f.querySelector(".btag").value.trim(),reason:rs.value,reasonLabel:rs.selectedOptions[0]?.text};
+}
+function renderBulk(){
+  const f=$("bulk"),list=pickedCards();f.hidden=!picking;if(!picking)return;
+  if(!f.firstChild){
+    const sel=(cls,label,opts)=>{const s=el("select");s.className=cls;s.setAttribute("aria-label",label);for(const [v,t] of opts)s.append(new Option(t,v));return s};
+    const kinds=[["move","Move to…"],["tag","Add tag"],["close","Close"]];if(parkedCol())kinds.splice(1,0,["park","Park"]);
+    const kind=sel("bk","action",kinds),to=sel("bto","column",[["","Column…"],...FLOW.columns.map(c=>[c.id,c.label])]);
+    const tag=el("input");tag.className="btag";tag.placeholder="tag";tag.setAttribute("aria-label","tag to add");
+    const rs=sel("brs","close reason",[["wont_do","Won't do"],["duplicate","Duplicate"],["superseded","Superseded"]]);
+    const go=el("button","Review…","primary bgo");go.type="button";go.onclick=bulkConfirm;
+    const clr=el("button","Clear");clr.type="button";clr.onclick=()=>{picked.clear();syncPicks()};
+    const x=el("button","Done");x.type="button";x.onclick=()=>setPicking(false);
+    f.append(el("b","","bn"),kind,to,tag,rs,go,clr,x);
+    kind.onchange=renderBulk;
+  }
+  const k=f.querySelector(".bk").value;
+  f.querySelector(".bn").textContent=list.length+(list.length===1?" card":" cards")+" selected";
+  f.querySelector(".bto").hidden=k!=="move";f.querySelector(".btag").hidden=k!=="tag";f.querySelector(".brs").hidden=k!=="close";
+  f.querySelector(".bgo").disabled=!list.length;
+}
+function bulkConfirm(){
+  const list=pickedCards(),a=bulkAction(),d=$("bulkd");
+  if(!list.length){toast("Select at least one card");return}
+  if(a.kind==="move"&&!a.to){toast("Choose a column");return}
+  if(a.kind==="tag"&&!a.tag){toast("Enter a tag");return}
+  const steps=list.map(k=>({k,s:bulkStep(a,k)})),todo=steps.filter(x=>!x.s.skip);
+  const ul=el("ul"),li=(k,t,c)=>ul.append(el("li",cardName(k)+" — "+t,c));
+  for(const {k,s} of steps)li(k,s.skip??s.what,s.skip?"skip":"");
+  const run=el("button","Apply to "+todo.length+(todo.length===1?" card":" cards"),"primary"),cancel=el("button","Cancel");
+  run.type=cancel.type="button";run.disabled=!todo.length;cancel.onclick=()=>d.close();
+  const h=el("h2","Change "+list.length+(list.length===1?" card?":" cards?")),row=el("div",null,"row");
+  run.onclick=async()=>{
+    run.disabled=cancel.disabled=true;let ok=0;const bad=[];ul.replaceChildren();
+    for(const {k,s} of steps){
+      if(s.skip){li(k,s.skip,"skip");continue}
+      try{await api(s.op,{...who(),...s.args});ok++;li(k,"done: "+s.what)}
+      catch(e){bad.push(k.id);li(k,"refused: "+e.message,"no")}
+    }
+    picked.clear();for(const id of bad)picked.add(id);   // what stays selected is what still needs a look
+    await refresh().catch(()=>{});
+    h.textContent=ok+" changed"+(bad.length?", "+bad.length+" refused":"");
+    cancel.textContent="Close";cancel.disabled=false;run.remove();
+  };
+  row.append(run,cancel);d.replaceChildren(h,ul,row);if(!d.open)d.showModal();
+}
+$("pick").onclick=()=>setPicking(!picking);
+addEventListener("keydown",e=>{if(e.key==="Escape"&&picking&&!document.querySelector("dialog[open]"))setPicking(false)});
+
 function render(){
+  if(view!=="board"&&picking){picking=false;picked.clear()}
+  $("pick").hidden=view!=="board";$("pick").setAttribute("aria-pressed",picking);$("board").classList.toggle("picking",picking);renderBulk();
   renderDateFilter();
   renderStrip();
   if(view==="decisions"){renderDecisions();return}
@@ -685,7 +771,7 @@ function render(){
     }
     b.append(col);
   }
-  renderSide();syncDialog();
+  renderSide();syncDialog();syncPicks();
 }
 
 /* The roadmap: the chosen project's cards in lanes (now, next, later, blocked, shipped), laid out
@@ -993,6 +1079,12 @@ function renderSide(){
 /* A column's heading: its stage swatch, name and count. Done's also links to the Archive (with how
    many of its cards are there) and archives every Done card in view: the chosen project, else every project. */
 function colHead(c,name,n,spine){
+  const r=colHead0(c,name,n,spine);
+  if(picking&&!spine&&n){const all=shownIn(c).every(k=>picked.has(k.id)),b=el("button",all?"Clear column":"Select all","pickall");b.type="button";
+    b.onclick=()=>{const on=!shownIn(c).every(k=>picked.has(k.id));for(const k of shownIn(c))on?picked.add(k.id):picked.delete(k.id);syncPicks()};const bar=el("div",null,"colbar");bar.append(b);r.push(bar)}
+  return r;
+}
+function colHead0(c,name,n,spine){
   const h=el("h2");h.append(el("i",null,"sw"),el("span",name,"label"),el("span",String(n),"n"));
   if(spine)return [h];
   if(kindOf(c)==="backlog"&&n>1)h.append(el("span","by priority","hint"));
