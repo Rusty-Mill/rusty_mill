@@ -53,7 +53,7 @@ await page.waitForTimeout(300);
 check((await dialog.getByLabel("evidence link").inputValue()).endsWith("/pull/3"), "a link typed while the request ran is kept");
 check(sent.length === 1, "a double click sends one card_evidence request: " + sent.length);
 await page.unroute("**/api/card_evidence");
-await dialog.getByRole("button", { name: "Close" }).click();
+await dialog.getByRole("button", { name: "close card", exact: true }).click();
 check(await page.locator(".card", { hasText: "Evidence test" }).getByText("evidence 2").count() === 1, "the card face shows its evidence count");
 check(errors.length === 0, "no page errors: " + errors.join("; "));
 await browser.close();
