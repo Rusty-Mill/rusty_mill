@@ -611,24 +611,31 @@ fn a_plugins_block_comes_back_read_only_with_its_screen() {
 /// The SDK's own sample plugin (`rusty-mux-block-counter`), found beside the
 /// test binary's `deps` folder; built there first if `cargo test` did not.
 fn counter_binary() -> PathBuf {
-    let exe = std::env::current_exe().expect("test exe");
-    let dir = exe.parent().and_then(|d| d.parent()).expect("target dir");
-    let path = dir.join("rusty-mux-block-counter");
     // Always ask Cargo: it is a no-op when the sample is current, and a stale
-    // executable would pass this test against old SDK code.
-    let built = std::process::Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "-q",
-            "-p",
-            "rusty_mux_block",
-            "--bin",
-            "rusty-mux-block-counter",
-        ])
-        .status()
-        .expect("run cargo");
-    assert!(built.success() && path.exists(), "cannot build the sample");
-    path
+    // executable would pass this test against old SDK code. Its own report of
+    // where the executable went holds for any profile or target directory.
+    let mut cargo = std::process::Command::new(env!("CARGO"));
+    cargo.args([
+        "build",
+        "-q",
+        "--message-format=json-render-diagnostics",
+        "-p",
+        "rusty_mux_block",
+        "--bin",
+        "rusty-mux-block-counter",
+    ]);
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    let out = cargo.output().expect("run cargo");
+    assert!(out.status.success(), "cannot build the sample");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split("\"executable\":\"").nth(1))
+        .filter_map(|r| r.split('"').next())
+        .map(PathBuf::from)
+        .find(|p| p.ends_with("rusty-mux-block-counter"))
+        .expect("cargo did not report the sample's executable")
 }
 
 /// The whole path of C66 with the real SDK sample: the server lists its type,
