@@ -1706,12 +1706,14 @@ function githubListBox(err){
 function unassignedBox(){
   const un=(cfg.repo_list?.states||[]).filter(x=>x.state==="unassigned").map(x=>x.slug);
   if(!un.length)return null;
-  const d=el("details",null,"unassigned"),filter=field("input",{placeholder:"filter",size:24}),list=el("ul");
+  const d=el("details",null,"unassigned"),filter=field("input",{placeholder:"filter",size:24}),count=el("p",null,"note"),list=el("ul");
+  count.setAttribute("role","status");
   d.append(el("summary",un.length+" on GitHub, not in this board"));
   filter.setAttribute("aria-label","filter repositories on GitHub");
-  list.style.cssText="max-height:16em;overflow:auto;margin:.4em 0;padding-left:1.2em";
-  const show=()=>{const q=filter.value.trim().toLowerCase();list.replaceChildren(...un.filter(x=>x.toLowerCase().includes(q)).map(x=>el("li",x)))};
-  filter.oninput=show;show();d.append(filter,list);
+  list.style.cssText="max-height:16em;overflow:auto;overflow-wrap:anywhere;margin:.4em 0;padding-left:1.2em";
+  const show=()=>{const q=filter.value.trim().toLowerCase(),hit=un.filter(x=>x.toLowerCase().includes(q));
+    list.replaceChildren(...hit.map(x=>el("li",x)));count.textContent=q?hit.length+" of "+un.length+" match":""};
+  filter.oninput=show;show();d.append(filter,count,list);
   return d;
 }
 const REPO_FLAG={archived:"archived on GitHub",missing:"not on GitHub any more",renamed:s=>"renamed on GitHub to "+s.to};
