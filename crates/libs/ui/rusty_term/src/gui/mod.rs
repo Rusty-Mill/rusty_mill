@@ -53,6 +53,7 @@ mod prefix;
 mod render;
 mod ribbon;
 mod settings;
+mod settings_view;
 mod shape;
 pub mod source;
 mod strip;

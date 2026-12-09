@@ -1,0 +1,558 @@
+//! Painting the settings page (C61 T5b, gui-design D121-D125) into one
+//! pixmap under the strip, with the boxes a click can hit. It draws what
+//! [`Settings`] holds and decides nothing: keys, edits and persistence stay
+//! in `settings.rs`. Sizes are logical px times the DPI scale; colours are
+//! the chrome's (D34).
+
+use super::chrome::Chrome;
+use super::paint::{Pixmap, Rect};
+use super::settings::{Field, Settings, Widget};
+use super::text::{UiText, Weight};
+use super::widgets::{self, CONTROL_H, Look};
+
+const SIDEBAR_W: f32 = 200.0;
+const SIDEBAR_ITEM_H: f32 = 36.0;
+const TOP: f32 = 16.0;
+const CARD_X: f32 = 32.0;
+const CARD_W_MAX: f32 = 640.0;
+const TITLE_H: f32 = 40.0;
+pub(crate) const ROW_H: f32 = 64.0;
+const FOOT_H: f32 = 36.0;
+const WIDGET_W: f32 = 184.0;
+const SWATCH: f32 = 10.0;
+const TITLE_PX: f32 = 17.0;
+const LABEL_PX: f32 = 14.0;
+const SMALL_PX: f32 = 12.0;
+const RADIUS: f32 = 6.0;
+const BAR_W: f32 = 3.0;
+const DOT: f32 = 6.0;
+const SCROLLBAR_W: f32 = 4.0;
+
+/// What a point on the page lands on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Hit {
+    Category(usize),
+    Search,
+    /// A card, by list index.
+    Row(usize),
+    /// A card's value control: `back` on a stepper's left arrow.
+    Widget {
+        row: usize,
+        back: bool,
+    },
+}
+
+/// A painted page: its pixels and the boxes a click can hit.
+pub(crate) struct Painted {
+    pub pixmap: Pixmap,
+    categories: Vec<Rect>,
+    search: Rect,
+    rows: Vec<(Rect, usize)>,
+    widgets: Vec<(Rect, usize, f32)>,
+    /// How many cards fit under the title, for scrolling.
+    pub visible: usize,
+}
+
+impl Painted {
+    /// What is under `(x, y)`, in the page's own px.
+    pub(crate) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(i) = self.categories.iter().position(|r| r.contains(x, y)) {
+            return Some(Hit::Category(i));
+        }
+        if self.search.contains(x, y) {
+            return Some(Hit::Search);
+        }
+        if let Some(&(r, row, back_w)) = self.widgets.iter().find(|(r, ..)| r.contains(x, y)) {
+            return Some(Hit::Widget {
+                row,
+                back: x < r.x + back_w,
+            });
+        }
+        self.rows
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|&(_, i)| Hit::Row(i))
+    }
+}
+
+/// How many cards fit in a page `height` px tall at scale `s`.
+pub(crate) fn visible_rows(height: f32, s: f32) -> usize {
+    let room = height - (TOP + TITLE_H + FOOT_H) * s;
+    (room / (ROW_H * s)).floor().max(0.0) as usize
+}
+
+/// The key hints under the page and the save state at its right.
+fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
+    if st.editing.is_some() {
+        &[("Enter", "apply"), ("Esc", "keep old value")]
+    } else if st.is_setup() && st.on_last_step() {
+        &[
+            ("Enter", "finish"),
+            ("t", "test alert"),
+            ("Esc", "skip setup"),
+            ("Left/Right", "change"),
+        ]
+    } else if st.is_setup() {
+        &[
+            ("Enter", "next step"),
+            ("Esc", "skip setup"),
+            ("Left/Right", "change"),
+            ("Shift+Tab", "back"),
+        ]
+    } else if st.filter.is_some() {
+        &[
+            ("type", "to refine"),
+            ("Up/Down", "result"),
+            ("Esc", "back"),
+        ]
+    } else {
+        &[
+            ("Tab", "category"),
+            ("Up/Down", "row"),
+            ("Left/Right", "change"),
+            ("/", "search"),
+            ("Enter", "edit"),
+            ("Esc", "close & save"),
+        ]
+    }
+}
+
+/// Paints `st` into a `w` × `h` px page.
+pub(crate) fn paint(
+    st: &Settings,
+    (c, s): (&Chrome, f32),
+    font: &mut UiText,
+    (w, h): (usize, usize),
+) -> Painted {
+    let mut out = Pixmap::new(w, h, c.base);
+    let (wf, hf) = (w as f32, h as f32);
+    let setup = st.is_setup();
+    let filtering = st.filter.is_some();
+    let mut painted = Painted {
+        pixmap: Pixmap::new(1, 1, c.base),
+        categories: Vec::new(),
+        search: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        },
+        rows: Vec::new(),
+        widgets: Vec::new(),
+        visible: visible_rows(hf, s),
+    };
+    let foot_y = hf - FOOT_H * s;
+
+    // Sidebar: the active category on a raised band with the accent bar.
+    out.fill(
+        Rect {
+            x: SIDEBAR_W * s,
+            y: 0.0,
+            w: s,
+            h: foot_y,
+        },
+        0.0,
+        c.line,
+    );
+    for (i, (label, _)) in st.sections().iter().enumerate() {
+        let r = Rect {
+            x: 8.0 * s,
+            y: (TOP + i as f32 * SIDEBAR_ITEM_H) * s,
+            w: (SIDEBAR_W - 16.0) * s,
+            h: SIDEBAR_ITEM_H * s,
+        };
+        let active = i == st.cat && !filtering;
+        if active {
+            out.fill(r, RADIUS * s, c.raised);
+            out.fill(
+                Rect {
+                    x: r.x,
+                    y: r.y + 8.0 * s,
+                    w: BAR_W * s,
+                    h: r.h - 16.0 * s,
+                },
+                BAR_W * s / 2.0,
+                c.accent,
+            );
+        }
+        let label = if setup {
+            format!("{}  {label}", i + 1)
+        } else {
+            (*label).to_string()
+        };
+        let color = if active { c.text } else { c.muted };
+        let weight = if active {
+            Weight::Medium
+        } else {
+            Weight::Regular
+        };
+        let base = r.y + r.h / 2.0 + font.centre_drop(LABEL_PX * s);
+        let lw = out.text(
+            font,
+            &label,
+            weight,
+            LABEL_PX * s,
+            r.x + 16.0 * s,
+            base,
+            color,
+        );
+        if st.section_modified(i) {
+            let d = DOT * s;
+            out.fill(
+                Rect {
+                    x: r.x + 16.0 * s + lw + 8.0 * s,
+                    y: r.y + (r.h - d) / 2.0,
+                    w: d,
+                    h: d,
+                },
+                d / 2.0,
+                c.accent,
+            );
+        }
+        painted.categories.push(r);
+    }
+
+    // Title row and the search affordance.
+    let cx = (SIDEBAR_W + CARD_X) * s;
+    let cw = (wf - cx - CARD_X * s).min(CARD_W_MAX * s).max(0.0);
+    let title = if filtering {
+        match st.len() {
+            0 => "No settings match".to_string(),
+            1 => "1 result".to_string(),
+            n => format!("{n} results"),
+        }
+    } else if setup {
+        format!(
+            "Set up rusty_term: step {} of {}",
+            st.cat + 1,
+            st.sections().len()
+        )
+    } else {
+        st.sections()[st.cat].0.to_string()
+    };
+    let title_base = (TOP + TITLE_H / 2.0) * s + font.centre_drop(TITLE_PX * s);
+    out.text(
+        font,
+        &title,
+        Weight::Medium,
+        TITLE_PX * s,
+        cx,
+        title_base,
+        c.text,
+    );
+    if !setup {
+        let sw = 160.0 * s;
+        let r = Rect {
+            x: cx + cw - sw,
+            y: (TOP + 6.0) * s,
+            w: sw,
+            h: CONTROL_H * s,
+        };
+        out.fill(r, RADIUS * s, c.sunk);
+        out.border(r, RADIUS * s, s, if filtering { c.accent } else { c.line });
+        let (text, color) = match &st.filter {
+            Some(q) => (format!("/{q}_"), c.text),
+            None => ("/ search".to_string(), c.muted),
+        };
+        let fit = font.fit(&text, Weight::Regular, SMALL_PX * s, r.w - 20.0 * s);
+        let base = r.y + r.h / 2.0 + font.centre_drop(SMALL_PX * s);
+        out.text(
+            font,
+            &fit,
+            Weight::Regular,
+            SMALL_PX * s,
+            r.x + 10.0 * s,
+            base,
+            color,
+        );
+        painted.search = r;
+    }
+    out.fill(
+        Rect {
+            x: cx,
+            y: (TOP + TITLE_H) * s - s,
+            w: cw,
+            h: s,
+        },
+        0.0,
+        c.line,
+    );
+
+    // Cards.
+    let list = st.rows();
+    let scroll = st.scroll.min(list.len().saturating_sub(1));
+    let top = (TOP + TITLE_H) * s + 4.0 * s;
+    for (vi, row) in list.iter().enumerate().skip(scroll).take(painted.visible) {
+        let y = top + (vi - scroll) as f32 * ROW_H * s;
+        let r = Rect {
+            x: cx - 8.0 * s,
+            y,
+            w: cw + 16.0 * s,
+            h: (ROW_H - 4.0) * s,
+        };
+        let selected = vi == st.sel;
+        let hovered = st.hover == Some(vi) && !row.disabled;
+        if selected || hovered {
+            out.fill(r, RADIUS * s, c.raised);
+        }
+        if selected {
+            out.fill(
+                Rect {
+                    x: r.x,
+                    y: r.y + 10.0 * s,
+                    w: BAR_W * s,
+                    h: r.h - 20.0 * s,
+                },
+                BAR_W * s / 2.0,
+                c.accent,
+            );
+        }
+        let label_color = if row.disabled { c.muted } else { c.text };
+        let base = y + 22.0 * s;
+        let lw = out.text(
+            font,
+            row.label,
+            Weight::Medium,
+            LABEL_PX * s,
+            cx,
+            base,
+            label_color,
+        );
+        let mut after = cx + lw;
+        if row.modified {
+            let d = DOT * s;
+            out.fill(
+                Rect {
+                    x: after + 8.0 * s,
+                    y: base - 10.0 * s,
+                    w: d,
+                    h: d,
+                },
+                d / 2.0,
+                c.accent,
+            );
+            after += 8.0 * s + d;
+        }
+        if let Some(cat) = row.category {
+            out.text(
+                font,
+                &format!("\u{B7} {cat}"),
+                Weight::Regular,
+                SMALL_PX * s,
+                after + 10.0 * s,
+                base,
+                c.muted,
+            );
+        }
+        let room = cw - WIDGET_W * s - 16.0 * s;
+        let desc = font.fit(row.description, Weight::Regular, SMALL_PX * s, room);
+        out.text(
+            font,
+            &desc,
+            Weight::Regular,
+            SMALL_PX * s,
+            cx,
+            y + 42.0 * s,
+            c.muted,
+        );
+
+        // The value control, right-aligned.
+        let wr = Rect {
+            x: cx + cw - WIDGET_W * s,
+            y: y + 6.0 * s,
+            w: WIDGET_W * s,
+            h: CONTROL_H * s,
+        };
+        let look = Look {
+            hover: hovered || selected,
+            focus: false,
+            disabled: row.disabled,
+        };
+        let editing = selected && st.editing.is_some();
+        match &row.widget {
+            Widget::Toggle(on) => {
+                let t = widgets::switch(&mut out, wr, *on, look, (c, s));
+                painted.widgets.push((t, vi, 0.0));
+            }
+            Widget::Choice(v) | Widget::Number(v) => {
+                let shown = match (&st.editing, editing) {
+                    (Some(buf), true) => format!("{buf}_"),
+                    _ => v.clone(),
+                };
+                let (b, back) = widgets::stepper(&mut out, wr, &shown, look, (c, s), font);
+                painted.widgets.push((b, vi, back));
+            }
+        }
+        if row.next_launch && !editing {
+            let tag = "next launch";
+            let tw = font.width(tag, Weight::Regular, SMALL_PX * s);
+            out.text(
+                font,
+                tag,
+                Weight::Regular,
+                SMALL_PX * s,
+                wr.x - tw - 12.0 * s,
+                base + 8.0 * s - s,
+                c.muted,
+            );
+        }
+        // The theme row previews its palette under the control.
+        if row.field == Field::Theme
+            && let Some(t) = st.theme_value()
+        {
+            let sw = SWATCH * s;
+            let x0 = wr.x + wr.w - 16.0 * (sw + 2.0 * s);
+            for (k, color) in t.palette16.iter().enumerate() {
+                let sq = Rect {
+                    x: x0 + k as f32 * (sw + 2.0 * s),
+                    y: wr.y + wr.h + 6.0 * s,
+                    w: sw,
+                    h: sw,
+                };
+                out.fill(sq, 2.0 * s, *color);
+            }
+        }
+        painted.rows.push((r, vi));
+    }
+
+    // Scrollbar when the list continues past the window.
+    let (n, vis) = (list.len(), painted.visible);
+    if n > vis && vis > 0 {
+        let track = Rect {
+            x: cx + cw + 20.0 * s,
+            y: top,
+            w: SCROLLBAR_W * s,
+            h: vis as f32 * ROW_H * s - 4.0 * s,
+        };
+        out.fill(track, SCROLLBAR_W * s / 2.0, c.line);
+        let thumb_h = (track.h * vis as f32 / n as f32).max(16.0 * s);
+        let denom = (n - vis).max(1) as f32;
+        let thumb_y = track.y + (track.h - thumb_h) * scroll as f32 / denom;
+        out.fill(
+            Rect {
+                y: thumb_y,
+                h: thumb_h,
+                ..track
+            },
+            SCROLLBAR_W * s / 2.0,
+            c.muted,
+        );
+    }
+
+    // Footer: key hints at the left, the save state at the right.
+    out.fill(
+        Rect {
+            x: 0.0,
+            y: foot_y,
+            w: wf,
+            h: s,
+        },
+        0.0,
+        c.line,
+    );
+    let fbase = foot_y + FOOT_H * s / 2.0 + font.centre_drop(SMALL_PX * s);
+    let status = if setup {
+        "saves when you finish"
+    } else if st.dirty() {
+        "modified - saves on close"
+    } else {
+        "saved"
+    };
+    let sw = font.width(status, Weight::Regular, SMALL_PX * s);
+    let limit = wf - sw - 48.0 * s;
+    let mut x = 16.0 * s;
+    for (key, verb) in hints(st) {
+        let kw = font.width(key, Weight::Medium, SMALL_PX * s);
+        let vw = font.width(verb, Weight::Regular, SMALL_PX * s);
+        if x + kw + vw + 20.0 * s > limit {
+            break; // drop trailing hints rather than clip mid-word
+        }
+        out.text(font, key, Weight::Medium, SMALL_PX * s, x, fbase, c.text);
+        out.text(
+            font,
+            verb,
+            Weight::Regular,
+            SMALL_PX * s,
+            x + kw + 6.0 * s,
+            fbase,
+            c.muted,
+        );
+        x += kw + vw + 24.0 * s;
+    }
+    let scolor = if st.dirty() && !setup {
+        c.text
+    } else {
+        c.muted
+    };
+    out.text(
+        font,
+        status,
+        Weight::Regular,
+        SMALL_PX * s,
+        wf - sw - 16.0 * s,
+        fbase,
+        scolor,
+    );
+
+    painted.pixmap = out;
+    painted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::core::Theme;
+
+    fn settings() -> Settings {
+        Settings::new(&Config::default(), &Theme::default(), 18.0, &[], true)
+    }
+
+    fn page() -> (Painted, f32) {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        (paint(&settings(), (&c, 1.0), &mut font, (900, 600)), 1.0)
+    }
+
+    #[test]
+    fn visible_rows_follow_the_height_and_never_underflow() {
+        assert_eq!(visible_rows(600.0, 1.0), 7);
+        assert_eq!(visible_rows(10.0, 1.0), 0);
+        assert_eq!(visible_rows(1200.0, 2.0), 7, "scale cancels out");
+    }
+
+    #[test]
+    fn the_page_maps_sidebar_search_cards_and_dead_space() {
+        let (p, _) = page();
+        assert_eq!(p.hit(20.0, 30.0), Some(Hit::Category(0)));
+        assert_eq!(p.hit(20.0, 70.0), Some(Hit::Category(1)));
+        assert_eq!(p.hit(20.0, 300.0), None, "below the last category");
+        let s = p.search;
+        assert_eq!(p.hit(s.x + 5.0, s.y + 5.0), Some(Hit::Search));
+        let (r, i) = p.rows[1];
+        assert_eq!(p.hit(r.x + 5.0, r.y + 5.0), Some(Hit::Row(i)));
+    }
+
+    #[test]
+    fn a_stepper_hits_back_on_its_left_arrow_and_forward_elsewhere() {
+        let (p, _) = page();
+        let (r, row, back_w) = p.widgets[0];
+        assert_eq!(
+            p.hit(r.x + 2.0, r.y + 4.0),
+            Some(Hit::Widget { row, back: true })
+        );
+        assert_eq!(
+            p.hit(r.x + back_w + 10.0, r.y + 4.0),
+            Some(Hit::Widget { row, back: false })
+        );
+    }
+
+    #[test]
+    fn the_active_category_is_marked_with_the_accent() {
+        let c = Chrome::from_theme(&Theme::default());
+        let (p, _) = page();
+        let r = p.categories[0];
+        let at = (r.y as usize + 12) * 900 + r.x as usize + 1;
+        assert_eq!(p.pixmap.pixels()[at], c.accent);
+    }
+}
