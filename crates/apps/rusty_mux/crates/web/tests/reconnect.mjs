@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 const WELCOME = Buffer.from("0000002981148080300b1002020202020202020202020202020202491003030303030303030303030303030303", "hex");
-const CLIENT = Buffer.alloc(16, 2), TOKEN = Buffer.alloc(16, 3);
+const CLIENT = Buffer.alloc(16, 2), tokenOf = (n) => Buffer.alloc(16, 3 + n); // socket n is given token 3+n
 
 const here = new URL("../", import.meta.url);
 const wasm = new URL("../../../../../../target/wasm32-unknown-unknown/release/rusty_mux_web.wasm", import.meta.url);
@@ -28,13 +28,15 @@ const browser = await chromium.launch();
 const page = await browser.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
+const welcome = (n) => Buffer.concat([WELCOME.subarray(0, WELCOME.length - 16), tokenOf(n)]);
 const sockets = []; // each: { ws, sent: [Buffer] }
 await page.routeWebSocket(/.*/, (ws) => {
   const s = { ws, sent: [] };
   sockets.push(s);
   ws.onMessage((m) => {
     s.sent.push(Buffer.from(m));
-    if (s.sent.length === 2) ws.send(WELCOME); // token, then Hello: answer it
+    // Token, then Hello: answer it, with a token of its own as a real server rotates it.
+    if (s.sent.length === 2) ws.send(welcome(sockets.indexOf(s)));
   });
 });
 await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -62,22 +64,36 @@ sockets[0].ws.close();
 await waitFor(() => sockets.length === 2 && sockets[1].sent.length >= 2);
 assert.equal(sockets[1].sent[0].toString("hex"), "ab".repeat(32), "the token goes first again");
 const hello = sockets[1].sent[1];
-assert.equal(hello.includes(CLIENT) && hello.includes(TOKEN), true, "the Hello names the client and its token: " + hello.toString("hex"));
+assert.equal(hello.includes(CLIENT) && hello.includes(tokenOf(0)), true, "the Hello names the client and its token: " + hello.toString("hex"));
 assert.match(await status(), /Reconnected|attaching/);
 await waitFor(() => sockets[1].sent.length === 3, "Attach after the second Welcome");
 
-// Dropped again: it resumes with the token the second Welcome gave.
+// Dropped again: it resumes with the token the second Welcome gave, not the first.
 sockets[1].ws.close();
-await waitFor(() => sockets.length === 3);
+await waitFor(() => sockets.length === 3 && sockets[2].sent.length >= 2);
+const third = sockets[2].sent[1];
+assert.equal(third.includes(CLIENT) && third.includes(tokenOf(1)), true, "the third Hello carries the rotated token: " + third.toString("hex"));
+assert.equal(third.includes(tokenOf(0)), false, "and not the first one");
+await waitFor(() => sockets[2].sent.length === 3, "Attach after the third Welcome");
 
-// Connecting somewhere else ends the retrying: no third reconnect follows.
+// Connecting somewhere else while a retry is pending cancels it: the new
+// destination gets a fresh Hello and the old one is never dialled again.
+sockets[2].ws.close();
+await until("Reconnecting"); // the timer is pending now
 await page.fill("#url", "wss://127.0.0.1:2");
 await page.click("form button:first-of-type");
-await waitFor(() => sockets.length === 4);
-assert.equal(sockets[3].sent[0]?.length ?? 32, 32);
+await waitFor(() => sockets.length === 4 && sockets[3].sent.length >= 2);
+assert.equal(sockets[3].ws.url(), "wss://127.0.0.1:2/");
+assert.equal(sockets[3].sent[1].includes(CLIENT), false, "a fresh Hello, without the old client's credentials");
+await new Promise((r) => setTimeout(r, 2500)); // longer than the retry delay
+assert.equal(sockets.length, 4, "the cancelled retry never fires");
+assert.equal(sockets.slice(3).every((x) => x.ws.url() === "wss://127.0.0.1:2/"), true);
+
+// The new connection reconnects on its own account, with its own token.
 sockets[3].ws.close();
-await waitFor(() => sockets.length === 5);
-await until("Reconnect");
+await waitFor(() => sockets.length === 5 && sockets[4].sent.length >= 2);
+assert.equal(sockets[4].ws.url(), "wss://127.0.0.1:2/");
+assert.equal(sockets[4].sent[1].includes(tokenOf(3)), true, "resumes with the new connection's token");
 
 assert.deepEqual(errors, []);
 await browser.close();
