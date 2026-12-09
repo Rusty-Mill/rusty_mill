@@ -5,4 +5,4 @@ changelog: Mill Board reclaims the longest-unused registered-agent slot (unused 
 ## 2026-12-08 - Mill Board: full connector reclaims an idle agent slot
 
 - **Changed:** at the 64-agent cap, `agent_register` now forgets the connector's longest-unused agent if it has had no write for more than 7 days, instead of refusing. Writes already refresh an agent's last use. Card #1752.
-- **Known limitations:** reads carry no agent key, so a read-only agent looks idle and can lose its slot after a week and must register again. If the file write fails, the reclaim fails closed like a revoke (the next revoke-stale run writes it). Claims of a reclaimed agent stay until the next revoke-stale preview offers them.
+- **Known limitations:** reads carry no agent key, so a read-only agent looks idle and can lose its slot after a week and must register again. A failed registration (file write, id collision) changes nothing: the candidate registry is written first and replaces the live one only on success. Claims of a reclaimed agent stay until the next revoke-stale preview offers them.
