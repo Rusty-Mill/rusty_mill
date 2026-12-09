@@ -56,6 +56,33 @@ in [docs/projects/millwright/DECISIONS.md](docs/projects/millwright/DECISIONS.md
 - A deliberate experiment is allowed when it is labelled `experiment`. It ends with a
   harvest: a one-page conclusion in remind-me.
 
+## Decisions and questions: log first, cite the number
+
+Card #1713 (Nano, voice, 2026-12-07; remind-me D205, D206). remind-me's global log is the
+one home of decisions, open questions and their reasons. The board holds card status; the
+repo holds code and docs.
+
+- **Log first.** `remind_me_add` with `memory_type: decision` and `metadata.decision_ref:
+  "next"`, or `memory_type: question` and `metadata.question_ref: "next"`. Set `project`,
+  `metadata.tag` (`stated`, `default` or `agreed`), `metadata.source` (where it was said) and
+  `metadata.rationale`; a question also needs `metadata.blocking`. A decision that answers a
+  question lists it in `metadata.answers`. Never pick a number yourself.
+- **Then cite.** Cards, PRs, commits, docs and prompts cite the returned number (`D1004`,
+  `Q1012`) and do not restate the text. A legacy number below 1001 goes with its project
+  (`rusty_term D44`). Where the reader may lack remind-me, add the memory id:
+  `D1004 (mem_…)`.
+- **No hand-written logs.** Never edit a generated DECISIONS.md or QUESTIONS.md (its header
+  says so): change the log and regenerate. Never start a new DECISIONS.md, QUESTIONS.md or
+  OPEN_QUESTIONS.md, for a new project either. The generated packs are listed in
+  `docs/projects/packs.tsv` (so far Wheelhouse only; CI checks each file's seal). Every other
+  pack is not yet switched (card #1712): its file stays only as an index whose new rows cite
+  the global number, and its expert writes those rows. A pack joins the list only through its
+  own switch PR.
+- **remind-me unavailable, or the write refused** (an unregistered project, say): no markdown
+  fallback, no hand number. Post it on the card as a `decision` or `question` comment
+  starting `UNLOGGED:` with its source, and say so in your reply. The next session with
+  remind-me logs it and comments the number on the card.
+
 ## Cards: finality and citing (card #1766, Nano 2026-12-09)
 
 One owner per fact; everywhere else a pointer, never a copy. GitHub owns PR state, remind-me owns
