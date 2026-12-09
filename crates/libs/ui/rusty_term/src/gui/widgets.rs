@@ -134,15 +134,15 @@ pub(crate) fn select(
     r
 }
 
-/// A stepped value (`‹ value ›`): a click on the left arrow's third goes
-/// back, anywhere else forward. Returns the box and the back zone's width.
+/// The frame of a stepped value (`‹ value ›`): a raised box with its two
+/// arrows; the caller draws the value between them. Returns the box and the
+/// width of the back zone (the left arrow's end): a click left of it goes
+/// back, anywhere else forward.
 pub(crate) fn stepper(
     out: &mut Pixmap,
     r: Rect,
-    value: &str,
     look: Look,
     (c, s): (&Chrome, f32),
-    font: &mut UiText,
 ) -> (Rect, f32) {
     let fill = if look.hover && !look.disabled {
         c.hover
@@ -165,18 +165,6 @@ pub(crate) fn stepper(
             c.muted,
         );
     }
-    let room = r.w - 2.0 * arrow;
-    let text = font.fit(value, Weight::Regular, LABEL_PX * s, room);
-    let w = font.width(&text, Weight::Regular, LABEL_PX * s);
-    out.text(
-        font,
-        &text,
-        Weight::Regular,
-        LABEL_PX * s,
-        r.x + (r.w - w) / 2.0,
-        baseline(r, font, s),
-        c.text,
-    );
     finish(out, r, look, (c, s));
     (r, arrow)
 }

@@ -5,7 +5,8 @@
 //! the chrome's (D34).
 
 use super::chrome::Chrome;
-use super::paint::{Pixmap, Rect};
+use super::font::{GlyphSource, Style};
+use super::paint::{Pixmap, Rect, mix};
 use super::settings::{Field, Settings, Widget};
 use super::text::{UiText, Weight};
 use super::widgets::{self, CONTROL_H, Look};
@@ -140,11 +141,87 @@ fn cursor_preview(out: &mut Pixmap, name: &str, b: Rect, arrow: f32, (c, s): (&C
     out.fill(shape, 0.0, c.text);
 }
 
+/// `text` centred in `[x, x + room)`, cut with `…` to fit. A character the
+/// interface font lacks is drawn from `fallback` (the terminal's fonts), so
+/// a theme named outside the embedded coverage stays readable.
+fn value_text(
+    out: &mut Pixmap,
+    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
+    text: &str,
+    (px, x, room, base): (f32, f32, f32, f32),
+    color: u32,
+) {
+    let cell = fallback.cell_size().0 as f32;
+    let advance = |font: &UiText, c: char| {
+        if font.covers(c) {
+            font.width(c.encode_utf8(&mut [0; 4]), Weight::Regular, px)
+        } else {
+            cell
+        }
+    };
+    let ellipsis = advance(font, '\u{2026}');
+    let mut shown: Vec<char> = text.chars().collect();
+    let mut width: f32 = shown.iter().map(|&c| advance(font, c)).sum();
+    if width > room {
+        let mut used = ellipsis;
+        let keep = shown
+            .iter()
+            .take_while(|&&c| {
+                used += advance(font, c);
+                used <= room
+            })
+            .count();
+        shown.truncate(keep);
+        shown.push('\u{2026}');
+        width = shown.iter().map(|&c| advance(font, c)).sum();
+    }
+    let mut pen = x + ((room - width) / 2.0).max(0.0);
+    let mut run = String::new();
+    let mut run_x = pen;
+    for c in shown {
+        if font.covers(c) {
+            if run.is_empty() {
+                run_x = pen;
+            }
+            run.push(c);
+            pen += advance(font, c);
+            continue;
+        }
+        if !run.is_empty() {
+            out.text(font, &run, Weight::Regular, px, run_x, base, color);
+            run.clear();
+        }
+        let g = fallback.glyph(c, Style::new(false, false));
+        let at = (pen as i32 + g.left, base as i32 + g.top);
+        blit(out, &g.coverage, (g.width, g.height), at, color);
+        pen += cell;
+    }
+    if !run.is_empty() {
+        out.text(font, &run, Weight::Regular, px, run_x, base, color);
+    }
+}
+
+/// Blend an 8-bit coverage bitmap at `(x, y)`.
+fn blit(out: &mut Pixmap, coverage: &[u8], (w, h): (usize, usize), (x, y): (i32, i32), color: u32) {
+    let (ow, oh) = (out.width, out.height);
+    let pixels = out.pixels_mut();
+    for gy in 0..h {
+        for gx in 0..w {
+            let (tx, ty) = (x + gx as i32, y + gy as i32);
+            if tx < 0 || ty < 0 || tx as usize >= ow || ty as usize >= oh {
+                continue;
+            }
+            let i = ty as usize * ow + tx as usize;
+            pixels[i] = mix(pixels[i], color, f32::from(coverage[gy * w + gx]) / 255.0);
+        }
+    }
+}
+
 /// Paints `st` into a `w` × `h` px page.
 pub(crate) fn paint(
     st: &Settings,
     (c, s): (&Chrome, f32),
-    font: &mut UiText,
+    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
     (w, h): (usize, usize),
 ) -> Painted {
     let mut out = Pixmap::new(w, h, c.base);
@@ -166,10 +243,14 @@ pub(crate) fn paint(
     };
     let foot_y = hf - FOOT_H * s;
 
+    // A narrow window shrinks the sidebar and the card margins so no
+    // control reaches over the sidebar.
+    let side = (SIDEBAR_W * s).min(wf * 0.3);
+    let margin = if wf < 600.0 * s { 16.0 * s } else { CARD_X * s };
     // Sidebar: the active category on a raised band with the accent bar.
     out.fill(
         Rect {
-            x: SIDEBAR_W * s,
+            x: side,
             y: 0.0,
             w: s,
             h: foot_y,
@@ -181,7 +262,7 @@ pub(crate) fn paint(
         let r = Rect {
             x: 8.0 * s,
             y: (TOP + i as f32 * SIDEBAR_ITEM_H) * s,
-            w: (SIDEBAR_W - 16.0) * s,
+            w: side - 16.0 * s,
             h: SIDEBAR_ITEM_H * s,
         };
         let active = i == st.cat && !filtering;
@@ -236,8 +317,9 @@ pub(crate) fn paint(
     }
 
     // Title row and the search affordance.
-    let cx = (SIDEBAR_W + CARD_X) * s;
-    let cw = (wf - cx - CARD_X * s).min(CARD_W_MAX * s).max(0.0);
+    let cx = side + margin;
+    let cw = (wf - cx - margin).min(CARD_W_MAX * s).max(0.0);
+    let widget_w = (WIDGET_W * s).min(cw * 0.5);
     let title = if filtering {
         match st.len() {
             0 => "No settings match".to_string(),
@@ -264,7 +346,7 @@ pub(crate) fn paint(
         c.text,
     );
     if !setup {
-        let sw = 160.0 * s;
+        let sw = (160.0 * s).min(cw * 0.6);
         let r = Rect {
             x: cx + cw - sw,
             y: (TOP + 6.0) * s,
@@ -367,7 +449,7 @@ pub(crate) fn paint(
                 c.muted,
             );
         }
-        let room = cw - WIDGET_W * s - 16.0 * s;
+        let room = cw - widget_w - 16.0 * s;
         let desc = font.fit(row.description, Weight::Regular, SMALL_PX * s, room);
         out.text(
             font,
@@ -381,9 +463,9 @@ pub(crate) fn paint(
 
         // The value control, right-aligned.
         let wr = Rect {
-            x: cx + cw - WIDGET_W * s,
+            x: cx + cw - widget_w,
             y: y + 6.0 * s,
-            w: WIDGET_W * s,
+            w: widget_w,
             h: CONTROL_H * s,
         };
         let look = Look {
@@ -407,12 +489,22 @@ pub(crate) fn paint(
                 };
                 let shown = match (&st.editing, editing) {
                     (Some(buf), true) => format!("{buf}_"),
-                    _ => font.covered(name),
+                    _ => name.to_string(),
                 };
-                let (b, back) = widgets::stepper(&mut out, wr, &shown, look, (c, s), font);
+                let (b, back) = widgets::stepper(&mut out, wr, look, (c, s));
                 if row.field == Field::Cursor {
                     cursor_preview(&mut out, name, b, back, (c, s));
                 }
+                let room = b.w - 2.0 * back;
+                let base = b.y + b.h / 2.0 + font.centre_drop(LABEL_PX * s);
+                let color = if look.disabled { c.muted } else { c.text };
+                value_text(
+                    &mut out,
+                    (&mut *font, &mut *fallback),
+                    &shown,
+                    (LABEL_PX * s, b.x + back, room, base),
+                    color,
+                );
                 painted.widgets.push((b, vi, back));
             }
         }
@@ -536,15 +628,49 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::core::Theme;
+    use crate::gui::font::Glyph;
+    use std::rc::Rc;
+
+    /// A fallback whose every glyph is a solid 6 × 10 block in 8 × 16 cells.
+    struct Solid;
+
+    impl GlyphSource for Solid {
+        fn cell_size(&self) -> (usize, usize) {
+            (8, 16)
+        }
+        fn baseline(&self) -> i32 {
+            12
+        }
+        fn glyph(&mut self, _: char, _: Style) -> Rc<Glyph> {
+            Rc::new(Glyph {
+                width: 6,
+                height: 10,
+                left: 1,
+                top: -10,
+                coverage: vec![255; 60],
+                color: None,
+            })
+        }
+    }
 
     fn settings() -> Settings {
         Settings::new(&Config::default(), &Theme::default(), 18.0, &[], true)
     }
 
-    fn page() -> (Painted, f32) {
+    /// The page at `logical` px wide and 600 high, scaled by `s`.
+    fn page_at(logical: usize, s: f32) -> Painted {
         let c = Chrome::from_theme(&Theme::default());
         let mut font = UiText::embedded().expect("embedded font");
-        (paint(&settings(), (&c, 1.0), &mut font, (900, 600)), 1.0)
+        let size = ((logical as f32 * s) as usize, (600.0 * s) as usize);
+        paint(&settings(), (&c, s), (&mut font, &mut Solid), size)
+    }
+
+    fn page() -> (Painted, f32) {
+        (page_at(900, 1.0), 1.0)
+    }
+
+    fn overlap(a: Rect, b: Rect) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
     }
 
     #[test]
@@ -590,15 +716,76 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_row_draws_its_shape_and_names_outside_the_font_never_show_boxes() {
+    fn narrow_windows_keep_controls_off_the_sidebar_at_1x_and_2x() {
+        for s in [1.0, 2.0] {
+            for logical in [360, 420, 600, 900] {
+                let p = page_at(logical, s);
+                let controls: Vec<Rect> = std::iter::once(p.search)
+                    .chain(p.widgets.iter().map(|w| w.0))
+                    .collect();
+                for ctl in &controls {
+                    for cat in &p.categories {
+                        assert!(!overlap(*ctl, *cat), "{logical}@{s}: {ctl:?} over {cat:?}");
+                    }
+                    assert!(ctl.x >= 0.0 && ctl.x + ctl.w <= p.pixmap.width as f32);
+                }
+                // Search, the first stepper's back arrow and the next
+                // category each land on themselves.
+                let c = p.search;
+                assert_eq!(p.hit(c.x + c.w / 2.0, c.y + c.h / 2.0), Some(Hit::Search));
+                let (r, row, _) = p.widgets[0];
+                assert_eq!(
+                    p.hit(r.x + 2.0 * s, r.y + r.h / 2.0),
+                    Some(Hit::Widget { row, back: true }),
+                    "{logical}@{s}"
+                );
+                let cat = p.categories[1];
+                assert_eq!(
+                    p.hit(cat.x + cat.w / 2.0, cat.y + cat.h / 2.0),
+                    Some(Hit::Category(1))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_outside_the_font_is_drawn_from_the_fallback() {
         let c = Chrome::from_theme(&Theme::default());
-        let font = UiText::embedded().expect("embedded font");
-        assert_eq!(font.covered("nord"), "nord");
-        assert_eq!(
-            font.covered("\u{65e5}x"),
-            "?x",
-            "uncovered characters become ?"
+        let mut font = UiText::embedded().expect("embedded font");
+        assert!(font.covers('x') && !font.covers('\u{65e5}'));
+        let mut out = Pixmap::new(120, 30, c.base);
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid),
+            "\u{65e5}",
+            (13.0, 10.0, 100.0, 20.0),
+            0xFF0000,
         );
+        let hits = out.pixels().iter().filter(|&&p| p == 0xFF0000).count();
+        assert_eq!(hits, 60, "the fallback's 6 x 10 block is painted");
+    }
+
+    #[test]
+    fn long_values_are_cut_to_the_room() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut out = Pixmap::new(120, 30, c.base);
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid),
+            &"w".repeat(40),
+            (13.0, 10.0, 50.0, 20.0),
+            0xFF0000,
+        );
+        let right = (0..30)
+            .flat_map(|y| (62..120).map(move |x| (x, y)))
+            .any(|(x, y)| out.pixels()[y * 120 + x] != c.base);
+        assert!(!right, "nothing past the room");
+    }
+
+    #[test]
+    fn the_cursor_row_draws_its_shape() {
+        let c = Chrome::from_theme(&Theme::default());
         let mut out = Pixmap::new(100, 40, c.base);
         let b = Rect {
             x: 10.0,
@@ -607,10 +794,6 @@ mod tests {
             h: 28.0,
         };
         cursor_preview(&mut out, "bar", b, 26.0, (&c, 1.0));
-        assert_eq!(
-            out.pixels()[20 * 100 + 10 + 26 + 4],
-            c.text,
-            "the bar is drawn"
-        );
+        assert_eq!(out.pixels()[20 * 100 + 10 + 26 + 4], c.text);
     }
 }

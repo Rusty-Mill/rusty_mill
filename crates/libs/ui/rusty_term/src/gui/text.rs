@@ -77,19 +77,9 @@ impl UiText {
         })
     }
 
-    /// `s` with each character the interface font lacks shown as `?`, so a
-    /// name outside its coverage never prints as missing-glyph boxes.
-    pub fn covered(&self, s: &str) -> String {
-        let face = &self.regular;
-        s.chars()
-            .map(|c| {
-                if face.glyph_index(c).is_some() {
-                    c
-                } else {
-                    '?'
-                }
-            })
-            .collect()
+    /// Whether the interface font has a glyph for `c`.
+    pub fn covers(&self, c: char) -> bool {
+        self.regular.glyph_index(c).is_some()
     }
 
     /// Width of `s` in px.

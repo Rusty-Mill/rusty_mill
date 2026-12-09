@@ -147,7 +147,7 @@ impl Pixmap {
     }
 
     /// Its pixels to change; the fingerprint is taken again after.
-    fn pixels_mut(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u32] {
         *self.print.get_mut() = None;
         &mut self.pixels
     }

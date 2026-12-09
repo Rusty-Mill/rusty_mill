@@ -4084,7 +4084,7 @@ impl WindowState<'_> {
         self.settings_page = Some(settings_view::paint(
             s,
             (tokens, self.scale_factor as f32),
-            &mut self.settings_font,
+            (&mut self.settings_font, &mut self.ui_font),
             (w, h),
         ));
     }
