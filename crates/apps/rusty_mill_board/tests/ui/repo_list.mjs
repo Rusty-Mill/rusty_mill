@@ -59,6 +59,7 @@ check(!(await dialog.locator("details.unassigned li").first().isVisible()), "and
 await dialog.locator("details.unassigned summary").click();
 await dialog.locator("details.unassigned input").fill("zzz");
 check((await dialog.locator("details.unassigned li").count()) === 0, "the filter narrows the names");
+check((await dialog.locator("details.unassigned p").innerText()) === "0 of 1 match", "and says how many match");
 await dialog.locator("details.unassigned input").fill("FRESH");
 check((await dialog.locator("details.unassigned li").innerText()) === "rusty-mill/fresh", "and finds one, ignoring case");
 check((await dialog.getByText("archived on GitHub").count()) === 1, "an archived repository is flagged");
