@@ -361,7 +361,7 @@ impl Config {
 # letter_spacing = 0       # -2..8 device px added to each cell's width
 # launch_mode = "maximized" # or "fullscreen"
 # opacity = 0.9            # 0.0-1.0; GPU renderer (--features gui-gpu) only
-# blur = true              # blur behind a translucent window (macOS, KDE Wayland)
+# blur = true              # blur behind a translucent window (macOS; KDE Wayland via config only)
 # padding = 8               # pixels of inner margin around the terminal (0 = flush)
 # status_bar = false        # hide the bottom status ribbon (default on)
 # reduce_motion = "on"      # "system" (default, follow the OS), "on" or "off"

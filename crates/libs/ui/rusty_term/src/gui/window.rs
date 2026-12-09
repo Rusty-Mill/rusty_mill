@@ -10512,20 +10512,16 @@ mod tests {
     }
 }
 
-/// Whether the OS can blur behind a window: macOS, or a KDE Wayland session
-/// (the only compositor family winit's blur request reaches).
+/// Whether the OS can blur behind a window. Only macOS is known to: winit
+/// cannot report whether a Wayland compositor exposes the KDE blur protocol,
+/// and session variables don't name the real backend (an X11 window inside a
+/// Wayland session sees them too), so Linux fails closed.
 fn blur_supported() -> bool {
-    let var = |k| std::env::var(k).ok();
-    blur_supported_on(
-        cfg!(target_os = "macos"),
-        cfg!(target_os = "linux"),
-        var("WAYLAND_DISPLAY").is_some(),
-        var("XDG_CURRENT_DESKTOP").as_deref(),
-    )
+    blur_supported_on(std::env::consts::OS)
 }
 
-fn blur_supported_on(macos: bool, linux: bool, wayland: bool, desktop: Option<&str>) -> bool {
-    macos || (linux && wayland && desktop.is_some_and(|d| d.to_ascii_uppercase().contains("KDE")))
+fn blur_supported_on(os: &str) -> bool {
+    os == "macos"
 }
 
 #[cfg(test)]
@@ -10533,15 +10529,12 @@ mod blur_tests {
     use super::blur_supported_on;
 
     #[test]
-    fn only_macos_and_kde_wayland_blur() {
-        assert!(blur_supported_on(true, false, false, None));
-        assert!(blur_supported_on(false, true, true, Some("KDE")));
-        assert!(
-            !blur_supported_on(false, true, true, Some("GNOME")),
-            "other Wayland"
-        );
-        assert!(!blur_supported_on(false, true, true, None));
-        assert!(!blur_supported_on(false, true, false, Some("KDE")), "X11");
-        assert!(!blur_supported_on(false, false, false, None), "Windows");
+    fn only_macos_is_known_to_blur() {
+        assert!(blur_supported_on("macos"));
+        // KDE Wayland session variables with an X11 backend, or a Wayland
+        // compositor without the blur protocol, can't be told apart from
+        // working KDE Wayland here, so Linux stays disabled.
+        assert!(!blur_supported_on("linux"));
+        assert!(!blur_supported_on("windows"));
     }
 }

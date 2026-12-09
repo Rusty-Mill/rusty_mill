@@ -897,7 +897,7 @@ impl Settings {
                 Some("Requires the GPU renderer (launch with --gpu)")
             }
             Field::Blur if !self.blur_supported => {
-                Some("Needs system blur support (macOS, KDE Wayland)")
+                Some("Needs system blur support (macOS only for now)")
             }
             Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
                 Some("No usable theme files to pair")
