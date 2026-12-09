@@ -205,7 +205,19 @@ pub(crate) fn slider(
         h: inner,
     };
     out.fill(thumb, inner / 2.0, c.text);
-    finish(out, thumb, look, (c, s));
+    // The ring marks the thumb, but a disabled slider dims whole.
+    finish(
+        out,
+        thumb,
+        Look {
+            disabled: false,
+            ..look
+        },
+        (c, s),
+    );
+    if look.disabled {
+        out.fade(r, c.base, DISABLED);
+    }
     track
 }
 
@@ -413,6 +425,27 @@ mod tests {
         let probe = (t.y as usize + 2) * 300 + t.x as usize + 8;
         assert_eq!(on.pixels()[probe], c.accent);
         assert_eq!(off.pixels()[probe], c.line);
+    }
+
+    #[test]
+    fn a_disabled_slider_dims_its_track_too() {
+        let c = chrome();
+        let (mut on, mut off) = (page(&c), page(&c));
+        let r = box_at(10.0, 200.0);
+        let t = slider(&mut on, r, 0.5, Look::default(), (&c, 1.0));
+        slider(
+            &mut off,
+            r,
+            0.5,
+            Look {
+                disabled: true,
+                ..Look::default()
+            },
+            (&c, 1.0),
+        );
+        let probe = (t.y as usize + 1) * 300 + t.x as usize + 5;
+        assert_eq!(on.pixels()[probe], c.accent);
+        assert_ne!(off.pixels()[probe], c.accent, "the fill is dimmed");
     }
 
     #[test]
