@@ -56,6 +56,20 @@ in [docs/projects/millwright/DECISIONS.md](docs/projects/millwright/DECISIONS.md
 - A deliberate experiment is allowed when it is labelled `experiment`. It ends with a
   harvest: a one-page conclusion in remind-me.
 
+## Cards: finality and citing (card #1766, Nano 2026-12-09)
+
+One owner per fact; everywhere else a pointer, never a copy. GitHub owns PR state, remind-me owns
+decisions and questions, the board owns column and claim, a document's home owns its latest version.
+
+- A merged PR is **evidence** on its card (`card_evidence`), not authority to close it. A card ends
+  only on an eligible standalone `Closes card #N` marker in a merged PR (ADR-0008 merge watch) or a
+  separately authorized manual close. An intermediate PR of a multi-PR card never closes it.
+- An agent that finds an open card whose work is fully merged moves it to Done with the PR as
+  evidence if its role allows; otherwise it comments and lists it for a person.
+- Cite by number or link (`D1006`, `card #1716`, a PR URL, a repo path); never paste a decision's
+  text into a card or a document. A document names its one home: a repo path on `main`, else an
+  artifact or Doc id. `/mnt/project-files` is scratch, not a home.
+
 ## Board identity: be a unique agent
 
 A connector sign-in (claude.ai, every cloud session as `claude-cloud`) says what is connecting,
