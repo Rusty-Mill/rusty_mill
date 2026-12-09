@@ -339,8 +339,14 @@ dialog h2{margin:0;font-size:18px}
   header.top{padding:8px 10px}.quick{margin-left:0;width:100%}.top #title{flex:1;width:auto}
   main.board{flex-direction:column}.board>.col{max-width:none;border-right:0;padding:0;flex:none}
   .board>.col.spine{flex:none;align-items:stretch}.spine h2{writing-mode:horizontal-tb;transform:none;flex-direction:row}
-  .strip{flex-wrap:wrap}
+  /* Phone: one column at a time. The strip becomes the switcher (counts, scrolls sideways); taps are 44px. */
+  .board>.col:not(.cur){display:none}.board>.col.cur{flex:1 1 auto;min-height:0}
+  .strip{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:8px 10px 0}.strip .patch{flex:none;min-width:0}
+  .strip .patch.cur{box-shadow:0 0 0 2px var(--ink)}.strip .waits{flex:none}
+  button,select,input:not([type=checkbox]):not([type=radio]){min-height:44px}
+  .card .qmove{display:block;width:100%;margin-top:8px}
 }
+.qmove{display:none}
 .evid{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.evid input{flex:1;min-width:12ch}.evid .evidence{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
 .sum{font-size:13px;color:var(--mute);margin:2px 0 4px;overflow-wrap:anywhere}
 .tf{display:grid;gap:2px}.tf>input,.tf>textarea,#dlg form>input,#dlg form>textarea{font:inherit;width:100%;box-sizing:border-box}.tf summary{cursor:pointer;color:var(--mute)}.cnt.over{color:#b00020;font-weight:600}
@@ -596,6 +602,11 @@ const waitsOnYou=k=>!!gateFrom(k.column)||decisionsOn(k)>0;
 function ink(e,c){const kind=kindOf(c)??"backlog";e.dataset.kind=kind;
   if(kind==="work"&&working().indexOf(c)>0)e.dataset.late="";else delete e.dataset.late}
 const shownIn=c=>cards.filter(k=>k.column===c&&shown(k)&&!shelved(k));
+// The columns a card may move to, with whether each is an approval gate (Done and Blocked cards offer no extra Blocked).
+const movesOf=k=>[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];
+// Phone: one column shows at a time, the one last chosen on the switcher, else the first with cards.
+const PHONE=matchMedia("(max-width:760px)");
+const phoneCol=()=>{const id=pref("phonecol");return FLOW.columns.some(c=>c.id===id)?id:(FLOW.columns.find(c=>shownIn(c.id).length)??FLOW.columns[0]).id};
 
 // A card's own tags, the first shown and the rest folded into a count (named on hover).
 function tagChips(k){
@@ -633,6 +644,13 @@ function ticket(k){
       b.onclick=e=>{e.stopPropagation();if(confirm("Approve #"+(k.number??"")+" "+k.title+" into "+colLabel(gate.to)+"?"))act("card_move",{id:k.id,to:gate.to})};r.append(b)}
     d.append(r);
   }
+  // Touch has no drag: a native picker on the card (phone only, by CSS) is two taps, open and choose.
+  const to=movesOf(k);
+  if(to.length){
+    const q=el("select",null,"qmove");q.setAttribute("aria-label","move #"+(k.number??"")+" to");q.onclick=e=>e.stopPropagation();
+    q.append(new Option("Move to…",""),...to.map(([c,g])=>new Option(colLabel(c)+(g?" (approval)":""),c)));
+    q.onchange=()=>{const v=q.value;q.value="";if(v)act("card_move",{id:k.id,to:v})};d.append(q);
+  }
   d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
   // tabIndex -1, not 0: focus can return here when the dialog closes, without a Tab stop that Enter does nothing on.
   d.dataset.id=k.id;d.tabIndex=-1;d.onclick=()=>show(k.id);
@@ -644,11 +662,13 @@ function ticket(k){
 function renderStrip(){
   const s=$("strip");s.hidden=view!=="board";if(s.hidden)return;
   s.replaceChildren();
+  const cur=phoneCol();
   for(const {id,label:name} of FLOW.columns){
-    const n=shownIn(id).length,b=el("button",null,"patch"+(n?"":" zero"));b.type="button";ink(b,id);
+    const n=shownIn(id).length,b=el("button",null,"patch"+(n?"":" zero")+(PHONE.matches&&id===cur?" cur":""));b.type="button";ink(b,id);
     b.style.setProperty("--w",String(n?Math.max(1,Math.sqrt(n)):0));b.dataset.jump=id;
     b.append(name,el("b",String(n)));b.title="Show "+name;
-    b.onclick=()=>{const c=document.querySelector('#board .col[data-col="'+id+'"]');if(!c)return;c.scrollIntoView({inline:"start",block:"nearest",behavior:"smooth"});
+    b.onclick=()=>{if(PHONE.matches){pref("phonecol",id);render();return}
+      const c=document.querySelector('#board .col[data-col="'+id+'"]');if(!c)return;c.scrollIntoView({inline:"start",block:"nearest",behavior:"smooth"});
       c.classList.remove("flash");void c.offsetWidth;c.classList.add("flash")};
     s.append(b);
   }
@@ -662,6 +682,7 @@ function renderStrip(){
   }
 }
 
+PHONE.addEventListener?.("change",()=>render());
 function render(){
   renderDateFilter();
   renderStrip();
@@ -671,9 +692,10 @@ function render(){
   if(view==="archive"){renderArchive();return}
   mapSeq++;   // drop any roadmap or metrics still loading
   const b=$("board");b.classList.remove("board","roadmap","metrics","decisions","archive");b.classList.add("board");b.replaceChildren();
+  const cur=phoneCol();
   for(const {id:c,label:name} of FLOW.columns){
     const list=shownIn(c),spine=!list.length&&kindOf(c)!=="done";
-    const col=el("section",null,"col"+(spine?" spine":""));col.dataset.col=c;ink(col,c);col.setAttribute("aria-label",name);
+    const col=el("section",null,"col"+(spine?" spine":""));col.dataset.col=c;ink(col,c);col.setAttribute("aria-label",name);if(c===cur)col.classList.add("cur");
     col.append(...colHead(c,name,list.length,spine));
     col.ondragover=e=>{e.preventDefault();col.classList.add("over")};
     col.ondragleave=()=>col.classList.remove("over");
@@ -1223,7 +1245,7 @@ function syncDialog(){
   f.ex.replaceChildren(...refLines(k),...logLines(k,f));
   if(f.mv.dataset.col!==k.column){
     f.mv.dataset.col=k.column;
-    const to=[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];
+    const to=movesOf(k);
     f.mv.replaceChildren(new Option("Move to…",""),...to.map(([c,g])=>new Option(colLabel(c)+(g?" (approval)":""),c)));
     f.mv.hidden=to.length===0;
   }

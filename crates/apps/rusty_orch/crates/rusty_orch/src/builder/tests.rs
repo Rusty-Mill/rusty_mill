@@ -542,6 +542,22 @@ fn a_partial_or_corrupt_store_fails_closed() {
 }
 
 #[test]
+fn call_log_is_optional_and_absolute() {
+    assert_eq!(options(argv(&[])).expect("parse").call_log, None);
+    // Absolute on every platform: `/srv/..` is not absolute on Windows.
+    let abs = std::env::temp_dir().join("call-log");
+    let o = options(argv(&["--call-log", &abs.to_string_lossy()])).expect("parse");
+    assert_eq!(o.call_log, Some(abs));
+    for bad in ["call-log", "./x", ""] {
+        let e = options(argv(&["--call-log", bad])).expect_err(bad);
+        assert!(
+            matches!(&e, ArgsError::Usage(m) if m.contains("--call-log")),
+            "{bad}: {e:?}"
+        );
+    }
+}
+
+#[test]
 fn reconcile_takes_the_board_the_store_and_the_mux() {
     let o = reconcile_options(
         [
