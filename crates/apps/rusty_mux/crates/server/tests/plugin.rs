@@ -607,3 +607,90 @@ fn a_plugins_block_comes_back_read_only_with_its_screen() {
     second.stop();
     let _ = std::fs::remove_dir_all(&state);
 }
+
+/// The SDK's own sample plugin (`rusty-mux-block-counter`), found beside the
+/// test binary's `deps` folder; built there first if `cargo test` did not.
+fn counter_binary() -> PathBuf {
+    let exe = std::env::current_exe().expect("test exe");
+    let dir = exe.parent().and_then(|d| d.parent()).expect("target dir");
+    let path = dir.join("rusty-mux-block-counter");
+    if !path.exists() {
+        let built = std::process::Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "-q",
+                "-p",
+                "rusty_mux_block",
+                "--bin",
+                "rusty-mux-block-counter",
+            ])
+            .status()
+            .expect("run cargo");
+        assert!(built.success() && path.exists(), "cannot build the sample");
+    }
+    path
+}
+
+/// The whole path of C66 with the real SDK sample: the server lists its type,
+/// a client launches a block of it, the lease holder calls its methods, and
+/// its events reach the client.
+#[test]
+fn the_sdk_sample_works_through_the_server() {
+    let socket = start_server_with(Config {
+        plugins: Plugins::new(vec![PluginDef {
+            name: "counter".into(),
+            exec: counter_binary(),
+        }])
+        .expect("plugins"),
+        ..shell()
+    });
+    let mut client = Client::connect_with(
+        &socket,
+        PLUGINS
+            .union(Features::BLOCK_CALL)
+            .union(Features::PLUGIN_EVENTS)
+            .union(Features::EVENT_SEQ),
+        None,
+    );
+    let window = window_for(&mut client);
+    let launch = Launch {
+        block_type: Some("counter".into()),
+        ..Launch::default()
+    };
+    let block = match create(&mut client, window, launch).as_slice() {
+        [
+            ..,
+            Message::Done {
+                created: Some(id), ..
+            },
+        ] => BlockId::from_uuid(*id),
+        other => panic!("not created: {other:?}"),
+    };
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    client.wait_for(block, "count: 0");
+    let mut call = |method: &str, args: Vec<(String, Value)>| {
+        let method = method.to_owned();
+        client.answer(|req| Message::BlockCall {
+            req,
+            block,
+            method: method.clone(),
+            args: args.clone(),
+        })
+    };
+    match call("counter.add", vec![("n".into(), Value::Text("5".into()))]).as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "5"),
+        other => panic!("expected 5, got {other:?}"),
+    }
+    match call("counter.get", Vec::new()).as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "5"),
+        other => panic!("expected 5, got {other:?}"),
+    }
+    client.wait_for(block, "count: 5");
+    client.request(|req| Message::Sync { req });
+    let changed = client.events.iter().any(|(_, e)| {
+        matches!(e, rusty_mux_core::Event::PluginEvent { name, value, .. }
+            if name == "changed" && value == "5")
+    });
+    assert!(changed, "no `changed` event reached the client");
+}
