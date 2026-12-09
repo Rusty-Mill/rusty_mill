@@ -1,6 +1,6 @@
 # Dedup intent v0.2 (draft, card #1399)
 
-Status: DRAFT, not frozen. Freezing waits on Nano's answers to the two open items below.
+Status: DRAFT, not frozen. Open items answered 2026-12-09; freezing waits on Nano's OK of the text.
 Base: frozen `0.1.1-stage1` (`1236/INTENT-0.1.1-stage1.draft.yaml`). The label `v0.2` is reserved by D267.
 Sources: #600 comments (v0.1 full draft, stage-1 scope-down, 2026-11-02); Nano's voice case on #1399 (2026-12-08, mem_12259880dcba443ab030fce5ff54a798).
 
@@ -48,10 +48,12 @@ Unchanged from stage 1: interface, platform, toolchain, command line (`seam/run`
 - NAS: stays "mounted paths (mapped drive or UNC)". The protocol is the OS's job, so no SMB-specific code. Default, reversible.
 - Merged-file mechanics (naming, which metadata wins per field) are implementation detail.
 
-## Open for Nano (one decision card)
+## Answered by Nano (2026-12-09, decision card in the project thread, tap)
 
-1. Cloud providers: OneDrive first, Google Drive first, or both. Decides auth and API surface; provider API dependencies and credentials stay ask-first.
-2. Near-duplicate strictness: very high (rare suggestions) or moderate. Recommended very high: a wrong merge or removal of a family photo costs more than a missed suggestion. The bar is a configurable constant tuned by calibration and the new golden cases, not a number written into the intent.
+1. Cloud providers: OneDrive first; Google Drive later. Provider API dependencies and credentials stay ask-first.
+2. Near-duplicate strictness: very strict. Suggestions are rare; the bar is a configurable constant tuned by calibration and the new golden cases, not a number in the intent.
+
+Draft text: add `storage: ... cloud (OneDrive first)` and "near-duplicates are suggested only at a very strict bar". Freeze on Nano's OK of the final text.
 
 ## Reopen prediction (step 2, not yet possible)
 
