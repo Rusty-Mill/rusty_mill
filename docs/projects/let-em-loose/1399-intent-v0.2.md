@@ -1,6 +1,6 @@
-# Dedup intent v0.2 (draft, card #1399)
+# Dedup intent v0.2 (FROZEN 2026-12-09, card #1399)
 
-Status: DRAFT, not frozen. Open items answered 2026-12-09; freezing waits on Nano's OK of the text.
+Status: FROZEN 2026-12-09. Nano approved the final text in the project thread ("Ok on final text"). Any change is a new intent version. The dedup-manager repo's INTENT.md is not touched until the D265/D266 seam work lands, and the D178 line-keyed mapping file is written when `intent_revised` is applied.
 Base: frozen `0.1.1-stage1` (`1236/INTENT-0.1.1-stage1.draft.yaml`). The label `v0.2` is reserved by D267.
 Sources: #600 comments (v0.1 full draft, stage-1 scope-down, 2026-11-02); Nano's voice case on #1399 (2026-12-08, mem_12259880dcba443ab030fce5ff54a798).
 
@@ -15,16 +15,17 @@ Sources: #600 comments (v0.1 full draft, stage-1 scope-down, 2026-11-02); Nano's
 | Storage | local drives, NAS as mounted paths | adds cloud, provider checksums first |
 | Reversibility | irreversible: purge quarantine | adds irreversible: replacing originals with a merged file (always reaches the inbox) |
 
-## Draft text (diff against 0.1.1-stage1)
+## Frozen text (diff against 0.1.1-stage1)
 
 ```yaml
 version: 0.2
+storage: local drives, NAS/network shares (mounted paths), and cloud storage (OneDrive first, Google Drive later)
 goal: Find and safely reclaim duplicate and near-duplicate files across local drives, NAS shares and cloud storage, with a GUI.
 always:
   # replaces the "two match kinds" line
   - four match kinds: byte-identical (bytes); same image, identical pixels in any lossless format, with different or missing metadata (image); re-encoded or resized image (reencoded); same media in a different container or bitrate (media)
   - each group shows its match kind and how sure the app is
-  - reencoded and media groups get a suggested keeper only above the similarity bar; below it they are reported, not suggested
+  - reencoded and media groups get a suggested keeper only above a very strict similarity bar (suggestions are rare); below it they are reported, not suggested
   - the keeper may be neither copy: when one copy has the better content and another the better metadata, offer a merged file (best image, best metadata) written alongside the originals; both originals are kept until Nano confirms
   - cloud files are matched on provider checksums and metadata first and downloaded only to confirm a likely match; unconfirmed cloud matches are labelled likely
 never:
@@ -53,7 +54,7 @@ Unchanged from stage 1: interface, platform, toolchain, command line (`seam/run`
 1. Cloud providers: OneDrive first; Google Drive later. Provider API dependencies and credentials stay ask-first.
 2. Near-duplicate strictness: very strict. Suggestions are rare; the bar is a configurable constant tuned by calibration and the new golden cases, not a number in the intent.
 
-Draft text: add `storage: ... cloud (OneDrive first)` and "near-duplicates are suggested only at a very strict bar". Freeze on Nano's OK of the final text.
+Both are folded into the frozen text below.
 
 ## Reopen prediction (step 2, not yet possible)
 
