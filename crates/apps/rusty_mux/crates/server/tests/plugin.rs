@@ -614,20 +614,20 @@ fn counter_binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe");
     let dir = exe.parent().and_then(|d| d.parent()).expect("target dir");
     let path = dir.join("rusty-mux-block-counter");
-    if !path.exists() {
-        let built = std::process::Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "-q",
-                "-p",
-                "rusty_mux_block",
-                "--bin",
-                "rusty-mux-block-counter",
-            ])
-            .status()
-            .expect("run cargo");
-        assert!(built.success() && path.exists(), "cannot build the sample");
-    }
+    // Always ask Cargo: it is a no-op when the sample is current, and a stale
+    // executable would pass this test against old SDK code.
+    let built = std::process::Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "rusty_mux_block",
+            "--bin",
+            "rusty-mux-block-counter",
+        ])
+        .status()
+        .expect("run cargo");
+    assert!(built.success() && path.exists(), "cannot build the sample");
     path
 }
 
@@ -668,7 +668,7 @@ fn the_sdk_sample_works_through_the_server() {
     };
     client.request(|req| Message::Attach { req, block });
     client.request(|req| Message::AcquireLease { req, block });
-    client.wait_for(block, "count: 0");
+    screen_has(&mut client, block, "count: 0");
     let mut call = |method: &str, args: Vec<(String, Value)>| {
         let method = method.to_owned();
         client.answer(|req| Message::BlockCall {
@@ -686,11 +686,31 @@ fn the_sdk_sample_works_through_the_server() {
         [Message::Text { text, .. }] => assert_eq!(text, "5"),
         other => panic!("expected 5, got {other:?}"),
     }
-    client.wait_for(block, "count: 5");
-    client.request(|req| Message::Sync { req });
-    let changed = client.events.iter().any(|(_, e)| {
+    screen_has(&mut client, block, "count: 5");
+    // The event travels apart from the drawing, so wait for it.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !client.events.iter().any(|(_, e)| {
         matches!(e, rusty_mux_core::Event::PluginEvent { name, value, .. }
             if name == "changed" && value == "5")
-    });
-    assert!(changed, "no `changed` event reached the client");
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no `changed` event reached the client"
+        );
+        client.recv();
+    }
+}
+
+/// Receive until the block's screen, from its attach checkpoint or later
+/// output, shows `needle`.
+fn screen_has(client: &mut Client, block: BlockId, needle: &str) {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !client.text(block).contains(needle) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {needle:?}: {}",
+            client.text(block)
+        );
+        client.recv();
+    }
 }
