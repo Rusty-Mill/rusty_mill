@@ -1,6 +1,6 @@
-# Dedup intent v0.2 (card #1399)
+# Dedup intent v0.2 (FROZEN 2026-12-09, card #1399)
 
-Status: text approved by Nano 2026-12-09 ("Ok on final text"); freeze completes when he OKs the `command_line` additions below, which were added after that approval in response to review. Until then they are proposed, and any later change is a new intent version. The dedup-manager repo's INTENT.md is not touched until the D265/D266 seam work lands, and the D178 line-keyed mapping file is written when `intent_revised` is applied.
+Status: FROZEN. Nano approved the design text (2026-12-09, "Ok on final text") and the `command_line` additions (2026-12-09, "OK"). Any change is a new intent version. The dedup-manager repo's INTENT.md is not touched until the D265/D266 seam work lands, and the D178 line-keyed mapping file is written when `intent_revised` is applied.
 Base: frozen `0.1.1-stage1` (`1236/INTENT-0.1.1-stage1.draft.yaml`). The label `v0.2` is reserved by D267.
 Sources: #600 comments (v0.1 full draft, stage-1 scope-down, 2026-11-02); Nano's voice case on #1399 (2026-12-08, mem_12259880dcba443ab030fce5ff54a798).
 
@@ -43,7 +43,7 @@ reversibility:
 
 Unchanged from stage 1: interface, platform, toolchain, targets, the other `always` and `never` lines, `taste: pending`.
 
-## command_line additions (proposed, awaiting Nano's OK)
+## command_line additions (frozen)
 
 ```yaml
 command_line:
