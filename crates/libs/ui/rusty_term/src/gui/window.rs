@@ -3642,6 +3642,7 @@ impl WindowState<'_> {
         let status_changed =
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
+        self.apply_blur();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -10511,9 +10512,36 @@ mod tests {
     }
 }
 
-/// Whether the OS can blur behind a window: macOS, or Wayland (KDE honors
-/// the blur protocol; other compositors ignore the request harmlessly).
+/// Whether the OS can blur behind a window: macOS, or a KDE Wayland session
+/// (the only compositor family winit's blur request reaches).
 fn blur_supported() -> bool {
-    cfg!(target_os = "macos")
-        || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some())
+    let var = |k| std::env::var(k).ok();
+    blur_supported_on(
+        cfg!(target_os = "macos"),
+        cfg!(target_os = "linux"),
+        var("WAYLAND_DISPLAY").is_some(),
+        var("XDG_CURRENT_DESKTOP").as_deref(),
+    )
+}
+
+fn blur_supported_on(macos: bool, linux: bool, wayland: bool, desktop: Option<&str>) -> bool {
+    macos || (linux && wayland && desktop.is_some_and(|d| d.to_ascii_uppercase().contains("KDE")))
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::blur_supported_on;
+
+    #[test]
+    fn only_macos_and_kde_wayland_blur() {
+        assert!(blur_supported_on(true, false, false, None));
+        assert!(blur_supported_on(false, true, true, Some("KDE")));
+        assert!(
+            !blur_supported_on(false, true, true, Some("GNOME")),
+            "other Wayland"
+        );
+        assert!(!blur_supported_on(false, true, true, None));
+        assert!(!blur_supported_on(false, true, false, Some("KDE")), "X11");
+        assert!(!blur_supported_on(false, false, false, None), "Windows");
+    }
 }
