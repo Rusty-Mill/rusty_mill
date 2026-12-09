@@ -465,3 +465,33 @@ fn the_stored_token_is_never_sent_to_a_new_host() {
         (elsewhere.to_owned(), "example_second".to_owned())
     );
 }
+
+#[test]
+fn a_spelling_that_is_a_repositorys_own_project_is_marked_so() {
+    let dir = std::env::temp_dir().join(format!("mill_spell_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let registry = r#"{"version":2,
+      "repos":{"foo-bar":{}},
+      "projects":{"foo_bar":{"repos":{"foo-bar":["src"]}}}}"#;
+    let board: Arc<Shared> = Arc::new(
+        Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(Projects::parse(registry).expect("registry")),
+    );
+    let groups = board.project_spellings().expect("report");
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    let own = groups[0]
+        .spellings
+        .iter()
+        .find(|s| s.name == "foo-bar")
+        .expect("the repository's own project");
+    assert!(own.repo_project, "it cannot be removed, only emptied");
+    let real = groups[0]
+        .spellings
+        .iter()
+        .find(|s| s.name == "foo_bar")
+        .expect("project");
+    assert!(!real.repo_project);
+}

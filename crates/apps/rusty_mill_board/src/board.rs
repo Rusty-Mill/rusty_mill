@@ -369,15 +369,17 @@ impl<S: Store> Board<S> {
             .chain(statuses.names())
             .map(|n| {
                 let repos = projects.repos_of(n).map(str::to_owned).collect();
+                let own = projects.repos().any(|(r, _)| r == n);
                 (
                     n.to_owned(),
-                    Spelling::new(n, statuses.of(n).as_str(), repos),
+                    Spelling::new(n, statuses.of(n).as_str(), repos).named_like_a_repository(own),
                 )
             })
             .collect();
         for c in self.list(None)? {
             let s = seen.entry(c.project.clone()).or_insert_with(|| {
                 Spelling::new(&c.project, statuses.of(&c.project).as_str(), vec![])
+                    .named_like_a_repository(projects.repos().any(|(r, _)| r == c.project))
             });
             match (c.archived_ms.is_some(), c.done_ms.is_some()) {
                 (true, _) => s.archived += 1,

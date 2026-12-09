@@ -80,3 +80,5 @@ Differences from the plan above, each on purpose:
 - **Surfaces.** `settings_repos_set` (HTTP only: it carries the token), `settings_repos_clear`, `settings_repos_refresh` (also an MCP tool); `settings_get.repo_list`; `board_projects.repo_flags`; `board_project_spellings` (dry run); a "From GitHub" box under Settings > Repositories.
 - **Duplicate spellings.** `board_project_spellings` reports groups with their cards (open, done, archived), status and repositories, and a canonical pick. The merge itself is not built: it waits for Nano's go on a real dry run.
 - **Not done:** the repo flags are not yet drawn on the board, roadmap or card dialog; they are in `board_projects` and the Settings panel.
+
+Spelling merge, decided 2026-12-09 (Nano, decision card): no merge operation. The live dry run found two groups, and in both the hyphen name is a repository's own project (the repositories are named `converge-continuum` and `portfolio-intelligence`), which cannot be removed. They are cleaned up by hand: move the one archived card with `card_assign`, and return the empty one to `active`. The report marks such names with `repo_project`.
