@@ -44,7 +44,7 @@ fn baseline(r: Rect, font: &UiText, s: f32) -> f32 {
 /// Focus ring and the dimming of a disabled control, over what was drawn.
 fn finish(out: &mut Pixmap, r: Rect, look: Look, (c, s): (&Chrome, f32)) {
     if look.focus && !look.disabled {
-        out.border(r.inset(-1.0 * s), RADIUS * s + s, 1.5 * s, c.accent);
+        out.border(r.inset(-s), RADIUS * s + s, 1.5 * s, c.accent);
     }
     if look.disabled {
         out.fade(r, c.base, DISABLED);
