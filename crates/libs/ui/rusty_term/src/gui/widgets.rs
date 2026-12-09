@@ -151,19 +151,18 @@ pub(crate) fn stepper(
     };
     out.fill(r, RADIUS * s, fill);
     out.border(r, RADIUS * s, s, c.line);
-    let arrow = (PAD + ICON) * s;
+    // The arrows shrink with the box (never past a third of it each), so the
+    // painted right arrow always lies outside the back zone.
+    let arrow = ((PAD + ICON) * s).min(r.w / 3.0);
+    let icon = (ICON * s).min(arrow);
     for (path, x) in [
-        (icons::CHEVRON_LEFT, r.x + PAD * s / 2.0),
-        (icons::CHEVRON_RIGHT, r.x + r.w - arrow),
+        (icons::CHEVRON_LEFT, r.x + (arrow - icon) / 2.0),
+        (
+            icons::CHEVRON_RIGHT,
+            r.x + r.w - arrow + (arrow - icon) / 2.0,
+        ),
     ] {
-        out.icon(
-            path,
-            x,
-            r.y + (r.h - ICON * s) / 2.0,
-            ICON * s,
-            STROKE * s,
-            c.muted,
-        );
+        out.icon(path, x, r.y + (r.h - icon) / 2.0, icon, STROKE * s, c.muted);
     }
     finish(out, r, look, (c, s));
     (r, arrow)

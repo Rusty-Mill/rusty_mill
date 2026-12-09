@@ -152,39 +152,43 @@ fn value_text(
     color: u32,
 ) {
     let cell = fallback.cell_size().0 as f32;
-    let advance = |font: &UiText, c: char| {
+    // A fallback glyph takes its own width (at least one cell), so wide
+    // characters neither overlap their neighbours nor outrun the fit.
+    let advance = |font: &UiText, fallback: &mut dyn GlyphSource, c: char| {
         if font.covers(c) {
-            font.width(c.encode_utf8(&mut [0; 4]), Weight::Regular, px)
-        } else {
-            cell
+            return font.width(c.encode_utf8(&mut [0; 4]), Weight::Regular, px);
         }
+        let g = fallback.glyph(c, Style::new(false, false));
+        cell.max((g.left + g.width as i32) as f32 + 1.0)
     };
-    let ellipsis = advance(font, '\u{2026}');
+    let ellipsis = advance(font, fallback, '\u{2026}');
     let mut shown: Vec<char> = text.chars().collect();
-    let mut width: f32 = shown.iter().map(|&c| advance(font, c)).sum();
-    if width > room {
+    let mut widths: Vec<f32> = shown.iter().map(|&c| advance(font, fallback, c)).collect();
+    if widths.iter().sum::<f32>() > room {
         let mut used = ellipsis;
-        let keep = shown
+        let keep = widths
             .iter()
-            .take_while(|&&c| {
-                used += advance(font, c);
+            .take_while(|&&w| {
+                used += w;
                 used <= room
             })
             .count();
         shown.truncate(keep);
+        widths.truncate(keep);
         shown.push('\u{2026}');
-        width = shown.iter().map(|&c| advance(font, c)).sum();
+        widths.push(ellipsis);
     }
+    let width: f32 = widths.iter().sum();
     let mut pen = x + ((room - width) / 2.0).max(0.0);
     let mut run = String::new();
     let mut run_x = pen;
-    for c in shown {
+    for (c, w) in shown.into_iter().zip(widths) {
         if font.covers(c) {
             if run.is_empty() {
                 run_x = pen;
             }
             run.push(c);
-            pen += advance(font, c);
+            pen += w;
             continue;
         }
         if !run.is_empty() {
@@ -193,22 +197,42 @@ fn value_text(
         }
         let g = fallback.glyph(c, Style::new(false, false));
         let at = (pen as i32 + g.left, base as i32 + g.top);
-        blit(out, &g.coverage, (g.width, g.height), at, color);
-        pen += cell;
+        blit(
+            out,
+            &g.coverage,
+            (g.width, g.height),
+            at,
+            (x, x + room),
+            color,
+        );
+        pen += w;
     }
     if !run.is_empty() {
         out.text(font, &run, Weight::Regular, px, run_x, base, color);
     }
 }
 
-/// Blend an 8-bit coverage bitmap at `(x, y)`.
-fn blit(out: &mut Pixmap, coverage: &[u8], (w, h): (usize, usize), (x, y): (i32, i32), color: u32) {
+/// Blend an 8-bit coverage bitmap at `(x, y)`, clipped to `[min_x, max_x)`.
+fn blit(
+    out: &mut Pixmap,
+    coverage: &[u8],
+    (w, h): (usize, usize),
+    (x, y): (i32, i32),
+    (min_x, max_x): (f32, f32),
+    color: u32,
+) {
     let (ow, oh) = (out.width, out.height);
     let pixels = out.pixels_mut();
     for gy in 0..h {
         for gx in 0..w {
             let (tx, ty) = (x + gx as i32, y + gy as i32);
-            if tx < 0 || ty < 0 || tx as usize >= ow || ty as usize >= oh {
+            if tx < 0
+                || ty < 0
+                || tx as usize >= ow
+                || ty as usize >= oh
+                || (tx as f32) < min_x
+                || tx as f32 >= max_x
+            {
                 continue;
             }
             let i = ty as usize * ow + tx as usize;
@@ -631,8 +655,9 @@ mod tests {
     use crate::gui::font::Glyph;
     use std::rc::Rc;
 
-    /// A fallback whose every glyph is a solid 6 × 10 block in 8 × 16 cells.
-    struct Solid;
+    /// A fallback whose every glyph is a solid block, `.0` px wide, 10 high,
+    /// in 8 × 16 cells.
+    struct Solid(usize);
 
     impl GlyphSource for Solid {
         fn cell_size(&self) -> (usize, usize) {
@@ -643,11 +668,11 @@ mod tests {
         }
         fn glyph(&mut self, _: char, _: Style) -> Rc<Glyph> {
             Rc::new(Glyph {
-                width: 6,
+                width: self.0,
                 height: 10,
                 left: 1,
                 top: -10,
-                coverage: vec![255; 60],
+                coverage: vec![255; self.0 * 10],
                 color: None,
             })
         }
@@ -662,7 +687,7 @@ mod tests {
         let c = Chrome::from_theme(&Theme::default());
         let mut font = UiText::embedded().expect("embedded font");
         let size = ((logical as f32 * s) as usize, (600.0 * s) as usize);
-        paint(&settings(), (&c, s), (&mut font, &mut Solid), size)
+        paint(&settings(), (&c, s), (&mut font, &mut Solid(6)), size)
     }
 
     fn page() -> (Painted, f32) {
@@ -756,7 +781,7 @@ mod tests {
         let mut out = Pixmap::new(120, 30, c.base);
         value_text(
             &mut out,
-            (&mut font, &mut Solid),
+            (&mut font, &mut Solid(6)),
             "\u{65e5}",
             (13.0, 10.0, 100.0, 20.0),
             0xFF0000,
@@ -772,7 +797,7 @@ mod tests {
         let mut out = Pixmap::new(120, 30, c.base);
         value_text(
             &mut out,
-            (&mut font, &mut Solid),
+            (&mut font, &mut Solid(6)),
             &"w".repeat(40),
             (13.0, 10.0, 50.0, 20.0),
             0xFF0000,
@@ -795,5 +820,52 @@ mod tests {
         };
         cursor_preview(&mut out, "bar", b, 26.0, (&c, 1.0));
         assert_eq!(out.pixels()[20 * 100 + 10 + 26 + 4], c.text);
+    }
+
+    #[test]
+    fn wide_fallback_glyphs_do_not_overlap_or_leave_the_value_area() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut out = Pixmap::new(200, 30, c.base);
+        // Three 16 px glyphs in 8 px cells, into a 40 px room.
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid(16)),
+            "\u{65e5}\u{672c}\u{8a9e}",
+            (13.0, 20.0, 40.0, 20.0),
+            0xFF0000,
+        );
+        let painted: Vec<usize> = (0..200)
+            .filter(|&x| (0..30).any(|y| out.pixels()[y * 200 + x] == 0xFF0000))
+            .collect();
+        assert!(!painted.is_empty());
+        assert!(
+            painted.iter().all(|&x| (20..60).contains(&x)),
+            "{painted:?}"
+        );
+        // Whole glyphs plus the ellipsis fit, so fewer than three show.
+        let blocks = out.pixels().iter().filter(|&&p| p == 0xFF0000).count();
+        assert!(blocks <= 2 * 16 * 10, "{blocks} px: at most two glyphs fit");
+    }
+
+    #[test]
+    fn tiny_windows_keep_the_painted_arrows_and_hit_zones_aligned() {
+        for s in [1.0, 2.0] {
+            let p = page_at(160, s);
+            let (r, row, back_w) = p.widgets[0];
+            assert!(back_w <= r.w / 3.0 + 0.01, "back zone is a third at most");
+            let y = r.y + r.h / 2.0;
+            // The painted right arrow is the last `back_w` of the box.
+            assert_eq!(
+                p.hit(r.x + r.w - back_w / 2.0, y),
+                Some(Hit::Widget { row, back: false }),
+                "right arrow goes forward at {s}x"
+            );
+            assert_eq!(
+                p.hit(r.x + back_w / 2.0, y),
+                Some(Hit::Widget { row, back: true }),
+                "left arrow goes back at {s}x"
+            );
+        }
     }
 }
