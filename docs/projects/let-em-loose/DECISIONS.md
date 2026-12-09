@@ -558,6 +558,8 @@ Precise contracts used by this guide:
 | D400 | #1635: `rusty-mux-ctl supervise` passes the requester to COMMAND, does not validate the card, and runs one re-run per block at a time | [default] 2026-12-08 (1635) |
 | D401 | #1382 slice 5: PR C is the orch call-log verifier and host findings; the ACP mismatch evidence splits to PR C2 | [default] 2026-12-08 (1382) |
 | D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
+| D403 | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved (reported) | [stated] 2026-12-08 (1635) |
+| D404 | #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never (v2 tag was the historical proposal; shipped as a keyed sidecar table, #2257) | [stated] 2026-12-08 (1635) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4091,3 +4093,31 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1382:s5-call-log-flag
 
 **Source.** Nano chose option 0 "Optional flag (recommended)" on hearthbot decision card `cmsg_01WgyiM31RsSnZTgNuPX2VE4P9QxPvCLtpQ9tJxLfhdZy1` ("Add a --call-log flag to rusty_orch builder run so orch can read the gateway call log?") in project thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4TWqcyQY7Qty4p7yGHAzqJu`. The tap was recorded as a wake trigger by user `user_017VLiNhKozoDrKfnzzxWqhg` at 2026-12-08T19:16:33Z, relayed by the caller; the expert read the card text, not the tap record. D401, D367 item 4, D366, D199, D368.
+
+## D403. #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved (reported)
+
+**Decision.** Asked "May #1635 add a one-shot `builder reconcile` command and the mux idempotency-key field?", Nano chose option A, "Approve both". (1) A one-shot `rusty_orch builder reconcile` command runs the launch reconciler's effects (design § 6 step 0 and 0b): release the BBP slot, revoke recorded credentials, release the claim hold, and look the launch up in the mux. It is run once per invocation: no loop, no new long-lived process, and #1320's loop stays unapproved. (2) An additive mux wire field on `own.launch` carries the row's `(session, generation)` idempotency key, which the mux stamps on the block it creates, so a `running` row with no bound block can be resolved without launching twice. The mux field takes its own mux-pack decision id, allocated on the rusty-term-expert side, and the exact wire shape still needs Nano's D27 wire review on its PR. This is not approval of the design as a whole or of any paid run (D25). No earlier `[default]` entry existed for the pending key `lel:1635:reconciler-effects-library-first`, so nothing is superseded.
+
+**Why.** Both are additive, the command adds no long-lived process, and without the field a crashed open stays unresolved (the reason on the decision card).
+
+**Rejected.** Command only, no mux field (stuck `admitted` launches are ended, but a `running` row with no block is left alone and the gap is documented). Library only for now (effects behind existing ports, no CLI or wire; revisit with #1320's loop once approved).
+
+**Tag.** [stated] · remind-me: mem_01718bab0037433eaa7c2062945bc2ed
+
+**Key.** lel:1635:reconciler-command-and-mux-key
+
+**Source.** Nano, tap on option A of the decision card "May #1635 add a one-shot `builder reconcile` command and the mux idempotency-key field?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wJT7vFUvCaZLvMvJEWSbFoo` in the project thread, 2026-12-08T17:06:25Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Relayed approval: reported, not independently verified by this record. Builds on D396, D398, D399; D27; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
+
+## D404. #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never (v2 tag was the historical proposal; shipped as a keyed sidecar table, #2257)
+
+**Decision.** Asked "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", Nano chose option A, "Add the keyed flag (v2 tag)". The `builder_launch` record (D396's table) gains a `keyed` flag under a new schema tag v2; v1 rows read as unkeyed. The reconciler (D403) may abort an opened row that has no block under its key, past `open_by`, **only if the row is keyed**. An unkeyed opened row (a launch recorded before launch keys existed, or one paused before its mux open) is left as it is and never aborted on absence; only a never-opened session is aborted, as in PR #2254. This is a store schema change to a table with its own tag, approved here; it does not touch `builder_session`. Storage superseded as reported (relayed, not independently verified): Nano's later tap "Small keyed sidecar table" (2026-12-08T19:47:59Z) chose a separate keyed table with its own v1 tag instead of a v2 tag on `builder_launch`; the keyed-only abort rule above is unchanged and ships in #2257. Not approval of the design as a whole or of any paid run (D25).
+
+**Why.** Codex's review of PR #2254 found that a launch recorded before keys existed has no block under its key, so absence cannot prove it is dead and aborting would end a live run. Only a stored flag tells the two apart safely.
+
+**Rejected.** No store change, never abort on absence: reconcile would abort only unopened sessions and bind ended blocks, and an opened row with no block would stay stuck for a human, with no migration.
+
+**Tag.** [stated] · remind-me: mem_29d7fd7b3a9b4d6cbdb5f02f7c67a621
+
+**Key.** lel:1635:builder-launch-keyed-flag
+
+**Source.** Nano, tap on option A of the decision card "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wQwbah8w79mFrd9eZfg2Mjf` in the project thread, 2026-12-08T19:44:36Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Relayed approval: reported, not independently verified by this record. Builds on D396, D398 and D403; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
