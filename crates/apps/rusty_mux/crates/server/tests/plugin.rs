@@ -551,14 +551,25 @@ impl Server {
         }
     }
 
-    fn stop(mut self) {
-        let _ = self.stop.take().expect("running").send(());
-        self.thread
-            .take()
-            .expect("running")
-            .join()
-            .expect("server thread");
-        let _ = std::fs::remove_file(&self.socket);
+    fn stop(self) {
+        drop(self);
+    }
+}
+
+/// Stops the server (which ends every block, and so every plugin), joins its
+/// thread and removes the socket, on success and on unwind alike.
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let joined = thread.join();
+            let _ = std::fs::remove_file(&self.socket);
+            if joined.is_err() && !std::thread::panicking() {
+                panic!("server thread panicked");
+            }
+        }
     }
 }
 
@@ -643,16 +654,19 @@ fn counter_binary() -> PathBuf {
 /// its events reach the client.
 #[test]
 fn the_sdk_sample_works_through_the_server() {
-    let socket = start_server_with(Config {
-        plugins: Plugins::new(vec![PluginDef {
-            name: "counter".into(),
-            exec: counter_binary(),
-        }])
-        .expect("plugins"),
-        ..shell()
-    });
+    let server = Server::start(
+        Config {
+            plugins: Plugins::new(vec![PluginDef {
+                name: "counter".into(),
+                exec: counter_binary(),
+            }])
+            .expect("plugins"),
+            ..shell()
+        },
+        "sample",
+    );
     let mut client = Client::connect_with(
-        &socket,
+        &server.socket,
         PLUGINS
             .union(Features::BLOCK_CALL)
             .union(Features::PLUGIN_EVENTS)
