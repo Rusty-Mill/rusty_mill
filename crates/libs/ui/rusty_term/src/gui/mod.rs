@@ -59,6 +59,7 @@ mod strip;
 mod tab;
 mod taskbar;
 mod text;
+mod widgets;
 mod window;
 
 pub use chrome::Chrome;
