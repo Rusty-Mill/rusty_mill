@@ -43,13 +43,22 @@ pointer at all.
 **A. One reference grammar plus a read-time resolver (recommended core).** A typed string,
 `<kind>:<id>[@<version>]`: `card:1716`, `pr:Rusty-Mill/rusty_mill#2202`, `D1006`, `Q1007`,
 `file:<repo>/<path>@<commit>`, `artifact:<slug>@<version>`, `doc:<id>`. Kinds are prefixed so
-`#2202` is never a card and a PR at once. A port `resolve(ref) -> Resolved { owner, current_state,
+`#2202` is never a card and a PR at once. A port `resolve(caller, ref) -> Resolved { owner, current_state,
 current_version, url, stale: bool }` with one adapter per owner (GitHub, remind-me, board, doc
 homes), as `DecisionLog` already is. Nothing is stored except the ref string; state is looked up,
 with the same cache, timeout and `unknown`/`unreachable` statuses as log-refs. Existing fields stay
 and are *read through* this grammar (evidence, external refs, log refs, related), so no data
-migrates. A ref that carries `@version` is **stale** when the home's current version differs; that
-single rule answers symptom 2 for agents.
+migrates. **Visibility:** resolution is caller-scoped. Access to the source card grants nothing on the
+target: each adapter applies its owner's own rule (the board's project scope as in `card_get` and
+`card_trace`, remind-me's token, GitHub repo access), a target the caller may not see resolves as
+`unknown`, and caches are keyed by caller scope. `board_where`, any backlinks and the reconciler
+output are filtered the same way before they are shown or posted.
+
+A ref that carries `@version` is **stale** when the *referenced item's own* revision differs from
+the pinned one: for a file, the last commit that touched that path (or its blob id) on the default
+branch, never the head of `main`, so an unrelated merge does not make it stale. A pin is either
+`@<rev>` (an intentional historical pin, reported only as "newer exists") or `@latest` (a tracking
+pointer, never stale; it just resolves to current). That rule answers symptom 2 for agents.
 
 **B. Reconciler: a scheduled report of disagreements.** Reads A's resolver across all cards and
 lists, in plain words: open card whose PR merged; card citing a superseded decision; ref pinned to
@@ -71,7 +80,8 @@ what failed to hold so far, so it is a first slice, not a solution.
 
 Each document names **one home**, and the home must be able to say "current":
 
-- Repo docs: the repo path on the default branch; version = commit. "Current" = `main`.
+- Repo docs: the repo path on the default branch; version = the path's last-touching commit (or
+  blob id), not the branch head. "Current" = that path on `main`.
 - Claude Docs / artifacts: id/slug; version = the artifact version id.
 - `/mnt/project-files`: a working area, never a home. A file there that matters is committed or
   published and the pointer goes to that home.
@@ -86,8 +96,11 @@ retired, never trusted.
 **A as the spine, B as the check, D as the first step; C deferred.**
 
 1. **Slice 0 (rule, no code):** finality and cite-don't-copy rules in the shared agent
-   instructions; ask Nano to decide `auto_close` (ADR-0008 is built and waiting on his go). This
-   alone addresses symptom 1 for any PR carrying `Closes card #N`.
+   instructions; ask Nano to decide `auto_close` (ADR-0008 is built and waiting on his go). The
+   finality rule keeps ADR-0008's split between evidence and authority: a merged PR is *evidence*
+   and is listed; only an eligible standalone `Closes card #N` marker (with the merge watch's
+   safeguards), or a separately authorized manual close, ends a card. An intermediate PR of a
+   multi-PR card never closes it. This addresses symptom 1 for any PR carrying the marker.
 2. **Slice 1:** ref grammar and parser in one module, with `card_get` returning every existing
    pointer as one `refs` list (read-only view, no schema change).
 3. **Slice 2:** document home registry (small table: title, home, kind) and `board_where`.
