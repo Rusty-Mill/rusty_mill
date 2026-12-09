@@ -1,0 +1,379 @@
+{
+  "events": [
+    {
+      "data": {
+        "author": "builder",
+        "authorization": {
+          "actor": "owner",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+              "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "blockers": [],
+        "checks": [
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "conclusion": "success",
+            "event": "pull_request",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+                "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 1,
+            "workflow": ".github/workflows/ci.yml"
+          },
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "conclusion": "success",
+            "event": "merge_group",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+                "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 48163024315,
+            "workflow": ".github/workflows/ci.yml"
+          }
+        ],
+        "conflicted": false,
+        "controller": "controller",
+        "dependencies": [],
+        "draft": false,
+        "holds": [],
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "open": true,
+        "review": {
+          "actor": "reviewer",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+              "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "revision": 1,
+        "state_evidence": {
+          "expires_at": 201,
+          "observed_at": 100,
+          "origin": "synthetic",
+          "scope": {
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+            "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+            "parents": [
+              "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+            ],
+            "pr": 2255,
+            "repo": "Rusty-Mill/rusty_mill"
+          },
+          "source": "fixture:independent-owner-decision"
+        }
+      },
+      "id": "first-entry",
+      "kind": "snapshot"
+    },
+    {
+      "data": {
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "outcome": "unknown"
+      },
+      "id": "lost-ack",
+      "kind": "receipt"
+    },
+    {
+      "data": {
+        "author": "builder",
+        "authorization": {
+          "actor": "owner",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+              "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "fadc9b6906bac2252f49521e61b857cd6951d94f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "blockers": [],
+        "checks": [
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "conclusion": "success",
+            "event": "pull_request",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+                "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "fadc9b6906bac2252f49521e61b857cd6951d94f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 1,
+            "workflow": ".github/workflows/ci.yml"
+          },
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "conclusion": "success",
+            "event": "merge_group",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+                "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "fadc9b6906bac2252f49521e61b857cd6951d94f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "d99efe00515960a5cbf914ffb517e94661187b4d",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 48170544524,
+            "workflow": ".github/workflows/ci.yml"
+          }
+        ],
+        "conflicted": false,
+        "controller": "controller",
+        "dependencies": [],
+        "draft": false,
+        "holds": [],
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+          "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "fadc9b6906bac2252f49521e61b857cd6951d94f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "open": true,
+        "review": {
+          "actor": "reviewer",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+              "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "fadc9b6906bac2252f49521e61b857cd6951d94f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "revision": 2,
+        "state_evidence": {
+          "expires_at": 201,
+          "observed_at": 100,
+          "origin": "synthetic",
+          "scope": {
+            "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+            "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+            "parents": [
+              "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "fadc9b6906bac2252f49521e61b857cd6951d94f"
+            ],
+            "pr": 2255,
+            "repo": "Rusty-Mill/rusty_mill"
+          },
+          "source": "fixture:independent-owner-decision"
+        }
+      },
+      "id": "reentry",
+      "kind": "snapshot"
+    },
+    {
+      "data": {
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "outcome": "failed"
+      },
+      "id": "old-failure-after-reentry",
+      "kind": "receipt"
+    },
+    {
+      "data": {
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "outcome": "removed"
+      },
+      "id": "old-removal-after-reentry",
+      "kind": "receipt"
+    },
+    {
+      "data": {
+        "identity": {
+          "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+          "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+          "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+          "parents": [
+            "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+            "fadc9b6906bac2252f49521e61b857cd6951d94f"
+          ],
+          "pr": 2255,
+          "repo": "Rusty-Mill/rusty_mill"
+        },
+        "outcome": "acknowledged"
+      },
+      "id": "new-ack",
+      "kind": "receipt"
+    }
+  ],
+  "historical": [],
+  "now": 200,
+  "policy": {
+    "authorizers": [
+      "owner"
+    ],
+    "repo": "Rusty-Mill/rusty_mill",
+    "reviewers": [
+      "reviewer"
+    ],
+    "synthetic": true
+  },
+  "version": 1
+}

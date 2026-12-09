@@ -1,0 +1,9 @@
+---
+category: Added
+changelog: Added an offline deterministic integration-policy replay and disposable transactional simulation ledger.
+---
+## 2026-12-09 - Offline integration replay
+
+- **Added:** one pure typed fail-closed eligibility evaluator, immutable integration identities, atomic SQLite inbox/decision/intent/receipt recording, file-only replay and reproducible public-window discrepancy reports.
+- **Validation:** synthetic positive and negative controls, stale #2255 group events, duplicate/out-of-order delivery, lost acknowledgement and process crash/restart at every transaction boundary.
+- **Known limitations:** simulation only; historical permission provenance is incomplete. No live adapter, retry scheduler, workflow changes, rollout or proven throughput gain.
