@@ -1137,7 +1137,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_project_spellings",
-            "Project names that differ only in spelling (`-`, `.`, space or case), such as `portfolio-intelligence` beside `portfolio_intelligence`: {groups: [{canonical, spellings: [{name, open, done, archived, status, repos}]}]}. A dry run over the whole board; nothing is merged or changed, and merging waits for a person's go.",
+            "Project names that differ only in spelling (`-`, `.`, space or case), such as `portfolio-intelligence` beside `portfolio_intelligence`: {groups: [{canonical, spellings: [{name, open, done, archived, status, repos, repo_project}]}]}. `repo_project` means the name is a repository's own project, which cannot be removed, only emptied of cards. A dry run over the whole board; nothing is merged or changed, and merging waits for a person's go.",
             |b, _, _: Nothing| to_json(json!({ "groups": b.project_spellings()? })),
         ),
         op(
