@@ -142,8 +142,9 @@ pub struct Config {
     /// regardless of this setting (see `gui::gpu`'s uniform buffer).
     pub opacity: Option<f32>,
     /// Blur what shows through a translucent window (`[window] blur`, default
-    /// off). Needs the GPU renderer and a system that blurs: macOS, or Wayland
-    /// with the KDE blur protocol; elsewhere it does nothing.
+    /// off). Needs the GPU renderer and a system that blurs. The settings row
+    /// is enabled on macOS only; setting the key requests blur on any system,
+    /// which only macOS and KDE Wayland honor (elsewhere it does nothing).
     pub blur: Option<bool>,
     /// Inner margin in pixels around the terminal content, below the chrome
     /// bar (`[window] padding`; default 8, 0 restores the flush layout). The
