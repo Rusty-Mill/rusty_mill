@@ -134,6 +134,40 @@ pub(crate) fn select(
     r
 }
 
+/// The frame of a stepped value (`‹ value ›`): a raised box with its two
+/// arrows; the caller draws the value between them. Returns the box and the
+/// width of the back zone (the left arrow's end): a click left of it goes
+/// back, anywhere else forward.
+pub(crate) fn stepper(
+    out: &mut Pixmap,
+    r: Rect,
+    look: Look,
+    (c, s): (&Chrome, f32),
+) -> (Rect, f32) {
+    let fill = if look.hover && !look.disabled {
+        c.hover
+    } else {
+        c.raised
+    };
+    out.fill(r, RADIUS * s, fill);
+    out.border(r, RADIUS * s, s, c.line);
+    // The arrows shrink with the box (never past a third of it each), so the
+    // painted right arrow always lies outside the back zone.
+    let arrow = ((PAD + ICON) * s).min(r.w / 3.0);
+    let icon = (ICON * s).min(arrow);
+    for (path, x) in [
+        (icons::CHEVRON_LEFT, r.x + (arrow - icon) / 2.0),
+        (
+            icons::CHEVRON_RIGHT,
+            r.x + r.w - arrow + (arrow - icon) / 2.0,
+        ),
+    ] {
+        out.icon(path, x, r.y + (r.h - icon) / 2.0, icon, STROKE * s, c.muted);
+    }
+    finish(out, r, look, (c, s));
+    (r, arrow)
+}
+
 /// An on/off switch, drawn in the middle of `r` at its right end. Returns
 /// the switch's own box.
 pub(crate) fn switch(

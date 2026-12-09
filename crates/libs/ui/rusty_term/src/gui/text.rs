@@ -77,6 +77,11 @@ impl UiText {
         })
     }
 
+    /// Whether the interface font has a glyph for `c`.
+    pub fn covers(&self, c: char) -> bool {
+        self.regular.glyph_index(c).is_some()
+    }
+
     /// Width of `s` in px.
     pub fn width(&self, s: &str, weight: Weight, px: f32) -> f32 {
         self.run(s, weight, px).map(|(_, a)| a).sum()

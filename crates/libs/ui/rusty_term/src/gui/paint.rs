@@ -147,7 +147,7 @@ impl Pixmap {
     }
 
     /// Its pixels to change; the fingerprint is taken again after.
-    fn pixels_mut(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u32] {
         *self.print.get_mut() = None;
         &mut self.pixels
     }
@@ -360,6 +360,7 @@ pub mod icons {
     /// D78).
     pub const SEARCH: &str = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M10 10l3.5 3.5";
     pub const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
+    pub const CHEVRON_LEFT: &str = "M10 4l-4 4 4 4";
     pub const CHECK: &str = "M3.5 8.5l3 3 6-7";
     pub const ALERT: &str = "M8 2.5l6 10.5H2zM8 7v3M8 11.5h.1";
     pub const CROSS: &str = "M4.5 4.5l7 7M11.5 4.5l-7 7";
