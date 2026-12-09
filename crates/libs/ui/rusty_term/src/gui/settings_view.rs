@@ -117,6 +117,29 @@ fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// The cursor shape `name` drawn in the stepper's text colour, left of the
+/// value, in the box's own height.
+fn cursor_preview(out: &mut Pixmap, name: &str, b: Rect, arrow: f32, (c, s): (&Chrome, f32)) {
+    let (w, h) = (9.0 * s, 14.0 * s);
+    let (x, y) = (b.x + arrow + 4.0 * s, b.y + (b.h - h) / 2.0);
+    let shape = match name {
+        "underline" => Rect {
+            x,
+            y: y + h - 2.0 * s,
+            w,
+            h: 2.0 * s,
+        },
+        "bar" => Rect {
+            x,
+            y,
+            w: 2.0 * s,
+            h,
+        },
+        _ => Rect { x, y, w, h },
+    };
+    out.fill(shape, 0.0, c.text);
+}
+
 /// Paints `st` into a `w` × `h` px page.
 pub(crate) fn paint(
     st: &Settings,
@@ -375,11 +398,21 @@ pub(crate) fn paint(
                 painted.widgets.push((t, vi, 0.0));
             }
             Widget::Choice(v) | Widget::Number(v) => {
+                // The cursor row's value leads with a block glyph the
+                // interface font lacks: drawn as a shape instead.
+                let name = if row.field == Field::Cursor {
+                    v.split_once(' ').map_or(v.as_str(), |(_, n)| n)
+                } else {
+                    v.as_str()
+                };
                 let shown = match (&st.editing, editing) {
                     (Some(buf), true) => format!("{buf}_"),
-                    _ => v.clone(),
+                    _ => font.covered(name),
                 };
                 let (b, back) = widgets::stepper(&mut out, wr, &shown, look, (c, s), font);
+                if row.field == Field::Cursor {
+                    cursor_preview(&mut out, name, b, back, (c, s));
+                }
                 painted.widgets.push((b, vi, back));
             }
         }
@@ -554,5 +587,30 @@ mod tests {
         let r = p.categories[0];
         let at = (r.y as usize + 12) * 900 + r.x as usize + 1;
         assert_eq!(p.pixmap.pixels()[at], c.accent);
+    }
+
+    #[test]
+    fn the_cursor_row_draws_its_shape_and_names_outside_the_font_never_show_boxes() {
+        let c = Chrome::from_theme(&Theme::default());
+        let font = UiText::embedded().expect("embedded font");
+        assert_eq!(font.covered("nord"), "nord");
+        assert_eq!(
+            font.covered("\u{65e5}x"),
+            "?x",
+            "uncovered characters become ?"
+        );
+        let mut out = Pixmap::new(100, 40, c.base);
+        let b = Rect {
+            x: 10.0,
+            y: 6.0,
+            w: 80.0,
+            h: 28.0,
+        };
+        cursor_preview(&mut out, "bar", b, 26.0, (&c, 1.0));
+        assert_eq!(
+            out.pixels()[20 * 100 + 10 + 26 + 4],
+            c.text,
+            "the bar is drawn"
+        );
     }
 }
