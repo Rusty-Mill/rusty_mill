@@ -4180,6 +4180,8 @@ impl WindowState<'_> {
         let focus_follows_mouse = s.focus_follows_mouse();
         let dim_inactive = s.dim_inactive();
         let opacity = s.opacity();
+        let (font_weight, line_height, letter_spacing) =
+            (s.font_weight(), s.line_height(), s.letter_spacing());
         let launch_mode = s.launch_mode_value();
         let cols = s.cols_value();
         let rows = s.rows_value();
@@ -4211,6 +4213,23 @@ impl WindowState<'_> {
                 if self.rebuild_fonts(px, self.config.ligatures.unwrap_or(true)) {
                     self.base_px = px;
                     self.config.font_size = Some(font_size);
+                }
+            }
+            Field::FontWeight | Field::LineHeight | Field::LetterSpacing => {
+                // The glyph cache is built from the config, so set only the
+                // touched value first; a refused rebuild restores the config
+                // and the page (untouched rows keep their exact values).
+                let old = self.config.clone();
+                match field {
+                    Field::FontWeight => self.config.font_weight = Some(font_weight),
+                    Field::LineHeight => self.config.line_height = Some(line_height),
+                    _ => self.config.letter_spacing = Some(letter_spacing),
+                }
+                if !self.rebuild_font_at(self.font_px, self.config.ligatures.unwrap_or(true)) {
+                    self.config = old;
+                    if let Some(Overlay::Settings(s)) = self.overlay.as_mut() {
+                        s.revert_font_row(field, &self.config);
+                    }
                 }
             }
             Field::Ligatures => {

@@ -10,7 +10,9 @@
 //! clamping/formatting/persistence logic stays unit-testable without a live
 //! window.
 
-use crate::config::{self, ClipboardPolicy, Config, LaunchMode, ReduceMotion, SettingEdit};
+use crate::config::{
+    self, ClipboardPolicy, Config, FontWeight, LaunchMode, ReduceMotion, SettingEdit,
+};
 use crate::core::{CursorShape, SCROLLBACK_MAX, Theme};
 use crate::shells::DetectedShell;
 
@@ -34,6 +36,11 @@ const DEFAULT_PAD: u32 = 8;
 /// Padding adjuster bounds/step (the config clamps to 0–64).
 const PAD_MAX: u32 = 64;
 const PAD_STEP: u32 = 2;
+/// Line height steps, in hundredths of the font's natural height (the config
+/// clamps to 0.8-2.0).
+const LINE_HEIGHT_STEP: u32 = 5;
+const LINE_HEIGHT_MIN: u32 = 80;
+const LINE_HEIGHT_MAX: u32 = 200;
 /// Opacity adjuster bounds/step; floored above 0 so a stray ←-mash can't
 /// make the window invisible from inside the window.
 const OPACITY_MIN: f32 = 0.30;
@@ -84,6 +91,9 @@ pub(crate) enum Field {
     ThemeDark,
     ThemeLight,
     FontSize,
+    FontWeight,
+    LineHeight,
+    LetterSpacing,
     Ligatures,
     Cursor,
     Blink,
@@ -118,6 +128,9 @@ impl Field {
             Field::ThemeDark => "theme_dark",
             Field::ThemeLight => "theme_light",
             Field::FontSize => "font_size",
+            Field::FontWeight => "font_weight",
+            Field::LineHeight => "line_height",
+            Field::LetterSpacing => "letter_spacing",
             Field::Ligatures => "ligatures",
             Field::Cursor => "cursor_style",
             Field::Blink => "cursor_blink",
@@ -151,6 +164,9 @@ impl Field {
                 Field::ThemeDark,
                 Field::ThemeLight,
                 Field::FontSize,
+                Field::FontWeight,
+                Field::LineHeight,
+                Field::LetterSpacing,
                 Field::Ligatures,
                 Field::Cursor,
                 Field::Blink,
@@ -188,6 +204,9 @@ impl Field {
             Field::ThemeDark => "Dark theme",
             Field::ThemeLight => "Light theme",
             Field::FontSize => "Font size",
+            Field::FontWeight => "Font weight",
+            Field::LineHeight => "Line height",
+            Field::LetterSpacing => "Letter spacing",
             Field::Ligatures => "Ligatures",
             Field::Cursor => "Cursor shape",
             Field::Blink => "Cursor blink",
@@ -220,6 +239,9 @@ impl Field {
             Field::ThemeDark => "Used when the system is dark",
             Field::ThemeLight => "Used when the system is light",
             Field::FontSize => "Terminal font size in pixels (Ctrl+= / Ctrl+- zoom too)",
+            Field::FontWeight => "Base face for text; bold needs a bold font file",
+            Field::LineHeight => "Row height as a multiple of the font's natural height",
+            Field::LetterSpacing => "Extra width added to each cell, in pixels",
             Field::Ligatures => "Programming-font ligatures, when the font has them",
             Field::Cursor => "Default cursor shape; programs may override it",
             Field::Blink => "Blink the cursor",
@@ -367,6 +389,13 @@ pub(crate) struct Settings {
     theme_dark: usize,
     theme_light: usize,
     font_size: f32,
+    font_weight: FontWeight,
+    /// Hundredths of the natural height.
+    line_height: u32,
+    letter_spacing: i32,
+    /// The font triple as the page opened: a row that ends back here after a
+    /// failed rebuild is no longer touched.
+    font_base: (FontWeight, u32, i32),
     ligatures: bool,
     cursor: CursorShape,
     blink: bool,
@@ -484,6 +513,14 @@ impl Settings {
             theme_dark,
             theme_light,
             font_size,
+            font_weight: cfg.font_weight.unwrap_or(FontWeight::Regular),
+            line_height: line_height_hundredths(cfg),
+            letter_spacing: cfg.letter_spacing.unwrap_or(0),
+            font_base: (
+                cfg.font_weight.unwrap_or(FontWeight::Regular),
+                line_height_hundredths(cfg),
+                cfg.letter_spacing.unwrap_or(0),
+            ),
             ligatures: cfg.ligatures.unwrap_or(true),
             cursor: cfg.cursor_style.unwrap_or_default(),
             blink: cfg.cursor_blink.unwrap_or(false),
@@ -543,6 +580,34 @@ impl Settings {
     /// The rows changed since the page opened.
     pub(crate) fn touched(&self) -> &[Field] {
         &self.touched
+    }
+
+    /// Put a font row back to what the running config holds after a failed
+    /// glyph-cache rebuild, so neither the page nor the file keeps a value
+    /// that was refused. The row stays touched only if it differs from how
+    /// the page opened (an earlier change that did apply still persists).
+    pub(crate) fn revert_font_row(&mut self, f: Field, cfg: &Config) {
+        match f {
+            Field::FontWeight => {
+                self.font_weight = cfg.font_weight.unwrap_or(FontWeight::Regular);
+                if self.font_weight == self.font_base.0 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LineHeight => {
+                self.line_height = line_height_hundredths(cfg);
+                if self.line_height == self.font_base.1 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LetterSpacing => {
+                self.letter_spacing = cfg.letter_spacing.unwrap_or(0);
+                if self.letter_spacing == self.font_base.2 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn touch(&mut self, f: Field) {
@@ -669,7 +734,10 @@ impl Settings {
         let Some(field) = self.field() else {
             return false;
         };
-        if self.is_disabled(field) || !matches!(self.widget(field), Widget::Number(_)) {
+        if self.is_disabled(field)
+            || matches!(field, Field::LineHeight | Field::LetterSpacing)
+            || !matches!(self.widget(field), Widget::Number(_))
+        {
             return false;
         }
         self.editing = Some(match seed {
@@ -862,6 +930,9 @@ impl Settings {
             Field::ThemeDark => self.differs(self.theme_dark, "default"),
             Field::ThemeLight => self.differs(self.theme_light, "solarized-light"),
             Field::FontSize => self.font_size != DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight != FontWeight::Regular,
+            Field::LineHeight => self.line_height != 100,
+            Field::LetterSpacing => self.letter_spacing != 0,
             Field::Ligatures => !self.ligatures,
             Field::Cursor => self.cursor != CursorShape::default(),
             Field::Blink => self.blink,
@@ -956,6 +1027,28 @@ impl Settings {
                     (self.font_size - 1.0).ceil()
                 };
                 self.font_size = next.clamp(FONT_MIN, FONT_MAX);
+            }
+            Field::FontWeight => {
+                self.font_weight = match self.font_weight {
+                    FontWeight::Regular => FontWeight::Bold,
+                    FontWeight::Bold => FontWeight::Regular,
+                }
+            }
+            Field::LineHeight => {
+                // Integer hundredths on a 0.05 grid, like opacity: a seeded
+                // 1.12 lands on 1.10/1.15 and never accumulates float noise.
+                let h = self.line_height;
+                let h = if forward {
+                    (h / LINE_HEIGHT_STEP + 1) * LINE_HEIGHT_STEP
+                } else {
+                    h.div_ceil(LINE_HEIGHT_STEP).saturating_sub(1) * LINE_HEIGHT_STEP
+                };
+                self.line_height = h.clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
+            }
+            Field::LetterSpacing => {
+                let (lo, hi) = config::LETTER_SPACING;
+                let next = self.letter_spacing + if forward { 1 } else { -1 };
+                self.letter_spacing = next.clamp(lo, hi);
             }
             Field::Ligatures => self.ligatures = !self.ligatures,
             Field::Cursor => {
@@ -1087,6 +1180,16 @@ impl Settings {
     pub(crate) fn font_size(&self) -> f32 {
         self.font_size
     }
+    pub(crate) fn font_weight(&self) -> FontWeight {
+        self.font_weight
+    }
+    /// The line height as a multiple of the natural height.
+    pub(crate) fn line_height(&self) -> f32 {
+        self.line_height as f32 / 100.0
+    }
+    pub(crate) fn letter_spacing(&self) -> i32 {
+        self.letter_spacing
+    }
     pub(crate) fn ligatures(&self) -> bool {
         self.ligatures
     }
@@ -1191,6 +1294,15 @@ impl Settings {
             Field::ThemeDark => Widget::Choice(self.name_at(self.theme_dark)),
             Field::ThemeLight => Widget::Choice(self.name_at(self.theme_light)),
             Field::FontSize => Widget::Number(format!("{} px", fmt_px(self.font_size))),
+            Field::FontWeight => Widget::Choice(
+                match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                }
+                .to_string(),
+            ),
+            Field::LineHeight => Widget::Number(format!("{:.2}", self.line_height())),
+            Field::LetterSpacing => Widget::Number(format!("{} px", self.letter_spacing)),
             Field::Ligatures => Widget::Toggle(self.ligatures),
             // The shape previews itself: a full/bottom/left block beside the
             // name (boxdraw synthesizes all three, so no font dependency).
@@ -1271,6 +1383,27 @@ impl Settings {
                 key: "font_size",
                 value: Some(fmt_px(self.font_size)),
                 insert: self.font_size != DEFAULT_FONT_PX,
+            },
+            SettingEdit {
+                section: "window",
+                key: "font_weight",
+                value: Some(config::toml_string(match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                })),
+                insert: self.font_weight != FontWeight::Regular,
+            },
+            SettingEdit {
+                section: "window",
+                key: "line_height",
+                value: Some(format!("{:.2}", self.line_height())),
+                insert: self.line_height != 100,
+            },
+            SettingEdit {
+                section: "window",
+                key: "letter_spacing",
+                value: Some(self.letter_spacing.to_string()),
+                insert: self.letter_spacing != 0,
             },
             SettingEdit {
                 section: "window",
@@ -1442,6 +1575,12 @@ impl Settings {
 }
 
 /// A command-alert threshold for its row: "off", seconds, or whole minutes.
+/// The configured line height in the page's hundredths, on its bounds.
+fn line_height_hundredths(cfg: &Config) -> u32 {
+    ((cfg.line_height.unwrap_or(1.0) * 100.0).round() as u32)
+        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX)
+}
+
 fn fmt_secs(secs: u64) -> String {
     match secs {
         0 => "off".to_string(),
@@ -1784,7 +1923,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 26, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 29, "all fields are reachable from the sidebar");
     }
 
     #[test]
@@ -2171,10 +2310,10 @@ mod tests {
 
     #[test]
     fn ensure_visible_scrolls_the_selection_into_the_window() {
-        let mut s = seeded(); // Appearance: 10 rows
-        s.sel = 9;
+        let mut s = seeded(); // Appearance: 13 rows
+        s.sel = 12;
         s.ensure_visible(3);
-        assert_eq!(s.scroll, 7, "selection at the bottom of a 3-row window");
+        assert_eq!(s.scroll, 10, "selection at the bottom of a 3-row window");
         s.sel = 0;
         s.ensure_visible(3);
         assert_eq!(s.scroll, 0, "scrolls back up");
@@ -2182,9 +2321,9 @@ mod tests {
 
     #[test]
     fn scroll_by_clamps_to_the_list() {
-        let mut s = seeded(); // 10 rows
+        let mut s = seeded(); // 13 rows
         s.scroll_by(100, 3);
-        assert_eq!(s.scroll, 7, "at most len - visible");
+        assert_eq!(s.scroll, 10, "at most len - visible");
         s.scroll_by(-100, 3);
         assert_eq!(s.scroll, 0);
     }
@@ -2198,7 +2337,8 @@ mod tests {
         assert_eq!(rows[0].widget, Widget::Choice("default".into()));
         assert_eq!(rows[3].label, "Font size");
         assert_eq!(rows[3].widget, Widget::Number("18 px".into()));
-        assert_eq!(rows[4].widget, Widget::Toggle(true), "ligatures default on");
+        assert_eq!(rows[4].label, "Font weight");
+        assert_eq!(rows[7].widget, Widget::Toggle(true), "ligatures default on");
     }
 
     #[test]
@@ -2517,5 +2657,75 @@ mod tests {
             shell.value.is_none() && !shell.insert,
             "default shell removes any existing line"
         );
+    }
+
+    #[test]
+    fn font_rows_step_clamp_and_persist_only_when_touched() {
+        let mut s = seeded();
+        assert_eq!(s.line_height(), 1.0);
+        assert!(s.edits().is_empty(), "defaults write nothing");
+
+        select_field(&mut s, Field::FontWeight);
+        assert_eq!(s.change(true), Some(Field::FontWeight));
+        assert_eq!(s.font_weight(), FontWeight::Bold);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.05);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(false);
+        assert_eq!(s.letter_spacing(), -1);
+        let e = s.edits();
+        let get = |k: &str| e.iter().find(|e| e.key == k).unwrap();
+        assert_eq!(get("font_weight").value.as_deref(), Some("\"bold\""));
+        assert_eq!(get("line_height").value.as_deref(), Some("1.05"));
+        assert_eq!(get("letter_spacing").value.as_deref(), Some("-1"));
+        assert!(get("line_height").insert && get("letter_spacing").insert);
+    }
+
+    #[test]
+    fn font_rows_hit_their_bounds_and_seed_off_grid_values() {
+        let cfg = Config {
+            line_height: Some(1.12),
+            letter_spacing: Some(8),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.15, "1.12 snaps up to the 0.05 grid");
+        s.jump(true);
+        assert_eq!(s.line_height(), 2.0);
+        s.jump(false);
+        assert_eq!(s.line_height(), 0.8);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        assert_eq!(s.letter_spacing(), 8, "clamped to the config range");
+        assert!(!s.begin_edit(Some('3')), "steppers do not take typing");
+    }
+
+    #[test]
+    fn a_refused_font_change_is_reverted_and_not_persisted() {
+        let cfg = Config {
+            line_height: Some(1.125),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::FontWeight);
+        s.change(true);
+        assert!(s.edits().iter().any(|e| e.key == "font_weight"));
+        s.revert_font_row(Field::FontWeight, &cfg);
+        assert_eq!(s.font_weight(), FontWeight::Regular);
+        assert!(s.edits().is_empty(), "nothing left to write");
+        // A change that did apply earlier stays touched through a later refusal.
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        let applied = Config {
+            letter_spacing: Some(1),
+            ..cfg.clone()
+        };
+        s.change(true);
+        s.revert_font_row(Field::LetterSpacing, &applied);
+        assert_eq!(s.letter_spacing(), 1);
+        assert!(s.edits().iter().any(|e| e.key == "letter_spacing"));
     }
 }
