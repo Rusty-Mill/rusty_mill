@@ -47,6 +47,9 @@ platform-linux = { workspace = true }
 # #1382 slice 2 (D232): the session token: the mint, the lens policy's
 # `lens` and `role`, and the host for `iss`. All first-party.
 orch-token = { path = "../orch-token" }
+# The call-log witness's sha256 and hex, as orch-token's policy digest (#1382).
+rusty_rsa = { workspace = true }
+rusty_hex = { workspace = true }
 rusty_codec = { workspace = true }
 rusty_libc = { workspace = true, features = ["std"] }
 

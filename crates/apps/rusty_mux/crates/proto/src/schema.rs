@@ -455,6 +455,8 @@ impl Args<'_> {
             agent: None,
             workspace_of: None,
             block_type: self.opt_text("type")?,
+            // A one-shot call has no launcher to retry.
+            key: None,
         })
     }
 

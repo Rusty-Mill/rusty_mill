@@ -177,6 +177,20 @@ pub fn reconcile(sessions: &[Session], launches: &[Launch], now: u64) -> Vec<Ver
         .collect()
 }
 
+/// The idempotency key the mux stamps on the block a launch opens (D691):
+/// `<board hash>:<claim>:<n>:<generation>`, so the reconciler can ask whether
+/// that launch happened. Claim ids and session numbers only mean something
+/// within a board, and boards can share one mux, so the board is part of the
+/// key: its 64-bit FNV-1a hash in hex (the board string is a path and a task,
+/// too long and not printable). A generation that moved (an abort) names no
+/// block.
+pub fn key(board: &str, claim: MsgId, n: u32, generation: u64) -> String {
+    let hash = board.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}:{}:{n}:{generation}", claim.0)
+}
+
 /// End `launch`'s session `aborted` at `now` if its generation is still
 /// `generation`, and bump the generation so a late launcher is stopped.
 ///
@@ -224,6 +238,17 @@ mod tests {
 
     fn launch() -> Launch {
         Launch::new(&session(Phase::Admitted), 100, 1_000)
+    }
+
+    #[test]
+    fn the_key_names_the_session_and_its_generation() {
+        let a = key("/bbp\0task", MsgId(7), 2, 3);
+        assert_eq!(a.len(), 16 + ":7:2:3".len());
+        assert!(a.ends_with(":7:2:3"));
+        // The same ids on another board, or task, are another key.
+        assert_ne!(a, key("/bbp\0other", MsgId(7), 2, 3));
+        assert_ne!(a, key("/other\0task", MsgId(7), 2, 3));
+        assert_eq!(a, key("/bbp\0task", MsgId(7), 2, 3));
     }
 
     #[test]

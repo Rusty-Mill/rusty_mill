@@ -180,7 +180,16 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
             return finish(ports, session, end, notes);
         }
     };
-    save(ports, &session, &mut notes);
+    // A launch the reconciler aborted while it was paused before the open
+    // still made its block, and its save is refused as fenced. A save that
+    // fails for any reason leaves the session unrecorded as running, so no
+    // paid turn starts on it either: the block is stopped and released.
+    if let Err(e) = ports.save(&session) {
+        notes.push(format!("save: {e}"));
+        stop(ports, &mut notes);
+        release(ports, &mut notes);
+        return finish(ports, session, End::Aborted, notes);
+    }
     let ran = ports.turn(deadline);
     let stopped = stop(ports, &mut notes);
     let ran = match (ran, stopped.lost) {

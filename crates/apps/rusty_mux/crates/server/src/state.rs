@@ -135,6 +135,7 @@ const OFFERED: Features = Features::CHECKPOINT_V6
     .union(Features::LEASE_REQUESTS)
     .union(Features::RERUN_REQUESTS)
     .union(Features::RERUN_SUPERVISOR)
+    .union(Features::LAUNCH_KEY)
     .union(Features::SHUTDOWN)
     .union(Features::BACKGROUND_HISTORY)
     .union(Features::AGENT_LAUNCH)
@@ -328,6 +329,9 @@ struct BlockRt {
     /// Who works it, as its launcher named them (D336). Stored and echoed,
     /// never acted on; not kept across a restart.
     agent: Option<AgentMeta>,
+    /// The idempotency key its launch carried (D691); not kept across a
+    /// restart.
+    key: Option<String>,
     /// Its PTY was released (C76): read-only, with its program, if still
     /// running, left to its owner.
     released: bool,
@@ -458,6 +462,7 @@ impl BlockRt {
             hold: false,
             custom: false,
             agent: None,
+            key: None,
             released: false,
             launched: false,
             finished: false,
@@ -995,7 +1000,9 @@ impl State {
         };
         match self.config.plugins.is_empty() {
             true => offered,
-            false => offered.union(Features::BLOCK_PLUGINS),
+            false => offered
+                .union(Features::BLOCK_PLUGINS)
+                .union(Features::PLUGIN_EVENTS),
         }
     }
 
@@ -2486,6 +2493,12 @@ impl State {
                 );
             }
         }
+        if let Some(key) = &launch.key {
+            self.require(client, Features::LAUNCH_KEY, "a launch with a key")?;
+            if let Some(block) = self.block_with_key(key) {
+                return Err(format!("bad_launch(key): the key is already on block {block}").into());
+            }
+        }
         if launch.hold {
             self.require(client, Features::HOLD, "a held launch")?;
         }
@@ -3161,6 +3174,14 @@ impl State {
                             .get(&block.id())
                             .is_some_and(|rt| rt.live.is_none()),
                     });
+                    if let Some(key) = self.blocks.get(&block.id()).and_then(|rt| rt.key.clone())
+                        && self.has(client, Features::LAUNCH_KEY)
+                    {
+                        entries.push(Entry::LaunchKey {
+                            block: block.id(),
+                            key,
+                        });
+                    }
                     if let Some(meta) = self.blocks.get(&block.id()).and_then(|rt| rt.agent.clone())
                         && self.has(client, Features::AGENT_META)
                     {
@@ -3185,6 +3206,13 @@ impl State {
             .collect();
         messages.push(Message::Done { req, created: None });
         reply("list", &messages)
+    }
+
+    /// The block launched with `key` (D691), live or held.
+    fn block_with_key(&self, key: &str) -> Option<BlockId> {
+        self.blocks
+            .iter()
+            .find_map(|(id, rt)| (rt.key.as_deref() == Some(key)).then_some(*id))
     }
 
     /// The recent API calls, to the server's own account only: other
@@ -3352,6 +3380,7 @@ impl State {
         rt.launched = true;
         rt.custom = launch.env.is_some() || launch.fds > 0 || launch.own;
         rt.agent = launch.agent.clone();
+        rt.key = launch.key.clone();
         self.adopt(block, rt);
         Ok(Outcome::Done(Some(block.uuid())))
     }
@@ -3912,6 +3941,7 @@ impl State {
         rt.hold = launch.hold;
         rt.custom = launch.own;
         rt.agent = launch.agent.clone();
+        rt.key = launch.key.clone();
         rt.plugin = Some(running);
         self.adopt(block, rt);
         self.audit(
@@ -3966,6 +3996,16 @@ impl State {
             method: "plugin.call",
             work: Box::new(move || caller.call(&bare, text)),
         })
+    }
+
+    /// A plugin raised `name`: told to the clients that asked for plugin
+    /// events (C66).
+    fn plugin_event(&mut self, block: BlockId, name: String, value: String) {
+        in_step(
+            "plugin event",
+            self.mux.note_plugin_event(block, name, value),
+        );
+        self.flush();
     }
 
     /// What a plugin described, for [`plugin::Running::describes`].
@@ -4938,6 +4978,7 @@ fn receives(features: Features, principal: &Principal, event: &Event) -> bool {
         Event::ClipboardWritten { .. } | Event::StatusRemoved { .. } => {
             Features::MORE_PROGRAM_EVENTS
         }
+        Event::PluginEvent { .. } => Features::PLUGIN_EVENTS,
         Event::ActiveWindowChanged { .. } => Features::ACTIVE_WINDOW,
         Event::ConfigReloaded => Features::CONFIG_RELOAD,
         Event::WindowMoved { .. } => Features::LAYOUT_EDIT,
@@ -5313,6 +5354,19 @@ async fn plugin_pump(
                 break;
             }
             Note::Methods(methods) => shared.borrow_mut().plugin_methods(block, methods),
+            // Events are paid for from the same budget as drawing.
+            Note::Event { name, value }
+                if budget
+                    .take(&controls, Instant::now(), name.len() + value.len())
+                    .is_err() =>
+            {
+                drop((name, value));
+                let line = "\r\n\x1b[31mplugin failed: it raises events faster than the rate limit\x1b[0m\r\n";
+                drop(shared.borrow_mut().output(block, line.as_bytes()));
+                how = "rate-limit";
+                break;
+            }
+            Note::Event { name, value } => shared.borrow_mut().plugin_event(block, name, value),
             Note::Draw(bytes) => drop(shared.borrow_mut().output(block, &bytes)),
             Note::Exit => {
                 how = "exit";
