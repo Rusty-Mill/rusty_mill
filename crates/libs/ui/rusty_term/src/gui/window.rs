@@ -4216,22 +4216,20 @@ impl WindowState<'_> {
                 }
             }
             Field::FontWeight | Field::LineHeight | Field::LetterSpacing => {
-                // The glyph cache is built from the config, so set it first
-                // and put the old values back if the rebuild fails.
-                let old = (
-                    self.config.font_weight,
-                    self.config.line_height,
-                    self.config.letter_spacing,
-                );
-                self.config.font_weight = Some(font_weight);
-                self.config.line_height = Some(line_height);
-                self.config.letter_spacing = Some(letter_spacing);
+                // The glyph cache is built from the config, so set only the
+                // touched value first; a refused rebuild restores the config
+                // and the page (untouched rows keep their exact values).
+                let old = self.config.clone();
+                match field {
+                    Field::FontWeight => self.config.font_weight = Some(font_weight),
+                    Field::LineHeight => self.config.line_height = Some(line_height),
+                    _ => self.config.letter_spacing = Some(letter_spacing),
+                }
                 if !self.rebuild_font_at(self.font_px, self.config.ligatures.unwrap_or(true)) {
-                    (
-                        self.config.font_weight,
-                        self.config.line_height,
-                        self.config.letter_spacing,
-                    ) = old;
+                    self.config = old;
+                    if let Some(Overlay::Settings(s)) = self.overlay.as_mut() {
+                        s.revert_font_row(field, &self.config);
+                    }
                 }
             }
             Field::Ligatures => {

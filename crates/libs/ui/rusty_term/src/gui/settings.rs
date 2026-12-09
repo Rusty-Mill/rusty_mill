@@ -393,6 +393,9 @@ pub(crate) struct Settings {
     /// Hundredths of the natural height.
     line_height: u32,
     letter_spacing: i32,
+    /// The font triple as the page opened: a row that ends back here after a
+    /// failed rebuild is no longer touched.
+    font_base: (FontWeight, u32, i32),
     ligatures: bool,
     cursor: CursorShape,
     blink: bool,
@@ -511,9 +514,13 @@ impl Settings {
             theme_light,
             font_size,
             font_weight: cfg.font_weight.unwrap_or(FontWeight::Regular),
-            line_height: ((cfg.line_height.unwrap_or(1.0) * 100.0).round() as u32)
-                .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX),
+            line_height: line_height_hundredths(cfg),
             letter_spacing: cfg.letter_spacing.unwrap_or(0),
+            font_base: (
+                cfg.font_weight.unwrap_or(FontWeight::Regular),
+                line_height_hundredths(cfg),
+                cfg.letter_spacing.unwrap_or(0),
+            ),
             ligatures: cfg.ligatures.unwrap_or(true),
             cursor: cfg.cursor_style.unwrap_or_default(),
             blink: cfg.cursor_blink.unwrap_or(false),
@@ -573,6 +580,34 @@ impl Settings {
     /// The rows changed since the page opened.
     pub(crate) fn touched(&self) -> &[Field] {
         &self.touched
+    }
+
+    /// Put a font row back to what the running config holds after a failed
+    /// glyph-cache rebuild, so neither the page nor the file keeps a value
+    /// that was refused. The row stays touched only if it differs from how
+    /// the page opened (an earlier change that did apply still persists).
+    pub(crate) fn revert_font_row(&mut self, f: Field, cfg: &Config) {
+        match f {
+            Field::FontWeight => {
+                self.font_weight = cfg.font_weight.unwrap_or(FontWeight::Regular);
+                if self.font_weight == self.font_base.0 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LineHeight => {
+                self.line_height = line_height_hundredths(cfg);
+                if self.line_height == self.font_base.1 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LetterSpacing => {
+                self.letter_spacing = cfg.letter_spacing.unwrap_or(0);
+                if self.letter_spacing == self.font_base.2 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn touch(&mut self, f: Field) {
@@ -1540,6 +1575,12 @@ impl Settings {
 }
 
 /// A command-alert threshold for its row: "off", seconds, or whole minutes.
+/// The configured line height in the page's hundredths, on its bounds.
+fn line_height_hundredths(cfg: &Config) -> u32 {
+    ((cfg.line_height.unwrap_or(1.0) * 100.0).round() as u32)
+        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX)
+}
+
 fn fmt_secs(secs: u64) -> String {
     match secs {
         0 => "off".to_string(),
@@ -2660,5 +2701,31 @@ mod tests {
         s.change(true);
         assert_eq!(s.letter_spacing(), 8, "clamped to the config range");
         assert!(!s.begin_edit(Some('3')), "steppers do not take typing");
+    }
+
+    #[test]
+    fn a_refused_font_change_is_reverted_and_not_persisted() {
+        let cfg = Config {
+            line_height: Some(1.125),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::FontWeight);
+        s.change(true);
+        assert!(s.edits().iter().any(|e| e.key == "font_weight"));
+        s.revert_font_row(Field::FontWeight, &cfg);
+        assert_eq!(s.font_weight(), FontWeight::Regular);
+        assert!(s.edits().is_empty(), "nothing left to write");
+        // A change that did apply earlier stays touched through a later refusal.
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        let applied = Config {
+            letter_spacing: Some(1),
+            ..cfg.clone()
+        };
+        s.change(true);
+        s.revert_font_row(Field::LetterSpacing, &applied);
+        assert_eq!(s.letter_spacing(), 1);
+        assert!(s.edits().iter().any(|e| e.key == "letter_spacing"));
     }
 }
