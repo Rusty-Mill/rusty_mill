@@ -5,6 +5,7 @@
 
 pub mod args;
 mod edit;
+mod manifest;
 mod push;
 mod run;
 

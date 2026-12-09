@@ -416,7 +416,7 @@ mod tests {
             NotFound(_) => 404,
             Conflict | Claimed(_) | PartlySaved { .. } => 409,
             Forbidden(_) | ForbiddenAny(_) | NotClaimant | OutOfScope(_) => 403,
-            Terminal | NoSuchMove { .. } | Invalid(_) | Refused(_) => 422,
+            Terminal | NoSuchMove { .. } | Invalid(_) | InvalidOwned(_) | Refused(_) => 422,
             Storage(_) => 500,
         };
         ApiError {

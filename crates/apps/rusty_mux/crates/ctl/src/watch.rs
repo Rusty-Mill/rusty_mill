@@ -154,6 +154,7 @@ pub(crate) fn needs(kind: &str) -> Features {
         "tailscale-status-changed" => Features::TAILSCALE_STATUS,
         "window-moved" => Features::LAYOUT_EDIT,
         "focus-changed" => Features::FOCUS,
+        "plugin-event" => Features::PLUGIN_EVENTS,
         _ => Features::NONE,
     }
 }

@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use crate::core::{CursorShape, Theme};
 use crate::keymap::{Keymap, parse_action, parse_chord};
 
+pub mod migrate;
 pub mod theme_file;
 pub mod theme_import;
 
@@ -46,6 +47,8 @@ pub enum ReduceMotion {
 
 /// `[window] line_height` bounds (a multiple of the font's natural height).
 pub const LINE_HEIGHT: (f32, f32) = (0.8, 2.0);
+/// `[window] font_size` bounds, in px.
+pub const FONT_PX: (f32, f32) = (4.0, 512.0);
 /// `[window] letter_spacing` bounds, in device px.
 pub const LETTER_SPACING: (i32, i32) = (-2, 8);
 /// Most `font_fallback` entries read; the rest are ignored.
@@ -138,6 +141,11 @@ pub struct Config {
     /// has no alpha channel to composite through, so it stays fully opaque
     /// regardless of this setting (see `gui::gpu`'s uniform buffer).
     pub opacity: Option<f32>,
+    /// Blur what shows through a translucent window (`[window] blur`, default
+    /// off). Needs the GPU renderer and a system that blurs. The settings row
+    /// is enabled on macOS only; setting the key requests blur on any system,
+    /// which only macOS and KDE Wayland honor (elsewhere it does nothing).
+    pub blur: Option<bool>,
     /// Inner margin in pixels around the terminal content, below the chrome
     /// bar (`[window] padding`; default 8, 0 restores the flush layout). The
     /// band paints in the theme background so content reads as inset.
@@ -354,6 +362,7 @@ impl Config {
 # letter_spacing = 0       # -2..8 device px added to each cell's width
 # launch_mode = "maximized" # or "fullscreen"
 # opacity = 0.9            # 0.0-1.0; GPU renderer (--features gui-gpu) only
+# blur = true              # blur behind a translucent window (macOS; KDE Wayland via config only)
 # padding = 8               # pixels of inner margin around the terminal (0 = flush)
 # status_bar = false        # hide the bottom status ribbon (default on)
 # reduce_motion = "on"      # "system" (default, follow the OS), "on" or "off"
@@ -476,17 +485,23 @@ fn resolve_path(args: &[String]) -> (Option<(PathBuf, bool)>, Vec<String>) {
     (p.exists().then_some((p, false)), warnings)
 }
 
-/// Where `--import-theme` writes: `themes/` beside the config file the other
-/// flags would load (explicit path, else the platform default even if absent).
-pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+/// The config file the other flags would load: an explicit path, else the
+/// platform default even if absent.
+pub fn target_path(args: &[String]) -> Option<PathBuf> {
     let (found, _) = resolve_path(args);
-    let path = match found {
-        Some((p, _)) => p,
-        None => rusty_dirs::config_root()?
-            .join("rusty_term")
-            .join("config.toml"),
-    };
-    theme_file::dir_of(&path)
+    match found {
+        Some((p, _)) => Some(p),
+        None => Some(
+            rusty_dirs::config_root()?
+                .join("rusty_term")
+                .join("config.toml"),
+        ),
+    }
+}
+
+/// Where `--import-theme` writes: `themes/` beside [`target_path`].
+pub fn import_dir(args: &[String]) -> Option<PathBuf> {
+    theme_file::dir_of(&target_path(args)?)
 }
 
 /// Open the config file in the user's editor (the `Ctrl+Shift+,` shortcut),
@@ -1022,7 +1037,7 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
                 Value::Int(i) => i as f64,
                 _ => return Err(format!("{key}: expected a number")),
             };
-            if !(4.0..=512.0).contains(&px) {
+            if !(f64::from(FONT_PX.0)..=f64::from(FONT_PX.1)).contains(&px) {
                 return Err(format!("{key}: {px} out of range (4-512)"));
             }
             cfg.font_size = Some(px as f32);
@@ -1048,6 +1063,10 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
             cfg.opacity = Some(v as f32);
         }
+        ("window", "blur") => match value {
+            Value::Bool(b) => cfg.blur = Some(b),
+            _ => return Err(format!("{key}: expected true or false")),
+        },
         ("window", "quake_height") => {
             let v = match value {
                 Value::Float(f) => f,

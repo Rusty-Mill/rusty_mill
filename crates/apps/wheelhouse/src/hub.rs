@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use rusty_mux_client::stop::Stop;
-use rusty_mux_core::SessionId;
+use rusty_mux_core::{BlockId, SessionId};
 use rusty_term::gui::source::{HostGroup, HostState, SessionChoice};
 
 use crate::keys::Keys;
@@ -34,6 +34,8 @@ const TICK: Duration = Duration::from_millis(100);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub id: SessionId,
+    /// A block of the window a switch shows (3c), when it has one.
+    pub block: Option<BlockId>,
     pub name: String,
     pub windows: usize,
     pub clients: usize,
@@ -57,6 +59,19 @@ pub trait Dial: Send + Sync + 'static {
     /// Host `name`'s sessions, giving up once `stop` says so; it may still
     /// block past that, which the caller does not wait for.
     fn list(&self, name: &str, stop: &Stop) -> Result<Vec<Listed>, Fail>;
+
+    /// The socket that reaches host `name`, and what keeps the way open
+    /// (an ssh forward, a TLS relay), for a window pointed at it. May block
+    /// like [`Dial::list`].
+    fn reach(&self, _name: &str, _stop: &Stop) -> Result<Reach, Fail> {
+        Err(Fail::Down)
+    }
+}
+
+/// A way to a host: its socket, and what must live as long as it is used.
+pub struct Reach {
+    pub socket: std::path::PathBuf,
+    pub keep: Box<dyn std::any::Any + Send>,
 }
 
 /// What the host last said.
@@ -89,13 +104,16 @@ pub struct State {
     next: u64,
     patience: Duration,
     keys: Keys<SessionId>,
+    /// The host the window shows: not listed among the others, its
+    /// sessions are the first group (D102).
+    current: Option<String>,
 }
 
 /// An ask to start: host index and serial.
 pub type Ask = (usize, u64);
 
 impl State {
-    pub fn new(names: Vec<String>, patience: Duration) -> Self {
+    pub fn new(names: Vec<String>, current: Option<String>, patience: Duration) -> Self {
         let host = |name| Host {
             name,
             settled: Settled::Never,
@@ -108,6 +126,7 @@ impl State {
             next: 0,
             patience,
             keys: Keys::default(),
+            current,
         }
     }
 
@@ -125,7 +144,32 @@ impl State {
     /// its sessions meanwhile.
     pub fn open(&mut self, now: Instant) -> Vec<Ask> {
         self.open = true;
-        (0..self.hosts.len()).map(|i| self.start(i, now)).collect()
+        let others: Vec<usize> = (0..self.hosts.len())
+            .filter(|&i| !self.is_current(i))
+            .collect();
+        others.into_iter().map(|i| self.start(i, now)).collect()
+    }
+
+    fn is_current(&self, index: usize) -> bool {
+        self.current.as_deref() == Some(self.hosts[index].name.as_str())
+    }
+
+    /// The window now shows host `name` (`None`: the machine it started on).
+    pub fn show(&mut self, name: Option<String>) {
+        self.current = name;
+        for index in 0..self.hosts.len() {
+            if self.is_current(index) {
+                self.hosts[index].flight = None;
+            }
+        }
+    }
+
+    /// The host `key` names and its session `session`, for a switch.
+    pub fn pick(&self, key: u64, session: u64) -> Option<(String, Listed)> {
+        let host = self.hosts.get(usize::try_from(key).ok()?)?;
+        let id = self.keys.id(session)?;
+        let listed = host.sessions.iter().find(|s| s.id == id)?;
+        Some((host.name.clone(), listed.clone()))
     }
 
     /// The switcher closed: nothing is waited for, and what is still on its
@@ -143,7 +187,7 @@ impl State {
     pub fn retry(&mut self, key: u64, now: Instant) -> Option<Ask> {
         let index = usize::try_from(key)
             .ok()
-            .filter(|&i| i < self.hosts.len())?;
+            .filter(|&i| i < self.hosts.len() && !self.is_current(i))?;
         let down = matches!(self.hosts[index].settled, Settled::Down | Settled::Refused);
         (self.open && down).then(|| self.start(index, now))
     }
@@ -192,9 +236,11 @@ impl State {
     /// The groups the switcher lists, in host order.
     pub fn groups(&mut self) -> Vec<HostGroup> {
         let keys = &mut self.keys;
+        let current = self.current.clone();
         self.hosts
             .iter()
             .enumerate()
+            .filter(|(_, host)| current.as_deref() != Some(host.name.as_str()))
             .map(|(index, host)| {
                 let waiting = host.flight.is_some();
                 // A host not yet asked (the switcher never opened) has
@@ -226,18 +272,14 @@ impl State {
             })
             .collect()
     }
-
-    /// The session id behind switcher key `key` of host `host`, for the
-    /// switch (3c).
-    pub fn session(&self, key: u64) -> Option<SessionId> {
-        self.keys.id(key)
-    }
 }
 
 /// The hosts to list and how to ask them, as `Start` carries them.
 #[derive(Clone)]
 pub struct Hosts {
     pub names: Vec<String>,
+    /// The one of `names` the window shows at the start, if any.
+    pub current: Option<String>,
     pub dial: Arc<dyn Dial>,
 }
 
@@ -249,7 +291,9 @@ impl std::fmt::Debug for Hosts {
 
 impl PartialEq for Hosts {
     fn eq(&self, other: &Self) -> bool {
-        self.names == other.names && Arc::ptr_eq(&self.dial, &other.dial)
+        self.names == other.names
+            && self.current == other.current
+            && Arc::ptr_eq(&self.dial, &other.dial)
     }
 }
 
@@ -281,13 +325,14 @@ impl Hub {
     /// `false` (the window is gone) or the hub is dropped.
     pub fn new(
         names: Vec<String>,
+        current: Option<String>,
         dial: Arc<dyn Dial>,
         patience: Duration,
         told: impl Fn(Vec<HostGroup>) -> bool + Send + 'static,
     ) -> Self {
         let (msgs, received) = channel();
         let inner = Arc::new(Inner {
-            state: Mutex::new(State::new(names, patience)),
+            state: Mutex::new(State::new(names, current, patience)),
             dial,
             msgs,
         });
@@ -331,9 +376,21 @@ impl Hub {
         self.spawn(ask.into_iter().collect());
     }
 
-    /// The session behind switcher key `key`.
-    pub fn session(&self, key: u64) -> Option<SessionId> {
-        self.state().session(key)
+    /// Host `key`'s session `session` as listed, and the host's name.
+    pub fn pick(&self, key: u64, session: u64) -> Option<(String, Listed)> {
+        self.state().pick(key, session)
+    }
+
+    /// How to reach a host.
+    pub fn dial(&self) -> Arc<dyn Dial> {
+        Arc::clone(&self.0.dial)
+    }
+
+    /// The window now shows host `name`: it leaves the others, and the
+    /// one shown before returns to them.
+    pub fn show(&self, name: Option<String>) {
+        self.state().show(name);
+        let _ = self.0.msgs.send(Msg::Wake);
     }
 
     fn spawn(&self, asks: Vec<Ask>) {
@@ -401,6 +458,7 @@ mod tests {
     fn session(n: u8) -> Listed {
         Listed {
             id: SessionId::from_uuid(rusty_uuid::Uuid::from_bytes([n; 16])),
+            block: None,
             name: format!("s{n}"),
             windows: 1,
             clients: 1,
@@ -409,7 +467,11 @@ mod tests {
     }
 
     fn state() -> State {
-        State::new(vec!["box".into(), "nas".into()], Duration::from_secs(10))
+        State::new(
+            vec!["box".into(), "nas".into()],
+            None,
+            Duration::from_secs(10),
+        )
     }
 
     fn of(state: &mut State, i: usize) -> HostState {
@@ -503,7 +565,29 @@ mod tests {
         s.finish(asks[0], Ok(vec![session(2)]));
         let again = s.groups()[0].sessions[0].key;
         assert_eq!(first, again);
-        assert_eq!(s.session(first), Some(session(2).id));
+        assert_eq!(s.pick(0, first).map(|p| p.1.id), Some(session(2).id));
+    }
+
+    #[test]
+    fn the_host_shown_leaves_the_others_and_the_one_left_returns() {
+        let (mut s, now) = (state(), Instant::now());
+        let asks = s.open(now);
+        s.finish(asks[0], Ok(vec![session(1)]));
+        s.finish(asks[1], Ok(vec![session(2)]));
+        let key = s.groups()[0].sessions[0].key;
+        let (name, listed) = s.pick(0, key).expect("picked");
+        assert_eq!((name.as_str(), listed.id), ("box", session(1).id));
+        // The window now shows box: only nas is another host, and box
+        // cannot be retried or asked.
+        s.show(Some("box".into()));
+        let names: Vec<String> = s.groups().into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["nas"]);
+        assert_eq!(s.retry(0, now), None);
+        assert_eq!(s.open(now).len(), 1);
+        // Back to the first: box returns, as it was last listed.
+        s.show(None);
+        assert_eq!(s.groups().len(), 2);
+        assert_eq!(s.pick(9, key), None, "no such host");
     }
 
     /// One host never answers until released; the other answers at once.
@@ -549,6 +633,7 @@ mod tests {
         let (tell, told) = channel();
         let hub = Hub::new(
             vec!["stalled".into(), "healthy".into()],
+            None,
             dial.clone(),
             Duration::from_millis(300),
             move |groups| tell.send(groups).is_ok(),

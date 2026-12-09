@@ -2193,6 +2193,12 @@ impl crate::checkpoint::Wire for AnsiParser {
     }
 }
 impl AnsiParser {
+    /// Whether the parser is between sequences: nothing is half-read, so
+    /// bytes the server adds on its own cannot be taken for part of one.
+    pub fn is_idle(&self) -> bool {
+        self.state == ParserState::Ground && self.utf8_remaining == 0
+    }
+
     /// The APC string in progress. A pixel-free checkpoint (C53 S2b) must not
     /// carry the pixels of a half-received Kitty command: only its payload is
     /// dropped, so its control keys (a delete, a continuation chunk) still act

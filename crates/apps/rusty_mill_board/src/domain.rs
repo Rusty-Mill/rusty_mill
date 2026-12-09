@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::external::ExternalRef;
+use crate::logref::{self, LogRef};
 use crate::workflow::{Kind, Transition, Workflow};
 
 /// A board column's id: 1-32 of `a-z 0-9 _`, starting with a letter. It is what cards
@@ -328,6 +329,8 @@ pub struct Edit<'a> {
     pub summary: Option<&'a str>,
     /// New one-line state; `""` clears it. See [`check_state`].
     pub state: Option<&'a str>,
+    /// New log refs (replaces all; `[]` clears them). See [`logref::parse_all`].
+    pub log_refs: Option<Vec<String>>,
 }
 
 /// The longest `acceptance`, `scope`, `why` and `summary`, in bytes (#1568).
@@ -826,6 +829,10 @@ pub struct Card {
     /// (ADR-0006). Observation only: nothing on the board decides anything from it.
     #[serde(default)]
     pub external_refs: Vec<ExternalRef>,
+    /// Decisions and questions in remind-me's global log this card points at (#1711). Only
+    /// the pointer is stored; the text and status are looked up when the card is read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_refs: Vec<LogRef>,
     /// Creation time, Unix ms.
     pub created_ms: i64,
     /// Last change, Unix ms.
@@ -918,6 +925,13 @@ pub struct CardSummary {
     pub closed: Option<CloseReason>,
     /// When it was archived, Unix ms.
     pub archived_ms: Option<i64>,
+    /// The decisions and questions it points at (#1711); left out when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub log_refs: Vec<LogRef>,
+    /// An open, blocking question it points at, as last seen: read from the lookup cache,
+    /// never from the log, so a listing never waits on remind-me. Left out unless true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub log_blocked: bool,
 }
 
 impl From<&Card> for CardSummary {
@@ -938,6 +952,8 @@ impl From<&Card> for CardSummary {
             done_ms: c.done_ms,
             closed: c.closed.map(|x| x.reason),
             archived_ms: c.archived_ms,
+            log_refs: c.log_refs.clone(),
+            log_blocked: false,
         }
     }
 }
@@ -1020,6 +1036,8 @@ pub enum BoardError {
     },
     /// Input rejected at the boundary.
     Invalid(&'static str),
+    /// Input rejected at the boundary, with a reason that names the offending value.
+    InvalidOwned(String),
     /// The card belongs to a project this actor may not work in.
     OutOfScope(String),
     /// A settings change was refused, with the reason (it would lock everyone out, drop a
@@ -1046,6 +1064,7 @@ impl fmt::Display for BoardError {
                  {rev}, but the prompt and links are not ({why}); read the card and save again"
             ),
             Self::Invalid(why) => write!(f, "invalid input: {why}"),
+            Self::InvalidOwned(why) => write!(f, "invalid input: {why}"),
             Self::OutOfScope(p) => write!(f, "project {p:?} is outside your scope"),
             Self::Refused(why) => f.write_str(why),
             Self::Storage(why) => write!(f, "storage error: {why}"),
@@ -1245,6 +1264,7 @@ impl Card {
             synced_text: None,
             execution: None,
             external_refs: Vec::new(),
+            log_refs: Vec::new(),
             created_ms: now_ms,
             updated_ms: now_ms,
             done_ms: None,
@@ -1865,6 +1885,9 @@ impl Card {
         if let Some(state) = edit.state {
             check_state(state)?;
             self.state = state.to_owned();
+        }
+        if let Some(refs) = &edit.log_refs {
+            self.log_refs = logref::parse_all(refs).map_err(BoardError::InvalidOwned)?;
         }
         Ok(self)
     }

@@ -15,13 +15,14 @@ mod act;
 mod feed;
 mod inbox;
 mod map;
+mod poll;
 mod spend;
 mod tab;
 mod ui;
 mod view;
 
 pub use feed::Board;
-pub use ui::LelHost;
+pub use ui::{LelHost, Waiting};
 
 /// A decision-inbox row, one open escalation.
 #[derive(Debug, Clone, PartialEq, Eq)]

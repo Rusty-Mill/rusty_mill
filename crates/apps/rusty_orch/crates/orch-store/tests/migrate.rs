@@ -14,6 +14,7 @@ use orch_lens::alien::{HuntRow, Outcome, ProbeRow};
 use orch_lens::ask::{Gap, QuestionRow};
 use orch_lens::builder::{End, Phase, Session};
 use orch_lens::calibrate::Seen;
+use orch_lens::launch::Launch;
 use orch_lens::lesson::{Sent, Trigger, Written};
 use orch_lens::meter::{Ceilings, Meter};
 use orch_lens::record::{MsgId, Review};
@@ -28,7 +29,7 @@ use rusty_multimodal_db_engine::dir_lock::DirLock;
 use rusty_multimodal_db_engine::durability::DurabilityError;
 use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
-const ALL_TABLES: usize = 14;
+const ALL_TABLES: usize = 16;
 
 fn dir(label: &str) -> PathBuf {
     fresh_temp_dir(&format!("orch_store_migrate_{label}")).expect("temp dir")
@@ -89,6 +90,17 @@ fn session() -> Session {
         tokens_in: 1,
         tokens_out: 2,
         run: None,
+    }
+}
+
+fn launch() -> Launch {
+    Launch {
+        claim: rusty_bbp::MsgId(7),
+        n: 1,
+        generation: 2,
+        launch_by: 1_500,
+        open_by: Some(1_800),
+        block: Some("blk".into()),
     }
 }
 
@@ -201,6 +213,10 @@ fn populate(d: &Path) {
         .expect("lens state");
     s.save_builder_sessions("b1", &[session()])
         .expect("builder session");
+    s.save_builder_launches("b1", &[launch()])
+        .expect("builder launch");
+    s.save_builder_keyed("b1", &[(launch().claim, launch().n)])
+        .expect("builder keyed");
     s.save_watch_slot("demo", "updates", &watch())
         .expect("watch");
     s.save_lens_review("b1", &review()).expect("review");
@@ -235,6 +251,11 @@ fn assert_populated(d: &Path) {
     assert_eq!(
         s.load_builder_sessions("b1").expect("sessions"),
         [session()]
+    );
+    assert_eq!(s.load_builder_launches("b1").expect("launches"), [launch()]);
+    assert_eq!(
+        s.load_builder_keyed("b1").expect("keyed"),
+        [(launch().claim, launch().n)]
     );
     assert_eq!(s.watch_slot("demo", "updates").expect("watch"), watch());
     assert_eq!(s.lens_reviews("b1").expect("reviews"), [review()]);

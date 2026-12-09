@@ -1,8 +1,8 @@
 //! Native round trip: the bytes a server sends decode to the same screen the
 //! server holds (the wasm module runs this same code).
-use rusty_mux_core::BlockId;
-use rusty_mux_proto::{Message, encode};
-use rusty_mux_web::{CELL_WORDS, View, ffi};
+use rusty_mux_core::{BlockId, ClientId, Event};
+use rusty_mux_proto::{Features, Message, decode, encode};
+use rusty_mux_web::{CELL_WORDS, Lease, View, ffi};
 use rusty_term_core::{AnsiParser, Grid, checkpoint};
 use rusty_uuid::Uuid;
 
@@ -144,6 +144,101 @@ fn the_c_abi_reports_an_error() {
     }
 }
 
+fn welcome(features: Features) -> Vec<u8> {
+    let m = Message::Welcome {
+        features,
+        client: ClientId::from_uuid(Uuid::new_v4()),
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    encode(&m).expect("frame")
+}
+
+fn drain(view: &mut View) -> Vec<Message> {
+    let mut bytes = view.outgoing().to_vec();
+    view.sent();
+    let mut out = Vec::new();
+    while let Some((m, n)) = decode(&bytes).expect("frame") {
+        out.push(m);
+        bytes.drain(..n);
+    }
+    out
+}
+
+#[test]
+fn the_attach_is_hello_then_attach_after_welcome() {
+    let id = Uuid::new_v4();
+    let mut view = View::default();
+    view.start(*id.as_bytes()).expect("start");
+    let sent = drain(&mut view);
+    assert!(
+        matches!(&sent[..], [Message::Hello { features, .. }] if features.contains(Features::CHECKPOINT_V6))
+    );
+    assert!(drain(&mut view).is_empty(), "sent bytes are not repeated");
+    view.push(&welcome(Features::CHECKPOINT_V6))
+        .expect("welcome");
+    let sent = drain(&mut view);
+    assert!(
+        matches!(&sent[..], [Message::Attach { block, .. }] if *block.uuid().as_bytes() == *id.as_bytes())
+    );
+}
+
+#[test]
+fn a_server_without_checkpoints_is_an_error() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    assert!(view.push(&welcome(Features::NONE)).is_err());
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+}
+
+#[test]
+fn a_refused_attach_can_be_retried_with_a_new_request() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    let client = ClientId::from_uuid(Uuid::new_v4());
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6,
+        client,
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    view.push(&encode(&m).expect("frame")).expect("welcome");
+    assert_eq!(view.client(), Some(*client.uuid().as_bytes()));
+    let Some(Message::Attach { req: first, .. }) = drain(&mut view).pop() else {
+        panic!("attach")
+    };
+    let failed = Message::Failed {
+        req: first,
+        reason: "not shared".into(),
+        code: None,
+    };
+    view.push(&encode(&failed).expect("frame"))
+        .expect("a refusal is not fatal");
+    assert_eq!(view.refusal(), Some("not shared"));
+    view.attach().expect("retry");
+    assert_eq!(view.refusal(), None);
+    let Some(Message::Attach { req: second, .. }) = drain(&mut view).pop() else {
+        panic!("attach")
+    };
+    assert_ne!(first, second);
+    let late = Message::Failed {
+        req: first,
+        reason: "stale".into(),
+        code: None,
+    };
+    view.push(&encode(&late).expect("frame")).expect("ignored");
+    assert_eq!(
+        view.refusal(),
+        None,
+        "an old answer does not refuse the retry"
+    );
+}
+
 /// `tests/fixture.bin` is what `tests/wasm_smoke.mjs` pushes through the wasm
 /// build; this keeps it equal to what the server's encoder makes. Run with
 /// `REGEN=1` to rewrite it.
@@ -161,4 +256,306 @@ fn the_wasm_fixture_is_current() {
         bytes,
         "run with REGEN=1"
     );
+}
+
+/// A view attached to block `[1; 16]` with its screen delivered, and its
+/// outgoing bytes drained.
+fn ready_view() -> (View, BlockId, ClientId) {
+    let (grid, parser) = server_screen();
+    let block = BlockId::from_uuid(Uuid::from_bytes([1; 16]));
+    let client = ClientId::from_uuid(Uuid::new_v4());
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6,
+        client,
+        cursor: None,
+        token: None,
+        version: None,
+        lazy_images: false,
+    };
+    view.push(&encode(&m).expect("frame")).expect("welcome");
+    view.push(&frames(block, &grid, &parser, b""))
+        .expect("screen");
+    drain(&mut view);
+    (view, block, client)
+}
+
+fn answer(view: &mut View, m: Message) {
+    view.push(&encode(&m).expect("frame")).expect("push");
+}
+
+#[test]
+fn the_first_typing_asks_for_the_lease_and_goes_out_once_it_is_held() {
+    let (mut view, block, _) = ready_view();
+    view.input(b"ec").expect("input");
+    view.input(b"ho\r").expect("input");
+    let sent = drain(&mut view);
+    let [Message::AcquireLease { req, block: b }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(*b, block);
+    assert_eq!(view.lease(), Lease::Asking(*req));
+    answer(
+        &mut view,
+        Message::Done {
+            req: *req,
+            created: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::Held);
+    let sent = drain(&mut view);
+    assert!(matches!(&sent[..], [Message::Input { data, .. }] if data == b"echo\r"));
+    view.input(b"x").expect("input");
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"x"));
+}
+
+#[test]
+fn a_refused_lease_drops_the_typing_and_asks_again_next_time() {
+    let (mut view, _, _) = ready_view();
+    view.input(b"abc").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "input_gated".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::None);
+    assert_eq!(view.typing_refusal(), Some("input_gated"));
+    assert!(drain(&mut view).is_empty(), "nothing is typed unleased");
+    view.input(b"d").expect("input");
+    assert_eq!(view.typing_refusal(), None);
+    assert!(matches!(
+        &drain(&mut view)[..],
+        [Message::AcquireLease { .. }]
+    ));
+}
+
+#[test]
+fn another_holder_takes_the_lease_away() {
+    let (mut view, block, client) = ready_view();
+    view.input(b"a").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    answer(&mut view, Message::Done { req, created: None });
+    drain(&mut view);
+    let to = |holder| Message::Event {
+        seq: None,
+        event: Event::LeaseChanged { block, holder },
+    };
+    answer(&mut view, to(Some(client)));
+    assert_eq!(
+        view.lease(),
+        Lease::Held,
+        "a change to this client keeps it"
+    );
+    answer(&mut view, to(Some(ClientId::from_uuid(Uuid::new_v4()))));
+    assert_eq!(view.lease(), Lease::None);
+    view.input(b"b").expect("input");
+    assert!(matches!(
+        &drain(&mut view)[..],
+        [Message::AcquireLease { .. }]
+    ));
+}
+
+#[test]
+fn typing_before_the_screen_is_ignored_and_too_much_waiting_is_refused() {
+    let mut view = View::default();
+    view.start([1; 16]).expect("start");
+    drain(&mut view);
+    view.input(b"x").expect("ignored");
+    assert!(drain(&mut view).is_empty());
+    let (mut view, _, _) = ready_view();
+    assert!(view.input(&vec![b'x'; 64 << 10]).is_ok());
+    assert!(view.input(b"y").is_err(), "over the cap while asking");
+}
+
+/// Holds the lease and has typed `a`; returns the `Input` request number.
+fn typed_under_lease(view: &mut View) -> u64 {
+    view.input(b"a").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(view).pop() else {
+        panic!("ask")
+    };
+    answer(view, Message::Done { req, created: None });
+    let Some(Message::Input { req, .. }) = drain(view).pop() else {
+        panic!("input")
+    };
+    req
+}
+
+#[test]
+fn a_late_failure_of_an_old_input_keeps_the_new_ask_and_its_bytes() {
+    let (mut view, block, _) = ready_view();
+    let old = typed_under_lease(&mut view);
+    let other = ClientId::from_uuid(Uuid::new_v4());
+    answer(
+        &mut view,
+        Message::Event {
+            seq: None,
+            event: Event::LeaseChanged {
+                block,
+                holder: Some(other),
+            },
+        },
+    );
+    view.input(b"bc").expect("input");
+    let Some(Message::AcquireLease { req: ask, .. }) = drain(&mut view).pop() else {
+        panic!("ask again")
+    };
+    answer(
+        &mut view,
+        Message::Failed {
+            req: old,
+            reason: "not the holder".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::Asking(ask));
+    assert_eq!(view.typing_refusal(), None);
+    answer(
+        &mut view,
+        Message::Done {
+            req: ask,
+            created: None,
+        },
+    );
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"bc"));
+}
+
+#[test]
+fn a_failure_of_input_under_the_lease_drops_it() {
+    let (mut view, _, _) = ready_view();
+    let req = typed_under_lease(&mut view);
+    answer(
+        &mut view,
+        Message::Failed {
+            req,
+            reason: "input_gated".into(),
+            code: None,
+        },
+    );
+    assert_eq!(view.lease(), Lease::None);
+    assert_eq!(view.typing_refusal(), Some("input_gated"));
+}
+
+#[test]
+fn a_stale_failure_for_no_pending_request_is_ignored() {
+    let (mut view, _, _) = ready_view();
+    view.input(b"abc").expect("input");
+    let Some(Message::AcquireLease { req, .. }) = drain(&mut view).pop() else {
+        panic!("ask")
+    };
+    for stale in [0, req + 7] {
+        answer(
+            &mut view,
+            Message::Failed {
+                req: stale,
+                reason: "stale".into(),
+                code: None,
+            },
+        );
+    }
+    assert_eq!(view.lease(), Lease::Asking(req));
+    assert_eq!(view.typing_refusal(), None);
+    answer(&mut view, Message::Done { req, created: None });
+    assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"abc"));
+}
+
+fn welcome_for(client: ClientId, token: Option<Uuid>) -> Vec<u8> {
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6.union(Features::TAKEOVER),
+        client,
+        cursor: None,
+        token,
+        version: None,
+        lazy_images: false,
+    };
+    encode(&m).expect("frame")
+}
+
+#[test]
+fn the_hello_asks_for_a_token_and_the_welcome_gives_it_to_the_next_connection() {
+    let (client, token) = (ClientId::from_uuid(Uuid::new_v4()), Uuid::new_v4());
+    let mut first = View::default();
+    first.start([1; 16]).expect("start");
+    assert!(matches!(
+        &drain(&mut first)[..],
+        [Message::Hello { features, takeover: None, .. }] if features.contains(Features::TAKEOVER)
+    ));
+    assert_eq!(first.takeover(), None, "no token before the Welcome");
+    first
+        .push(&welcome_for(client, Some(token)))
+        .expect("welcome");
+    let kept = first.takeover().expect("a token");
+    assert_eq!(kept, (*client.uuid().as_bytes(), *token.as_bytes()));
+
+    let mut second = View::default();
+    second.start_with([1; 16], Some(kept)).expect("start");
+    let sent = drain(&mut second);
+    assert!(matches!(
+        &sent[..],
+        [Message::Hello { takeover: Some(t), .. }] if t.client == client && t.token == token
+    ));
+    assert!(!second.resumed(), "not until the Welcome says so");
+    second
+        .push(&welcome_for(client, Some(Uuid::new_v4())))
+        .expect("welcome");
+    assert!(second.resumed());
+    assert_ne!(
+        second.takeover().map(|t| t.1),
+        Some(*token.as_bytes()),
+        "a fresh token"
+    );
+    assert!(matches!(&drain(&mut second)[..], [Message::Attach { .. }]));
+}
+
+#[test]
+fn a_new_client_after_the_grace_is_not_a_resume_and_asks_the_lease_again() {
+    let mut view = View::default();
+    view.start_with([1; 16], Some(([2; 16], [3; 16])))
+        .expect("start");
+    drain(&mut view);
+    view.push(&welcome_for(ClientId::from_uuid(Uuid::new_v4()), None))
+        .expect("welcome");
+    assert!(!view.resumed());
+    assert_eq!(
+        view.takeover(),
+        None,
+        "no token, nothing to resume next time"
+    );
+    assert_eq!(
+        view.lease(),
+        Lease::None,
+        "the lease is asked for again on typing (D46)"
+    );
+}
+
+#[test]
+fn the_c_abi_resumes() {
+    let (client, token) = (ClientId::from_uuid(Uuid::new_v4()), Uuid::new_v4());
+    let (block, c, t) = ([1u8; 16], *client.uuid().as_bytes(), *token.as_bytes());
+    let w = welcome_for(client, Some(Uuid::new_v4()));
+    unsafe {
+        let view = ffi::mux_new();
+        assert_eq!(
+            ffi::mux_resume(view, block.as_ptr(), c.as_ptr(), t.as_ptr()),
+            0
+        );
+        assert_eq!(ffi::mux_push(view, w.as_ptr(), w.len()), 0);
+        assert_eq!(ffi::mux_resumed(view), 1);
+        let (mut c2, mut t2) = ([0u8; 16], [0u8; 16]);
+        assert_eq!(ffi::mux_takeover(view, c2.as_mut_ptr(), t2.as_mut_ptr()), 0);
+        assert_eq!((c2, t2 == t), (c, false));
+        assert_eq!(
+            ffi::mux_resume(view, std::ptr::null(), c.as_ptr(), t.as_ptr()),
+            -1
+        );
+        ffi::mux_drop(view);
+    }
 }

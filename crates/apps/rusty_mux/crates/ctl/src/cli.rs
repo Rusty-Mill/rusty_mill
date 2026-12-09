@@ -47,10 +47,14 @@ pub enum Command {
     },
     /// Works with the config file.
     Config(ConfigCommand),
+    /// Maps another tool's config to ours, as a dry run (C60).
+    Migrate(crate::migrate::Migrate),
     /// Lists, adds or removes saved hosts (C35).
     Hosts(HostsCommand),
     /// Makes, replaces or removes an access token of the TLS listener (#506).
     Token(TokenCommand),
+    /// Saves, applies, lists, shows or deletes named layouts (C65).
+    Layout(LayoutCommand),
     /// Pairs a device by QR code, or lists or revokes pairings (C57).
     Pair(PairCommand),
     /// `hosts pull` or `hosts push`: merges saved hosts between this
@@ -71,12 +75,18 @@ pub enum Command {
     Run(Run),
     /// Installs, checks or removes agent setup, or runs its hook.
     Agent(AgentCommand),
+    /// Shows which server this client reaches, and how (C68). The lines
+    /// are filled in once the socket is resolved.
+    Endpoint(Option<crate::endpoint::Endpoint>),
     /// Joins stdin and stdout to the socket, for a client that runs this
     /// over SSH.
     Bridge,
     /// Holds one connection that owns the blocks it launches, driven by
     /// JSON lines on stdin (C46).
     Own,
+    /// Runs a command for each re-run request the server sends a
+    /// supervisor (card #1635, D641).
+    Supervise(Vec<String>),
     /// Tunnels loopback ports to the server's host (C81).
     Forward(Forward),
     /// Sends a file of this machine to the server's host (C82).
@@ -90,6 +100,8 @@ pub enum Command {
     ServerStop,
     /// Blocks grouped by the card their agent works on (D336).
     Overview,
+    /// The block a launch key is on, and whether it exited (D691).
+    LaunchKey(String),
     /// One archived run as a remind-me capture, one JSON line (C84,
     /// rusty_term D510).
     ArchiveExport(String),
@@ -429,6 +441,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "events" => events(rest),
         "do" => run_action(rest),
         "config" => config(rest),
+        "migrate" => migrate(rest),
         "hosts" => match rest {
             [verb, dest, flags @ ..] if verb == "pull" => {
                 sync(Way::Pull, dest, flags).map(Command::Sync)
@@ -439,6 +452,7 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
             _ => hosts(rest).map(Command::Hosts),
         },
         "token" => token(rest).map(Command::Token),
+        "layout" => layout(rest).map(Command::Layout),
         "pair" => pair::parse(rest, false).map(Command::Pair),
         "paired" => pair::parse(rest, true).map(Command::Pair),
         "ssh" => ssh(rest).map(Command::Ssh),
@@ -455,8 +469,18 @@ fn command(args: &[String], defaults: &Defaults) -> Result<Command, String> {
         "bridge" => Err("bridge takes no arguments".into()),
         "own" if rest.is_empty() => Ok(Command::Own),
         "own" => Err("own takes no arguments".into()),
+        "supervise" if rest.is_empty() => Err("usage: supervise COMMAND [ARG]...".into()),
+        "supervise" => Ok(Command::Supervise(rest.to_vec())),
         "overview" if rest.is_empty() => Ok(Command::Overview),
         "overview" => Err("overview takes no arguments".into()),
+        "launch-key" => match rest {
+            [key] if rusty_mux_proto::Launch::key_is_valid(key) => {
+                Ok(Command::LaunchKey(key.clone()))
+            }
+            _ => Err("usage: launch-key KEY (printable, at most 128 bytes)".into()),
+        },
+        "endpoint" if rest.is_empty() => Ok(Command::Endpoint(None)),
+        "endpoint" => Err("endpoint takes no arguments".into()),
         "archive-export" => match rest {
             [id] => Ok(Command::ArchiveExport(id.clone())),
             _ => Err("usage: archive-export ID".into()),
@@ -749,6 +773,24 @@ fn run_action(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn migrate(args: &[String]) -> Result<Command, String> {
+    let write = args.iter().any(|a| a == "--write");
+    let plain: Vec<&String> = args.iter().filter(|a| *a != "--write").collect();
+    match plain.as_slice() {
+        [from] | [from, _] if crate::migrate::SOURCES.contains(&from.as_str()) => {
+            Ok(Command::Migrate(crate::migrate::Migrate {
+                from: (*from).clone(),
+                path: plain.get(1).map(|p| p.as_str().into()),
+                write,
+            }))
+        }
+        _ => Err(format!(
+            "usage: migrate FROM [PATH] [--write] (FROM: {})",
+            crate::migrate::SOURCES.join(", ")
+        )),
+    }
+}
+
 fn config(args: &[String]) -> Result<Command, String> {
     match args {
         [verb] if verb == "check" => Ok(Command::Config(ConfigCommand::Check(None))),
@@ -787,6 +829,63 @@ pub enum HostsCommand {
         name: String,
         addr: String,
     },
+}
+
+/// `layout list | show NAME | delete NAME | save NAME [--window ID] |
+/// apply NAME [--session ID]` (C65).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutCommand {
+    List,
+    Show(String),
+    Delete(String),
+    /// The shape of `window`, under `name`.
+    Save {
+        name: String,
+        window: Option<Uuid>,
+    },
+    /// A new window built from `name`, in `session`.
+    Apply {
+        name: String,
+        session: Option<Uuid>,
+    },
+}
+
+const LAYOUT_USAGE: &str = "usage: layout list | layout show NAME | layout delete NAME | \
+     layout save NAME [--window ID] | layout apply NAME [--session ID]";
+
+fn layout(args: &[String]) -> Result<LayoutCommand, String> {
+    let id = |flag: &str, text: &str| {
+        text.parse::<Uuid>()
+            .map_err(|_| format!("layout: --{flag} wants an id, got `{text}`"))
+    };
+    match args {
+        [verb] if verb == "list" => Ok(LayoutCommand::List),
+        [verb, name] if verb == "show" => Ok(LayoutCommand::Show(name.clone())),
+        [verb, name] if verb == "delete" => Ok(LayoutCommand::Delete(name.clone())),
+        [verb, name, rest @ ..] if verb == "save" => {
+            let window = match flags("layout", rest, |_| false)?.as_slice() {
+                [] => None,
+                [("window", text)] => Some(id("window", text)?),
+                _ => return Err(LAYOUT_USAGE.into()),
+            };
+            Ok(LayoutCommand::Save {
+                name: name.clone(),
+                window,
+            })
+        }
+        [verb, name, rest @ ..] if verb == "apply" => {
+            let session = match flags("layout", rest, |_| false)?.as_slice() {
+                [] => None,
+                [("session", text)] => Some(id("session", text)?),
+                _ => return Err(LAYOUT_USAGE.into()),
+            };
+            Ok(LayoutCommand::Apply {
+                name: name.clone(),
+                session,
+            })
+        }
+        _ => Err(LAYOUT_USAGE.into()),
+    }
 }
 
 /// What `token` does to the token named `name` in the token file.
@@ -1491,6 +1590,11 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  config set KEY JSON | config reset [KEY]",
     ),
     (
+        "migrate",
+        "Print another tool's config as ours, the rest on stderr; with --write add\n\
+         \x20                  its binds to the config file after a .bak copy: migrate tmux|zellij [PATH] [--write]",
+    ),
+    (
         "hosts",
         "List, add or remove saved hosts for --host: hosts list |\n\
          \x20                  hosts add NAME --socket PATH |\n\
@@ -1500,6 +1604,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  hosts pull|push DEST [--replace] [--dry-run];\n\
          \x20                  list --all-hosts lists every host's entities, one host per\n\
          \x20                  line group, a host that is down shown as unreachable (C58)",
+    ),
+    (
+        "layout",
+        "Named layouts, kept as splits and shares (C65): layout list |\n\
+         \x20                  layout show NAME (a text diagram) | layout delete NAME |\n\
+         \x20                  layout save NAME [--window ID] (the window you run in) |\n\
+         \x20                  layout apply NAME [--session ID] (a new window with blocks;\n\
+         \x20                  prints its id)",
     ),
     (
         "token",
@@ -1603,10 +1715,22 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  `ssh HOST rusty-mux-ctl bridge`",
     ),
     (
+        "supervise",
+        "Run COMMAND for each re-run request the server sends: the\n\
+         \x20                  block, card and resume choice are in RUSTY_MUX_BLOCK,\n\
+         \x20                  RUSTY_MUX_CARD and RUSTY_MUX_RESUME; holds no keys",
+    ),
+    (
         "own",
         "Hold one connection that owns every block it launches: JSON\n\
          \x20                  requests on stdin (launch, close), one JSON answer or\n\
          \x20                  owner event per line on stdout; ends at the end of stdin",
+    ),
+    (
+        "launch-key",
+        "Print, as one JSON line, the block a launch key is on and whether it\n\
+         \x20                  exited; fails when the server cannot say (it offers no\n\
+         \x20                  launch keys), so absence is never guessed",
     ),
     (
         "overview",
@@ -1614,6 +1738,14 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
          \x20                  overview, for the session it runs in, or every session\n\
          \x20                  outside one (a server without agent metadata lists every\n\
          \x20                  block under no card)",
+    ),
+    (
+        "endpoint",
+        "Show which server this client reaches and how (C68): where the choice\n\
+         \x20                  came from, the socket, a host's addresses, and what the server\n\
+         \x20                  takes this client to be. RUSTY_MUX_TRACE=FILE on any client\n\
+         \x20                  appends one line a frame (time, direction, kind, bytes; never\n\
+         \x20                  a payload)",
     ),
     (
         "archive-export",

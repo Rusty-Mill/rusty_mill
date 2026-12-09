@@ -28,6 +28,7 @@ fn a_client_of_another_user_is_refused() {
                 git_bases: Default::default(),
                 park_after: None,
                 controls: Default::default(),
+                plugins: Default::default(),
                 grapheme_clustering: false,
                 config_file: None,
             };

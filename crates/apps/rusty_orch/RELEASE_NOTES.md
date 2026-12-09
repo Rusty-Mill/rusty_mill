@@ -4,6 +4,19 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Heredocs write their files in the jail
+**2026-12-08**
+
+- A builder's shell heredocs (`cat > file <<EOF`) no longer leave the file
+  empty. zsh now puts its heredoc temp files in the session's temp dir.
+
+## Builders can run shell commands and tests in the jail
+**2026-12-07**
+
+- The jail now has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`
+  and `/dev/urandom`, and nothing else from `/dev`. Each builder session
+  gets its own temp dir as `TMPDIR`, removed when the session ends.
+
 ## Builder sessions report their tokens
 **2026-12-07**
 

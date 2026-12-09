@@ -20,6 +20,8 @@
 )]
 
 mod assignments;
+mod builder_keyed;
+mod builder_launches;
 mod builder_sessions;
 mod fold;
 mod hunts;
@@ -44,6 +46,7 @@ use orch_core::factory::Factory;
 use orch_core::task::Plan;
 use orch_core::GoalId;
 use orch_dispatch::Ledger;
+use orch_lens::launch::Launch;
 use orch_lens::meter::Snapshot;
 use orch_lens::saved::Saved;
 use orch_lens::taint::Taints;
@@ -57,6 +60,8 @@ use rusty_multimodal_db_engine::generic::traits::{
 use rusty_multimodal_db_engine::generic::GenericMmapStore;
 
 use assignments::{AssignmentRecord, LegacyAssignmentRecord};
+use builder_keyed::BuilderKeyedRecord;
+use builder_launches::BuilderLaunchRecord;
 use builder_sessions::BuilderSessionRecord;
 use hunts::HuntRecord;
 use lens_records::LensRecordRecord;
@@ -109,6 +114,9 @@ const SHADOWS_FILE: &str = "shadows.mmap";
 const QUESTIONS_FILE: &str = "questions.mmap";
 /// Builder sessions, one record per BBP board (#600, `builder_session`).
 const BUILDER_SESSIONS_FILE: &str = "builder-sessions.mmap";
+/// Launch fence records, one per board, beside the sessions (#1635).
+const BUILDER_LAUNCH_FILE: &str = "builder-launch.mmap";
+const BUILDER_KEYED_FILE: &str = "builder-keyed.mmap";
 /// Present while `rusty_orch store migrate` or `rollback` is writing this
 /// directory (#1354); nothing opens a directory that holds it.
 const MIGRATING_FILE: &str = "migrating";
@@ -215,6 +223,8 @@ pub struct Store {
     hunts: GenericMmapStore<HuntRecord, ById, Revision>,
     lens_states: GenericMmapStore<LensStateRecord, ById, Revision>,
     builder_sessions: GenericMmapStore<BuilderSessionRecord, ById, Revision>,
+    builder_launches: GenericMmapStore<BuilderLaunchRecord, ById, Revision>,
+    builder_keyed: GenericMmapStore<BuilderKeyedRecord, ById, Revision>,
     watch: GenericMmapStore<WatchRecord, ById, Revision>,
     lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
     lessons: GenericMmapStore<LessonRecord, ById, Revision>,
@@ -291,6 +301,18 @@ impl Store {
         } else {
             GenericMmapStore::create(Vec::new(), &path)?
         };
+        let path = dir.join(BUILDER_LAUNCH_FILE);
+        let builder_launches = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
+        let path = dir.join(BUILDER_KEYED_FILE);
+        let builder_keyed = if path.exists() {
+            GenericMmapStore::open_portable(&path)?
+        } else {
+            GenericMmapStore::create(Vec::new(), &path)?
+        };
         let path = dir.join(WATCH_FILE);
         let watch = if path.exists() {
             GenericMmapStore::open_portable(&path)?
@@ -325,6 +347,8 @@ impl Store {
             hunts,
             lens_states,
             builder_sessions,
+            builder_launches,
+            builder_keyed,
             watch,
             lens_records,
             lessons,
@@ -867,6 +891,104 @@ impl Store {
             self.builder_sessions.insert(record).map_err(engine_error)
         } else {
             self.builder_sessions.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+}
+
+impl Store {
+    /// Every launch record of BBP board `board` (the fence of #1635);
+    /// empty when none was saved.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the record names another board or a row
+    /// does not check out.
+    pub fn load_builder_launches(&self, board: &str) -> Result<Vec<Launch>, StoreError> {
+        self.builder_launches
+            .get(builder_launches::key(board))
+            .map_or(Ok(Vec::new()), |r| r.into_launches(board))
+    }
+
+    /// Save `launches` as every launch record of `board`, replacing the
+    /// board's record without checking its revision, as
+    /// [`Store::save_builder_sessions`]: the fence's compare-and-set is the
+    /// caller's, under the one `&mut Store` the directory lock gives.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the launches do not check out or the key
+    /// already holds another board's; [`StoreError::Engine`] when the write
+    /// fails.
+    pub fn save_builder_launches(
+        &mut self,
+        board: &str,
+        launches: &[Launch],
+    ) -> Result<(), StoreError> {
+        builder_launches::check(launches).map_err(StoreError::Corrupt)?;
+        let existing = self.builder_launches.get(builder_launches::key(board));
+        if let Some(r) = &existing {
+            if r.board != board {
+                return Err(StoreError::Corrupt(format!(
+                    "builder launch key for {board:?} holds {:?}",
+                    r.board
+                )));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = BuilderLaunchRecord::new(board, launches, revision);
+        let written = if existing.is_none() {
+            self.builder_launches.insert(record).map_err(engine_error)
+        } else {
+            self.builder_launches.replace(record).map_err(engine_error)
+        };
+        written.map_err(StoreError::Engine)
+    }
+}
+
+impl Store {
+    /// The launches of `board` made with a mux launch key, as `(claim, n)`:
+    /// empty when none was saved. A launch not listed is unkeyed.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the record names another board.
+    pub fn load_builder_keyed(
+        &self,
+        board: &str,
+    ) -> Result<Vec<(rusty_bbp::MsgId, u32)>, StoreError> {
+        self.builder_keyed
+            .get(builder_keyed::key(board))
+            .map_or(Ok(Vec::new()), |r| r.into_keyed(board))
+    }
+
+    /// Save `keyed` as every keyed launch of `board`, replacing the board's
+    /// record under the one `&mut Store` the directory lock gives.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Corrupt`] when the key already holds another board's;
+    /// [`StoreError::Engine`] when the write fails.
+    pub fn save_builder_keyed(
+        &mut self,
+        board: &str,
+        keyed: &[(rusty_bbp::MsgId, u32)],
+    ) -> Result<(), StoreError> {
+        let existing = self.builder_keyed.get(builder_keyed::key(board));
+        if let Some(r) = &existing {
+            if r.board != board {
+                return Err(StoreError::Corrupt(format!(
+                    "builder keyed key for {board:?} holds {:?}",
+                    r.board
+                )));
+            }
+        }
+        let revision = existing.as_ref().map_or(0, |r| r.revision as u64) + 1;
+        let record = BuilderKeyedRecord::new(board, keyed, revision);
+        let written = if existing.is_none() {
+            self.builder_keyed.insert(record).map_err(engine_error)
+        } else {
+            self.builder_keyed.replace(record).map_err(engine_error)
         };
         written.map_err(StoreError::Engine)
     }

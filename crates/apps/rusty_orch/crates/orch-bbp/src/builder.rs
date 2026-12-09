@@ -62,8 +62,25 @@ pub enum Refused {
     Lost(String),
 }
 
+/// A step that acquires something, named for the launch fence (#1635).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Prepare,
+    Hold,
+    Open,
+}
+
 /// Everything the sequence does to the world. Each step names its port.
 pub trait Ports {
+    /// Whether `step` may go on: the launch fence's check of the session's
+    /// generation, phase and `launch_by`, as a compare-and-set under the
+    /// store lock. A refusal ends the session `failed` before the step,
+    /// with what earlier steps took given back. The default allows every
+    /// step, for ports with no fence.
+    fn fence(&mut self, _step: Step) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Now, in ms since the epoch.
     fn now_ms(&mut self) -> u64;
     /// Save this session's row.
@@ -132,15 +149,25 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
     }
     let mut notes = Vec::new();
     let deadline = session.started.saturating_add(millis(wall));
-    if let Err(e) = ports.prepare(&session) {
+    if let Err(e) = ports
+        .fence(Step::Prepare)
+        .and_then(|()| ports.prepare(&session))
+    {
         notes.push(format!("prepare: {e}"));
         return finish(ports, session, End::Failed, notes);
     }
-    if let Err(e) = ports.hold(deadline.saturating_add(millis(GRACE + HOLDER_MARGIN))) {
+    let held = ports
+        .fence(Step::Hold)
+        .and_then(|()| ports.hold(deadline.saturating_add(millis(GRACE + HOLDER_MARGIN))));
+    if let Err(e) = held {
         notes.push(format!("hold: {e}"));
         return finish(ports, session, End::Failed, notes);
     }
-    let session = match ports.open() {
+    let opened = match ports.fence(Step::Open) {
+        Ok(()) => ports.open(),
+        Err(e) => Err(Refused::Failed(format!("fenced: {e}"))),
+    };
+    let session = match opened {
         Ok(()) => session.launch().map_err(|e| Broken(e.to_string()))?,
         Err(refused) => {
             let end = match &refused {
@@ -153,7 +180,16 @@ pub fn run<P: Ports>(ports: &mut P, session: Session, wall: Duration) -> Result<
             return finish(ports, session, end, notes);
         }
     };
-    save(ports, &session, &mut notes);
+    // A launch the reconciler aborted while it was paused before the open
+    // still made its block, and its save is refused as fenced. A save that
+    // fails for any reason leaves the session unrecorded as running, so no
+    // paid turn starts on it either: the block is stopped and released.
+    if let Err(e) = ports.save(&session) {
+        notes.push(format!("save: {e}"));
+        stop(ports, &mut notes);
+        release(ports, &mut notes);
+        return finish(ports, session, End::Aborted, notes);
+    }
     let ran = ports.turn(deadline);
     let stopped = stop(ports, &mut notes);
     let ran = match (ran, stopped.lost) {

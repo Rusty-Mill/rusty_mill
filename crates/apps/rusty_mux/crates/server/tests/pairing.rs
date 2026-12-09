@@ -127,6 +127,7 @@ fn start(dir: &Path, pairing: PathBuf) -> Started {
                     protected: Default::default(),
                     git_bases: Default::default(),
                     controls: Default::default(),
+                    plugins: Default::default(),
                     grapheme_clustering: false,
                     config_file: None,
                     park_after: None,

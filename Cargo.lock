@@ -579,6 +579,7 @@ dependencies = [
  "ai_env_app",
  "ai_env_core",
  "ai_env_fs",
+ "ai_env_manifest",
 ]
 
 [[package]]
@@ -591,6 +592,13 @@ version = "0.1.0"
 dependencies = [
  "ai_env_core",
  "rusty_sha2",
+]
+
+[[package]]
+name = "ai_env_manifest"
+version = "0.1.0"
+dependencies = [
+ "rusty_json",
 ]
 
 [[package]]
@@ -10823,11 +10831,13 @@ dependencies = [
  "rusty_http",
  "rusty_libc",
  "rusty_multimodal_db_engine",
+ "rusty_mux_block",
  "rusty_mux_core",
  "rusty_mux_proto",
  "rusty_mux_script",
  "rusty_mux_status",
  "rusty_mux_transport",
+ "rusty_mux_web",
  "rusty_rand",
  "rusty_sha1",
  "rusty_term_core",
@@ -10926,6 +10936,7 @@ dependencies = [
 name = "rusty_orch"
 version = "0.1.0"
 dependencies = [
+ "ai_env_manifest",
  "orch-bbp",
  "orch-claude",
  "orch-cli",
@@ -10945,10 +10956,12 @@ dependencies = [
  "rusty_bbp",
  "rusty_codec",
  "rusty_confined_fs",
+ "rusty_hex",
  "rusty_http",
  "rusty_json",
  "rusty_libc",
  "rusty_rand",
+ "rusty_rsa",
  "rusty_sandbox",
  "rusty_serde",
  "rusty_time",

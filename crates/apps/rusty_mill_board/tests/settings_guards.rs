@@ -315,7 +315,10 @@ fn every_settings_tool_is_an_operation_and_none_carries_a_secret() {
         assert!(
             !matches!(
                 t.name,
-                "settings_agent_add" | "settings_agent_rotate" | "settings_github_set"
+                "settings_agent_add"
+                    | "settings_agent_rotate"
+                    | "settings_github_set"
+                    | "settings_repos_set"
             ),
             "{} hands out or takes in a secret",
             t.name

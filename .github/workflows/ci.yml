@@ -739,12 +739,12 @@ jobs:
           cargo nextest run ${{ steps.scope.outputs.args }} --all-features --no-fail-fast --no-tests=warn ${{ runner.os == 'Windows' && '--test-threads 2' || '' }} ${{ needs.plan.outputs.full == 'true' && format('--partition count:{0}/3', matrix.shard) || '' }} -E 'not binary_id(rusty_lines::windows_raw_mode)' 2>&1 | tee "test-results/nextest-${{ matrix.scope.component }}-${{ matrix.os }}-shard-${{ matrix.shard }}.log"
 
       # The matrix above builds with --all-features, which turns on the mux
-      # server's `lazy-images` grant. A shipped build leaves it off, so run the
-      # default-feature fallback regression once (C53 S2b): a Hello asking for
+      # server's `lazy-images` grant. A shipped build has it on by default, so run the
+      # no-default-features fallback regression once (C53 S2b): a Hello asking for
       # lazy images must get the full checkpoint.
-      - name: Test rusty_mux_server lazy-images fallback (default features)
+      - name: Test rusty_mux_server lazy-images fallback (no default features)
         if: matrix.shard == 1 && runner.os == 'Linux' && (needs.plan.outputs.full == 'true' || contains(matrix.scope.packages, 'rusty_mux_server'))
-        run: cargo test -p rusty_mux_server --test images
+        run: cargo test -p rusty_mux_server --no-default-features --test images
 
       # The configured JUnit report carries each test's timing, retry attempts
       # and failure output; the captured nextest stream is human-readable.
@@ -1490,6 +1490,22 @@ jobs:
         run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
       - name: run the wasm module on a recorded stream
         run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
+      # Owner approved Playwright as a dev dependency for these (2026-12-09);
+      # pinned by tests/package-lock.json, installed with `npm ci`.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/apps/rusty_mux/crates/web/tests/package-lock.json
+      - name: Install Playwright and Chromium
+        working-directory: crates/apps/rusty_mux/crates/web/tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Browser checks (keyboard focus, reconnect)
+        run: |
+          node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
+          node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
 
   rusty-config-no-std-check:
     concurrency:
