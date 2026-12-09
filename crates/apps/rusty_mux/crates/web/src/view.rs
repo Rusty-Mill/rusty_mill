@@ -1,5 +1,5 @@
-use rusty_mux_core::{BlockId, Event};
-use rusty_mux_proto::{Features, Message, VERSION, checkpoint::Receiver, decode, encode};
+use rusty_mux_core::{BlockId, ClientId, Event};
+use rusty_mux_proto::{Features, Message, Takeover, VERSION, checkpoint::Receiver, decode, encode};
 use rusty_term_core::{AnsiParser, Grid};
 use rusty_uuid::Uuid;
 
@@ -50,6 +50,10 @@ pub struct View {
     held_from: u64,
     /// The last `Input` request sent.
     last_input: u64,
+    /// The client to continue, when this view resumes an earlier connection.
+    resume: Option<Takeover>,
+    /// The secret the last `Welcome` gave, for the next reconnect (D44).
+    token: Option<Uuid>,
 }
 
 impl View {
@@ -57,11 +61,28 @@ impl View {
     /// for `block` follows once the `Welcome` arrives. The page has already
     /// sent the 32 token bytes (C56, D540).
     pub fn start(&mut self, block: [u8; 16]) -> Result<(), String> {
+        self.start_with(block, None)
+    }
+
+    /// Like [`start`](Self::start), continuing the client `(client, token)`
+    /// that a dropped connection had (see [`takeover`](Self::takeover)): the
+    /// server keeps its id, shares and lease inside D44's grace (30 s) and
+    /// closes the old connection. If the grace is over it refuses or admits
+    /// a new client; [`client`](Self::client) tells which.
+    pub fn start_with(
+        &mut self,
+        block: [u8; 16],
+        resume: Option<([u8; 16], [u8; 16])>,
+    ) -> Result<(), String> {
         self.block = Some(BlockId::from_uuid(Uuid::from_bytes(block)));
+        self.resume = resume.map(|(client, token)| Takeover {
+            client: ClientId::from_uuid(Uuid::from_bytes(client)),
+            token: Uuid::from_bytes(token),
+        });
         self.send(&Message::Hello {
-            features: Features::CHECKPOINT_V6,
+            features: Features::CHECKPOINT_V6.union(Features::TAKEOVER),
             resume: None,
-            takeover: None,
+            takeover: self.resume,
             version: Some(VERSION.into()),
             lazy_images: false,
         })
@@ -87,6 +108,20 @@ impl View {
     /// names to share a session with it.
     pub fn client(&self) -> Option<[u8; 16]> {
         self.client
+    }
+
+    /// `(client, token)` to give [`start_with`](Self::start_with) on the next
+    /// connection, once a `Welcome` with a token is in. Each `Welcome`
+    /// replaces the token, so read it when the connection drops.
+    pub fn takeover(&self) -> Option<([u8; 16], [u8; 16])> {
+        Some((self.client?, *self.token?.as_bytes()))
+    }
+
+    /// Whether the `Welcome` continued the client asked for in
+    /// [`start_with`](Self::start_with), keeping its lease and shares. False
+    /// for a fresh client, and before the `Welcome`.
+    pub fn resumed(&self) -> bool {
+        matches!((self.resume, self.client), (Some(t), Some(c)) if *t.client.uuid().as_bytes() == c)
     }
 
     fn req(&mut self) -> u64 {
@@ -205,8 +240,12 @@ impl View {
     fn apply(&mut self, message: Message) -> Result<(), String> {
         match message {
             Message::Welcome {
-                features, client, ..
+                features,
+                client,
+                token,
+                ..
             } => {
+                self.token = token;
                 if !features.contains(Features::CHECKPOINT_V6) {
                     return Err("the server cannot send checkpoints".into());
                 }

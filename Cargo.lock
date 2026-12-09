@@ -10837,6 +10837,7 @@ dependencies = [
  "rusty_mux_script",
  "rusty_mux_status",
  "rusty_mux_transport",
+ "rusty_mux_web",
  "rusty_rand",
  "rusty_sha1",
  "rusty_term_core",
