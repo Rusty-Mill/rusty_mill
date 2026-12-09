@@ -3705,7 +3705,8 @@ impl WindowState<'_> {
             self.config_font_size(),
             &self.shells,
             opacity_supported,
-        );
+        )
+        .with_blur_supported(blur_supported());
         self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -3726,6 +3727,7 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         )
+        .with_blur_supported(blur_supported())
         .into_setup(&self.config, self.theme);
         self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
@@ -4215,6 +4217,7 @@ impl WindowState<'_> {
         let focus_follows_mouse = s.focus_follows_mouse();
         let dim_inactive = s.dim_inactive();
         let opacity = s.opacity();
+        let blur = s.blur();
         let (font_weight, line_height, letter_spacing) =
             (s.font_weight(), s.line_height(), s.letter_spacing());
         let launch_mode = s.launch_mode_value();
@@ -4332,6 +4335,10 @@ impl WindowState<'_> {
                 self.config.opacity = Some(opacity);
                 self.apply_opacity();
             }
+            Field::Blur => {
+                self.config.blur = Some(blur);
+                self.apply_blur();
+            }
             // Launch-time only: persisted on close, applied by the next launch.
             Field::LaunchMode => self.config.launch_mode = launch_mode,
             Field::Cols => self.config.cols = Some(cols),
@@ -4406,6 +4413,14 @@ impl WindowState<'_> {
         let opacity = self.config.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         if let Some(r) = &mut self.renderer {
             r.set_opacity(opacity);
+        }
+    }
+
+    /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
+    /// the windowing system can't (winit: macOS and KDE Wayland only).
+    fn apply_blur(&self) {
+        if let Some(w) = &self.window {
+            w.set_blur(self.config.blur.unwrap_or(false));
         }
     }
 
@@ -5062,6 +5077,7 @@ impl WindowState<'_> {
             }
         }
         self.apply_opacity();
+        self.apply_blur();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -10493,4 +10509,11 @@ mod tests {
             assert!(parser.lock().take_responses().is_empty());
         }
     }
+}
+
+/// Whether the OS can blur behind a window: macOS, or Wayland (KDE honors
+/// the blur protocol; other compositors ignore the request harmlessly).
+fn blur_supported() -> bool {
+    cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some())
 }

@@ -115,6 +115,7 @@ pub(crate) enum Field {
     FocusFollowsMouse,
     DimInactive,
     Opacity,
+    Blur,
     LaunchMode,
     Cols,
     Rows,
@@ -150,6 +151,7 @@ impl Field {
             Field::FocusFollowsMouse => "focus_follows_mouse",
             Field::DimInactive => "dim_inactive_panes",
             Field::Opacity => "opacity",
+            Field::Blur => "blur",
             Field::LaunchMode => "launch_mode",
             Field::Cols => "cols",
             Field::Rows => "rows",
@@ -190,6 +192,7 @@ impl Field {
                 Field::FocusFollowsMouse,
                 Field::DimInactive,
                 Field::Opacity,
+                Field::Blur,
                 Field::LaunchMode,
                 Field::Cols,
                 Field::Rows,
@@ -226,6 +229,7 @@ impl Field {
             Field::FocusFollowsMouse => "Focus follows mouse",
             Field::DimInactive => "Dim inactive panes",
             Field::Opacity => "Opacity",
+            Field::Blur => "Background blur",
             Field::LaunchMode => "Launch mode",
             Field::Cols => "Columns",
             Field::Rows => "Rows",
@@ -261,6 +265,7 @@ impl Field {
             Field::FocusFollowsMouse => "Pointing at a pane focuses it, as a click does",
             Field::DimInactive => "Unfocused panes show at 70%",
             Field::Opacity => "Window background opacity",
+            Field::Blur => "Blur what shows through a translucent window",
             Field::LaunchMode => "How new windows open",
             Field::Cols => "Initial width in cells",
             Field::Rows => "Initial height in cells",
@@ -380,6 +385,8 @@ pub(crate) struct Settings {
     /// false the opacity row renders disabled and refuses changes rather
     /// than silently doing nothing.
     opacity_supported: bool,
+    /// Whether the OS can blur behind the window (see `window.rs`).
+    blur_supported: bool,
     // --- values ---
     /// The theme names the rows cycle (boxed: it would swell every overlay).
     themes: Box<ThemeList>,
@@ -420,6 +427,7 @@ pub(crate) struct Settings {
     command_marks: bool,
     focus_follows_mouse: bool,
     dim_inactive: bool,
+    blur: bool,
     opacity: f32,
     /// `None` = normal window.
     launch_mode: Option<LaunchMode>,
@@ -508,6 +516,7 @@ impl Settings {
             editing: None,
             touched: Vec::new(),
             opacity_supported,
+            blur_supported: false,
             themes,
             theme,
             theme_dark,
@@ -539,6 +548,7 @@ impl Settings {
             status_bar: cfg.status_bar.unwrap_or(true),
             command_marks: cfg.command_marks.unwrap_or(true),
             focus_follows_mouse: cfg.focus_follows_mouse.unwrap_or(false),
+            blur: cfg.blur.unwrap_or(false),
             dim_inactive: cfg
                 .dim_inactive_panes
                 .unwrap_or(config::DIM_INACTIVE_DEFAULT),
@@ -883,8 +893,11 @@ impl Settings {
     /// Why `f` is inert, in words (a fallback, not an error: D123, D125).
     fn disabled_reason(&self, f: Field) -> Option<&'static str> {
         match f {
-            Field::Opacity if !self.opacity_supported => {
+            Field::Opacity | Field::Blur if !self.opacity_supported => {
                 Some("Requires the GPU renderer (launch with --gpu)")
+            }
+            Field::Blur if !self.blur_supported => {
+                Some("Needs system blur support (macOS, KDE Wayland)")
             }
             Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
                 Some("No usable theme files to pair")
@@ -952,6 +965,7 @@ impl Settings {
             Field::FocusFollowsMouse => self.focus_follows_mouse,
             Field::DimInactive => !self.dim_inactive,
             Field::Opacity => self.opacity != 1.0,
+            Field::Blur => self.blur,
             Field::LaunchMode => self.launch_mode.is_some(),
             Field::Cols => self.cols != DEFAULT_COLS,
             Field::Rows => self.rows != DEFAULT_ROWS,
@@ -1105,6 +1119,7 @@ impl Settings {
             Field::CommandMarks => self.command_marks = !self.command_marks,
             Field::FocusFollowsMouse => self.focus_follows_mouse = !self.focus_follows_mouse,
             Field::DimInactive => self.dim_inactive = !self.dim_inactive,
+            Field::Blur => self.blur = !self.blur,
             Field::Opacity => {
                 // Step in integer percent so a config-seeded 0.87 lands on
                 // the 85/90 grid (float step-and-round accumulates noise like
@@ -1249,6 +1264,14 @@ impl Settings {
     pub(crate) fn opacity(&self) -> f32 {
         self.opacity
     }
+    pub(crate) fn blur(&self) -> bool {
+        self.blur
+    }
+    /// Mark whether the OS can blur behind the window.
+    pub(crate) fn with_blur_supported(mut self, yes: bool) -> Self {
+        self.blur_supported = yes;
+        self
+    }
     /// The reduced-motion override, `None` to follow the OS.
     pub(crate) fn reduce_motion(&self) -> Option<ReduceMotion> {
         self.reduce_motion
@@ -1339,6 +1362,7 @@ impl Settings {
             Field::CommandMarks => Widget::Toggle(self.command_marks),
             Field::FocusFollowsMouse => Widget::Toggle(self.focus_follows_mouse),
             Field::DimInactive => Widget::Toggle(self.dim_inactive),
+            Field::Blur => Widget::Toggle(self.blur),
             Field::Opacity => Widget::Number(format!("{}%", (self.opacity * 100.0).round())),
             Field::LaunchMode => Widget::Choice(launch_mode_name(self.launch_mode).to_string()),
             Field::Cols => Widget::Number(self.cols.to_string()),
@@ -1514,6 +1538,12 @@ impl Settings {
                 key: "opacity",
                 value: Some(format!("{:.2}", self.opacity)),
                 insert: self.opacity != 1.0,
+            },
+            SettingEdit {
+                section: "window",
+                key: "blur",
+                value: Some(self.blur.to_string()),
+                insert: self.blur, // default is off
             },
             match self.reduce_motion {
                 Some(m) => SettingEdit {
@@ -1911,6 +1941,29 @@ mod tests {
     }
 
     #[test]
+    fn blur_is_gated_on_gpu_then_system_support() {
+        let mk = |gpu: bool, os: bool| {
+            Settings::new(&Config::default(), &Theme::default(), 18.0, &[], gpu)
+                .with_blur_supported(os)
+        };
+        let mut s = mk(false, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("GPU"));
+        s.change(true);
+        assert!(!s.blur(), "disabled row refuses changes");
+        let mut s = mk(true, false);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("blur"));
+        let mut s = mk(true, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).is_none());
+        s.change(true);
+        assert!(s.blur());
+        let e = s.edits().into_iter().find(|e| e.key == "blur").unwrap();
+        assert!(e.insert && e.value.as_deref() == Some("true"));
+    }
+
+    #[test]
     fn every_field_appears_in_exactly_one_category() {
         let all: Vec<Field> = PAGE_SECTIONS
             .iter()
@@ -1923,7 +1976,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 29, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 30, "all fields are reachable from the sidebar");
     }
 
     #[test]
