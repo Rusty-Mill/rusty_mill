@@ -164,12 +164,10 @@ impl Registry {
         id: String,
         key: String,
     ) -> Result<(), String> {
-        self.expire(now);
-        let live = self
-            .agents
-            .values()
-            .filter(|a| a.connector == connector)
-            .count();
+        // Expiry is applied to the candidate too, so a failed registration changes nothing.
+        let mut next = self.agents.clone();
+        next.retain(|_, a| now - a.seen_ms <= IDLE_MS);
+        let live = next.values().filter(|a| a.connector == connector).count();
         let victim = if live < MAX_PER_CONNECTOR {
             None
         } else {
@@ -198,7 +196,6 @@ impl Registry {
         };
         // Everything that can fail is done before memory changes: the candidate registry is
         // written first and replaces the live one only if that write succeeds.
-        let mut next = self.agents.clone();
         if let Some(old) = &victim {
             next.remove(old);
         }
@@ -375,10 +372,6 @@ impl Registry {
             .map(|(id, _)| id.clone())
     }
 
-    fn expire(&mut self, now: i64) {
-        self.agents.retain(|_, a| now - a.seen_ms <= IDLE_MS);
-    }
-
     fn save(&self) -> Result<(), String> {
         self.save_map(&self.agents)
     }
@@ -472,6 +465,22 @@ mod tests {
         assert_eq!(r.agents, before, "nothing reclaimed, nothing added");
         assert!(r.verify("c", &old, &key, RECLAIM_MS + 3).is_some());
         assert!(!r.has_unsaved_revoke());
+    }
+
+    #[test]
+    fn a_failed_registration_does_not_even_expire_agents() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        r.register("c", Grant::default(), 0).expect("idle");
+        let before = r.agents.clone();
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+        assert!(r.register("c", Grant::default(), IDLE_MS + 1).is_err());
+        assert_eq!(
+            r.agents, before,
+            "expiry waits for a registration that succeeds"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
