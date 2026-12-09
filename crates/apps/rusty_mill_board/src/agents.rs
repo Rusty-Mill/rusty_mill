@@ -206,13 +206,19 @@ impl Registry {
             && let Err(e) = write(path, &json)
         {
             // The write can fail after it replaced the file (a parent-directory sync error).
-            // The file is the judge: if it holds exactly the candidate the registration is
-            // there, so memory follows it and the call succeeds; if it holds anything else,
-            // memory keeps the old registry and the call fails.
+            // The file is the judge. Anything but the candidate: memory keeps the old registry
+            // and the call fails. The candidate: it is visible but not known durable, so the
+            // same write is repeated. If that succeeds the registration stands; if not, memory
+            // follows the file (they must agree) but nothing is acknowledged, and the next
+            // revoke-stale run repeats the write.
             if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
                 return Err(e);
             }
-            rusty_log::warn!(error = %e, "agent registry written but not synced; kept");
+            if let Err(again) = write(path, &json) {
+                self.agents = next;
+                self.unsaved_revoke = true;
+                return Err(again);
+            }
         }
         self.agents = next;
         Ok(())
@@ -502,6 +508,18 @@ mod tests {
         Err("sync parent directory failed".into())
     }
 
+    /// As [`replaced_then_failed`], on the first call only: the repeated write succeeds.
+    fn failing_once_after_replacing() -> impl Fn(&std::path::Path, &str) -> Result<(), String> {
+        let first = std::cell::Cell::new(true);
+        move |path, json| {
+            if first.replace(false) {
+                replaced_then_failed(path, json)
+            } else {
+                write_file(path, json)
+            }
+        }
+    }
+
     #[test]
     fn a_failure_after_the_file_was_replaced_is_reconciled_below_and_at_the_cap() {
         for fill in [1, MAX_PER_CONNECTOR] {
@@ -521,9 +539,9 @@ mod tests {
                 RECLAIM_MS + 2,
                 id.clone(),
                 new_key.clone(),
-                &replaced_then_failed,
+                &failing_once_after_replacing(),
             )
-            .expect("the file holds the candidate, so the registration stands");
+            .expect("the repeated write is durable, so the registration stands");
             assert!(r.verify("c", &id, &new_key, RECLAIM_MS + 3).is_some());
             assert_eq!(r.contains(&old), !at_cap, "reclaimed only at the cap");
             r.save().expect("a later write keeps the same registry");
@@ -533,6 +551,38 @@ mod tests {
                 "new agent survives"
             );
             assert_eq!(again.verify("c", &old, &key, 5).is_some(), !at_cap);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_sync_that_keeps_failing_acknowledges_nothing_and_memory_follows_the_file() {
+        for fill in [1, MAX_PER_CONNECTOR] {
+            let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let file = dir.join("agents.json");
+            let mut r = Registry::open(file.clone(), 0).expect("open");
+            for _ in 0..fill {
+                r.register("c", Grant::default(), 0).expect("fill");
+            }
+            let e = r
+                .add(
+                    "c",
+                    Grant::default(),
+                    RECLAIM_MS + 1,
+                    "c#cccccc".into(),
+                    "k".into(),
+                    &replaced_then_failed,
+                )
+                .expect_err("never acknowledged");
+            assert!(e.contains("sync"), "{e}");
+            assert!(
+                r.has_unsaved_revoke(),
+                "the next revoke-stale run repeats the write"
+            );
+            let reopened = Registry::open(file, 0).expect("reopen");
+            let ids = |r: &Registry| r.list().into_iter().map(|a| a.id).collect::<Vec<_>>();
+            assert_eq!(ids(&r), ids(&reopened), "memory matches the file");
             std::fs::remove_dir_all(dir).ok();
         }
     }
