@@ -150,7 +150,7 @@ impl Registry {
     ) -> Result<(String, String), String> {
         let id = format!("{connector}#{}", &new_token()?[..6]);
         let key = new_token()?;
-        self.add(connector, grant, now, id.clone(), key.clone())?;
+        self.add(connector, grant, now, id.clone(), key.clone(), &write_file)?;
         Ok((id, key))
     }
 
@@ -163,6 +163,7 @@ impl Registry {
         now: i64,
         id: String,
         key: String,
+        write: &dyn Fn(&std::path::Path, &str) -> Result<(), String>,
     ) -> Result<(), String> {
         // Expiry is applied to the candidate too, so a failed registration changes nothing.
         let mut next = self.agents.clone();
@@ -200,7 +201,19 @@ impl Registry {
             next.remove(old);
         }
         next.insert(id, agent);
-        self.save_map(&next)?;
+        let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        if let Some(path) = &self.path
+            && let Err(e) = write(path, &json)
+        {
+            // The write can fail after it replaced the file (a parent-directory sync error).
+            // The file is the judge: if it holds exactly the candidate the registration is
+            // there, so memory follows it and the call succeeds; if it holds anything else,
+            // memory keeps the old registry and the call fails.
+            if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
+                return Err(e);
+            }
+            rusty_log::warn!(error = %e, "agent registry written but not synced; kept");
+        }
         self.agents = next;
         Ok(())
     }
@@ -373,17 +386,17 @@ impl Registry {
     }
 
     fn save(&self) -> Result<(), String> {
-        self.save_map(&self.agents)
-    }
-
-    fn save_map(&self, agents: &BTreeMap<String, Agent>) -> Result<(), String> {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        let json = serde_json::to_string_pretty(agents).map_err(|e| e.to_string())?;
-        rusty_atomic_file::write_private(path, json.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let json = serde_json::to_string_pretty(&self.agents).map_err(|e| e.to_string())?;
+        write_file(path, &json)
     }
+}
+
+fn write_file(path: &std::path::Path, json: &str) -> Result<(), String> {
+    rusty_atomic_file::write_private(path, json.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -483,13 +496,83 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// A write that replaces the file and then reports failure, as a parent-directory sync can.
+    fn replaced_then_failed(path: &std::path::Path, json: &str) -> Result<(), String> {
+        write_file(path, json)?;
+        Err("sync parent directory failed".into())
+    }
+
+    #[test]
+    fn a_failure_after_the_file_was_replaced_is_reconciled_below_and_at_the_cap() {
+        for fill in [1, MAX_PER_CONNECTOR] {
+            let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let file = dir.join("agents.json");
+            let mut r = Registry::open(file.clone(), 0).expect("open");
+            let (old, key) = r.register("c", Grant::default(), 0).expect("old");
+            for _ in 1..fill {
+                r.register("c", Grant::default(), 1).expect("fill");
+            }
+            let at_cap = fill == MAX_PER_CONNECTOR;
+            let (id, new_key) = ("c#aaaaaa".to_string(), "k".to_string());
+            r.add(
+                "c",
+                Grant::default(),
+                RECLAIM_MS + 2,
+                id.clone(),
+                new_key.clone(),
+                &replaced_then_failed,
+            )
+            .expect("the file holds the candidate, so the registration stands");
+            assert!(r.verify("c", &id, &new_key, RECLAIM_MS + 3).is_some());
+            assert_eq!(r.contains(&old), !at_cap, "reclaimed only at the cap");
+            r.save().expect("a later write keeps the same registry");
+            let mut again = Registry::open(file, 0).expect("reopen");
+            assert!(
+                again.verify("c", &id, &new_key, 5).is_some(),
+                "new agent survives"
+            );
+            assert_eq!(again.verify("c", &old, &key, 5).is_some(), !at_cap);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_failure_that_left_the_file_alone_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        r.register("c", Grant::default(), 0).expect("one");
+        let before = r.agents.clone();
+        let e = r
+            .add(
+                "c",
+                Grant::default(),
+                1,
+                "c#bbbbbb".into(),
+                "k".into(),
+                &|_, _| Err("disk full".into()),
+            )
+            .expect_err("fails");
+        assert_eq!(e, "disk full");
+        assert_eq!(r.agents, before);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn an_id_collision_replaces_nothing() {
         let mut r = Registry::default();
         let (taken, key) = r.register("c", Grant::default(), 0).expect("first");
         let before = r.agents.clone();
         let e = r
-            .add("c", Grant::default(), 1, taken.clone(), "other".into())
+            .add(
+                "c",
+                Grant::default(),
+                1,
+                taken.clone(),
+                "other".into(),
+                &write_file,
+            )
             .expect_err("collides");
         assert!(e.contains("collided"), "{e}");
         assert_eq!(r.agents, before, "the existing entry is untouched");
