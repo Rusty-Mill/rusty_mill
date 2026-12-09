@@ -193,6 +193,9 @@ jobs:
           set -euo pipefail
           git fetch --depth=1 origin "$BASE_SHA"
           python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
+      # Generated pack files end with a seal over their exact bytes (#1712, remind-me D249);
+      # a hand edit breaks it. Store-free: no remind-me binary.
+      - run: bash .github/scripts/check_export_seals.sh rusty_mill docs/projects/packs.tsv
       # The #1092 inbox board deploy script's checks and fixture flow, against in-memory fakes:
       # no sudo, no bbp, no board (bash and jq only).
       - run: bash docs/projects/let-em-loose/1092-board-lib.test.sh
