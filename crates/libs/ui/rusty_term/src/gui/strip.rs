@@ -63,15 +63,17 @@ pub(crate) enum Spot {
     NewWindow,
     /// The detached chip: its popover (D61).
     Detached,
+    /// The hosted tab's waiting-count chip: opens the tab (D53, D106).
+    Inbox,
     /// The client-local "let em loose" tab (D103).
-    Lel,
+    Hosted,
     Minimize,
     Maximize,
     Close,
 }
 
 /// How to draw the strip: colours, DPI scale and pointer state.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     pub chrome: Chrome,
     pub scale: f32,
@@ -79,8 +81,11 @@ pub(crate) struct Look {
     pub pressed: Option<Spot>,
     /// Whether the detached popover is open (D61: raised, accent border).
     pub detached_open: bool,
-    /// Whether the "let em loose" tab is the one shown (D103).
-    pub lel_open: bool,
+    /// The hosted tab's label and whether it is the one shown (D103);
+    /// `None`: no such tab.
+    pub tab: Option<(&'static str, bool)>,
+    /// What waits on the hosted tab (its chip, D53, D106, D129).
+    pub badge: Option<super::tab::Badge>,
     /// The link to the server is down: tabs, "+" and the detached chip
     /// show at 45% and take no clicks (D62).
     pub offline: bool,
@@ -276,16 +281,29 @@ pub(crate) fn paint(
     );
     x += DIVIDER_SPACE * s + 1.0;
 
-    // The tabs, then "+".
     // "+" and the LEL tab keep their room: the LEL tab is the only way in.
-    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + lel_width(font, s);
+    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(look.tab, font, s);
+    // The inbox chip yields first: its count alone, then nothing (D129).
+    if let Some(badge) = &look.badge {
+        let count = badge.count.to_string();
+        let fits = [badge.label.as_str(), count.as_str()]
+            .into_iter()
+            .find(|l| right - inbox_width(font, l, s) - CAPTION_SPACE * s >= x + reserve);
+        if let Some(label) = fits {
+            let r = inbox_chip(&mut p, look, font, label, right);
+            spots.push((r, Spot::Inbox));
+            right = r.x - CAPTION_SPACE * s;
+        }
+    }
+
+    // The tabs, then "+".
     let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
         if x + plan.w > right - reserve {
             break;
         }
         let r = chip(x, plan.w);
-        let selected = plan.tab.shown && !look.lel_open;
+        let selected = plan.tab.shown && !look.tab.is_some_and(|(_, open)| open);
         let spot = Spot::Tab(plan.tab.key);
         surface(&mut p, look, spot, r, selected.then_some(c.base));
         if selected {
@@ -338,40 +356,53 @@ pub(crate) fn paint(
         spots.push((r, Spot::NewWindow));
         x += r.w + TAB_GAP * s;
     }
-    lel_tab(&mut p, &mut spots, look, font, x, right, (mid, base));
+    if let Some((label, open)) = look.tab {
+        hosted_tab(
+            &mut p,
+            &mut spots,
+            look,
+            (label, open),
+            font,
+            x,
+            right,
+            (mid, base),
+        );
+    }
     if look.offline {
         disable_server_spots(&mut p, &mut spots, c.frame);
     }
     Strip { pixmap: p, spots }
 }
 
-const LEL_LABEL: &str = "let em loose";
-
-/// The LEL tab's widest size in px (selected, medium weight), as [`lel_tab`]
-/// sizes it.
-fn lel_width(font: &UiText, s: f32) -> f32 {
-    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, Weight::Medium, TEXT_PX * s)
+/// The hosted tab's widest size in px (selected, medium weight), as
+/// [`hosted_tab`] sizes it; none without one.
+fn hosted_width(tab: Option<(&str, bool)>, font: &UiText, s: f32) -> f32 {
+    let Some((label, _)) = tab else {
+        return 0.0;
+    };
+    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, Weight::Medium, TEXT_PX * s)
 }
 
-/// The client-local "let em loose" tab at `x` (D103), if it fits before
+/// The hosted tab (`label`, open) at `x` (D103), if it fits before
 /// `right`. It keeps working offline: it is the client's own, not the server's.
-fn lel_tab(
+#[expect(clippy::too_many_arguments)]
+fn hosted_tab(
     p: &mut Pixmap,
     spots: &mut Vec<(Rect, Spot)>,
     look: &Look,
+    (label, open): (&str, bool),
     font: &mut UiText,
     x: f32,
     right: f32,
     (mid, base): (f32, f32),
 ) {
     let (s, c) = (look.scale, &look.chrome);
-    let open = look.lel_open;
     let weight = if open {
         Weight::Medium
     } else {
         Weight::Regular
     };
-    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(LEL_LABEL, weight, TEXT_PX * s);
+    let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, weight, TEXT_PX * s);
     if x + w > right {
         return;
     }
@@ -381,22 +412,22 @@ fn lel_tab(
         w,
         h: CHIP_H * s,
     };
-    surface(p, look, Spot::Lel, r, open.then_some(c.base));
+    surface(p, look, Spot::Hosted, r, open.then_some(c.base));
     if open {
         p.border(r, CHIP_R * s, 1.0, c.line);
     }
-    let lit = open || look.hover == Some(Spot::Lel) || look.pressed == Some(Spot::Lel);
+    let lit = open || look.hover == Some(Spot::Hosted) || look.pressed == Some(Spot::Hosted);
     let fg = if lit { c.text } else { c.muted };
     p.text(
         font,
-        LEL_LABEL,
+        label,
         weight,
         TEXT_PX * s,
         x + TAB_PAD.0 * s,
         base,
         fg,
     );
-    spots.push((r, Spot::Lel));
+    spots.push((r, Spot::Hosted));
 }
 
 /// Fade the spots that need the server to 45% and drop them (D62).
@@ -445,6 +476,56 @@ fn detached_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, n: usize, right
         ICON * s,
         ICON_STROKE * s,
         c.muted,
+    );
+    r
+}
+
+/// The inbox chip's width for `label`: icon, gap, text.
+fn inbox_width(font: &UiText, label: &str, s: f32) -> f32 {
+    (DETACHED_PAD + ICON + GAP + DETACHED_PAD) * s + font.width(label, Weight::Medium, SMALL_PX * s)
+}
+
+/// The hosted tab's inbox chip ending at `right` (D53, D129, D22 pattern):
+/// the inbox icon and `label` on a raised rest, lit on hover. No chevron:
+/// it selects the tab until the D53 popover exists.
+fn inbox_chip(p: &mut Pixmap, look: &Look, font: &mut UiText, label: &str, right: f32) -> Rect {
+    let s = look.scale;
+    let c = &look.chrome;
+    let mid = HEIGHT * s / 2.0;
+    let w = inbox_width(font, label, s);
+    let r = Rect {
+        x: right - w,
+        y: mid - DETACHED_H * s / 2.0,
+        w,
+        h: DETACHED_H * s,
+    };
+    let lit = look.hover == Some(Spot::Inbox) || look.pressed == Some(Spot::Inbox);
+    surface(
+        p,
+        look,
+        Spot::Inbox,
+        r,
+        Some(if lit { c.raised } else { c.base }),
+    );
+    p.border(r, CHIP_R * s, s.max(1.0).round(), c.line);
+    let x = r.x + DETACHED_PAD * s;
+    p.icon(
+        icons::INBOX,
+        x,
+        mid - ICON * s / 2.0,
+        ICON * s,
+        ICON_STROKE * s,
+        c.muted,
+    );
+    let base = mid + font.centre_drop(SMALL_PX * s);
+    p.text(
+        font,
+        label,
+        Weight::Medium,
+        SMALL_PX * s,
+        x + (ICON + GAP) * s,
+        base,
+        c.text,
     );
     r
 }
@@ -629,6 +710,7 @@ mod tests {
             clients: 2,
             local: true,
             sessions: Vec::new(),
+            hosts: Vec::new(),
             detached: Vec::new(),
             peers: Vec::new(),
             overview: None,
@@ -642,7 +724,8 @@ mod tests {
             hover: None,
             pressed: None,
             detached_open: false,
-            lel_open: false,
+            tab: Some(("let em loose", false)),
+            badge: None,
             offline: false,
         }
     }
@@ -676,7 +759,7 @@ mod tests {
                 Spot::Tab(11),
                 Spot::Tab(12),
                 Spot::NewWindow,
-                Spot::Lel,
+                Spot::Hosted,
                 Spot::Minimize,
                 Spot::Maximize,
                 Spot::Close,
@@ -855,7 +938,8 @@ mod tests {
         let shut = paint(&with_detached(1), &[], &look(1.0), 1200, &mut f);
         let open = Look {
             detached_open: true,
-            lel_open: false,
+            tab: Some(("let em loose", false)),
+            badge: None,
             ..look(1.0)
         };
         let open = paint(&with_detached(1), &[], &open, 1200, &mut f);
@@ -879,7 +963,7 @@ mod tests {
                 Spot::Maximize,
                 Spot::Close,
                 Spot::Session,
-                Spot::Lel
+                Spot::Hosted
             ]
         );
     }
@@ -890,7 +974,8 @@ mod tests {
         let sess = session(3);
         let plain = paint(&sess, &[], &look(1.0), 1400, &mut f);
         let lit = Look {
-            lel_open: true,
+            tab: Some(("let em loose", true)),
+            badge: None,
             ..look(1.0)
         };
         let open = paint(&sess, &[], &lit, 1400, &mut f);
@@ -898,7 +983,7 @@ mod tests {
         let at = |s: &super::Strip| {
             s.spots
                 .iter()
-                .find(|(_, k)| *k == Spot::Lel)
+                .find(|(_, k)| *k == Spot::Hosted)
                 .map(|&(r, _)| r)
         };
         assert!(at(&plain).is_some_and(|r| r.w > 0.0));
@@ -907,58 +992,90 @@ mod tests {
     }
 
     #[test]
+    fn without_a_hosted_tab_the_strip_has_no_spot_for_one() {
+        let mut f = font();
+        let none = Look {
+            tab: None,
+            badge: None,
+            ..look(1.0)
+        };
+        let strip = paint(&session(3), &[], &none, 1400, &mut f);
+        assert!(!strip.spots.iter().any(|&(_, k)| k == Spot::Hosted));
+    }
+
+    #[test]
     fn the_lel_tab_stays_reachable_in_a_crowded_strip() {
         let mut f = font();
         for width in [700, 900, 1100, 1400] {
             let strip = paint(&session(12), &[], &look(1.0), width, &mut f);
             let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
-            assert!(has(Spot::Lel), "{width}px: LEL tab");
+            assert!(has(Spot::Hosted), "{width}px: LEL tab");
             assert!(has(Spot::NewWindow), "{width}px: +");
         }
     }
 
-    /// Writes dark and light PPMs of the strip over the "let em loose" tab to
-    /// `$LEL_SHOTS` for a look by eye:
-    /// `LEL_SHOTS=/tmp/x cargo test -p rusty_term --features gui lel_shots -- --ignored`.
+    fn waiting(n: usize) -> Look {
+        Look {
+            badge: Some(super::super::tab::Badge {
+                count: n,
+                label: format!("{n} decisions waiting"),
+            }),
+            ..look(1.0)
+        }
+    }
+
+    fn spot_rect(strip: &super::Strip, spot: Spot) -> Option<crate::gui::paint::Rect> {
+        strip
+            .spots
+            .iter()
+            .find(|&&(_, k)| k == spot)
+            .map(|&(r, _)| r)
+    }
+
     #[test]
-    #[ignore = "writes files for a look by eye"]
-    fn lel_shots() {
-        use crate::core::Theme;
-        use crate::gui::lel_ui::LelUi;
-        let dir = std::env::var("LEL_SHOTS").expect("LEL_SHOTS");
-        let light = Theme {
-            fg: 0x0022_2222,
-            bg: 0x00FA_F8F3,
-            ..Theme::default()
-        };
-        for (name, theme) in [("dark", Theme::default()), ("light", light)] {
-            let (w, h) = (1400usize, 900usize);
-            let chrome = Chrome::from_theme(&theme);
-            let look = Look {
-                chrome,
-                lel_open: true,
-                ..look(1.0)
-            };
-            let strip = paint(&session(3), &[], &look, w, &mut font());
-            let mut ui = LelUi::new().expect("font");
-            ui.open();
-            ui.repaint(chrome, 1.0, (w as f32, h as f32));
-            let (view, at) = ui.painted().expect("painted");
-            let mut win = vec![chrome.base; w * h];
-            win[..strip.pixmap.pixels().len()].copy_from_slice(strip.pixmap.pixels());
-            for y in 0..view.height {
-                for x in 0..view.width {
-                    let px = view.pixels()[y * view.width + x];
-                    if px != 0 {
-                        win[(y + at.1) * w + x + at.0] = px & 0x00FF_FFFF;
-                    }
+    fn the_inbox_chip_draws_the_inbox_icon_before_its_text() {
+        let mut f = font();
+        let look = waiting(3);
+        let strip = paint(&session(1), &[], &look, 1400, &mut f);
+        let r = spot_rect(&strip, Spot::Inbox).expect("an inbox chip");
+        let px = strip.pixmap.pixels();
+        let w = strip.pixmap.width;
+        let (x0, y0) = (
+            (r.x + super::DETACHED_PAD) as usize,
+            (super::HEIGHT / 2.0 - super::ICON / 2.0) as usize,
+        );
+        let icon = super::ICON as usize;
+        let inked = (y0..y0 + icon)
+            .flat_map(|y| (x0..x0 + icon).map(move |x| y * w + x))
+            .filter(|&i| px[i] != look.chrome.base)
+            .count();
+        assert!(inked > 10, "the icon's strokes: {inked} px");
+    }
+
+    #[test]
+    fn the_inbox_chip_yields_before_the_lel_tab_and_plus() {
+        let mut f = font();
+        let mut shown = Vec::new();
+        for width in [700, 760, 900, 1100, 1400] {
+            for windows in [1, 3, 12] {
+                let strip = paint(&session(windows), &[], &waiting(12), width, &mut f);
+                let has = |spot| spot_rect(&strip, spot).is_some();
+                assert!(has(Spot::Hosted), "{width}px, {windows}: LEL tab");
+                assert!(has(Spot::NewWindow), "{width}px, {windows}: +");
+                let Some(chip) = spot_rect(&strip, Spot::Inbox) else {
+                    continue;
+                };
+                shown.push((width, windows, chip.w));
+                for &(r, k) in &strip.spots {
+                    let apart = r.x + r.w <= chip.x || chip.x + chip.w <= r.x;
+                    assert!(k == Spot::Inbox || apart, "{width}px: chip over {k:?}");
                 }
             }
-            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-            for p in win {
-                ppm.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
-            }
-            std::fs::write(format!("{dir}/lel-{name}.ppm"), ppm).expect("write");
         }
+        let widest = |w| shown.iter().find(|s| s.0 == w && s.1 == 1).map(|s| s.2);
+        let full = widest(1400).expect("roomy: the words");
+        let narrow = widest(760).expect("tighter: the count alone");
+        assert!(narrow < full);
+        assert_eq!(widest(700), None, "tightest: the chip goes first");
     }
 }

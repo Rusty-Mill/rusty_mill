@@ -17,24 +17,35 @@ use std::time::{Duration, Instant};
 
 use orch_bbp::acp::{Client, Turn, TurnError};
 use orch_bbp::bounded::output_within;
-use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused};
+use orch_bbp::builder::{self as seq, Outcome, Ports, Ran, Refused, Step};
 use orch_bbp::mux::{self, Ctl, Launch, Line, MuxError, Own};
 use orch_jail::spec::{FileLimits, FileNet, FileToken, JailFile, JailSpec};
 use orch_lens::builder::{self as lens_builder, End, Session};
 use orch_lens::card::Card;
+use orch_lens::config::ProviderKind;
 use orch_lens::LensConfig;
 use platform::process::{Child, Command, EnvSpec, Signal, Stdio};
 use platform_linux::{LinuxChild, LinuxFile, LinuxSpawner};
 use rusty_bbp::{ArtId, MsgId};
+use rusty_json::{Map, Value};
 use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
-use super::{builder_prompt, dep_texts, replace, row, with_store, Options, AGENT, PROGRAM, SUBMIT};
+use super::witness;
+use super::{
+    builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
+    Options, AGENT, PROGRAM, SUBMIT,
+};
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
+/// How long the steps before the block opens may take (the launch fence's
+/// `launch_by`, #1635); the reconciler aborts a row left admitted past it.
+const LAUNCH_WALL_MS: u64 = 10 * 60 * 1000;
+/// How long opening the block may take once authorized (`open_by`).
+const OPEN_WALL_MS: u64 = 2 * 60 * 1000;
 const STEP_WAIT: Duration = Duration::from_secs(120);
 /// How long orch's own kill waits for the cgroup to empty.
 const KILL_WAIT: Duration = Duration::from_secs(10);
@@ -61,11 +72,17 @@ pub fn run(o: &Options) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     let config = LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    // Before admission, so a bad key or policy admits nothing.
+    // Before admission, so a bad key, policy or model admits nothing.
     let signer = Signer::load(&o.token.key, &o.token.kid, &o.token.policy)?;
+    let model = builder_model(&config)?;
     let base = Repo::open(&o.repo)?;
     let base = rev_parse(base.root(), &o.base)?;
     let board = board(&o.dir, &o.task)?;
+    if o.rerun {
+        // Read-only and before any BBP read or store write: a refusal here
+        // changes nothing (design §2 step 3). The locked recheck follows.
+        check_rerun(&read_sessions(&o.state, &board)?, o.claim)?;
+    }
     let child = BbpChild::spawn(&o.bbp, &o.dir, &o.task, AGENT)?;
     let mut seat = Seat::new(AGENT, child, &run_id()?).follow_every_domain();
     seat.refresh(&config)?;
@@ -94,8 +111,14 @@ pub fn run(o: &Options) -> Result<String, String> {
         let sessions = store
             .load_builder_sessions(&board)
             .map_err(|e| e.to_string())?;
+        if o.rerun {
+            check_rerun(&sessions, card.id)?;
+        }
         let admitted =
             lens_builder::admit(&limits, &card, &sessions, now).map_err(|e| e.to_string())?;
+        // The launch record goes first: a row with none is never fenced, and
+        // a record with no row is harmless (the next admission replaces it).
+        fence::record(store, &board, &admitted, now, LAUNCH_WALL_MS)?;
         store
             .save_builder_sessions(&board, &replace(sessions, &admitted))
             .map_err(|e| e.to_string())?;
@@ -105,9 +128,11 @@ pub fn run(o: &Options) -> Result<String, String> {
     let mut ports = Live::new(o, board, base, card, seat, &session, limits.wall_secs);
     ports.deps = deps;
     ports.signer = Some(signer);
+    ports.model = Some(model);
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    ports.witness();
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -149,17 +174,27 @@ struct Live<'a> {
     blocks: Vec<String>,
     acp: Option<UnixStream>,
     wall_secs: u64,
+    /// The launch generation this run holds (#1635); the reconciler's abort
+    /// moves the stored one on, which stops this run's next step.
+    generation: u64,
     /// The builder block's program exited during the turn.
     exited: bool,
     /// Signs the session's gateway token; set by [`run`] before the launch.
     signer: Option<Signer>,
+    /// The CLI's model, from [`builder_model`]; set by [`run`] before the launch.
+    model: Option<String>,
     /// The claim's dependencies, for the prompt; set by [`run`].
     deps: Vec<(MsgId, String)>,
     /// The token file once written; removed when the ports drop.
     token: Option<TokenFile>,
+    /// The minted token's id, for the witness (#1382 slice 5).
+    jti: Option<String>,
     /// The session's Claude config dir once made; removed when the ports
     /// drop, after the end path (D251).
-    config: Option<ClaudeConfig>,
+    config: Option<SessionDir>,
+    /// The session's temp dir once made, `TMPDIR` in the jail; removed like
+    /// `config` (D351).
+    tmp: Option<SessionDir>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -204,11 +239,15 @@ impl<'a> Live<'a> {
             blocks: Vec::new(),
             acp: None,
             wall_secs,
+            generation: 1,
             exited: false,
             signer: None,
+            model: None,
             deps: Vec::new(),
             token: None,
+            jti: None,
             config: None,
+            tmp: None,
         }
     }
 
@@ -236,7 +275,34 @@ impl<'a> Live<'a> {
             "rusty_orch builder: token jti={} sub={}",
             minted.jti, minted.sub
         );
+        self.jti = Some(minted.jti.clone());
         Ok(token::slot(file.path()))
+    }
+
+    /// The witness (#1382 slice 5, D401, D402), once the session is over and
+    /// saved: the token is revoked first, then the log is read and reported
+    /// only if the cgroup is confirmed empty and the holder is gone. A
+    /// failure is a stderr line and never changes how the session ended
+    /// (D188). Nothing runs without `--call-log` or a token.
+    fn witness(&mut self) {
+        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
+        let to = witness::Target {
+            bbp: &self.o.bbp,
+            dir: &self.o.dir,
+            task: &self.o.task,
+            claim: self.session.claim.0,
+        };
+        let token = self.token.take();
+        let notes = witness::after_session(
+            self.o.call_log.as_deref(),
+            self.jti.as_deref(),
+            torn_down,
+            move || token.map_or(Ok(()), TokenFile::finish),
+            &to,
+        );
+        for note in notes {
+            eprintln!("rusty_orch builder: {note}");
+        }
     }
 
     fn jail_path(&self) -> PathBuf {
@@ -258,6 +324,12 @@ impl<'a> Live<'a> {
             hold: true,
             owner_only: true,
             meta: Some([AGENT.to_owned(), "builder".to_owned(), self.card_ref()]),
+            key: Some(orch_lens::launch::key(
+                &self.board,
+                self.session.claim,
+                self.session.n,
+                self.generation,
+            )),
         }
     }
 
@@ -432,15 +504,28 @@ impl Ports for Live<'_> {
         now_ms().unwrap_or(0)
     }
 
+    /// The fence (#1635), under the store lock with the clock read inside it.
+    fn fence(&mut self, step: Step) -> Result<(), String> {
+        let (id, generation) = ((self.session.claim, self.session.n), self.generation);
+        with_store(&self.o.state, |store| {
+            fence::step(
+                store,
+                &self.board,
+                id,
+                generation,
+                step,
+                OPEN_WALL_MS,
+                now_ms,
+            )
+        })
+    }
+
+    /// A compare-and-set (#1635); see [`fence::save`].
     fn save(&mut self, session: &Session) -> Result<(), String> {
         self.session = session.clone();
+        let (generation, block) = (self.generation, self.blocks.first().cloned());
         with_store(&self.o.state, |store| {
-            let sessions = store
-                .load_builder_sessions(&self.board)
-                .map_err(|e| e.to_string())?;
-            store
-                .save_builder_sessions(&self.board, &replace(sessions, session))
-                .map_err(|e| e.to_string())
+            fence::save(store, &self.board, session, generation, block)
         })
     }
 
@@ -468,12 +553,20 @@ impl Ports for Live<'_> {
         File::create(&status).map_err(|e| format!("{}: {e}", status.display()))?;
         let config = self.config.insert(claude_config(&self.paths.run)?);
         let config = config.path().to_owned();
+        let model = self
+            .model
+            .clone()
+            .ok_or("no builder model: the launch needs one (D388)")?;
+        write_settings(&config, &model)?;
+        let tmp = self.tmp.insert(session_tmp(&self.paths.run)?);
+        let tmp = tmp.path().to_owned();
         let token = self.write_token()?;
         let file = jail_file(&JailInputs {
             cgroup: &self.paths.cgroup,
             status: &status,
             worktree: &self.paths.worktree,
             config: &config,
+            tmp: &tmp,
             extra: &self.o.read,
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
@@ -482,6 +575,7 @@ impl Ports for Live<'_> {
                 .collect(),
             token,
             gateway: self.o.gateway,
+            model,
         });
         // Also refuses a token file under any root, `--read` ones included.
         JailSpec::validate(file.clone())?;
@@ -671,6 +765,8 @@ pub struct JailInputs<'a> {
     pub worktree: &'a Path,
     /// The session's own Claude config dir, from [`claude_config`].
     pub config: &'a Path,
+    /// The session's own temp dir, from [`session_tmp`] (D351).
+    pub tmp: &'a Path,
     pub extra: &'a [PathBuf],
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
@@ -678,11 +774,13 @@ pub struct JailInputs<'a> {
     pub token: FileToken,
     /// The gateway the CLI reaches its model through (#1412 S4, D362).
     pub gateway: SocketAddr,
+    /// The model the CLI asks for, in [`MODEL_VAR`] ([`builder_model`]).
+    pub model: String,
 }
 
-/// The builder's `jail.json` (D107, D187, D189, D362): the worktree and the
-/// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) are the only write
-/// roots; the system roots that exist and `extra` are read roots. No
+/// The builder's `jail.json` (D107, D187, D189, D362): the worktree, the
+/// session's Claude config dir (`CLAUDE_CONFIG_DIR`, D251) and its temp dir
+/// (`TMPDIR`, D351) are the only write roots; the system roots that exist and `extra` are read roots. No
 /// `~/.claude` root and no login (D362 item 6 ends D166): the CLI's only
 /// network is the jail's loopback port to it (`net`, D321, D322),
 /// its base URL points there and the token slot carries orch's token in
@@ -700,18 +798,22 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     read.extend(i.extra.iter().map(|p| p.display().to_string()));
     let worktree = i.worktree.display().to_string();
     let config = i.config.display().to_string();
+    let tmp = i.tmp.display().to_string();
     let mut env = i.env.clone();
     env.insert(CONFIG_VAR.to_owned(), config.clone());
+    env.insert(TMP_VAR.to_owned(), tmp.clone());
+    env.insert(ZSH_TMP_VAR.to_owned(), format!("{tmp}/zsh"));
     env.insert(
         BASE_URL_VAR.to_owned(),
         format!("http://127.0.0.1:{GATEWAY_PORT}"),
     );
+    env.insert(MODEL_VAR.to_owned(), i.model.clone());
     JailFile {
         cgroup: i.cgroup.display().to_string(),
         status: i.status.display().to_string(),
         cwd: worktree.clone(),
         read,
-        write: vec![worktree, config],
+        write: vec![worktree, config, tmp],
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
             memory_bytes: ADDRESS_SPACE,
@@ -732,11 +834,70 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
 
 /// Where the Claude CLI keeps its state, read by it from the environment.
 const CONFIG_VAR: &str = "CLAUDE_CONFIG_DIR";
+/// Where the agent and its tools put temporary files: the jail has no `/tmp`.
+const TMP_VAR: &str = "TMPDIR";
+/// zsh ignores `TMPDIR` and puts each heredoc in `$TMPPREFIX*`, `/tmp/zsh` by
+/// default. With no `/tmp` the heredoc fails after its `> file` made the
+/// file, which is left empty (the 2026-12-07 `toy-1412f` run).
+const ZSH_TMP_VAR: &str = "TMPPREFIX";
 /// Where the CLI sends its model requests.
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
+/// The model the CLI asks for. Without a login it has no account default,
+/// and its built-in one is not served (the 2026-12-07 gateway run).
+pub const MODEL_VAR: &str = "ANTHROPIC_MODEL";
+
+/// The builder's model (D388): the `model` of the
+/// config's one `claude-cli` provider, the same value its lenses use.
+///
+/// # Errors
+///
+/// When the config has no `claude-cli` provider, more than one, or one
+/// without a non-empty `model`.
+pub fn builder_model(config: &LensConfig) -> Result<String, String> {
+    let mut cli = config
+        .providers
+        .iter()
+        .filter(|(_, p)| p.kind == ProviderKind::ClaudeCli);
+    let Some((id, provider)) = cli.next() else {
+        return Err(
+            "the config has no claude-cli provider to take the builder's model from".into(),
+        );
+    };
+    if let Some((other, _)) = cli.next() {
+        return Err(format!(
+            "the config has more than one claude-cli provider ({id}, {other}): the builder's model is ambiguous"
+        ));
+    }
+    provider
+        .settings
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("claude-cli provider {id} has no `model` for the builder"))
+}
 /// The jail's loopback port that leads to the gateway: the gateway's own
 /// port, so the URL reads the same inside and out (D322 item 1).
 pub const GATEWAY_PORT: u16 = 18412;
+
+/// The CLI's settings file in the session's config dir.
+pub const SETTINGS: &str = "settings.json";
+
+/// Write `{"model": model}` as the session's [`SETTINGS`]. `claude-code-acp`
+/// picks the session's model from its settings, not from [`MODEL_VAR`]: with
+/// only the variable it chose its own first model, which 404'd through the
+/// gateway (toy-1412c, 2026-12-07).
+///
+/// # Errors
+///
+/// When the file can't be written.
+pub fn write_settings(config: &Path, model: &str) -> Result<(), String> {
+    let mut m = Map::new();
+    m.insert("model".into(), Value::from(model));
+    let path = config.join(SETTINGS);
+    std::fs::write(&path, Value::Object(m).to_json_string())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
 
 /// The session's writable Claude config dir, `<run>/claude` (D251): empty,
 /// for the CLI's debug log and session state. It holds no login: the CLI
@@ -745,38 +906,49 @@ pub const GATEWAY_PORT: u16 = 18412;
 /// The dir lives only as long as the guard: dropping it removes the dir and
 /// whatever the CLI left there, so no session state outlives the session in
 /// its retained run dir.
-pub fn claude_config(run: &Path) -> Result<ClaudeConfig, String> {
+pub fn claude_config(run: &Path) -> Result<SessionDir, String> {
+    session_dir(run.join("claude"))
+}
+
+/// The session's temp dir, `<run>/tmp` (D351): `TMPDIR` for the CLI, its
+/// shell commands and test runs, removed with the session like
+/// [`claude_config`].
+pub fn session_tmp(run: &Path) -> Result<SessionDir, String> {
+    session_dir(run.join("tmp"))
+}
+
+/// Creates `dir`, private and new, and guards it.
+fn session_dir(dir: PathBuf) -> Result<SessionDir, String> {
     use std::os::unix::fs::DirBuilderExt;
 
-    let dir = run.join("claude");
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(ClaudeConfig { dir })
+    Ok(SessionDir { dir })
 }
 
-/// A session's Claude config dir, owned by it alone: [`claude_config`]
+/// A dir owned by one session alone: [`claude_config`] or [`session_tmp`]
 /// created it exclusively, and dropping the guard removes it on every end,
 /// stored, failed or aborted. Only an orch that dies without
 /// unwinding leaves one behind; a later session never reuses it.
 #[derive(Debug)]
-pub struct ClaudeConfig {
+pub struct SessionDir {
     dir: PathBuf,
 }
 
-impl ClaudeConfig {
-    /// The dir's path, for `CLAUDE_CONFIG_DIR` and the jail's write roots.
+impl SessionDir {
+    /// The dir's path, for the jail's write roots and its variable.
     pub fn path(&self) -> &Path {
         &self.dir
     }
 }
 
-impl Drop for ClaudeConfig {
+impl Drop for SessionDir {
     fn drop(&mut self) {
         if let Err(e) = std::fs::remove_dir_all(&self.dir) {
             eprintln!(
-                "rusty_orch builder: Claude config dir {} not removed: {e}",
+                "rusty_orch builder: session dir {} not removed: {e}",
                 self.dir.display()
             );
         }
@@ -868,7 +1040,7 @@ pub fn populated(events: &str) -> Result<bool, String> {
         .ok_or_else(|| format!("cgroup.events has no populated line: {events:?}"))
 }
 
-fn now_ms() -> Result<u64, String> {
+pub(super) fn now_ms() -> Result<u64, String> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())
@@ -1322,13 +1494,28 @@ mod tests {
             status: Path::new("/s/builders/7/1/status"),
             worktree: Path::new("/s/wt/7/1"),
             config: Path::new("/s/builders/7/1/claude"),
+            tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &extra,
             cpu_secs: 10_800,
             env,
             token: token.clone(),
             gateway: "127.0.0.1:18412".parse().expect("addr"),
+            model: "opus".to_owned(),
         });
-        assert_eq!(file.write, ["/s/wt/7/1", "/s/builders/7/1/claude"]);
+        assert_eq!(
+            file.write,
+            ["/s/wt/7/1", "/s/builders/7/1/claude", "/s/builders/7/1/tmp"]
+        );
+        assert_eq!(
+            file.env.get("TMPDIR").map(String::as_str),
+            Some("/s/builders/7/1/tmp"),
+            "the jail has no /tmp (D351)"
+        );
+        assert_eq!(
+            file.env.get("TMPPREFIX").map(String::as_str),
+            Some("/s/builders/7/1/tmp/zsh"),
+            "zsh heredocs go to the session's temp dir, not /tmp"
+        );
         assert_eq!(
             file.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
             Some("/s/builders/7/1/claude"),
@@ -1339,8 +1526,40 @@ mod tests {
         assert!(file.read.contains(&"/opt/node".to_owned()));
         assert!(file.read.contains(&"/usr".to_owned()));
         assert_eq!(file.program, "/bin/sh");
-        assert_eq!(file.args[1], "exec claude-code-acp <&4 >&4 4>&-");
+        assert_eq!(file.args[1], "exec claude-agent-acp <&4 >&4 4>&-");
         JailSpec::validate(file).expect("lel-jail accepts it");
+    }
+
+    fn lens_config(providers: &str) -> LensConfig {
+        let text = format!(
+            r#"{{"providers": {{{providers}}},
+  "ceilings": {{"experiment_usd": 0, "task_usd": 0, "task_calls": 2}},
+  "lenses": [{{"id": "architect", "prompt": "p", "domains": ["*"], "may_post": {{"claim": true}},
+    "models": {{"routine": ["claude"], "contested": ["claude"]}}}}]}}"#
+        );
+        LensConfig::parse(&text).expect("config parses")
+    }
+
+    const CLAUDE: &str = r#""claude": {"kind": "claude-cli", "model": "opus", "context_tokens": 200000,
+        "price": {"input": 0, "output": 0, "cached_input": 0}}"#;
+
+    #[test]
+    fn the_builder_model_is_the_claude_cli_provider_s() {
+        assert_eq!(builder_model(&lens_config(CLAUDE)), Ok("opus".to_owned()));
+    }
+
+    #[test]
+    fn a_config_without_one_claude_cli_model_is_refused() {
+        let no_model = CLAUDE.replace(r#""model": "opus", "#, "");
+        let two = format!(
+            "{CLAUDE}, {}",
+            CLAUDE.replace(r#""claude""#, r#""claude2""#)
+        );
+        let codex = CLAUDE.replace("claude-cli", "codex-cli");
+        for providers in [no_model, two, codex] {
+            let err = builder_model(&lens_config(&providers)).expect_err(&providers);
+            assert!(err.contains("claude-cli"), "{err}");
+        }
     }
 
     #[test]
@@ -1351,11 +1570,13 @@ mod tests {
             status: Path::new("/s/builders/7/1/status"),
             worktree: Path::new("/s/wt/7/1"),
             config: Path::new("/s/builders/7/1/claude"),
+            tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &[],
             cpu_secs: 60,
             env: BTreeMap::new(),
             token: token.clone(),
             gateway: "10.0.0.5:9000".parse().expect("addr"),
+            model: "opus".to_owned(),
         });
         assert_eq!(
             file.net,
@@ -1369,6 +1590,11 @@ mod tests {
             file.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://127.0.0.1:18412"),
             "the CLI calls the jail's loopback port"
+        );
+        assert_eq!(
+            file.env.get(MODEL_VAR).map(String::as_str),
+            Some("opus"),
+            "the CLI asks for the config's model, not its own default"
         );
         assert_eq!(file.token, Some(token));
         assert_eq!(
@@ -1408,6 +1634,40 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
         assert!(claude_config(&run).is_err(), "never reuses a dir");
         drop(config);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_session_tmp_is_a_new_private_dir_removed_on_drop() {
+        let root = std::env::temp_dir().join(format!("orch-session-tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let run = root.join("run");
+        std::fs::create_dir_all(&run).expect("run");
+
+        let tmp = session_tmp(&run).expect("tmp dir");
+        let dir = tmp.path().to_owned();
+        assert_eq!(dir, run.join("tmp"));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&dir).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(session_tmp(&run).is_err(), "never reuses a dir");
+        std::fs::write(dir.join("cargo-build.o"), "x").expect("temp file");
+        drop(tmp);
+        assert!(!dir.exists(), "no temp file outlives the session");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_settings_name_the_builder_model() {
+        let root =
+            std::env::temp_dir().join(format!("orch-claude-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        write_settings(&root, "opus").expect("writes");
+        let text = std::fs::read_to_string(root.join(SETTINGS)).expect("read");
+        let v = Value::parse(&text).expect("json");
+        assert_eq!(v.get("model").and_then(Value::as_str), Some("opus"));
+        assert!(write_settings(&root.join("missing"), "opus").is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -73,13 +73,31 @@ repo holds code and docs.
   `D1004 (mem_…)`.
 - **No hand-written logs.** Never edit a generated DECISIONS.md or QUESTIONS.md (its header
   says so): change the log and regenerate. Never start a new DECISIONS.md, QUESTIONS.md or
-  OPEN_QUESTIONS.md, for a new project either. A pack not yet switched to generated files
-  (card #1712) keeps its file only as an index whose new rows cite the global number; its
-  expert writes those rows.
+  OPEN_QUESTIONS.md, for a new project either. The generated packs are listed in
+  `docs/projects/packs.tsv` (so far Wheelhouse only; CI checks each file's seal). Every other
+  pack is not yet switched (card #1712): its file stays only as an index whose new rows cite
+  the global number, and its expert writes those rows. A pack joins the list only through its
+  own switch PR.
 - **remind-me unavailable, or the write refused** (an unregistered project, say): no markdown
   fallback, no hand number. Post it on the card as a `decision` or `question` comment
   starting `UNLOGGED:` with its source, and say so in your reply. The next session with
   remind-me logs it and comments the number on the card.
+
+## Cards: finality and citing (card #1766, Nano 2026-12-09)
+
+One owner per fact; everywhere else a pointer, never a copy. GitHub owns PR state, remind-me owns
+decisions and questions, the board owns column and claim, a document's home owns its latest version.
+
+- A merged PR is **evidence** on its card (`card_evidence`), not authority to close it. A card ends
+  only on an eligible standalone `Closes card #N` marker in a merged PR (ADR-0008 merge watch) or a
+  separately authorized manual close. An intermediate PR of a multi-PR card never closes it.
+- An agent that finds an open card whose work is fully merged records the PR as evidence and
+  reports the card as a candidate; it moves the card to Done only as a separately authorized
+  manual close (a person's instruction, not a capable role alone). ADR-0008 and the existing
+  hold and gate rules are unchanged.
+- Cite by number or link (`D1006`, `card #1716`, a PR URL, a repo path); never paste a decision's
+  text into a card or a document. A document names its one home: a repo path on `main`, else an
+  artifact or Doc id. `/mnt/project-files` is scratch, not a home.
 
 ## Board identity: be a unique agent
 

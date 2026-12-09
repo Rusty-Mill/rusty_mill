@@ -113,6 +113,39 @@ fn the_gateway_is_a_literal_address_with_a_port() {
 }
 
 #[test]
+fn rerun_parses_like_run_and_only_run_is_not_a_rerun() {
+    assert!(!options(argv(&[])).expect("run").rerun);
+    let mut a = argv(&[]);
+    a[0] = "rerun".into();
+    assert!(options(a).expect("rerun").rerun);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_needs_an_earlier_ended_session_on_the_claim() {
+    let ok = [ended(1, End::Aborted)];
+    assert!(check_rerun(&ok, MsgId(7)).is_ok());
+    let err = check_rerun(&ok, MsgId(8)).expect_err("other claim");
+    assert!(err.contains("no earlier session"), "{err}");
+    assert!(check_rerun(&[], MsgId(7)).is_err());
+    for live in [Phase::Admitted, Phase::Running] {
+        let both = [ended(1, End::Aborted), session(2, live)];
+        let err = check_rerun(&both, MsgId(7)).expect_err("live");
+        assert!(err.contains("still has a live session"), "{err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_refusal_before_any_effect_creates_nothing() {
+    let r = Reader::new("rerun-empty");
+    let board = "b";
+    let rows = read_sessions(&r.o.state, board).expect("empty state");
+    assert!(check_rerun(&rows, MsgId(7)).is_err());
+    assert!(r.snapshot().is_empty(), "no lock or table was made");
+}
+
+#[test]
 fn a_bad_command_line_is_a_usage_error() {
     let usage = |a: Vec<String>| matches!(options(a), Err(ArgsError::Usage(_)));
     assert!(usage(argv(&["--claim", "8"])), "duplicate flag");
@@ -506,4 +539,45 @@ fn a_partial_or_corrupt_store_fails_closed() {
         assert!(sessions(&r.o).is_err(), "{name}: must fail");
         assert_eq!(r.snapshot(), before, "{name}: nothing repaired or made");
     }
+}
+
+#[test]
+fn call_log_is_optional_and_absolute() {
+    assert_eq!(options(argv(&[])).expect("parse").call_log, None);
+    // Absolute on every platform: `/srv/..` is not absolute on Windows.
+    let abs = std::env::temp_dir().join("call-log");
+    let o = options(argv(&["--call-log", &abs.to_string_lossy()])).expect("parse");
+    assert_eq!(o.call_log, Some(abs));
+    for bad in ["call-log", "./x", ""] {
+        let e = options(argv(&["--call-log", bad])).expect_err(bad);
+        assert!(
+            matches!(&e, ArgsError::Usage(m) if m.contains("--call-log")),
+            "{bad}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn reconcile_takes_the_board_the_store_and_the_mux() {
+    let o = reconcile_options(
+        [
+            "reconcile",
+            "lens.json",
+            "--dir",
+            "/d",
+            "--task",
+            "t",
+            "--state",
+            "/s",
+            "--mux-ctl",
+            "ctl",
+        ]
+        .map(String::from),
+    )
+    .expect("parse");
+    assert_eq!((o.task.as_str(), o.mux_socket), ("t", None));
+    let missing = reconcile_options(["reconcile", "lens.json", "--dir", "/d"].map(String::from));
+    assert!(matches!(missing, Err(ArgsError::Usage(_))), "{missing:?}");
+    let other = reconcile_options(["run"].map(String::from));
+    assert!(matches!(other, Err(ArgsError::Usage(_))), "{other:?}");
 }

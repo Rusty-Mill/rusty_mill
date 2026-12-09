@@ -17,7 +17,7 @@ pub(crate) const CLEAR: u32 = 0xFF00_0000;
 
 /// A `0xRRGGBB` image, row-major; opaque unless made [`Pixmap::clear`].
 #[derive(Clone, Debug)]
-pub(crate) struct Pixmap {
+pub struct Pixmap {
     pub width: usize,
     pub height: usize,
     pixels: Vec<u32>,
@@ -53,7 +53,7 @@ enum Inner {
 
 /// A rectangle in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Rect {
+pub struct Rect {
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -61,12 +61,12 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
-    pub(crate) fn contains(&self, x: f32, y: f32) -> bool {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
     /// This box shrunk by `by` on every side, never below nothing.
-    pub(crate) fn inset(&self, by: f32) -> Rect {
+    pub fn inset(&self, by: f32) -> Rect {
         Rect {
             x: self.x + by,
             y: self.y + by,
@@ -134,7 +134,7 @@ impl Pixmap {
     /// A `width × height` image of [`CLEAR`] pixels: what is painted on it
     /// shows, the rest lets what is under it through. A shape's soft edge
     /// blends towards black, under a 1 px border in practice.
-    pub(crate) fn clear(width: usize, height: usize) -> Self {
+    pub fn clear(width: usize, height: usize) -> Self {
         Self {
             see_through: true,
             ..Self::new(width, height, CLEAR)
@@ -142,12 +142,12 @@ impl Pixmap {
     }
 
     /// Its pixels, row-major.
-    pub(crate) fn pixels(&self) -> &[u32] {
+    pub fn pixels(&self) -> &[u32] {
         &self.pixels
     }
 
     /// Its pixels to change; the fingerprint is taken again after.
-    fn pixels_mut(&mut self) -> &mut [u32] {
+    pub(crate) fn pixels_mut(&mut self) -> &mut [u32] {
         *self.print.get_mut() = None;
         &mut self.pixels
     }
@@ -250,7 +250,7 @@ impl Pixmap {
     }
 
     /// Fill a box with corners of `radius`.
-    pub(crate) fn fill(&mut self, r: Rect, radius: f32, color: u32) {
+    pub fn fill(&mut self, r: Rect, radius: f32, color: u32) {
         self.fill_part(r, radius, r, color);
     }
 
@@ -263,7 +263,7 @@ impl Pixmap {
     }
 
     /// Draw a `width`-px border just inside a box with corners of `radius`.
-    pub(crate) fn border(&mut self, r: Rect, radius: f32, width: f32, color: u32) {
+    pub fn border(&mut self, r: Rect, radius: f32, width: f32, color: u32) {
         let inner = Inner::Skip(r.inset(radius.max(0.0) + width + 1.0));
         self.shade(&r, &r, color, inner, |x, y| {
             let d = box_distance(&r, radius, x, y);
@@ -273,7 +273,7 @@ impl Pixmap {
 
     /// Stroke the pack icon `path` (a 16-unit SVG path) at `(x, y)`, `size`
     /// px square, `width` px wide at that size, with round caps and joins.
-    pub(crate) fn icon(&mut self, path: &str, x: f32, y: f32, size: f32, width: f32, color: u32) {
+    pub fn icon(&mut self, path: &str, x: f32, y: f32, size: f32, width: f32, color: u32) {
         let k = size / 16.0;
         let lines: Vec<Vec<(f32, f32)>> = flatten(path)
             .into_iter()
@@ -305,7 +305,7 @@ impl Pixmap {
 
     /// Draw `s` with its baseline at `y`, starting at `x`; returns its width.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn text(
+    pub fn text(
         &mut self,
         font: &mut UiText,
         s: &str,
@@ -341,37 +341,40 @@ impl Pixmap {
 }
 
 /// The pack's icon paths (`build_mux.py` `ICONS`), 16 units square.
-pub(crate) mod icons {
-    pub(crate) const CHEVRON_DOWN: &str = "M4 6l4 4 4-4";
-    pub(crate) const PLUS: &str = "M8 3.5v9M3.5 8h9";
-    pub(crate) const SERVER: &str = "M2.5 3.5h11v4h-11zM2.5 8.5h11v4h-11zM5 5.5h.1M5 10.5h.1";
-    pub(crate) const CLIENTS: &str = "M6 7.5a2.3 2.3 0 1 0 0-.1M2 13c.4-2.4 2-3.6 4-3.6s3.6 1.2 4 3.6M10.5 4.6a2.2 2.2 0 1 1 .8 4.2M12 9.6c1.3.5 2 1.6 2.2 3.4";
+pub mod icons {
+    pub const CHEVRON_DOWN: &str = "M4 6l4 4 4-4";
+    pub const PLUS: &str = "M8 3.5v9M3.5 8h9";
+    pub const SERVER: &str = "M2.5 3.5h11v4h-11zM2.5 8.5h11v4h-11zM5 5.5h.1M5 10.5h.1";
+    pub const CLIENTS: &str = "M6 7.5a2.3 2.3 0 1 0 0-.1M2 13c.4-2.4 2-3.6 4-3.6s3.6 1.2 4 3.6M10.5 4.6a2.2 2.2 0 1 1 .8 4.2M12 9.6c1.3.5 2 1.6 2.2 3.4";
     /// Caption buttons, drawn in the same 16-unit box.
-    pub(crate) const MINIMIZE: &str = "M3.5 8h9";
-    pub(crate) const MAXIMIZE: &str = "M3.5 3.5h9v9h-9z";
-    pub(crate) const CLOSE: &str = "M4 4l8 8M12 4l-8 8";
+    pub const MINIMIZE: &str = "M3.5 8h9";
+    pub const MAXIMIZE: &str = "M3.5 3.5h9v9h-9z";
+    pub const CLOSE: &str = "M4 4l8 8M12 4l-8 8";
     /// Block headers (gui-design D47, D48).
-    pub(crate) const FILE: &str = "M4.5 2.5h5l3 3v8h-8zM9.5 2.5v3h3";
-    pub(crate) const FOLDER: &str = "M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z";
-    pub(crate) const BRANCH: &str =
+    pub const FILE: &str = "M4.5 2.5h5l3 3v8h-8zM9.5 2.5v3h3";
+    pub const FOLDER: &str = "M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z";
+    pub const BRANCH: &str =
         "M5 3v10M5 13a1.8 1.8 0 1 0 0 .1M11 3a1.8 1.8 0 1 0 0 .1M11 4.8c0 4-6 3-6 6.2";
-    pub(crate) const EYE: &str = "M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z";
+    pub const EYE: &str = "M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4z";
     /// The palette's search box and a folder row's way in (gui-design D77,
     /// D78).
-    pub(crate) const SEARCH: &str = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M10 10l3.5 3.5";
-    pub(crate) const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
-    pub(crate) const CHECK: &str = "M3.5 8.5l3 3 6-7";
-    pub(crate) const ALERT: &str = "M8 2.5l6 10.5H2zM8 7v3M8 11.5h.1";
-    pub(crate) const CROSS: &str = "M4.5 4.5l7 7M11.5 4.5l-7 7";
-    pub(crate) const PAUSE: &str = "M6 4v8M10 4v8";
+    pub const SEARCH: &str = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8M10 10l3.5 3.5";
+    pub const CHEVRON_RIGHT: &str = "M6 4l4 4-4 4";
+    pub const CHEVRON_LEFT: &str = "M10 4l-4 4 4 4";
+    pub const CHECK: &str = "M3.5 8.5l3 3 6-7";
+    pub const ALERT: &str = "M8 2.5l6 10.5H2zM8 7v3M8 11.5h.1";
+    pub const CROSS: &str = "M4.5 4.5l7 7M11.5 4.5l-7 7";
+    pub const PAUSE: &str = "M6 4v8M10 4v8";
     /// A header's zoom button (gui-design D49).
-    pub(crate) const ZOOM: &str = "M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3";
+    pub const ZOOM: &str = "M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3";
     /// A float's tag (gui-design D89): a window over another.
-    pub(crate) const FLOAT: &str = "M6.5 6.5h6.5v6.5H6.5zM3 9.5V3h6.5v2";
+    pub const FLOAT: &str = "M6.5 6.5h6.5v6.5H6.5zM3 9.5V3h6.5v2";
     /// The spinner (`gui_lib.py` `spinner`): a ring in `line`, and the
     /// quarter arc on it in the accent.
-    pub(crate) const SPINNER_RING: &str = "M3 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0";
-    pub(crate) const SPINNER_ARC: &str = "M8 3a5 5 0 0 1 5 5";
+    pub const SPINNER_RING: &str = "M3 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0";
+    pub const SPINNER_ARC: &str = "M8 3a5 5 0 0 1 5 5";
+    /// The LEL inbox chip (gui-design D129, `lel.html` `i-inbox`).
+    pub const INBOX: &str = "M2.5 9.5l2-6h7l2 6v3h-11zM2.5 9.5h3.5l.8 1.5h2.4l.8-1.5h3.5";
 }
 
 /// Segments per curve or arc when flattening.

@@ -71,7 +71,7 @@ impl Build {
 }
 
 /// `#rrggbb` or `rrggbb` (what Ghostty writes). Names and `#rgb` are refused.
-fn hex(s: &str) -> Result<u32, String> {
+pub(super) fn hex(s: &str) -> Result<u32, String> {
     let h = s.trim().trim_start_matches('#');
     if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("`{s}` is not a #RRGGBB colour"));
@@ -116,18 +116,18 @@ pub fn parse_ghostty(text: &str) -> Result<Theme, String> {
 }
 
 /// One piece of an XML document.
-enum Tok<'a> {
+pub(super) enum Tok<'a> {
     Open(&'a str),
     Close(&'a str),
-    /// `<true/>`: an element with no content.
-    Empty,
+    /// `<true/>`: an element with no content, and its name.
+    Empty(&'a str),
     Text(&'a str),
 }
 
 /// Split XML into tags and text. Comments, `<?...?>` and `<!DOCTYPE ...>` are
 /// dropped. No entities are decoded (none appear in a colour scheme's names
 /// that matter here).
-fn tokens(xml: &str) -> Result<Vec<Tok<'_>>, String> {
+pub(super) fn tokens(xml: &str) -> Result<Vec<Tok<'_>>, String> {
     let mut out = Vec::new();
     let mut rest = xml;
     while !rest.is_empty() {
@@ -153,7 +153,13 @@ fn tokens(xml: &str) -> Result<Vec<Tok<'_>>, String> {
         if let Some(c) = inner.strip_prefix('/') {
             out.push(Tok::Close(c.trim()));
         } else if inner.ends_with('/') {
-            out.push(Tok::Empty);
+            out.push(Tok::Empty(
+                inner
+                    .trim_end_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(""),
+            ));
         } else {
             let tag = inner.split_whitespace().next().unwrap_or("");
             out.push(Tok::Open(tag));
@@ -221,7 +227,7 @@ pub fn parse_iterm(xml: &str) -> Result<Theme, String> {
                 }
             }
             Tok::Open(_) => text = "",
-            Tok::Empty => {
+            Tok::Empty(_) => {
                 scalar_value(depth, &mut top_key)?;
                 comp_key = None;
             }

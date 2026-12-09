@@ -335,6 +335,7 @@ fn every_message_round_trips() {
         Message::Zoom { req: 22, block },
         Message::Unzoom { req: 23, window },
         Message::SelectWindow { req: 24, window },
+        Message::CloseWindow { req: 37, window },
         Message::ReloadConfig { req: 25 },
         Message::ResizeSplit {
             req: 26,
@@ -516,6 +517,20 @@ fn every_message_round_trips() {
             client: ClientId::from_uuid(Uuid::new_v4()),
             principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
         },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: true,
+            card: "1635".into(),
+        },
+        Message::RerunRequested {
+            block,
+            client: ClientId::from_uuid(Uuid::new_v4()),
+            principal: Principal::unix(1000, Some("alice".into())).expect("valid"),
+            resume: false,
+            card: String::new(),
+        },
         Message::ClipboardRead {
             block,
             selection: Selection::Primary,
@@ -548,6 +563,8 @@ fn every_message_round_trips() {
             req: 37,
             actions: Vec::new(),
         },
+        Message::ApiHistory { req: 36 },
+        Message::BlockTypes { req: 39 },
         Message::ListActions {
             req: 38,
             client: ClientId::from_uuid(Uuid::new_v4()),
@@ -833,6 +850,11 @@ fn every_event_round_trips() {
             block,
             id: String::new(),
         },
+        Event::PluginEvent {
+            block,
+            name: "changed".into(),
+            value: "7".into(),
+        },
     ];
     for event in events {
         round_trip(Message::Event {
@@ -890,7 +912,7 @@ fn decode_state_is_bounded_by_ids_not_by_field_count() {
     // `In` owns nothing to free, so it cannot grow with the frame.
     assert!(!std::mem::needs_drop::<crate::field::In<'static>>());
     // One slot per known id (FIELD_COUNT of them), whatever the frame holds.
-    assert!(std::mem::size_of::<crate::field::In<'static>>() <= 2048);
+    assert!(std::mem::size_of::<crate::field::In<'static>>() <= 2304);
     // Unknown ids, both below and above the kept range.
     let unknown = raw_frame(0x01, |o| {
         for i in 0..REPEATS {
@@ -1766,6 +1788,54 @@ fn a_launch_in_a_blocks_workspace_round_trips() {
             ..Launch::default()
         },
     });
+}
+
+#[test]
+fn a_launch_of_a_plugins_block_type_round_trips() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            block_type: Some("counter".into()),
+            ..Launch::default()
+        },
+    });
+}
+
+#[test]
+fn a_launch_key_and_its_entry_round_trip() {
+    round_trip(Message::CreateBlock {
+        req: 1,
+        window: WindowId::from_uuid(Uuid::from_bytes([3; 16])),
+        size: Size::new(80, 24).unwrap(),
+        launch: Launch {
+            key: Some("s7:g2".into()),
+            ..Launch::default()
+        },
+    });
+    round_trip(Message::Entry {
+        req: 1,
+        entry: Entry::LaunchKey {
+            block: BlockId::from_uuid(Uuid::from_bytes([4; 16])),
+            key: "s7:g2".into(),
+        },
+    });
+}
+
+#[test]
+fn a_launch_key_that_is_empty_long_or_unprintable_is_malformed() {
+    let long = "x".repeat(Launch::KEY_MAX + 1);
+    for key in ["", long.as_str(), "a\nb", "a\u{202E}b"] {
+        let frame = raw_frame(0x04, |out| {
+            out.varint(REQ_ID, 1)
+                .bytes(3, &[9u8; 16])
+                .varint(7, 80)
+                .varint(8, 24)
+                .bytes(86, key.as_bytes());
+        });
+        assert!(decode(&frame).is_err(), "{key:?}");
+    }
 }
 
 #[test]

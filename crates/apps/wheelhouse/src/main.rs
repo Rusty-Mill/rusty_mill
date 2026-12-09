@@ -186,6 +186,7 @@ fn start(
             ..Launch::default()
         },
         shell,
+        hosts: None,
     })
 }
 
@@ -227,16 +228,43 @@ fn run(socket: PathBuf, args: &Args) -> Result<(), String> {
     {
         eprintln!("wheelhouse: {warning}");
     }
-    let attached = attach_with(&socket, block, start(args, &config)?)?;
+    let mut start = start(args, &config)?;
+    start.hosts = Some(hosts(&socket));
+    let attached = attach_with(&socket, block, start)?;
     let events = attached.events;
+    let board = wheelhouse::lel::Board::from_config(&config);
+    // One count for every window's chip: a read in any window shows in all.
+    let waiting = wheelhouse::lel::Waiting::default();
+    let tab = move || -> Option<Box<dyn rusty_term::gui::ExternalTab>> {
+        let host = wheelhouse::lel::LelHost::new(board.clone(), waiting.clone())?;
+        Some(Box::new(host))
+    };
     rusty_term::gui::run_attached(
         &attached.source,
+        &tab,
         attached.first,
         attached.focus,
         &config,
         |remote| events.follow(remote),
     )
     .map_err(|e| e.to_string())
+}
+
+/// The other hosts the switcher lists (C58): those `rusty-mux-ctl` reads,
+/// and this machine's server, so a window pointed at another host can
+/// come back.
+#[cfg(any(target_os = "linux", windows))]
+fn hosts(socket: &std::path::Path) -> wheelhouse::hub::Hosts {
+    let label = wheelhouse::session::local_host();
+    let dialer = wheelhouse::dialer::Dialer {
+        home: Some((label.clone(), socket.to_owned())),
+        ..wheelhouse::dialer::Dialer::from_env()
+    };
+    wheelhouse::hub::Hosts {
+        names: dialer.names(),
+        current: Some(label),
+        dial: std::sync::Arc::new(dialer),
+    }
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

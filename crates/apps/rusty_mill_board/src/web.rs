@@ -357,6 +357,7 @@ fn status_of(e: &BoardError) -> StatusCode {
         BoardError::Terminal
         | BoardError::NoSuchMove { .. }
         | BoardError::Invalid(_)
+        | BoardError::InvalidOwned(_)
         | BoardError::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }

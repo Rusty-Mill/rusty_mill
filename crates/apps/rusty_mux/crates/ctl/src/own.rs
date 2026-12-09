@@ -14,6 +14,9 @@
 //!   lock or keeps a pipe open past the launch.
 //! - With C78: `"hold":true` on a launch keeps the block, read-only, once
 //!   its program exits, until it is closed.
+//! - With D691: `"key":"TEXT"` on a launch is an idempotency key (printable,
+//!   at most 128 bytes): the server refuses a launch whose key is already
+//!   on a block, naming it, and lists the key on that block's entries.
 //! - With C76 (Linux): `{"id":ID,"op":"signal","block":UUID,"signal":S}`
 //!   sends `hup`, `int`, `term`, `kill`, `stop` or `cont` to the block's
 //!   program group, and `{"id":ID,"op":"release","block":UUID}` closes its
@@ -34,7 +37,10 @@
 //! what another client typed into an owner-only one, `lease-requested`
 //! (`block`, `client`, and the asker's verified `principal` and `user`)
 //! when a viewer asks for a grant, which `own` leaves to its caller to
-//! answer with `grant` or not at all, `reconnected`
+//! answer with `grant` or not at all, `rerun-requested` (`block`, `client`,
+//! `principal`, `user` and `resume`) when a client with the block's lease
+//! presses re-run on an ended block of its own, which `own` leaves to its
+//! caller to do through the agent's profile (D338), `reconnected`
 //! after a reconnect inside the server's grace, and `lost` when the
 //! connection, and with it the ownership, is gone; `own` then exits with
 //! [`Exit::Unreachable`]. A `launch` in flight when the connection drops
@@ -164,6 +170,13 @@ impl Request {
                     })
                     .or_else(|| {
                         launch
+                            .key
+                            .is_some()
+                            .then(|| lacks(Features::LAUNCH_KEY, NO_KEY))
+                            .flatten()
+                    })
+                    .or_else(|| {
+                        launch
                             .agent
                             .is_some()
                             .then(|| lacks(Features::AGENT_META, NO_META))
@@ -188,6 +201,7 @@ impl Request {
 const NO_GATE: &str = "the server cannot gate input";
 const NO_HOLD: &str = "the server cannot hold a block after its program exits";
 const NO_META: &str = "the server cannot record an agent, role and card on a block";
+const NO_KEY: &str = "the server cannot take a launch key";
 const NO_SIGNAL: &str = "the server cannot signal or release a block";
 const NO_ARCHIVE: &str = "the server cannot archive a block";
 
@@ -429,6 +443,22 @@ impl Owner<'_> {
                     ("user", Value::from(principal.user())),
                 ],
             )),
+            Message::RerunRequested {
+                block,
+                client,
+                principal,
+                resume,
+                ..
+            } => self.print(&event(
+                "rerun-requested",
+                [
+                    ("block", Value::from(block.to_string())),
+                    ("client", Value::from(client.to_string())),
+                    ("principal", Value::from(principal.id())),
+                    ("user", Value::from(principal.user())),
+                    ("resume", Value::from(resume)),
+                ],
+            )),
             _ => Ok(()),
         }
     }
@@ -518,8 +548,10 @@ fn open(
         .union(AGENT)
         .union(Features::HOLD)
         .union(Features::AGENT_META)
+        .union(Features::LAUNCH_KEY)
         .union(Features::SIGNAL_RELEASE)
         .union(Features::LEASE_REQUESTS)
+        .union(Features::RERUN_REQUESTS)
         .union(Features::ARCHIVE);
     conn.send(&Message::Hello {
         lazy_images: false,
@@ -805,6 +837,10 @@ fn launch(value: &Value) -> Result<Launch, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("`hold` must be true or false")?,
     };
+    let key = text("key")?;
+    if key.as_deref().is_some_and(|k| !Launch::key_is_valid(k)) {
+        return Err("`key` must be printable text of at most 128 bytes".into());
+    }
     Ok(Launch {
         program,
         cwd: text("cwd")?,
@@ -822,6 +858,8 @@ fn launch(value: &Value) -> Result<Launch, String> {
         hold,
         agent: agent_meta(value)?,
         workspace_of: None,
+        block_type: None,
+        key,
     })
 }
 

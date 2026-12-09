@@ -4,6 +4,35 @@ One entry per merged PR against `main`, newest first. No version tags yet.
 
 ---
 
+## Heredocs write their files in the jail
+**2026-12-08**
+
+- A builder's shell heredocs (`cat > file <<EOF`) no longer leave the file
+  empty. zsh now puts its heredoc temp files in the session's temp dir.
+
+## Builders can run shell commands and tests in the jail
+**2026-12-07**
+
+- The jail now has `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`
+  and `/dev/urandom`, and nothing else from `/dev`. Each builder session
+  gets its own temp dir as `TMPDIR`, removed when the session ends.
+
+## Builder sessions report their tokens
+**2026-12-07**
+
+- Builders now run `claude-agent-acp` (install `@agentclientprotocol/claude-agent-acp`
+  on the host), which reports usage, so session rows show real token counts.
+  Input counts include cached input.
+
+## Builders ask for the configured model
+**2026-12-07**
+
+- `rusty_orch builder run` passes the `claude-cli` provider's `model` from
+  the lens config to the builder. Through the gateway, the CLI has no login to
+  pick a default from, and its built-in one was not found. A config without
+  exactly one `claude-cli` provider with a `model` is refused before anything
+  starts.
+
 ## Alien hunts reach high-value reversible claims
 **2026-12-07**
 

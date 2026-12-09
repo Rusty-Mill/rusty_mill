@@ -412,6 +412,8 @@ impl Model {
             clients: self.clients_of(self.session).max(1),
             // Reached over a local socket: the server runs here.
             local: true,
+            // Other hosts come with the hub (C58).
+            hosts: Vec::new(),
             sessions: self
                 .sessions
                 .iter()
@@ -609,6 +611,8 @@ impl Model {
                 }
                 _ => Change::None,
             },
+            // The launch key is for a launcher's lookup, not for a strip.
+            Entry::LaunchKey { .. } => Change::None,
             Entry::Block {
                 block,
                 window,

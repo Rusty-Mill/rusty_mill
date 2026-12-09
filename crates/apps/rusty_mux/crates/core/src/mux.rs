@@ -857,6 +857,16 @@ impl Mux {
         self.note(block, Event::ClipboardWritten { block, selection })
     }
 
+    /// Announces that the block's plugin raised the event `name` with `value`.
+    pub fn note_plugin_event(
+        &mut self,
+        block: BlockId,
+        name: String,
+        value: String,
+    ) -> Result<(), Error> {
+        self.note(block, Event::PluginEvent { block, name, value })
+    }
+
     /// Announces that the block's status record at `id` ended.
     pub fn note_status_removed(&mut self, block: BlockId, id: String) -> Result<(), Error> {
         self.note(block, Event::StatusRemoved { block, id })
@@ -1580,6 +1590,21 @@ impl Mux {
             return Ok(());
         }
         Err(refused)
+    }
+
+    /// Succeeds when `client` may close `window`: it may manage it and close
+    /// every block in it, so closing a window never closes what a block
+    /// close would refuse (D595).
+    pub fn authorize_close_window(&self, client: ClientId, window: WindowId) -> Result<(), Error> {
+        self.authorize_manage(client, EntityId::Window(window))?;
+        let target = self
+            .windows
+            .get(&window)
+            .ok_or(Error::UnknownWindow(window))?;
+        target
+            .blocks
+            .iter()
+            .try_for_each(|&block| self.authorize_close(client, block))
     }
 
     /// Whether `client` owns any block.

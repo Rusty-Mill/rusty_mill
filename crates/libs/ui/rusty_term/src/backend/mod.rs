@@ -61,6 +61,12 @@ pub trait BackendHandle: Send {
     /// drops it.
     fn clipboard_reply(&mut self, _primary: bool, _text: Option<String>) {}
 
+    /// Asks for the pixels of the images the pane knows by shape only
+    /// (C53 S2b); the source answers through the feed. A source asked again
+    /// for an image it is already fetching does nothing. The default has
+    /// no pixel-free images to ask for.
+    fn want_images(&mut self, _ids: &[u32]) {}
+
     /// Produce an independent handle referring to the same child, so the
     /// read side and write side can live on separate threads without sharing
     /// a lock. The clone does not own the child (only the original reaps it).

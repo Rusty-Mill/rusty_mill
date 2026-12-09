@@ -50,6 +50,8 @@ pub(crate) enum Subject {
     /// Forward a loopback port of pane `key`'s host, then open the link
     /// here (mux C81, D341).
     Forward(u64, Loopback),
+    /// A confirm the hosted tab asked for (D58); its buttons answer the tab.
+    Hosted,
 }
 
 /// What a key or click on an open confirm did.

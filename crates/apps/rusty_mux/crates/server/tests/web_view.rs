@@ -1,0 +1,130 @@
+//! C15 W4: the web client's core (`rusty_mux_web::View`, the code the wasm
+//! module runs) against a real server, beside a native client. It sees the
+//! screen the other client sees, and a reconnect keeps its client and
+//! catches up. The WebSocket and the token are C56's, tested in ws.rs; the
+//! bytes after them are these.
+
+#![cfg(target_os = "linux")]
+
+mod common;
+
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::time::Instant;
+
+use common::{Client, PATIENCE, block_for, connect, read_again, run_and_wait, start_server};
+use rusty_mux_core::BlockId;
+use rusty_mux_web::{CELL_WORDS, View};
+
+/// A `View` pumped over a socket, as the page pumps it over a WebSocket.
+struct Web {
+    stream: UnixStream,
+    view: View,
+}
+
+impl Web {
+    fn open(path: &std::path::Path, block: BlockId, resume: Option<([u8; 16], [u8; 16])>) -> Self {
+        let stream = connect(path).expect("connect");
+        stream.set_read_timeout(Some(PATIENCE)).expect("timeout");
+        let mut view = View::default();
+        view.start_with(*block.uuid().as_bytes(), resume)
+            .expect("start");
+        let mut web = Self { stream, view };
+        web.flush();
+        web
+    }
+
+    fn flush(&mut self) {
+        self.stream.write_all(self.view.outgoing()).expect("write");
+        self.view.sent();
+    }
+
+    /// Reads until the screen shows `needle`; its text.
+    fn wait_for(&mut self, needle: &str) -> String {
+        let start = Instant::now();
+        loop {
+            let text = self.text();
+            if text.contains(needle) {
+                return text;
+            }
+            assert!(
+                start.elapsed() < PATIENCE,
+                "{needle:?} never showed:\n{text}"
+            );
+            let mut chunk = [0u8; 65536];
+            let n = read_again(&mut self.stream, &mut chunk).expect("read");
+            assert!(n > 0, "the server closed the connection");
+            self.view.push(&chunk[..n]).expect("push");
+            self.flush();
+        }
+    }
+
+    /// The screen's rows as text, trailing blanks trimmed.
+    fn text(&mut self) -> String {
+        let (cols, rows) = self.view.size();
+        let cells = self.view.cells();
+        (0..rows)
+            .map(|y| {
+                let row: String = (0..cols)
+                    .map(|x| cells[(y * cols + x) * CELL_WORDS])
+                    .map(|cp| char::from_u32(cp).filter(|c| *c != '\0').unwrap_or(' '))
+                    .collect();
+                row.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn trimmed(text: &str) -> String {
+    let mut rows: Vec<_> = text.lines().map(str::trim_end).collect();
+    while rows.last() == Some(&"") {
+        rows.pop();
+    }
+    rows.join("\n")
+}
+
+#[test]
+fn the_web_view_converges_with_a_native_client_and_survives_a_reconnect() {
+    let path = start_server();
+    let mut owner = Client::connect(&path);
+    let block = block_for(&mut owner);
+    let first = run_and_wait(&mut owner, block, 1);
+
+    let mut web = Web::open(&path, block, None);
+    let seen = web.wait_for(&first);
+    assert_eq!(
+        trimmed(&seen),
+        trimmed(&owner.text(block)),
+        "same screen at attach"
+    );
+
+    // Live output reaches both.
+    let second = run_and_wait(&mut owner, block, 2);
+    let seen = web.wait_for(&second);
+    assert_eq!(
+        trimmed(&seen),
+        trimmed(&owner.text(block)),
+        "same screen after output"
+    );
+
+    // The connection drops (D44 grace); the page reconnects with what the
+    // last Welcome gave, and is the same client.
+    let (client, token) = web.view.takeover().expect("a token");
+    drop(web);
+    let third = run_and_wait(&mut owner, block, 3);
+    let mut web = Web::open(&path, block, Some((client, token)));
+    let seen = web.wait_for(&third);
+    assert!(web.view.resumed(), "the same client came back");
+    assert_eq!(web.view.takeover().map(|t| t.0), Some(client));
+    assert_ne!(
+        web.view.takeover().map(|t| t.1),
+        Some(token),
+        "a fresh token"
+    );
+    assert_eq!(
+        trimmed(&seen),
+        trimmed(&owner.text(block)),
+        "same screen after reconnect"
+    );
+}

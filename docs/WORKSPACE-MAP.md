@@ -190,6 +190,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | ai_env_manager | ai_env_cli | Ai Env Manager command line (aienv): list, enable and disable skills per tool, previewing a plan before applying it. |
 | apps | ai_env_manager | ai_env_core | Ai Env Manager core: entry model and link planner. Pure, no I/O, no dependencies. |
 | apps | ai_env_manager | ai_env_fs | Ai Env Manager filesystem adapter: observes a tool folder and applies a link plan (symlink, junction, marked copy). |
+| apps | ai_env_manager | ai_env_manifest | The Let Em Loose manifest (lel.manifest.json, v1): parse and check. Pure, no I/O. Shared by \`aienv manifest check\` and rusty_orch, so CI and runtime cannot disagree. |
 | apps | coreutils | coreutils | Modular pure-Rust implementation of core GNU/POSIX utilities |
 | apps | coreutils-async | coreutils-async | Reference consumer for platform-async: arun, an async port of rustils' rrun. |
 | apps | mill-term | mill-term | Integrated terminal and environment launcher for Rusty Mill (MSYS2/Git Bash replacement) |
@@ -264,6 +265,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_mill_board | rusty_mill_board | Mill Board: a capability-gated kanban board for humans and agents, served over MCP and a live web UI. |
 | apps | rusty_mill_board | rusty_mill_runner | Optional runner for Mill Board: works cards through stages by running a configured agent command per column, sandboxed in a git worktree. |
 | apps | rusty_multimodal_db | rusty_multimodal_db | The multimodal_db server, clients and domain adapters over rusty_multimodal_db_engine |
+| apps | rusty_mux | rusty_mux_block | rusty_mux block SDK: the control-channel frames of a block plugin, a blocking serve loop for plugin authors, and the host that runs one. std only. |
 | apps | rusty_mux | rusty_mux_client | rusty_mux's attach protocol for clients: connecting, the handshake, takeover and reading a window's layout, and the SSH forward. Shared by the terminal and GUI clients and rusty-mux-ctl; links no server. |
 | apps | rusty_mux | rusty_mux_core | rusty_mux's pure domain model: sessions, windows, blocks, clients, input leases and events. No I/O. |
 | apps | rusty_mux | rusty_mux_ctl | rusty-mux-ctl: scriptable rusty_mux client generated from the request catalog, with --json output and stable exit codes. |
@@ -274,6 +276,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_mux | rusty_mux_status | rusty_mux program status: parses OSC 7501 (Program Status Protocol) reports and keeps a block's records. No I/O. |
 | apps | rusty_mux | rusty_mux_transport | rusty_mux's UDP transport: sealed datagrams carrying reliable ordered streams, with roaming. No I/O. |
 | apps | rusty_mux | rusty_mux_tui | Terminal client for rusty_mux: shows a block's window on the local terminal over a Unix socket, drawing its split layout. |
+| apps | rusty_mux | rusty_mux_web | rusty_mux's web client core (C15 W1): decodes a block's checkpoint and output frames into a cell buffer; built for wasm32 with a plain C ABI, no wasm-bindgen. |
 | apps | rusty_orch | orch-bbp | TaskHost adapter over the existing BBP CLI and moderator |
 | apps | rusty_orch | orch-claude | Orchestrator adapter: Agent::Claude over the Claude Code CLI, read-only tools, prompt on stdin, one schema-constrained JSON object out. |
 | apps | rusty_orch | orch-cli | Shared CLI-adapter core for rusty_orch: process seam with a hard deadline, the JSON reply protocol, and prompt rendering. |

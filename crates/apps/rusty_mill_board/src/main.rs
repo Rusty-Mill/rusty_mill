@@ -34,6 +34,7 @@ use rusty_mill_board::client;
 use rusty_mill_board::drain::{InFlight, begin_stop, serve_until_drained};
 use rusty_mill_board::github::{GITHUB_COM_API, GithubMerged};
 use rusty_mill_board::lift;
+use rusty_mill_board::logref::{Cached, DecisionLog, RemindMeLog};
 use rusty_mill_board::mcp;
 use rusty_mill_board::migrate;
 use rusty_mill_board::milestones::{MemMilestones, MilestoneStore};
@@ -250,11 +251,51 @@ struct Cli {
     /// The BBP task directory `bbp` serves (its `--dir`).
     #[arg(long, env = "MILL_BOARD_BBP_ROOT", requires = "bbp_bin")]
     bbp_root: Option<PathBuf>,
+    /// remind-me's base URL, to look up the decisions and questions cards point at (#1711).
+    /// `https`, or `http` to a loopback host. Needs `REMIND_ME_TOKEN` (a read-only token).
+    #[arg(long, env = "MILL_BOARD_REMIND_ME_URL")]
+    remind_me_url: Option<String>,
+    /// Seconds between refreshes of the log lookups behind a card's "blocked" badge.
+    #[arg(long, env = "MILL_BOARD_LOG_REFRESH_SECS", default_value_t = 60)]
+    log_refresh_secs: u64,
     /// Seconds between claim-log anchor passes (#1551): each linked task's head is checked
     /// with `bbp verify --expect <last anchor>` and recorded as a card comment. 0 (the
     /// default) is off; needs the BBP host above.
     #[arg(long, env = "MILL_BOARD_BBP_ANCHOR_SECS", default_value_t = 0)]
     bbp_anchor_secs: u64,
+}
+
+/// The decision log behind a short cache, when `--remind-me-url` is given.
+fn open_log(cli: &Cli) -> Result<Option<Arc<dyn DecisionLog>>, String> {
+    let Some(url) = &cli.remind_me_url else {
+        return Ok(None);
+    };
+    let token = std::env::var("REMIND_ME_TOKEN")
+        .map_err(|_| "--remind-me-url needs REMIND_ME_TOKEN in the environment".to_owned())?;
+    let log = Cached::new(RemindMeLog::new(url, &token)?, Duration::from_secs(120));
+    Ok(Some(Arc::new(log)))
+}
+
+/// Keep the lookups behind every card's "blocked" badge fresh, so a board list reads the
+/// cache and never waits on remind-me. A failed refresh is logged and tried again.
+fn start_log_refresh(board: &Arc<Shared>, log: Arc<dyn DecisionLog>, every: Duration) {
+    let board = Arc::clone(board);
+    std::thread::spawn(move || {
+        loop {
+            match board.list(None) {
+                Ok(cards) => {
+                    let mut refs: Vec<_> = cards.iter().flat_map(|c| c.log_refs.iter()).collect();
+                    refs.sort_by_key(|r| r.to_string());
+                    refs.dedup();
+                    for r in refs {
+                        let _ = log.lookup(r);
+                    }
+                }
+                Err(e) => rusty_log::warn!(error = %e, "log refresh could not list cards"),
+            }
+            std::thread::sleep(every);
+        }
+    });
 }
 
 /// The claim-log anchor timer (#1551), when `--bbp-anchor-secs` is set: one pass per
@@ -693,7 +734,18 @@ fn run(cli: Cli) -> Result<(), String> {
     if let (Some(bin), Some(root)) = (&cli.bbp_bin, &cli.bbp_root) {
         board = board.with_escalations(Arc::new(BbpCli::new(bin.clone(), root.clone())));
     }
+    let log = open_log(&cli)?;
+    if let Some(log) = &log {
+        board = board.with_log(Arc::clone(log));
+    }
     let board: Arc<Shared> = Arc::new(board);
+    if let Some(log) = log {
+        start_log_refresh(
+            &board,
+            log,
+            Duration::from_secs(cli.log_refresh_secs.max(5)),
+        );
+    }
     start_anchoring(&board, &cli)?;
     // Cards made before numbering, or directly in rusty_tick, get their numbers now. A store
     // that is not up yet is not fatal: the next new card numbers them.

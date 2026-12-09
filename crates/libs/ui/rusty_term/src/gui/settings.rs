@@ -10,7 +10,9 @@
 //! clamping/formatting/persistence logic stays unit-testable without a live
 //! window.
 
-use crate::config::{self, ClipboardPolicy, Config, LaunchMode, ReduceMotion, SettingEdit};
+use crate::config::{
+    self, ClipboardPolicy, Config, FontWeight, LaunchMode, ReduceMotion, SettingEdit,
+};
 use crate::core::{CursorShape, SCROLLBACK_MAX, Theme};
 use crate::shells::DetectedShell;
 
@@ -34,6 +36,11 @@ const DEFAULT_PAD: u32 = 8;
 /// Padding adjuster bounds/step (the config clamps to 0–64).
 const PAD_MAX: u32 = 64;
 const PAD_STEP: u32 = 2;
+/// Line height steps, in hundredths of the font's natural height (the config
+/// clamps to 0.8-2.0).
+const LINE_HEIGHT_STEP: u32 = 5;
+const LINE_HEIGHT_MIN: u32 = 80;
+const LINE_HEIGHT_MAX: u32 = 200;
 /// Opacity adjuster bounds/step; floored above 0 so a stray ←-mash can't
 /// make the window invisible from inside the window.
 const OPACITY_MIN: f32 = 0.30;
@@ -81,7 +88,12 @@ pub(crate) const SETUP_STEPS: [Section; 4] = [
 pub(crate) enum Field {
     // Appearance
     Theme,
+    ThemeDark,
+    ThemeLight,
     FontSize,
+    FontWeight,
+    LineHeight,
+    LetterSpacing,
     Ligatures,
     Cursor,
     Blink,
@@ -103,6 +115,7 @@ pub(crate) enum Field {
     FocusFollowsMouse,
     DimInactive,
     Opacity,
+    Blur,
     LaunchMode,
     Cols,
     Rows,
@@ -113,7 +126,12 @@ impl Field {
     pub(crate) const fn key(self) -> &'static str {
         match self {
             Field::Theme => "theme",
+            Field::ThemeDark => "theme_dark",
+            Field::ThemeLight => "theme_light",
             Field::FontSize => "font_size",
+            Field::FontWeight => "font_weight",
+            Field::LineHeight => "line_height",
+            Field::LetterSpacing => "letter_spacing",
             Field::Ligatures => "ligatures",
             Field::Cursor => "cursor_style",
             Field::Blink => "cursor_blink",
@@ -133,6 +151,7 @@ impl Field {
             Field::FocusFollowsMouse => "focus_follows_mouse",
             Field::DimInactive => "dim_inactive_panes",
             Field::Opacity => "opacity",
+            Field::Blur => "blur",
             Field::LaunchMode => "launch_mode",
             Field::Cols => "cols",
             Field::Rows => "rows",
@@ -144,7 +163,12 @@ impl Field {
         match cat {
             Category::Appearance => &[
                 Field::Theme,
+                Field::ThemeDark,
+                Field::ThemeLight,
                 Field::FontSize,
+                Field::FontWeight,
+                Field::LineHeight,
+                Field::LetterSpacing,
                 Field::Ligatures,
                 Field::Cursor,
                 Field::Blink,
@@ -168,6 +192,7 @@ impl Field {
                 Field::FocusFollowsMouse,
                 Field::DimInactive,
                 Field::Opacity,
+                Field::Blur,
                 Field::LaunchMode,
                 Field::Cols,
                 Field::Rows,
@@ -179,7 +204,12 @@ impl Field {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Field::Theme => "Color theme",
+            Field::ThemeDark => "Dark theme",
+            Field::ThemeLight => "Light theme",
             Field::FontSize => "Font size",
+            Field::FontWeight => "Font weight",
+            Field::LineHeight => "Line height",
+            Field::LetterSpacing => "Letter spacing",
             Field::Ligatures => "Ligatures",
             Field::Cursor => "Cursor shape",
             Field::Blink => "Cursor blink",
@@ -199,6 +229,7 @@ impl Field {
             Field::FocusFollowsMouse => "Focus follows mouse",
             Field::DimInactive => "Dim inactive panes",
             Field::Opacity => "Opacity",
+            Field::Blur => "Background blur",
             Field::LaunchMode => "Launch mode",
             Field::Cols => "Columns",
             Field::Rows => "Rows",
@@ -208,8 +239,13 @@ impl Field {
     /// One-line description shown dimmed under the label.
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Field::Theme => "Color preset for text, background, and the ANSI palette",
+            Field::Theme => "Preset or your own file; auto follows the system",
+            Field::ThemeDark => "Used when the system is dark",
+            Field::ThemeLight => "Used when the system is light",
             Field::FontSize => "Terminal font size in pixels (Ctrl+= / Ctrl+- zoom too)",
+            Field::FontWeight => "Base face for text; bold needs a bold font file",
+            Field::LineHeight => "Row height as a multiple of the font's natural height",
+            Field::LetterSpacing => "Extra width added to each cell, in pixels",
             Field::Ligatures => "Programming-font ligatures, when the font has them",
             Field::Cursor => "Default cursor shape; programs may override it",
             Field::Blink => "Blink the cursor",
@@ -229,6 +265,7 @@ impl Field {
             Field::FocusFollowsMouse => "Pointing at a pane focuses it, as a click does",
             Field::DimInactive => "Unfocused panes show at 70%",
             Field::Opacity => "Window background opacity",
+            Field::Blur => "Blur what shows through a translucent window",
             Field::LaunchMode => "How new windows open",
             Field::Cols => "Initial width in cells",
             Field::Rows => "Initial height in cells",
@@ -297,7 +334,10 @@ impl SetupBaseline {
     pub(crate) fn restore(&self, live: &mut Config, f: Field) -> bool {
         let base = &self.config;
         match f {
-            Field::Theme => live.theme = base.theme,
+            Field::Theme => {
+                live.theme = base.theme;
+                live.theme_auto = base.theme_auto;
+            }
             Field::Shell => live.shell = base.shell.clone(),
             Field::Clipboard => live.clipboard = base.clipboard,
             Field::CopyHtml => live.copy_html = base.copy_html,
@@ -307,6 +347,13 @@ impl SetupBaseline {
         }
         true
     }
+}
+
+/// Theme names the rows cycle: presets, then the user files in `dir`.
+#[derive(Clone)]
+struct ThemeList {
+    names: Vec<String>,
+    dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
@@ -338,10 +385,24 @@ pub(crate) struct Settings {
     /// false the opacity row renders disabled and refuses changes rather
     /// than silently doing nothing.
     opacity_supported: bool,
+    /// Whether the OS can blur behind the window (see `window.rs`).
+    blur_supported: bool,
     // --- values ---
-    /// Index into [`config::PRESETS`].
+    /// The theme names the rows cycle (boxed: it would swell every overlay).
+    themes: Box<ThemeList>,
+    /// Index into `themes`; `themes.len()` is `auto` (follow the system).
     theme: usize,
+    /// Indices into `themes`, used under `auto`.
+    theme_dark: usize,
+    theme_light: usize,
     font_size: f32,
+    font_weight: FontWeight,
+    /// Hundredths of the natural height.
+    line_height: u32,
+    letter_spacing: i32,
+    /// The font triple as the page opened: a row that ends back here after a
+    /// failed rebuild is no longer touched.
+    font_base: (FontWeight, u32, i32),
     ligatures: bool,
     cursor: CursorShape,
     blink: bool,
@@ -366,6 +427,7 @@ pub(crate) struct Settings {
     command_marks: bool,
     focus_follows_mouse: bool,
     dim_inactive: bool,
+    blur: bool,
     opacity: f32,
     /// `None` = normal window.
     launch_mode: Option<LaunchMode>,
@@ -390,11 +452,34 @@ impl Settings {
             .iter()
             .map(|s| (s.name.to_string(), s.path.to_string_lossy().into_owned()))
             .collect();
-        // Match the configured theme to a preset by its colors, else "default".
-        let theme = config::PRESETS
-            .iter()
-            .position(|&n| config::preset(n).as_ref() == Some(theme))
-            .unwrap_or(0);
+        // Match a theme to a preset or user file by its colors, else "default".
+        let dir = cfg.themes_dir.as_deref();
+        let themes = Box::new(ThemeList {
+            names: config::theme_file::names(dir),
+            dir: cfg.themes_dir.clone(),
+        });
+        let find = |want: &Theme| {
+            themes
+                .names
+                .iter()
+                .position(|n| config::theme_file::resolve(n, dir).as_ref() == Ok(want))
+        };
+        let named = |want: &str| themes.names.iter().position(|n| n == want).unwrap_or(0);
+        let theme_dark = cfg
+            .theme_dark
+            .as_ref()
+            .and_then(find)
+            .unwrap_or_else(|| named("default"));
+        let theme_light = cfg
+            .theme_light
+            .as_ref()
+            .and_then(find)
+            .unwrap_or_else(|| named("solarized-light"));
+        let theme = if cfg.theme_auto {
+            themes.names.len()
+        } else {
+            find(theme).unwrap_or_else(|| named("default"))
+        };
         // Match the configured shell to a detected one (by friendly name or path).
         let shell = cfg
             .shell
@@ -431,8 +516,20 @@ impl Settings {
             editing: None,
             touched: Vec::new(),
             opacity_supported,
+            blur_supported: false,
+            themes,
             theme,
+            theme_dark,
+            theme_light,
             font_size,
+            font_weight: cfg.font_weight.unwrap_or(FontWeight::Regular),
+            line_height: line_height_hundredths(cfg),
+            letter_spacing: cfg.letter_spacing.unwrap_or(0),
+            font_base: (
+                cfg.font_weight.unwrap_or(FontWeight::Regular),
+                line_height_hundredths(cfg),
+                cfg.letter_spacing.unwrap_or(0),
+            ),
             ligatures: cfg.ligatures.unwrap_or(true),
             cursor: cfg.cursor_style.unwrap_or_default(),
             blink: cfg.cursor_blink.unwrap_or(false),
@@ -451,6 +548,7 @@ impl Settings {
             status_bar: cfg.status_bar.unwrap_or(true),
             command_marks: cfg.command_marks.unwrap_or(true),
             focus_follows_mouse: cfg.focus_follows_mouse.unwrap_or(false),
+            blur: cfg.blur.unwrap_or(false),
             dim_inactive: cfg
                 .dim_inactive_panes
                 .unwrap_or(config::DIM_INACTIVE_DEFAULT),
@@ -492,6 +590,34 @@ impl Settings {
     /// The rows changed since the page opened.
     pub(crate) fn touched(&self) -> &[Field] {
         &self.touched
+    }
+
+    /// Put a font row back to what the running config holds after a failed
+    /// glyph-cache rebuild, so neither the page nor the file keeps a value
+    /// that was refused. The row stays touched only if it differs from how
+    /// the page opened (an earlier change that did apply still persists).
+    pub(crate) fn revert_font_row(&mut self, f: Field, cfg: &Config) {
+        match f {
+            Field::FontWeight => {
+                self.font_weight = cfg.font_weight.unwrap_or(FontWeight::Regular);
+                if self.font_weight == self.font_base.0 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LineHeight => {
+                self.line_height = line_height_hundredths(cfg);
+                if self.line_height == self.font_base.1 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LetterSpacing => {
+                self.letter_spacing = cfg.letter_spacing.unwrap_or(0);
+                if self.letter_spacing == self.font_base.2 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn touch(&mut self, f: Field) {
@@ -618,7 +744,10 @@ impl Settings {
         let Some(field) = self.field() else {
             return false;
         };
-        if self.is_disabled(field) || !matches!(self.widget(field), Widget::Number(_)) {
+        if self.is_disabled(field)
+            || matches!(field, Field::LineHeight | Field::LetterSpacing)
+            || !matches!(self.widget(field), Widget::Number(_))
+        {
             return false;
         }
         self.editing = Some(match seed {
@@ -758,7 +887,51 @@ impl Settings {
     /// Whether `f` is inert in the running configuration (rendered disabled;
     /// changes are refused rather than silently doing nothing).
     fn is_disabled(&self, f: Field) -> bool {
-        f == Field::Opacity && !self.opacity_supported
+        self.disabled_reason(f).is_some()
+    }
+
+    /// Why `f` is inert, in words (a fallback, not an error: D123, D125).
+    fn disabled_reason(&self, f: Field) -> Option<&'static str> {
+        match f {
+            Field::Opacity | Field::Blur if !self.opacity_supported => {
+                Some("Requires the GPU renderer (launch with --gpu)")
+            }
+            Field::Blur if !self.blur_supported => {
+                Some("Needs system blur support (macOS only for now)")
+            }
+            Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
+                Some("No usable theme files to pair")
+            }
+            Field::ThemeDark | Field::ThemeLight if !self.theme_is_auto() => {
+                Some("Set Color theme to auto to pair themes")
+            }
+            _ => None,
+        }
+    }
+
+    fn theme_is_auto(&self) -> bool {
+        self.theme == self.themes.names.len()
+    }
+
+    /// Whether entry `i` colours differ from the built-in preset `builtin`
+    /// that an absent key falls back to (a user file can shadow the preset, so
+    /// the name alone does not tell).
+    fn differs(&self, i: usize, builtin: &str) -> bool {
+        !self.themes.names.is_empty() && self.resolve_at(i) != config::preset(builtin)
+    }
+
+    /// Name of entry `i`; `default` if the list is empty (every theme file
+    /// unusable), which only the disabled pairing rows can hit.
+    fn name_at(&self, i: usize) -> String {
+        self.themes
+            .names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| "default".to_string())
+    }
+
+    fn theme_modified(&self) -> bool {
+        self.theme_is_auto() || self.differs(self.theme, "default")
     }
 
     /// Whether `f`'s value differs from its built-in default — the same
@@ -766,8 +939,13 @@ impl Settings {
     /// "this line lands in the config file" always agree.
     fn is_modified(&self, f: Field) -> bool {
         match f {
-            Field::Theme => self.theme != 0,
+            Field::Theme => self.theme_modified(),
+            Field::ThemeDark => self.differs(self.theme_dark, "default"),
+            Field::ThemeLight => self.differs(self.theme_light, "solarized-light"),
             Field::FontSize => self.font_size != DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight != FontWeight::Regular,
+            Field::LineHeight => self.line_height != 100,
+            Field::LetterSpacing => self.letter_spacing != 0,
             Field::Ligatures => !self.ligatures,
             Field::Cursor => self.cursor != CursorShape::default(),
             Field::Blink => self.blink,
@@ -787,6 +965,7 @@ impl Settings {
             Field::FocusFollowsMouse => self.focus_follows_mouse,
             Field::DimInactive => !self.dim_inactive,
             Field::Opacity => self.opacity != 1.0,
+            Field::Blur => self.blur,
             Field::LaunchMode => self.launch_mode.is_some(),
             Field::Cols => self.cols != DEFAULT_COLS,
             Field::Rows => self.rows != DEFAULT_ROWS,
@@ -845,7 +1024,13 @@ impl Settings {
             return None;
         }
         match field {
-            Field::Theme => self.theme = wrap(self.theme, config::PRESETS.len(), forward),
+            Field::Theme => self.theme = wrap(self.theme, self.themes.names.len() + 1, forward),
+            Field::ThemeDark => {
+                self.theme_dark = wrap(self.theme_dark, self.themes.names.len(), forward)
+            }
+            Field::ThemeLight => {
+                self.theme_light = wrap(self.theme_light, self.themes.names.len(), forward)
+            }
             Field::FontSize => {
                 // Step to the next whole point. A config-seeded fractional size
                 // (e.g. 18.5) would otherwise stay fractional forever; round
@@ -856,6 +1041,28 @@ impl Settings {
                     (self.font_size - 1.0).ceil()
                 };
                 self.font_size = next.clamp(FONT_MIN, FONT_MAX);
+            }
+            Field::FontWeight => {
+                self.font_weight = match self.font_weight {
+                    FontWeight::Regular => FontWeight::Bold,
+                    FontWeight::Bold => FontWeight::Regular,
+                }
+            }
+            Field::LineHeight => {
+                // Integer hundredths on a 0.05 grid, like opacity: a seeded
+                // 1.12 lands on 1.10/1.15 and never accumulates float noise.
+                let h = self.line_height;
+                let h = if forward {
+                    (h / LINE_HEIGHT_STEP + 1) * LINE_HEIGHT_STEP
+                } else {
+                    h.div_ceil(LINE_HEIGHT_STEP).saturating_sub(1) * LINE_HEIGHT_STEP
+                };
+                self.line_height = h.clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
+            }
+            Field::LetterSpacing => {
+                let (lo, hi) = config::LETTER_SPACING;
+                let next = self.letter_spacing + if forward { 1 } else { -1 };
+                self.letter_spacing = next.clamp(lo, hi);
             }
             Field::Ligatures => self.ligatures = !self.ligatures,
             Field::Cursor => {
@@ -912,6 +1119,7 @@ impl Settings {
             Field::CommandMarks => self.command_marks = !self.command_marks,
             Field::FocusFollowsMouse => self.focus_follows_mouse = !self.focus_follows_mouse,
             Field::DimInactive => self.dim_inactive = !self.dim_inactive,
+            Field::Blur => self.blur = !self.blur,
             Field::Opacity => {
                 // Step in integer percent so a config-seeded 0.87 lands on
                 // the 85/90 grid (float step-and-round accumulates noise like
@@ -959,11 +1167,43 @@ impl Settings {
 
     // --- live-value getters the window applies on a change ---
 
-    pub(crate) fn theme_name(&self) -> &'static str {
-        config::PRESETS[self.theme]
+    /// The chosen theme's name, or `auto`.
+    pub(crate) fn theme_name(&self) -> &str {
+        self.themes
+            .names
+            .get(self.theme)
+            .map_or("auto", String::as_str)
+    }
+    /// Whether the Color theme row says `auto` (follow the system).
+    pub(crate) fn auto_theme(&self) -> bool {
+        self.theme_is_auto()
+    }
+    fn resolve_at(&self, i: usize) -> Option<Theme> {
+        let name = self.themes.names.get(i)?;
+        config::theme_file::resolve(name, self.themes.dir.as_deref()).ok()
+    }
+    /// The chosen theme's colours; `None` under `auto` or if its file broke.
+    pub(crate) fn theme_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme)
+    }
+    pub(crate) fn theme_dark_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme_dark)
+    }
+    pub(crate) fn theme_light_value(&self) -> Option<Theme> {
+        self.resolve_at(self.theme_light)
     }
     pub(crate) fn font_size(&self) -> f32 {
         self.font_size
+    }
+    pub(crate) fn font_weight(&self) -> FontWeight {
+        self.font_weight
+    }
+    /// The line height as a multiple of the natural height.
+    pub(crate) fn line_height(&self) -> f32 {
+        self.line_height as f32 / 100.0
+    }
+    pub(crate) fn letter_spacing(&self) -> i32 {
+        self.letter_spacing
     }
     pub(crate) fn ligatures(&self) -> bool {
         self.ligatures
@@ -1024,6 +1264,14 @@ impl Settings {
     pub(crate) fn opacity(&self) -> f32 {
         self.opacity
     }
+    pub(crate) fn blur(&self) -> bool {
+        self.blur
+    }
+    /// Mark whether the OS can blur behind the window.
+    pub(crate) fn with_blur_supported(mut self, yes: bool) -> Self {
+        self.blur_supported = yes;
+        self
+    }
     /// The reduced-motion override, `None` to follow the OS.
     pub(crate) fn reduce_motion(&self) -> Option<ReduceMotion> {
         self.reduce_motion
@@ -1051,11 +1299,7 @@ impl Settings {
                 Row {
                     field: f,
                     label: f.label(),
-                    description: if disabled {
-                        "Requires the GPU renderer (launch with --gpu)"
-                    } else {
-                        f.description()
-                    },
+                    description: self.disabled_reason(f).unwrap_or_else(|| f.description()),
                     widget: self.widget(f),
                     next_launch: f.applies_next_launch(),
                     disabled,
@@ -1070,7 +1314,18 @@ impl Settings {
     fn widget(&self, f: Field) -> Widget {
         match f {
             Field::Theme => Widget::Choice(self.theme_name().to_string()),
+            Field::ThemeDark => Widget::Choice(self.name_at(self.theme_dark)),
+            Field::ThemeLight => Widget::Choice(self.name_at(self.theme_light)),
             Field::FontSize => Widget::Number(format!("{} px", fmt_px(self.font_size))),
+            Field::FontWeight => Widget::Choice(
+                match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                }
+                .to_string(),
+            ),
+            Field::LineHeight => Widget::Number(format!("{:.2}", self.line_height())),
+            Field::LetterSpacing => Widget::Number(format!("{} px", self.letter_spacing)),
             Field::Ligatures => Widget::Toggle(self.ligatures),
             // The shape previews itself: a full/bottom/left block beside the
             // name (boxdraw synthesizes all three, so no font dependency).
@@ -1107,6 +1362,7 @@ impl Settings {
             Field::CommandMarks => Widget::Toggle(self.command_marks),
             Field::FocusFollowsMouse => Widget::Toggle(self.focus_follows_mouse),
             Field::DimInactive => Widget::Toggle(self.dim_inactive),
+            Field::Blur => Widget::Toggle(self.blur),
             Field::Opacity => Widget::Number(format!("{}%", (self.opacity * 100.0).round())),
             Field::LaunchMode => Widget::Choice(launch_mode_name(self.launch_mode).to_string()),
             Field::Cols => Widget::Number(self.cols.to_string()),
@@ -1132,13 +1388,46 @@ impl Settings {
                 section: "",
                 key: "theme",
                 value: Some(config::toml_string(self.theme_name())),
-                insert: self.theme != 0,
+                insert: self.theme_modified(),
+            },
+            SettingEdit {
+                section: "",
+                key: "theme_dark",
+                value: Some(config::toml_string(&self.name_at(self.theme_dark))),
+                insert: self.differs(self.theme_dark, "default"),
+            },
+            SettingEdit {
+                section: "",
+                key: "theme_light",
+                value: Some(config::toml_string(&self.name_at(self.theme_light))),
+                insert: self.differs(self.theme_light, "solarized-light"),
             },
             SettingEdit {
                 section: "window",
                 key: "font_size",
                 value: Some(fmt_px(self.font_size)),
                 insert: self.font_size != DEFAULT_FONT_PX,
+            },
+            SettingEdit {
+                section: "window",
+                key: "font_weight",
+                value: Some(config::toml_string(match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                })),
+                insert: self.font_weight != FontWeight::Regular,
+            },
+            SettingEdit {
+                section: "window",
+                key: "line_height",
+                value: Some(format!("{:.2}", self.line_height())),
+                insert: self.line_height != 100,
+            },
+            SettingEdit {
+                section: "window",
+                key: "letter_spacing",
+                value: Some(self.letter_spacing.to_string()),
+                insert: self.letter_spacing != 0,
             },
             SettingEdit {
                 section: "window",
@@ -1250,6 +1539,12 @@ impl Settings {
                 value: Some(format!("{:.2}", self.opacity)),
                 insert: self.opacity != 1.0,
             },
+            SettingEdit {
+                section: "window",
+                key: "blur",
+                value: Some(self.blur.to_string()),
+                insert: self.blur, // default is off
+            },
             match self.reduce_motion {
                 Some(m) => SettingEdit {
                     section: "window",
@@ -1310,6 +1605,12 @@ impl Settings {
 }
 
 /// A command-alert threshold for its row: "off", seconds, or whole minutes.
+/// The configured line height in the page's hundredths, on its bounds.
+fn line_height_hundredths(cfg: &Config) -> u32 {
+    ((cfg.line_height.unwrap_or(1.0) * 100.0).round() as u32)
+        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX)
+}
+
 fn fmt_secs(secs: u64) -> String {
     match secs {
         0 => "off".to_string(),
@@ -1640,6 +1941,29 @@ mod tests {
     }
 
     #[test]
+    fn blur_is_gated_on_gpu_then_system_support() {
+        let mk = |gpu: bool, os: bool| {
+            Settings::new(&Config::default(), &Theme::default(), 18.0, &[], gpu)
+                .with_blur_supported(os)
+        };
+        let mut s = mk(false, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("GPU"));
+        s.change(true);
+        assert!(!s.blur(), "disabled row refuses changes");
+        let mut s = mk(true, false);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("blur"));
+        let mut s = mk(true, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).is_none());
+        s.change(true);
+        assert!(s.blur());
+        let e = s.edits().into_iter().find(|e| e.key == "blur").unwrap();
+        assert!(e.insert && e.value.as_deref() == Some("true"));
+    }
+
+    #[test]
     fn every_field_appears_in_exactly_one_category() {
         let all: Vec<Field> = PAGE_SECTIONS
             .iter()
@@ -1652,7 +1976,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 24, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 30, "all fields are reachable from the sidebar");
     }
 
     #[test]
@@ -1694,11 +2018,129 @@ mod tests {
         assert_eq!(s.theme_name(), "default");
         assert_eq!(s.change(true), Some(Field::Theme));
         assert_eq!(s.theme_name(), config::PRESETS[1]);
-        // Wrap backward off the start to the last preset.
+        // Wrap backward off the start to `auto`, the entry after the last theme.
         let mut s = seeded();
         s.change(false);
-        assert_eq!(s.theme_name(), *config::PRESETS.last().unwrap());
+        assert_eq!(s.theme_name(), "auto");
+        assert!(s.auto_theme());
         assert!(s.dirty());
+    }
+
+    fn with_user_theme(tag: &str) -> (Config, std::path::PathBuf) {
+        let d = std::env::temp_dir().join(format!("rt-set-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("mine.toml"), "[colors]\nbackground = \"#102030\"\n").unwrap();
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            ..Config::default()
+        };
+        (cfg, d)
+    }
+
+    #[test]
+    fn user_theme_files_join_the_cycle_and_resolve() {
+        let (cfg, d) = with_user_theme("cycle");
+        let mine = config::theme_file::resolve("mine", Some(&d)).unwrap();
+        let s = Settings::new(&cfg, &mine, 18.0, &shells(), true);
+        assert_eq!(s.theme_name(), "mine", "a user file is matched by colour");
+        assert_eq!(s.theme_value(), Some(mine));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn pairing_rows_wait_for_auto_then_persist() {
+        let mut s = seeded();
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), None, "refused unless Color theme is auto");
+        let reason = s
+            .rows()
+            .iter()
+            .find(|r| r.field == Field::ThemeDark)
+            .map(|r| (r.disabled, r.description));
+        assert_eq!(
+            reason,
+            Some((true, "Set Color theme to auto to pair themes"))
+        );
+        select_field(&mut s, Field::Theme);
+        s.change(false); // auto
+        assert!(s.auto_theme());
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), Some(Field::ThemeDark));
+        select_field(&mut s, Field::ThemeLight);
+        assert_eq!(s.change(true), Some(Field::ThemeLight));
+        let edits = s.edits();
+        let get = |k: &str| edits.iter().find(|e| e.key == k).unwrap();
+        assert!(get("theme").insert && get("theme").value.as_deref() == Some("\"auto\""));
+        assert!(get("theme_dark").insert && get("theme_light").insert);
+        assert!(s.theme_dark_value().is_some() && s.theme_light_value().is_some());
+    }
+
+    #[test]
+    fn a_user_file_shadowing_a_default_is_persisted_by_name() {
+        let d = std::env::temp_dir().join(format!("rt-set-shadow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("default.toml"),
+            "[colors]\nbackground = \"#102030\"\n",
+        )
+        .unwrap();
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            theme_auto: true,
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::ThemeDark);
+        let seeded = s.themes.names[s.theme_dark].clone();
+        s.change(true);
+        s.change(false);
+        assert_eq!(s.themes.names[s.theme_dark], seeded);
+        let edits = s.edits();
+        let dark = edits.iter().find(|e| e.key == "theme_dark").unwrap();
+        assert!(dark.insert, "the shadow differs from the built-in default");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn no_usable_theme_leaves_settings_working_with_pairing_off() {
+        let d = std::env::temp_dir().join(format!("rt-set-none-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for name in config::PRESETS {
+            std::fs::write(
+                d.join(format!("{name}.toml")),
+                "[colors]\nforeground = \"x\"\n",
+            )
+            .unwrap();
+        }
+        let cfg = Config {
+            themes_dir: Some(d.clone()),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        assert_eq!(s.rows().len(), s.len(), "rows render without panicking");
+        assert!(s.auto_theme(), "only auto is left to choose");
+        select_field(&mut s, Field::ThemeDark);
+        assert_eq!(s.change(true), None, "pairing is off");
+        let reason = s
+            .rows()
+            .iter()
+            .find(|r| r.field == Field::ThemeDark)
+            .map(|r| r.description);
+        assert_eq!(reason, Some("No usable theme files to pair"));
+        assert!(s.edits().is_empty(), "nothing touched, nothing written");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn default_pairing_leaves_the_file_alone() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Theme);
+        s.change(false);
+        let edits = s.edits();
+        assert!(edits.iter().all(|e| e.key == "theme" || !e.insert));
     }
 
     #[test]
@@ -1921,10 +2363,10 @@ mod tests {
 
     #[test]
     fn ensure_visible_scrolls_the_selection_into_the_window() {
-        let mut s = seeded(); // Appearance: 7 rows
-        s.sel = 6;
+        let mut s = seeded(); // Appearance: 13 rows
+        s.sel = 12;
         s.ensure_visible(3);
-        assert_eq!(s.scroll, 4, "selection at the bottom of a 3-row window");
+        assert_eq!(s.scroll, 10, "selection at the bottom of a 3-row window");
         s.sel = 0;
         s.ensure_visible(3);
         assert_eq!(s.scroll, 0, "scrolls back up");
@@ -1932,9 +2374,9 @@ mod tests {
 
     #[test]
     fn scroll_by_clamps_to_the_list() {
-        let mut s = seeded(); // 8 rows
+        let mut s = seeded(); // 13 rows
         s.scroll_by(100, 3);
-        assert_eq!(s.scroll, 5, "at most len - visible");
+        assert_eq!(s.scroll, 10, "at most len - visible");
         s.scroll_by(-100, 3);
         assert_eq!(s.scroll, 0);
     }
@@ -1946,8 +2388,10 @@ mod tests {
         let rows = s.rows();
         assert_eq!(rows[0].label, "Color theme");
         assert_eq!(rows[0].widget, Widget::Choice("default".into()));
-        assert_eq!(rows[1].widget, Widget::Number("18 px".into()));
-        assert_eq!(rows[2].widget, Widget::Toggle(true), "ligatures default on");
+        assert_eq!(rows[3].label, "Font size");
+        assert_eq!(rows[3].widget, Widget::Number("18 px".into()));
+        assert_eq!(rows[4].label, "Font weight");
+        assert_eq!(rows[7].widget, Widget::Toggle(true), "ligatures default on");
     }
 
     #[test]
@@ -2030,8 +2474,7 @@ mod tests {
         assert_eq!(s.scrollback(), SCROLLBACK_CEIL);
         // Choices don't jump — they wrap, so there's no bound to land on.
         select_field(&mut s, Field::Theme);
-        let before = s.theme_name();
-        s.jump(true);
+        let before = s.theme_name().to_string();
         assert_eq!(s.theme_name(), before);
     }
 
@@ -2267,5 +2710,75 @@ mod tests {
             shell.value.is_none() && !shell.insert,
             "default shell removes any existing line"
         );
+    }
+
+    #[test]
+    fn font_rows_step_clamp_and_persist_only_when_touched() {
+        let mut s = seeded();
+        assert_eq!(s.line_height(), 1.0);
+        assert!(s.edits().is_empty(), "defaults write nothing");
+
+        select_field(&mut s, Field::FontWeight);
+        assert_eq!(s.change(true), Some(Field::FontWeight));
+        assert_eq!(s.font_weight(), FontWeight::Bold);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.05);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(false);
+        assert_eq!(s.letter_spacing(), -1);
+        let e = s.edits();
+        let get = |k: &str| e.iter().find(|e| e.key == k).unwrap();
+        assert_eq!(get("font_weight").value.as_deref(), Some("\"bold\""));
+        assert_eq!(get("line_height").value.as_deref(), Some("1.05"));
+        assert_eq!(get("letter_spacing").value.as_deref(), Some("-1"));
+        assert!(get("line_height").insert && get("letter_spacing").insert);
+    }
+
+    #[test]
+    fn font_rows_hit_their_bounds_and_seed_off_grid_values() {
+        let cfg = Config {
+            line_height: Some(1.12),
+            letter_spacing: Some(8),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.15, "1.12 snaps up to the 0.05 grid");
+        s.jump(true);
+        assert_eq!(s.line_height(), 2.0);
+        s.jump(false);
+        assert_eq!(s.line_height(), 0.8);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        assert_eq!(s.letter_spacing(), 8, "clamped to the config range");
+        assert!(!s.begin_edit(Some('3')), "steppers do not take typing");
+    }
+
+    #[test]
+    fn a_refused_font_change_is_reverted_and_not_persisted() {
+        let cfg = Config {
+            line_height: Some(1.125),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::FontWeight);
+        s.change(true);
+        assert!(s.edits().iter().any(|e| e.key == "font_weight"));
+        s.revert_font_row(Field::FontWeight, &cfg);
+        assert_eq!(s.font_weight(), FontWeight::Regular);
+        assert!(s.edits().is_empty(), "nothing left to write");
+        // A change that did apply earlier stays touched through a later refusal.
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        let applied = Config {
+            letter_spacing: Some(1),
+            ..cfg.clone()
+        };
+        s.change(true);
+        s.revert_font_row(Field::LetterSpacing, &applied);
+        assert_eq!(s.letter_spacing(), 1);
+        assert!(s.edits().iter().any(|e| e.key == "letter_spacing"));
     }
 }

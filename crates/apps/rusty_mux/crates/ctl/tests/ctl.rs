@@ -12,6 +12,8 @@ use std::time::Duration;
 
 #[cfg(windows)]
 use platform_windows::WindowsUnixListener as StdListener;
+#[cfg(target_os = "linux")]
+use rusty_mux_server::Controls;
 use rusty_mux_server::{Config, ConsoleHost, serve};
 use rusty_tokio::io::UnixListener;
 use rusty_tokio::{Builder, LocalOptions};
@@ -35,6 +37,7 @@ fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -49,6 +52,7 @@ fn shell() -> Config {
             git_bases: Default::default(),
             park_after: None,
             controls: Default::default(),
+            plugins: Default::default(),
             grapheme_clustering: false,
             config_file: None,
         }
@@ -3851,4 +3855,208 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
             p => vec![p],
         })
         .collect()
+}
+
+/// `rusty-mux-ctl --socket S ARGS` with the layout library under `home`.
+#[cfg(target_os = "linux")]
+fn layout_ctl(socket: &Path, home: &Path, window: Option<&str>, args: &[&str]) -> Output {
+    let mut command = ctl_command(socket, args);
+    command.env("XDG_CONFIG_HOME", home);
+    if let Some(window) = window {
+        command.env("RUSTY_MUX_WINDOW", window);
+    }
+    command.output().expect("run rusty-mux-ctl")
+}
+
+#[cfg(target_os = "linux")]
+fn layout_ok(socket: &Path, home: &Path, window: Option<&str>, args: &[&str]) -> String {
+    let output = layout_ctl(socket, home, window, args);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout(&output).trim().to_owned()
+}
+
+/// The shape of `window`'s layout, as `layout save` keeps it.
+#[cfg(target_os = "linux")]
+fn shape_of(socket: &Path, home: &Path, window: &str) -> String {
+    let saved = layout_ok(socket, home, Some(window), &["layout", "save", "probe"]);
+    layout_ok(socket, home, None, &["layout", "delete", "probe"]);
+    saved
+        .strip_prefix("probe ")
+        .expect("a name and a shape")
+        .to_owned()
+}
+
+/// A layout is saved from a window, listed, shown, built again in a new
+/// window with the same splits and shares, and deleted (C65).
+#[cfg(target_os = "linux")]
+#[test]
+fn named_layouts_are_saved_applied_and_deleted() {
+    let socket = start_server();
+    let home = config_home("layouts");
+    let first = block(&socket);
+    let window = ok(&socket, &["--json", "list"]);
+    let window = window
+        .lines()
+        .find_map(|l| l.split("\"window\":\"").nth(1))
+        .and_then(|l| l.split('"').next())
+        .expect("a window")
+        .to_owned();
+    ok(
+        &socket,
+        &["split-block", "--block", &first, "--side", "right"],
+    );
+    ok(
+        &socket,
+        &[
+            "resize-split",
+            "--block",
+            &first,
+            "--axis",
+            "cols",
+            "--percent",
+            "30",
+        ],
+    );
+    let saved = layout_ok(&socket, &home, Some(&window), &["layout", "save", "wide"]);
+    assert_eq!(saved, "wide cols30(_,_)");
+    assert_eq!(
+        layout_ok(&socket, &home, None, &["layout", "list"]),
+        "wide cols30(_,_)"
+    );
+    let diagram = layout_ok(&socket, &home, None, &["layout", "show", "wide"]);
+    assert!(diagram.contains('1') && diagram.contains('2'), "{diagram}");
+    // It outlives this process: a second run reads the same file.
+    let made = layout_ok(&socket, &home, None, &["layout", "apply", "wide"]);
+    assert_eq!(shape_of(&socket, &home, &made), "cols30(_,_)");
+    let gone = layout_ctl(&socket, &home, None, &["layout", "show", "nope"]);
+    assert_ne!(gone.status.code(), Some(0));
+    // A chain of second children needs more room than the first block has.
+    let chain = "rows50(_,rows50(_,rows50(_,rows50(_,_))))";
+    std::fs::write(
+        home.join("rusty_mux").join("layouts.txt"),
+        format!("chain {chain}\nwide cols30(_,_)\n"),
+    )
+    .expect("write the library");
+    let made = layout_ok(&socket, &home, None, &["layout", "apply", "chain"]);
+    assert_eq!(shape_of(&socket, &home, &made), chain);
+    // Too deep to build is refused before anything is made.
+    let deep = format!("{}_{}", "rows50(_,".repeat(14), ")".repeat(14));
+    std::fs::write(
+        home.join("rusty_mux").join("layouts.txt"),
+        format!("chain {chain}\nwide cols30(_,_)\ndeep {deep}\n"),
+    )
+    .expect("write the library");
+    let listed = |socket: &Path| {
+        let text = ok(socket, &["list"]);
+        let kept = text.lines().filter(|l| !l.starts_with("client "));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let before = listed(&socket);
+    let refused = layout_ctl(&socket, &home, None, &["layout", "apply", "deep"]);
+    assert_ne!(refused.status.code(), Some(0));
+    assert_eq!(listed(&socket), before);
+    for name in ["deep", "chain", "wide"] {
+        layout_ok(&socket, &home, None, &["layout", "delete", name]);
+    }
+    assert_eq!(layout_ok(&socket, &home, None, &["layout", "list"]), "");
+}
+
+/// A server that refuses a block part way through `layout apply` is taken
+/// back whole: no block and no window is left behind (C65, D595).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_apply_takes_back_its_blocks_and_its_window() {
+    let socket = start_server_with(Config {
+        controls: Controls {
+            blocks: 2,
+            ..Controls::default()
+        },
+        ..shell()
+    });
+    let home = config_home("layouts-full");
+    let dir = home.join("rusty_mux");
+    std::fs::create_dir_all(&dir).expect("config dir");
+    std::fs::write(dir.join("layouts.txt"), "three cols50(_,cols50(_,_))\n").expect("library");
+    ok(&socket, &["create-session", "--name", "s"]);
+    let refused = layout_ctl(&socket, &home, None, &["layout", "apply", "three"]);
+    assert_ne!(refused.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!stderr.contains("was left"), "{stderr}");
+    let listed = ok(&socket, &["list"]);
+    assert!(!listed.contains("\nblock "), "{listed}");
+    assert!(!listed.contains("\nwindow "), "{listed}");
+}
+
+/// `api history` prints the server's recent calls, one a line, with no
+/// bodies (C67).
+#[cfg(target_os = "linux")]
+#[test]
+fn api_history_lists_recent_calls() {
+    let socket = start_server();
+    ok(&socket, &["list"]);
+    let text = ok(&socket, &["api", "history"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains(&format!(" uid:{uid} List ok ")), "{text}");
+}
+
+/// `endpoint` says where the server came from and who it takes the caller
+/// to be (C68).
+#[cfg(target_os = "linux")]
+#[test]
+fn endpoint_names_the_socket_and_the_servers_view() {
+    let socket = start_server();
+    let text = ok(&socket, &["endpoint"]);
+    let uid = rusty_libc::process::geteuid();
+    assert!(text.contains("source: --socket"), "{text}");
+    assert!(
+        text.contains(&format!("socket: {}", socket.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("server: uid:{uid} socket")),
+        "{text}"
+    );
+    let json = ok(&socket, &["--json", "endpoint"]);
+    assert!(
+        json.starts_with(r#"{"#) && json.contains(r#""source":"--socket""#),
+        "{json}"
+    );
+}
+
+/// A trace holds each frame's direction, kind and size, and nothing a
+/// frame carried (C68).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_trace_has_kinds_and_sizes_and_no_payload() {
+    let socket = start_server();
+    let file = std::env::temp_dir().join(format!("rusty-mux-trace-{}", std::process::id()));
+    let _fresh = std::fs::remove_file(&file);
+    let output = ctl_command(&socket, &["create-session", "--name", "hunter2-secret"])
+        .env("RUSTY_MUX_TRACE", &file)
+        .output()
+        .expect("run rusty-mux-ctl");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let trace = std::fs::read_to_string(&file).expect("a trace file");
+    assert!(!trace.contains("hunter2"), "{trace}");
+    for line in trace.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(words.len(), 4, "{line}");
+        assert!(words[0].parse::<u64>().is_ok(), "{line}");
+        assert!(matches!(words[1], ">" | "<"), "{line}");
+        assert!(words[3].parse::<usize>().is_ok(), "{line}");
+    }
+    assert!(trace.contains(" > Hello "), "{trace}");
+    assert!(trace.contains(" > CreateSession "), "{trace}");
+    assert!(trace.contains(" < Welcome "), "{trace}");
+    let _gone = std::fs::remove_file(&file);
 }

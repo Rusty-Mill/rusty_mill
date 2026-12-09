@@ -143,6 +143,7 @@ main.board{display:flex;align-items:stretch;gap:0}
 .meta.stale,.idle{color:var(--red)}
 .idle{font-weight:600}
 .tag{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:3px;padding:0 6px;font-size:12px;line-height:19px;color:var(--mute)}
+.tag.blocked{border-color:var(--ink);color:var(--ink)}
 .tag.proj{border:0;padding:0;font-size:13px;color:var(--mute)}
 .tag.agent{border:0;padding:0;font-size:13px;color:var(--ink)}
 .tag.agent .dot{margin-right:0}
@@ -266,7 +267,7 @@ dialog::backdrop{background:rgb(14 16 19 / .45)}
 dialog form{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 dialog h2{margin:0;font-size:18px}
 #dlg .stv{margin:4px 0}
-#dlg .dhead{display:flex;align-items:baseline;gap:10px}
+#dlg .dhead{display:flex;align-items:baseline;gap:10px;position:sticky;top:-18px;z-index:2;margin:-18px -20px 0;padding:12px 20px;background:var(--card);border-bottom:1px solid var(--line2)}#dlg .dhead .x{margin-left:auto}
 #dlg .dhead .num{font-size:30px}
 #dlg .dhead .meta{margin:0}
 #dlg input:first-of-type{font-size:16px;font-weight:600}
@@ -331,14 +332,29 @@ dialog h2{margin:0;font-size:18px}
 #settings label{display:inline-flex;align-items:center;gap:8px}
 #settings>.sheet>.pane>div>button,#settings .row>button:last-child{font-weight:600}
 @media (max-width:760px){#settings .sheet{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}#settings .tabs{flex-direction:row;flex-wrap:wrap}#settings .pane{padding:20px}}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:5px;display:none;box-shadow:0 12px 30px -10px rgb(0 0 0 / .4);border-left:0;max-width:min(640px,92vw)}
+#toast{position:fixed;inset:auto auto 18px 50%;margin:0;border:0;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:10px 16px;border-radius:5px;display:none;box-shadow:0 12px 30px -10px rgb(0 0 0 / .4);border-left:0;max-width:min(640px,92vw)}
+#toast:popover-open{display:block}
 #toast::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--red-fill);margin-right:9px}
+/* Multi-select (#1755) */
+.card .pk{float:right;width:22px;height:22px;margin:0 0 0 8px;accent-color:var(--ink)}
+.card.picked{border-color:var(--ink);box-shadow:inset 3px 0 0 var(--ink)}
+.picking .card{cursor:pointer}.picking .card .qmove{display:none!important}
+.bulk{position:sticky;bottom:0;z-index:5;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;padding:8px 12px;background:var(--card);border-top:1px solid var(--line2)}
+.bulk[hidden]{display:none}.bulk select,.bulk input,.bulk button{min-height:36px;font:inherit}
+#bulkd ul{margin:8px 0;padding-left:18px;max-height:50vh;overflow:auto}#bulkd li.no{color:#b00020}#bulkd li.skip{color:var(--mute)}
 @media (max-width:760px){
+  .bulk{padding:8px 10px}.bulk>*{flex:1 1 auto}
   header.top{padding:8px 10px}.quick{margin-left:0;width:100%}.top #title{flex:1;width:auto}
   main.board{flex-direction:column}.board>.col{max-width:none;border-right:0;padding:0;flex:none}
   .board>.col.spine{flex:none;align-items:stretch}.spine h2{writing-mode:horizontal-tb;transform:none;flex-direction:row}
-  .strip{flex-wrap:wrap}
+  /* Phone: one column at a time. The strip becomes the switcher (counts, scrolls sideways); taps are 44px. */
+  .board>.col:not(.cur){display:none}.board>.col.cur{flex:1 1 auto;min-height:0}
+  .strip{flex-wrap:nowrap;overflow-x:auto;gap:6px;padding:8px 10px 0}.strip .patch{flex:none;min-width:0}
+  .strip .patch.cur{box-shadow:0 0 0 2px var(--ink)}.strip .waits{flex:none}
+  button,select,input:not([type=checkbox]):not([type=radio]){min-height:44px}
+  .card .qmove{display:block;width:100%;margin-top:8px}
 }
+.qmove{display:none}
 .evid{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}.evid input{flex:1;min-width:12ch}.evid .evidence{flex-basis:100%;font-size:13px;overflow-wrap:anywhere}
 .sum{font-size:13px;color:var(--mute);margin:2px 0 4px;overflow-wrap:anywhere}
 .tf{display:grid;gap:2px}.tf>input,.tf>textarea,#dlg form>input,#dlg form>textarea{font:inherit;width:100%;box-sizing:border-box}.tf summary{cursor:pointer;color:var(--mute)}.cnt.over{color:#b00020;font-weight:600}
@@ -352,6 +368,7 @@ dialog h2{margin:0;font-size:18px}
     <button id="boardv" type="button" aria-pressed="true">Board</button>
     <button id="view" type="button" aria-pressed="false" title="The chosen project's roadmap">Roadmap</button>
     <button id="metrics" type="button" aria-pressed="false" title="Metrics for the chosen project, or the whole board">Metrics</button>
+    <button id="pick" type="button" aria-pressed="false" title="Pick several cards, then move, park, tag or close them together">Select</button>
     <button id="archive" type="button" aria-pressed="false" title="Done cards set aside: archived, or done more than 14 days ago">Archive</button>
     <button id="decide" type="button" aria-pressed="false" hidden title="Decisions waiting for you: open BBP escalations">Decisions <span id="decide-n" class="badge"></span></button>
   </nav>
@@ -381,7 +398,9 @@ dialog h2{margin:0;font-size:18px}
 </form>
 <nav id="strip" class="strip" aria-label="columns" hidden></nav>
 <main id="board"></main>
+<div id="bulk" class="bulk" role="toolbar" aria-label="bulk actions" hidden></div>
 <dialog id="dlg"></dialog>
+<dialog id="bulkd" aria-label="confirm bulk change"></dialog>
 <dialog id="settings" aria-label="settings"></dialog>
 <dialog id="signin" aria-label="sign in"><form method="dialog">
   <h2>Sign in to Mill Board</h2>
@@ -389,7 +408,7 @@ dialog h2{margin:0;font-size:18px}
   <input id="signin-token" type="password" placeholder="board token" autocomplete="current-password" aria-label="board token" required>
   <button class="primary">Sign in</button>
 </form></dialog>
-<div id="toast" role="alert"></div>
+<div id="toast" role="alert" popover="manual"></div>
 <script>
 /*STRETCHTEXT*/
 </script>
@@ -538,7 +557,20 @@ async function api(op,args={}){
 }
 /* A per-model token fixes who you are: send nothing, so a role renamed under you never disagrees. */
 const who=()=>$("actor").disabled?{}:{actor:$("actor").value.trim(),role:$("role").value};
-function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display="none",3500)}
+/* The toast is shown inside the topmost open modal dialog when there is one (outside it the page is inert:
+   the message would sit under the backdrop, unseen and never announced), else in the page. It is a manual
+   popover, so it is drawn in the top layer, above the dialog's own content. A dialog that closes or redraws
+   its contents takes the toast with it, so it is put back while it is still due on screen. */
+const TOAST=$("toast");
+function placeToast(){
+  const host=[...document.querySelectorAll("dialog[open]")].pop()||document.body;
+  if(TOAST.parentElement!==host)host.append(TOAST);
+  if(TOAST.showPopover){if(TOAST.matches(":popover-open"))TOAST.hidePopover();TOAST.showPopover()}else TOAST.style.display="block";
+}
+function hideToast(){toast.live=false;if(!TOAST.hidePopover)TOAST.style.display="none";else if(TOAST.matches(":popover-open"))TOAST.hidePopover()}
+function toast(m){TOAST.textContent=m;clearTimeout(toast.h);toast.live=true;placeToast();toast.h=setTimeout(hideToast,3500)}
+document.addEventListener("close",e=>{if(toast.live&&e.target.contains?.(TOAST))placeToast()},true);
+new MutationObserver(()=>{if(toast.live&&!TOAST.isConnected)placeToast()}).observe(document.body,{childList:true,subtree:true});
 // Run a write as the current actor, then re-read the board. Resolves to the reply, or null after showing the error.
 async function act(op,args,failed,done){
   try{const r=await api(op,{...who(),...args});done?.(r);await refresh();return r}
@@ -581,11 +613,17 @@ const waitsOnYou=k=>!!gateFrom(k.column)||decisionsOn(k)>0;
 function ink(e,c){const kind=kindOf(c)??"backlog";e.dataset.kind=kind;
   if(kind==="work"&&working().indexOf(c)>0)e.dataset.late="";else delete e.dataset.late}
 const shownIn=c=>cards.filter(k=>k.column===c&&shown(k)&&!shelved(k));
+// The columns a card may move to, with whether each is an approval gate (Done and Blocked cards offer no extra Blocked).
+const movesOf=k=>[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];
+// Phone: one column shows at a time, the one last chosen on the switcher, else the first with cards.
+const PHONE=matchMedia("(max-width:760px)");
+const phoneCol=()=>{const id=pref("phonecol");return FLOW.columns.some(c=>c.id===id)?id:(FLOW.columns.find(c=>shownIn(c.id).length)??FLOW.columns[0]).id};
 
 // A card's own tags, the first shown and the rest folded into a count (named on hover).
 function tagChips(k){
-  const tags=k.tags.filter(t=>!t.startsWith("migrated:"));if(!tags.length)return [];
-  const out=[el("span",tags[0],"tag")];
+  const tags=k.tags.filter(t=>!t.startsWith("migrated:")),wait=k.log_blocked?[el("span","open question","tag blocked")]:[];
+  if(!tags.length)return wait;
+  const out=[...wait,el("span",tags[0],"tag")];
   if(tags.length>1){const x=el("span","+"+(tags.length-1),"more");x.title=tags.slice(1).join(", ");out.push(x)}
   return out;
 }
@@ -617,8 +655,18 @@ function ticket(k){
       b.onclick=e=>{e.stopPropagation();if(confirm("Approve #"+(k.number??"")+" "+k.title+" into "+colLabel(gate.to)+"?"))act("card_move",{id:k.id,to:gate.to})};r.append(b)}
     d.append(r);
   }
-  d.draggable=true;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
-  d.onclick=()=>show(k.id);
+  // Touch has no drag: a native picker on the card (phone only, by CSS) is two taps, open and choose.
+  const to=movesOf(k);
+  if(to.length){
+    const q=el("select",null,"qmove");q.setAttribute("aria-label","move #"+(k.number??"")+" to");q.onclick=e=>e.stopPropagation();
+    q.append(new Option("Move to…",""),...to.map(([c,g])=>new Option(colLabel(c)+(g?" (approval)":""),c)));
+    q.onchange=()=>{const v=q.value;q.value="";if(v)act("card_move",{id:k.id,to:v})};d.append(q);
+  }
+  d.draggable=!picking;d.ondragstart=e=>e.dataTransfer.setData("text",k.id);
+  // tabIndex -1, not 0: focus can return here when the dialog closes, without a Tab stop that Enter does nothing on.
+  d.dataset.id=k.id;d.tabIndex=-1;d.onclick=()=>picking?togglePick(k.id):show(k.id);
+  if(picking){const cb=el("input");cb.type="checkbox";cb.className="pk";cb.checked=picked.has(k.id);cb.setAttribute("aria-label","select "+cardName(k));
+    cb.onclick=e=>e.stopPropagation();cb.onchange=()=>togglePick(k.id,cb.checked);d.prepend(cb);d.classList.toggle("picked",cb.checked)}
   return d;
 }
 
@@ -627,11 +675,13 @@ function ticket(k){
 function renderStrip(){
   const s=$("strip");s.hidden=view!=="board";if(s.hidden)return;
   s.replaceChildren();
+  const cur=phoneCol();
   for(const {id,label:name} of FLOW.columns){
-    const n=shownIn(id).length,b=el("button",null,"patch"+(n?"":" zero"));b.type="button";ink(b,id);
+    const n=shownIn(id).length,b=el("button",null,"patch"+(n?"":" zero")+(PHONE.matches&&id===cur?" cur":""));b.type="button";ink(b,id);
     b.style.setProperty("--w",String(n?Math.max(1,Math.sqrt(n)):0));b.dataset.jump=id;
     b.append(name,el("b",String(n)));b.title="Show "+name;
-    b.onclick=()=>{const c=document.querySelector('#board .col[data-col="'+id+'"]');if(!c)return;c.scrollIntoView({inline:"start",block:"nearest",behavior:"smooth"});
+    b.onclick=()=>{if(PHONE.matches){pref("phonecol",id);render();return}
+      const c=document.querySelector('#board .col[data-col="'+id+'"]');if(!c)return;c.scrollIntoView({inline:"start",block:"nearest",behavior:"smooth"});
       c.classList.remove("flash");void c.offsetWidth;c.classList.add("flash")};
     s.append(b);
   }
@@ -645,7 +695,85 @@ function renderStrip(){
   }
 }
 
+/* Multi-select (#1755): the page loops the same per-card ops a person uses one by one (card_move, card_update, card_close),
+   so every card is checked by its own rules; a refused card is reported and the rest still go through. */
+let picking=false;const picked=new Set();
+const parkedCol=()=>FLOW.columns.find(c=>c.kind==="parked")?.id;
+const pickedCards=()=>cards.filter(k=>picked.has(k.id));
+function setPicking(on){picking=on;if(!on)picked.clear();render()}
+function togglePick(id,on=!picked.has(id)){on?picked.add(id):picked.delete(id);syncPicks()}
+function syncPicks(){
+  for(const id of [...picked])if(!byId(id))picked.delete(id);
+  document.querySelectorAll("#board .card[data-id]").forEach(e=>{const on=picked.has(e.dataset.id);e.classList.toggle("picked",on);const cb=e.querySelector(".pk");if(cb)cb.checked=on});
+  document.querySelectorAll("#board .pickall").forEach(b=>{const c=b.closest(".col")?.dataset.col;b.textContent=shownIn(c).every(k=>picked.has(k.id))?"Clear column":"Select all"});
+  renderBulk();
+}
+/* What one action does to one card: {skip} says why it is left alone, else the op and its arguments. */
+function bulkStep(a,k){
+  if(a.kind==="tag")return k.tags.includes(a.tag)?{skip:"already tagged"}:{op:"card_update",args:{id:k.id,rev:k.rev,tags:[...k.tags,a.tag]},what:"+ tag "+a.tag};
+  if(a.kind==="close")return {op:"card_close",args:{id:k.id,reason:a.reason},what:"close as "+a.reasonLabel};
+  const to=a.kind==="park"?parkedCol():a.to;
+  return k.column===to?{skip:"already in "+colLabel(to)}:{op:"card_move",args:{id:k.id,to},what:colLabel(k.column)+" → "+colLabel(to)};
+}
+function bulkAction(){
+  const f=$("bulk"),rs=f.querySelector(".brs");
+  return {kind:f.querySelector(".bk").value,to:f.querySelector(".bto").value,tag:f.querySelector(".btag").value.trim(),reason:rs.value,reasonLabel:rs.selectedOptions[0]?.text};
+}
+function renderBulk(){
+  const f=$("bulk"),list=pickedCards();f.hidden=!picking;if(!picking)return;
+  const key=FLOW.columns.map(c=>c.id+":"+c.kind+":"+c.label).join();
+  if(f.dataset.key!==key){   // built again when the workflow changes, keeping the choices still on offer
+    const keep=f.firstChild&&{k:f.querySelector(".bk").value,to:f.querySelector(".bto").value,tag:f.querySelector(".btag").value,rs:f.querySelector(".brs").value};
+    f.replaceChildren();f.dataset.key=key;
+    const sel=(cls,label,opts)=>{const s=el("select");s.className=cls;s.setAttribute("aria-label",label);for(const [v,t] of opts)s.append(new Option(t,v));return s};
+    const kinds=[["move","Move to…"],["tag","Add tag"],["close","Close"]];if(parkedCol())kinds.splice(1,0,["park","Park"]);
+    const kind=sel("bk","action",kinds),to=sel("bto","column",[["","Column…"],...FLOW.columns.map(c=>[c.id,c.label])]);
+    const tag=el("input");tag.className="btag";tag.placeholder="tag";tag.setAttribute("aria-label","tag to add");
+    const rs=sel("brs","close reason",[["wont_do","Won't do"],["duplicate","Duplicate"],["superseded","Superseded"]]);
+    const go=el("button","Review…","primary bgo");go.type="button";go.onclick=bulkConfirm;
+    const clr=el("button","Clear");clr.type="button";clr.onclick=()=>{picked.clear();syncPicks()};
+    const x=el("button","Done");x.type="button";x.onclick=()=>setPicking(false);
+    f.append(el("b","","bn"),kind,to,tag,rs,go,clr,x);
+    kind.onchange=renderBulk;
+    if(keep){kind.value=keep.k;if(kind.value!==keep.k)kind.selectedIndex=0;to.value=keep.to;if(to.value!==keep.to)to.selectedIndex=0;tag.value=keep.tag;rs.value=keep.rs}
+  }
+  const k=f.querySelector(".bk").value;
+  f.querySelector(".bn").textContent=list.length+(list.length===1?" card":" cards")+" selected";
+  f.querySelector(".bto").hidden=k!=="move";f.querySelector(".btag").hidden=k!=="tag";f.querySelector(".brs").hidden=k!=="close";
+  f.querySelector(".bgo").disabled=!list.length;
+}
+function bulkConfirm(){
+  const list=pickedCards(),a=bulkAction(),d=$("bulkd");
+  if(!list.length){toast("Select at least one card");return}
+  if(a.kind==="move"&&!a.to){toast("Choose a column");return}
+  if(a.kind==="tag"&&!a.tag){toast("Enter a tag");return}
+  const steps=list.map(k=>({k,s:bulkStep(a,k)})),todo=steps.filter(x=>!x.s.skip);
+  const ul=el("ul"),li=(k,t,c)=>ul.append(el("li",cardName(k)+" — "+t,c));
+  for(const {k,s} of steps)li(k,s.skip??s.what,s.skip?"skip":"");
+  const run=el("button","Apply to "+todo.length+(todo.length===1?" card":" cards"),"primary"),cancel=el("button","Cancel");
+  run.type=cancel.type="button";run.disabled=!todo.length;cancel.onclick=()=>d.close();
+  const h=el("h2","Change "+list.length+(list.length===1?" card?":" cards?")),row=el("div",null,"row");
+  run.onclick=async()=>{
+    run.disabled=cancel.disabled=true;let ok=0;const bad=[];ul.replaceChildren();
+    for(const {k,s} of steps){
+      if(s.skip){li(k,s.skip,"skip");continue}
+      try{await api(s.op,{...who(),...s.args});ok++;li(k,"done: "+s.what)}
+      catch(e){bad.push(k.id);li(k,"refused: "+e.message,"no")}
+    }
+    picked.clear();for(const id of bad)picked.add(id);   // what stays selected is what still needs a look
+    await refresh().catch(()=>{});
+    h.textContent=ok+" changed"+(bad.length?", "+bad.length+" refused":"");
+    cancel.textContent="Close";cancel.disabled=false;run.remove();
+  };
+  row.append(run,cancel);d.replaceChildren(h,ul,row);if(!d.open)d.showModal();
+}
+$("pick").onclick=()=>setPicking(!picking);
+addEventListener("keydown",e=>{if(e.key==="Escape"&&picking&&!document.querySelector("dialog[open]"))setPicking(false)});
+
+PHONE.addEventListener?.("change",()=>render());
 function render(){
+  if(view!=="board"&&picking){picking=false;picked.clear()}
+  $("pick").hidden=view!=="board";$("pick").setAttribute("aria-pressed",picking);$("board").classList.toggle("picking",picking);renderBulk();
   renderDateFilter();
   renderStrip();
   if(view==="decisions"){renderDecisions();return}
@@ -654,9 +782,10 @@ function render(){
   if(view==="archive"){renderArchive();return}
   mapSeq++;   // drop any roadmap or metrics still loading
   const b=$("board");b.classList.remove("board","roadmap","metrics","decisions","archive");b.classList.add("board");b.replaceChildren();
+  const cur=phoneCol();
   for(const {id:c,label:name} of FLOW.columns){
     const list=shownIn(c),spine=!list.length&&kindOf(c)!=="done";
-    const col=el("section",null,"col"+(spine?" spine":""));col.dataset.col=c;ink(col,c);col.setAttribute("aria-label",name);
+    const col=el("section",null,"col"+(spine?" spine":""));col.dataset.col=c;ink(col,c);col.setAttribute("aria-label",name);if(c===cur)col.classList.add("cur");
     col.append(...colHead(c,name,list.length,spine));
     col.ondragover=e=>{e.preventDefault();col.classList.add("over")};
     col.ondragleave=()=>col.classList.remove("over");
@@ -668,7 +797,7 @@ function render(){
     }
     b.append(col);
   }
-  renderSide();syncDialog();
+  renderSide();syncDialog();syncPicks();
 }
 
 /* The roadmap: the chosen project's cards in lanes (now, next, later, blocked, shipped), laid out
@@ -976,6 +1105,12 @@ function renderSide(){
 /* A column's heading: its stage swatch, name and count. Done's also links to the Archive (with how
    many of its cards are there) and archives every Done card in view: the chosen project, else every project. */
 function colHead(c,name,n,spine){
+  const r=colHead0(c,name,n,spine);
+  if(picking&&!spine&&n){const all=shownIn(c).every(k=>picked.has(k.id)),b=el("button",all?"Clear column":"Select all","pickall");b.type="button";
+    b.onclick=()=>{const on=!shownIn(c).every(k=>picked.has(k.id));for(const k of shownIn(c))on?picked.add(k.id):picked.delete(k.id);syncPicks()};const bar=el("div",null,"colbar");bar.append(b);r.push(bar)}
+  return r;
+}
+function colHead0(c,name,n,spine){
   const h=el("h2");h.append(el("i",null,"sw"),el("span",name,"label"),el("span",String(n),"n"));
   if(spine)return [h];
   if(kindOf(c)==="backlog"&&n>1)h.append(el("span","by priority","hint"));
@@ -1101,6 +1236,7 @@ function show(id){
   btn("Dismiss",()=>$("dlg").close());
   f.ci.onkeydown=async e=>{if(e.key==="Enter"&&f.ci.value.trim()){e.preventDefault();if(await act("card_comment",{id,text:f.ci.value}))f.ci.value=""}};
   const form=el("form");form.method="dialog";const head=el("div",null,"dhead");if(k.number)head.append(el("span","#"+k.number,"num"));head.append(f.meta);
+  {const x=el("button","✕","x");x.type="button";x.setAttribute("aria-label","close card");x.onclick=()=>$("dlg").close();head.append(x)}
   const plan=el("div",null,"plan");plan.append(f.pr,el("span","Target","meta"),f.due);
   const links=el("div",null,"plan");links.append(el("span","Parent","meta"),f.up,el("span","Milestone","meta"),f.ms);
   const lists=el("div",null,"plan");lists.append(el("span","Waits on","meta"),f.dp,el("span","Related","meta"),f.rl,el("span","Superseded by","meta"),f.sb);
@@ -1153,6 +1289,22 @@ function refLines(k){
     return d;
   });
 }
+// Decisions and questions the card points at (#1711): the board stores the number only; the text and status are
+// looked up in remind-me when the card is read (card_get), and an unknown or unreachable ref is shown as such.
+function logLine(r){
+  const d=el("div"),why=r.detail?" ("+r.detail+")":"";
+  d.append(el("b",r.ref+" · "+r.status+(r.blocking&&r.status==="open"?" · blocking":"")+why+(r.superseded_by?" → "+r.superseded_by:"")+(r.answered_by?" → "+r.answered_by:"")+(r.text?": ":"")));
+  if(r.text)d.append(el("span",r.text));
+  if(r.url){const a=el("a"," ↗");a.href=r.url;a.target="_blank";a.rel="noopener noreferrer";d.append(a)}
+  return d;
+}
+function logLines(k,f){
+  const refs=k.log_refs??[];if(!refs.length)return [];
+  const d=dlg,stamp=k.rev+":"+Math.floor(Date.now()/30000);
+  if(d.logAt!==stamp){d.logAt=stamp;
+    api("card_get",{id:k.id,history:"recent"}).then(j=>{d.log=j.log??[];if(dlg===d)f.ex.replaceChildren(...refLines(k),...logLines(k,f))}).catch(()=>{d.logAt=null})}
+  return (d.log??refs.map(ref=>({ref,status:"looking up…"}))).map(logLine);
+}
 async function save(){
   const d=dlg,t=typed(),bad=overCap(t,d.base);
   if(bad.length){d.f.banner.replaceChildren(el("div","Not saved: "+bad.join("; ")+"."));return}
@@ -1186,10 +1338,10 @@ function syncDialog(){
   closeState(k,f);syncStretch(k,f);
   if(f.p.value!==k.project&&document.activeElement!==f.p)f.p.value=k.project;
   f.cm.replaceChildren(...k.comments.map(c=>{const d=el("div");d.append(el("b",nick(c.by)+": "),el("span",c.text));return d}));
-  f.ex.replaceChildren(...refLines(k));
+  f.ex.replaceChildren(...refLines(k),...logLines(k,f));
   if(f.mv.dataset.col!==k.column){
     f.mv.dataset.col=k.column;
-    const to=[...FLOW.transitions.filter(m=>m.from===k.column).map(m=>[m.to,m.gate]),...(isDone(k)||k.column==="blocked"||FLOW.transitions.some(m=>m.from===k.column&&m.to==="blocked")?[]:[["blocked",false]])];
+    const to=movesOf(k);
     f.mv.replaceChildren(new Option("Move to…",""),...to.map(([c,g])=>new Option(colLabel(c)+(g?" (approval)":""),c)));
     f.mv.hidden=to.length===0;
   }
@@ -1236,7 +1388,21 @@ function conflict(theirs){
   t.onclick=()=>{dlg.base=theirs;setFields(theirs);f.banner.replaceChildren()};
   f.banner.replaceChildren(el("div","Someone else changed this card while you were editing. Your unsaved text is kept."),b," ",t);
 }
-$("dlg").onclose=()=>{dlg=null};
+/* UI convention (docs/ui-conventions.md): a click on the backdrop closes a dialog, unless it holds unsaved
+   work. Only a press that also began on the backdrop counts, so a text-selection drag that ends outside
+   does not close it. */
+function closeOnBackdrop(d,ok=()=>true){
+  let down=false;
+  const out=e=>{const r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom};
+  d.addEventListener("mousedown",e=>{down=e.target===d&&out(e)});
+  d.addEventListener("click",e=>{const was=down;down=false;if(was&&e.target===d&&out(e)&&ok())d.close()});
+}
+closeOnBackdrop($("dlg"),()=>{
+  if(!dlg||(sameText(typed(),dlg.base)&&!dlg.f.ci.value))return true;
+  toast("Unsaved edits: Save, or press Dismiss to discard");return false});
+closeOnBackdrop($("settings"));
+// Focus goes back to the card that was open, wherever the board has redrawn it.
+$("dlg").onclose=()=>{const id=dlg?.id;dlg=null;if(id)document.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.focus()};
 
 /* Read the cursor first, then the cards: anything committed in between is in the list
    AND comes back from the next poll (a harmless extra refresh); nothing can be skipped.
@@ -1519,9 +1685,43 @@ function registeredAgents(){
 /* Repositories and Projects are two tabs over one registry (cfg.registry, the version 2 form). Each button
    sends one change at once; the server validates the whole registry. */
 const registryWith=edit=>{const r=JSON.parse(JSON.stringify(cfg.registry));edit(r);return setting("settings_projects_set",{registry:r})};
+/* The repository list GitHub owns (#1716): owners and a read-only token in, each repository's state out. */
+function githubListBox(err){
+  const box=el("fieldset"),rl=cfg.repo_list||{},c=rl.configured;box.append(el("legend","From GitHub"));
+  const when=rl.fetched_ms?new Date(rl.fetched_ms).toLocaleString():"never";
+  box.append(el("p",c?(rl.count+" repositories, read "+when+(rl.stale?" (last read failed; this list is stale)":"")+(c.running?"":", not refreshing")):"Not set up: name the owners and a read-only token to list repositories from GitHub.","note"));
+  const owners=field("input",{value:(c?.owners||[]).map(o=>(o.kind==="org"?"org:":"user:")+o.name).join(", "),size:36,placeholder:"org:rusty-mill, user:baileyrd"}),
+        mins=field("input",{type:"number",min:1,value:Math.round((c?.interval_secs||3600)/60),style:"width:5em"}),
+        tok=field("input",{type:"password",size:36,autocomplete:"off",placeholder:c?.has_token?"unchanged (stored)":"fine-grained token, Metadata read only"});
+  const lab=(l,i)=>{const r=el("div",null,"row");r.append(el("label",l),i);return r};
+  const save=el("button","Save and read"),now=el("button","Refresh now"),off=el("button","Turn off");save.type=now.type=off.type="button";
+  save.onclick=guard(err,()=>setting("settings_repos_set",{owners:owners.value.split(",").map(x=>x.trim()).filter(Boolean).map(x=>{const [k,n]=x.split(":");return {kind:k==="org"?"org":"user",name:(n||"").trim()}}),interval_secs:Math.round(Number(mins.value)*60),token:tok.value}));
+  now.onclick=guard(err,()=>setting("settings_repos_refresh",{}));off.onclick=guard(err,()=>setting("settings_repos_clear",{}));
+  const row=el("div",null,"row");row.append(save);if(c)row.append(" ",now," ",off);
+  box.append(lab("Owners",owners),lab("Every (minutes)",mins),lab("Token",tok),row);
+  box.append(el("p","The token is stored in repos.json, readable only by the account running the board, and is never shown again. Archived, renamed or vanished repositories are flagged, never removed; cards stay.","note"));
+  return box;
+}
+/* GitHub repositories no registry repository carries: a count, and the names behind a filter, last on the tab. */
+function unassignedBox(){
+  const un=(cfg.repo_list?.states||[]).filter(x=>x.state==="unassigned").map(x=>x.slug);
+  if(!un.length)return null;
+  const d=el("details",null,"unassigned"),filter=field("input",{placeholder:"filter",size:24}),count=el("p",null,"note"),list=el("ul");
+  count.setAttribute("role","status");
+  d.append(el("summary",un.length+" on GitHub, not in this board"));
+  filter.setAttribute("aria-label","filter repositories on GitHub");
+  list.style.cssText="max-height:16em;overflow:auto;overflow-wrap:anywhere;margin:.4em 0;padding-left:1.2em";
+  const show=()=>{const q=filter.value.trim().toLowerCase(),hit=un.filter(x=>x.toLowerCase().includes(q));
+    list.replaceChildren(...hit.map(x=>el("li",x)));count.textContent=q?hit.length+" of "+un.length+" match":""};
+  filter.oninput=show;show();d.append(filter,count,list);
+  return d;
+}
+const REPO_FLAG={archived:"archived on GitHub",missing:"not on GitHub any more",renamed:s=>"renamed on GitHub to "+s.to};
 function reposTab(){
   const t=el("div"),err=el("div",null,"err");
   if(!cfg.files.projects)t.append(unwritable("--projects FILE"));
+  if(cfg.files.repos)t.append(githubListBox(err));
+  const flags={};for(const x of (cfg.repo_list?.states||[]))if(x.repo&&x.state!=="linked")flags[x.repo]=x;
   for(const [r,info] of Object.entries(cfg.registry.repos)){
     const fs=el("fieldset");fs.append(el("legend",r));
     const slug=field("input",{value:info.github||"",size:26,placeholder:"owner/name on GitHub (optional)"}),
@@ -1531,11 +1731,13 @@ function reposTab(){
     save.onclick=guard(err,()=>registryWith(x=>{const g=slug.value.trim();if(g)x.repos[r].github=g;else delete x.repos[r].github}));
     rm.onclick=guard(err,()=>registryWith(x=>{delete x.repos[r]}));
     const row=el("div",null,"row");row.append(slug,save);if(r!=="default")row.append(" ",rm);
+    if(flags[r]){const f=REPO_FLAG[flags[r].state],n=el("p","GitHub: "+(typeof f==="function"?f(flags[r]):f),"note");n.style.fontWeight="600";fs.append(n)}
     fs.append(row,el("p",linked.length?"Linked projects: "+linked.join(", "):"No linked projects.","note"));t.append(fs);
   }
   const newr=field("input",{placeholder:"new repository name",size:22}),addr=el("button","+ repository");addr.type="button";
   addr.onclick=guard(err,()=>registryWith(x=>{const n=newr.value.trim();if(n&&!(n in x.repos))x.repos[n]={}}));
   const row=el("div",null,"row");row.append(newr,addr);t.append(row,err);
+  const un=unassignedBox();if(un)t.append(un);
   return t;
 }
 function projectsTab(){

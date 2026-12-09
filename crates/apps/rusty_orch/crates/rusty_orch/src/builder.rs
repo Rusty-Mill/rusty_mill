@@ -9,7 +9,7 @@
 //! deadline past orch's own end, the fd-4 shell redirect, no `recover` here
 //! (#1320's loop owns it), the built-in prompt and the `claude-builder`
 //! seat. Until #1571's `resolve` lands, the `claude-builder` profile is
-//! hardcoded here: program `claude-code-acp`, `jail` isolation.
+//! hardcoded here: program `claude-agent-acp`, `jail` isolation.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -25,9 +25,15 @@ use rusty_json::{Map, Value};
 use crate::args::ArgsError;
 
 #[cfg(target_os = "linux")]
+pub mod fence;
+#[cfg(target_os = "linux")]
 pub mod live;
 #[cfg(target_os = "linux")]
+pub mod reconcile;
+#[cfg(target_os = "linux")]
 pub mod token;
+#[cfg(target_os = "linux")]
+pub mod witness;
 
 /// `<state>/tokens`: session tokens and orch's revoked list, not the store.
 pub const TOKENS_DIR: &str = "tokens";
@@ -35,15 +41,81 @@ pub const TOKENS_DIR: &str = "tokens";
 /// The builder's BBP seat and mux `agent` (#1571 §2).
 pub const AGENT: &str = "claude-builder";
 /// The ACP adapter the jail execs, from the `claude-builder` profile.
-pub const PROGRAM: &str = "claude-code-acp";
+pub const PROGRAM: &str = "claude-agent-acp";
 /// The file the agent writes to submit (D188); never part of the diff.
 pub const SUBMIT: &str = ".lel/submit";
 /// How long a save waits for another process's store lock.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port>\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]...\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-code-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. Linux only.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
+pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port> [--call-log <dir>]\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]...\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. With --call-log (an absolute\npath, the gateway's `lelPolicy.callLog`), orch reads its token's call log after the session and\nposts what it holds on the claim as host findings (#1382, D401); without it nothing is posted. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
 pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory, or one holding only `tokens/` (no store yet), prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
+
+pub const RECONCILE_USAGE: &str = "usage: rusty_orch builder reconcile <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n\nEnd, once and then exit, the builder sessions a crash left stuck (#1635): an admitted\nsession never opened and past its launch_by, and one whose block open was authorized but\nnot bound and is past open_by. The latter asks the mux for the block carrying the launch's\nkey: an ended block binds it and ends it; a live block (adopting it is not built) and an\nunreachable mux leave it; no block ends it only for a launch made with a key (listed in\nthe keyed table), and leaves one that predates keys, since absence proves nothing for it. Each\nchange is a compare-and-set that moves the launch's generation, so a launcher that wakes\nlater is refused. Prints one line per decision. Linux only.";
+
+/// What `builder reconcile` runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReconcileOptions {
+    pub config: PathBuf,
+    pub dir: PathBuf,
+    pub task: String,
+    pub state: PathBuf,
+    pub mux_ctl: PathBuf,
+    pub mux_socket: Option<PathBuf>,
+}
+
+/// Parse `reconcile <config> --dir … --task … --state … --mux-ctl …`.
+///
+/// # Errors
+///
+/// [`ArgsError::Help`] for `-h`, else a usage error naming the problem.
+pub fn reconcile_options(
+    argv: impl IntoIterator<Item = String>,
+) -> Result<ReconcileOptions, ArgsError> {
+    const FLAGS: [&str; 5] = ["--dir", "--task", "--state", "--mux-ctl", "--mux-socket"];
+    let mut args = argv.into_iter();
+    match args.next().as_deref() {
+        Some("reconcile") => {}
+        Some("-h" | "--help") | None => return Err(ArgsError::Help),
+        Some(other) => {
+            return Err(ArgsError::Usage(format!(
+                "unknown builder command {other:?}"
+            )))
+        }
+    }
+    let Parsed {
+        config, mut flags, ..
+    } = parse(args, &FLAGS)?;
+    let mut take = |f: &str| flags.remove(f);
+    Ok(ReconcileOptions {
+        config,
+        dir: required(take("--dir"), "--dir")?.into(),
+        task: required(take("--task"), "--task")?,
+        state: required(take("--state"), "--state")?.into(),
+        mux_ctl: required(take("--mux-ctl"), "--mux-ctl")?.into(),
+        mux_socket: take("--mux-socket").map(PathBuf::from),
+    })
+}
+
+/// Run `builder reconcile`; Linux only.
+///
+/// # Errors
+///
+/// As [`reconcile::run`]; always off Linux.
+#[cfg(target_os = "linux")]
+pub fn reconcile(o: &ReconcileOptions) -> Result<String, String> {
+    reconcile::run(o)
+}
+
+/// Run `builder reconcile`; Linux only.
+///
+/// # Errors
+///
+/// Always: builders need Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn reconcile(_: &ReconcileOptions) -> Result<String, String> {
+    Err("builder reconcile needs Linux".into())
+}
 
 /// What `builder sessions` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,6 +130,9 @@ pub struct SessionsOptions {
 /// What to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
+    /// `builder rerun` (#1635, D338): admit a fresh session on a claim that
+    /// already has one; `run` takes any claim the admission allows.
+    pub rerun: bool,
     pub config: PathBuf,
     pub bbp: PathBuf,
     pub dir: PathBuf,
@@ -77,6 +152,10 @@ pub struct Options {
     pub token: TokenFlags,
     /// The gateway the agent reaches its model through (#1412 S4, D362).
     pub gateway: SocketAddr,
+    /// The gateway's `lelPolicy.callLog` directory (#1382 slice 5): orch reads
+    /// its token's log after the session and posts the witness (D401). Unset:
+    /// no witness, the run is as before (Nano, 2026-12-08).
+    pub call_log: Option<PathBuf>,
 }
 
 /// `--token-key`, `--token-kid` and `--lens-policy` (D233), all required.
@@ -90,7 +169,7 @@ pub struct TokenFlags {
     pub policy: PathBuf,
 }
 
-const FLAGS: [&str; 17] = [
+const FLAGS: [&str; 18] = [
     "--bbp",
     "--dir",
     "--task",
@@ -108,6 +187,7 @@ const FLAGS: [&str; 17] = [
     "--token-kid",
     "--lens-policy",
     "--gateway",
+    "--call-log",
 ];
 
 /// Parse `run <config> --bbp … --claim … --mux-ctl …`.
@@ -117,15 +197,16 @@ const FLAGS: [&str; 17] = [
 /// [`ArgsError::Help`] for `-h`, else a usage error naming the problem.
 pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
     let mut args = argv.into_iter();
-    match args.next().as_deref() {
-        Some("run") => {}
+    let rerun = match args.next().as_deref() {
+        Some("run") => false,
+        Some("rerun") => true,
         Some("-h" | "--help") | None => return Err(ArgsError::Help),
         Some(other) => {
             return Err(ArgsError::Usage(format!(
                 "unknown builder command {other:?}"
             )))
         }
-    }
+    };
     let Parsed {
         config,
         mut flags,
@@ -134,6 +215,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     let mut take = |f: &str| flags.remove(f);
     let claim = message_id(required(take("--claim"), "--claim")?)?;
     Ok(Options {
+        rerun,
         config,
         bbp: required(take("--bbp"), "--bbp")?.into(),
         dir: required(take("--dir"), "--dir")?.into(),
@@ -154,7 +236,20 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
             policy: required(take("--lens-policy"), "--lens-policy")?.into(),
         },
         gateway: gateway(&required(take("--gateway"), "--gateway")?)?,
+        call_log: take("--call-log").map(call_log).transpose()?,
     })
+}
+
+/// `--call-log`: an absolute directory, so a relative path never changes
+/// meaning with orch's working directory.
+fn call_log(raw: String) -> Result<PathBuf, ArgsError> {
+    let path = PathBuf::from(&raw);
+    match path.is_absolute() {
+        true => Ok(path),
+        false => Err(ArgsError::Usage(format!(
+            "--call-log {raw:?} is not an absolute path"
+        ))),
+    }
 }
 
 /// `--gateway`: a literal `ip:port`, never a name to resolve (the jail has
@@ -266,19 +361,41 @@ pub fn sessions(o: &SessionsOptions) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)
         .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
     orch_lens::LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
-    let entries = std::fs::read_dir(&o.state)
-        .map_err(|e| format!("{} is not a readable directory: {e}", o.state.display()))?;
     let board = crate::lens::run::board(&o.dir, &o.task)?;
-    // `tokens/` is the session tokens' and the gateway's revoked list (D362
-    // item 9), there before any store. An unreadable entry counts as a store.
+    let rows = read_sessions(&o.state, &board)?;
+    Ok(session_lines(rows, o.claim))
+}
+
+/// The board's saved sessions, read-only: none when `state` holds no store
+/// yet. `tokens/` is the session tokens' and the gateway's revoked list (D362
+/// item 9), there before any store; an unreadable entry counts as a store.
+pub(crate) fn read_sessions(state: &Path, board: &str) -> Result<Vec<Session>, String> {
+    let entries = std::fs::read_dir(state)
+        .map_err(|e| format!("{} is not a readable directory: {e}", state.display()))?;
     let has_store = entries
         .into_iter()
         .any(|e| e.map_or(true, |e| !is_tokens_dir(&e)));
     if !has_store {
-        return Ok(String::new()); // no store yet: known empty
+        return Ok(Vec::new());
     }
-    let rows = read_waiting(&o.state, &board, LOCK_WAIT)?;
-    Ok(session_lines(rows, o.claim))
+    read_waiting(state, board, LOCK_WAIT)
+}
+
+/// `builder rerun` needs an earlier session on the claim and none still
+/// live: the old run is over, and its credentials with it (#1635, design §2
+/// step 3). Admission's per-claim limit alone would allow a second live one.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_rerun(sessions: &[Session], claim: MsgId) -> Result<(), String> {
+    let mut mine = sessions.iter().filter(|s| s.claim == claim).peekable();
+    if mine.peek().is_none() {
+        return Err(format!(
+            "claim {claim} has no earlier session to re-run; use `builder run`"
+        ));
+    }
+    if mine.any(Session::live) {
+        return Err(format!("claim {claim} still has a live session"));
+    }
+    Ok(())
 }
 
 /// Whether `entry` is the `tokens/` directory itself: a real directory, not

@@ -92,6 +92,15 @@ impl Ctl {
         Ok(stdout.lines().map(str::to_owned).collect())
     }
 
+    /// Whether a block carries `key` (D691), by `rusty-mux-ctl launch-key`.
+    ///
+    /// # Errors
+    /// When the call fails: the mux is unreachable, or too old to offer
+    /// launch keys, and its answer is unknown, not "none".
+    pub fn lookup(&self, key: &str) -> Result<Keyed, MuxError> {
+        find_key(&self.call(&["launch-key", key])?, key)
+    }
+
     /// The window named `window` in the first session named `session`,
     /// made if either is missing. One session per project is orch's
     /// convention; the mux doesn't enforce unique names (#1571 §2).
@@ -106,6 +115,48 @@ impl Ctl {
             Found::Nothing => created(&self.call(&["create-session", "--name", session])?)?,
         };
         created(&self.call(&["create-window", "--session", &session_id, "--name", window])?)
+    }
+}
+
+/// What the mux holds for a launch key (D691).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Keyed {
+    /// No block carries the key: the launch did not happen.
+    None,
+    /// A block carries it and its program is still running.
+    Live(String),
+    /// A block carries it and its program has exited (a held block
+    /// survives its exit, so existence alone proves nothing).
+    Ended(String),
+}
+
+/// What `launch-key --json` printed for `key`: one object whose `key` is the
+/// one asked for and whose `block` and `state` are both null (no block carries
+/// it), or both text with `state` `running` or `exited`. Anything else, a
+/// missing field, a mismatched key, a null beside a text, is an error and
+/// never "none": only the ctl's exact answer proves absence.
+///
+/// # Errors
+/// When there is no such line.
+pub fn find_key(lines: &[String], key: &str) -> Result<Keyed, MuxError> {
+    let line = lines
+        .iter()
+        .find(|l| !l.trim().is_empty())
+        .ok_or_else(|| MuxError::Ctl("launch-key printed nothing".into()))?;
+    let bad = || MuxError::Ctl(format!("launch-key: unexpected answer {line}"));
+    let v = Value::parse(line).map_err(|e| MuxError::Ctl(format!("launch-key: {e}")))?;
+    if v.get("key").and_then(Value::as_str) != Some(key) {
+        return Err(bad());
+    }
+    let (block, state) = (
+        v.get("block").ok_or_else(bad)?,
+        v.get("state").ok_or_else(bad)?,
+    );
+    match (block.as_str(), state.as_str()) {
+        (None, None) if block.is_null() && state.is_null() => Ok(Keyed::None),
+        (Some(block), Some("exited")) => Ok(Keyed::Ended(block.to_owned())),
+        (Some(block), Some("running")) => Ok(Keyed::Live(block.to_owned())),
+        _ => Err(bad()),
     }
 }
 
@@ -173,6 +224,8 @@ pub struct Launch {
     pub owner_only: bool,
     /// `agent`, `role` and `card` (D336), all or none.
     pub meta: Option<[String; 3]>,
+    /// The mux's idempotency key for this launch (D691).
+    pub key: Option<String>,
 }
 
 impl Launch {
@@ -207,6 +260,9 @@ impl Launch {
             m.insert("agent".into(), Value::from(agent.as_str()));
             m.insert("role".into(), Value::from(role.as_str()));
             m.insert("card".into(), Value::from(card.as_str()));
+        }
+        if let Some(key) = &self.key {
+            m.insert("key".into(), Value::from(key.as_str()));
         }
         m
     }
@@ -472,6 +528,7 @@ pub fn viewer(window: &str, acp_log: &str) -> Launch {
         hold: true,
         owner_only: true,
         meta: None,
+        key: None,
     }
 }
 

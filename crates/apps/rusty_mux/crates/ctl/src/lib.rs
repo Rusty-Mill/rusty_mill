@@ -63,9 +63,12 @@ pub mod cli;
 mod completion;
 mod config;
 mod conn;
+mod endpoint;
 mod export;
 mod hosts;
 mod hub;
+mod layouts;
+mod migrate;
 mod overview;
 #[cfg(any(unix, windows))]
 mod own;
@@ -73,6 +76,7 @@ mod pair;
 mod render;
 mod ssh;
 mod ssh_write;
+mod supervise;
 mod sync;
 pub mod target;
 mod terminfo;
@@ -94,6 +98,7 @@ use rusty_uuid::Uuid;
 pub use crate::api::input_schema;
 use crate::cli::{
     AgentCommand, Api, Arg, Call, Command, ConfigCommand, Defaults, HookReport, Invocation,
+    LayoutCommand,
 };
 use crate::conn::Conn;
 use crate::target::Miss;
@@ -300,6 +305,10 @@ const BRIDGE_ONLY: &str =
 const OWN_ONLY: &str =
     "own runs only as the rusty-mux-ctl program: it takes over the process's stdin and stdout";
 
+/// Why [`run`] refuses `supervise`.
+const SUPERVISE_ONLY: &str =
+    "supervise runs only as the rusty-mux-ctl program: it runs until the server goes away";
+
 /// Runs a command line (without the program name) in `env`; output goes to
 /// `out`, diagnostics to `err`. `bridge` is refused: see [`run_process`].
 pub fn run(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Exit {
@@ -317,6 +326,21 @@ pub fn run_process(args: &[String], env: &Env) -> Exit {
         Ok(invocation) if matches!(invocation.command, Command::Own) => {
             return match socket(&invocation, env, &Stop::default()) {
                 Ok(reached) => finish(own(&reached.socket), &reached.socket, &mut err),
+                Err((exit, reason)) => report(&mut err, exit, &reason),
+            };
+        }
+        Ok(
+            ref invocation @ Invocation {
+                command: Command::Supervise(ref program),
+                ..
+            },
+        ) => {
+            return match socket(invocation, env, &Stop::default()) {
+                Ok(reached) => finish(
+                    supervise::run(&reached.socket, program),
+                    &reached.socket,
+                    &mut err,
+                ),
                 Err((exit, reason)) => report(&mut err, exit, &reason),
             };
         }
@@ -490,8 +514,28 @@ fn run_with(
             return write_line(out, completion::script(shell).trim_end());
         }
         Command::Config(command) => return run_config(&command, env, invocation.json, out, err),
+        Command::Migrate(command) => {
+            return match migrate::run(
+                &command,
+                env.ssh_home.as_deref(),
+                env.config.as_deref(),
+                out,
+                err,
+            ) {
+                Ok(()) => Exit::Ok,
+                Err(reason) => report(err, Exit::Failed, &reason),
+            };
+        }
         Command::Hosts(command) => {
             return match hosts::run(&command, env, invocation.json, out, err) {
+                Ok(()) => Exit::Ok,
+                Err((exit, reason)) => report(err, exit, &reason),
+            };
+        }
+        Command::Layout(
+            command @ (LayoutCommand::List | LayoutCommand::Show(_) | LayoutCommand::Delete(_)),
+        ) => {
+            return match layouts::offline(&command, env, invocation.json, out) {
                 Ok(()) => Exit::Ok,
                 Err((exit, reason)) => report(err, exit, &reason),
             };
@@ -561,7 +605,9 @@ fn run_with(
         // through `stop` and `out`.
         Command::Bridge => return report(err, Exit::Usage, BRIDGE_ONLY),
         Command::Own => return report(err, Exit::Usage, OWN_ONLY),
-        Command::Calls(_)
+        Command::Supervise(_) => return report(err, Exit::Usage, SUPERVISE_ONLY),
+        Command::Layout(_)
+        | Command::Calls(_)
         | Command::Events { .. }
         | Command::Watch { .. }
         | Command::Wait(_)
@@ -570,8 +616,14 @@ fn run_with(
         | Command::Upload(_)
         | Command::Download(_)
         | Command::Overview
+        | Command::LaunchKey(_)
+        | Command::Endpoint(_)
         | Command::ArchiveExport(_)
         | Command::ServerStop => {}
+    }
+    // `layout save` with no --window means the window this runs in.
+    if let Command::Layout(LayoutCommand::Save { window, .. }) = &mut invocation.command {
+        *window = window.or(env.here.window);
     }
     // After the whole line has parsed and before anything connects.
     if let Command::Calls(calls) = &mut invocation.command
@@ -584,6 +636,10 @@ fn run_with(
         Err((exit, reason)) => return report(err, exit, &reason),
     };
     let socket = &reached.socket;
+    if matches!(invocation.command, Command::Endpoint(_)) {
+        let known = endpoint::Endpoint::of(&invocation, env, socket);
+        invocation.command = Command::Endpoint(Some(known));
+    }
     // A follower also looks at the hosts file between reads.
     let follows = matches!(
         invocation.command,
@@ -611,9 +667,10 @@ fn run_with(
     }
     let deadline = timeout(&invocation.command).and_then(|t| Instant::now().checked_add(t));
     let stop = deadline.map_or_else(|| stop.clone(), |d| stop.sooner(d));
+    let layouts = layouts::path(env).ok();
     let result = execute(
         &invocation,
-        socket,
+        (socket, layouts.as_deref()),
         env.here.session,
         &stop,
         tracker,
@@ -831,7 +888,7 @@ fn write_line(out: &mut dyn Write, line: &str) -> Exit {
 #[cfg(any(unix, windows))]
 fn execute(
     invocation: &Invocation,
-    socket: &Path,
+    (socket, layouts): (&Path, Option<&Path>),
     here: Option<Uuid>,
     stop: &Stop,
     tracker: Option<hosts::Tracker>,
@@ -863,6 +920,17 @@ fn execute(
         Command::Wait(wait) => session.wait(&wait.until),
         Command::Run(run) => session.run(run),
         Command::Overview => session.overview(),
+        Command::LaunchKey(key) => session.launch_key(key),
+        Command::Layout(LayoutCommand::Save { name, window }) => {
+            session.layout_save(layouts_file(layouts)?, name, *window)
+        }
+        Command::Layout(LayoutCommand::Apply { name, session: id }) => {
+            session.layout_apply(layouts_file(layouts)?, name, *id, err)
+        }
+        Command::Endpoint(endpoint) => match endpoint {
+            Some(endpoint) => session.endpoint(endpoint),
+            None => Ok(Exit::Ok),
+        },
         Command::ArchiveExport(id) => session.archive_export(id),
         Command::ServerStop => session.stop_server(),
         Command::Forward(forward) => {
@@ -891,8 +959,10 @@ fn execute(
         | Command::Copy(_)
         | Command::Do { .. }
         | Command::Config(_)
+        | Command::Migrate(_)
         | Command::Hosts(_)
         | Command::Sync(_)
+        | Command::Layout(_)
         | Command::Token(_)
         | Command::Pair(_)
         | Command::Ssh(_)
@@ -901,9 +971,15 @@ fn execute(
         | Command::Watch { .. }
         | Command::Bridge
         | Command::Own
+        | Command::Supervise(_)
         | Command::ListAll
         | Command::Completion(_) => Ok(Exit::Ok),
     }
+}
+
+/// Where named layouts are kept, or why there is no place.
+fn layouts_file(file: Option<&Path>) -> Result<&Path, Failure> {
+    file.ok_or_else(|| Failure::Failed("layout: no config directory".into()))
 }
 
 /// First request number of a transfer: past the few the preparing calls use.
@@ -1499,7 +1575,7 @@ type OnEvent<'a> = dyn FnMut(Seen<'_>, &mut dyn Write) -> Result<(), Failure> + 
 #[cfg(not(any(unix, windows)))]
 fn execute(
     _: &Invocation,
-    _: &Path,
+    _: (&Path, Option<&Path>),
     _: Option<Uuid>,
     _: &Stop,
     _: Option<hosts::Tracker>,
@@ -1582,6 +1658,48 @@ impl<S: io::Read + Write> Session<'_, S> {
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+
+    /// `launch-key KEY` (D691): one JSON line, `{"key":K,"block":ID|null,
+    /// "state":"running"|"exited"|null}`. A server that does not offer
+    /// launch keys fails: its listing carries none, which says nothing about
+    /// whether the key was used.
+    fn launch_key(&mut self, key: &str) -> Result<Exit, Failure> {
+        let (features, _) = self.hello(Features::INSPECT.union(Features::LAUNCH_KEY), None)?;
+        if !features.contains(Features::LAUNCH_KEY) {
+            return Err(Failure::Failed(
+                "launch-key: this server does not offer launch keys".into(),
+            ));
+        }
+        let entries = self.list(features, 1)?;
+        let block = entries.iter().find_map(|e| match e {
+            Entry::LaunchKey { block, key: k } if k == key => Some(*block),
+            _ => None,
+        });
+        let state = block.map(|id| {
+            let exited = entries
+                .iter()
+                .any(|e| matches!(e, Entry::Block { block, exited: true, .. } if *block == id));
+            if exited { "exited" } else { "running" }
+        });
+        let line = rusty_json::Value::Object(
+            [
+                ("key", rusty_json::Value::from(key)),
+                (
+                    "block",
+                    block.map_or(rusty_json::Value::Null, |b| b.uuid().to_string().into()),
+                ),
+                (
+                    "state",
+                    state.map_or(rusty_json::Value::Null, rusty_json::Value::from),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect(),
+        );
+        self.line(&line.to_json_string())?;
+        Ok(Exit::Ok)
     }
 
     /// `overview`: every block under the card its agent works on.
@@ -1809,7 +1927,8 @@ impl<S: io::Read + Write> Session<'_, S> {
             .union(Features::FOCUS)
             .union(Features::FLOATS)
             .union(Features::TAILSCALE_STATUS)
-            .union(Features::KEYMAP);
+            .union(Features::KEYMAP)
+            .union(Features::PLUGIN_EVENTS);
         let (features, start) = self.hello(wanted, after)?;
         if let Some((kind, _)) = needs.iter().find(|(_, need)| !features.contains(*need)) {
             return Err(Failure::Failed(format!(

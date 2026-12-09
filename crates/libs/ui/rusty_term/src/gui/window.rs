@@ -50,9 +50,6 @@ use super::floats::{self, Dir4, Grab};
 use super::font::{self, FontCache, GlyphSource};
 use super::keymap::{self, HeldKeys, KeyRouter, Routed};
 use super::layout::{Dir, Layout, Rect};
-use super::lel_feed;
-use super::lel_tab;
-use super::lel_ui::{Ask, LelUi};
 use super::motion;
 use super::overview::{self, Card, Tile};
 use super::overview_view::OverviewUi;
@@ -62,14 +59,16 @@ use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors, blend};
+use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors};
 use super::ribbon;
-use super::settings::{Field, Settings, SetupBaseline, Widget};
+use super::settings::{Field, Settings, SetupBaseline};
+use super::settings_view;
 use super::source::{
     Act, Downloaded, Explore, Explored, Feed, Float, FloatAt, Forwarded, Listed, PaneIo, Remote,
     Show, Source, Tree, Uploaded,
 };
 use super::strip::{self, Spot, StripState};
+use super::tab::{Badge, ExternalTab, Poster, TabKey};
 use super::{link_policy, link_trust};
 use crate::backend::BackendHandle;
 use crate::compact::Compactor;
@@ -94,33 +93,10 @@ const INIT_ROWS: u16 = 24;
 const RESIZE_BORDER: f64 = 6.0;
 /// Grid row where overlay (menu / settings) list rows begin (header sits above).
 const OVERLAY_ITEMS_TOP: usize = 2;
-/// Settings-page layout (cells): the category sidebar's width, the rows one
-/// setting card occupies (title+widget, description, spacing), and the rows
-/// reserved below the list (a blank spacer plus the key-hint footer).
-const SETTINGS_SIDEBAR_W: usize = 16;
-const SETTINGS_ROW_H: usize = 3;
-const SETTINGS_FOOTER_H: usize = 2;
-/// First content row of the settings page: one blank row of breathing space
-/// under the chrome bar, so the sidebar band and page title don't sit flush
-/// against the tab strip.
-const SETTINGS_TOP: usize = 1;
 /// Width of the command dock in cells (its divider column adds one more).
 const DOCK_CELLS: usize = 30;
 /// Narrowest pane area the dock may leave behind; below this it auto-hides.
 const DOCK_MIN_PANE: usize = 40;
-/// First grid row of the setting cards: the page title + its rule sit on
-/// the two rows above (the strip tab names the page, so no header row).
-const SETTINGS_CARDS_TOP: usize = SETTINGS_TOP + 2;
-/// Width of the clickable `/ search` affordance at the title row's right.
-const SETTINGS_SEARCH_W: usize = 14;
-/// First column of a setting card's text (right of the sidebar + separator).
-const SETTINGS_CARD_X: usize = SETTINGS_SIDEBAR_W + 3;
-/// Cells left free at the cards' right edge (the value widget ends here).
-const SETTINGS_RIGHT_PAD: usize = 3;
-/// Cap on the card column's width. On a wide window an uncapped card puts
-/// the value ~200 cells from its label — the eye loses the pairing — so the
-/// content column stays readable-width like a settings page, not a table.
-const SETTINGS_CARD_W_MAX: usize = 80;
 /// Two clicks on the drag strip within this window toggle maximize.
 const DOUBLE_CLICK_MS: u128 = 400;
 /// Default inner margin around the pane area (`[window] padding` overrides).
@@ -211,6 +187,8 @@ pub(crate) enum UserEvent {
     Empty,
     /// The source's session changed ([`Remote::session`]).
     Session(super::source::Session),
+    /// The other hosts the switcher lists changed ([`Remote::hosts`]).
+    Hosts(Vec<super::source::HostGroup>),
     /// What the source says of the shown blocks, for their headers
     /// ([`Remote::blocks`]).
     Blocks(Vec<(u64, super::source::BlockInfo)>),
@@ -242,6 +220,8 @@ pub(crate) enum UserEvent {
     Listed(u64, Listed),
     /// The archive listing the palette asked for (gui-design D112).
     Archived(u64, Listed),
+    /// The token the pair flow asked for, as ctl's lines, or why not (C57).
+    Paired(u64, Listed),
     /// A replay the palette asked for opened, or why not (D112).
     Replayed(u64, Result<(), String>),
     /// A port forward the source was asked for ([`Source::forward`]).
@@ -258,18 +238,18 @@ pub(crate) enum UserEvent {
     DownloadProgress(super::source::Notice),
     /// A host refused to re-run a pane's command (D101): why.
     RerunRefused(String),
-    /// The board's reply to a "let em loose" tab's ask: the window that
-    /// asked, the ask's number, and the reply ([`lel_feed::Board::run`]).
-    Lel(WindowId, u64, lel_feed::Reply),
+    /// What a hosted tab's worker thread posted ([`Poster::post`]): the
+    /// window that asked and the payload for [`ExternalTab::event`].
+    Tab(WindowId, Box<dyn std::any::Any + Send>),
 }
 
 /// A painted page and its window px.
 type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
 
-/// The "let em loose" body to show: not while a settings page or shell
+/// The hosted tab's body to show: not while a settings page or shell
 /// menu is up (`no_overlay` false), which take the window.
-fn lel_page(lel: &LelUi, no_overlay: bool) -> Page<'_> {
-    lel.painted().filter(|_| no_overlay)
+fn tab_page(tab: Option<&dyn ExternalTab>, no_overlay: bool) -> Page<'_> {
+    tab?.painted().filter(|_| no_overlay)
 }
 
 /// What an attached window draws besides its panes: the strip, the
@@ -314,10 +294,6 @@ struct Trail {
     since: Instant,
 }
 
-/// Text coverage of a disabled settings row: 45% (pack D26), standing in for
-/// opacity since a cell has no alpha.
-const DISABLED_ALPHA: u8 = 115;
-
 /// What a click on a given chrome-bar cell does.
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
@@ -332,10 +308,13 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
-    /// The client-local "let em loose" tab (gui-design D103).
-    Lel,
+    /// The hosted tab beside the session tabs (gui-design D103).
+    Hosted,
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
+    /// The hosted tab's inbox chip: selects the tab until the D53 popover
+    /// exists (gui-design D129).
+    Inbox,
     /// A control on an attached window's blocks: a zoom button, "Exit
     /// zoom" or a rail chip (gui-design D49).
     Block(blocks::Spot),
@@ -348,8 +327,9 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
-            Hit::Lel => Spot::Lel,
+            Hit::Hosted => Spot::Hosted,
             Hit::Detached => Spot::Detached,
+            Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
             Hit::Maximize => Spot::Maximize,
             Hit::Close => Spot::Close,
@@ -372,8 +352,9 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
-            Spot::Lel => Hit::Lel,
+            Spot::Hosted => Hit::Hosted,
             Spot::Detached => Hit::Detached,
+            Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
             Spot::Maximize => Hit::Maximize,
             Spot::Close => Hit::Close,
@@ -389,7 +370,7 @@ enum Overlay {
     /// The `▾` dropdown: a list of menu rows to choose from.
     Menu { items: Vec<MenuItem>, sel: usize },
     /// The settings page.
-    Settings(Settings),
+    Settings(Box<Settings>),
 }
 
 /// One row of the dropdown menu and the action choosing it triggers.
@@ -569,14 +550,15 @@ impl Tab {
 /// handed to `on_start` before the window opens. It opens no local shells.
 /// Setup opens on `--setup`, or on a first run.
 /// Blocks until the window closes or the source's window is gone.
-pub fn run_attached(
-    source: &dyn Source,
+pub fn run_attached<'a>(
+    source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     first: Tree,
     focus: u64,
     config: &Config,
     on_start: impl FnOnce(Remote),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    launch(source, config, |window, args| {
+    launch(source, tab, config, |window, args| {
         on_start(Remote(window.proxy.clone()));
         window.told = Some(focus);
         window.show_tree(Some(first));
@@ -591,6 +573,7 @@ pub fn run_attached(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -622,6 +605,7 @@ fn launch<'a>(
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
     let mut app = App {
         source,
+        tab,
         config: config.clone(),
         config_path,
         profile_override,
@@ -793,6 +777,14 @@ fn apply(
             }
             Vec::new()
         }
+        Feed::Image { id, w, h, pixels } => {
+            grid.lock().fill_image(id, w, h, pixels);
+            Vec::new()
+        }
+        Feed::ImageGone(id) => {
+            grid.lock().drop_stub(id);
+            Vec::new()
+        }
         // The reader loop tells the window instead.
         Feed::Take(_) | Feed::ClipboardRead { .. } | Feed::ForwardRefused { .. } => Vec::new(),
     }
@@ -837,6 +829,8 @@ struct WindowState<'a> {
     /// The window's popover: the session switcher (gui-design F4, D60) or
     /// the detached blocks (D61).
     popover: Popover,
+    /// Whether the source was told the switcher is open (C58).
+    switcher_told: bool,
     /// An attached window's open take-over confirm (gui-design F3, D64).
     confirm: Option<Confirm>,
     /// What the open actions menu's rows do, and the session they are for
@@ -860,8 +854,14 @@ struct WindowState<'a> {
     explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
-    /// The client-local "let em loose" tab (gui-design D103).
-    lel: LelUi,
+    /// The settings page's text, and its last painting for hit testing.
+    settings_font: super::text::UiText,
+    settings_page: Option<settings_view::Painted>,
+    /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
+    tab: Option<Box<dyn ExternalTab>>,
+    /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
+    /// window's read can change it, so a change repaints this one.
+    tab_badge: Option<Badge>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1426,6 +1426,8 @@ impl WindowState<'_> {
         let tokens = self.chrome_colors();
         let divider = tokens.line;
         if self.overlay.is_some() {
+            self.paint_settings_page(&tokens);
+            let page_y = self.chrome_h();
             let page = self.build_overlay_grid().frame_view();
             let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref())
             else {
@@ -1447,6 +1449,10 @@ impl WindowState<'_> {
             let strip = self.strip.painted();
             let scene = Scene {
                 strip: strip.map(|s| &s.pixmap),
+                page: self
+                    .settings_page
+                    .as_ref()
+                    .map(|p| (&p.pixmap, (0, page_y))),
                 ..Scene::default()
             };
             renderer.render(
@@ -1467,12 +1473,16 @@ impl WindowState<'_> {
         }
         let area = self.pane_area();
         let places = self.places(self.active);
+        for &(id, _) in &places {
+            self.service_images(id);
+        }
         self.repaint_body(&places);
         let scale = self.scale_factor as f32;
         let view = self.window.as_ref().map_or((f32::MAX, f32::MAX), |w| {
             let size = w.inner_size();
             (size.width as f32, size.height as f32)
         });
+        self.tell_switcher();
         let popover = &mut self.popover;
         popover.repaint(tokens, scale);
         if let Some(confirm) = &mut self.confirm {
@@ -1485,7 +1495,9 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
-        self.lel.repaint(tokens, scale, view);
+        if let Some(tab) = &mut self.tab {
+            tab.repaint(tokens, scale, view);
+        }
         let oy = self.grid_oy();
         // The command dock renders as one more (synthetic, unfocused) pane
         // right of the pane area. Built before the renderer is borrowed and
@@ -1518,7 +1530,10 @@ impl WindowState<'_> {
                 self.confirm.as_ref(),
                 &self.palette,
                 &self.overview,
-                (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
+                (
+                    &self.explorer,
+                    tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                ),
             );
             renderer.render(
                 &[],
@@ -1701,7 +1716,10 @@ impl WindowState<'_> {
             self.confirm.as_ref(),
             &self.palette,
             &self.overview,
-            (&self.explorer, lel_page(&self.lel, self.overlay.is_none())),
+            (
+                &self.explorer,
+                tab_page(self.tab.as_deref(), self.overlay.is_none()),
+            ),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
         let mut float_frames: Vec<(u64, PaneFrame)> = float_snaps
@@ -1916,7 +1934,8 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
-            lel_open: self.lel.is_open(),
+            tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
+            badge: self.tab.as_deref().and_then(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2133,7 +2152,7 @@ impl WindowState<'_> {
             return self.overlay_click(x, y);
         }
         // The "let em loose" page is the client's own: a click on it reaches no block.
-        if self.lel_owns_body() {
+        if self.tab_owns_body() {
             return;
         }
         if let Some(spot) = self.body_hit(x, y) {
@@ -2500,21 +2519,20 @@ impl WindowState<'_> {
         match hit {
             Hit::Window(key) => {
                 self.close_overlay();
-                self.lel.close();
+                self.tab_close();
                 self.source.select(key);
             }
             Hit::NewWindow => {
                 self.close_overlay();
-                self.lel.close();
+                self.tab_close();
                 self.source.new_window();
             }
-            Hit::Lel => {
+            Hit::Hosted | Hit::Inbox => {
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
                 self.end_terminal_modes();
-                let ask = self.lel.open();
-                self.lel_send(ask);
+                self.tab_open_page();
             }
             Hit::Session => {
                 self.close_overlay();
@@ -3164,7 +3182,7 @@ impl WindowState<'_> {
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
         // The "let em loose" page hides the panes: they hear nothing (D103).
-        if self.mods.shift_key() || self.lel_owns_body() {
+        if self.mods.shift_key() || self.tab_owns_body() {
             return false;
         }
         let Some(id) = id else { return false };
@@ -3604,6 +3622,12 @@ impl WindowState<'_> {
         for w in &warnings {
             eprintln!("rusty_term: {w}");
         }
+        // `theme = "auto"` parses to a flag only: resolve it against the
+        // system appearance and the new pairing, or a save would repaint with
+        // the built-in default.
+        if new.theme_auto {
+            new.theme = self.auto_theme_in(&new, None);
+        }
         for tab in &self.tabs {
             for p in &tab.panes {
                 let mut g = p.grid.lock();
@@ -3618,6 +3642,7 @@ impl WindowState<'_> {
         let status_changed =
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
+        self.apply_blur();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -3632,6 +3657,18 @@ impl WindowState<'_> {
             apply_chrome(window, &self.theme);
             window.request_redraw();
         }
+    }
+}
+
+/// The theme `theme = "auto"` picks for the system appearance: the pairing in
+/// `cfg`, defaulting to the built-in default (dark) and Solarized Light.
+fn paired_theme(cfg: &Config, dark: bool) -> Theme {
+    if dark {
+        cfg.theme_dark.unwrap_or_default()
+    } else {
+        cfg.theme_light
+            .or_else(|| crate::config::preset("solarized-light"))
+            .unwrap_or_default()
     }
 }
 
@@ -3669,8 +3706,9 @@ impl WindowState<'_> {
             self.config_font_size(),
             &self.shells,
             opacity_supported,
-        );
-        self.overlay = Some(Overlay::Settings(s));
+        )
+        .with_blur_supported(blur_supported());
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -3690,8 +3728,9 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         )
+        .with_blur_supported(blur_supported())
         .into_setup(&self.config, self.theme);
-        self.overlay = Some(Overlay::Settings(s));
+        self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -3928,6 +3967,7 @@ impl WindowState<'_> {
     /// an edit in progress commits it (blur), like any form.
     fn overlay_move(&mut self, forward: bool) {
         let mut committed = None;
+        let visible = self.settings_visible_rows();
         match &mut self.overlay {
             Some(Overlay::Menu { items, sel }) => {
                 let n = items.len();
@@ -3942,7 +3982,6 @@ impl WindowState<'_> {
             Some(Overlay::Settings(s)) => {
                 committed = s.commit_edit();
                 s.move_sel(forward);
-                let visible = settings_visible(self.rows as usize);
                 s.ensure_visible(visible);
             }
             None => {}
@@ -4019,6 +4058,91 @@ impl WindowState<'_> {
         }
     }
 
+    /// How many setting cards fit under the page title in this window.
+    fn settings_visible_rows(&self) -> usize {
+        let h = self
+            .window
+            .as_ref()
+            .map_or(0, |w| w.inner_size().height as usize);
+        settings_view::visible_rows(
+            h.saturating_sub(self.chrome_h()) as f32,
+            self.scale_factor as f32,
+        )
+    }
+
+    /// Paint the settings page into `settings_page` when it is the open
+    /// overlay (the cell grid under it stays blank), else drop the last one.
+    fn paint_settings_page(&mut self, tokens: &Chrome) {
+        let (Some(Overlay::Settings(s)), Some(window)) =
+            (self.overlay.as_ref(), self.window.as_ref())
+        else {
+            self.settings_page = None;
+            return;
+        };
+        let size = window.inner_size();
+        let (w, h) = (
+            size.width as usize,
+            (size.height as usize).saturating_sub(self.chrome_h()),
+        );
+        self.settings_page = Some(settings_view::paint(
+            s,
+            (tokens, self.scale_factor as f32),
+            (&mut self.settings_font, &mut self.ui_font),
+            (w, h),
+        ));
+    }
+
+    /// What the settings page has under window pixel `(x, y)`.
+    fn settings_under(&self, x: f64, y: f64) -> Option<settings_view::Hit> {
+        let top = self.chrome_h() as f64;
+        self.settings_page.as_ref()?.hit(x as f32, (y - top) as f32)
+    }
+
+    /// A click on the settings page: it blurs an in-progress edit first
+    /// (committing it, like any form), then switches category, opens the
+    /// search, selects a card or changes its value.
+    fn settings_click(&mut self, x: f64, y: f64) {
+        use settings_view::Hit;
+        let hit = self.settings_under(x, y);
+        let mut apply: Vec<Field> = Vec::new();
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            apply.extend(s.commit_edit());
+            match hit {
+                Some(Hit::Category(i)) => s.set_category(i),
+                Some(Hit::Search) => s.start_filter(),
+                Some(Hit::Row(i)) => s.select(i),
+                Some(Hit::Widget { row, back }) => {
+                    s.select(row);
+                    apply.extend(s.change(!back));
+                }
+                None => {}
+            }
+        }
+        for field in apply {
+            self.apply_setting(field);
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Highlight the card under the pointer.
+    fn settings_hover(&mut self, x: f64, y: f64) {
+        use settings_view::Hit;
+        let hovered = match self.settings_under(x, y) {
+            Some(Hit::Row(i) | Hit::Widget { row: i, .. }) => Some(i),
+            _ => None,
+        };
+        if let Some(Overlay::Settings(s)) = &mut self.overlay
+            && hovered != s.hover
+        {
+            s.hover = hovered;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     /// The overlay-grid cell under window pixel `(x, y)`, `None` above the
     /// chrome bar. Mirrors the overlay's own layout: the bar sits flush on
     /// top, the grid below it inset by `pad`.
@@ -4035,10 +4159,13 @@ impl WindowState<'_> {
     /// row under the pointer (activating it for a menu); on the settings page
     /// also switch sidebar categories and cycle a clicked value widget.
     fn overlay_click(&mut self, x: f64, y: f64) {
-        let Some((col, grid_row)) = self.overlay_cell(x, y) else {
+        if matches!(self.overlay, Some(Overlay::Settings(_))) {
+            self.settings_click(x, y);
+            return;
+        }
+        let Some((_, grid_row)) = self.overlay_cell(x, y) else {
             return;
         };
-        let mut apply: Vec<Field> = Vec::new();
         let mut activate = false;
         match &mut self.overlay {
             Some(Overlay::Menu { items, sel }) => {
@@ -4049,43 +4176,7 @@ impl WindowState<'_> {
                     activate = true;
                 }
             }
-            Some(Overlay::Settings(s)) => {
-                // A click anywhere blurs an in-progress number edit,
-                // committing it first (like any form).
-                apply.extend(s.commit_edit());
-                let grid_rows = self.rows as usize;
-                let grid_cols = self.cols as usize;
-                let sections = s.sections().len();
-                match settings_hit(
-                    col,
-                    grid_row,
-                    grid_cols,
-                    grid_rows,
-                    s.scroll,
-                    s.len(),
-                    sections,
-                ) {
-                    SettingsHit::Category(i) => s.set_category(i),
-                    SettingsHit::Search => s.start_filter(),
-                    SettingsHit::Row(i) => {
-                        s.select(i);
-                        // Inside the value widget: the left arrow cell cycles
-                        // back, anywhere else forward (toggles just flip).
-                        let row = &s.rows()[i];
-                        let wtext = widget_text(&row.widget, true);
-                        let value_end = settings_value_end(grid_cols);
-                        let wcol = value_end.saturating_sub(wtext.chars().count());
-                        if col >= wcol && col < value_end {
-                            apply.extend(s.change(col != wcol));
-                        }
-                    }
-                    SettingsHit::None => {}
-                }
-            }
-            None => {}
-        }
-        for field in apply {
-            self.apply_setting(field);
+            Some(Overlay::Settings(_)) | None => {}
         }
         if activate {
             self.overlay_activate();
@@ -4104,7 +4195,9 @@ impl WindowState<'_> {
         let Some(Overlay::Settings(s)) = self.overlay.as_ref() else {
             return;
         };
-        let theme = crate::config::preset(s.theme_name());
+        let auto = s.auto_theme();
+        let theme = s.theme_value();
+        let (dark, light) = (s.theme_dark_value(), s.theme_light_value());
         let font_size = s.font_size();
         let cursor = s.cursor();
         let blink = s.blink();
@@ -4125,12 +4218,32 @@ impl WindowState<'_> {
         let focus_follows_mouse = s.focus_follows_mouse();
         let dim_inactive = s.dim_inactive();
         let opacity = s.opacity();
+        let blur = s.blur();
+        let (font_weight, line_height, letter_spacing) =
+            (s.font_weight(), s.line_height(), s.letter_spacing());
         let launch_mode = s.launch_mode_value();
         let cols = s.cols_value();
         let rows = s.rows_value();
         match field {
             Field::Theme => {
-                if let Some(t) = theme {
+                self.config.theme_auto = auto;
+                let next = if auto {
+                    Some(self.auto_theme(None))
+                } else {
+                    theme
+                };
+                if let Some(t) = next {
+                    self.apply_theme_live(t);
+                }
+            }
+            Field::ThemeDark | Field::ThemeLight => {
+                if field == Field::ThemeDark {
+                    self.config.theme_dark = dark;
+                } else {
+                    self.config.theme_light = light;
+                }
+                if self.config.theme_auto {
+                    let t = self.auto_theme(None);
                     self.apply_theme_live(t);
                 }
             }
@@ -4139,6 +4252,23 @@ impl WindowState<'_> {
                 if self.rebuild_fonts(px, self.config.ligatures.unwrap_or(true)) {
                     self.base_px = px;
                     self.config.font_size = Some(font_size);
+                }
+            }
+            Field::FontWeight | Field::LineHeight | Field::LetterSpacing => {
+                // The glyph cache is built from the config, so set only the
+                // touched value first; a refused rebuild restores the config
+                // and the page (untouched rows keep their exact values).
+                let old = self.config.clone();
+                match field {
+                    Field::FontWeight => self.config.font_weight = Some(font_weight),
+                    Field::LineHeight => self.config.line_height = Some(line_height),
+                    _ => self.config.letter_spacing = Some(letter_spacing),
+                }
+                if !self.rebuild_font_at(self.font_px, self.config.ligatures.unwrap_or(true)) {
+                    self.config = old;
+                    if let Some(Overlay::Settings(s)) = self.overlay.as_mut() {
+                        s.revert_font_row(field, &self.config);
+                    }
                 }
             }
             Field::Ligatures => {
@@ -4206,6 +4336,10 @@ impl WindowState<'_> {
                 self.config.opacity = Some(opacity);
                 self.apply_opacity();
             }
+            Field::Blur => {
+                self.config.blur = Some(blur);
+                self.apply_blur();
+            }
             // Launch-time only: persisted on close, applied by the next launch.
             Field::LaunchMode => self.config.launch_mode = launch_mode,
             Field::Cols => self.config.cols = Some(cols),
@@ -4259,18 +4393,17 @@ impl WindowState<'_> {
     /// unknown). Presets come from `theme_dark` / `theme_light`, defaulting
     /// to the built-in default (dark) and Solarized Light.
     fn auto_theme(&self, hint: Option<winit::window::Theme>) -> Theme {
+        self.auto_theme_in(&self.config, hint)
+    }
+
+    /// [`Self::auto_theme`] with the pairing taken from `cfg` (a config about
+    /// to replace the live one, on reload).
+    fn auto_theme_in(&self, cfg: &Config, hint: Option<winit::window::Theme>) -> Theme {
         let dark = !matches!(
             hint.or_else(|| self.window.as_ref().and_then(|w| w.theme())),
             Some(winit::window::Theme::Light)
         );
-        if dark {
-            self.config.theme_dark.unwrap_or_default()
-        } else {
-            self.config
-                .theme_light
-                .or_else(|| crate::config::preset("solarized-light"))
-                .unwrap_or_default()
-        }
+        paired_theme(cfg, dark)
     }
 
     /// Push the configured window opacity (`[window] opacity` / `--opacity`)
@@ -4281,6 +4414,14 @@ impl WindowState<'_> {
         let opacity = self.config.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         if let Some(r) = &mut self.renderer {
             r.set_opacity(opacity);
+        }
+    }
+
+    /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
+    /// the windowing system can't (winit: macOS and KDE Wayland only).
+    fn apply_blur(&self) {
+        if let Some(w) = &self.window {
+            w.set_blur(self.config.blur.unwrap_or(false));
         }
     }
 
@@ -4447,333 +4588,8 @@ impl WindowState<'_> {
                     bg,
                 );
             }
-            Some(Overlay::Settings(s)) => {
-                // No header row: the strip's own "Settings" tab names the
-                // page, so the content starts at the top and the save state
-                // lives in the footer.
-                let footer_top = rows.saturating_sub(SETTINGS_FOOTER_H);
-                // Hover and selection both raise the row (D38); only the
-                // selection carries the accent bar, so the two never read as
-                // the same state when both are on screen.
-                let sel_bg = tokens.raised;
-                let hover_bg = tokens.raised;
-                // Selected-card description: full text on the raised band.
-                let mid = fg;
-                let accent = tokens.accent;
-
-                // Category sidebar: active gets an accent bar + tint (flush
-                // to the `│` rule separating it from the cards), the rest
-                // render dim; a category holding modified settings carries an
-                // accent dot. While a search is on, results span categories,
-                // so no sidebar entry is "the" active one.
-                let filtering = s.filter.is_some();
-                let setup = s.is_setup();
-                for (i, (label, _)) in s.sections().iter().enumerate() {
-                    let r = SETTINGS_TOP + i * 2;
-                    if r >= footer_top {
-                        break;
-                    }
-                    let active = i == s.cat && !filtering;
-                    let (cfg, cbg) = if active {
-                        fill_row(&mut g, r, 0, SETTINGS_SIDEBAR_W + 1, fg, sel_bg);
-                        write_row(&mut g, r, 0, "\u{258C}", accent, sel_bg);
-                        (fg, sel_bg)
-                    } else {
-                        (dim, bg)
-                    };
-                    // Setup numbers its steps, so the order reads as a path.
-                    let label = if setup {
-                        format!("{}  {label}", i + 1)
-                    } else {
-                        label.to_string()
-                    };
-                    write_row(&mut g, r, 2, &label, cfg, cbg);
-                    if s.section_modified(i) {
-                        let dcol = 2 + label.chars().count() + 1;
-                        write_row(&mut g, r, dcol, "\u{2022}", accent, cbg);
-                    }
-                }
-                for r in SETTINGS_TOP..footer_top {
-                    write_row(&mut g, r, SETTINGS_SIDEBAR_W + 1, "\u{2502}", dim, bg);
-                }
-                // The sidebar's idle bottom answers "what file does Esc save
-                // into, and which build is this" without opening the docs.
-                if footer_top >= 2 {
-                    if let Some(name) = self
-                        .config_path
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .and_then(|n| n.to_str())
-                    {
-                        let shown: String = name.chars().take(SETTINGS_SIDEBAR_W - 2).collect();
-                        write_row(&mut g, footer_top - 2, 2, &shown, dim, bg);
-                    }
-                    write_row(
-                        &mut g,
-                        footer_top - 1,
-                        2,
-                        concat!("v", env!("CARGO_PKG_VERSION")),
-                        dim,
-                        bg,
-                    );
-                }
-
-                // Title row: the active category's name — or the search
-                // result count — left, and the search affordance right (the
-                // live query while one is active, a dim `/ search` invite
-                // otherwise). The rule underneath anchors the column width.
-                let value_end = settings_value_end(cols);
-                let title = if filtering {
-                    match s.len() {
-                        0 => "No settings match".to_string(),
-                        1 => "1 result".to_string(),
-                        n => format!("{n} results"),
-                    }
-                } else if setup {
-                    format!(
-                        "Set up rusty_term: step {} of {}",
-                        s.cat + 1,
-                        s.sections().len()
-                    )
-                } else {
-                    s.sections()[s.cat].0.to_string()
-                };
-                write_row(&mut g, SETTINGS_TOP, SETTINGS_CARD_X, &title, fg, bg);
-                match &s.filter {
-                    _ if setup => {} // no search in setup
-                    Some(q) => {
-                        let qcol = value_end.saturating_sub(q.chars().count() + 2);
-                        write_row(&mut g, SETTINGS_TOP, qcol, &format!("/{q}"), fg, bg);
-                        write_row(
-                            &mut g,
-                            SETTINGS_TOP,
-                            value_end.saturating_sub(1),
-                            "_",
-                            dim,
-                            bg,
-                        );
-                    }
-                    None => {
-                        let t = "/ search";
-                        write_row(
-                            &mut g,
-                            SETTINGS_TOP,
-                            value_end.saturating_sub(t.len()),
-                            t,
-                            dim,
-                            bg,
-                        );
-                    }
-                }
-                let rule_w = value_end.saturating_sub(SETTINGS_CARD_X);
-                write_row(
-                    &mut g,
-                    SETTINGS_TOP + 1,
-                    SETTINGS_CARD_X,
-                    &"\u{2500}".repeat(rule_w),
-                    dim,
-                    bg,
-                );
-
-                // Setting cards: title + right-aligned value widget, then a
-                // dim one-line description. Highlight bands stop at the card
-                // column's edge, not the window's. The scroll clamp guards a
-                // scroll left past the end by a resize.
-                let visible = settings_visible(rows);
-                let list = s.rows();
-                let scroll = s.scroll.min(list.len().saturating_sub(1));
-                for (vi, row) in list.iter().enumerate().skip(scroll).take(visible) {
-                    let top = SETTINGS_CARDS_TOP + (vi - scroll) * SETTINGS_ROW_H;
-                    let selected = vi == s.sel;
-                    // A disabled row takes no hover (D26).
-                    let hovered = s.hover == Some(vi) && !row.disabled;
-                    let rbg = if selected {
-                        sel_bg
-                    } else if hovered {
-                        hover_bg
-                    } else {
-                        bg
-                    };
-                    if rbg != bg {
-                        fill_row(&mut g, top, SETTINGS_SIDEBAR_W + 2, value_end + 1, fg, rbg);
-                        fill_row(
-                            &mut g,
-                            top + 1,
-                            SETTINGS_SIDEBAR_W + 2,
-                            value_end + 1,
-                            fg,
-                            rbg,
-                        );
-                    }
-                    if selected {
-                        write_row(&mut g, top, SETTINGS_SIDEBAR_W + 2, "\u{258C}", accent, rbg);
-                    }
-                    // Disabled = 45% opacity (D26, D43), blended since a cell
-                    // has no alpha; exempt from the contrast floor.
-                    let disabled_fg = blend(rbg, fg, DISABLED_ALPHA);
-                    let label_fg = if row.disabled { disabled_fg } else { fg };
-                    write_row(&mut g, top, SETTINGS_CARD_X, row.label, label_fg, rbg);
-                    // An accent dot marks a value changed from its default —
-                    // the same gate that decides what lands in the config
-                    // file, so customizations are visible at a glance.
-                    let mut after = SETTINGS_CARD_X + row.label.chars().count();
-                    if row.modified {
-                        write_row(&mut g, top, after + 1, "\u{2022}", accent, rbg);
-                        after += 2;
-                    }
-                    // Search results span categories; tag each row with its
-                    // home so "Scrollback" isn't ambiguous out of context.
-                    if let Some(cat) = row.category {
-                        write_row(&mut g, top, after + 2, &format!("\u{B7} {cat}"), dim, rbg);
-                    }
-                    let desc_fg = if selected { mid } else { dim };
-                    write_row(
-                        &mut g,
-                        top + 1,
-                        SETTINGS_CARD_X,
-                        row.description,
-                        desc_fg,
-                        rbg,
-                    );
-                    // The theme row previews its palette: the 16 ANSI colors
-                    // as swatches on the description row, so cycling themes
-                    // is a visual choice rather than a name lottery. Skipped
-                    // when a narrow column would run them into the
-                    // description text — a broken overlap is worse than no
-                    // preview.
-                    let swatch0 = value_end.saturating_sub(16);
-                    if row.field == Field::Theme
-                        && swatch0 >= SETTINGS_CARD_X + row.description.chars().count() + 2
-                        && let Some(t) = crate::config::preset(s.theme_name())
-                    {
-                        for (k, color) in t.palette16.iter().enumerate() {
-                            let mut cell = Cell::blank();
-                            cell.ch = '\u{2588}';
-                            cell.fg = *color;
-                            cell.bg = rbg;
-                            g.set_cell(swatch0 + k, top + 1, cell);
-                        }
-                    }
-                    // An in-progress edit shows the typed buffer + a cursor
-                    // cell in place of the value.
-                    let editing_this = selected && s.editing.is_some();
-                    // Hover gets the `< >` affordance too — but never on a
-                    // disabled row, which renders inert.
-                    let active = (selected || hovered) && !row.disabled && !editing_this;
-                    let wtext = match (&s.editing, editing_this) {
-                        (Some(buf), true) => format!("{buf}_"),
-                        _ => widget_text(&row.widget, active),
-                    };
-                    let wlen = wtext.chars().count();
-                    let wcol = value_end.saturating_sub(wlen);
-                    let wfg = if row.disabled {
-                        disabled_fg
-                    } else {
-                        match row.widget {
-                            Widget::Toggle(false) if !editing_this => dim,
-                            _ => fg,
-                        }
-                    };
-                    write_row(&mut g, top, wcol, &wtext, wfg, rbg);
-                    if active && matches!(row.widget, Widget::Choice(_) | Widget::Number(_)) {
-                        // The cycle arrows read as controls, not value text.
-                        write_row(&mut g, top, wcol, "<", dim, rbg);
-                        write_row(&mut g, top, value_end.saturating_sub(1), ">", dim, rbg);
-                    }
-                    // "next launch" tag: scannable, out of the description.
-                    if row.next_launch && !editing_this {
-                        let tag = "next launch";
-                        let tcol = wcol.saturating_sub(tag.len() + 2);
-                        write_row(&mut g, top, tcol, tag, dim, rbg);
-                    }
-                }
-                // Proportional scrollbar when the list continues past the
-                // window: position and extent at a glance, not just "more".
-                if list.len() > visible && visible > 0 {
-                    let track_top = SETTINGS_CARDS_TOP;
-                    let track_h = (visible * SETTINGS_ROW_H).saturating_sub(1).max(1);
-                    let thumb_h = (track_h * visible / list.len()).max(1);
-                    let denom = (list.len() - visible).max(1);
-                    let thumb_top = track_top + (track_h - thumb_h) * scroll / denom;
-                    for r in track_top..track_top + track_h {
-                        let (ch, color) = if (thumb_top..thumb_top + thumb_h).contains(&r) {
-                            ('\u{2590}', dim) // ▐ thumb
-                        } else {
-                            ('\u{2502}', tokens.line) // │ track
-                        };
-                        let mut cell = Cell::blank();
-                        cell.ch = ch;
-                        cell.fg = color;
-                        cell.bg = bg;
-                        g.set_cell(value_end + 2, r, cell);
-                    }
-                }
-                // Footer: keycap-styled contextual hints (keys bright, verbs
-                // dim, so the eye can find the key it needs) with the save
-                // state at the right — live changes persist on close, so
-                // "modified" is a promise, not a warning.
-                let hints: &[(&str, &str)] = if s.editing.is_some() {
-                    &[("Enter", "apply"), ("Esc", "keep old value")]
-                } else if setup && s.on_last_step() {
-                    // Most-needed first: a narrow window drops the tail.
-                    &[
-                        ("Enter", "finish"),
-                        ("t", "test alert"),
-                        ("Esc", "skip setup"),
-                        ("Left/Right", "change"),
-                    ]
-                } else if setup {
-                    &[
-                        ("Enter", "next step"),
-                        ("Esc", "skip setup"),
-                        ("Left/Right", "change"),
-                        ("Shift+Tab", "back"),
-                    ]
-                } else if filtering {
-                    &[
-                        ("type", "to refine"),
-                        ("Up/Down", "result"),
-                        ("Esc", "back"),
-                    ]
-                } else {
-                    &[
-                        ("Tab", "category"),
-                        ("Up/Down", "row"),
-                        ("Left/Right", "change"),
-                        ("/", "search"),
-                        ("Enter", "edit"),
-                        ("Esc", "close & save"),
-                    ]
-                };
-                let status = if setup {
-                    "saves when you finish"
-                } else if s.dirty() {
-                    "modified - saves on close"
-                } else {
-                    "saved"
-                };
-                let hrow = rows.saturating_sub(1);
-                let limit = cols.saturating_sub(status.chars().count() + 4);
-                let mut hcol = 2;
-                for (key, verb) in hints {
-                    if hcol + key.chars().count() + verb.chars().count() + 4 > limit {
-                        break; // drop trailing hints rather than clip mid-word
-                    }
-                    write_row(&mut g, hrow, hcol, key, fg, bg);
-                    hcol += key.chars().count() + 1;
-                    write_row(&mut g, hrow, hcol, verb, dim, bg);
-                    hcol += verb.chars().count() + 3;
-                }
-                let scol = cols.saturating_sub(status.chars().count() + 2);
-                write_row(
-                    &mut g,
-                    hrow,
-                    scol,
-                    status,
-                    if s.dirty() && !setup { fg } else { dim },
-                    bg,
-                );
-            }
+            // The settings page is pixels (`settings_view`), not cells.
+            Some(Overlay::Settings(_)) => {}
             None => {}
         }
         g
@@ -4797,93 +4613,6 @@ fn menu_items() -> Vec<MenuItem> {
 /// Whether setup is on its notifications step (where `t` sends a test).
 fn on_notify_step(s: &Settings) -> bool {
     s.is_setup() && s.sections()[s.cat].1.contains(&Field::CommandNotify)
-}
-
-/// How many setting cards fit in a `grid_rows`-tall overlay grid.
-fn settings_visible(grid_rows: usize) -> usize {
-    grid_rows.saturating_sub(SETTINGS_CARDS_TOP + SETTINGS_FOOTER_H) / SETTINGS_ROW_H
-}
-
-/// The column a card's value widget ends at (exclusive): the window's right
-/// pad, or the card-width cap on a wide window — whichever is nearer.
-fn settings_value_end(cols: usize) -> usize {
-    (cols.saturating_sub(SETTINGS_RIGHT_PAD)).min(SETTINGS_SIDEBAR_W + 2 + SETTINGS_CARD_W_MAX)
-}
-
-/// What a settings-page cell `(col, row)` lands on, for clicks and hover.
-/// `scroll`/`len` describe the active category's list; `Row` carries the
-/// *list* index (scroll already added). `cols` sizes the search affordance's
-/// zone at the title row's right edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SettingsHit {
-    Category(usize),
-    Row(usize),
-    /// The `/ search` affordance on the title row.
-    Search,
-    None,
-}
-
-fn settings_hit(
-    col: usize,
-    row: usize,
-    cols: usize,
-    grid_rows: usize,
-    scroll: usize,
-    len: usize,
-    sections: usize,
-) -> SettingsHit {
-    let footer = grid_rows.saturating_sub(SETTINGS_FOOTER_H);
-    if row < SETTINGS_TOP || row >= footer {
-        return SettingsHit::None;
-    }
-    if col < SETTINGS_SIDEBAR_W {
-        // Sidebar entries sit on every other row, and the whole strip is
-        // clickable: the gap row belongs to the entry above it.
-        let i = (row - SETTINGS_TOP) / 2;
-        if i < sections {
-            return SettingsHit::Category(i);
-        }
-        return SettingsHit::None;
-    }
-    // Title row: its right end is the search affordance.
-    let value_end = settings_value_end(cols);
-    if row == SETTINGS_TOP {
-        if col >= value_end.saturating_sub(SETTINGS_SEARCH_W) && col < value_end {
-            return SettingsHit::Search;
-        }
-        return SettingsHit::None;
-    }
-    // Card area (below the page title + rule): a card's title and
-    // description rows both count; the spacing row between cards is dead.
-    let Some(r) = row.checked_sub(SETTINGS_CARDS_TOP) else {
-        return SettingsHit::None;
-    };
-    let card = r / SETTINGS_ROW_H;
-    if r % SETTINGS_ROW_H < 2 && card < settings_visible(grid_rows) {
-        let i = scroll + card;
-        if i < len {
-            return SettingsHit::Row(i);
-        }
-    }
-    SettingsHit::None
-}
-
-/// A value widget's cell text. Toggles render a block-glyph switch (boxdraw
-/// synthesizes U+2588/2591, so no font dependency); a selected *or hovered*
-/// choice/number grows `< value >` cycle arrows — hover gets the affordance
-/// too, so values don't read as static text until clicked.
-fn widget_text(w: &Widget, active: bool) -> String {
-    match w {
-        Widget::Toggle(true) => "[\u{2588}\u{2588}] on".to_string(),
-        Widget::Toggle(false) => "[\u{2591}\u{2591}] off".to_string(),
-        Widget::Choice(v) | Widget::Number(v) => {
-            if active {
-                format!("< {v} >")
-            } else {
-                v.clone()
-            }
-        }
-    }
 }
 
 /// Write ASCII `text` into grid `row` from `col` (width-1 cells) in the given
@@ -5130,13 +4859,29 @@ impl WindowState<'_> {
         let compact = self.tick_compact(now);
         let paced = self.tick_paced(now);
         let record = self.tick_record(now);
+        let tab = self.tick_tab(now);
         cursor
             .into_iter()
             .chain(sync)
             .chain(compact)
             .chain(paced)
             .chain(record)
+            .chain(tab)
             .min()
+    }
+
+    /// The hosted tab's timers (the chip's read every 60 s), and a repaint
+    /// when its chip changed, wherever the read ran.
+    fn tick_tab(&mut self, now: Instant) -> Option<Instant> {
+        let poster = self.poster()?;
+        let tab = self.tab.as_mut()?;
+        let next = tab.tick(now, &poster);
+        let badge = tab.badge();
+        if badge != self.tab_badge {
+            self.tab_badge = badge;
+            self.redraw_window();
+        }
+        next
     }
 
     /// Paint output held back by the [`Pacer`] once its frame is due; return
@@ -5333,6 +5078,7 @@ impl WindowState<'_> {
             }
         }
         self.apply_opacity();
+        self.apply_blur();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -5347,6 +5093,7 @@ impl WindowState<'_> {
             self.proxy.clone(),
         );
         self.access = Some(super::access::AccessState::new(adapter));
+        self.tab_start();
         window.set_visible(true);
         window.request_redraw();
         true
@@ -5561,6 +5308,27 @@ impl WindowState<'_> {
     }
 
     /// Show the source's `session` on the top strip.
+    /// Tell the source when the switcher opens or closes (C58), once per
+    /// change; it runs on each paint, which every change asks for.
+    fn tell_switcher(&mut self) {
+        let open = self.popover.kind() == Some(Kind::Switcher);
+        if open != self.switcher_told {
+            self.switcher_told = open;
+            self.source.switcher(open);
+        }
+    }
+
+    /// The other hosts' state changed (C58): the strip's session with
+    /// them, and the open switcher's rows.
+    fn show_hosts(&mut self, hosts: Vec<super::source::HostGroup>) {
+        let mut session = self.strip.session().clone();
+        if session.hosts == hosts {
+            return;
+        }
+        session.hosts = hosts;
+        self.show_session(session);
+    }
+
     fn show_session(&mut self, session: super::source::Session) {
         self.body.set_session(session.local, &session.host);
         self.refresh_popover(&session);
@@ -6163,7 +5931,7 @@ impl WindowState<'_> {
             || self.mouse_button_down.is_some()
             || self.drag.is_live()
             || self.overlay.is_some()
-            || self.lel.is_open()
+            || self.tab_open()
             || self.popover_open()
             || self.armed
             || self.searching.is_some()
@@ -6374,7 +6142,7 @@ impl WindowState<'_> {
             || self.confirm.is_some()
             || self.explorer.owns_keys()
             || self.overview.is_open()
-            || self.lel.is_open()
+            || self.tab_open()
         {
             self.reset_keys();
             return false;
@@ -6646,11 +6414,12 @@ impl WindowState<'_> {
             s.can_show &= !offline;
             Row::Session(s)
         });
+        let others = popover::groups(&session.hosts, offline);
         let items = self
             .switcher_items()
             .into_iter()
             .map(|i| Row::Item(i.label));
-        sessions.chain(items).collect()
+        sessions.chain(others).chain(items).collect()
     }
 
     /// The detached popover's rows: each detached block's name, lead
@@ -6745,6 +6514,8 @@ impl WindowState<'_> {
         let current = matches!(picked, Pick::Session(key) if popover.is_current(key));
         popover.close();
         match picked {
+            Pick::Remote(host, key) => self.source.switch_on(host, key),
+            Pick::Retry(host) => self.source.retry_host(host),
             Pick::Session(_) if current => {}
             Pick::Session(key) => {
                 self.source.switch(key);
@@ -6829,7 +6600,15 @@ impl WindowState<'_> {
     fn confirm_answer(&mut self, answer: Answer) {
         match answer {
             Answer::Stay => {}
-            Answer::Cancel => self.confirm = None,
+            Answer::Cancel => {
+                if self
+                    .confirm
+                    .take()
+                    .is_some_and(|c| c.subject == Subject::Hosted)
+                {
+                    self.tab_send(TabKey::Pick(0));
+                }
+            }
             Answer::Pick(n) => {
                 if let Some(c) = self.confirm.take() {
                     self.confirm_pick(c.subject, n);
@@ -6843,6 +6622,7 @@ impl WindowState<'_> {
 
     fn confirm_pick(&mut self, subject: Subject, n: usize) {
         match subject {
+            Subject::Hosted => self.tab_send(TabKey::Pick(n)),
             Subject::Block(key) => self.source.act(Act::TakeOver(key)),
             Subject::Forward(key, target) => {
                 self.trust_forward(key, target.port);
@@ -6900,54 +6680,124 @@ impl WindowState<'_> {
         }
     }
 
-    /// Whether the "let em loose" page is what the window shows: open and
-    /// not under a settings page or shell menu.
-    fn lel_owns_body(&self) -> bool {
-        self.lel.is_open() && self.overlay.is_none()
+    /// Whether the hosted tab's page is shown at all.
+    fn tab_open(&self) -> bool {
+        self.tab.as_ref().is_some_and(|t| t.is_open())
     }
 
-    /// A key while the "let em loose" tab is open: arrows move the inbox
-    /// selection; the rest is dropped (D105).
-    fn lel_key(&mut self, key: &Key) {
-        use winit::keyboard::NamedKey;
-        let mapped = match key {
-            Key::Named(NamedKey::ArrowUp) => lel_tab::Key::Up,
-            Key::Named(NamedKey::ArrowDown) => lel_tab::Key::Down,
-            _ => return,
-        };
-        let Some(ask) = self.lel.key(mapped) else {
+    /// Whether the hosted tab's page is what the window shows: open and
+    /// not under a settings page or shell menu.
+    fn tab_owns_body(&self) -> bool {
+        self.tab_open() && self.overlay.is_none()
+    }
+
+    fn tab_close(&mut self) {
+        if let Some(tab) = &mut self.tab {
+            tab.close();
+        }
+    }
+
+    /// Where the hosted tab's worker threads post to.
+    fn poster(&self) -> Option<Poster> {
+        Some(Poster::new(self.proxy.clone(), self.window_id()?))
+    }
+
+    /// The window is up: the hosted tab starts what its chip needs, so
+    /// every window shows it from startup (gui-design D53, D129).
+    fn tab_start(&mut self) {
+        let Some(poster) = self.poster() else {
             return;
         };
-        self.lel_send(ask);
+        if let Some(tab) = &mut self.tab {
+            tab.start(&poster);
+        }
+    }
+
+    /// Show the hosted tab's page.
+    fn tab_open_page(&mut self) {
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.open(&poster);
+        }
+    }
+
+    /// A key while the hosted tab is open: arrows move its selection and A
+    /// approves (D58); the rest is dropped ("let em loose", D105).
+    fn tab_key(&mut self, key: &Key) {
+        use winit::keyboard::NamedKey;
+        let mapped = match key {
+            Key::Named(NamedKey::ArrowUp) => TabKey::Up,
+            Key::Named(NamedKey::ArrowDown) => TabKey::Down,
+            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
+            Key::Character(c)
+                if c.eq_ignore_ascii_case("a")
+                    && !(self.mods.control_key()
+                        || self.mods.alt_key()
+                        || self.mods.super_key()) =>
+            {
+                TabKey::Approve
+            }
+            _ => return,
+        };
+        self.tab_send(mapped);
+    }
+
+    /// Give the tab `key`, then show or drop its confirm.
+    fn tab_send(&mut self, key: TabKey) {
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.key(key, &poster);
+        }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
-    /// Run the tab's board call on a worker thread; the reply comes back as
-    /// [`UserEvent::Lel`]. With no board set, the reply is that, at once.
-    fn lel_send(&mut self, ask: Option<Ask>) {
-        let Some(Ask { seq, call }) = ask else {
-            return;
-        };
-        let (Some(board), Some(id)) =
-            (lel_feed::Board::from_config(&self.config), self.window_id())
-        else {
-            let ask = self
-                .lel
-                .reply(seq, lel_feed::Reply::failed(lel_feed::NO_BOARD));
-            return self.lel_send(ask);
-        };
-        let proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            let _ = proxy.send_event(UserEvent::Lel(id, seq, board.run(&call)));
-        });
+    /// Show the confirm the tab wants (D58), under the strip at the right;
+    /// drop ours when it wants none. A confirm that is not the tab's is left.
+    fn tab_sync_confirm(&mut self) {
+        let want = self.tab.as_ref().and_then(|t| t.confirm());
+        let ours = self
+            .confirm
+            .as_ref()
+            .is_some_and(|c| c.subject == Subject::Hosted);
+        match want {
+            None if ours => self.confirm = None,
+            Some(c) if !ours && self.confirm.is_none() => {
+                let s = self.scale_factor as f32;
+                let width = self
+                    .window
+                    .as_ref()
+                    .map_or(f32::MAX, |w| w.inner_size().width as f32);
+                let top = self.chrome_h() as f32 + confirm::DROP * s;
+                self.confirm = Confirm::new(
+                    Subject::Hosted,
+                    (c.title, c.body),
+                    c.buttons,
+                    (c.lead, 0, confirm::WIDTH),
+                    width - 16.0 * s,
+                    top,
+                    s,
+                );
+            }
+            _ => {}
+        }
     }
 
-    /// The board answered the tab's ask `seq`.
-    fn lel_replied(&mut self, seq: u64, reply: lel_feed::Reply) {
-        let ask = self.lel.reply(seq, reply);
-        self.lel_send(ask);
+    /// A hosted tab's worker posted `payload`.
+    fn tab_event(&mut self, payload: Box<dyn std::any::Any + Send>) {
+        let Some(poster) = self.poster() else {
+            return;
+        };
+        if let Some(tab) = &mut self.tab {
+            tab.event(payload, &poster);
+        }
+        self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
@@ -7098,6 +6948,14 @@ impl WindowState<'_> {
                 .map_or(out.len(), |i| i + 1);
             out.insert(at, entry(Id::Archive, "Archived runs", online));
         }
+        // Last of the actions that take no block (C57).
+        if self.source.pairs() {
+            let at = out
+                .iter()
+                .position(|e| e.id == Id::Archive)
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, entry(Id::Pair, "Pair a device", online));
+        }
         match take {
             Some(super::source::Take::Held) => {
                 out.push(act(Cmd::GiveBack, "Give back", online));
@@ -7199,6 +7057,21 @@ impl WindowState<'_> {
                     let _ = proxy.send_event(UserEvent::Archived(ask, listed));
                 }));
             }
+            Some(Out::PairConsent(principal)) => {
+                self.palette.consent(self.source.pair_consent(&principal));
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            Some(Out::Pair { ask, principal }) => {
+                let proxy = self.proxy.clone();
+                self.source.pair(
+                    principal,
+                    Box::new(move |listed| {
+                        let _ = proxy.send_event(UserEvent::Paired(ask, listed));
+                    }),
+                );
+            }
             Some(Out::Replay { ask, id }) => {
                 let proxy = self.proxy.clone();
                 self.source.archive_replay(
@@ -7276,7 +7149,7 @@ impl WindowState<'_> {
             Id::Session(key) => self.source.switch(key),
             Id::Window(key) => self.source.select(key),
             // Browse and the archive stay in the palette; they never run.
-            Id::GoTo | Id::Insert | Id::Download | Id::Archive => {}
+            Id::GoTo | Id::Insert | Id::Download | Id::Archive | Id::Pair => {}
         }
     }
 
@@ -7357,6 +7230,14 @@ impl WindowState<'_> {
         }
     }
 
+    /// The pair flow's token was made, or refused (C57).
+    fn palette_paired(&mut self, ask: u64, listed: Listed) {
+        self.palette.paired(ask, listed);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     /// A replay the palette asked for was answered (D112).
     fn palette_replayed(&mut self, ask: u64, answer: Result<(), String>) {
         self.palette.replayed(ask, answer);
@@ -7369,7 +7250,7 @@ impl WindowState<'_> {
     /// host is elsewhere, sent there first (C82).
     fn drop_file(&mut self, path: std::path::PathBuf) {
         // The explorer is read-only: a drop on it is discarded (D99).
-        if self.overview.is_open() || self.explorer.is_open() || self.lel_owns_body() {
+        if self.overview.is_open() || self.explorer.is_open() || self.tab_owns_body() {
             return;
         }
         if self.start_upload(path.clone()) {
@@ -7635,13 +7516,13 @@ impl WindowState<'_> {
                 }
                 // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
                 // nothing); the prefix still reaches its handler.
-                if self.lel.is_open()
+                if self.tab_open()
                     && self.overlay.is_none()
                     && !self.popover_open()
                     && !self.armed
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
                 {
-                    self.lel_key(&event.logical_key);
+                    self.tab_key(&event.logical_key);
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
@@ -7838,7 +7719,7 @@ impl WindowState<'_> {
                         self.palette_out(out);
                         return;
                     }
-                    if self.popover_open() || self.explorer.owns_keys() || self.lel.is_open() {
+                    if self.popover_open() || self.explorer.owns_keys() || self.tab_open() {
                         return;
                     }
                     // The find bar owns composed text while it's open — mirror
@@ -7924,31 +7805,7 @@ impl WindowState<'_> {
                 }
                 self.popover_hover(position.x, position.y);
                 self.focus_under_pointer(position.x, position.y);
-                // Settings-page hover: highlight the card under the pointer.
-                if let Some((col, grid_row)) = self.overlay_cell(position.x, position.y) {
-                    let grid_rows = self.rows as usize;
-                    let grid_cols = self.cols as usize;
-                    if let Some(Overlay::Settings(s)) = &mut self.overlay {
-                        let hovered = match settings_hit(
-                            col,
-                            grid_row,
-                            grid_cols,
-                            grid_rows,
-                            s.scroll,
-                            s.len(),
-                            s.sections().len(),
-                        ) {
-                            SettingsHit::Row(i) => Some(i),
-                            _ => None,
-                        };
-                        if hovered != s.hover {
-                            s.hover = hovered;
-                            if let Some(window) = &self.window {
-                                window.request_redraw();
-                            }
-                        }
-                    }
-                }
+                self.settings_hover(position.x, position.y);
                 if self.update_hover_link()
                     && let Some(window) = &self.window
                 {
@@ -8044,7 +7901,7 @@ impl WindowState<'_> {
                         // selection semantics in `on_left_press` are as well.
                         if kind == MouseButtonKind::Left {
                             if self.mods.control_key()
-                                && !self.lel_owns_body()
+                                && !self.tab_owns_body()
                                 && self.open_link_under_pointer()
                             {
                                 return;
@@ -8058,7 +7915,7 @@ impl WindowState<'_> {
                             }
                         }
                         if kind == MouseButtonKind::Middle {
-                            if self.lel_owns_body() {
+                            if self.tab_owns_body() {
                                 return;
                             }
                             if self.searching.is_some() {
@@ -8124,7 +7981,7 @@ impl WindowState<'_> {
             // Wheel up browses into scrollback history, wheel down back toward
             // the live bottom. A notch is `WHEEL_LINES`; trackpads report pixels.
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.lel_owns_body() {
+                if self.tab_owns_body() {
                     return;
                 }
                 // Accumulate fractional delta across events instead of
@@ -8178,8 +8035,8 @@ impl WindowState<'_> {
                 }
                 // The settings overlay owns the wheel while it's up: scroll
                 // its list (wheel-up = toward the top, like the scrollback).
+                let visible = self.settings_visible_rows();
                 if let Some(Overlay::Settings(s)) = &mut self.overlay {
-                    let visible = settings_visible(self.rows as usize);
                     s.scroll_by(-lines, visible);
                     if let Some(window) = &self.window {
                         window.request_redraw();
@@ -8219,6 +8076,22 @@ impl WindowState<'_> {
         }
     }
 
+    /// Asks the pane's source for the pixels of the images it knows by shape
+    /// only and shows now: those with a placement in its viewport (C53 S2b,
+    /// D463 "per visible placement"). The source answers with
+    /// [`Feed::Image`] or [`Feed::ImageGone`], and asks the server once for
+    /// each. Called on output and on every repaint, so a placement scrolled
+    /// into view is fetched then.
+    fn service_images(&mut self, id: u64) {
+        let Some(p) = self.pane_by_id_mut(id) else {
+            return;
+        };
+        let ids = p.grid.lock().visible_stubs();
+        if !ids.is_empty() {
+            p.writer.want_images(&ids);
+        }
+    }
+
     /// New PTY output arrived on pane `id`: service its host-side requests
     /// (clipboard, notifications, alerts) and repaint if it's visible.
     fn on_pane_output(&mut self, id: u64) {
@@ -8230,6 +8103,7 @@ impl WindowState<'_> {
         self.service_clipboard(id);
         self.service_notifications(id);
         self.service_alerts(id);
+        self.service_images(id);
         // A synchronized-output window on this pane suppresses the
         // repaint until it closes (or times out), so a multi-write
         // frame update never paints half-drawn.
@@ -8258,6 +8132,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
+    /// Makes each window's hosted tab (`None`: the window has none).
+    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8295,6 +8171,7 @@ impl<'a> App<'a> {
             strip: StripState::new().ok_or("the interface font failed to parse")?,
             body: BodyState::new().ok_or("the interface font failed to parse")?,
             popover: Popover::new().ok_or("the interface font failed to parse")?,
+            switcher_told: false,
             confirm: None,
             actions: (0, Vec::new()),
             shown_wait: None,
@@ -8304,7 +8181,11 @@ impl<'a> App<'a> {
             explorer_origin: None,
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
-            lel: LelUi::new().ok_or("the interface font failed to parse")?,
+            settings_font: super::text::UiText::embedded()
+                .ok_or("the interface font failed to parse")?,
+            settings_page: None,
+            tab: (self.tab)(),
+            tab_badge: None,
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -8447,6 +8328,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_session(session);
                 }
             }
+            UserEvent::Hosts(hosts) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.show_hosts(hosts);
+                }
+            }
             UserEvent::Blocks(blocks) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.show_blocks(blocks);
@@ -8520,9 +8406,9 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
-            UserEvent::Lel(id, seq, reply) => {
+            UserEvent::Tab(id, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
-                    w.lel_replied(seq, reply);
+                    w.tab_event(payload);
                 }
             }
             UserEvent::Listed(ask, listed) => {
@@ -8533,6 +8419,11 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             UserEvent::Archived(ask, listed) => {
                 if let Some(w) = self.windows.first_mut() {
                     w.palette_archived(ask, listed);
+                }
+            }
+            UserEvent::Paired(ask, listed) => {
+                if let Some(w) = self.windows.first_mut() {
+                    w.palette_paired(ask, listed);
                 }
             }
             UserEvent::Replayed(ask, answer) => {
@@ -9363,6 +9254,28 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn auto_picks_the_pairing_for_the_system_appearance() {
+        use super::paired_theme;
+        let (dark, light) = (
+            crate::config::preset("dracula").unwrap(),
+            crate::config::preset("nord").unwrap(),
+        );
+        let cfg = crate::config::Config {
+            theme_dark: Some(dark),
+            theme_light: Some(light),
+            ..Default::default()
+        };
+        assert_eq!(paired_theme(&cfg, true), dark);
+        assert_eq!(paired_theme(&cfg, false), light);
+        let bare = crate::config::Config::default();
+        assert_eq!(paired_theme(&bare, true), crate::core::Theme::default());
+        assert_eq!(
+            Some(paired_theme(&bare, false)),
+            crate::config::preset("solarized-light")
+        );
+    }
+
+    #[test]
     fn a_float_held_is_let_go_with_its_button_when_focus_goes() {
         use super::{FloatDrag, Grab, Held, MouseButtonKind, Rect, held_after_focus};
         let at = Rect::new(0, 0, 10, 10);
@@ -9473,13 +9386,11 @@ mod tests {
     #[cfg(not(windows))]
     use super::shell_quote;
     use super::{
-        ConsumedKeys, Copied, Hit, ImeCommitTarget, KeyRelease, MenuKind, SETTINGS_CARDS_TOP,
-        SETTINGS_FOOTER_H, SETTINGS_ROW_H, SETTINGS_SEARCH_W, SETTINGS_SIDEBAR_W, SelectionDrag,
-        SettingsHit, UI_FONT_PX, Widget, Zoom, accumulate_scroll_lines, arrow_presses, copy_text,
-        drag_scroll_direction, dropped_file_paste, encode_paste, fmt_runtime, ime_commit_target,
-        ime_cursor_area_origin, menu_items, osc52_reply, pane_pixel_point, physical_px,
-        pressed_after_focus, put_text, read_git_branch, release_input, route_key_down,
-        settings_hit, settings_value_end, settings_visible, widget_text, zoom_px,
+        ConsumedKeys, Copied, Hit, ImeCommitTarget, KeyRelease, MenuKind, SelectionDrag,
+        UI_FONT_PX, Zoom, accumulate_scroll_lines, arrow_presses, copy_text, drag_scroll_direction,
+        dropped_file_paste, encode_paste, fmt_runtime, ime_commit_target, ime_cursor_area_origin,
+        menu_items, osc52_reply, pane_pixel_point, physical_px, pressed_after_focus, put_text,
+        read_git_branch, release_input, route_key_down, zoom_px,
     };
     use crate::core::Cell;
 
@@ -9603,18 +9514,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_visible_scales_with_the_window_and_never_underflows() {
-        // 24 grid rows: 1 top pad + 2 title/rule + 2 footer leaves 19, at
-        // 3 rows per card = 6.
-        assert_eq!(settings_visible(24), 6);
-        // A taller window fits another card.
-        assert_eq!(settings_visible(26), 7);
-        // A tiny window still returns 0 rather than wrapping.
-        assert_eq!(settings_visible(0), 0);
-        assert_eq!(settings_visible(SETTINGS_CARDS_TOP + SETTINGS_FOOTER_H), 0);
-    }
-
-    #[test]
     fn the_settings_toggle_reaches_an_open_overlay() {
         // Ctrl+, (the default chord) must close the page and skip setup, so
         // it runs as an action even while the overlay owns the keyboard.
@@ -9625,125 +9524,6 @@ mod tests {
         for other in [None, Some(Action::OpenSetup), Some(Action::CopyOrSend)] {
             assert!(!super::overlay_passes_through(other), "{other:?}");
         }
-    }
-
-    #[test]
-    fn settings_hit_reaches_every_setup_step_in_the_sidebar() {
-        let (cols, rows) = (100, 30);
-        let fourth = super::SETTINGS_TOP + 3 * 2;
-        assert_eq!(
-            settings_hit(2, fourth, cols, rows, 0, 1, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(2, fourth, cols, rows, 0, 1, 4),
-            SettingsHit::Category(3)
-        );
-    }
-
-    #[test]
-    fn settings_value_end_caps_the_card_column_on_a_wide_window() {
-        // Narrow window: the right pad governs.
-        assert_eq!(settings_value_end(80), 77);
-        // Wide window: the card-width cap governs, so the value stays near
-        // its label instead of drifting to the window edge.
-        assert_eq!(settings_value_end(240), SETTINGS_SIDEBAR_W + 2 + 80);
-    }
-
-    #[test]
-    fn settings_hit_maps_sidebar_cards_search_and_dead_space() {
-        let (cols, rows) = (100, 24); // 6 visible cards (see above)
-        // The top-pad row is dead everywhere.
-        assert_eq!(settings_hit(2, 0, cols, rows, 0, 7, 3), SettingsHit::None);
-        // Sidebar: categories every other row, with the gap row belonging to
-        // the entry above it — the whole strip is clickable.
-        let t = super::SETTINGS_TOP;
-        assert_eq!(
-            settings_hit(2, t, cols, rows, 0, 7, 3),
-            SettingsHit::Category(0)
-        );
-        assert_eq!(
-            settings_hit(2, t + 1, cols, rows, 0, 7, 3),
-            SettingsHit::Category(0)
-        );
-        assert_eq!(
-            settings_hit(0, t + 2, cols, rows, 0, 7, 3),
-            SettingsHit::Category(1)
-        );
-        assert_eq!(
-            settings_hit(2, t + 4, cols, rows, 0, 7, 3),
-            SettingsHit::Category(2)
-        );
-        // Below the last category the strip is dead.
-        assert_eq!(
-            settings_hit(2, t + 6, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        // The title row's right end is the search affordance; its left is dead.
-        let value_end = settings_value_end(cols);
-        assert_eq!(
-            settings_hit(value_end - 1, t, cols, rows, 0, 7, 3),
-            SettingsHit::Search
-        );
-        assert_eq!(
-            settings_hit(value_end - SETTINGS_SEARCH_W, t, cols, rows, 0, 7, 3),
-            SettingsHit::Search,
-        );
-        assert_eq!(
-            settings_hit(SETTINGS_SIDEBAR_W + 4, t, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        // Card area starts below the title + rule; the rule row and the
-        // spacer between cards are dead.
-        let x = SETTINGS_SIDEBAR_W + 4;
-        assert_eq!(
-            settings_hit(x, t + 1, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP, cols, rows, 0, 7, 3),
-            SettingsHit::Row(0)
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + 1, cols, rows, 0, 7, 3),
-            SettingsHit::Row(0)
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + 2, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + SETTINGS_ROW_H, cols, rows, 0, 7, 3),
-            SettingsHit::Row(1),
-        );
-        // Scroll offsets the list index the same card resolves to.
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP, cols, rows, 3, 7, 3),
-            SettingsHit::Row(3)
-        );
-        // Past the end of a short list: dead.
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + SETTINGS_ROW_H, cols, rows, 0, 1, 3),
-            SettingsHit::None,
-        );
-        // Footer rows never hit.
-        assert_eq!(
-            settings_hit(x, rows - 1, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-    }
-
-    #[test]
-    fn widget_text_grows_cycle_arrows_only_when_selected() {
-        let choice = Widget::Choice("dracula".into());
-        assert_eq!(widget_text(&choice, false), "dracula");
-        assert_eq!(widget_text(&choice, true), "< dracula >");
-        // Toggles render the same switch either way — selection flips, it
-        // doesn't cycle.
-        let on = Widget::Toggle(true);
-        assert_eq!(widget_text(&on, false), widget_text(&on, true));
-        assert!(widget_text(&on, true).ends_with("on"));
-        assert!(widget_text(&Widget::Toggle(false), true).ends_with("off"));
     }
 
     #[test]
@@ -10729,5 +10509,32 @@ mod tests {
             );
             assert!(parser.lock().take_responses().is_empty());
         }
+    }
+}
+
+/// Whether the OS can blur behind a window. Only macOS is known to: winit
+/// cannot report whether a Wayland compositor exposes the KDE blur protocol,
+/// and session variables don't name the real backend (an X11 window inside a
+/// Wayland session sees them too), so Linux fails closed.
+fn blur_supported() -> bool {
+    blur_supported_on(std::env::consts::OS)
+}
+
+fn blur_supported_on(os: &str) -> bool {
+    os == "macos"
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::blur_supported_on;
+
+    #[test]
+    fn only_macos_is_known_to_blur() {
+        assert!(blur_supported_on("macos"));
+        // KDE Wayland session variables with an X11 backend, or a Wayland
+        // compositor without the blur protocol, can't be told apart from
+        // working KDE Wayland here, so Linux stays disabled.
+        assert!(!blur_supported_on("linux"));
+        assert!(!blur_supported_on("windows"));
     }
 }

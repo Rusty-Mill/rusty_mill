@@ -319,6 +319,7 @@ fn the_server_section_gives_new_block_defaults() {
         args: vec!["-l".into()],
         cwd: Some(cwd.into()),
         grapheme_clustering: None,
+        plugins: Vec::new(),
     };
     assert_eq!(parse(&text).expect("valid").server, expected);
     assert_eq!(parse_server(&text), Ok(expected));
@@ -523,4 +524,28 @@ fn the_binds_hash_changes_with_any_field_and_not_with_the_rest() {
         binds_hash(&parse(text).expect("valid").binds),
         hash_of(base)
     );
+}
+
+#[test]
+fn the_server_section_takes_plugins() {
+    let (path, json) = match cfg!(windows) {
+        true => (r"C:\p\counter", r"C:\\p\\counter"),
+        false => ("/opt/p/counter", "/opt/p/counter"),
+    };
+    let text = format!(r#"{{"server": {{"plugins": {{"counter": "{json}"}}}}}}"#);
+    let got = parse_server(&text).expect("valid");
+    assert_eq!(got.plugins, vec![("counter".to_owned(), path.to_owned())]);
+
+    for bad in [
+        r#"{"server": {"plugins": []}}"#,
+        r#"{"server": {"plugins": {"Counter": "/opt/p"}}}"#,
+        r#"{"server": {"plugins": {"counter": "relative"}}}"#,
+        r#"{"server": {"plugins": {"counter": 3}}}"#,
+    ] {
+        let found = parse_server(bad).expect_err(bad);
+        assert!(
+            found[0].at.starts_with("server.plugins"),
+            "{bad}: {found:?}"
+        );
+    }
 }

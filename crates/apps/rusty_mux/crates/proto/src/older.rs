@@ -7,8 +7,11 @@ use crate::Features;
 /// Features a current server grants only when started a certain way, so
 /// their absence says nothing about its version: UDP needs `--udp`, and the
 /// tailscale status event (C27), listening ports (C80) and the workspace
-/// call (D337) and the attribution call (D381) are offered on Linux only.
+/// call (D337) and the attribution call (D381) are offered on Linux only, and
+/// blocks of a plugin's type (C66) only with `--plugin`.
 const CONDITIONAL: Features = Features::DATAGRAM
+    .union(Features::BLOCK_PLUGINS)
+    .union(Features::PLUGIN_EVENTS)
     .union(Features::TAILSCALE_STATUS)
     .union(Features::PORTS)
     .union(Features::WORKSPACE)
@@ -95,6 +98,15 @@ mod tests {
     fn udp_missing_says_nothing_about_age() {
         let asked = Features::LAYOUT.union(Features::DATAGRAM);
         assert_eq!(Older::check(asked, Features::LAYOUT, None), None);
+    }
+
+    #[test]
+    fn plugin_blocks_missing_says_nothing_about_age() {
+        // A server offers them only when the owner configured a plugin.
+        let asked = Features::LAYOUT
+            .union(Features::BLOCK_PLUGINS)
+            .union(Features::PLUGIN_EVENTS);
+        assert_eq!(Older::check(asked, Features::LAYOUT, Some("0.1.0")), None);
     }
 
     #[test]

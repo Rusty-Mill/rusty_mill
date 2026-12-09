@@ -20,10 +20,13 @@ use crate::external::Observation;
 use crate::inbox::{
     Acted, Action, Diffstat, DryRun, Escalation, Escalations, InboxError, Outcome, plan,
 };
+use crate::logref::DecisionLog;
 use crate::metrics::{Metrics, metrics};
 use crate::milestones::{MemMilestones, Milestone, MilestoneEdit, MilestoneStore};
 use crate::projects::{Projects, Statuses};
+use crate::repos::{RepoState, Snapshot, reconcile};
 use crate::roadmap::{Roadmap, roadmap};
+use crate::spellings::{Spelling, SpellingGroup, spelling_groups};
 use crate::store::Store;
 use crate::trace::{self, MilestoneView, Trace};
 use crate::workflow::{Kind, Workflow};
@@ -130,12 +133,17 @@ pub struct Board<S> {
     projects_sink: Option<ProjectsSink>,
     /// Each project's status; unlisted projects are active.
     statuses: RwLock<Statuses>,
+    /// The repositories GitHub lists, as last read (card #1716). Empty until a refresh succeeds.
+    repo_list: RwLock<Snapshot>,
     /// Held while numbers are handed out, so this process does not race itself for them.
     /// Uniqueness does not rest on it: the store reserves each number (`Store::reserve_number`).
     numbering: Mutex<Numbering>,
     clock: fn() -> i64,
     /// The decision inbox's source (#595); `None` when no BBP host is configured.
     escalations: Option<Arc<dyn Escalations>>,
+    /// remind-me's decision and question log, read when a card is read (#1711); `None`
+    /// when not configured.
+    log: Option<Arc<dyn DecisionLog>>,
     /// The projects' milestones, drawn on the roadmap.
     milestones: Box<dyn MilestoneStore>,
     /// Agents registered on shared connectors.
@@ -242,9 +250,11 @@ impl<S: Store> Board<S> {
             projects: RwLock::new(Projects::default()),
             projects_sink: None,
             statuses: RwLock::new(Statuses::default()),
+            repo_list: RwLock::new(Snapshot::default()),
             numbering: Mutex::new(Numbering::default()),
             clock,
             escalations: None,
+            log: None,
             milestones: Box::new(MemMilestones::default()),
             agents: Mutex::default(),
             links: Mutex::new(()),
@@ -317,6 +327,67 @@ impl<S: Store> Board<S> {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = statuses;
         self
+    }
+
+    /// The repository list as last read from GitHub.
+    pub fn repo_list(&self) -> Snapshot {
+        read(&self.repo_list)
+    }
+
+    /// Replace the repository list (the refresher, or a saved one at start).
+    pub fn set_repo_list(&self, list: Snapshot) {
+        *self
+            .repo_list
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    /// How each registry repository with a GitHub slug stands against the list, then the
+    /// repositories on GitHub that none carries. Empty until a list has been read.
+    pub fn repo_states(&self) -> Vec<RepoState> {
+        let list = self.repo_list();
+        if list.repos.is_empty() {
+            return Vec::new();
+        }
+        let projects = self.projects();
+        let registry: Vec<(String, String)> = projects
+            .repos()
+            .filter_map(|(r, _)| Some((r.to_owned(), projects.github_of(r)?.to_owned())))
+            .collect();
+        reconcile(&registry, &list.repos)
+    }
+
+    /// Project names that differ only in spelling (`-`, `.`, space, case), each with what it
+    /// holds: a dry run, nothing changes (card #1716).
+    ///
+    /// # Errors
+    /// On storage failure.
+    pub fn project_spellings(&self) -> Result<Vec<SpellingGroup>, BoardError> {
+        let (projects, statuses) = (self.projects(), self.statuses());
+        let mut seen: std::collections::BTreeMap<String, Spelling> = projects
+            .names()
+            .chain(statuses.names())
+            .map(|n| {
+                let repos = projects.repos_of(n).map(str::to_owned).collect();
+                let own = projects.repos().any(|(r, _)| r == n);
+                (
+                    n.to_owned(),
+                    Spelling::new(n, statuses.of(n).as_str(), repos).named_like_a_repository(own),
+                )
+            })
+            .collect();
+        for c in self.list(None)? {
+            let s = seen.entry(c.project.clone()).or_insert_with(|| {
+                Spelling::new(&c.project, statuses.of(&c.project).as_str(), vec![])
+                    .named_like_a_repository(projects.repos().any(|(r, _)| r == c.project))
+            });
+            match (c.archived_ms.is_some(), c.done_ms.is_some()) {
+                (true, _) => s.archived += 1,
+                (false, true) => s.done += 1,
+                (false, false) => s.open += 1,
+            }
+        }
+        Ok(spelling_groups(seen.into_values().collect()))
     }
 
     /// A snapshot of the project statuses.
@@ -673,6 +744,39 @@ impl<S: Store> Board<S> {
     pub fn with_escalations(mut self, source: Arc<dyn Escalations>) -> Self {
         self.escalations = Some(source);
         self
+    }
+
+    /// Look card log refs up in `log` (#1711).
+    #[must_use]
+    pub fn with_log(mut self, log: Arc<dyn DecisionLog>) -> Self {
+        self.log = Some(log);
+        self
+    }
+
+    /// A card's log refs as they stand now, one entry each: never dropped, never fails.
+    /// With no log configured every ref is `unreachable`.
+    #[must_use]
+    pub fn resolve_logs(&self, card: &Card) -> Vec<serde_json::Value> {
+        card.log_refs
+            .iter()
+            .map(|r| {
+                let found = match &self.log {
+                    Some(log) => log.lookup(r),
+                    None => Err("remind-me is not configured".to_owned()),
+                };
+                crate::logref::resolved(r, &found)
+            })
+            .collect()
+    }
+
+    /// Whether `card` points at an open, blocking question, from the lookup cache only.
+    #[must_use]
+    pub fn log_blocked(&self, card: &Card) -> bool {
+        let Some(log) = &self.log else { return false };
+        card.log_refs.iter().any(|r| {
+            log.peek(r)
+                .is_some_and(|found| crate::logref::is_open_blocker(r, &found))
+        })
     }
 
     /// Let [`Board::add_project`] change the registry, persisting it through `sink`.

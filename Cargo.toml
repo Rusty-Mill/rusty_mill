@@ -105,6 +105,7 @@ members = [
     "crates/apps/rusty_fair_play",
     "crates/libs/storage/rusty_fair_play_domain",
     "crates/libs/storage/rusty_multimodal_db_engine",
+    "crates/apps/rusty_mux/crates/block",
     "crates/apps/rusty_mux/crates/client",
     "crates/apps/rusty_mux/crates/core",
     "crates/apps/wheelhouse",
@@ -116,6 +117,7 @@ members = [
     "crates/apps/rusty_mux/crates/status",
     "crates/apps/rusty_mux/crates/transport",
     "crates/apps/rusty_mux/crates/tui",
+    "crates/apps/rusty_mux/crates/web",
     "crates/apps/rusty_hister/crates/rusty-hister-core",
     "crates/apps/rusty_hister/crates/rusty-hister-model",
     "crates/apps/rusty_hister/crates/rusty-hister-extractor",
@@ -222,6 +224,7 @@ members = [
     "crates/apps/rusty_skillopt/crates/skillopt-cli",
     "crates/apps/ai_env_manager/crates/ai_env_core",
     "crates/apps/ai_env_manager/crates/ai_env_fs",
+    "crates/apps/ai_env_manager/crates/ai_env_manifest",
     "crates/apps/ai_env_manager/crates/ai_env_app",
     "crates/apps/ai_env_manager/crates/ai_env_cli",
     "crates/apps/rusty_rsi/crates/rsi-core",
@@ -323,7 +326,6 @@ members = [
 # library's own zero-dependency build.
 exclude = [
     # Temporary, pinned upstream dependency patches; not first-party members.
-    "vendor/jsonwebtoken",
     "vendor/sqlx-sqlite",
     "crates/libs/ui/rusty_term/fuzz",
     "crates/libs/ui/rusty_conhost/fuzz",
@@ -603,7 +605,7 @@ rusty_bot = { path = "crates/libs/rusty_bot" }
 rusty_oauth = { path = "crates/libs/net/rusty_oauth" }
 rusty_oauth_server = { path = "crates/libs/net/rusty_oauth_server" }
 rusty_std = { path = "crates/foundation/rusty_std" }
-thiserror = "1"
+thiserror = "2"
 futures-core = "0.3"
 # `sink` is nexus-collab's (WebSocket relay writes); `futures-util`'s
 # default set does not include it.
@@ -847,7 +849,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ring = "0.17"
 regex = "1"
-jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 eventsource-stream = "0.2"
 
 # Hoisted from rusty_yirp's own former `[workspace.dependencies]`. Its
@@ -947,6 +949,7 @@ nexus-plugin-api = { path = "crates/apps/nexus/crates/nexus-plugin-api" }
 nexus-hashline = { path = "crates/apps/nexus/crates/nexus-hashline" }
 
 # rusty_mux family (docs/projects/mux/).
+rusty_mux_block = { path = "crates/apps/rusty_mux/crates/block" }
 rusty_mux_client = { path = "crates/apps/rusty_mux/crates/client", default-features = false }
 rusty_mux_core = { path = "crates/apps/rusty_mux/crates/core" }
 rusty_mux_ctl = { path = "crates/apps/rusty_mux/crates/ctl" }
@@ -1049,8 +1052,6 @@ unsafe_code = "warn"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
 
-# RUSTSEC-2026-0387: pinned source patch, provenance/removal in vendor/README.md.
 [patch.crates-io]
-jsonwebtoken = { path = "vendor/jsonwebtoken" }
 # Temporary manifest-only compatibility patch for RUSTSEC-2026-0459.
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }

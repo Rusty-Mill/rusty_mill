@@ -454,6 +454,9 @@ impl Args<'_> {
             hold: false,
             agent: None,
             workspace_of: None,
+            block_type: self.opt_text("type")?,
+            // A one-shot call has no launcher to retry.
+            key: None,
         })
     }
 
@@ -712,6 +715,14 @@ const CWD: Param = launch(
     Ty::Text,
     "The absolute path to start in, instead of the server's directory.",
 );
+const TYPE: Param = Param {
+    name: "type",
+    ty: Ty::Text,
+    doc: "A block of this plugin's type (C66) instead of a terminal; a type the server's plugins name. Not with `command`, `arg` or `cwd`.",
+    presence: Presence::Optional {
+        needs: Features::LAUNCH.union(Features::BLOCK_PLUGINS),
+    },
+};
 const COLS: Param = required("cols", Ty::Cells, "Width in cells.");
 const ROWS: Param = required("rows", Ty::Cells, "Height in cells.");
 
@@ -772,6 +783,7 @@ pub static CATALOG: &[Method] = &[
             COMMAND,
             ARG,
             CWD,
+            TYPE,
         ],
         needs: Features::NONE,
         returns: Returns::Created(Entity::Block),
@@ -1059,6 +1071,7 @@ pub static CATALOG: &[Method] = &[
             COMMAND,
             ARG,
             CWD,
+            TYPE,
         ],
         needs: Features::LAYOUT,
         returns: Returns::Created(Entity::Block),
@@ -1350,6 +1363,24 @@ pub static CATALOG: &[Method] = &[
         },
     },
     Method {
+        name: "close-window",
+        doc: "Close a window and every block in it (D595). Refused, closing nothing, if any \
+              block in it is one the caller may not close.",
+        params: &[required(
+            "window",
+            Ty::Id(Entity::Window),
+            "The window to close.",
+        )],
+        needs: Features::CLOSE_WINDOW,
+        returns: Returns::Nothing,
+        build: |req, a| {
+            Ok(Message::CloseWindow {
+                req,
+                window: WindowId::from_uuid(a.uuid("window", Entity::Window)?),
+            })
+        },
+    },
+    Method {
         name: "archive-block",
         doc: "Archive a held block, then close it (C84): its screen, history, exit status, \
               who and why are saved under the server's state directory, and any secret-like \
@@ -1492,6 +1523,26 @@ pub static CATALOG: &[Method] = &[
         needs: Features::IDENTITY,
         returns: Returns::Entries,
         build: |req, _| Ok(Message::Whoami { req }),
+    },
+    Method {
+        name: "api-history",
+        doc: "Show the server's recent API calls (C67), one per line: time, caller, \
+              method, result and microseconds taken. Never a body or terminal text. For the \
+              server's own account.",
+        params: &[],
+        needs: Features::API_HISTORY,
+        returns: Returns::Text,
+        build: |req, _| Ok(Message::ApiHistory { req }),
+    },
+    Method {
+        name: "block-types",
+        doc: "List the block types the server's plugins serve (C66), each with the \
+              methods and events its plugin describes. Call a method as `TYPE.method` on \
+              a block of that type.",
+        params: &[],
+        needs: Features::BLOCK_PLUGINS,
+        returns: Returns::Text,
+        build: |req, _| Ok(Message::BlockTypes { req }),
     },
     Method {
         name: "terminal.format",
