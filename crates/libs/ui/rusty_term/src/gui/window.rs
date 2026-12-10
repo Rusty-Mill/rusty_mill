@@ -3919,6 +3919,8 @@ impl WindowState<'_> {
             // Numbers: Home/End jump to the bound.
             Key::Named(NamedKey::Home) if !editing => self.overlay_jump(false),
             Key::Named(NamedKey::End) if !editing => self.overlay_jump(true),
+            // Delete resets a font row to its built-in value.
+            Key::Named(NamedKey::Delete) if !editing => self.overlay_reset(),
             // Space extends an active search query ("click to move"); it
             // arrives as a named key, not a Character.
             Key::Named(NamedKey::Space) if !editing && s.filter.is_some() => {
@@ -3997,6 +3999,17 @@ impl WindowState<'_> {
         let big = self.mods.shift_key();
         let field = match &mut self.overlay {
             Some(Overlay::Settings(s)) => s.change_by(forward, big),
+            _ => return,
+        };
+        if let Some(field) = field {
+            self.apply_setting(field);
+        }
+    }
+
+    /// Reset the highlighted font row to its built-in value and apply it.
+    fn overlay_reset(&mut self) {
+        let field = match &mut self.overlay {
+            Some(Overlay::Settings(s)) => s.reset(),
             _ => return,
         };
         if let Some(field) = field {
@@ -4115,6 +4128,10 @@ impl WindowState<'_> {
                     s.select(row);
                     apply.extend(s.change(!back));
                 }
+                Some(Hit::Reset(row)) => {
+                    s.select(row);
+                    apply.extend(s.reset());
+                }
                 None => {}
             }
         }
@@ -4130,7 +4147,7 @@ impl WindowState<'_> {
     fn settings_hover(&mut self, x: f64, y: f64) {
         use settings_view::Hit;
         let hovered = match self.settings_under(x, y) {
-            Some(Hit::Row(i) | Hit::Widget { row: i, .. }) => Some(i),
+            Some(Hit::Row(i) | Hit::Widget { row: i, .. } | Hit::Reset(i)) => Some(i),
             _ => None,
         };
         if let Some(Overlay::Settings(s)) = &mut self.overlay

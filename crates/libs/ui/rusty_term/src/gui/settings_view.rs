@@ -41,6 +41,8 @@ pub(crate) enum Hit {
         row: usize,
         back: bool,
     },
+    /// A card's "Reset" link, by list index.
+    Reset(usize),
 }
 
 /// A painted page: its pixels and the boxes a click can hit.
@@ -50,6 +52,7 @@ pub(crate) struct Painted {
     search: Rect,
     rows: Vec<(Rect, usize)>,
     widgets: Vec<(Rect, usize, f32)>,
+    resets: Vec<(Rect, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
 }
@@ -62,6 +65,9 @@ impl Painted {
         }
         if self.search.contains(x, y) {
             return Some(Hit::Search);
+        }
+        if let Some(&(_, row)) = self.resets.iter().find(|(r, _)| r.contains(x, y)) {
+            return Some(Hit::Reset(row));
         }
         if let Some(&(r, row, back_w)) = self.widgets.iter().find(|(r, ..)| r.contains(x, y)) {
             return Some(Hit::Widget {
@@ -263,6 +269,7 @@ pub(crate) fn paint(
         },
         rows: Vec::new(),
         widgets: Vec::new(),
+        resets: Vec::new(),
         visible: visible_rows(hf, s),
     };
     let foot_y = hf - FOOT_H * s;
@@ -463,6 +470,7 @@ pub(crate) fn paint(
             after += 8.0 * s + d;
         }
         if let Some(cat) = row.category {
+            let tagw = font.width(&format!("\u{B7} {cat}"), Weight::Regular, SMALL_PX * s);
             out.text(
                 font,
                 &format!("\u{B7} {cat}"),
@@ -472,6 +480,7 @@ pub(crate) fn paint(
                 base,
                 c.muted,
             );
+            after += 10.0 * s + tagw;
         }
         let room = cw - widget_w - 16.0 * s;
         let desc = font.fit(row.description, Weight::Regular, SMALL_PX * s, room);
@@ -531,6 +540,30 @@ pub(crate) fn paint(
                 );
                 painted.widgets.push((b, vi, back));
             }
+        }
+        // Reset sits left of the value. A narrow window with no room left of
+        // the label drops the link (Delete still resets) rather than cover
+        // the label, which a click would then reset instead of select.
+        let reset_w = font.width("Reset", Weight::Regular, SMALL_PX * s) + 16.0 * s;
+        let reset_x = wr.x - reset_w - 4.0 * s;
+        if row.resettable && !editing && reset_x >= after + 8.0 * s {
+            let tag = "Reset";
+            let hit = Rect {
+                x: reset_x,
+                y: wr.y,
+                w: reset_w,
+                h: wr.h,
+            };
+            out.text(
+                font,
+                tag,
+                Weight::Regular,
+                SMALL_PX * s,
+                hit.x + 8.0 * s,
+                base + 8.0 * s - s,
+                c.accent,
+            );
+            painted.resets.push((hit, vi));
         }
         if row.next_launch && !editing {
             let tag = "next launch";
@@ -692,6 +725,36 @@ mod tests {
 
     fn page() -> (Painted, f32) {
         (page_at(900, 1.0), 1.0)
+    }
+
+    #[test]
+    fn modified_font_row_shows_a_reset_box_that_hits() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        let size = (900, 600);
+        let clean = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), size);
+        assert!(clean.resets.is_empty(), "defaults offer no reset");
+        st.set_category(0);
+        st.select(4); // Font weight
+        st.change(true);
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), size);
+        let &(r, row) = p.resets.first().expect("a reset box");
+        assert_eq!(row, 4);
+        assert_eq!(p.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::Reset(4)));
+    }
+
+    #[test]
+    fn narrow_window_drops_reset_instead_of_covering_the_label() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.select(6); // Letter spacing
+        st.change(true);
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (360, 600));
+        assert!(p.resets.is_empty(), "no room left of the label");
+        let wide = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert_eq!(wide.resets.len(), 1);
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

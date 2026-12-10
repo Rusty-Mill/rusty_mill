@@ -272,6 +272,15 @@ impl Field {
         }
     }
 
+    /// Rows that offer "Reset" back to the built-in value (D125): the font
+    /// rows, whose values are fiddly to step back to.
+    pub(crate) fn resettable(self) -> bool {
+        matches!(
+            self,
+            Field::FontSize | Field::FontWeight | Field::LineHeight | Field::LetterSpacing
+        )
+    }
+
     /// Whether this setting only takes effect at the next launch (rendered
     /// as a dim "next launch" tag beside the value, instead of burying the
     /// caveat in description prose).
@@ -308,6 +317,8 @@ pub(crate) struct Row {
     /// The value differs from its built-in default — rendered as an accent
     /// dot so customizations are visible at a glance.
     pub modified: bool,
+    /// Shows a "Reset" link: a resettable row that is modified and enabled.
+    pub resettable: bool,
 }
 
 /// The settings page state: current values plus navigation (active category,
@@ -995,6 +1006,24 @@ impl Settings {
         changed
     }
 
+    /// Put the highlighted row back to its built-in value. `None` when the
+    /// row has no reset, is already at its default, or is disabled; the
+    /// returned field is what the window applies.
+    pub(crate) fn reset(&mut self) -> Option<Field> {
+        let field = self.field()?;
+        if !field.resettable() || self.is_disabled(field) || !self.is_modified(field) {
+            return None;
+        }
+        match field {
+            Field::FontSize => self.font_size = DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight = FontWeight::Regular,
+            Field::LineHeight => self.line_height = 100,
+            _ => self.letter_spacing = 0,
+        }
+        self.touch(field);
+        Some(field)
+    }
+
     /// Jump a stepped number to its bound (Home = minimum, End = maximum) by
     /// stepping until the value stops moving. Choices and toggles don't
     /// jump — they wrap, so they have no bound to land on.
@@ -1305,6 +1334,7 @@ impl Settings {
                     disabled,
                     category: filtering.then_some(cat),
                     modified: self.is_modified(f),
+                    resettable: f.resettable() && self.is_modified(f) && !disabled,
                 }
             })
             .collect()
@@ -2710,6 +2740,28 @@ mod tests {
             shell.value.is_none() && !shell.insert,
             "default shell removes any existing line"
         );
+    }
+
+    #[test]
+    fn reset_restores_font_rows_only_when_modified() {
+        let mut s = seeded();
+        select_field(&mut s, Field::LineHeight);
+        assert_eq!(s.reset(), None, "already at default");
+        s.change(true);
+        assert!(
+            s.rows()
+                .iter()
+                .any(|r| r.field == Field::LineHeight && r.resettable)
+        );
+        assert_eq!(s.reset(), Some(Field::LineHeight));
+        assert_eq!(s.line_height(), 1.0);
+        select_field(&mut s, Field::Scrollback);
+        s.change(false);
+        assert_eq!(s.reset(), None, "only font rows reset");
+        select_field(&mut s, Field::FontSize);
+        s.change(true);
+        assert_eq!(s.reset(), Some(Field::FontSize));
+        assert_eq!(s.font_size(), DEFAULT_FONT_PX);
     }
 
     #[test]
