@@ -145,7 +145,14 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
     }
 
     /// Pulls `query` from `source` into a snapshot observed at `now`.
+    /// Refuses an adapter whose name is not `query.source`.
     pub fn refresh(&mut self, source: &dyn Source, query: &Query, now: Ts) -> Result<(), Error> {
+        if source.name() != query.source {
+            let (got, want) = (source.name(), &query.source);
+            return Err(Error::Source(format!(
+                "adapter {got:?} cannot answer a {want:?} query"
+            )));
+        }
         let rows = source.query(&query.op, &query.args)?;
         self.reports
             .put_snapshot(&query.key(), Snapshot { at: now, rows });

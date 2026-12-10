@@ -200,3 +200,35 @@ fn bad_template_is_an_error_not_a_panic() {
     v.refresh(&Fixed(vec![]), &query(), 1).unwrap();
     assert!(matches!(v.open(R), Err(Error::Template(_))));
 }
+
+#[test]
+fn refresh_refuses_an_adapter_for_another_source() {
+    struct Other;
+    impl Source for Other {
+        fn name(&self) -> &str {
+            "other"
+        }
+        fn query(&self, _: &str, _: &Value) -> Result<Vec<Value>, Error> {
+            Ok(vec![row("wrong")])
+        }
+    }
+    let mut v = vmd();
+    with_report(&mut v);
+    assert!(matches!(
+        v.refresh(&Other, &query(), 1),
+        Err(Error::Source(_))
+    ));
+    assert!(matches!(v.open(R), Err(Error::MissingSnapshot { .. })));
+}
+
+#[test]
+fn query_keys_do_not_collide_across_component_boundaries() {
+    let q = |source: &str, op: &str| Query {
+        source: source.into(),
+        op: op.into(),
+        args: Value::object(),
+    };
+    assert_ne!(q("a\u{1f}b", "c").key(), q("a", "b\u{1f}c").key());
+    assert_ne!(q("a", "bc").key(), q("ab", "c").key());
+    assert_eq!(q("a", "b").key(), q("a", "b").key());
+}
