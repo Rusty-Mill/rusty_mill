@@ -114,3 +114,27 @@ fn corrupt_ids_are_refused_on_load() {
     let bad = r#"[{"doc":{"Live":"not-an-id"},"title":"x","pinned":false,"last_opened":1}]"#;
     assert!(serde_json::from_str::<Library>(bad).is_err());
 }
+
+#[test]
+fn retitled_keeps_order_and_time_and_never_re_adds() {
+    let lib = Library::default()
+        .opened(&doc(1), "Old", 1)
+        .opened(&doc(2), "Two", 2);
+    let lib = lib.retitled(&doc(1), "New").expect("known");
+    let first_opened = lib
+        .entries()
+        .iter()
+        .find(|e| e.doc == doc(1))
+        .map(|e| e.last_opened);
+    assert_eq!(first_opened, Some(1), "time untouched");
+    assert_eq!(lib.entries()[0].title, "Two", "order untouched");
+    assert_eq!(lib.entries()[1].title, "New");
+    assert_eq!(
+        lib.retitled(&doc(1), "  ").expect("known").entries()[1].title,
+        "New",
+        "blank keeps the title"
+    );
+    let gone = lib.remove(&doc(1)).expect("known");
+    assert!(gone.retitled(&doc(1), "Back").is_err());
+    assert_eq!(gone.entries().len(), 1);
+}
