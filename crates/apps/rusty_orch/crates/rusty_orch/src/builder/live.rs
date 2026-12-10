@@ -197,6 +197,8 @@ struct Live<'a> {
     /// The session's temp dir once made, `TMPDIR` in the jail; removed like
     /// `config` (D351).
     tmp: Option<SessionDir>,
+    /// The session's build cache dir, when it has a workspace (#1380 S4).
+    cache: Option<PathBuf>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -250,6 +252,7 @@ impl<'a> Live<'a> {
             jti: None,
             config: None,
             tmp: None,
+            cache: None,
         }
     }
 
@@ -265,6 +268,13 @@ impl<'a> Live<'a> {
             .map_err(|e| e.to_string())?;
         workspace::ensure_commit(&ws, &self.o.repo, &self.base)?;
         workspace::clone_session(&ws, &sp, &self.base)?;
+        match workspace::seed_cache(&ws, &sp)? {
+            workspace::Seed::Reflinked => {}
+            workspace::Seed::Cold(why) => {
+                eprintln!("rusty_orch builder: cold build cache: {why}");
+            }
+        }
+        self.cache = Some(sp.cache.clone());
         self.paths.git_dir = Some(sp.seal);
         self.paths.worktree = sp.wt;
         let toolchain = ws.toolchain();
@@ -597,6 +607,7 @@ impl Ports for Live<'_> {
             config: &config,
             tmp: &tmp,
             extra: &extra,
+            cache: self.cache.as_deref(),
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
             env: mux::exact_env(|k| std::env::var(k).ok())
@@ -797,6 +808,9 @@ pub struct JailInputs<'a> {
     /// The session's own temp dir, from [`session_tmp`] (D351).
     pub tmp: &'a Path,
     pub extra: &'a [PathBuf],
+    /// The session's cache dir, a write root holding its reflink-seeded
+    /// `target/` as `CARGO_TARGET_DIR` (#1380 S4); `None` without a workspace.
+    pub cache: Option<&'a Path>,
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
     /// The token slot (#1382, D232).
@@ -829,6 +843,14 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let config = i.config.display().to_string();
     let tmp = i.tmp.display().to_string();
     let mut env = i.env.clone();
+    let mut write = vec![worktree.clone(), config.clone(), tmp.clone()];
+    if let Some(cache) = i.cache {
+        write.push(cache.display().to_string());
+        env.insert(
+            TARGET_VAR.to_owned(),
+            cache.join("target").display().to_string(),
+        );
+    }
     env.insert(CONFIG_VAR.to_owned(), config.clone());
     env.insert(TMP_VAR.to_owned(), tmp.clone());
     env.insert(ZSH_TMP_VAR.to_owned(), format!("{tmp}/zsh"));
@@ -842,7 +864,7 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         status: i.status.display().to_string(),
         cwd: worktree.clone(),
         read,
-        write: vec![worktree, config, tmp],
+        write,
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
             memory_bytes: ADDRESS_SPACE,
@@ -869,6 +891,8 @@ const TMP_VAR: &str = "TMPDIR";
 /// default. With no `/tmp` the heredoc fails after its `> file` made the
 /// file, which is left empty (the 2026-12-07 `toy-1412f` run).
 const ZSH_TMP_VAR: &str = "TMPPREFIX";
+/// Where cargo puts a build: the session's own cache dir (#1380 S4).
+const TARGET_VAR: &str = "CARGO_TARGET_DIR";
 /// Where the CLI sends its model requests.
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
 /// The model the CLI asks for. Without a login it has no account default,
@@ -1601,6 +1625,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_cache_is_a_write_root_and_the_cargo_target() {
+        let env: BTreeMap<String, String> = BTreeMap::new();
+        let file = jail_file(&JailInputs {
+            cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-7-1-10"),
+            status: Path::new("/s/builders/7/1/status"),
+            worktree: Path::new("/w/sessions/7/1/wt"),
+            config: Path::new("/s/builders/7/1/claude"),
+            tmp: Path::new("/s/builders/7/1/tmp"),
+            extra: &[],
+            cache: Some(Path::new("/w/sessions/7/1/cache")),
+            cpu_secs: 10,
+            env,
+            token: token::slot(Path::new("/s/tokens/7-1.jwt")),
+            gateway: "127.0.0.1:18412".parse().expect("addr"),
+            model: "opus".to_owned(),
+        });
+        assert!(file.write.contains(&"/w/sessions/7/1/cache".to_owned()));
+        assert_eq!(
+            file.env.get("CARGO_TARGET_DIR").map(String::as_str),
+            Some("/w/sessions/7/1/cache/target")
+        );
+    }
+
+    #[test]
     fn the_jail_file_holds_the_v0_contract() {
         let extra = [PathBuf::from("/opt/node")];
         let env: BTreeMap<String, String> = [("PATH".to_owned(), "/usr/bin".to_owned())].into();
@@ -1612,6 +1660,7 @@ mod tests {
             config: Path::new("/s/builders/7/1/claude"),
             tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &extra,
+            cache: None,
             cpu_secs: 10_800,
             env,
             token: token.clone(),
@@ -1688,6 +1737,7 @@ mod tests {
             config: Path::new("/s/builders/7/1/claude"),
             tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &[],
+            cache: None,
             cpu_secs: 60,
             env: BTreeMap::new(),
             token: token.clone(),
