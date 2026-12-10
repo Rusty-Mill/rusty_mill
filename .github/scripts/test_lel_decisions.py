@@ -170,6 +170,18 @@ class Stamp(unittest.TestCase):
         self.assertEqual(d.unstamp_tree(root, LOG), {})
         self.assertIn("D1005", (root / d.LOG).read_text())
 
+    def test_stamp_refuses_to_reach_the_global_range_before_writing(self) -> None:
+        full = LOG + "| D1000 | last local | x |\n"
+        with self.assertRaises(SystemExit):
+            d.stamp(full + NEW, full)
+        root = self.tree()
+        (root / d.LOG).write_text(full + NEW)
+        with self.assertRaises(SystemExit):
+            d.stamp_tree(root, full)
+        self.assertFalse((root / d.MARK).exists())
+        self.assertIn("D~lel:9:two.v", (root / d.LOG.parent / "1236/NOTE.md").read_text())
+        self.assertEqual(d.stamp(LOG + "| D998 | x | x |\n" + NEW, LOG), {"D~lel:9:one": "D999", "D~lel:9:two.v": "D1000"})
+
     def test_nothing_pending_is_a_noop(self) -> None:
         self.assertEqual(d.stamp(LOG, LOG), {})
 

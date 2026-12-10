@@ -40,8 +40,15 @@ holds every decision and question; `LEL/DECISIONS.md` is its repo index.
 - **No remind-me, or the write refused** (unregistered project, missing field): no `D~<key>`
   fallback, no hand number. Return `UNLOGGED:` with the full decision or question and its
   source; the caller posts it on the card as a `decision` or `question` comment (AGENTS.md).
-- **Pack files:** `LEL/DECISIONS.md` takes the index row and section with the returned global
-  number. `LEL/handoff/OPEN_QUESTIONS.md` is an index: one line with the global number, a short
+- **Uncertain Add.** Before an Add, save a pending checkpoint (project, key, source, text)
+  where a resumed run sees it. A timeout, an ambiguous error or a lost acknowledgment leaves
+  it pending: return `PENDING:` with the full text and the key, and make no second Add. A
+  later run reconciles first (search the log by key and text); a negative search alone never
+  proves the first Add didn't land. Add again only on affirmative evidence that it didn't.
+  The caller posts `PENDING:` on the card with "reconcile by search before logging; do not
+  re-add". `UNLOGGED:` is only for a confirmed refusal or no tools.
+- **Pack files:** `LEL/DECISIONS.md` takes an index row and a pointer section (no decision
+  text) with the returned global number. `LEL/handoff/OPEN_QUESTIONS.md` is an index: one line with the global number, a short
   title and the memory id. Ticking a question points it at the D-number.
 
 ## First
@@ -155,13 +162,14 @@ duplicates get cleaned up.
 2. **remind-me first:** `remind_me_add` per § Log first, content starting `<key>`. If the
    session crashes after this, the next run's key search finds the memory and step 3 reuses
    it. Refused or unavailable: no entry in the file; return `UNLOGGED:`.
-3. **Then `LEL/DECISIONS.md`.** Re-read the file. Append an index row
-   `| D<n> | <title> | [tag] <date> (<card>) |` after the last row, and a section at the end:
-   `## D<n>. <title>` then **Decision.**, **Why.**, **Rejected.**, **Tag.** `[default]` or
-   `[stated]` · `remind-me: <id>`, **Key.** `<key>`, **Source.** `D<n>` is the global number
-   the log returned (1001 or more). Never write a `D~<key>` for a new entry and never run
-   `lel_decisions.py stamp` for it: stamp only finishes legacy `D~<key>` entries already in
-   the file.
+3. **Then `LEL/DECISIONS.md`, as an index only** (AGENTS.md: an unswitched pack's file keeps
+   pointers, not a second copy). Re-read the file. Append an index row
+   `| D<n> | <title> | [tag] <date> (<card>) |` after the last row, and a short section at the
+   end: `## D<n>. <title>` then **Tag.** `[default]` or `[stated]` · `remind-me: <id>` and
+   **Key.** `<key>`. No **Decision.**, **Why.**, **Rejected.** or **Source.** text: the logged
+   decision holds them. `D<n>` is the global number the log returned (1001 or more). Never
+   write a `D~<key>` for a new entry and never run `lel_decisions.py stamp` for it: stamp only
+   finishes legacy `D~<key>` entries already in the file.
 4. **`OPEN_QUESTIONS.md`:** tick the item if it was listed and point it at D<n>.
 Limit: this is best effort, not exactly-once. Two sessions can record the same answer at the
 same time; the duplicate memories surface in step 1 of the next run, and the key reconciles
@@ -171,7 +179,7 @@ them.
 Answer or default:
     ANSWER: <one or two lines>
     SOURCE: <file § / D# / card / memory id>
-    TIER: answered | default (logged D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused)
+    TIER: answered | default (logged D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused) | pending (Add unverified)
 Recording Nano's answer (`[stated]`):
     ANSWER: Recorded: <one line>
     SOURCE: <his reference> · <D# it confirms or supersedes>
@@ -183,4 +191,4 @@ Escalation, kept short:
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
     REVERSES: <D# if it would reverse a [stated]/[agreed] entry, else none; main row first, then others it touches>
-    QUESTION: Q<n> (<memory id>) | UNLOGGED
+    QUESTION: Q<n> (<memory id>) | UNLOGGED | PENDING (<key>)

@@ -120,7 +120,11 @@ def stamp(text: str, base: str) -> dict[str, str]:
     """Map each pending index-row id to the next free number, in row order."""
     nxt = max(numbers(base) + numbers(text), default=0) + 1
     pending = list(dict.fromkeys(i for i in ROW.findall(text) if "~" in i))
-    return {p: f"D{nxt + n}" for n, p in enumerate(pending)}
+    mapping = {p: f"D{nxt + n}" for n, p in enumerate(pending)}
+    if nxt + len(pending) - 1 > LEGACY_MAX:
+        sys.exit(f"stamp would assign {', '.join(mapping.values())}, past D{LEGACY_MAX}: "
+                 "D1001 and up belong to the global log")
+    return mapping
 
 
 def apply(text: str, mapping: dict[str, str]) -> str:
