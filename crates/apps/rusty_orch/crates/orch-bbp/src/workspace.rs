@@ -286,13 +286,13 @@ mod tests {
         let w = ws();
         let sp = w.session("7", 1).unwrap();
         let r = w.critic_roots(&sp, C).unwrap();
-        assert_eq!(r.write, [sp.scratch.clone()]);
+        assert_eq!(r.write, std::slice::from_ref(&sp.scratch));
         assert_eq!(r.cwd, sp.scratch);
         assert!(r.read.contains(&w.view(C).unwrap()));
         let all: Vec<&PathBuf> = r.read.iter().chain(&r.write).collect();
         for p in all {
             assert!(!sp.seal.starts_with(p) && !sp.run.starts_with(p), "{p:?}");
-            assert!(!p.starts_with(&w.base_objects()), "{p:?}");
+            assert!(!p.starts_with(w.base_objects()), "{p:?}");
             assert_ne!(p, &w.dir().join("sessions"), "{p:?}");
         }
         assert!(w.critic_roots(&sp, "main").is_err());
