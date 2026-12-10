@@ -344,6 +344,76 @@ class ShadowTests(unittest.TestCase):
             stored=json.loads(db.execute('SELECT body FROM comparisons WHERE receipt_id=?',(original,)).fetchone()[0])
             self.assertEqual(stored,first['cumulative_differences'][0])
 
+    def test_finality_reordering_counts_one_case_across_restart_and_preserves_changes(self) -> None:
+        row=copy.deepcopy(self.fixture['observations'][14])
+        context=copy.deepcopy(json.loads((FIXTURES/'labels.json').read_text())['labels'][14]['evidence_context'])
+        row['snapshot']['dependencies']=[
+            dict(pr=9001,required_head='a'*40,merged_head='a'*40,
+                 evidence=copy.deepcopy(row['snapshot']['state_evidence'])),
+            dict(pr=9002,required_head='d'*40,merged_head='d'*40,
+                 evidence=copy.deepcopy(row['snapshot']['state_evidence'])),
+        ]
+        self.assertEqual({c['event'] for c in row['snapshot']['checks']},{'pull_request','merge_group'})
+        original=copy.deepcopy(row)
+        first=self.run_cli([row],labels=self.authored_label(row,200,True,context))
+        self.assertTrue(first['current'][0]['would_finalize'])
+        row['id']='reordered';row['snapshot']['revision']+=1
+        row['snapshot']['dependencies'].reverse();row['snapshot']['checks'].reverse()
+        # A second process reopens the same durable database with a reordered poll.
+        second=self.run_cli([row],labels=self.authored_label(row,200,True,context))
+        self.assertTrue(second['current'][0]['would_finalize'])
+        self.assertEqual(second['cumulative_labeled_cases'],1)
+        self.assertEqual(second['current'][0]['case_key'],first['current'][0]['case_key'])
+        self.assertNotEqual(second['current'][0]['snapshot_hash'],first['current'][0]['snapshot_hash'])
+        self.assertEqual(second['counts']['labels'],2)
+        self.assertEqual(second['counts']['intents'],1)
+        with sqlite3.connect(self.db) as db:
+            for source in [original,row]:
+                hash_value=core.digest(source['snapshot'])
+                saved=json.loads(db.execute('SELECT body FROM snapshots WHERE hash=?',(hash_value,)).fetchone()[0])
+                self.assertEqual(saved,source['snapshot'])
+                label=json.loads(db.execute('SELECT body FROM labels WHERE snapshot_hash=?',(hash_value,)).fetchone()[0])
+                self.assertEqual(label['snapshot_hash'],hash_value)
+        # Canonicalization must retain ordered first-parent/head identity facts.
+        policy=core.record(core.Policy,self.fixture['policy'])
+        parents=original['snapshot']['identity']['parents']
+        self.assertEqual(shadow.material_snapshot(core.snapshot(original['snapshot']),policy,200)['identity']['parents'],parents)
+        reversed_parents=copy.deepcopy(original['snapshot'])
+        reversed_parents['identity']['parents'].reverse()
+        self.assertNotEqual(shadow.material_snapshot(core.snapshot(reversed_parents),policy,200)['identity']['parents'],parents)
+        # A changed prerequisite creates a genuinely distinct, blocked case.
+        bad_dependency=copy.deepcopy(row);bad_dependency['id']='changed-prerequisite'
+        bad_dependency['snapshot']['revision']=row['snapshot']['revision']+1
+        bad_dependency['snapshot']['dependencies'][0]['merged_head']='e'*40
+        blocked=self.run_cli([bad_dependency],labels=self.authored_label(bad_dependency,200,False,context))
+        self.assertFalse(blocked['current'][0]['would_admit'])
+        self.assertEqual(blocked['cumulative_labeled_cases'],2)
+        self.assertNotEqual(blocked['current'][0]['case_key'],first['current'][0]['case_key'])
+        # Restore satisfied dependencies but change a required group check result.
+        bad_check=copy.deepcopy(row);bad_check['id']='changed-check';bad_check['snapshot']['revision']=bad_dependency['snapshot']['revision']+1
+        for check in bad_check['snapshot']['checks']:
+            if check['event']=='merge_group': check['conclusion']='failure'
+        failed=self.run_cli([bad_check],labels=self.authored_label(bad_check,200,False,context))
+        self.assertFalse(failed['current'][0]['would_admit'])
+        self.assertEqual(failed['cumulative_labeled_cases'],3)
+        self.assertNotEqual(failed['current'][0]['case_key'],blocked['current'][0]['case_key'])
+        self.assertEqual(failed['cumulative_differences'],[])
+        self.assertEqual(failed['cumulative_false_admissions'],0)
+
+    def test_hold_and_blocker_order_does_not_inflate_material_cases(self) -> None:
+        row=self.one()
+        row['snapshot']['holds']=['maintenance','owner']
+        row['snapshot']['blockers']=['prerequisite','review']
+        first=self.run_cli([row],labels=self.authored_label(row,200,False))
+        row['id']='reordered-holds';row['snapshot']['revision']=2
+        row['snapshot']['holds'].reverse();row['snapshot']['blockers'].reverse()
+        second=self.run_cli([row],labels=self.authored_label(row,200,False))
+        self.assertEqual(second['cumulative_labeled_cases'],1)
+        self.assertEqual(second['current'][0]['case_key'],first['current'][0]['case_key'])
+        self.assertNotEqual(second['current'][0]['snapshot_hash'],first['current'][0]['snapshot_hash'])
+        self.assertFalse(second['current'][0]['would_admit'])
+        self.assertEqual(second['cumulative_differences'],[])
+
     def test_refuses_phase1_database(self) -> None:
         with sqlite3.connect(self.db) as db: db.execute('CREATE TABLE operations(id TEXT)')
         self.run_cli([self.one()],code=2)

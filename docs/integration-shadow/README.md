@@ -108,7 +108,9 @@ crash/restart before and after commit, lost acknowledgement, expiry without even
 simulated six-day time advance, clock rollback, immutable rows/labels, foreign DB
 refusal and fixture reproduction/Phase 1 checksum preservation. Review regressions
 cover old-revision contradictions first seen before or after the latest revision,
-30 repeated CLI polls across restart, effective expiry/hold case changes, stale
+30 repeated CLI polls across restart, reordered finality checks and two satisfied
+dependencies counting one case across restart, changed prerequisite/check controls,
+hold/blocker reordering, effective expiry/hold case changes, stale
 labels after CI/quarantine changes, and unrelated CI not changing label context.
 An isolated audit test deliberately pairs the positive control with a blocked
 label, then proves the discrepancy survives restart and later clean/unlabeled
@@ -138,8 +140,13 @@ values. Evidence clocks become their effective `current` facts using the shared
 Phase 1 Evidence type; original intent uses its original decision time. A new
 clock/revision with unchanged effective facts creates no new case. An effective
 hold, expiry or other material change does. All full provenance hashes remain
-available in the receipt/snapshot ledger. This projection only counts cases;
-it never decides admission or relaxes the canonical evaluator.
+available in the receipt/snapshot ledger. The counting projection sorts only the snapshot-level `holds`, `blockers`,
+`dependencies` and `checks` collections (including embedded original intent),
+preserving multiplicity and every item's facts. Reordered polls share a material
+case; changed prerequisite/check facts stay distinct. Stored snapshots, labels
+and full provenance hashes retain exact input order. `Identity.parents` and all
+parent arrays in evidence scopes remain ordered and unchanged. This projection
+only counts cases; it never decides admission or relaxes the canonical evaluator.
 
 Output separates `current_*` figures from `cumulative_*` audit figures:
 

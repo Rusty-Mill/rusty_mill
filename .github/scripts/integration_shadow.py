@@ -127,6 +127,11 @@ def material_snapshot(s: core.Snapshot, policy: core.Policy, at: int) -> dict[st
     raw.pop('revision')
     raw.pop('intent_link')
     result = project(raw)
+    # Only these snapshot collections are order-independent. Preserve multiplicity,
+    # every exact input hash, and ordered identity/evidence-scope parents.
+    for name in ('holds','blockers','dependencies','checks'):
+        if isinstance(result[name],list):
+            result[name] = sorted(result[name],key=core.canonical)
     if s.intent_link:
         link = asdict(s.intent_link)
         link.pop('intent')
