@@ -92,7 +92,10 @@ pub fn clone_session(ws: &Workspace, sp: &SessionPaths, commit: &str) -> Result<
     fs::create_dir_all(&sp.dir).map_err(|e| format!("{}: {e}", sp.dir.display()))?;
     clone_shared(&base, &sp.wt, false)?;
     git(&sp.wt, &["checkout", "--detach", commit])?;
-    clone_shared(&base, &sp.seal, true)
+    clone_shared(&base, &sp.seal, true)?;
+    // The seal's index starts at the base commit, so a tracked file that
+    // `.gitignore` matches stays tracked when the diff stages the worktree.
+    git(&sp.seal, &["read-tree", commit]).map(drop)
 }
 
 fn clone_shared(base: &Path, to: &Path, bare: bool) -> Result<(), String> {
