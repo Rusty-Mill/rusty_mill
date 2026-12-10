@@ -13,6 +13,11 @@
 //!   editors, not against two concurrent writers. `rusty_vmd`'s single-writer
 //!   rule still applies.
 //! - The reserved `reports/` directory is never listed.
+//! - **Known race.** Confinement stops symlinks that are already in place. A
+//!   local process that can write inside the root and swaps a directory for a
+//!   symlink *during* a `write` or `list` is not stopped: the atomic replace and
+//!   the directory walk are path-based after the confined check. Do not point
+//!   this at a directory that untrusted local users can modify.
 
 use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts, REPORTS_PREFIX};
 use std::fs;
@@ -22,6 +27,9 @@ use std::time::UNIX_EPOCH;
 
 /// Deepest directory nesting `list` descends into; bounds the walk.
 const MAX_DEPTH: usize = 32;
+
+/// How many times `load` retries a read that raced an external edit.
+const READ_ATTEMPTS: usize = 3;
 
 /// A directory of markdown files as a [`DocStore`].
 #[derive(Debug, Clone)]
@@ -55,22 +63,30 @@ impl FileStore {
     }
 
     /// Body and revision of the file, or `None` if it does not exist.
+    ///
+    /// An external editor may rewrite the file mid-read; the size and mtime are
+    /// compared before and after, and the read is retried a few times before it
+    /// fails, so a mixed-version body is never reported as a revision.
     fn load(&self, path: &DocPath) -> Result<Option<(String, Rev)>, Error> {
-        let mut file = match rusty_confined_fs::open_for_read(&self.root, Path::new(path.as_str()))
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(path, e)),
-        };
-        let mut body = String::new();
-        file.read_to_string(&mut body)
-            .map_err(|e| io_err(path, e))?;
-        let at = file
-            .metadata()
-            .map(|m| mtime_ms(&m))
-            .map_err(|e| io_err(path, e))?;
-        let rev = Rev::derived(&body, at);
-        Ok(Some((body, rev)))
+        for _ in 0..READ_ATTEMPTS {
+            let mut file =
+                match rusty_confined_fs::open_for_read(&self.root, Path::new(path.as_str())) {
+                    Ok(f) => f,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(io_err(path, e)),
+                };
+            let stamp = |f: &fs::File| f.metadata().map(|m| (m.len(), mtime_ms(&m)));
+            let before = stamp(&file).map_err(|e| io_err(path, e))?;
+            let mut body = String::new();
+            file.read_to_string(&mut body)
+                .map_err(|e| io_err(path, e))?;
+            let after = stamp(&file).map_err(|e| io_err(path, e))?;
+            if before == after && after.0 == body.len() as u64 {
+                let rev = Rev::derived(&body, after.1);
+                return Ok(Some((body, rev)));
+            }
+        }
+        Err(Error::Io(format!("{path}: changed while being read")))
     }
 
     fn walk(&self, dir: &Path, rel: &str, depth: usize, out: &mut Vec<DocPath>) -> io::Result<()> {
@@ -131,6 +147,7 @@ impl DocStore for FileStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
+        // `now` is only a fallback: the revision carries the persisted mtime.
         let head = self.load(path)?.map(|(_, r)| r.id);
         if head != base {
             return Err(Error::Conflict {
@@ -143,9 +160,10 @@ impl DocStore for FileStore {
         if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
             rusty_confined_fs::create_dir_all(&self.root, parent).map_err(|e| io_err(path, e))?;
         }
-        rusty_atomic_file::write(&self.root.join(rel), body.as_bytes())
-            .map_err(|e| io_err(path, e))?;
-        Ok(Rev::derived(body, now))
+        let target = self.root.join(rel);
+        rusty_atomic_file::write(&target, body.as_bytes()).map_err(|e| io_err(path, e))?;
+        let at = fs::metadata(&target).map(|m| mtime_ms(&m)).unwrap_or(now);
+        Ok(Rev::derived(body, at))
     }
 
     fn history(&self, _path: &DocPath) -> Result<Vec<Rev>, Error> {

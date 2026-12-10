@@ -38,6 +38,10 @@ fn write_then_read_round_trips_with_derived_rev() {
     assert_eq!(doc.body, "hello");
     assert_eq!(doc.rev.id, rev.id);
     assert_eq!(doc.rev.hash, rev.hash);
+    assert_eq!(
+        doc.rev.at, rev.at,
+        "write and read agree on the persisted timestamp"
+    );
     assert_eq!(doc.rev.parent, None);
 }
 
