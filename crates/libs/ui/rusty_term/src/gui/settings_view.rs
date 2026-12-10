@@ -470,6 +470,7 @@ pub(crate) fn paint(
             after += 8.0 * s + d;
         }
         if let Some(cat) = row.category {
+            let tagw = font.width(&format!("\u{B7} {cat}"), Weight::Regular, SMALL_PX * s);
             out.text(
                 font,
                 &format!("\u{B7} {cat}"),
@@ -479,6 +480,7 @@ pub(crate) fn paint(
                 base,
                 c.muted,
             );
+            after += 10.0 * s + tagw;
         }
         let room = cw - widget_w - 16.0 * s;
         let desc = font.fit(row.description, Weight::Regular, SMALL_PX * s, room);
@@ -539,13 +541,17 @@ pub(crate) fn paint(
                 painted.widgets.push((b, vi, back));
             }
         }
-        if row.resettable && !editing {
+        // Reset sits left of the value. A narrow window with no room left of
+        // the label drops the link (Delete still resets) rather than cover
+        // the label, which a click would then reset instead of select.
+        let reset_w = font.width("Reset", Weight::Regular, SMALL_PX * s) + 16.0 * s;
+        let reset_x = wr.x - reset_w - 4.0 * s;
+        if row.resettable && !editing && reset_x >= after + 8.0 * s {
             let tag = "Reset";
-            let tw = font.width(tag, Weight::Regular, SMALL_PX * s);
             let hit = Rect {
-                x: wr.x - tw - 20.0 * s,
+                x: reset_x,
                 y: wr.y,
-                w: tw + 16.0 * s,
+                w: reset_w,
                 h: wr.h,
             };
             out.text(
@@ -736,6 +742,19 @@ mod tests {
         let &(r, row) = p.resets.first().expect("a reset box");
         assert_eq!(row, 4);
         assert_eq!(p.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::Reset(4)));
+    }
+
+    #[test]
+    fn narrow_window_drops_reset_instead_of_covering_the_label() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.select(6); // Letter spacing
+        st.change(true);
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (360, 600));
+        assert!(p.resets.is_empty(), "no room left of the label");
+        let wide = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert_eq!(wide.resets.len(), 1);
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
