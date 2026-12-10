@@ -387,7 +387,23 @@ pub(crate) struct Picker {
     /// Whether the Color theme row was already changed when the picker
     /// opened, so cancelling restores that and not just the value.
     was_touched: bool,
+    /// The live theme and whether it followed the system when the picker
+    /// opened: Esc restores these exactly, not the list entry that stands
+    /// in for them (a custom theme shows as `default`).
+    live: Theme,
+    live_auto: bool,
+    /// A preview was applied, so Esc has something to undo.
+    moved: bool,
     pub broken: Vec<(String, String)>,
+}
+
+/// What Esc puts back after a preview.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Restore {
+    /// Follow the system again.
+    Auto,
+    /// This exact theme.
+    Theme(Theme),
 }
 
 /// What the picker's preview pane draws for an entry.
@@ -1097,10 +1113,11 @@ impl Settings {
         self.resolve_at(i).map(Preview::Theme)
     }
 
-    /// Open the theme picker on the highlighted Color theme row. `false` (and
+    /// Open the theme picker on the highlighted Color theme row; `live` is
+    /// the theme on screen now. `false` (and
     /// nothing opens) for any other row, a disabled row, or first-run setup,
     /// which keeps its one-key cycling.
-    pub(crate) fn open_picker(&mut self) -> bool {
+    pub(crate) fn open_picker(&mut self, live: Theme) -> bool {
         if self.field() != Some(Field::Theme) || self.is_setup() || self.is_disabled(Field::Theme) {
             return false;
         }
@@ -1108,6 +1125,9 @@ impl Settings {
             cursor: self.theme,
             orig: self.theme,
             was_touched: self.touched.contains(&Field::Theme),
+            live,
+            live_auto: self.theme_is_auto(),
+            moved: false,
             broken: config::theme_file::broken(self.themes.dir.as_deref()),
         }));
         true
@@ -1129,6 +1149,7 @@ impl Settings {
         }
         let p = self.picker.as_mut()?;
         p.cursor = i;
+        p.moved = true;
         self.theme = i;
         self.touch(Field::Theme);
         Some(Field::Theme)
@@ -1139,16 +1160,19 @@ impl Settings {
         self.picker = None;
     }
 
-    /// Esc: back to the theme the page opened with, and close the picker.
-    /// Returns the field to re-apply when the cursor had moved.
-    pub(crate) fn picker_cancel(&mut self) -> Option<Field> {
+    /// Esc: close the picker and go back to the theme on screen when it
+    /// opened. Returns what to put back when a preview had been applied.
+    pub(crate) fn picker_cancel(&mut self) -> Option<Restore> {
         let p = self.picker.take()?;
         if !p.was_touched {
             self.touched.retain(|&f| f != Field::Theme);
         }
-        let moved = self.theme != p.orig;
         self.theme = p.orig;
-        moved.then_some(Field::Theme)
+        p.moved.then_some(if p.live_auto {
+            Restore::Auto
+        } else {
+            Restore::Theme(p.live)
+        })
     }
 
     /// Choose segment `i` of the highlighted segmented row. `None` when the
@@ -2517,15 +2541,18 @@ mod tests {
     fn picker_previews_live_keeps_on_enter_and_restores_on_esc() {
         let mut s = seeded();
         select_field(&mut s, Field::Padding);
-        assert!(!s.open_picker(), "only the theme row opens it");
+        assert!(
+            !s.open_picker(Theme::default()),
+            "only the theme row opens it"
+        );
         select_field(&mut s, Field::Theme);
-        assert!(s.open_picker());
+        assert!(s.open_picker(Theme::default()));
         let start = s.theme_name().to_string();
         assert_eq!(s.picker_move(true), Some(Field::Theme));
         let next = s.theme_name().to_string();
         assert_ne!(start, next);
         assert!(s.dirty(), "a preview is a change until Esc");
-        assert_eq!(s.picker_cancel(), Some(Field::Theme));
+        assert!(matches!(s.picker_cancel(), Some(Restore::Theme(_))));
         assert_eq!(s.theme_name(), start);
         assert!(
             !s.dirty(),
@@ -2533,7 +2560,7 @@ mod tests {
         );
         assert!(s.picker.is_none());
 
-        assert!(s.open_picker());
+        assert!(s.open_picker(Theme::default()));
         s.picker_move(true);
         s.picker_keep();
         assert_eq!(s.theme_name(), next);
@@ -2542,10 +2569,33 @@ mod tests {
     }
 
     #[test]
+    fn esc_restores_the_exact_live_theme_even_when_it_matches_no_name() {
+        let mut s = seeded();
+        let custom = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        s.picker_move(true);
+        match s.picker_cancel() {
+            Some(Restore::Theme(t)) => assert_eq!(t, custom),
+            _ => panic!("expected the live theme back"),
+        }
+        assert!(!s.dirty());
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        assert!(
+            s.picker_cancel().is_none(),
+            "nothing previewed, nothing to undo"
+        );
+    }
+
+    #[test]
     fn picker_pick_refuses_a_bad_index_and_lists_auto_last() {
         let mut s = seeded();
         select_field(&mut s, Field::Theme);
-        s.open_picker();
+        s.open_picker(Theme::default());
         let entries = s.picker_entries();
         assert_eq!(entries.last().map(|e| e.0.as_str()), Some("auto"));
         assert_eq!(s.picker_pick(entries.len()), None);
@@ -2562,7 +2612,7 @@ mod tests {
     fn picker_does_not_open_in_setup_or_on_a_disabled_row() {
         let mut s = seeded().into_setup(&Config::default(), Theme::default());
         select_field(&mut s, Field::Theme);
-        assert!(!s.open_picker());
+        assert!(!s.open_picker(Theme::default()));
     }
 
     #[test]

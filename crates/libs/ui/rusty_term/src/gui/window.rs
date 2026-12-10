@@ -3863,22 +3863,35 @@ impl WindowState<'_> {
     /// Keys while the theme picker is open (D122): arrows preview live,
     /// Enter keeps, Esc goes back to the theme the page opened with.
     fn picker_key(&mut self, event: &KeyEvent) {
+        use super::settings::Restore;
         use winit::keyboard::{Key, NamedKey};
         let Some(Overlay::Settings(s)) = &mut self.overlay else {
             return;
         };
-        let field = match &event.logical_key {
-            Key::Named(NamedKey::Escape) => s.picker_cancel(),
-            Key::Named(NamedKey::Enter) => {
-                s.picker_keep();
-                None
-            }
-            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => s.picker_move(false),
-            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => s.picker_move(true),
-            _ => None,
-        };
+        let (mut field, mut restore) = (None, None);
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => restore = s.picker_cancel(),
+            Key::Named(NamedKey::Enter) => s.picker_keep(),
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => field = s.picker_move(false),
+            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => field = s.picker_move(true),
+            _ => {}
+        }
         if let Some(field) = field {
             self.apply_setting(field);
+        }
+        // Esc puts back the exact theme that was on screen, not the list
+        // entry standing in for it.
+        match restore {
+            Some(Restore::Auto) => {
+                self.config.theme_auto = true;
+                let t = self.auto_theme(None);
+                self.apply_theme_live(t);
+            }
+            Some(Restore::Theme(t)) => {
+                self.config.theme_auto = false;
+                self.apply_theme_live(t);
+            }
+            None => {}
         }
     }
 
@@ -3888,6 +3901,7 @@ impl WindowState<'_> {
     /// (or, digits on a number row, starts an edit); the rest navigates.
     fn settings_key(&mut self, event: &KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
+        let live = self.theme;
         let Some(Overlay::Settings(s)) = &mut self.overlay else {
             return;
         };
@@ -3916,7 +3930,7 @@ impl WindowState<'_> {
                 } else if s.is_setup() {
                     // Enter is setup's primary action: the next step.
                     s.cycle_category(true);
-                } else if s.open_picker() {
+                } else if s.open_picker(live) {
                     // The Color theme row opens its picker.
                 } else if !s.begin_edit(None) {
                     // Not an editable number: Enter cycles, mirroring →.

@@ -288,7 +288,14 @@ fn sample(out: &mut Pixmap, r: Rect, theme: &Theme, (c, s): (&Chrome, f32), font
     out.fill(r, RADIUS * s, theme.bg);
     out.border(r, RADIUS * s, s, c.line);
     let px = LABEL_PX * s;
-    let (x, mut y) = (r.x + 14.0 * s, r.y + 26.0 * s);
+    let (x, mut y) = (r.x + 14.0 * s, r.y + 22.0 * s);
+    let p = &theme.palette16;
+    // The swatches sit at the bottom: two rows of eight, or one row of
+    // sixteen when the pane is short. Text lines go only where they fit above.
+    let short = r.h < 150.0 * s;
+    let sw = (SWATCH * 1.6 * s).min((r.w - 28.0 * s - 15.0 * 3.0 * s) / 16.0);
+    let rows = if short { 1.0 } else { 2.0 };
+    let top = r.y + r.h - rows * sw - (rows - 1.0) * 3.0 * s - 10.0 * s;
     let line = |out: &mut Pixmap, font: &mut UiText, y: f32, parts: &[(&str, u32)]| {
         let mut pen = x;
         for (text, color) in parts {
@@ -298,41 +305,37 @@ fn sample(out: &mut Pixmap, r: Rect, theme: &Theme, (c, s): (&Chrome, f32), font
             }
         }
     };
-    let p = &theme.palette16;
-    line(out, font, y, &[("$ ", p[2]), ("ls --color", theme.fg)]);
-    y += 22.0 * s;
-    line(
-        out,
-        font,
-        y,
+    let lines: [&[(&str, u32)]; 4] = [
+        &[("$ ", p[2]), ("ls --color", theme.fg)],
         &[("src  ", p[4]), ("docs  ", p[6]), ("README", theme.fg)],
-    );
-    y += 22.0 * s;
-    line(
-        out,
-        font,
-        y,
         &[("warning: ", p[3]), ("unused import", theme.fg)],
-    );
-    y += 22.0 * s;
-    line(out, font, y, &[("error: ", p[1]), ("not found", theme.fg)]);
-    y += 12.0 * s;
-    out.fill(
-        Rect {
-            x,
-            y,
-            w: 9.0 * s,
-            h: 16.0 * s,
-        },
-        0.0,
-        theme.cursor,
-    );
-    let sw = SWATCH * 1.6 * s;
-    let top = r.y + r.h - 2.0 * sw - 3.0 * s - 12.0 * s;
+        &[("error: ", p[1]), ("not found", theme.fg)],
+    ];
+    let step = 20.0 * s;
+    for parts in lines {
+        if y + 4.0 * s > top - 6.0 * s {
+            break; // the next line would run into the swatches
+        }
+        line(out, font, y, parts);
+        y += step;
+    }
+    if y - 12.0 * s + 16.0 * s < top - 4.0 * s {
+        out.fill(
+            Rect {
+                x,
+                y: y - 12.0 * s,
+                w: 9.0 * s,
+                h: 16.0 * s,
+            },
+            0.0,
+            theme.cursor,
+        );
+    }
     for (k, color) in p.iter().enumerate() {
+        let (col, row) = if short { (k, 0) } else { (k % 8, k / 8) };
         let sq = Rect {
-            x: x + (k % 8) as f32 * (sw + 3.0 * s),
-            y: top + (k / 8) as f32 * (sw + 3.0 * s),
+            x: x + col as f32 * (sw + 3.0 * s),
+            y: top + row as f32 * (sw + 3.0 * s),
             w: sw,
             h: sw,
         };
@@ -386,7 +389,13 @@ fn paint_picker(
         x: area.x + list_w + 16.0 * s,
         y: area.y,
         w: (area.w - list_w - 16.0 * s).max(0.0),
-        h: (220.0 * s).min(room),
+        // `auto` shows two samples, so it gets room for both.
+        h: (if p.cursor + 1 == entries.len() {
+            340.0
+        } else {
+            220.0
+        } * s)
+            .min(room),
     };
     match st.picker_preview(p.cursor) {
         Some(Preview::Theme(t)) => sample(out, pane, &t, (c, s), font),
@@ -1041,7 +1050,7 @@ mod tests {
         let mut font = UiText::embedded().expect("embedded font");
         let mut st = settings();
         st.sel = 0; // Color theme
-        assert!(st.open_picker());
+        assert!(st.open_picker(Theme::default()));
         let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
         assert!(p.picker_items.len() >= 3, "several entries fit");
         assert!(
@@ -1065,7 +1074,7 @@ mod tests {
         let mut font = UiText::embedded().expect("embedded font");
         let mut st = settings();
         st.sel = 0;
-        st.open_picker();
+        st.open_picker(Theme::default());
         let last = st.picker_entries().len() - 1;
         st.picker_pick(last);
         let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 300));
