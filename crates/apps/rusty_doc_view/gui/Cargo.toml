@@ -25,6 +25,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 doc_view_app = { path = "../crates/doc_view_app" }
 tauri = { version = "2", features = [] }
+# Official Tauri plugin: a second launch focuses the running app (card #1594).
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

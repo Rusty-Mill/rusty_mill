@@ -18,6 +18,10 @@ pub struct Entry {
     pub pinned: bool,
     /// Seconds since the Unix epoch, supplied by the caller.
     pub last_opened: u64,
+    /// The doc had a window open when the app last quit; the shell reopens it.
+    /// Absent in older files, which read as closed.
+    #[serde(default)]
+    pub open: bool,
 }
 
 /// The doc is not in the library.
@@ -48,13 +52,14 @@ impl Library {
             e.title = clean_title(&e.title, &e.doc);
             match merged.remove(&e.doc) {
                 Some(old) => {
-                    let pinned = old.pinned || e.pinned;
+                    let (pinned, open) = (old.pinned || e.pinned, old.open || e.open);
                     let mut newest = if old.last_opened >= e.last_opened {
                         old
                     } else {
                         e
                     };
                     newest.pinned = pinned;
+                    newest.open = open;
                     merged.insert(newest.doc.clone(), newest);
                 }
                 None => {
@@ -92,6 +97,7 @@ impl Library {
                 title: clean_title(title, doc),
                 pinned: false,
                 last_opened: now,
+                open: false,
             }),
         }
         Self::from_entries(entries)
@@ -110,6 +116,26 @@ impl Library {
             entry.title = clean_title(title, doc);
         }
         Ok(Self::from_entries(entries))
+    }
+
+    /// Marks whether `doc` has an open window. Does not touch order or time.
+    pub fn set_open(&self, doc: &DocRef, open: bool) -> Result<Self, LibraryError> {
+        let mut entries = self.entries.clone();
+        entries
+            .iter_mut()
+            .find(|e| &e.doc == doc)
+            .ok_or(LibraryError)?
+            .open = open;
+        Ok(Self::from_entries(entries))
+    }
+
+    /// The docs to reopen on start, in library order.
+    pub fn open_docs(&self) -> Vec<DocRef> {
+        self.entries
+            .iter()
+            .filter(|e| e.open)
+            .map(|e| e.doc.clone())
+            .collect()
     }
 
     /// Pins or unpins `doc`.
