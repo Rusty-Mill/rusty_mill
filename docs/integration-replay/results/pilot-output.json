@@ -2165,9 +2165,9 @@
       "stage": "queued_finality"
     }
   ],
-  "input_sha256": "3c5196ee63cffec3e3860186100238973e181526c539c7ae437cea912a9954fe",
+  "input_sha256": "f0c1fb433c4caf600cc9fe447273c5c36ac001f2e3cf6a094bbd48c22311b9c9",
   "operations": [],
   "results": [],
   "simulated_only": true,
-  "version": 3
+  "version": 4
 }

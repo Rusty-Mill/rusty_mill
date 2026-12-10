@@ -96,3 +96,12 @@ base-advance permission, current hold, PR CI relabeled to the group parent and
 group CI relabeled to the original tested base. The positive exercises a verified
 original receipt and explicit synthetic advance authority, including duplicate
 replay and restart. These are fixtures, not historical owner permissions.
+
+Embedded-binding regressions (`test_integration_replay_bindings.py`) cover the
+review's embedded-only run 9001 case, original-time validation after expiry,
+restart with a conflicting source head, before/after commit crashes, duplicate
+replay, mismatched link, unknown receipt origin, unknown check origin, check
+observed after the original decision, original authorization denial, historical
+contradictions in either order, unverified evidence not poisoning direct facts,
+and a valid explicitly authorized newer-base transition. All use disposable
+files/databases and synthetic decisions; none supplies historical owner permission.

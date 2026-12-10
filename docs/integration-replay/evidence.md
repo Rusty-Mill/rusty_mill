@@ -1,6 +1,6 @@
 # Evidence and assessment, 2026-12-09
 
-Home: `docs/integration-replay/evidence.md` on `main` after integration. Replay/report version 3; public fact format version 1.
+Home: `docs/integration-replay/evidence.md` on `main` after integration. Replay/report version 4; public fact format version 1.
 All times below are UTC and windows are half-open.
 
 | Metric / denominator | Baseline [Dec 7 18:56:26, Dec 8 18:56:26) | Pilot [Dec 8 18:56:26, Dec 9 18:56:26) |
@@ -116,11 +116,13 @@ none of the private inputs. Card #1784 is the owner-verified tracking pointer.
 
 Local verification of the corrected implementation:
 
-- 34 focused unittest cases, including 69 negative JSON events, one additional
+- 41 focused unittest cases, including 69 negative JSON events, one additional
   invalid-parent negative, pre-enqueue and queued-finality positives, 20 process
   crash points, run-ID reuse across event/head identities, durable run binding,
   untrusted-denial classification, unequal CI/group bases with verified original
-  intent and explicit advance authority, and exact stage-specific window reproduction.
+  intent and explicit advance authority; embedded-only binding persistence at the
+  original decision time, restart conflicts, atomic before/after crash, historical
+  embedded contradictions and rejection of unverified claims; exact window reproduction.
   Zero false fixture admissions.
 - `changes.py check`, Python compileall, hash verification and `git diff --check`.
 - Local broad suite cannot fully pass because `cargo` is absent (six unrelated
@@ -139,3 +141,10 @@ contract. A separate owner decision would need to authorize any live adapter,
 permission change, webhook, rollout or deployment. This PR provides no such
 permission. CI scheduling latency is a separate investigation and not a
 prerequisite or deliverable here.
+
+The CI provenance correction for review thread 4865889434 changes no public
+historical verdict, reason or denominator. The window outputs differ only in
+replay version and canonical input hashes. Schema 4 rejects old databases whose
+cached events may have relied on original-intent checks without persisting them.
+The optional real local observation replay remains ineligible; no owner state or
+permission is manufactured by this correction.

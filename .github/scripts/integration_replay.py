@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-VERSION = 3
+VERSION = 4
 SHA = re.compile(r"[0-9a-f]{40}")
 ORIGINS = {"public", "owner_supplied", "synthetic", "inferred", "unknown"}
 
@@ -205,6 +205,37 @@ def check_matches(c: Check, target: Identity, policy: Policy, now: int, green: b
             and c.evidence.current(target, now, policy.synthetic))
 
 
+def intent_link_bound(s: Snapshot, policy: Policy, now: int) -> bool:
+    """Check attributable original scope and receipt time before using embedded facts."""
+    link = s.intent_link
+    if s.identity.stage != "queued_finality" or link is None:
+        return False
+    original = link.intent
+    return (original.identity.stage == "pre_enqueue" and original.intent_link is None
+            and original.identity.valid() and original.identity.repo == policy.repo
+            and link.key == original.identity.key == s.identity.pre_enqueue_key
+            and integer(link.decided_at) and integer(link.evidence.observed_at)
+            and link.decided_at <= link.evidence.observed_at <= now
+            and link.evidence.current(s.identity, now, policy.synthetic))
+
+
+def verified_checks(s: Snapshot, policy: Policy, now: int) -> list[Check]:
+    """One provenance path for direct and verified original-intent check bindings.
+
+    Original checks are evaluated at their original decision time, never refreshed
+    to the finality time. Unbound or ineligible receipts contribute no authority.
+    This accepts local attributed assertions; it is not a live authenticator.
+    """
+    if not s.identity.valid() or s.identity.repo != policy.repo:
+        return []
+    checks = [c for c in s.checks if check_matches(c, s.identity, policy, now, green=False)]
+    if intent_link_bound(s, policy, now):
+        link = s.intent_link
+        if evaluate(link.intent, policy, link.decided_at).eligible:
+            checks.extend(verified_checks(link.intent, policy, link.decided_at))
+    return checks
+
+
 def evaluate(s: Snapshot, policy: Policy, now: int,
              known_runs: dict[int, tuple[str | None, ...]] | None = None) -> Decision:
     """One pure fail-closed policy evaluator, shared by every replay path."""
@@ -241,11 +272,7 @@ def evaluate(s: Snapshot, policy: Policy, now: int,
             reasons.append("original_intent_link_missing")
         else:
             original = link.intent
-            bound = (original.identity.stage == "pre_enqueue" and original.intent_link is None
-                     and original.identity.valid() and link.key == original.identity.key == target.pre_enqueue_key
-                     and integer(link.decided_at) and integer(link.evidence.observed_at)
-                     and link.decided_at <= link.evidence.observed_at <= now
-                     and current(link.evidence))
+            bound = intent_link_bound(s, policy, now)
             if not bound:
                 reasons.append("original_intent_link_mismatch_or_provenance")
             elif not evaluate(original, policy, link.decided_at, known_runs).eligible:
@@ -265,12 +292,7 @@ def evaluate(s: Snapshot, policy: Policy, now: int,
     if any(c.event not in required_events for c in s.checks):
         reasons.append("stage_incompatible_ci_event")
     runs = dict(known_runs or {})
-    checks_for_binding = s.checks
-    if s.intent_link is not None and s.intent_link.intent.identity.stage == "pre_enqueue":
-        checks_for_binding = s.intent_link.intent.checks + s.checks
-    for c in checks_for_binding:
-        if not integer(c.run_id) or c.run_id < 1:
-            continue
+    for c in verified_checks(s, policy, now):
         if c.run_id in runs and runs[c.run_id] != c.run_binding:
             if "ci_run_identity_reuse" not in reasons:
                 reasons.append("ci_run_identity_reuse")
@@ -393,10 +415,9 @@ class Ledger:
             # Never overwrite a known run's immutable provenance. Even a failed
             # but attributable check binds its run; unknown claims do not bind.
             if "ci_run_identity_reuse" not in decision.reasons:
-                for check in s.checks:
-                    if check_matches(check, s.identity, self.policy, self.now, green=False):
-                        self.db.execute("INSERT OR IGNORE INTO ci_runs VALUES (?,?)",
-                                        (check.run_id, canonical(check.run_binding)))
+                for check in verified_checks(s, self.policy, self.now):
+                    self.db.execute("INSERT OR IGNORE INTO ci_runs VALUES (?,?)",
+                                    (check.run_id, canonical(check.run_binding)))
             self.db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?)",
                             (s.identity.repo, s.identity.pr, s.revision, canonical(data)))
             # Re-check current intent eligibility without rewriting its durable outcome.
@@ -455,10 +476,9 @@ def replay(document: dict[str, Any], db: Path, crash: str | None = None) -> dict
         if row.get("snapshot") is None:
             continue
         supplied = snapshot(row["snapshot"])
-        for check in supplied.checks:
-            if check_matches(check, supplied.identity, historic_policy, row["at"], green=False):
-                old = runs.get(check.run_id)
-                runs[check.run_id] = check.run_binding if old is None or old == check.run_binding else ()
+        for check in verified_checks(supplied, historic_policy, row["at"]):
+            old = runs.get(check.run_id)
+            runs[check.run_id] = check.run_binding if old is None or old == check.run_binding else ()
     history = [historical(row, policy, runs) for row in document["historical"]]
     ledger = Ledger(db, policy, document["now"])
     try:

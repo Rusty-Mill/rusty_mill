@@ -34,7 +34,7 @@ sha256sum -c docs/integration-replay/SHA256SUMS
 ```
 
 `--db` must name a disposable database. A non-replay database is refused. Input
-version is 3. Schema 1/2 inputs/databases are refused; use the updated fixtures
+version is 4. Schema 1/2/3 inputs/databases are refused; use the updated fixtures
 and a fresh disposable database. Normalized public facts and local observation
 file formats remain version 1. `now` is an explicit integer UTC epoch; no wall clock is read.
 A database is bound to one version, policy and fixed time. Use a fresh database
@@ -76,8 +76,18 @@ Every required check must have correct repository, workflow path
 ID and attempt. No post-enqueue evidence becomes pre-enqueue eligibility. A run
 ID cannot be reused across incompatible event/head/repository/workflow/base/app
 bindings, even under a different attempt. Attribution of failed checks also pins
-run identity. Binding contradictions in historical inputs reject every affected
-row independently of row order. Branch green never substitutes for group CI at
+run identity. One canonical `verified_checks` path supplies the evaluator, ledger persistence
+and historical contradiction collection. Direct checks use the snapshot time.
+Embedded checks contribute only through a bound, attributable original receipt
+whose original intent passes the canonical evaluator at its own decision time.
+Their original time and scope are used even if that evidence has expired by
+finality; they are not refreshed to the finality time. Unverified receipts or
+checks contribute no run-binding authority. Accepted immutable run bindings
+persist with the inbox, snapshot, decision and intent in one transaction; the
+event retains the full original receipt/time. A binding does not expire when a
+permission does. Binding contradictions in historical inputs reject every affected
+row independently of row order, including direct-versus-embedded contradictions.
+Old replay databases are refused because cached v3 events may lack these bindings. Branch green never substitutes for group CI at
 finality. An untrusted reviewer/issuer or disallowed origin cannot establish an
 approval or an authoritative denial; historical classification shares these
 exact authority predicates with eligibility.
