@@ -18,6 +18,10 @@ Already in `rusty_term`: `theme` presets and `theme_auto/dark/light`, `minimum_c
 | T6 (#1541) | Materials: opacity plus blur, visible fallback. Scope per Q75 | yes | GPU only, OS-dependent | T5b, frames |
 | T7 (#1542) | Custom post-process shaders, WGSL, safe failure to unshaded | minimal | GPU only | Nano's answer to Q76 |
 
+## T7 as built
+
+`[window] shader = "file.wgsl"` (GPU only). The file defines `fn post(color: vec4<f32>, uv: vec2<f32>) -> vec4<f32>`; it may read `fx.size`, `fx.time` and `sample(uv)`. The frame renders offscreen, then `post` runs over it (`gui/postfx.rs`). A missing file, a compile error or the CPU renderer leaves the window unshaded and shows a "Shader not applied" notice. Applied at launch and on config save. WGSL only, no new dependency; Q76 still decides GLSL.
+
 ## Build order
 
 T1, with T3 and T4a beside it, then T2 and T4b, then T5a and T5b, then T6, then T7 if shipped. Safe to run in parallel now: T1, T3, T4a; T2 once the T1 schema merges. Frames for T5 and T6 are one canvas session (gui-design D121-D125).

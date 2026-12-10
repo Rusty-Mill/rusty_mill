@@ -59,7 +59,9 @@ use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors};
+use super::render::{
+    CpuRenderer, FloatLayer, PaneFrame, Renderer, SHADER_MAX, Scene, SearchColors,
+};
 use super::ribbon;
 use super::settings::{Field, Settings, SetupBaseline};
 use super::settings_view;
@@ -3643,6 +3645,7 @@ impl WindowState<'_> {
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
         self.apply_blur();
+        self.apply_shader();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -4417,6 +4420,33 @@ impl WindowState<'_> {
         }
     }
 
+    /// Load the `[window] shader` file into the renderer, or clear the shader
+    /// when none is set. A file that can't be read or compiled leaves the
+    /// window unshaded and says why in a notice.
+    fn apply_shader(&mut self) {
+        let path = self.config.shader.clone();
+        let result = path
+            .as_deref()
+            .map(read_shader)
+            .transpose()
+            .and_then(|src| match &mut self.renderer {
+                Some(r) => r.set_shader(src.as_deref()),
+                None => Ok(()),
+            });
+        let Err(why) = result else {
+            return;
+        };
+        // A failed compile already dropped the old shader; make sure none stays.
+        if let Some(r) = &mut self.renderer {
+            let _ = r.set_shader(None);
+        }
+        eprintln!("rusty_term: shader: {why}");
+        self.show_notice(Some(super::source::Notice {
+            title: "Shader not applied".to_owned(),
+            detail: why,
+        }));
+    }
+
     /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
     /// the windowing system can't (winit: macOS and KDE Wayland only).
     fn apply_blur(&self) {
@@ -4502,6 +4532,7 @@ impl WindowState<'_> {
                 self.renderer = Some(r);
             }
             self.apply_opacity();
+            self.apply_shader();
             let size = window.inner_size();
             self.apply_size(size.width, size.height);
             // A keymap zoom (Ctrl+=/Ctrl+-) returns without any other
@@ -5079,6 +5110,7 @@ impl WindowState<'_> {
         }
         self.apply_opacity();
         self.apply_blur();
+        self.apply_shader();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -9050,6 +9082,22 @@ fn load_forward_trust() -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// The shader file at `path`; the error names the file. Reads at most one
+/// byte past the source limit, so a wrong path to a huge file stays cheap.
+fn read_shader(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mut src = String::new();
+    file.take(SHADER_MAX as u64 + 1)
+        .read_to_string(&mut src)
+        .map_err(|e| err(&e))?;
+    if src.len() > SHADER_MAX {
+        return Err(err(&format!("over {} KiB", SHADER_MAX / 1024)));
+    }
+    Ok(src)
+}
+
 /// Remember forward `entry` on disk (see [`link_trust::add_forward`]).
 fn save_forward_trust(entry: &str) -> std::io::Result<()> {
     let dir =
@@ -9253,6 +9301,23 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_shader_reads_small_files_and_bounds_big_ones() {
+        let dir = std::env::temp_dir().join(format!("rt-shader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.wgsl");
+        std::fs::write(&ok, "fn post() {}").unwrap();
+        assert_eq!(super::read_shader(&ok).unwrap(), "fn post() {}");
+        let at_limit = dir.join("limit.wgsl");
+        std::fs::write(&at_limit, " ".repeat(super::SHADER_MAX)).unwrap();
+        assert!(super::read_shader(&at_limit).is_ok());
+        let big = dir.join("big.wgsl");
+        std::fs::write(&big, " ".repeat(super::SHADER_MAX + 1)).unwrap();
+        assert!(super::read_shader(&big).unwrap_err().contains("64 KiB"));
+        assert!(super::read_shader(&dir.join("none.wgsl")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn auto_picks_the_pairing_for_the_system_appearance() {
         use super::paired_theme;
