@@ -96,8 +96,22 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
         .on_navigation(move |u| nav_app.state::<Svc>().navigate(u))
         // The page opens links as new windows; route them through the same
         // policy and never create the window (spike #1591: they were swallowed).
+        // An allowed destination that is a doc link opens in its own doc
+        // window. Built on another thread: creating a window from this
+        // callback would deadlock on Windows, like a synchronous command.
         .on_new_window(move |u, _| {
-            win_app.state::<Svc>().navigate(&u);
+            if win_app.state::<Svc>().navigate(&u) {
+                let app = win_app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let opened = app.state::<Svc>().open(u.as_str(), now());
+                    match opened.map(|doc| open_doc_window(&app, &doc)) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => eprintln!("doc-view-gui: open window: {e}"),
+                        // Allowed host but not a doc link: nothing to open.
+                        Err(e) => eprintln!("doc-view-gui: new window ignored: {e}"),
+                    }
+                });
+            }
             NewWindowResponse::Deny
         })
         .on_document_title_changed(move |w, title| {
