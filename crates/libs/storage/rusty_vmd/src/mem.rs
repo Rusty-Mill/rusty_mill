@@ -1,5 +1,6 @@
 use crate::{
-    DocPath, DocStore, Document, Error, Report, ReportPath, ReportStore, Rev, RevId, Snapshot, Ts,
+    conflicts, DocPath, DocStore, Document, Error, Report, ReportPath, ReportStore, Rev, RevId,
+    Snapshot, Ts,
 };
 use rusty_sha2::{Hash, Sha256};
 use std::collections::BTreeMap;
@@ -52,6 +53,16 @@ impl DocStore for MemStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
+        if let Some(other) = self
+            .docs
+            .keys()
+            .find(|k| conflicts(k.as_str(), path.as_str()))
+        {
+            return Err(Error::PathConflict {
+                path: path.to_string(),
+                with: other.to_string(),
+            });
+        }
         let head = self
             .docs
             .get(path)
@@ -87,8 +98,20 @@ impl DocStore for MemStore {
 }
 
 impl ReportStore for MemStore {
-    fn put_report(&mut self, report: Report) {
+    fn put_report(&mut self, report: Report) -> Result<(), Error> {
+        let path = &report.path;
+        if let Some(other) = self
+            .reports
+            .keys()
+            .find(|k| conflicts(k.as_str(), path.as_str()))
+        {
+            return Err(Error::PathConflict {
+                path: path.to_string(),
+                with: other.to_string(),
+            });
+        }
         self.reports.insert(report.path.clone(), report);
+        Ok(())
     }
 
     fn report(&self, path: &ReportPath) -> Option<Report> {

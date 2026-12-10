@@ -50,9 +50,10 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
         Self { docs, reports }
     }
 
-    /// Registers (or replaces) a report.
-    pub fn put_report(&mut self, report: Report) {
-        self.reports.put_report(report);
+    /// Registers (or replaces) a report; refuses a file/directory conflict
+    /// with another report.
+    pub fn put_report(&mut self, report: Report) -> Result<(), Error> {
+        self.reports.put_report(report)
     }
 
     /// Writes a document revision (compare-and-set on `base`). A [`DocPath`]

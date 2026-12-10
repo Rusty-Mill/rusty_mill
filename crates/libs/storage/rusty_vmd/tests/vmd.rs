@@ -53,7 +53,8 @@ fn with_report(v: &mut V) {
     v.put_report(Report {
         path: ReportPath::parse(R).unwrap(),
         def: def(),
-    });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -73,6 +74,7 @@ fn bad_paths_are_unrepresentable() {
 #[test]
 fn reports_prefix_is_reserved_for_reports_only() {
     assert!(matches!(DocPath::parse(R), Err(Error::Reserved(_))));
+    assert!(matches!(DocPath::parse("reports"), Err(Error::Reserved(_))));
     assert!(matches!(
         ReportPath::parse("notes/a.md"),
         Err(Error::NotAReportPath(_))
@@ -197,7 +199,8 @@ fn bad_template_is_an_error_not_a_panic() {
     v.put_report(Report {
         path: ReportPath::parse(R).unwrap(),
         def: d,
-    });
+    })
+    .unwrap();
     v.refresh(&Fixed(vec![]), &query(), 1).unwrap();
     assert!(matches!(v.open(R), Err(Error::Template(_))));
 }
@@ -232,4 +235,86 @@ fn query_keys_do_not_collide_across_component_boundaries() {
     assert_ne!(q("a\u{1f}b", "c").key(), q("a", "b\u{1f}c").key());
     assert_ne!(q("a", "bc").key(), q("ab", "c").key());
     assert_eq!(q("a", "b").key(), q("a", "b").key());
+}
+
+#[test]
+fn conflicts_is_segment_aware() {
+    use rusty_vmd::conflicts;
+    assert!(conflicts("a", "a/b"));
+    assert!(conflicts("a/b/c", "a/b"));
+    assert!(
+        !conflicts("a", "a"),
+        "equal paths are an update, not a conflict"
+    );
+    assert!(
+        !conflicts("a", "ab"),
+        "siblings sharing a prefix do not conflict"
+    );
+    assert!(!conflicts("a/b", "a/c"));
+}
+
+#[test]
+fn file_and_directory_cannot_share_a_path_in_either_order() {
+    let mut v = vmd();
+    v.write(&p("a"), "file", None, 1).unwrap();
+    assert!(matches!(
+        v.write(&p("a/b.md"), "x", None, 2),
+        Err(Error::PathConflict { .. })
+    ));
+    let mut v = vmd();
+    v.write(&p("a/b.md"), "x", None, 1).unwrap();
+    assert!(matches!(
+        v.write(&p("a"), "file", None, 2),
+        Err(Error::PathConflict { .. })
+    ));
+    assert!(matches!(
+        v.write(&p("a/b.md/c"), "x", None, 2),
+        Err(Error::PathConflict { .. })
+    ));
+}
+
+#[test]
+fn siblings_and_exact_updates_still_work() {
+    let mut v = vmd();
+    let r = v.write(&p("a/b.md"), "1", None, 1).unwrap();
+    v.write(&p("a/c.md"), "x", None, 2).unwrap();
+    v.write(&p("ab"), "x", None, 3).unwrap();
+    v.write(&p("a/b.md"), "2", Some(r.id), 4).unwrap();
+    assert_eq!(v.open("a/b.md").unwrap(), "2");
+}
+
+#[test]
+fn reports_follow_the_same_rule_in_both_orders() {
+    let rp = |s: &str| Report {
+        path: ReportPath::parse(s).unwrap(),
+        def: def(),
+    };
+    let mut v = vmd();
+    v.put_report(rp("reports/a")).unwrap();
+    assert!(matches!(
+        v.put_report(rp("reports/a/b.md")),
+        Err(Error::PathConflict { .. })
+    ));
+    v.put_report(rp("reports/a")).unwrap();
+    let mut v = vmd();
+    v.put_report(rp("reports/a/b.md")).unwrap();
+    assert!(matches!(
+        v.put_report(rp("reports/a")),
+        Err(Error::PathConflict { .. })
+    ));
+    v.put_report(rp("reports/ab")).unwrap();
+}
+
+#[test]
+fn projection_never_lists_a_file_and_directory_with_the_same_path() {
+    let mut v = vmd();
+    with_report(&mut v);
+    v.write(&p("notes/a.md"), "x", None, 1).unwrap();
+    v.write(&p("reportsx"), "x", None, 1).unwrap();
+    let paths: Vec<_> = v.list().unwrap().into_iter().map(|e| e.path).collect();
+    for a in &paths {
+        for b in &paths {
+            assert!(!rusty_vmd::conflicts(a, b), "{a} vs {b}");
+        }
+    }
 }
