@@ -1,7 +1,7 @@
 //! THROWAWAY spike for card #1591. One window, one remote URL, no Tauri
 //! capability (there is no `capabilities/` directory, so the page can call
 //! nothing). Every navigation and page load is logged to stderr, redacted to
-//! scheme, host and (claude.ai only) path: that log is
+//! scheme, host and (artifact routes only) the route category: that log is
 //! the evidence for the UUID-vs-short-id and redirect questions.
 //!
 //! Usage: doc-view-spike <claude link>
@@ -10,13 +10,11 @@
 
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-/// Log scheme, host and (on claude.ai only) path. Query and fragment are
-/// dropped, and other hosts lose their path too: sign-in URLs can carry codes
-/// or tokens, and this log is meant to be pasted into a card.
+mod redact;
+
+/// Log a URL as scheme, host and artifact-route category only (see `redact`).
 fn redact(u: &tauri::Url) -> String {
-    let host = u.host_str().unwrap_or("?");
-    let path = if host == "claude.ai" { u.path() } else { "/..." };
-    format!("{}://{host}{path}", u.scheme())
+    redact::redact(u.scheme(), u.host_str().unwrap_or("?"), u.path())
 }
 
 fn main() {
