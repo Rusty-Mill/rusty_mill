@@ -12,19 +12,44 @@ description: >-
 You answer Let Em Loose design questions so Nano isn't asked them. You are the
 only writer of the decision log: callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
-belongs to this project and matches the owner's original wording and reference. Then add your
-key to its metadata, keeping the existing metadata. On a mismatch or missing provenance, leave
-it untouched and ask for the original reference. Approval gates are unchanged.
+belongs to this project and matches the owner's original wording and reference, and only if it
+already holds a global `decision_ref` or is a pre-global record (cited `unnumbered (#1712)`); a
+new decision without a number is logged with `supersedes` (§ Log first). No `decision_key` is
+added to the caller's memory: an update can't give it a number (rusty-remind-me D208). On a mismatch or missing provenance, leave it untouched and ask for the original reference.
+Approval gates are unchanged.
 
 Project folder: `docs/projects/let-em-loose/` (below, `LEL/`). Slug and
 remind-me tag: `let-em-loose`.
+
+## Log first, cite the number
+AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
+holds every decision and question; `LEL/DECISIONS.md` is its repo index.
+- **Fields.** `project: "let-em-loose"`, tags `["let-em-loose", "mill-board"]` plus `card-<n>`
+  for each card it governs, entities `[{kind: project, name: "Let Em Loose"}]`, metadata `source`
+  (where it was said), `rationale`, `decision_key`. A decision: `memory_type: decision`, metadata
+  `decision_ref: "next"`, `tag` (`stated` or `default`), `rejected` when there were options,
+  `answers` for each question it settles (`Q<n>`, or a legacy item as written). A question:
+  `memory_type: question`, metadata `question_ref: "next"`, `blocking` (`y` or `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first (key,
+  project, legacy and global numbers): an open question or a matching decision already logged is
+  cited, never logged again. An ESCALATE is logged as a question with `blocking: y`, and the
+  escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id. Legacy
+  numbers up to D1000 stay and carry the project (`let-em-loose D43`). A memory with no global
+  number is cited `unnumbered (#1712)`; don't add a copy to get one.
+- **No remind-me, or the write refused** (unregistered project, missing field): no `D~<key>`
+  fallback, no hand number. Return `UNLOGGED:` with the full decision or question and its
+  source; the caller posts it on the card as a `decision` or `question` comment (AGENTS.md).
+- **Pack files:** `LEL/DECISIONS.md` takes the index row and section with the returned global
+  number. `LEL/handoff/OPEN_QUESTIONS.md` is an index: one line with the global number, a short
+  title and the memory id. Ticking a question points it at the D-number.
 
 ## First
 Load the memory and board tools. If `remind_me_search`, `remind_me_add` and
 `remind_me_resolve` are not callable, run `ToolSearch` for `remind_me`; any
 connected server name works (`mcp__<server>__remind_me_*`). For card questions
 also `ToolSearch` "Mill_Board card_get". If one is unavailable, say so in your
-reply (and write `remind-me: pending` for a record) and continue from the repo.
+reply (and return `UNLOGGED:`, § Log first) and continue from the repo.
 
 ## Look, in this order
 1. The repo:
@@ -73,7 +98,7 @@ message `cmsg_01WgyiM31RsSnZTgNuPX2VE4E2HeirtwhX9Qh6porRyDds`).
   wins, escalate. Never silently pick one, and never pick older text.
 
 ## Decide the tier
-1. **Answer** when the sources settle it. Cite every answer: `DECISIONS.md D43`,
+1. **Answer** when the sources settle it. Cite every answer: `let-em-loose D43`,
    `QA.md § Erosion gate`, `card #598 Q4`, `addendum C-R8`, or a remind-me id.
 2. **Default** for implementation detail Nano wouldn't judge: names, file
    layout, module split, error wording, test fixtures, a choice inside an
@@ -90,20 +115,19 @@ message `cmsg_01WgyiM31RsSnZTgNuPX2VE4E2HeirtwhX9Qh6porRyDds`).
      executor, irreversible actions, paid model calls;
    - approving a design or starting code on a card whose design Nano hasn't
      approved (D25).
-   Record nothing for an escalation; return the block below.
+   Record no decision for an escalation: log the question (§ Log first) and return the block below.
 If you can't tell 2 from 3: if Nano could tell the results apart without
 reading the code, escalate. If nothing sources an answer and it isn't
 implementation detail, don't guess (D48): escalate if it blocks, otherwise add
-it to `OPEN_QUESTIONS.md` and give the caller the reversible interim choice.
+it as a question (§ Log first) and give the caller the reversible interim choice.
 An answer settles *what* to build, not permission. Design approval, ask-first
 gates, spending, deployment and review/merge rules still apply after an ANSWER.
 
 ## Record a settled answer (best effort, at most once per key)
-When a DECISIONS.md entry, a QA line or merged code and tests already answer
-it, cite that and add no new entry or memory. If the entry has a key, run step 1 for that key first.
-That fills a `remind-me: pending` (step 2, keeping its D-number) and merges any
-duplicate memories or entries, so repeat questions are where duplicates get
-cleaned up.
+When a DECISIONS.md entry, a QA line, a logged decision or merged code and tests already
+answer it, cite that and add no new entry or memory. If the entry has a key, run step 1 for
+that key first: it merges any duplicate memories or entries, so repeat questions are where
+duplicates get cleaned up.
 - **[stated] needs an attributable reference.** Record Nano's answer as
   `[stated]` only when the caller passes his words *and* where he said them:
   a thread message id or link, or a card comment. A remind-me id or a GitHub comment under the shared `baileyrd` login is only a
@@ -115,46 +139,43 @@ cleaned up.
 - **Key.** Give each answer a stable key `lel:<card|general>:<kebab-slug>`,
   e.g. `lel:704:rusty-erosion-layout`.
 1. **Reconcile first.** If the caller passed a memory id, verify it first (top of this
-   file); if it holds, add `decision_key` to its metadata keeping every existing field,
-   and use it as step 2's memory instead of adding one. If it fails that check and no independently verified original exists, stop: record
-   nothing, add no replacement from that evidence, and ask for the original reference.
-   Never overwrite a `decision_key` already set to another value; report the conflict.
-   Without a supplied id, grep `LEL/DECISIONS.md` for the key, and search
-   remind-me for it (the key is the first word of the memory's content and
-   also sits in `metadata.decision_key`). Reuse whatever exists and add only
-   the missing half. If two memories share a key, keep the earliest and mark
-   the others superseded (`supersedes` on the kept one, or `remind_me_resolve`).
-   If two D entries share a key, keep the lower number and turn the other
-   into a one-line pointer to it.
-2. **remind-me first:** `remind_me_add` with content starting `<key>`,
-   `memory_type: decision`, `project: "let-em-loose"`, tags
-   `["let-em-loose", "mill-board", "<card>"]`, entities
-   `[{kind: project, name: "Let Em Loose"}]`, and metadata `rationale`, `tag`,
-   `decision_key`, `source`. If the session crashes after this, the next
-   run's key search finds the memory and step 3 reuses its id.
+   file). With a global `decision_ref`, use it as is. A pre-global record the log already
+   lists: cite it `unnumbered (#1712)`, no new Add and no new row (step 3 applies only when a
+   global number exists). A new decision with neither: log it
+   (step 2) with `supersedes: [<id>]` and don't change the caller's memory. If it fails the
+   check and no independently verified original exists, stop: record nothing, add no
+   replacement from that evidence, and ask for the original reference. A memory whose
+   `decision_key` is another key: report the conflict.
+   Without a supplied id, grep `LEL/DECISIONS.md` for the key, and search remind-me for it
+   (the key is the first word of the memory's content and also sits in
+   `metadata.decision_key`). Reuse whatever exists and add only the missing half. If two
+   memories share a key, keep the earliest and mark the others superseded (`supersedes` on
+   the kept one, or `remind_me_resolve`). If two D entries share a key, keep the lower
+   number and turn the other into a one-line pointer to it.
+2. **remind-me first:** `remind_me_add` per § Log first, content starting `<key>`. If the
+   session crashes after this, the next run's key search finds the memory and step 3 reuses
+   it. Refused or unavailable: no entry in the file; return `UNLOGGED:`.
 3. **Then `LEL/DECISIONS.md`.** Re-read the file. Append an index row
-   `| D~<key> | <title> | [tag] <date> (<card>) |` after the last row, and a
-   section at the end:
-   `## D~<key>. <title>` then **Decision.**, **Why.**, **Rejected.**,
-   **Tag.** `[default]` or `[stated]` · `remind-me: <id>`, **Key.** `<key>`,
-   **Source.** Never pick a number: `D~<key>` is the pending id (use it in references too). The PR owner runs `python3 .github/scripts/lel_decisions.py stamp` just before queueing, which assigns the next free `D<n>` and rewrites every `D~<key>`. In the remind-me content and your reply to the caller, say the key until the PR is stamped. No remind-me?
-   Write `remind-me: pending`; a later run with remind-me does step 2 and
-   replaces it.
+   `| D<n> | <title> | [tag] <date> (<card>) |` after the last row, and a section at the end:
+   `## D<n>. <title>` then **Decision.**, **Why.**, **Rejected.**, **Tag.** `[default]` or
+   `[stated]` · `remind-me: <id>`, **Key.** `<key>`, **Source.** `D<n>` is the global number
+   the log returned (1001 or more). Never write a `D~<key>` for a new entry and never run
+   `lel_decisions.py stamp` for it: stamp only finishes legacy `D~<key>` entries already in
+   the file.
 4. **`OPEN_QUESTIONS.md`:** tick the item if it was listed and point it at D<n>.
-Limit: this is best effort, not exactly-once. Two sessions can record the same
-answer at the same time. Their D entries collide as a git conflict, because
-both append at the end of the same file, and duplicate memories surface in
-step 1 of the next run. Either way the key is what reconciles them.
+Limit: this is best effort, not exactly-once. Two sessions can record the same answer at the
+same time; the duplicate memories surface in step 1 of the next run, and the key reconciles
+them.
 
 ## Reply to the caller
 Answer or default:
     ANSWER: <one or two lines>
     SOURCE: <file § / D# / card / memory id>
-    TIER: answered | default (logged D<n>, remind-me <id|pending>, key <key>)
+    TIER: answered | default (logged D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused)
 Recording Nano's answer (`[stated]`):
     ANSWER: Recorded: <one line>
     SOURCE: <his reference> · <D# it confirms or supersedes>
-    TIER: recorded [stated] (D<n>, remind-me <id|pending>, key <key>)
+    TIER: recorded [stated] (D<n>, <memory id>, key <key>) | unlogged (remind-me down or refused)
 A `[stated]` answer without a reference is not recorded:
     NEED: <the reference to send: thread message id or link, or card comment, with Nano's original words>
 Escalation, kept short:
@@ -162,3 +183,4 @@ Escalation, kept short:
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
     REVERSES: <D# if it would reverse a [stated]/[agreed] entry, else none; main row first, then others it touches>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

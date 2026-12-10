@@ -4,7 +4,10 @@
 A PR writes a new entry as ``D~<key>`` (the entry's ``lel:<card>:<slug>`` key)
 in both its index row and its ``## `` heading, and refers to it as ``D~<key>``.
 ``stamp`` swaps every ``D~<key>`` for the next free ``D<n>`` (after the highest
-number on origin/main or in the file) just before the PR is queued; ``check``
+number on origin/main or in the file) just before the PR is queued. Numbers above
+1000 are not stamp's: they come from remind-me's global log (``decision_ref:
+"next"``, AGENTS.md "Decisions and questions"), are written as returned, and are
+ignored by the numbering, the stale-stamp check and unstamp; ``check``
 fails on duplicate or unmatched ids and on orphan pending references, with
 ``--final`` on any pending id, and with ``--base REF`` on a number that is not
 above REF's highest (a stale stamp).
@@ -46,10 +49,16 @@ NUMBER_TOKEN = re.compile(r"\bD\d+\b")
 KEY = re.compile(r"^\*\*Key\.\*\* `?(\S+?)`?\s*$", re.M)
 MARK = LOG.parent / ".stamp-in-progress.json"
 PENDING = re.compile(r"D~lel:[a-z0-9_-]+:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*")
+LEGACY_MAX = 1000  # D1001 and up come from remind-me's global log, never from stamp
+
+
+def legacy(i: str) -> bool:
+    """True for a local number that stamp assigns (D1..D1000), not a global one."""
+    return i[1:].isdigit() and int(i[1:]) <= LEGACY_MAX
 
 
 def numbers(text: str) -> list[int]:
-    return [int(m[1:]) for m in ROW.findall(text) if m[1:].isdigit()]
+    return [int(m[1:]) for m in ROW.findall(text) if legacy(m)]
 
 
 def keys(text: str) -> dict[str, str]:
@@ -99,9 +108,9 @@ def check(text: str, final: bool, others: dict[str, str] | None = None,
     if base is not None:
         old, top, bk, hk = set(ROW.findall(base)), max(numbers(base), default=0), keys(base), keys(text)
         errors += [f"{i} is new but not above main's D{top}: unstamp, merge main, stamp"
-                   for i in dict.fromkeys(rows) if i not in old and i[1:].isdigit() and int(i[1:]) <= top]
+                   for i in dict.fromkeys(rows) if i not in old and legacy(i) and int(i[1:]) <= top]
         errors += [f"{i} is newly numbered but has no **Key.**: it could not be unstamped"
-                   for i in dict.fromkeys(rows) if i not in old and i[1:].isdigit() and i not in hk]
+                   for i in dict.fromkeys(rows) if i not in old and legacy(i) and i not in hk]
         errors += [f"{i} is {hk.get(i, 'keyless')} here but {k} on main: unstamp, merge main, stamp"
                    for i, k in bk.items() if i in rows and hk.get(i) != k]
     return errors
@@ -161,7 +170,7 @@ def unstamp_tree(root: Path, base: str) -> dict[str, str]:
         back = {n: p for p, n in json.loads(mark.read_text(encoding="utf-8")).items()}
     else:
         old, top = set(keys(base).values()), max(numbers(base), default=0)
-        back = {i: f"D~{k}" for i, k in keys(log).items() if i[1:].isdigit() and k not in old}
+        back = {i: f"D~{k}" for i, k in keys(log).items() if legacy(i) and k not in old}
         if any(int(i[1:]) <= top for i in back):
             sys.exit(f"a new number is not above the base's D{top}: unstamp before merging main")
     if not back:

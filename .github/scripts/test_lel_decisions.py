@@ -71,6 +71,12 @@ class Check(unittest.TestCase):
         self.assertIn("D3 is new but not above main's D4: unstamp, merge main, stamp",
                       d.check(mine, True, None, LOG + "| D4 | y | x |\n"))
 
+    def test_global_numbers_pass_without_a_key_and_skip_the_stale_stamp_check(self) -> None:
+        glob = LOG + "| D1005 | g | x |\n\n## D1005. g\nbody\n"
+        self.assertEqual(d.check(glob, True, None, LOG), [])
+        # a legacy-range row on main does not make a lower global number "stale"
+        self.assertEqual(d.check(glob, True, None, LOG + "| D1004 | h | x |\n"), [])
+
 
 class Stamp(unittest.TestCase):
     def tree(self) -> Path:
@@ -154,6 +160,15 @@ class Stamp(unittest.TestCase):
         self.assertEqual(d.stamp_tree(root, LOG), {"D~lel:9:one": "D3", "D~lel:9:two.v": "D4"})
         self.assertFalse((root / d.MARK).exists())
         self.assertEqual(d.check((root / d.LOG).read_text(), True), [])
+
+    def test_global_numbers_are_ignored_by_stamp_and_unstamp(self) -> None:
+        glob = "| D1005 | g | x |\n\n## D1005. g\n**Key.** lel:9:g\n"
+        self.assertEqual(d.numbers(LOG + glob), [1, 2])
+        self.assertEqual(d.stamp(LOG + glob + NEW, LOG + glob), {"D~lel:9:one": "D3", "D~lel:9:two.v": "D4"})
+        root = self.tree()
+        (root / d.LOG).write_text(LOG + glob)
+        self.assertEqual(d.unstamp_tree(root, LOG), {})
+        self.assertIn("D1005", (root / d.LOG).read_text())
 
     def test_nothing_pending_is_a_noop(self) -> None:
         self.assertEqual(d.stamp(LOG, LOG), {})
