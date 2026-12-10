@@ -92,7 +92,13 @@ fn remove(svc: State<'_, Svc>, id: String) -> Result<(), String> {
 fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
     let label = format!("doc-{}", doc_id(doc));
     if let Some(w) = app.get_webview_window(&label) {
-        return w.set_focus().map_err(|e| e.to_string());
+        w.set_focus().map_err(|e| e.to_string())?;
+        // The row may have been removed and re-added while this window stayed
+        // open, which resets its mark; the close listener is already attached.
+        if let Err(e) = app.state::<Svc>().set_open(doc, true) {
+            eprintln!("doc-view-gui: save open mark: {e}");
+        }
+        return Ok(());
     }
     let url = doc.url().map_err(|e| e.to_string())?;
     let (nav_app, win_app, title_app) = (app.clone(), app.clone(), app.clone());
