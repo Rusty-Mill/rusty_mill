@@ -30,7 +30,8 @@ differences and zero false admissions. The second, with **no new event**, has
 68 accumulated immutable receipts, and the same 16 observational intent markers.
 Cumulative labeled material cases remain 34 and cumulative comparisons remain 34;
 the unlabeled expiry cycle does not reset that audit. Prior labels apply only to
-their exact snapshot, policy, evaluation time and frozen effective evidence context.
+their exact observation, snapshot, policy, evaluator version, evaluation time and
+frozen effective evidence context.
 Committed `at200.json` and `at201.json` are complete reproducible CLI output,
 including every decision and label comparison. Compare with `cmp` against the
 commands above. These synthetic fixture times are explicit integers, not an elapsed live run.
@@ -61,7 +62,7 @@ One immediate SQLite transaction persists delivery, normalized snapshot,
 authenticated-as-asserted CI bindings (including original intent at its original
 decision time), immutable labels, receipts and observational markers. A separate
 shadow/core version and policy fingerprint prevent silent policy changes or reuse
-of a Phase 1/unrelated database. Shadow format version 2 also refuses version 1
+of a Phase 1/unrelated database. Shadow format version 3 refuses earlier shadow
 databases: reproduce into fresh disposable storage; no old receipts are migrated
 or rewritten. There is no production schema migration.
 
@@ -70,10 +71,12 @@ replace a revocation; independently verified CI bindings from late observations
 still participate in contradiction detection. Unverified bindings contribute no
 authority. Same delivery ID with different content, same revision with different
 snapshot (including a superseded revision first encountered late), or a higher revision with older observation time quarantines the PR.
-The first full snapshot hash for every PR/revision is immutable and transactional,
-including late observations. A conflicting old revision quarantines the PR without
-replacing the newer projection. Conflicts are retained and fail closed across restart; this slice has no automatic
-quarantine clearing. Reused delivery IDs across PRs hold and report both PRs.
+The first accepted full snapshot hash for every PR/revision is immutable and
+transactional, including late observations. Rejected deliveries cannot reserve a
+revision, register CI bindings, or publish a projection. A conflicting old revision
+quarantines the PR while preserving the newer projection. Conflicts are retained
+and fail closed across restart. Reused delivery IDs across PRs hold both PRs and
+list them in `quarantined_prs`, including a PR with no accepted projection.
 A CI run bound to conflicting immutable identities remains contradictory forever
 in that disposable ledger. Evaluating all current projections at every explicit
 cycle handles expiry even when no new delivery arrives.
@@ -91,7 +94,8 @@ service, dispatch, label-write or permission options.
 It authors expected booleans independently of predictions and operation outcomes,
 then freezes context through the canonical provenance path (which checks original
 intent eligibility at its original decision time). `labels.json` contains
-snapshot/policy hashes, evaluation/capture times, the frozen `evidence_context`,
+observation/snapshot/policy hashes, the canonical evaluator version,
+evaluation/capture times, the frozen `evidence_context`,
 fixture author, rationale and `outcome_seen: false`; normal CI needs no private inputs. These are authored synthetic expectations, **not independent real-run
 labels** and not evidence of operational benefit.
 
@@ -111,24 +115,30 @@ cover old-revision contradictions first seen before or after the latest revision
 30 repeated CLI polls across restart, reordered finality checks and two satisfied
 dependencies counting one case across restart, changed prerequisite/check controls
 (including changes that keep every gate green),
-hold/blocker reordering, effective expiry/hold case changes, stale
-labels after CI/quarantine changes, and unrelated CI not changing label context.
+hold/blocker reordering, effective expiry/hold case changes, review and authorization
+changes while blocked, and stale labels after an observation refresh or changes to
+CI/quarantine. Unrelated CI leaves the label context intact.
 An isolated audit test deliberately pairs the positive control with a blocked
 label, then proves the discrepancy survives restart and later clean/unlabeled
 polls. This injected disagreement is separate from the zero-discrepancy corpus.
 
 ## Frozen context, material cases and cumulative audit
 
-A full `snapshot_hash` preserves every source revision and all original timestamps.
+A full `snapshot_hash` preserves every source revision and evidence timestamp.
+The `observation_hash` additionally commits the original delivery ID and observation
+time. An equivalent delivery leaves the original source reference intact. A
+higher accepted revision has a new source reference even if its material key matches.
 Each receipt additionally freezes `evidence_context` and its `context_hash`: the
 persisted run bindings actually consulted by canonical provenance/evaluation,
 including original-intent bindings at their original decision time, plus the PR's
 quarantine holds. An absent run binding is explicit; an immutable run contradiction
 is `[]`. Unverified references and unrelated runs do not acquire authority or
-change this context. Snapshot, policy and evaluation time complete the receipt's
-inputs. The label includes this frozen context before comparison; a label for a
-different context is **unlabeled**, with an explicit context-mismatch audit record.
-Old labels and receipts stay unchanged. Freeze context before any prediction or
+change this context. The observation, snapshot, policy, evaluator version and
+evaluation time complete the receipt's inputs. A new label must match a current
+receipt exactly. A previously accepted label for the same observation and time with
+a changed context leaves the current receipt unlabeled and produces a context-mismatch
+audit record. Each comparison records the exact receipt ID and label hash. Old
+labels and receipts stay unchanged. Freeze context before any prediction or
 outcome inspection; `freeze_context(snapshot, policy, at, runs, holds)` exposes this
 pure preparation step without choosing an expected admission result.
 

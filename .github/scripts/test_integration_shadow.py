@@ -115,10 +115,42 @@ class ShadowTests(unittest.TestCase):
 
     def test_delivery_reused_for_different_pr_reports_both_blocked(self) -> None:
         old=self.one();self.run_cli([old])
-        other=copy.deepcopy(self.fixture['observations'][1]);other['id']=old['id']
+        valid=copy.deepcopy(self.fixture['observations'][1])
+        other=copy.deepcopy(valid);other['id']=old['id']
+        other['snapshot']['holds']=['unaccepted']
         result=self.run_cli([other])
-        self.assertEqual(len(result['current']),2)
+        self.assertEqual([r['pr'] for r in result['current']],[1])
         self.assertFalse(any(r['would_admit'] for r in result['current']))
+        self.assertEqual([r['pr'] for r in result['quarantined_prs']],[1,2])
+        with sqlite3.connect(self.db) as db:
+            self.assertIsNone(db.execute('SELECT hash FROM revision_bindings WHERE pr=2').fetchone())
+            self.assertEqual(db.execute('SELECT count(*) FROM ci_runs').fetchone()[0],1)
+        recovered=self.run_cli([valid])
+        self.assertEqual([r['pr'] for r in recovered['current']],[1,2])
+        self.assertEqual(recovered['current'][1]['snapshot_hash'],core.digest(valid['snapshot']))
+        self.assertFalse(recovered['current'][1]['would_admit'])
+        self.assertEqual(recovered['counts']['conflicts'],1)
+        self.assertEqual(self.run_cli([other,valid]),recovered)
+
+    def test_backdated_revision_cannot_reserve_binding_or_publish_run(self) -> None:
+        current=self.one();self.run_cli([current])
+        valid=copy.deepcopy(current)
+        valid.update(id='revision-two',observed_at=201)
+        valid['snapshot']['revision']=2
+        invalid=copy.deepcopy(valid)
+        invalid.update(id='backdated',observed_at=199)
+        invalid['snapshot']['holds']=['unaccepted']
+        invalid['snapshot']['checks'][0]['run_id']+=1
+        blocked=self.run_cli([invalid],at=201)
+        self.assertEqual(blocked['current'][0]['delivery_id'],current['id'])
+        self.assertFalse(blocked['current'][0]['would_admit'])
+        with sqlite3.connect(self.db) as db:
+            self.assertIsNone(db.execute('SELECT hash FROM revision_bindings WHERE revision=2').fetchone())
+            self.assertEqual(db.execute('SELECT count(*) FROM ci_runs').fetchone()[0],1)
+        accepted=self.run_cli([valid],at=201)
+        self.assertEqual(accepted['current'][0]['delivery_id'],valid['id'])
+        self.assertFalse(accepted['current'][0]['would_admit'])
+        self.assertEqual(accepted['counts']['conflicts'],1)
 
     def test_authenticated_ci_conflict_persists_from_late_delivery(self) -> None:
         old=self.one();old['snapshot']['revision']=2
@@ -167,7 +199,7 @@ class ShadowTests(unittest.TestCase):
     def test_receipts_and_labels_are_immutable(self) -> None:
         self.run_cli(self.fixture['observations'],labels=True)
         with sqlite3.connect(self.db) as db:
-            for table in ['receipts','labels','comparisons']:
+            for table in ['deliveries','snapshots','receipts','labels','comparisons']:
                 for sql in [f'DELETE FROM {table}',f'UPDATE {table} SET body=body']:
                     with self.assertRaises(sqlite3.IntegrityError): db.execute(sql)
 
@@ -185,12 +217,65 @@ class ShadowTests(unittest.TestCase):
                        context: dict | None = None) -> Path:
         """Test expectations chosen from planned facts, before invoking the CLI."""
         label=copy.deepcopy(json.loads((FIXTURES/'labels.json').read_text())['labels'][0])
-        label.update(snapshot_hash=core.digest(observation['snapshot']),at=at,captured_at=at,
+        label.update(snapshot_hash=core.digest(observation['snapshot']),observation_hash=core.digest(observation),
+                     at=at,captured_at=at,
                      expected_would_admit=expected,rationale='authored regression expectation')
         if context is not None: label['evidence_context']=context
         file=self.path/'label.json'
         file.write_text(json.dumps(dict(version=shadow.VERSION,labels=[label])))
         return file
+
+    def test_label_cannot_follow_a_refresh_or_an_equivalent_delivery(self) -> None:
+        original=self.one()
+        label=self.authored_label(original,200,True)
+        first=self.run_cli([original],labels=label)
+        delivery=copy.deepcopy(original)
+        delivery['id']='equivalent-delivery'
+        repeated=self.run_cli([delivery],labels=label)
+        self.assertEqual(repeated['current'],first['current'])
+        wrong=self.authored_label(delivery,200,True)
+        rejected=self.run_cli(labels=wrong,code=2)
+        self.assertIn('stale or mismatched snapshot/observation',rejected.stderr)
+
+        refresh=copy.deepcopy(original)
+        refresh['id']='refresh'
+        refresh['snapshot']['revision']=2
+        result=self.run_cli([refresh])
+        receipt=result['current'][0]
+        self.assertEqual(receipt['delivery_id'],'refresh')
+        self.assertEqual(receipt['observed_at'],refresh['observed_at'])
+        self.assertEqual(receipt['observation_hash'],core.digest(refresh))
+        self.assertEqual(result['cumulative_labeled_cases'],1)
+        self.assertEqual(result['current_unlabeled'],1)
+        stale=self.authored_label(original,200,True)
+        self.assertIn('stale or mismatched',self.run_cli(labels=stale,code=2).stderr)
+        exact=self.authored_label(refresh,200,True)
+        label_hash=core.digest(json.loads(exact.read_text())['labels'][0])
+        matched=self.run_cli(labels=exact)
+        self.assertEqual(matched['current_comparisons'][0]['label_hash'],label_hash)
+        self.assertEqual(matched['current_comparisons'][0]['receipt'],receipt['id'])
+        self.assertEqual(matched['cumulative_comparisons'],2)
+        self.assertEqual(matched['cumulative_labeled_cases'],1)
+        self.assertEqual(self.run_cli(),matched)
+
+    def test_rejects_wrong_label_version_policy_time_snapshot_and_new_context(self) -> None:
+        row=self.one()
+        baseline=self.run_cli([row])
+        for field,value,error in [
+            ('core_version',core.VERSION+1,'evaluator version'),
+            ('policy_hash','different-policy','policy'),
+            ('at',201,'time mismatch'),
+            ('captured_at',199,'predates its source observation'),
+            ('snapshot_hash','different-snapshot','mismatched snapshot'),
+            ('evidence_context',dict(run_bindings={},integrity_holds=[]),'mismatched evidence context'),
+        ]:
+            with self.subTest(field=field):
+                path=self.authored_label(row,200,True)
+                document=json.loads(path.read_text())
+                document['labels'][0][field]=value
+                path.write_text(json.dumps(document))
+                self.assertIn(error,self.run_cli(labels=path,code=2).stderr)
+                self.assertEqual(self.run_cli(),baseline)
 
     def test_superseded_revision_contradiction_discovered_after_restart(self) -> None:
         for seen_before_latest in [True,False]:
@@ -253,6 +338,21 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual(again['cumulative_labeled_cases'],3)
         self.assertEqual(again['counts']['intents'],1)
         self.assertEqual(again['current_differences'],[])
+
+    def test_review_and_authorization_changes_count_even_when_already_blocked(self) -> None:
+        row=self.one()
+        context=dict(run_bindings={},integrity_holds=[])
+        row['snapshot']['holds']=['owner']
+        first=self.run_cli([row],at=201,labels=self.authored_label(row,201,False,context))
+        self.assertEqual(first['cumulative_labeled_cases'],1)
+        for revision,attestation in enumerate(['review','authorization'],2):
+            row['id']=f'revoked-{attestation}'
+            row['snapshot']['revision']=revision
+            row['snapshot'][attestation]['approved']=False
+            result=self.run_cli([row],at=201,labels=self.authored_label(row,201,False,context))
+            self.assertEqual(result['current'][0]['reasons'],first['current'][0]['reasons'])
+            self.assertEqual(result['cumulative_labeled_cases'],revision)
+            self.assertEqual(result['cumulative_differences'],[])
 
     def test_label_cannot_follow_changed_quarantine_context(self) -> None:
         row=self.one();label=self.authored_label(row,200,True)
@@ -372,7 +472,7 @@ class ShadowTests(unittest.TestCase):
                 hash_value=core.digest(source['snapshot'])
                 saved=json.loads(db.execute('SELECT body FROM snapshots WHERE hash=?',(hash_value,)).fetchone()[0])
                 self.assertEqual(saved,source['snapshot'])
-                label=json.loads(db.execute('SELECT body FROM labels WHERE snapshot_hash=?',(hash_value,)).fetchone()[0])
+                label=json.loads(db.execute('SELECT body FROM labels WHERE observation_hash=?',(core.digest(source),)).fetchone()[0])
                 self.assertEqual(label['snapshot_hash'],hash_value)
         # Canonicalization must retain ordered first-parent/head identity facts.
         policy=core.record(core.Policy,self.fixture['policy'])

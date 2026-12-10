@@ -1,6 +1,5 @@
 """Rebuild authored synthetic expectations and freeze their provenance context."""
 import copy
-from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
@@ -60,7 +59,9 @@ def build() -> None:
         elif n==34:
             rationale='missing_base_advance';s['intent_link']['base_advance']['approved']=False
         observations.append(dict(id=f'synthetic-{n}',observed_at=200,snapshot=s))
-        labels.append(dict(snapshot_hash=core.digest(asdict(core.snapshot(s))),at=200,
+        observation = shadow.normalize(observations[-1])
+        labels.append(dict(snapshot_hash=observation.snapshot_hash,observation_hash=observation.observation_hash,
+                           at=200,core_version=core.VERSION,
                            policy_hash=core.digest(pre['policy']),expected_would_admit=expected,
                            captured_at=200,labeler='synthetic-fixture-author',rationale=rationale,outcome_seen=False))
     # Expected booleans above are authored, never derived from a prediction.

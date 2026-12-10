@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 import integration_replay as core
 
-VERSION = 2
+VERSION = 3
 REPO = 'Rusty-Mill/rusty_mill'
 
 
@@ -44,6 +44,10 @@ class Observation:
     @property
     def snapshot_hash(self) -> str:
         return core.digest(asdict(self.snapshot))
+
+    @property
+    def observation_hash(self) -> str:
+        return core.digest(asdict(self))
 
 
 def normalize(raw: Any) -> Observation:
@@ -118,7 +122,7 @@ def material_snapshot(s: core.Snapshot, policy: core.Policy, at: int) -> dict[st
             if 'origin' in value and 'scope' in value:
                 e = core.evidence(value)
                 return {**{k:v for k,v in value.items() if k not in {'observed_at','expires_at'}},
-                        'current':e.current(s.identity,at,policy.synthetic)}
+                        'current':core.integer(at) and e.current(s.identity,at,policy.synthetic)}
             return {k:project(v) for k,v in value.items()}
         if isinstance(value,list):
             return [project(v) for v in value]
@@ -150,7 +154,8 @@ def load_labels(path: Path | None) -> list[dict[str, Any]]:
     raw = read_json(path)
     if set(raw) != {'version','labels'} or raw['version'] != VERSION or not isinstance(raw['labels'],list):
         raise ValueError('invalid label document')
-    fields = {'snapshot_hash','at','policy_hash','expected_would_admit','captured_at','labeler','rationale','outcome_seen','evidence_context'}
+    fields = {'snapshot_hash','observation_hash','at','core_version','policy_hash',
+              'expected_would_admit','captured_at','labeler','rationale','outcome_seen','evidence_context'}
     for label in raw['labels']:
         if (not isinstance(label,dict) or set(label) != fields
                 or not isinstance(label['evidence_context'],dict)
@@ -159,8 +164,10 @@ def load_labels(path: Path | None) -> list[dict[str, Any]]:
                 or not isinstance(label['evidence_context']['integrity_holds'],list)
                 or type(label['expected_would_admit']) is not bool or label['outcome_seen'] is not False
                 or not core.integer(label['at']) or not core.integer(label['captured_at'])
+                or not core.integer(label['core_version'])
                 or label['captured_at'] > label['at']
-                or not all(isinstance(label[k],str) and label[k] for k in ['snapshot_hash','policy_hash','labeler','rationale'])):
+                or not all(isinstance(label[k],str) and label[k] for k in
+                           ['snapshot_hash','observation_hash','policy_hash','labeler','rationale'])):
             raise ValueError('invalid independent label')
     return raw['labels']
 
@@ -190,19 +197,24 @@ class ShadowLedger:
             self.db.executescript('''
                 BEGIN IMMEDIATE;
                 CREATE TABLE shadow_meta(body TEXT NOT NULL);
-                CREATE TABLE deliveries(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE deliveries(id TEXT PRIMARY KEY, hash TEXT NOT NULL, body TEXT NOT NULL);
                 CREATE TABLE snapshots(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE revision_bindings(pr INTEGER, revision INTEGER, hash TEXT NOT NULL, PRIMARY KEY(pr,revision));
                 CREATE TABLE comparisons(receipt_id TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE context_mismatches(id TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE labeled_cases(key TEXT PRIMARY KEY, first_receipt TEXT NOT NULL);
-                CREATE TABLE latest(pr INTEGER PRIMARY KEY, revision INTEGER, hash TEXT, observed_at INTEGER);
+                CREATE TABLE latest(pr INTEGER PRIMARY KEY, revision INTEGER, hash TEXT, observed_at INTEGER, delivery_id TEXT NOT NULL);
                 CREATE TABLE quarantine(pr INTEGER PRIMARY KEY, reason TEXT NOT NULL);
-                CREATE TABLE conflicts(hash TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE conflicts(hash TEXT PRIMARY KEY, observation_hash TEXT NOT NULL, body TEXT NOT NULL);
+                CREATE INDEX conflicts_by_observation ON conflicts(observation_hash);
                 CREATE TABLE ci_runs(run_id INTEGER PRIMARY KEY, binding TEXT NOT NULL);
                 CREATE TABLE receipts(id TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE intents(key TEXT PRIMARY KEY, first_receipt TEXT NOT NULL);
-                CREATE TABLE labels(snapshot_hash TEXT, at INTEGER, context_hash TEXT, body TEXT NOT NULL, PRIMARY KEY(snapshot_hash,at,context_hash));
+                CREATE TABLE labels(observation_hash TEXT, at INTEGER, context_hash TEXT, body TEXT NOT NULL, PRIMARY KEY(observation_hash,at,context_hash));
+                CREATE TRIGGER immutable_delivery_update BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'immutable delivery'); END;
+                CREATE TRIGGER immutable_delivery_delete BEFORE DELETE ON deliveries BEGIN SELECT RAISE(ABORT,'immutable delivery'); END;
+                CREATE TRIGGER immutable_snapshot_update BEFORE UPDATE ON snapshots BEGIN SELECT RAISE(ABORT,'immutable snapshot'); END;
+                CREATE TRIGGER immutable_snapshot_delete BEFORE DELETE ON snapshots BEGIN SELECT RAISE(ABORT,'immutable snapshot'); END;
                 CREATE TRIGGER immutable_revision_update BEFORE UPDATE ON revision_bindings BEGIN SELECT RAISE(ABORT,'immutable revision binding'); END;
                 CREATE TRIGGER immutable_revision_delete BEFORE DELETE ON revision_bindings BEGIN SELECT RAISE(ABORT,'immutable revision binding'); END;
                 CREATE TRIGGER immutable_comparison_update BEFORE UPDATE ON comparisons BEGIN SELECT RAISE(ABORT,'immutable comparison'); END;
@@ -220,7 +232,8 @@ class ShadowLedger:
 
     def _conflict(self, observation: Observation, old_pr: int, cause: str) -> None:
         body = core.canonical(dict(observation=asdict(observation),old_pr=old_pr,cause=cause))
-        self.db.execute('INSERT OR IGNORE INTO conflicts VALUES (?,?)',(core.digest(body),body))
+        self.db.execute('INSERT OR IGNORE INTO conflicts VALUES (?,?,?)',
+                        (core.digest(body),observation.observation_hash,body))
         for pr in {old_pr,observation.snapshot.identity.pr}:
             self.db.execute('INSERT OR IGNORE INTO quarantine VALUES (?,?)',(pr,'contradictory_observation'))
 
@@ -228,16 +241,32 @@ class ShadowLedger:
         if o.observed_at > at:
             raise ValueError('future source observation')
         s = o.snapshot
+        pr = s.identity.pr
+        snapshot_hash = o.snapshot_hash
+        observation_hash = o.observation_hash
         body = core.canonical(asdict(o))
         prior = self.db.execute('SELECT body FROM deliveries WHERE id=?',(o.id,)).fetchone()
-        self.db.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?)',(o.snapshot_hash,core.canonical(asdict(s))))
+        if prior and prior[0] == body:
+            return
+        if self.db.execute('SELECT 1 FROM conflicts WHERE observation_hash=?',(observation_hash,)).fetchone():
+            return  # A replay of rejected evidence has already quarantined the affected PRs.
         bound = self.db.execute('SELECT hash FROM revision_bindings WHERE pr=? AND revision=?',
-                                (s.identity.pr,s.revision)).fetchone()
-        self.db.execute('INSERT OR IGNORE INTO revision_bindings VALUES (?,?,?)',
-                        (s.identity.pr,s.revision,o.snapshot_hash))
-        revision_conflict = bound is not None and bound[0] != o.snapshot_hash
+                                (pr,s.revision)).fetchone()
+        revision_conflict = bound is not None and bound[0] != snapshot_hash
         if revision_conflict:
-            self._conflict(o,s.identity.pr,'revision_reused')
+            self._conflict(o,pr,'revision_reused')
+        if prior:
+            self._conflict(o,json.loads(prior[0])['snapshot']['identity']['pr'],'delivery_id_reused')
+        if prior or revision_conflict:
+            return
+        previous = self.db.execute('SELECT revision,observed_at FROM latest WHERE pr=?',(pr,)).fetchone()
+        advances = previous is None or s.revision > previous[0]
+        if advances and previous and o.observed_at < previous[1]:
+            self._conflict(o,pr,'revision_time_contradiction')
+            return
+        self.db.execute('INSERT INTO deliveries VALUES (?,?,?)',(o.id,observation_hash,body))
+        self.db.execute('INSERT OR IGNORE INTO snapshots VALUES (?,?)',(snapshot_hash,core.canonical(asdict(s))))
+        self.db.execute('INSERT OR IGNORE INTO revision_bindings VALUES (?,?,?)',(pr,s.revision,snapshot_hash))
         # Retain authenticated immutable bindings even for late source delivery.
         for c in core.verified_checks(s,self.policy,o.observed_at):
             binding = core.canonical(c.run_binding)
@@ -245,40 +274,37 @@ class ShadowLedger:
             if old and old[0] != binding:
                 binding = '[]'
             self.db.execute('INSERT OR REPLACE INTO ci_runs VALUES (?,?)',(c.run_id,binding))
-        if prior:
-            if prior[0] != body:
-                old = json.loads(prior[0])
-                self._conflict(o,old['snapshot']['identity']['pr'],'delivery_id_reused')
-                self.db.execute('INSERT OR IGNORE INTO latest VALUES (?,?,?,?)',
-                                (s.identity.pr,s.revision,o.snapshot_hash,o.observed_at))
-            return
-        self.db.execute('INSERT INTO deliveries VALUES (?,?)',(o.id,body))
-        previous = self.db.execute('SELECT revision,hash,observed_at FROM latest WHERE pr=?',(s.identity.pr,)).fetchone()
-        if revision_conflict or (previous and s.revision <= previous[0]):
-            return  # Duplicate or late facts cannot refresh evidence/expiry.
-        if previous and o.observed_at < previous[2]:
-            self._conflict(o,s.identity.pr,'revision_time_contradiction')
-            return
-        self.db.execute('INSERT OR REPLACE INTO latest VALUES (?,?,?,?)',(s.identity.pr,s.revision,o.snapshot_hash,o.observed_at))
+        if advances:
+            self.db.execute('INSERT OR REPLACE INTO latest VALUES (?,?,?,?,?)',
+                            (pr,s.revision,snapshot_hash,o.observed_at,o.id))
 
-    def _label(self, label: dict[str, Any], at: int) -> None:
-        if label['policy_hash'] != self.policy_hash or label['captured_at'] > at:
-            raise ValueError('label policy/time mismatch')
-        if not self.db.execute('SELECT 1 FROM snapshots WHERE hash=?',(label['snapshot_hash'],)).fetchone():
-            raise ValueError('label references unknown snapshot')
+    def _label(self, label: dict[str, Any], current: dict[str, dict[str, Any]], at: int) -> None:
+        if (label['policy_hash'] != self.policy_hash or label['core_version'] != core.VERSION
+                or label['at'] != at or label['captured_at'] > at):
+            raise ValueError('label policy, evaluator version or time mismatch')
+        receipt = current.get(label['observation_hash'])
+        if receipt is None or receipt['snapshot_hash'] != label['snapshot_hash']:
+            raise ValueError('label references stale or mismatched snapshot/observation')
+        if label['captured_at'] < receipt['observed_at']:
+            raise ValueError('label predates its source observation')
         context_hash = core.digest(label['evidence_context'])
-        old = self.db.execute('SELECT body FROM labels WHERE snapshot_hash=? AND at=? AND context_hash=?',
-                              (label['snapshot_hash'],label['at'],context_hash)).fetchone()
+        key = (label['observation_hash'],at,context_hash)
+        old = self.db.execute('SELECT body FROM labels WHERE observation_hash=? AND at=? AND context_hash=?',key).fetchone()
         body = core.canonical(label)
         if old and old[0] != body:
             raise ValueError('conflicting immutable label')
-        self.db.execute('INSERT OR IGNORE INTO labels VALUES (?,?,?,?)',
-                        (label['snapshot_hash'],label['at'],context_hash,body))
+        if old:
+            return  # A replayed label can be audited, even if its context has since changed.
+        if context_hash != receipt['context_hash']:
+            raise ValueError('label references mismatched evidence context')
+        self.db.execute('INSERT INTO labels VALUES (?,?,?,?)',(*key,body))
 
     def _evaluate(self, at: int) -> list[dict[str, Any]]:
         runs = {run:tuple(json.loads(binding)) for run,binding in self.db.execute('SELECT run_id,binding FROM ci_runs')}
         current = []
-        for pr,hash_value in self.db.execute('SELECT pr,hash FROM latest ORDER BY pr').fetchall():
+        projections = self.db.execute('''SELECT pr,latest.hash,delivery_id,observed_at,deliveries.hash
+                                         FROM latest JOIN deliveries ON delivery_id=id ORDER BY pr''')
+        for pr,hash_value,delivery_id,observed_at,observation_hash in projections.fetchall():
             raw = json.loads(self.db.execute('SELECT body FROM snapshots WHERE hash=?',(hash_value,)).fetchone()[0])
             s = core.snapshot(raw)
             integrity = [r[0] for r in self.db.execute('SELECT reason FROM quarantine WHERE pr=?',(pr,))]
@@ -289,6 +315,7 @@ class ShadowLedger:
                                        evidence_context=context,decision=asdict(decision)))
             body = dict(version=VERSION,core_version=core.VERSION,repo=REPO,pr=pr,stage=s.identity.stage,
                         snapshot_hash=hash_value,policy_hash=self.policy_hash,evaluated_at=at,
+                        observation_hash=observation_hash,delivery_id=delivery_id,observed_at=observed_at,
                         intent_key=s.identity.key,pre_enqueue_key=s.identity.pre_enqueue_key,
                         would_admit=decision.eligible and not integrity,reasons=list(decision.reasons),
                         integrity_holds=integrity,evidence_context=context,context_hash=core.digest(context),
@@ -305,17 +332,20 @@ class ShadowLedger:
     def _compare(self, current: list[dict[str, Any]], at: int) -> tuple[list[dict], list[dict]]:
         comparisons, mismatches = [], []
         for receipt in current:
-            rows = self.db.execute('SELECT context_hash,body FROM labels WHERE snapshot_hash=? AND at=?',
-                                   (receipt['snapshot_hash'],at)).fetchall()
+            rows = self.db.execute('SELECT context_hash,body FROM labels WHERE observation_hash=? AND at=?',
+                                   (receipt['observation_hash'],at)).fetchall()
             matching = [body for context_hash,body in rows if context_hash == receipt['context_hash']]
             if not matching:
                 if rows:
                     mismatches.append(dict(receipt=receipt['id'],snapshot_hash=receipt['snapshot_hash'],at=at,
+                                           observation_hash=receipt['observation_hash'],
                                            actual_context_hash=receipt['context_hash'],
                                            label_context_hashes=sorted(h for h,_ in rows)))
                 continue  # A label for different effective evidence is not a comparison.
-            expected = json.loads(matching[0])['expected_would_admit']
+            label = json.loads(matching[0])
+            expected = label['expected_would_admit']
             comparisons.append(dict(receipt=receipt['id'],snapshot_hash=receipt['snapshot_hash'],at=at,
+                                    observation_hash=receipt['observation_hash'],label_hash=core.digest(label),
                                     context_hash=receipt['context_hash'],case_key=receipt['case_key'],
                                     expected=expected,actual=receipt['would_admit'],match=expected==receipt['would_admit']))
             self.db.execute('INSERT OR IGNORE INTO labeled_cases VALUES (?,?)',
@@ -336,7 +366,8 @@ class ShadowLedger:
         audit = [json.loads(body) for body, in self.db.execute('SELECT body FROM comparisons ORDER BY receipt_id')]
         historical_mismatches = [json.loads(body) for body, in self.db.execute('SELECT body FROM context_mismatches ORDER BY id')]
         false_admissions = [c for c in audit if c['actual'] and not c['expected']]
-        return dict(fixture_only=True,evaluated_at=at,current=current,counts=counts,
+        holds = [dict(pr=pr,reason=reason) for pr,reason in self.db.execute('SELECT pr,reason FROM quarantine ORDER BY pr')]
+        return dict(fixture_only=True,evaluated_at=at,current=current,counts=counts,quarantined_prs=holds,
                     current_comparisons=comparisons,current_labeled_snapshots=len(comparisons),
                     current_labeled_cases=len({c['case_key'] for c in comparisons}),
                     current_label_context_mismatches=mismatches,current_unlabeled=len(current)-len(comparisons),
@@ -360,9 +391,11 @@ class ShadowLedger:
                 raise ValueError('evaluation clock rollback')
             for o in observations:
                 self._ingest(o,at)
-            for label in labels:
-                self._label(label,at)
             current = self._evaluate(at)  # Also runs after restart with no new event.
+            if labels:
+                by_observation = {r['observation_hash']:r for r in current}
+                for label in labels:
+                    self._label(label,by_observation,at)
             comparisons, mismatches = self._compare(current,at)
             report = self._report(current,comparisons,mismatches,at)
             metadata['last_at'] = at
