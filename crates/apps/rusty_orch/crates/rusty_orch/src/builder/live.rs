@@ -136,8 +136,9 @@ pub fn run(o: &Options) -> Result<String, String> {
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    let removable = workspace_removable(ports.torn_down(), &notes);
     ports.witness();
-    ports.finish_workspace();
+    ports.finish_workspace(removable);
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -310,8 +311,18 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// The witness and candidate are recorded: the session's dir goes.
-    fn finish_workspace(&mut self) {
+    /// The witness and candidate are recorded: the session's dir goes, but
+    /// only when `removable` (see [`workspace_removable`]); otherwise its
+    /// reservation stays for GC to keep or report.
+    fn finish_workspace(&mut self, removable: bool) {
+        if !removable {
+            if self.reserved.is_some() {
+                eprintln!(
+                    "rusty_orch builder: workspace kept: teardown or the final save is unconfirmed"
+                );
+            }
+            return;
+        }
         let Some((ws, sp)) = self.reserved.take() else {
             return;
         };
@@ -348,13 +359,18 @@ impl<'a> Live<'a> {
         Ok(token::slot(file.path()))
     }
 
+    /// The holder is gone and the agent's cgroup is confirmed empty.
+    fn torn_down(&self) -> bool {
+        self.holder.is_none() && self.cgroup_empty().unwrap_or(false)
+    }
+
     /// The witness (#1382 slice 5, D401, D402), once the session is over and
     /// saved: the token is revoked first, then the log is read and reported
     /// only if the cgroup is confirmed empty and the holder is gone. A
     /// failure is a stderr line and never changes how the session ended
     /// (D188). Nothing runs without `--call-log` or a token.
     fn witness(&mut self) {
-        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
+        let torn_down = self.torn_down();
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
@@ -794,6 +810,13 @@ impl Ports for Live<'_> {
         self.phase(GcPhase::Finalizing);
         self.post()
     }
+}
+
+/// A session's workspace may go only when its agent is confirmed gone and its
+/// terminal row was saved: otherwise it holds in-use files, or the only
+/// record that the diff was taken (design §6.1).
+fn workspace_removable(torn_down: bool, notes: &[String]) -> bool {
+    torn_down && !notes.iter().any(|n| n.starts_with("save:"))
 }
 
 /// The archive record's label and why for a session that ended `end`
@@ -1687,6 +1710,16 @@ mod tests {
         workspace::clone_session(&ws, &sp, &base).expect("clone");
         assert!(workspace::clone_session(&ws, &sp, &base).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_workspace_is_kept_unless_teardown_and_the_save_are_confirmed() {
+        let none: Vec<String> = Vec::new();
+        assert!(workspace_removable(true, &none));
+        assert!(!workspace_removable(false, &none), "agent may still run");
+        let failed = vec!["term: refused".to_owned(), "save: disk full".to_owned()];
+        assert!(!workspace_removable(true, &failed), "the row may be open");
+        assert!(workspace_removable(true, &["term: refused".to_owned()]));
     }
 
     #[test]
