@@ -59,7 +59,9 @@ use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors};
+use super::render::{
+    CpuRenderer, FloatLayer, PaneFrame, Renderer, SHADER_MAX, Scene, SearchColors,
+};
 use super::ribbon;
 use super::settings::{Field, Settings, SetupBaseline};
 use super::settings_view;
@@ -9080,9 +9082,20 @@ fn load_forward_trust() -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// The shader file at `path`, read whole; the error names the file.
+/// The shader file at `path`; the error names the file. Reads at most one
+/// byte past the source limit, so a wrong path to a huge file stays cheap.
 fn read_shader(path: &std::path::Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    use std::io::Read;
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mut src = String::new();
+    file.take(SHADER_MAX as u64 + 1)
+        .read_to_string(&mut src)
+        .map_err(|e| err(&e))?;
+    if src.len() > SHADER_MAX {
+        return Err(err(&format!("over {} KiB", SHADER_MAX / 1024)));
+    }
+    Ok(src)
 }
 
 /// Remember forward `entry` on disk (see [`link_trust::add_forward`]).
@@ -9288,6 +9301,23 @@ fn grid_may_answer(policy: ClipboardPolicy, serves: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_shader_reads_small_files_and_bounds_big_ones() {
+        let dir = std::env::temp_dir().join(format!("rt-shader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.wgsl");
+        std::fs::write(&ok, "fn post() {}").unwrap();
+        assert_eq!(super::read_shader(&ok).unwrap(), "fn post() {}");
+        let at_limit = dir.join("limit.wgsl");
+        std::fs::write(&at_limit, " ".repeat(super::SHADER_MAX)).unwrap();
+        assert!(super::read_shader(&at_limit).is_ok());
+        let big = dir.join("big.wgsl");
+        std::fs::write(&big, " ".repeat(super::SHADER_MAX + 1)).unwrap();
+        assert!(super::read_shader(&big).unwrap_err().contains("64 KiB"));
+        assert!(super::read_shader(&dir.join("none.wgsl")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn auto_picks_the_pairing_for_the_system_appearance() {
         use super::paired_theme;

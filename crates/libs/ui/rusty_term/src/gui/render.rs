@@ -266,6 +266,9 @@ pub(crate) struct PaneFrame<'a> {
 /// `bg` fills everything else — the `pad`-pixel band inset around the pane
 /// area (`[window] padding`) and any right/bottom slack, so content reads as
 /// floating on the terminal background. Both bars stay flush.
+/// The longest user shader source accepted (`[window] shader`), in bytes.
+pub(crate) const SHADER_MAX: usize = 64 * 1024;
+
 pub(crate) trait Renderer {
     #[allow(clippy::too_many_arguments)]
     fn render(

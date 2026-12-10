@@ -15,8 +15,7 @@
 
 use std::time::Instant;
 
-/// The longest shader source accepted, in bytes.
-pub(crate) const MAX_SOURCE: usize = 64 * 1024;
+use super::render::SHADER_MAX as MAX_SOURCE;
 
 /// Bindings, the full-screen vertex stage and the fragment entry; the user's
 /// source follows it and supplies `post`.
