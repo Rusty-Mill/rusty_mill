@@ -41,6 +41,11 @@ pub(crate) enum Hit {
         row: usize,
         back: bool,
     },
+    /// One segment of a card's segmented control.
+    Segment {
+        row: usize,
+        index: usize,
+    },
     /// A card's "Reset" link, by list index.
     Reset(usize),
 }
@@ -53,6 +58,7 @@ pub(crate) struct Painted {
     rows: Vec<(Rect, usize)>,
     widgets: Vec<(Rect, usize, f32)>,
     resets: Vec<(Rect, usize)>,
+    segments: Vec<(Rect, usize, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
 }
@@ -68,6 +74,9 @@ impl Painted {
         }
         if let Some(&(_, row)) = self.resets.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(Hit::Reset(row));
+        }
+        if let Some(&(_, row, index)) = self.segments.iter().find(|(r, ..)| r.contains(x, y)) {
+            return Some(Hit::Segment { row, index });
         }
         if let Some(&(r, row, back_w)) = self.widgets.iter().find(|(r, ..)| r.contains(x, y)) {
             return Some(Hit::Widget {
@@ -270,6 +279,7 @@ pub(crate) fn paint(
         rows: Vec::new(),
         widgets: Vec::new(),
         resets: Vec::new(),
+        segments: Vec::new(),
         visible: visible_rows(hf, s),
     };
     let foot_y = hf - FOOT_H * s;
@@ -511,6 +521,12 @@ pub(crate) fn paint(
             Widget::Toggle(on) => {
                 let t = widgets::switch(&mut out, wr, *on, look, (c, s));
                 painted.widgets.push((t, vi, 0.0));
+            }
+            Widget::Segmented(labels, chosen) => {
+                let boxes = widgets::segmented(&mut out, wr, labels, *chosen, look, (c, s), font);
+                painted
+                    .segments
+                    .extend(boxes.into_iter().enumerate().map(|(i, b)| (b, vi, i)));
             }
             Widget::Choice(v) | Widget::Number(v) => {
                 // The cursor row's value leads with a block glyph the
@@ -755,6 +771,29 @@ mod tests {
         assert!(p.resets.is_empty(), "no room left of the label");
         let wide = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
         assert_eq!(wide.resets.len(), 1);
+    }
+
+    #[test]
+    fn contrast_row_paints_segments_that_hit() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let st = settings();
+        let list = st.rows();
+        let vi = list
+            .iter()
+            .position(|r| r.field == Field::MinContrast)
+            .expect("contrast row");
+        let mut st = st;
+        st.select(vi);
+        st.scroll = vi;
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        assert_eq!(p.segments.len(), 4);
+        let &(r, row, i) = &p.segments[2];
+        assert_eq!((row, i), (vi, 2));
+        assert_eq!(
+            p.hit(r.x + r.w / 2.0, r.y + r.h / 2.0),
+            Some(Hit::Segment { row: vi, index: 2 })
+        );
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

@@ -49,6 +49,8 @@ const OPACITY_STEP: f32 = 0.05;
 /// enhanced thresholds. (The config accepts any 1.0–21.0; a custom value
 /// seeds to the nearest step.)
 const CONTRAST_STEPS: [f32; 4] = [1.0, 3.0, 4.5, 7.0];
+/// The labels of [`CONTRAST_STEPS`] on the segmented control.
+const CONTRAST_LABELS: [&str; 4] = ["Off", "3", "4.5", "7"];
 /// Command-finished alert choices, in seconds; `0` is off. The config accepts
 /// any 0–86400, and a custom value seeds to the nearest step.
 const NOTIFY_STEPS: [u64; 6] = [0, 5, 10, 30, 60, 300];
@@ -251,7 +253,9 @@ impl Field {
             Field::Blink => "Blink the cursor",
             Field::CursorTrail => "Brief fading trail when the cursor jumps",
             Field::ReduceMotion => "Solid cursor, no trail; system follows the OS setting",
-            Field::MinContrast => "Recolor text that falls under this contrast ratio",
+            Field::MinContrast => {
+                "Recolors terminal text under this ratio; the interface keeps its colours"
+            }
             Field::Shell => "Program spawned in new tabs",
             Field::Scrollback => "History lines kept per pane",
             Field::CopyHtml => "Copy also puts styled HTML on the clipboard",
@@ -296,6 +300,9 @@ pub(crate) enum Widget {
     Toggle(bool),
     Choice(String),
     Number(String),
+    /// A few exclusive choices shown side by side (D124): the labels and the
+    /// chosen index. ←/→ still step through them.
+    Segmented(&'static [&'static str], usize),
 }
 
 /// One rendered row of the active category (or of the search results).
@@ -1006,6 +1013,25 @@ impl Settings {
         changed
     }
 
+    /// Choose segment `i` of the highlighted segmented row. `None` when the
+    /// row isn't segmented, `i` is out of range, the row is disabled, or the
+    /// segment is already chosen.
+    pub(crate) fn pick(&mut self, i: usize) -> Option<Field> {
+        let field = self.field()?;
+        let Widget::Segmented(labels, cur) = self.widget(field) else {
+            return None;
+        };
+        if i >= labels.len() || i == cur || self.is_disabled(field) {
+            return None;
+        }
+        match field {
+            Field::MinContrast => self.min_contrast = i,
+            _ => return None,
+        }
+        self.touch(field);
+        Some(field)
+    }
+
     /// Put the highlighted row back to its built-in value. `None` when the
     /// row has no reset, is already at its default, or is disabled; the
     /// returned field is what the window applies.
@@ -1373,10 +1399,7 @@ impl Settings {
             Field::ReduceMotion => {
                 Widget::Choice(reduce_motion_name(self.reduce_motion).to_string())
             }
-            Field::MinContrast => Widget::Choice(match self.min_contrast() {
-                None => "off".to_string(),
-                Some(r) => format!("{r}:1"),
-            }),
+            Field::MinContrast => Widget::Segmented(&CONTRAST_LABELS, self.min_contrast),
             Field::Shell => Widget::Choice(match self.shell {
                 0 => "(default)".to_string(),
                 i => self.shells[i - 1].0.clone(),
@@ -2333,6 +2356,22 @@ mod tests {
             OPACITY_MIN,
             "floors above zero so the window stays visible"
         );
+    }
+
+    #[test]
+    fn picking_a_contrast_segment_sets_it_and_refuses_bad_picks() {
+        let mut s = seeded();
+        select_field(&mut s, Field::MinContrast);
+        assert_eq!(s.pick(0), None, "already chosen");
+        assert_eq!(s.pick(9), None, "out of range");
+        assert_eq!(s.pick(3), Some(Field::MinContrast));
+        assert_eq!(s.min_contrast(), Some(7.0));
+        assert_eq!(
+            s.rows()[s.sel].widget,
+            Widget::Segmented(&CONTRAST_LABELS, 3)
+        );
+        select_field(&mut s, Field::Scrollback);
+        assert_eq!(s.pick(1), None, "not a segmented row");
     }
 
     #[test]
