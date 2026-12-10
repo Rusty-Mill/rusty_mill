@@ -20,9 +20,50 @@ pub const fn dll_name() -> &'static str {
     }
 }
 
+/// The absolute DLL path under WinFsp's install directory, or `None` when
+/// `install_dir` is not an absolute path (a relative one could be planted).
+#[must_use]
+pub fn dll_path(install_dir: &str) -> Option<String> {
+    let b = install_dir.as_bytes();
+    let drive = b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (b[2] == b'\\' || b[2] == b'/');
+    let unc = install_dir.starts_with("\\\\");
+    if !(drive || unc) {
+        return None;
+    }
+    let sep = if install_dir.ends_with(['\\', '/']) {
+        ""
+    } else {
+        "\\"
+    };
+    Some(format!("{install_dir}{sep}bin\\{}", dll_name()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dll_path_joins_bin_and_requires_an_absolute_dir() {
+        let n = dll_name();
+        assert_eq!(
+            dll_path("C:\\Program Files (x86)\\WinFsp\\"),
+            Some(format!("C:\\Program Files (x86)\\WinFsp\\bin\\{n}"))
+        );
+        assert_eq!(
+            dll_path("C:\\WinFsp"),
+            Some(format!("C:\\WinFsp\\bin\\{n}"))
+        );
+        assert_eq!(
+            dll_path("\\\\srv\\share\\WinFsp"),
+            Some(format!("\\\\srv\\share\\WinFsp\\bin\\{n}"))
+        );
+        assert_eq!(dll_path("WinFsp"), None);
+        assert_eq!(dll_path(".\\WinFsp"), None);
+        assert_eq!(dll_path(""), None);
+    }
 
     #[test]
     fn dll_is_a_winfsp_native_dll() {

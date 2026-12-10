@@ -15,7 +15,7 @@ mod status;
 #[cfg(windows)]
 mod sys;
 
-pub use driver::{dll_name, ATTRIBUTION, WINFSP_URL};
+pub use driver::{dll_name, dll_path, ATTRIBUTION, WINFSP_URL};
 pub use status::{ntstatus, Ntstatus};
 
 /// Why the adapter could not start.
