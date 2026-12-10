@@ -9,10 +9,13 @@ pub enum Error {
     NotFound(String),
     /// The path is under `reports/`; reports are read-only and not documents.
     ReadOnly(String),
-    /// A document path may not use the reserved `reports/` prefix.
+    /// A document path may not be `reports` or use the reserved `reports/` prefix.
     Reserved(String),
     /// A report path must be under `reports/`.
     NotAReportPath(String),
+    /// The path would be both a file and a directory: it is a proper ancestor or
+    /// descendant (by whole segments) of an existing path.
+    PathConflict { path: String, with: String },
     /// This adapter cannot do that (for example `read_at` on a store with no history).
     Unsupported(&'static str),
     /// A write's base revision is not the current head.
@@ -39,6 +42,12 @@ impl fmt::Display for Error {
             Error::ReadOnly(p) => write!(f, "{p} is a report (read-only)"),
             Error::Reserved(p) => write!(f, "{p}: the reports/ prefix is reserved"),
             Error::NotAReportPath(p) => write!(f, "{p}: reports live under reports/"),
+            Error::PathConflict { path, with } => {
+                write!(
+                    f,
+                    "{path} conflicts with {with}: a path cannot be both file and directory"
+                )
+            }
             Error::Unsupported(what) => write!(f, "unsupported: {what}"),
             Error::Conflict { path, base, head } => {
                 write!(f, "{path}: base {base:?} is not head {head:?}")

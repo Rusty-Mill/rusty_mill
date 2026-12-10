@@ -47,7 +47,9 @@ pub trait DocStore {
     /// history, such as a plain file tree, returns [`Error::Unsupported`] for `Some`.
     fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error>;
     /// Appends a revision. `base` must equal the current head id (`None` to create),
-    /// otherwise [`Error::Conflict`]: compare-and-set, never overwrite.
+    /// otherwise [`Error::Conflict`]: compare-and-set, never overwrite. A path
+    /// that is a proper ancestor or descendant of an existing one (see
+    /// [`crate::conflicts`]) is [`Error::PathConflict`].
     fn write(
         &mut self,
         path: &DocPath,
@@ -62,8 +64,9 @@ pub trait DocStore {
 /// Reports and their pushed snapshots. Separate from documents on purpose.
 /// Reports render from here, never from live calls.
 pub trait ReportStore {
-    /// Registers or replaces a report.
-    fn put_report(&mut self, report: Report);
+    /// Registers or replaces a report; [`Error::PathConflict`] under the same
+    /// file/directory rule as documents.
+    fn put_report(&mut self, report: Report) -> Result<(), Error>;
     /// A report by path.
     fn report(&self, path: &ReportPath) -> Option<Report>;
     /// Every report path, sorted.

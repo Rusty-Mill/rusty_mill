@@ -24,7 +24,7 @@ mod vmd;
 
 pub use error::Error;
 pub use mem::MemStore;
-pub use path::{DocPath, ReportPath, REPORTS_PREFIX};
+pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use store::{DocStore, Document, ReportStore, Rev, RevId};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
