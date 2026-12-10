@@ -75,6 +75,14 @@ fn commit(c: &str) -> Result<&str, LayoutError> {
     }
 }
 
+/// What a jail may read and write, and where it starts (§4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+    pub cwd: PathBuf,
+}
+
 /// One project's workspace directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
@@ -92,6 +100,8 @@ pub struct SessionPaths {
     /// orch's git dir for the candidate diff: outside every root.
     pub seal: PathBuf,
     pub run: PathBuf,
+    /// A critic's small writable cwd (D260).
+    pub scratch: PathBuf,
     /// The session's reservation, written only under the workspace lock.
     pub state: PathBuf,
 }
@@ -198,8 +208,25 @@ impl Workspace {
             cache: dir.join("cache"),
             seal: dir.join("seal.git"),
             run: dir.join("run"),
+            scratch: dir.join("scratch"),
             state: dir.join("state"),
             dir,
+        })
+    }
+
+    /// A critic's roots for session `sp` on `commit` (§4): the shared view and
+    /// the toolchain to read, its scratch dir to write and start in (`jail.json`
+    /// needs a cwd inside a write root; the view path goes in its prompt). No
+    /// root names `sessions/`, `seal.git`, `run/` or another session.
+    ///
+    /// # Errors
+    ///
+    /// When `commit` is not a full hex object id.
+    pub fn critic_roots(&self, sp: &SessionPaths, commit: &str) -> Result<Roots, LayoutError> {
+        Ok(Roots {
+            read: vec![self.view(commit)?, self.toolchain()],
+            write: vec![sp.scratch.clone()],
+            cwd: sp.scratch.clone(),
         })
     }
 
@@ -250,6 +277,23 @@ mod tests {
             assert!(ws().layer("n", bad).is_err(), "digest {bad:?}");
         }
         assert!(ws().layer("a@b", "d").is_err());
+    }
+
+    #[test]
+    fn a_critic_reads_the_view_and_writes_only_its_scratch() {
+        let w = ws();
+        let sp = w.session("7", 1).unwrap();
+        let r = w.critic_roots(&sp, C).unwrap();
+        assert_eq!(r.write, [sp.scratch.clone()]);
+        assert_eq!(r.cwd, sp.scratch);
+        assert!(r.read.contains(&w.view(C).unwrap()));
+        let all: Vec<&PathBuf> = r.read.iter().chain(&r.write).collect();
+        for p in all {
+            assert!(!sp.seal.starts_with(p) && !sp.run.starts_with(p), "{p:?}");
+            assert!(!p.starts_with(&w.base_objects()), "{p:?}");
+            assert_ne!(p, &w.dir().join("sessions"), "{p:?}");
+        }
+        assert!(w.critic_roots(&sp, "main").is_err());
     }
 
     #[test]

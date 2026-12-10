@@ -3,7 +3,8 @@
 //! The layout itself is `orch_bbp::workspace`.
 
 use std::fs::{self, File, OpenOptions};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 
 use orch_bbp::workspace::{SessionPaths, Workspace};
@@ -93,6 +94,71 @@ fn clone_shared(base: &Path, to: &Path, bare: bool) -> Result<(), String> {
     }
     cmd.arg("--").arg(base).arg(to);
     git_out(cmd, &["clone", "--shared"]).map(drop)
+}
+
+/// The read-only checkout of `commit` that critics share, `views/<commit>`
+/// (§1, §3). Made once from the base under the lock, then reused; its files
+/// and directories lose their write bits (Landlock is the boundary, since
+/// agents share orch's uid in v0). Returns its path.
+///
+/// # Errors
+///
+/// When `commit` is not a full object id, the base lacks it, or a git or
+/// filesystem step fails.
+pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
+    let view = ws.view(commit).map_err(|e| e.to_string())?;
+    let _held = lock(ws)?;
+    if view.exists() {
+        return Ok(view);
+    }
+    let parent = view.parent().ok_or("view has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let tmp = parent.join(format!(".{commit}.tmp"));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let index = tmp.join(".index");
+    let tree = tmp.join("tree");
+    fs::create_dir(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+    let at = |args: &[&str]| {
+        let mut cmd = StdCommand::new("git");
+        cmd.arg("--git-dir")
+            .arg(ws.base_objects())
+            .arg("--work-tree")
+            .arg(&tree);
+        cmd.env("GIT_INDEX_FILE", &index).args(args);
+        git_out(cmd, args)
+    };
+    at(&["read-tree", commit])?;
+    at(&["checkout-index", "-a"])?;
+    fs::remove_file(&index).map_err(|e| format!("{}: {e}", index.display()))?;
+    seal_read_only(&tree)?;
+    fs::rename(&tree, &view).map_err(|e| format!("{}: {e}", view.display()))?;
+    // `tmp` is empty now; a read-only `tree` was moved out of it.
+    fs::remove_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    Ok(view)
+}
+
+/// Drop every write bit under `dir`, children before parents; symlinks are
+/// left alone.
+fn seal_read_only(dir: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            seal_read_only(&entry.path())?;
+        } else if kind.is_file() {
+            drop_write(&entry.path())?;
+        }
+    }
+    drop_write(dir)
+}
+
+fn drop_write(path: &Path) -> Result<(), String> {
+    let mut perm = fs::metadata(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .permissions();
+    perm.set_mode(perm.mode() & !0o222);
+    fs::set_permissions(path, perm).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
@@ -192,6 +258,57 @@ mod tests {
         let ws = Workspace::new(&root.join("lel"), "p").unwrap();
         assert!(ensure_commit(&ws, &r, "main").is_err());
         assert!(ensure_commit(&ws, &r, &"1".repeat(40)).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn all_read_only(dir: &Path) -> bool {
+        let mode = |p: &Path| fs::symlink_metadata(p).unwrap().permissions().mode();
+        fs::read_dir(dir).unwrap().all(|e| {
+            let p = e.unwrap().path();
+            let ok = mode(&p) & 0o222 == 0 || fs::symlink_metadata(&p).unwrap().is_symlink();
+            ok && (!p.is_dir() || all_read_only(&p))
+        }) && mode(dir) & 0o222 == 0
+    }
+
+    #[test]
+    fn a_view_is_the_commit_s_files_with_no_write_bit_and_is_reused() {
+        let root = tmp("view");
+        let (r, head) = repo(&root);
+        sh(
+            &r,
+            "mkdir d && echo x > d/x && git add d && git commit -qm two",
+        );
+        let head = sh(&r, "git rev-parse HEAD");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let view = ensure_view(&ws, &head).unwrap();
+        assert_eq!(fs::read_to_string(view.join("d/x")).unwrap(), "x\n");
+        assert_eq!(fs::read_to_string(view.join("f")).unwrap(), "a\n");
+        assert!(all_read_only(&view));
+        // The index file and the temp dir are gone, and the base index is untouched.
+        assert!(!view.join(".git").exists());
+        assert!(!ws.dir().join("views").join(format!(".{head}.tmp")).exists());
+        assert!(!ws.base_objects().join("index").exists());
+        let again = ensure_view(&ws, &head).unwrap();
+        assert_eq!(again, view);
+        fs::remove_dir_all(&root).unwrap_or_else(|_| {
+            // Read-only dirs: restore write so the temp tree can go.
+            let _ = StdCommand::new("chmod")
+                .args(["-R", "u+w"])
+                .arg(&root)
+                .status();
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_view_of_a_commit_the_base_lacks_is_refused() {
+        let root = tmp("noview");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        assert!(ensure_view(&ws, &"1".repeat(40)).is_err());
+        assert!(!ws.view(&"1".repeat(40)).unwrap().exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
