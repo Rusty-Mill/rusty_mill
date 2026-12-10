@@ -20,6 +20,18 @@ pub enum ServiceError {
     Library(#[from] LibraryError),
 }
 
+/// A URL safe to log: scheme and host, plus the path on claude.ai only. Query
+/// and fragment are dropped (sign-in URLs can carry codes), as are other hosts' paths.
+pub fn redact(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("?");
+    let path = if host == "claude.ai" {
+        url.path()
+    } else {
+        "/..."
+    };
+    format!("{}://{host}{path}", url.scheme())
+}
+
 pub struct Service<S: LibraryStore, O: Opener> {
     store: S,
     opener: O,
@@ -72,7 +84,9 @@ impl<S: LibraryStore, O: Opener> Service<S, O> {
     /// goes to the system browser; everything else is refused. An opener
     /// failure is logged and the navigation is still refused.
     pub fn navigate(&self, url: &Url) -> bool {
-        match decide(url, &self.policy) {
+        let verdict = decide(url, &self.policy);
+        eprintln!("doc-view-gui: nav {verdict:?} {}", redact(url));
+        match verdict {
             NavDecision::Allow => true,
             NavDecision::OpenExternal => {
                 if let Err(e) = self.opener.open_external(url) {
@@ -161,6 +175,18 @@ mod tests {
         spy: &'a Spy,
     ) -> Result<Service<&'a MemStore, &'a Spy>, StoreError> {
         Service::new(store, spy, policy())
+    }
+
+    #[test]
+    fn redact_drops_query_fragment_and_foreign_paths() {
+        assert_eq!(
+            redact(&url("https://claude.ai/login?code=SECRET#frag")),
+            "https://claude.ai/login"
+        );
+        assert_eq!(
+            redact(&url("https://accounts.example.com/cb?token=SECRET")),
+            "https://accounts.example.com/..."
+        );
     }
 
     #[test]
