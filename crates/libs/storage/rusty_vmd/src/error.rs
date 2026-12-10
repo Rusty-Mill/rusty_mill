@@ -27,6 +27,8 @@ pub enum Error {
     Template(String),
     /// A source adapter failed.
     Source(String),
+    /// A storage adapter hit an I/O error.
+    Io(String),
 }
 
 impl fmt::Display for Error {
@@ -46,6 +48,7 @@ impl fmt::Display for Error {
             }
             Error::Template(m) => write!(f, "template: {m}"),
             Error::Source(m) => write!(f, "source: {m}"),
+            Error::Io(m) => write!(f, "io: {m}"),
         }
     }
 }

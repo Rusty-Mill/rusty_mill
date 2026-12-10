@@ -100,7 +100,7 @@ fn history_lists_revisions_oldest_first() {
     let path = p("a.md");
     let r1 = s.write(&path, "one", None, 1).unwrap();
     let r2 = s.write(&path, "two", Some(r1.id), 2).unwrap();
-    assert_eq!(s.history(&path), vec![r1, r2]);
+    assert_eq!(s.history(&path).unwrap(), vec![r1, r2]);
 }
 
 #[test]
@@ -154,6 +154,7 @@ fn list_projects_documents_and_read_only_reports() {
     v.write(&p("notes/a.md"), "x", None, 1).unwrap();
     let got: Vec<_> = v
         .list()
+        .unwrap()
         .into_iter()
         .map(|e| (e.path, e.read_only))
         .collect();

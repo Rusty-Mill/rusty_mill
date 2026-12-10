@@ -105,10 +105,10 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
     }
 
     /// Every projected path, sorted; reports are marked read-only.
-    pub fn list(&self) -> Vec<Entry> {
+    pub fn list(&self) -> Result<Vec<Entry>, Error> {
         let docs = self
             .docs
-            .list("")
+            .list("")?
             .into_iter()
             .map(|p| (p.to_string(), false));
         let reports = self
@@ -121,7 +121,7 @@ impl<D: DocStore, R: ReportStore> Vmd<D, R> {
             .map(|(path, read_only)| Entry { path, read_only })
             .collect();
         all.sort_by(|a, b| a.path.cmp(&b.path));
-        all
+        Ok(all)
     }
 
     /// Document or report, and for reports the freshness of each query.

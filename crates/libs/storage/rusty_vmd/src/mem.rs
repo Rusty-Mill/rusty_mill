@@ -25,9 +25,9 @@ impl MemStore {
 }
 
 impl DocStore for MemStore {
-    fn list(&self, prefix: &str) -> Vec<DocPath> {
+    fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
         let starts = |p: &&DocPath| p.as_str().starts_with(prefix);
-        self.docs.keys().filter(starts).cloned().collect()
+        Ok(self.docs.keys().filter(starts).cloned().collect())
     }
 
     fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
@@ -77,10 +77,12 @@ impl DocStore for MemStore {
         Ok(rev)
     }
 
-    fn history(&self, path: &DocPath) -> Vec<Rev> {
-        self.docs
+    fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
+        let revs = self
+            .docs
             .get(path)
-            .map_or_else(Vec::new, |v| v.iter().map(|(r, _)| r.clone()).collect())
+            .map(|v| v.iter().map(|(r, _)| r.clone()).collect());
+        Ok(revs.unwrap_or_default())
     }
 }
 

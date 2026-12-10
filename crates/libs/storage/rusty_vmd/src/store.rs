@@ -14,6 +14,21 @@ pub struct Rev {
     pub at: Ts,
 }
 
+impl Rev {
+    /// A revision for adapters that keep no history: the id is the first 8
+    /// bytes of the body's SHA-256, so it changes exactly when the content does.
+    pub fn derived(body: &str, at: Ts) -> Self {
+        let hash = crate::mem::hash_hex(body);
+        let id = u64::from_str_radix(&hash[..16], 16).unwrap_or_default();
+        Self {
+            id: RevId(id),
+            parent: None,
+            hash,
+            at,
+        }
+    }
+}
+
 /// An authored document at one revision. Raw or compiled markdown is a render
 /// mode of the same `body`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +42,7 @@ pub struct Document {
 /// MCP surface depend only on this; SQLite or a file tree are adapters.
 pub trait DocStore {
     /// Every document path under `prefix` (use `""` for all), sorted.
-    fn list(&self, prefix: &str) -> Vec<DocPath>;
+    fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error>;
     /// The document at `ts` (or its head when `None`). An adapter with no
     /// history, such as a plain file tree, returns [`Error::Unsupported`] for `Some`.
     fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error>;
@@ -41,7 +56,7 @@ pub trait DocStore {
         now: Ts,
     ) -> Result<Rev, Error>;
     /// Full revision history, oldest first (empty if the adapter keeps none).
-    fn history(&self, path: &DocPath) -> Vec<Rev>;
+    fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error>;
 }
 
 /// Reports and their pushed snapshots. Separate from documents on purpose.
