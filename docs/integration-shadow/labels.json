@@ -1,0 +1,345 @@
+{
+  "labels": [
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "14192c8f8ea2379f89f72e7a235309077616444cb68e144e493c84e62ecdfe76"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "beb7b582c26a3e3ca793673ddca0651cc1194540442a210f73bf231c2a4a8ddd"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "b8b2b722ecf77c9fe7201f0bf45e86a2f735d44cc24663e7294b07564f0a846d"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "a4277a3695441735f5d22bba88c021ae2a2e0477ca922154ca72a8453a29c681"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "71832fcce2c8bb1ab4c76c0b106e0e2eff835806ccc05470cface4a1f6332919"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "ce1b593e85f8830b3189aa5b4cf5284e043f1d97279fb534774f525cd3ad8de2"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "7e0372107d787663d116cb8a224e1e85e662e9cb3a8f166e94326c8ee1e92314"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "efbaa3fa16e63f2149ec53121c41200e33a7f703b78025eb93c470661dd1ea58"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "d809650871c189d5c3ad356f1a1f7ef68bffbdcd9d01f87a5a8f80cea74c7126"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "a98abb50be74d0e323ccf6a49244794ee82d0993c91d9ba1bcd797725116e780"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "2e1aed72c747dbd04773e239a77cf7253dfd8bb0aaa383099c8a9f337ea925fe"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "2d6ab8ab45782fccf8276c7f6507c9c62ea149ca05dcf6acc2329e12831d41d4"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic protected group gates",
+      "snapshot_hash": "d43156cb392fc748455e7dec0111dd62268cde78f166afb7e4a5a010b770a3e6"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic protected group gates",
+      "snapshot_hash": "caf8c155f12dca59c026556b35c631a11f244de25dbc9cc8e7331b2dd382290e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "explicit newer-base authorization",
+      "snapshot_hash": "74f29ada3066df3c7cb28b3bb947d1f0823f94ce72b2a8ae566f46049a389d2e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "explicit newer-base authorization",
+      "snapshot_hash": "079dd4e09136d115f4959a84030aef9095ba17eb6cd3a8904262873951f35e8a"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "review_revoked",
+      "snapshot_hash": "7520ec1d7661654272afcb3468473ee13dd9c581703ba5e9e46e47a12b82802f"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "authorization_revoked",
+      "snapshot_hash": "ccdb39b287dcbfe15e4cac168c9031e9283e51ce2e74bcf5e61d1098876fb2ba"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "stale_review_head",
+      "snapshot_hash": "48d69b0dac03658187a138534d8d46ea5cd7204187765381a89c8063c92ff810"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "expired_authorization",
+      "snapshot_hash": "cc49ed0b6620253346dde23282054deb8efe9b220d306d697b80d86f499c026e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_repo",
+      "snapshot_hash": "4cdaf7205ecb204963dbdb8b72df91728b07079cdb4e700634dca0c57cc01e56"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_workflow",
+      "snapshot_hash": "732b6b7c898bcd96d00969140e8942f999c3291d3371b92de88a19226d2d27c5"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_check",
+      "snapshot_hash": "3abf02e4966ddf13be3e91627301bb073c6fd48ad17ce68d293b47b895ff7073"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_event",
+      "snapshot_hash": "586b031dbaf09c335a02018bc31a0a7efafc91cf9c3f406553b777ea6f9cfca1"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_head",
+      "snapshot_hash": "5d8e067e1a97e2db423b7fab4b7fb61727311161ce42730ca13f311dc925055c"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_base",
+      "snapshot_hash": "18c6ad406e8b12d54d4709b416e0a876095c2f0d0c4bd5851f151ff811af4ac8"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "unknown_holds",
+      "snapshot_hash": "327c950f5dfe61a35ec00ea9d97cc6d9bff69e6cc1a1806ed0947908bd1fa75a"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "owner_hold",
+      "snapshot_hash": "44028a9e3845f0490d2efa83ec2b3fc37dce38e7291f78fb8077109cfc7dab55"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "changed_dependency",
+      "snapshot_hash": "5628383084da15902e82cd8ead83f2289b99479ada940b8724947cacb550153e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_ci",
+      "snapshot_hash": "abb55fc0382e1c9a1f0f9018b66ca829af5c4e0a7f05c152092450587e1859ee"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "unknown_head",
+      "snapshot_hash": "45f6eddeabef68bd529b6e8d5e3f5386413d45bc2dbe498dd9aea1ad49e71598"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "conflicted",
+      "snapshot_hash": "e0e4f1e5f8e75d66c4f557cfe5c376fc8ee8850fcd64dfac864e2af5ebcfc478"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_original_intent",
+      "snapshot_hash": "93363386b08bb0ce378ab8726a5eda6d53149e65272c5ac0f9c30d6b08b69d4d"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_base_advance",
+      "snapshot_hash": "f7e3b7523520f76a726df17102904ecd2cc15ce830014cf6d6bde2ff1546f454"
+    }
+  ],
+  "version": 1
+}
