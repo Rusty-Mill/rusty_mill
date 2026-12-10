@@ -10397,6 +10397,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_fuse_winfsp"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse",
+ "rusty_win32",
+]
+
+[[package]]
 name = "rusty_git"
 version = "0.1.0"
 dependencies = [

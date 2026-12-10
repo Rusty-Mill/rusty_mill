@@ -156,6 +156,7 @@ members = [
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
+    "crates/libs/storage/rusty_fuse/crates/rusty_fuse_winfsp",
     "crates/foundation/rusty_time",
     "crates/foundation/rusty_uuid",
     "crates/libs/rusty_wiremock",
