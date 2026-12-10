@@ -45,11 +45,14 @@ try {
     }
 
     Check 'stale writer is refused, not last-writer-wins' {
-        $a = [IO.File]::Open($Doc, 'Open', 'ReadWrite', 'ReadWrite'); $null = $a.Length
-        [IO.File]::WriteAllText($Doc, "$orig`nsecond writer")    # advances the etag under handle a
-        $bytes = [Text.Encoding]::UTF8.GetBytes('stale')
-        $refused = Expect-Throw { $a.Write($bytes, 0, $bytes.Length); $a.Flush(); $a.Dispose() }
-        try { $a.Dispose() } catch {}
+        $a = [IO.File]::Open($Doc, 'Open', 'ReadWrite', 'ReadWrite')
+        try {
+            $null = $a.Length
+            [IO.File]::WriteAllText($Doc, "$orig`nsecond writer")    # advances the etag under handle a
+            $bytes = [Text.Encoding]::UTF8.GetBytes('stale')
+            $refused = Expect-Throw { $a.Write($bytes, 0, $bytes.Length); $a.Flush() }
+        }
+        finally { try { $a.Dispose() } catch { $refused = $true } }   # a refused flush may surface on close
         $refused -and [IO.File]::ReadAllText($Doc).EndsWith('second writer')
     }
 
