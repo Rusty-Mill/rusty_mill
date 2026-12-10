@@ -37,8 +37,10 @@ Copy `FINDINGS.md`, fill it in, and paste it as a comment on card #1591.
 5. **UUID question.** Close the app. Take a chat link
    `https://claude.ai/chat/<chat-uuid>?artifact=<uuid>` for the same doc,
    run again with the UUID form `https://claude.ai/artifact/<uuid>`. Does it
-   load directly or redirect to the short id? `spike.log` shows every
-   `[nav]` and `[load]` URL (query, fragment and non-claude.ai paths are redacted, so it is safe to paste): attach the lines for this run.
+   load directly or redirect to the short id? The log is redacted (scheme,
+   host and `/artifact/...` category only; no ids, query or fragment), so it
+   is safe to paste but cannot show the id form. Note by eye whether the page
+   loads and how many `[nav]` lines the run logs.
 6. **Restart.** Close the window, run again. Still signed in? (Cookies live in
    `%LOCALAPPDATA%\dev.rustymill.docviewspike\EBWebView`.)
 7. **Off-site links.** Click a link to another site. The spike lets it load

@@ -229,7 +229,6 @@ members = [
     "crates/apps/ai_env_manager/crates/ai_env_app",
     "crates/apps/ai_env_manager/crates/ai_env_cli",
     "crates/apps/rusty_doc_view/crates/doc_view_app",
-    "crates/apps/rusty_doc_view/crates/doc_view_app",
     "crates/apps/rusty_rsi/crates/rsi-core",
     "crates/apps/rusty_rsi/crates/rsi-runtime",
     "crates/apps/rusty_rsi/crates/rsi-cli",
