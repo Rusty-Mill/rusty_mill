@@ -13,13 +13,11 @@ pub struct Query {
 
 impl Query {
     /// Stable snapshot key. Object keys are sorted, so equal queries share a key.
+    /// Components are length-prefixed, so no source or op text can collide with another query.
     pub fn key(&self) -> String {
-        format!(
-            "{}\u{1f}{}\u{1f}{}",
-            self.source,
-            self.op,
-            self.args.to_json_string()
-        )
+        let args = self.args.to_json_string();
+        let (s, o) = (&self.source, &self.op);
+        format!("{}:{s}{}:{o}{}:{args}", s.len(), o.len(), args.len())
     }
 }
 
