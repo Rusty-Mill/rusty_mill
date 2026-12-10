@@ -12,7 +12,8 @@
 //! - **Compare-and-set** is checked, then written: it protects against stale
 //!   editors, not against two concurrent writers. `rusty_vmd`'s single-writer
 //!   rule still applies.
-//! - The reserved `reports/` directory is never listed.
+//! - The reserved `reports/` directory and atomic-write staging files
+//!   (`.<name>.<pid>.<n>.tmp`) are never listed.
 //! - **Known race.** Confinement stops symlinks that are already in place. A
 //!   local process that can write inside the root and swaps a directory for a
 //!   symlink *during* a `write` or `list` is not stopped: the atomic replace and
@@ -30,6 +31,12 @@ const MAX_DEPTH: usize = 32;
 
 /// How many times `load` retries a read that raced an external edit.
 const READ_ATTEMPTS: usize = 3;
+
+/// `rusty_atomic_file` stages a write in a sibling named `.<name>.<pid>.<n>.tmp`.
+/// Such names are never documents: `list` skips them, including leftovers from a crash.
+fn is_staging_name(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(".tmp")
+}
 
 /// A directory of markdown files as a [`DocStore`].
 #[derive(Debug, Clone)]
@@ -99,6 +106,9 @@ impl FileStore {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
+            if is_staging_name(&name) {
+                continue;
+            }
             let rel_path = if rel.is_empty() {
                 name
             } else {
