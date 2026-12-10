@@ -8,7 +8,7 @@ changelog: orch-store opens and writes only segment stores; a map-layout state d
 - **Changed:** a state directory that holds `assignments.mmap` or any table's map-layout `<file>.records`, alone or beside segment files, is refused by `Store::open` and every static reader with the new `StoreError::NeedsMigration(dir)`, whose message names `rusty_orch store migrate`. Nothing is opened or written first. No dual-layout path and no migrate-on-open.
 - **Changed:** the static readers (`read_lens_reviews`, `read_meter`, `read_taints`, `read_builder_sessions`, `read_shadows`) open segments under the directory's existing lock and write no record. Engine housekeeping (the table's `<file>.lock`, torn-tail recovery, a recovery hint on close) may still change files (plan §3.3).
 - **Removed:** `Store`'s v1 `assignments.mmap` read-through. Only `migrate`'s fold reads v1 now (slice 1).
-- **Approval:** Nano approved the switch (plan §8 E3) on 2026-12-08 ("yes on the switch"), decision D405. Nano then chose to merge once CI is green and his rehearsal receipt is in, without waiting for #1649 or #1112 (D407).
+- **Approval:** Nano approved the switch (plan §8 E3) on 2026-12-08 ("yes on the switch"), decision D1074. Nano then chose to merge once CI is green and his rehearsal receipt is in, without waiting for #1649 or #1112 (D1076).
 
 ### Before merge: rehearsal (Nano runs it; production stays held)
 

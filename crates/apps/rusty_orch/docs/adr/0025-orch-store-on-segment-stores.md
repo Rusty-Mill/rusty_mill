@@ -1,6 +1,6 @@
 # ADR-0025: orch-store on segment stores
 
-- **Status:** Accepted (Let Em Loose #1354; plan D333-D334, slices D379-D383, switch D405, D406, merge timing D407)
+- **Status:** Accepted (Let Em Loose #1354; plan D333-D334, slices D379-D383, switch D1074, D1075, merge timing D1076)
 - **Date:** 2026-12-08
 - **Amends:** ADR-0010 (the physical layout of its records; the record shapes and rebuild rules stand)
 
