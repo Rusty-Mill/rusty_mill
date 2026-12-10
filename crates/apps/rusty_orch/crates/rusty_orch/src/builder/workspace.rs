@@ -119,11 +119,11 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     }
     let parent = view.parent().ok_or("view has no parent")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let tmp = parent.join(format!(".{commit}.tmp"));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let index = tmp.join(".index");
-    let tree = tmp.join("tree");
+    // Built beside `view` and renamed within `views/`: a directory with no
+    // write bit cannot move to another parent, but it can be renamed in place.
+    let tree = parent.join(format!(".{commit}.tmp"));
+    let index = parent.join(format!(".{commit}.index"));
+    let _ = fs::remove_dir_all(&tree);
     fs::create_dir(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let at = |args: &[&str]| {
         let mut cmd = StdCommand::new("git");
@@ -139,8 +139,6 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     fs::remove_file(&index).map_err(|e| format!("{}: {e}", index.display()))?;
     seal_read_only(&tree)?;
     fs::rename(&tree, &view).map_err(|e| format!("{}: {e}", view.display()))?;
-    // `tmp` is empty now; a read-only `tree` was moved out of it.
-    fs::remove_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     Ok(view)
 }
 
@@ -315,7 +313,7 @@ mod tests {
     #[test]
     fn a_view_is_the_commit_s_files_with_no_write_bit_and_is_reused() {
         let root = tmp("view");
-        let (r, head) = repo(&root);
+        let (r, _) = repo(&root);
         sh(
             &r,
             "mkdir d && echo x > d/x && git add d && git commit -qm two",
@@ -329,7 +327,9 @@ mod tests {
         assert!(all_read_only(&view));
         // The index file and the temp dir are gone, and the base index is untouched.
         assert!(!view.join(".git").exists());
-        assert!(!ws.dir().join("views").join(format!(".{head}.tmp")).exists());
+        let views = ws.dir().join("views");
+        assert!(!views.join(format!(".{head}.tmp")).exists());
+        assert!(!views.join(format!(".{head}.index")).exists());
         assert!(!ws.base_objects().join("index").exists());
         let again = ensure_view(&ws, &head).unwrap();
         assert_eq!(again, view);
