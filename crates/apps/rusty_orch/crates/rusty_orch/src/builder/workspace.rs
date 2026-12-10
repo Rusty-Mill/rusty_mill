@@ -42,11 +42,17 @@ pub fn lock(ws: &Workspace) -> Result<Lock, String> {
 /// When `commit` is not a full object id, or a git step or the lock fails.
 pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), String> {
     Workspace::check_commit(commit).map_err(|e| e.to_string())?;
+    // Absolute, so `git -C <base> fetch` resolves it as `clone` did.
+    let repo = &repo
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", repo.display()))?;
     let _held = lock(ws)?;
     let base = ws.base_objects();
     if !base.join("HEAD").exists() {
         create(&base, repo)?;
     }
+    // Every call, so a creation cut short after `HEAD` still ends with them.
+    retain(&base)?;
     let has = format!("{commit}^{{commit}}");
     if git(&base, &["cat-file", "-e", &has]).is_ok() {
         return Ok(());
@@ -65,7 +71,7 @@ pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), St
 }
 
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
-/// the settings that keep every object a builder clone may borrow (§2).
+/// [`retain`].
 fn create(base: &Path, repo: &Path) -> Result<(), String> {
     let parent = base.parent().ok_or("base has no parent")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -74,6 +80,11 @@ fn create(base: &Path, repo: &Path) -> Result<(), String> {
         .arg(repo)
         .arg(base);
     git_out(cmd, &["clone", "--bare", "--no-local"])?;
+    retain(base)
+}
+
+/// The settings that keep every object a builder clone may borrow (§2).
+fn retain(base: &Path) -> Result<(), String> {
     for (k, v) in [("gc.pruneExpire", "never"), ("gc.auto", "0")] {
         git(base, &["config", k, v])?;
     }
@@ -137,6 +148,37 @@ mod tests {
         let before = sh(&base, "git count-objects -v");
         ensure_commit(&ws, &r, &head).unwrap();
         assert_eq!(sh(&base, "git count-objects -v"), before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_existing_base_missing_its_retention_settings_gets_them() {
+        let root = tmp("retain");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        // Creation cut short: a bare repo with a HEAD and no settings.
+        fs::create_dir_all(ws.base_objects()).unwrap();
+        sh(&ws.base_objects(), "git init -q --bare .");
+        ensure_commit(&ws, &r, &head).unwrap();
+        assert_eq!(sh(&ws.base_objects(), "git config gc.pruneExpire"), "never");
+        assert_eq!(sh(&ws.base_objects(), "git config gc.auto"), "0");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_relative_source_repo_works_for_creation_and_for_a_later_fetch() {
+        let root = tmp("rel");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        // The same path from the test's cwd, spelled relative.
+        let cwd = std::env::current_dir().unwrap();
+        let up: std::path::PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let rel = up.join(r.strip_prefix("/").unwrap());
+        assert!(rel.is_relative());
+        ensure_commit(&ws, &rel, &head).unwrap();
+        sh(&r, "echo b > f && git commit -qam two");
+        let next = sh(&r, "git rev-parse HEAD");
+        ensure_commit(&ws, &rel, &next).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 
