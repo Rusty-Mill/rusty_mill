@@ -145,3 +145,43 @@ fn works_behind_the_vmd_surface() {
     assert_eq!(v.open("a.md").unwrap(), "hi");
     assert_eq!(v.list().unwrap().len(), 1);
 }
+
+#[test]
+fn file_and_directory_cannot_share_a_path_in_either_order() {
+    let dir = Dir::new();
+    let mut s = FileStore::new(&dir.0).unwrap();
+    s.write(&p("a"), "file", None, 1).unwrap();
+    assert!(matches!(
+        s.write(&p("a/b.md"), "x", None, 2),
+        Err(Error::PathConflict { .. })
+    ));
+    s.write(&p("d/b.md"), "x", None, 3).unwrap();
+    assert!(matches!(
+        s.write(&p("d"), "file", None, 4),
+        Err(Error::PathConflict { .. })
+    ));
+    assert!(matches!(
+        s.write(&p("d/b.md/c"), "x", None, 5),
+        Err(Error::PathConflict { .. })
+    ));
+}
+
+#[test]
+fn siblings_and_exact_updates_still_work() {
+    let dir = Dir::new();
+    let mut s = FileStore::new(&dir.0).unwrap();
+    let r = s.write(&p("a/b.md"), "1", None, 1).unwrap();
+    s.write(&p("a/c.md"), "x", None, 2).unwrap();
+    s.write(&p("ab"), "x", None, 3).unwrap();
+    s.write(&p("a/b.md"), "2", Some(r.id), 4).unwrap();
+    assert_eq!(s.read(&p("a/b.md"), None).unwrap().body, "2");
+}
+
+#[test]
+fn the_reports_root_stays_reserved_even_as_a_file_on_disk() {
+    let dir = Dir::new();
+    let s = FileStore::new(&dir.0).unwrap();
+    fs::write(dir.0.join("reports"), "x").unwrap();
+    assert!(s.list("").unwrap().is_empty());
+    assert!(DocPath::parse("reports").is_err());
+}

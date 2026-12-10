@@ -9,6 +9,9 @@
 //!   `rusty_confined_fs`; a symlink anywhere below the root is refused. `list`
 //!   skips symlinks. The root itself may be a symlink.
 //! - **Atomic writes.** Temp file and rename via `rusty_atomic_file`.
+//! - **File/directory rule.** A write whose path has a file as an ancestor, or
+//!   that names an existing directory (even empty), is [`Error::PathConflict`],
+//!   the same rule `rusty_vmd::conflicts` states for every adapter.
 //! - **Compare-and-set** is checked, then written: it protects against stale
 //!   editors, not against two concurrent writers. `rusty_vmd`'s single-writer
 //!   rule still applies.
@@ -96,6 +99,31 @@ impl FileStore {
         Err(Error::Io(format!("{path}: changed while being read")))
     }
 
+    /// The `rusty_vmd::conflicts` rule on a real tree: a proper ancestor that is
+    /// a file, or the target itself being a directory (even an empty one).
+    fn check_path_conflict(&self, path: &DocPath) -> Result<(), Error> {
+        let clash = |with: &str| Error::PathConflict {
+            path: path.to_string(),
+            with: with.into(),
+        };
+        let mut prefix = String::new();
+        let mut segments = path.as_str().split('/').peekable();
+        while let Some(seg) = segments.next() {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            let Ok(meta) = fs::symlink_metadata(self.root.join(&prefix)) else {
+                return Ok(());
+            };
+            let last = segments.peek().is_none();
+            if (!last && !meta.is_dir()) || (last && meta.is_dir()) {
+                return Err(clash(&prefix));
+            }
+        }
+        Ok(())
+    }
+
     fn walk(&self, dir: &Path, rel: &str, depth: usize, out: &mut Vec<DocPath>) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Ok(());
@@ -158,6 +186,7 @@ impl DocStore for FileStore {
         now: Ts,
     ) -> Result<Rev, Error> {
         // `now` is only a fallback: the revision carries the persisted mtime.
+        self.check_path_conflict(path)?;
         let head = self.load(path)?.map(|(_, r)| r.id);
         if head != base {
             return Err(Error::Conflict {
