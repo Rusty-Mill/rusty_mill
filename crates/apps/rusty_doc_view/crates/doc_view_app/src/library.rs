@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::doc_ref::DocRef;
 
-/// Most unpinned entries a library keeps; the oldest are dropped first.
-/// Pinned entries are never dropped.
+/// Most closed, unpinned entries a library keeps; the oldest are dropped first.
+/// Pinned entries and entries with an open window are never dropped.
 pub const MAX_RECENT: usize = 50;
 /// Longest stored title, in characters.
 const MAX_TITLE: usize = 200;
@@ -73,7 +73,7 @@ impl Library {
         });
         let mut recent = 0;
         entries.retain(|e| {
-            e.pinned || {
+            e.pinned || e.open || {
                 recent += 1;
                 recent <= MAX_RECENT
             }
