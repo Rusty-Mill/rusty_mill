@@ -200,7 +200,11 @@ rusty_mill_board --http 127.0.0.1:8787                         # in memory, gone
   board's own `--store` file and `--backup-dir` were removed once that migration had run.
 
 - **GitHub sync** (`--github-repo owner/name`, token in `GITHUB_TOKEN`, every
-  `--github-secs`, default 60): stateless reconcile between cards and issues.
+  `--github-secs`, default 60): stateless reconcile between cards and issues. For the merge watch alone
+  (ADR-0008: which open cards a merged pull request points at), turn off **Mirror cards to GitHub issues** in
+  Settings > GitHub (`issue_sync: false`): no issue is read, made or changed, and the token only needs pull
+  requests read on the registered repositories. Delete `github.json` before rolling back to a board without
+  this switch, which refuses to start on the unknown key.
   The board owns state: the column is one `board:<column>` label and a Done card
   closes its issue; other labels are kept. Title and body are merged three ways against the text both sides last agreed on (a hash on the card),
   not by timestamps: one side changed it, that side wins; both did, the board wins and it is reported. An issue

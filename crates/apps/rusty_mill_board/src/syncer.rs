@@ -43,7 +43,8 @@ impl Syncer {
 
     /// Start syncing with `config` every `every`, replacing any running sync. With `auto_close`
     /// the merge watch also closes cards a merged PR named (`Closes card #N`); without, it
-    /// only lists them.
+    /// only lists them. With `issue_sync` off the merge watch is all that runs: no issue is
+    /// read, made or changed.
     ///
     /// # Errors
     /// If the HTTP client or the thread cannot start (an existing sync keeps running).
@@ -53,6 +54,7 @@ impl Syncer {
         repo: &str,
         every: Duration,
         auto_close: bool,
+        issue_sync: bool,
     ) -> Result<(), String> {
         if auto_close && !self.board.keeps_merge_record() {
             rusty_log::warn!(
@@ -60,7 +62,9 @@ impl Syncer {
             );
         }
         let pulls = config.merged()?;
-        let forge = GithubForge::new(config).map_err(|e| e.to_string())?;
+        let forge = issue_sync
+            .then(|| GithubForge::new(config).map_err(|e| e.to_string()))
+            .transpose()?;
         let stop = Arc::new(AtomicBool::new(false));
         let (flag, board, run) = (
             Arc::clone(&stop),
@@ -81,15 +85,8 @@ impl Syncer {
                                     rusty_log::warn!(error = %e, "merge watch failed; will retry");
                                 }
                             }
-                            match reconcile(&board, &forge) {
-                                Ok(r)
-                                    if r.is_quiet()
-                                        && r.drift.is_empty()
-                                        && r.missing.is_empty() => {}
-                                Ok(r) => rusty_log::info!(?r, "github sync"),
-                                Err(e) => {
-                                    rusty_log::warn!(error = %e, "github sync failed; will retry")
-                                }
+                            if let Some(forge) = &forge {
+                                mirror(&board, forge);
                             }
                         }
                     }
@@ -132,6 +129,15 @@ impl Syncer {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map(|r| r.repo.clone())
+    }
+}
+
+/// One run of the issue mirror.
+fn mirror(board: &Shared, forge: &GithubForge) {
+    match reconcile(board, forge) {
+        Ok(r) if r.is_quiet() && r.drift.is_empty() && r.missing.is_empty() => {}
+        Ok(r) => rusty_log::info!(?r, "github sync"),
+        Err(e) => rusty_log::warn!(error = %e, "github sync failed; will retry"),
     }
 }
 
