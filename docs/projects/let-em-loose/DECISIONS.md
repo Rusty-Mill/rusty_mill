@@ -560,6 +560,7 @@ Precise contracts used by this guide:
 | D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
 | D403 | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved (reported) | [stated] 2026-12-08 (1635) |
 | D404 | #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never (v2 tag was the historical proposal; shipped as a keyed sidecar table, #2257) | [stated] 2026-12-08 (1635) |
+| D405 | #1382 slice 5 PR C2: Q92 answered a), a `witness` roster role posts the ACP mismatch as cited counter evidence | [stated] 2026-12-10 (1382) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4121,3 +4122,17 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 **Key.** lel:1635:builder-launch-keyed-flag
 
 **Source.** Nano, tap on option A of the decision card "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wQwbah8w79mFrd9eZfg2Mjf` in the project thread, 2026-12-08T19:44:36Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Relayed approval: reported, not independently verified by this record. Builds on D396, D398 and D403; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
+
+## D405. #1382 slice 5 PR C2: Q92 answered a), a `witness` roster role posts the ACP mismatch as cited counter evidence
+
+**Decision.** Nano answered Q92 "a": a `witness` roster role (caps: post `evidence` only, read all) holds a session credential that orch keeps. It posts the witness/ACP `session/update` mismatch as `cited` `counter` evidence (D365, D183). It is charged and named as an author on the card. No BBP change. This approves the design choice only: creating the role and its credential on a live host stays a deployment (ask-first), and the C2 build spec is [default] inside this choice.
+
+**Why.** C-R1 lets only a roster role with a session credential post `evidence`, and the host may post only `finding` (C-R13). Option a mirrors the `watcher` role (D79) and needs no addendum rule or host action.
+
+**Rejected.** b) a new host evidence write (a new rule and host action, ask-first).
+
+**Tag.** [stated] · remind-me: mem_7a10400e9f11474b8ff2aa8864ef5d32
+
+**Key.** lel:1382:s5-witness-role
+
+**Source.** Nano's thread message `cmsg_01WgyiM31RsSnZTgNuPX2VE42VBxGBsuXQzYEQqkvYvMGg` (author user `user_017VLiNhKozoDrKfnzzxWqhg`, name Nano, 2026-12-10T13:33:31Z, body "a") in the #1382 thread `cmsg_01WgyiM31RsSnZTgNuPX2VE4TWqcyQY7Qty4p7yGHAzqJu`, read by the expert. It is a bare letter; the referent is the agent message of 2026-12-08T22:01:04Z (`cmsg_01WgyiM31RsSnZTgNuPX2VE4M3dMi6NT7vQMMxzK2EVEP4`), the only open choice listing (a) and (b), and the agent's reading `cmsg_01WgyiM31RsSnZTgNuPX2VE4YFtA6UxykT3rE9V26bGDhZ` drew no correction. Confirms D401; D79; OPEN_QUESTIONS Q92.
