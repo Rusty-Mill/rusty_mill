@@ -1,6 +1,6 @@
 [package]
 name = "rusty_vmd"
-description = "Virtualized markdown: authored documents and rendered views behind one storage port. Domain only: no I/O, no unsafe."
+description = "Virtualized markdown: authored documents and read-only reports behind separate storage ports. Domain only: no I/O, no unsafe."
 version.workspace = true
 edition.workspace = true
 rust-version = "1.98.1"
