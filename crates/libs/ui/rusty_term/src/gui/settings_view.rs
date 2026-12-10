@@ -30,7 +30,7 @@ const DOT: f32 = 6.0;
 const SCROLLBAR_W: f32 = 4.0;
 
 /// What a point on the page lands on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Hit {
     Category(usize),
     Search,
@@ -46,6 +46,11 @@ pub(crate) enum Hit {
         row: usize,
         index: usize,
     },
+    /// A card's slider track: `frac` is where along it the point is (0..=1).
+    Slider {
+        row: usize,
+        frac: f32,
+    },
     /// A card's "Reset" link, by list index.
     Reset(usize),
 }
@@ -59,6 +64,7 @@ pub(crate) struct Painted {
     widgets: Vec<(Rect, usize, f32)>,
     resets: Vec<(Rect, usize)>,
     segments: Vec<(Rect, usize, usize)>,
+    sliders: Vec<(Rect, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
 }
@@ -74,6 +80,12 @@ impl Painted {
         }
         if let Some(&(_, row)) = self.resets.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(Hit::Reset(row));
+        }
+        if let Some(&(track, row)) = self.sliders.iter().find(|(r, _)| r.contains(x, y)) {
+            return Some(Hit::Slider {
+                row,
+                frac: widgets::slider_value(track, x),
+            });
         }
         if let Some(&(_, row, index)) = self.segments.iter().find(|(r, ..)| r.contains(x, y)) {
             return Some(Hit::Segment { row, index });
@@ -280,6 +292,7 @@ pub(crate) fn paint(
         widgets: Vec::new(),
         resets: Vec::new(),
         segments: Vec::new(),
+        sliders: Vec::new(),
         visible: visible_rows(hf, s),
     };
     let foot_y = hf - FOOT_H * s;
@@ -517,18 +530,50 @@ pub(crate) fn paint(
             disabled: row.disabled,
         };
         let editing = selected && st.editing.is_some();
-        match &row.widget {
-            Widget::Toggle(on) => {
+        match (&row.widget, row.slider) {
+            (Widget::Number(v) | Widget::Choice(v), Some(frac)) => {
+                // Value text at the right, the slider in the rest.
+                let text_w = 52.0 * s;
+                let rail = Rect {
+                    w: wr.w - text_w,
+                    ..wr
+                };
+                let shown = match (&st.editing, editing) {
+                    (Some(buf), true) => format!("{buf}_"),
+                    _ => v.clone(),
+                };
+                let track = widgets::slider(&mut out, rail, frac, look, (c, s));
+                let tw = font.width(&shown, Weight::Regular, LABEL_PX * s);
+                let color = if look.disabled { c.muted } else { c.text };
+                let base = wr.y + wr.h / 2.0 + font.centre_drop(LABEL_PX * s);
+                out.text(
+                    font,
+                    &shown,
+                    Weight::Regular,
+                    LABEL_PX * s,
+                    wr.x + wr.w - tw,
+                    base,
+                    color,
+                );
+                // The whole rail is clickable, not just the thin track.
+                let hit = Rect {
+                    y: rail.y,
+                    h: rail.h,
+                    ..track
+                };
+                painted.sliders.push((hit, vi));
+            }
+            (Widget::Toggle(on), _) => {
                 let t = widgets::switch(&mut out, wr, *on, look, (c, s));
                 painted.widgets.push((t, vi, 0.0));
             }
-            Widget::Segmented(labels, chosen) => {
+            (Widget::Segmented(labels, chosen), _) => {
                 let boxes = widgets::segmented(&mut out, wr, labels, *chosen, look, (c, s), font);
                 painted
                     .segments
                     .extend(boxes.into_iter().enumerate().map(|(i, b)| (b, vi, i)));
             }
-            Widget::Choice(v) | Widget::Number(v) => {
+            (Widget::Choice(v) | Widget::Number(v), None) => {
                 // The cursor row's value leads with a block glyph the
                 // interface font lacks: drawn as a shape instead.
                 let name = if row.field == Field::Cursor {
@@ -794,6 +839,26 @@ mod tests {
             p.hit(r.x + r.w / 2.0, r.y + r.h / 2.0),
             Some(Hit::Segment { row: vi, index: 2 })
         );
+    }
+
+    #[test]
+    fn opacity_row_paints_a_slider_that_hits_with_its_fraction() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.cat = 2;
+        let vi = st
+            .rows()
+            .iter()
+            .position(|r| r.field == Field::Opacity)
+            .expect("window page has opacity");
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        let &(r, row) = p.sliders.first().expect("a slider");
+        assert_eq!(row, vi);
+        match p.hit(r.x + r.w - 0.5, r.y + r.h / 2.0) {
+            Some(Hit::Slider { frac, .. }) => assert!(frac > 0.95),
+            other => panic!("expected the slider, got {other:?}"),
+        }
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

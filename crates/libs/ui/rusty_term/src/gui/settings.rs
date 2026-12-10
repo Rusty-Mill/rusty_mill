@@ -324,6 +324,9 @@ pub(crate) struct Row {
     /// The value differs from its built-in default — rendered as an accent
     /// dot so customizations are visible at a glance.
     pub modified: bool,
+    /// Draw the value as a slider filled to this fraction (opacity, D125).
+    /// The widget still holds the number text, so typing a value works.
+    pub slider: Option<f32>,
     /// Shows a "Reset" link: a resettable row that is modified and enabled.
     pub resettable: bool,
 }
@@ -1013,6 +1016,32 @@ impl Settings {
         changed
     }
 
+    /// Where the opacity sits between its floor and fully opaque, 0..=1.
+    pub(crate) fn opacity_frac(&self) -> f32 {
+        ((self.opacity - OPACITY_MIN) / (1.0 - OPACITY_MIN)).clamp(0.0, 1.0)
+    }
+
+    /// Set the opacity row from a slider position `frac` (0..=1), snapped to
+    /// the 5% grid. `None` when the row isn't opacity, is disabled, or the
+    /// value doesn't change.
+    pub(crate) fn pick_opacity(&mut self, frac: f32) -> Option<Field> {
+        let field = self.field()?;
+        if field != Field::Opacity || self.is_disabled(field) || !frac.is_finite() {
+            return None;
+        }
+        let step = (OPACITY_STEP * 100.0).round();
+        let floor = (OPACITY_MIN * 100.0).round();
+        let pct = (floor + frac.clamp(0.0, 1.0) * (100.0 - floor)) / step;
+        let next = pct.round() * step;
+        let next = next.clamp(floor, 100.0) / 100.0;
+        if (next - self.opacity).abs() < 0.001 {
+            return None;
+        }
+        self.opacity = next;
+        self.touch(field);
+        Some(field)
+    }
+
     /// Choose segment `i` of the highlighted segmented row. `None` when the
     /// row isn't segmented, `i` is out of range, the row is disabled, or the
     /// segment is already chosen.
@@ -1360,6 +1389,7 @@ impl Settings {
                     disabled,
                     category: filtering.then_some(cat),
                     modified: self.is_modified(f),
+                    slider: (f == Field::Opacity).then(|| self.opacity_frac()),
                     resettable: f.resettable() && self.is_modified(f) && !disabled,
                 }
             })
@@ -2356,6 +2386,22 @@ mod tests {
             OPACITY_MIN,
             "floors above zero so the window stays visible"
         );
+    }
+
+    #[test]
+    fn slider_pick_snaps_to_the_grid_and_respects_bounds() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Opacity);
+        assert_eq!(s.opacity_frac(), 1.0);
+        assert_eq!(s.pick_opacity(1.0), None, "unchanged");
+        assert_eq!(s.pick_opacity(0.0), Some(Field::Opacity));
+        assert_eq!(s.opacity(), 0.30, "floored above zero");
+        assert_eq!(s.pick_opacity(f32::NAN), None);
+        s.pick_opacity(0.5);
+        assert_eq!(s.opacity(), 0.65);
+        assert!(s.rows()[s.sel].slider.is_some());
+        select_field(&mut s, Field::Padding);
+        assert_eq!(s.pick_opacity(0.5), None, "not the opacity row");
     }
 
     #[test]
