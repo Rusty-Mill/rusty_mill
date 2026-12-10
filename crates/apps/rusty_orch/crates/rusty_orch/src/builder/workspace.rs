@@ -46,11 +46,17 @@ pub fn lock(ws: &Workspace) -> Result<Lock, String> {
 /// When `commit` is not a full object id, or a git step or the lock fails.
 pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), String> {
     Workspace::check_commit(commit).map_err(|e| e.to_string())?;
+    // Absolute, so `git -C <base> fetch` resolves it as `clone` did.
+    let repo = &repo
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", repo.display()))?;
     let _held = lock(ws)?;
     let base = ws.base_objects();
     if !base.join("HEAD").exists() {
         create(&base, repo)?;
     }
+    // Every call, so a creation cut short after `HEAD` still ends with them.
+    retain(&base)?;
     let has = format!("{commit}^{{commit}}");
     if git(&base, &["cat-file", "-e", &has]).is_ok() {
         return Ok(());
@@ -116,11 +122,11 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     }
     let parent = view.parent().ok_or("view has no parent")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let tmp = parent.join(format!(".{commit}.tmp"));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let index = tmp.join(".index");
-    let tree = tmp.join("tree");
+    // Built beside `view` and renamed within `views/`: a directory with no
+    // write bit cannot move to another parent, but it can be renamed in place.
+    let tree = parent.join(format!(".{commit}.tmp"));
+    let index = parent.join(format!(".{commit}.index"));
+    let _ = fs::remove_dir_all(&tree);
     fs::create_dir(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let at = |args: &[&str]| {
         let mut cmd = StdCommand::new("git");
@@ -136,8 +142,6 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     fs::remove_file(&index).map_err(|e| format!("{}: {e}", index.display()))?;
     seal_read_only(&tree)?;
     fs::rename(&tree, &view).map_err(|e| format!("{}: {e}", view.display()))?;
-    // `tmp` is empty now; a read-only `tree` was moved out of it.
-    fs::remove_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     Ok(view)
 }
 
@@ -252,7 +256,7 @@ pub fn refresh_target(ws: &Workspace, commit: &str, argv: &[String]) -> Result<(
 const BUILD_WAIT: Duration = Duration::from_secs(3600);
 
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
-/// the settings that keep every object a builder clone may borrow (§2).
+/// [`retain`].
 fn create(base: &Path, repo: &Path) -> Result<(), String> {
     let parent = base.parent().ok_or("base has no parent")?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -261,6 +265,11 @@ fn create(base: &Path, repo: &Path) -> Result<(), String> {
         .arg(repo)
         .arg(base);
     git_out(cmd, &["clone", "--bare", "--no-local"])?;
+    retain(base)
+}
+
+/// The settings that keep every object a builder clone may borrow (§2).
+fn retain(base: &Path) -> Result<(), String> {
     for (k, v) in [("gc.pruneExpire", "never"), ("gc.auto", "0")] {
         git(base, &["config", k, v])?;
     }
@@ -327,6 +336,37 @@ mod tests {
     }
 
     #[test]
+    fn an_existing_base_missing_its_retention_settings_gets_them() {
+        let root = tmp("retain");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        // Creation cut short: a bare repo with a HEAD and no settings.
+        fs::create_dir_all(ws.base_objects()).unwrap();
+        sh(&ws.base_objects(), "git init -q --bare .");
+        ensure_commit(&ws, &r, &head).unwrap();
+        assert_eq!(sh(&ws.base_objects(), "git config gc.pruneExpire"), "never");
+        assert_eq!(sh(&ws.base_objects(), "git config gc.auto"), "0");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_relative_source_repo_works_for_creation_and_for_a_later_fetch() {
+        let root = tmp("rel");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        // The same path from the test's cwd, spelled relative.
+        let cwd = std::env::current_dir().unwrap();
+        let up: std::path::PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        let rel = up.join(r.strip_prefix("/").unwrap());
+        assert!(rel.is_relative());
+        ensure_commit(&ws, &rel, &head).unwrap();
+        sh(&r, "echo b > f && git commit -qam two");
+        let next = sh(&r, "git rev-parse HEAD");
+        ensure_commit(&ws, &rel, &next).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_commit_made_after_creation_is_fetched() {
         let root = tmp("fetch");
         let (r, head) = repo(&root);
@@ -362,7 +402,7 @@ mod tests {
     #[test]
     fn a_view_is_the_commit_s_files_with_no_write_bit_and_is_reused() {
         let root = tmp("view");
-        let (r, head) = repo(&root);
+        let (r, _) = repo(&root);
         sh(
             &r,
             "mkdir d && echo x > d/x && git add d && git commit -qm two",
@@ -376,7 +416,9 @@ mod tests {
         assert!(all_read_only(&view));
         // The index file and the temp dir are gone, and the base index is untouched.
         assert!(!view.join(".git").exists());
-        assert!(!ws.dir().join("views").join(format!(".{head}.tmp")).exists());
+        let views = ws.dir().join("views");
+        assert!(!views.join(format!(".{head}.tmp")).exists());
+        assert!(!views.join(format!(".{head}.index")).exists());
         assert!(!ws.base_objects().join("index").exists());
         let again = ensure_view(&ws, &head).unwrap();
         assert_eq!(again, view);
