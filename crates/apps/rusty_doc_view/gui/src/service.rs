@@ -89,8 +89,10 @@ impl<S: LibraryStore, O: Opener> Service<S, O> {
         match verdict {
             NavDecision::Allow => true,
             NavDecision::OpenExternal => {
+                // Log the redacted URL and the reason only: the error's own
+                // text carries the full URL, which may hold a sign-in code.
                 if let Err(e) = self.opener.open_external(url) {
-                    eprintln!("doc-view-gui: {e}");
+                    eprintln!("doc-view-gui: open {} failed: {}", redact(url), e.reason);
                 }
                 false
             }
