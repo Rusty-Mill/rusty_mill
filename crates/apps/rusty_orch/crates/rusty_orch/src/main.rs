@@ -23,6 +23,10 @@ fn main() -> ExitCode {
         Some("maintain") => return maintain(argv),
         Some("lens") => return lens(argv),
         Some("watch") => return watch(argv),
+        Some("workspace") => {
+            use rusty_orch::builder;
+            return lens_command(builder::GC_USAGE, builder::gc_options(argv), builder::gc);
+        }
         Some("builder") => {
             use rusty_orch::builder;
             let argv: Vec<String> = argv.collect();

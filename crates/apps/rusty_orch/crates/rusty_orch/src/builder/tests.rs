@@ -581,3 +581,43 @@ fn reconcile_takes_the_board_the_store_and_the_mux() {
     let other = reconcile_options(["run"].map(String::from));
     assert!(matches!(other, Err(ArgsError::Usage(_))), "{other:?}");
 }
+
+#[test]
+fn the_free_floor_defaults_to_40_gib_and_takes_a_number() {
+    assert_eq!(
+        options(argv(&[])).expect("parse").free_floor_bytes,
+        40 << 30
+    );
+    let o = options(argv(&["--free-floor-bytes", "1024"])).expect("parse");
+    assert_eq!(o.free_floor_bytes, 1024);
+    assert!(options(argv(&["--free-floor-bytes", "lots"])).is_err());
+}
+
+#[test]
+fn workspace_gc_needs_every_flag_and_an_absolute_workspace() {
+    let full = |ws: &str| -> Vec<String> {
+        [
+            "gc",
+            "cfg.json",
+            "--workspace",
+            ws,
+            "--dir",
+            "/d",
+            "--task",
+            "t",
+            "--state",
+            "/s",
+            "--cgroup-parent",
+            "/c",
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    let o = gc_options(full("/srv/lel/p")).expect("parse");
+    assert_eq!(o.workspace, std::path::Path::new("/srv/lel/p"));
+    assert!(gc_options(full("rel/p")).is_err());
+    let mut short = full("/srv/lel/p");
+    short.truncate(8);
+    assert!(gc_options(short).is_err());
+    assert!(gc_options(["run".to_owned()]).is_err());
+}

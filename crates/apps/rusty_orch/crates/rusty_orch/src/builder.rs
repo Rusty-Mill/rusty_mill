@@ -36,6 +36,8 @@ pub mod token;
 pub mod witness;
 #[cfg(target_os = "linux")]
 pub mod workspace;
+#[cfg(target_os = "linux")]
+pub mod workspace_gc;
 
 /// `<state>/tokens`: session tokens and orch's revoked list, not the store.
 pub const TOKENS_DIR: &str = "tokens";
@@ -49,7 +51,7 @@ pub const SUBMIT: &str = ".lel/submit";
 /// How long a save waits for another process's store lock.
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port> [--call-log <dir>]\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]... [--workspace <dir>]\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\nWith --workspace (an absolute <root>/<project>, #1380), the session is an alternates clone of the workspace's base mirror, which orch refreshes from --repo; its diff is taken through a sealed git dir outside the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. With --call-log (an absolute\npath, the gateway's `lelPolicy.callLog`), orch reads its token's call log after the session and\nposts what it holds on the claim as host findings (#1382, D401); without it nothing is posted. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
+pub const USAGE: &str = "usage: rusty_orch builder run <config.json> --bbp <bbp binary> --dir <bbp dir> --task <task>\n           --claim <id> --state <orch state dir> --repo <git repo> --base <commit>\n           --cgroup-parent <dir> --slots <dir> --mux-ctl <rusty-mux-ctl> [--mux-socket <path>]\n           --gateway <ip:port> [--call-log <dir>]\n           --token-key <pem> --token-kid <kid> --lens-policy <lens>.toml\n           [--jail <lel-jail>] [--read <dir>]... [--workspace <dir> [--free-floor-bytes <n>]]\n\nRun one builder session on one claim (#1318): admit it, make its worktree from --base,\nopen its cgroup below --cgroup-parent, take an agent slot from --slots, launch\n`lel-jail` running `claude-agent-acp` in a mux block, run one ACP turn, end it and post\nits candidate only when it wrote .lel/submit with a non-empty diff (D188). Prints the\nsession row as one JSON line. --cgroup-parent is the board's `lel-store-<scope>`\ncgroup (`bbp cgroup-scope`), delegated to this user. Each --read adds a read root to the jail.\nWith --workspace (an absolute <root>/<project>, #1380), the session is an alternates clone of the workspace's base mirror, which orch refreshes from --repo; its diff is taken through a sealed git dir outside the jail.\norch mints the session's gateway token, signed with --token-key (its --token-kid in the\ngateway's JWKS) and bound to the --lens-policy, and the jail hands it to the agent in\nANTHROPIC_AUTH_TOKEN. The agent's only network is a loopback port that leads to\n--gateway (a literal ip:port, such as 127.0.0.1:18412), which checks the token and\ncalls the model with the host's login; the jail holds no login. With --call-log (an absolute\npath, the gateway's `lelPolicy.callLog`), orch reads its token's call log after the session and\nposts what it holds on the claim as host findings (#1382, D401); without it nothing is posted. Linux only.\n\n`rusty_orch builder rerun` takes the same flags (#1635, D338): it starts a fresh session on a claim that\nalready ran one, through the same admission and budget checks, and refuses a claim with no earlier session.\nIt starts clean: no provider session id is captured yet, so there is nothing to resume.\n\n`rusty_orch builder sessions --help` prints the read-only command that lists saved sessions.";
 
 pub const SESSIONS_USAGE: &str = "usage: rusty_orch builder sessions <config.json> --dir <bbp dir> --task <task>\n           --state <orch state dir> [--claim <id>]\n\nPrint the builder sessions the orch store holds for the board (--dir, --task), one\nJSON line each in `builder run`'s row shape without notes, ordered by claim and n;\n--claim keeps one claim's. Read-only (D199): it makes and writes no file. An empty\n--state directory, or one holding only `tokens/` (no store yet), prints nothing. It fails when --state is not a\ndirectory, or holds a store that is partial, corrupt or stays locked.";
 
@@ -119,6 +121,96 @@ pub fn reconcile(_: &ReconcileOptions) -> Result<String, String> {
     Err("builder reconcile needs Linux".into())
 }
 
+/// `workspace gc`'s usage.
+pub const GC_USAGE: &str = "usage: rusty_orch workspace gc <config.json> --workspace <dir> --dir <bbp dir> --task <task>\n           --state <orch state dir> --cgroup-parent <dir>\n\nOne cleanup pass over a project's layered workspace (#1380), under its lock: remove sessions that are\nfinished or recoverably stale (owner gone, cgroup empty, session row ended), list stale sessions whose\nrow is not ended (their diff may be the only copy), remove views unused for 24 h that no session\nnames, and repack the base only when no session remains. Prints one line per decision. Linux only.";
+
+/// What `workspace gc` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GcOptions {
+    pub config: PathBuf,
+    pub workspace: PathBuf,
+    pub dir: PathBuf,
+    pub task: String,
+    pub state: PathBuf,
+    pub cgroup_parent: PathBuf,
+}
+
+/// Parse `gc <config> --workspace … --dir … --task … --state … --cgroup-parent …`.
+///
+/// # Errors
+///
+/// [`ArgsError::Help`] for `-h`, else a usage error naming the problem.
+pub fn gc_options(argv: impl IntoIterator<Item = String>) -> Result<GcOptions, ArgsError> {
+    const GC_FLAGS: [&str; 5] = [
+        "--workspace",
+        "--dir",
+        "--task",
+        "--state",
+        "--cgroup-parent",
+    ];
+    let mut args = argv.into_iter();
+    match args.next().as_deref() {
+        Some("gc") => {}
+        Some("-h" | "--help") | None => return Err(ArgsError::Help),
+        Some(other) => {
+            return Err(ArgsError::Usage(format!(
+                "unknown workspace command {other:?}"
+            )))
+        }
+    }
+    let Parsed {
+        config, mut flags, ..
+    } = parse(args, &GC_FLAGS)?;
+    let mut take = |f: &str| flags.remove(f);
+    Ok(GcOptions {
+        config,
+        workspace: workspace(required(take("--workspace"), "--workspace")?)?,
+        dir: required(take("--dir"), "--dir")?.into(),
+        task: required(take("--task"), "--task")?,
+        state: required(take("--state"), "--state")?.into(),
+        cgroup_parent: required(take("--cgroup-parent"), "--cgroup-parent")?.into(),
+    })
+}
+
+/// Run `workspace gc`.
+///
+/// # Errors
+///
+/// When the config, the sessions store, the workspace lock or a removal fails.
+#[cfg(target_os = "linux")]
+pub fn gc(o: &GcOptions) -> Result<String, String> {
+    use orch_bbp::workspace::Workspace;
+    let text = std::fs::read_to_string(&o.config)
+        .map_err(|e| format!("cannot read {}: {e}", o.config.display()))?;
+    orch_lens::LensConfig::parse(&text).map_err(|e| format!("{}: {e}", o.config.display()))?;
+    let board = crate::lens::run::board(&o.dir, &o.task)?;
+    let host = workspace_gc::Real {
+        cgroup_parent: o.cgroup_parent.clone(),
+        rows: read_sessions(&o.state, &board)?,
+    };
+    let ws = Workspace::at(&o.workspace).map_err(|e| e.to_string())?;
+    let now = live::now_ms()?;
+    let r = workspace_gc::collect(&ws, &host, now)?;
+    let lines = r
+        .collected
+        .iter()
+        .map(|s| format!("collected session {s}"))
+        .chain(r.reported.iter().map(|s| format!("kept stale session {s}")))
+        .chain(r.views.iter().map(|v| format!("collected view {v}")))
+        .chain(r.repacked.then(|| "repacked base".to_owned()));
+    Ok(lines.map(|l| l + "\n").collect())
+}
+
+/// Run `workspace gc`; Linux only.
+///
+/// # Errors
+///
+/// Always: workspaces need Linux.
+#[cfg(not(target_os = "linux"))]
+pub fn gc(_: &GcOptions) -> Result<String, String> {
+    Err("workspace gc needs Linux".into())
+}
+
 /// What `builder sessions` reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionsOptions {
@@ -162,6 +254,9 @@ pub struct Options {
     /// session gets an alternates clone of its base instead of a worktree of
     /// `--repo`. Unset: the worktree, as before.
     pub workspace: Option<PathBuf>,
+    /// A workspace session is refused when its filesystem has less than this
+    /// many bytes free (#1380 S5, D258).
+    pub free_floor_bytes: u64,
 }
 
 /// `--token-key`, `--token-kid` and `--lens-policy` (D233), all required.
@@ -175,7 +270,7 @@ pub struct TokenFlags {
     pub policy: PathBuf,
 }
 
-const FLAGS: [&str; 19] = [
+const FLAGS: [&str; 20] = [
     "--bbp",
     "--dir",
     "--task",
@@ -195,6 +290,7 @@ const FLAGS: [&str; 19] = [
     "--gateway",
     "--call-log",
     "--workspace",
+    "--free-floor-bytes",
 ];
 
 /// Parse `run <config> --bbp … --claim … --mux-ctl …`.
@@ -245,8 +341,19 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
         gateway: gateway(&required(take("--gateway"), "--gateway")?)?,
         call_log: take("--call-log").map(call_log).transpose()?,
         workspace: take("--workspace").map(workspace).transpose()?,
+        free_floor_bytes: take("--free-floor-bytes")
+            .map(|v| {
+                v.parse().map_err(|_| {
+                    ArgsError::Usage(format!("--free-floor-bytes {v:?} is not a number"))
+                })
+            })
+            .transpose()?
+            .unwrap_or(FREE_FLOOR_BYTES),
     })
 }
+
+/// The provisional free-space floor, 40 GiB (D258), until Q70 checks BaileyAi.
+pub const FREE_FLOOR_BYTES: u64 = 40 << 30;
 
 /// `--workspace`: an absolute directory without `..`.
 fn workspace(raw: String) -> Result<PathBuf, ArgsError> {

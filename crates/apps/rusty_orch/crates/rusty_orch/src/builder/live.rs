@@ -33,6 +33,7 @@ use rusty_worktree::Repo;
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::witness;
 use super::workspace;
+use super::workspace_gc;
 use super::{
     builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
     Options, AGENT, PROGRAM, SUBMIT,
@@ -40,7 +41,8 @@ use super::{
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
-use orch_bbp::workspace::Workspace;
+use orch_bbp::workspace::gc::{Phase as GcPhase, Reservation};
+use orch_bbp::workspace::{SessionPaths, Workspace};
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 /// How long the steps before the block opens may take (the launch fence's
@@ -135,6 +137,7 @@ pub fn run(o: &Options) -> Result<String, String> {
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
     ports.witness();
+    ports.finish_workspace();
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -199,6 +202,8 @@ struct Live<'a> {
     tmp: Option<SessionDir>,
     /// The session's build cache dir, when it has a workspace (#1380 S4).
     cache: Option<PathBuf>,
+    /// The session's workspace and paths, once reserved (#1380 S5).
+    reserved: Option<(Workspace, SessionPaths)>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -253,6 +258,7 @@ impl<'a> Live<'a> {
             config: None,
             tmp: None,
             cache: None,
+            reserved: None,
         }
     }
 
@@ -266,6 +272,15 @@ impl<'a> Live<'a> {
         let sp = ws
             .session(&claim, self.session.n)
             .map_err(|e| e.to_string())?;
+        let res = Reservation {
+            state: GcPhase::Reserved,
+            owner: workspace_gc::current_owner()?,
+            commit: self.base.clone(),
+            view: None,
+            since_ms: now_ms()?,
+        };
+        workspace_gc::reserve(&ws, &sp, &res, self.o.free_floor_bytes)?;
+        self.reserved = Some((ws.clone(), sp.clone()));
         workspace::ensure_commit(&ws, &self.o.repo, &self.base)?;
         workspace::clone_session(&ws, &sp, &self.base)?;
         match workspace::seed_cache(&ws, &sp)? {
@@ -282,6 +297,27 @@ impl<'a> Live<'a> {
             .into_iter()
             .chain(toolchain.exists().then_some(toolchain))
             .collect())
+    }
+
+    /// Move the session's reservation on; a failure is a stderr line, since
+    /// stopping the agent matters more (the same rule as the row's save).
+    fn phase(&self, phase: GcPhase) {
+        let Some((ws, sp)) = &self.reserved else {
+            return;
+        };
+        if let Err(e) = workspace_gc::set_phase(ws, sp, phase) {
+            eprintln!("rusty_orch builder: reservation: {e}");
+        }
+    }
+
+    /// The witness and candidate are recorded: the session's dir goes.
+    fn finish_workspace(&mut self) {
+        let Some((ws, sp)) = self.reserved.take() else {
+            return;
+        };
+        if let Err(e) = workspace_gc::finish(&ws, &sp) {
+            eprintln!("rusty_orch builder: workspace cleanup: {e}");
+        }
     }
 
     /// Mint and write the session's token; the slot for `jail.json`. Logs
@@ -669,7 +705,9 @@ impl Ports for Live<'_> {
         self.open_own().map_err(|e| match e {
             MuxError::Lost(e) => Refused::Lost(e),
             other => Refused::Failed(other.to_string()),
-        })
+        })?;
+        self.phase(GcPhase::Running);
+        Ok(())
     }
 
     fn turn(&mut self, deadline_ms: u64) -> Ran {
@@ -753,6 +791,7 @@ impl Ports for Live<'_> {
     }
 
     fn submit(&mut self) -> Result<Option<ArtId>, String> {
+        self.phase(GcPhase::Finalizing);
         self.post()
     }
 }
