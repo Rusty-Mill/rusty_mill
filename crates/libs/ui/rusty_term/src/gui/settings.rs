@@ -377,6 +377,27 @@ struct ThemeList {
     dir: Option<std::path::PathBuf>,
 }
 
+/// The theme picker open over the page (D122): the list entry under the
+/// cursor (an index into the names, `names.len()` is `auto`), the entry the
+/// page opened on, and the user files that do not load, for the notice.
+#[derive(Clone)]
+pub(crate) struct Picker {
+    pub cursor: usize,
+    pub orig: usize,
+    /// Whether the Color theme row was already changed when the picker
+    /// opened, so cancelling restores that and not just the value.
+    was_touched: bool,
+    pub broken: Vec<(String, String)>,
+}
+
+/// What the picker's preview pane draws for an entry.
+pub(crate) enum Preview {
+    /// A theme that loads.
+    Theme(Theme),
+    /// `auto`: the dark and light themes it pairs (`None` when one broke).
+    Auto(Option<Theme>, Option<Theme>),
+}
+
 #[derive(Clone)]
 pub(crate) struct Settings {
     /// First-run setup mode: what setup opened over, which leaving without
@@ -390,6 +411,8 @@ pub(crate) struct Settings {
     pub scroll: usize,
     /// Row under the mouse pointer, if any (hover highlight).
     pub hover: Option<usize>,
+    /// The theme picker, while open; it owns the keyboard and the page body.
+    pub picker: Option<Box<Picker>>,
     /// Active search query. While `Some`, the page shows one flat list of
     /// every setting (across all categories) whose label or description
     /// matches, and the sidebar deactivates.
@@ -533,6 +556,7 @@ impl Settings {
             sel: 0,
             scroll: 0,
             hover: None,
+            picker: None,
             filter: None,
             editing: None,
             touched: Vec::new(),
@@ -1040,6 +1064,91 @@ impl Settings {
         self.opacity = next;
         self.touch(field);
         Some(field)
+    }
+
+    /// The picker's entries as `(name, tag)`: every theme, then `auto`.
+    pub(crate) fn picker_entries(&self) -> Vec<(String, &'static str)> {
+        let dir = self.themes.dir.as_deref();
+        let mut out: Vec<(String, &'static str)> = self
+            .themes
+            .names
+            .iter()
+            .map(|n| {
+                let tag = if config::theme_file::is_user(n, dir) {
+                    "User"
+                } else {
+                    "Built-in"
+                };
+                (n.clone(), tag)
+            })
+            .collect();
+        out.push(("auto".to_string(), "System"));
+        out
+    }
+
+    /// What entry `i` previews as; `None` past the end of the list.
+    pub(crate) fn picker_preview(&self, i: usize) -> Option<Preview> {
+        if i == self.themes.names.len() {
+            return Some(Preview::Auto(
+                self.resolve_at(self.theme_dark),
+                self.resolve_at(self.theme_light),
+            ));
+        }
+        self.resolve_at(i).map(Preview::Theme)
+    }
+
+    /// Open the theme picker on the highlighted Color theme row. `false` (and
+    /// nothing opens) for any other row, a disabled row, or first-run setup,
+    /// which keeps its one-key cycling.
+    pub(crate) fn open_picker(&mut self) -> bool {
+        if self.field() != Some(Field::Theme) || self.is_setup() || self.is_disabled(Field::Theme) {
+            return false;
+        }
+        self.picker = Some(Box::new(Picker {
+            cursor: self.theme,
+            orig: self.theme,
+            was_touched: self.touched.contains(&Field::Theme),
+            broken: config::theme_file::broken(self.themes.dir.as_deref()),
+        }));
+        true
+    }
+
+    /// Move the picker's cursor one entry (wrapping) and make it the page's
+    /// theme, so the window previews it live.
+    pub(crate) fn picker_move(&mut self, forward: bool) -> Option<Field> {
+        let n = self.themes.names.len() + 1;
+        let cursor = wrap(self.picker.as_ref()?.cursor, n, forward);
+        self.picker_pick(cursor)
+    }
+
+    /// Put the picker's cursor on entry `i` and make it the page's theme.
+    /// `None` when no picker is open or `i` is out of range.
+    pub(crate) fn picker_pick(&mut self, i: usize) -> Option<Field> {
+        if i > self.themes.names.len() {
+            return None;
+        }
+        let p = self.picker.as_mut()?;
+        p.cursor = i;
+        self.theme = i;
+        self.touch(Field::Theme);
+        Some(Field::Theme)
+    }
+
+    /// Enter: keep what the cursor is on and close the picker.
+    pub(crate) fn picker_keep(&mut self) {
+        self.picker = None;
+    }
+
+    /// Esc: back to the theme the page opened with, and close the picker.
+    /// Returns the field to re-apply when the cursor had moved.
+    pub(crate) fn picker_cancel(&mut self) -> Option<Field> {
+        let p = self.picker.take()?;
+        if !p.was_touched {
+            self.touched.retain(|&f| f != Field::Theme);
+        }
+        let moved = self.theme != p.orig;
+        self.theme = p.orig;
+        moved.then_some(Field::Theme)
     }
 
     /// Choose segment `i` of the highlighted segmented row. `None` when the
@@ -2402,6 +2511,58 @@ mod tests {
         assert!(s.rows()[s.sel].slider.is_some());
         select_field(&mut s, Field::Padding);
         assert_eq!(s.pick_opacity(0.5), None, "not the opacity row");
+    }
+
+    #[test]
+    fn picker_previews_live_keeps_on_enter_and_restores_on_esc() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Padding);
+        assert!(!s.open_picker(), "only the theme row opens it");
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker());
+        let start = s.theme_name().to_string();
+        assert_eq!(s.picker_move(true), Some(Field::Theme));
+        let next = s.theme_name().to_string();
+        assert_ne!(start, next);
+        assert!(s.dirty(), "a preview is a change until Esc");
+        assert_eq!(s.picker_cancel(), Some(Field::Theme));
+        assert_eq!(s.theme_name(), start);
+        assert!(
+            !s.dirty(),
+            "cancelling an untouched row leaves it untouched"
+        );
+        assert!(s.picker.is_none());
+
+        assert!(s.open_picker());
+        s.picker_move(true);
+        s.picker_keep();
+        assert_eq!(s.theme_name(), next);
+        assert!(s.dirty());
+        assert_eq!(s.picker_cancel(), None, "nothing open to cancel");
+    }
+
+    #[test]
+    fn picker_pick_refuses_a_bad_index_and_lists_auto_last() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Theme);
+        s.open_picker();
+        let entries = s.picker_entries();
+        assert_eq!(entries.last().map(|e| e.0.as_str()), Some("auto"));
+        assert_eq!(s.picker_pick(entries.len()), None);
+        assert_eq!(s.picker_pick(entries.len() - 1), Some(Field::Theme));
+        assert!(s.auto_theme());
+        assert!(matches!(
+            s.picker_preview(entries.len() - 1),
+            Some(Preview::Auto(..))
+        ));
+        assert!(matches!(s.picker_preview(0), Some(Preview::Theme(_))));
+    }
+
+    #[test]
+    fn picker_does_not_open_in_setup_or_on_a_disabled_row() {
+        let mut s = seeded().into_setup(&Config::default(), Theme::default());
+        select_field(&mut s, Field::Theme);
+        assert!(!s.open_picker());
     }
 
     #[test]
