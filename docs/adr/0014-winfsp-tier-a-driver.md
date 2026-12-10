@@ -7,7 +7,7 @@ Paperwork required by rusty_fuse D25 and Q15, Mill Board #1590. Decisions D24/D2
 
 ## Context
 
-`rusty_fuse` serves one backend on three OSes. On Windows the first adapter is WinFsp (D24), on the default build (D25). WinFsp is a third-party kernel driver plus user-mode DLL. ADR-0002 defines "external" as a crates.io or git dependency, and `rusty_fuse_winfsp` will have none: it binds `winfsp-x64.dll` at run time through `rusty_win32::dynlib` (design.md § Reuse) and declares the FSP C structs itself. The driver is nonetheless an external, third-party, kernel-mode dependency of the shipped product, which is the case Tier A exists for. This ADR classifies it explicitly so it is not an unreviewed exception to "no third-party kernel code" (D7, still true on Linux and macOS).
+ADR-0002 defines "external" as a crates.io or git dependency. `rusty_fuse_winfsp` will have none: it binds `winfsp-x64.dll` at run time through `rusty_win32::dynlib` and declares the FSP C structs itself. The WinFsp driver is still a third-party kernel-mode component of the shipped product, which is the case Tier A exists for. This ADR classifies it so it is not an unreviewed exception.
 
 ## Decision
 
@@ -54,6 +54,5 @@ Nothing in this repo can establish approvability. It needs the approving authori
 
 ## Consequences
 
-- The Windows default build needs the driver for `mount_rw`; without it the facade reports `DriverMissing` and callers can fall back to `export`.
-- Linux and macOS defaults stay free of third-party kernel code and userspace libraries.
-- Any "dependency-free" claim for the Windows build must say "except the WinFsp driver".
+- Without the driver the facade reports `DriverMissing`; callers can fall back to `export`.
+- Any "dependency-free" claim for a Windows build must say "except the WinFsp driver".

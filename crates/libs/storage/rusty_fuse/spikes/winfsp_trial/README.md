@@ -15,8 +15,8 @@ approving authority need (Q2, Q15). The scripts are untested on Windows; tell us
 3. **Smoke the driver with WinFsp's own sample** (not our code): from the WinFsp repo release, or skip.
    Optional; step 4 is the real signal. If you do, mount memfs on a free letter, create and delete a file in Explorer, unmount.
 4. **Re-run preflight** and attach the JSON to #1590 (no secrets in it: host name, OS build, file hashes, signer).
-5. **Later, with the first adapter PR:** mount a store, then
-   `.\editor-save.ps1 -Doc X:\<doc>.md -View X:\<view>.md`. Also save the same file from your real editor
+5. **Later, with the first adapter PR (disposable synthetic store only; the script writes to it):** mount it, then
+   `.\editor-save.ps1 -Doc X:\<doc>.md -View X:\<view>.md -ConfirmDisposable` (the view must embed the doc text). Also save the same file from your real editor
    (VS Code, Notepad) and confirm no copy lands on a local disk outside the mount.
 
 ## What each result means

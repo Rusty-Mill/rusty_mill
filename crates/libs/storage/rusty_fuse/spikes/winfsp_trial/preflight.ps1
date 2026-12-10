@@ -4,7 +4,7 @@ Changes nothing. Run in PowerShell 5.1+ (admin not required, but ProjFS state ne
 Writes winfsp-preflight-<host>.json next to this script and prints a summary.
 #>
 [CmdletBinding()] param([string]$Out = (Join-Path $PSScriptRoot "winfsp-preflight-$env:COMPUTERNAME.json"))
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Continue'   # probes below tolerate absence; the report write is fatal
 
 function Get-FileEvidence([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
@@ -49,7 +49,8 @@ $report = [ordered]@{
     driver_sys    = if ($dir) { Get-FileEvidence (Join-Path $dir "bin\winfsp-$arch.sys") }
     projfs_feature = $projfs
 }
-$report | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $Out
+try { $report | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 -LiteralPath $Out -ErrorAction Stop }
+catch { Write-Error "Cannot write report to ${Out}: $($_.Exception.Message). Pass -Out <writable path>."; exit 1 }
 
 Write-Host "WinFsp installed : $($report.winfsp_installed) ($dir)"
 Write-Host "Driver signature : $($report.driver_sys.signature) / $($report.driver_sys.signer)"
