@@ -560,9 +560,9 @@ Precise contracts used by this guide:
 | D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
 | D403 | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved (reported) | [stated] 2026-12-08 (1635) |
 | D404 | #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never (v2 tag was the historical proposal; shipped as a keyed sidecar table, #2257) | [stated] 2026-12-08 (1635) |
-| D~lel:1354:switch-approved | #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report | [stated] 2026-12-08 (1354) |
-| D~lel:1354:switch-defaults | #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result` | [default] 2026-12-08 (1354) |
-| D~lel:1354:merge-before-1649-1112 | #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3) | [stated] 2026-12-08 (1354) |
+| D405 | #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report | [stated] 2026-12-08 (1354) |
+| D406 | #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result` | [default] 2026-12-08 (1354) |
+| D407 | #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3) | [stated] 2026-12-08 (1354) |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
@@ -4125,7 +4125,7 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 **Source.** Nano, tap on option A of the decision card "Add a keyed flag to the builder launch store (new v2 tag) so the reconciler can tell old launches?", message `cmsg_014f6o52E2iAAAgMm9v8hh1wQwbah8w79mFrd9eZfg2Mjf` in the project thread, 2026-12-08T19:44:36Z (card text checked with `read_messages_by_id`; the tap record id was not passed, the caller reports Nano tapped it). Relayed approval: reported, not independently verified by this record. Builds on D396, D398 and D403; `1635-agent-block-rerun-design.md` § 6 step 0 and 0b.
 
-## D~lel:1354:switch-approved. #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report
+## D405. #1354: Nano approves slice 3, the switch to segment stores (E3); merging still waits on #1649, #1112 and the rehearsal report
 
 **Decision.** Nano approves `1354-orch-store-segments-plan.md` §8 E3: slice 3 (§3.3: `Store::open` and the static readers on the engine's segment stores, `StoreError::NeedsMigration` for an old-layout or mixed directory) may be built and merged, and is deployed by the §6 steps. This closes the last of D334's asks (D25, E1, E2, now E3). It answers E3 only. In the expert's judgement it does not settle:
 1. **#1649 and #1112.** D379 ("nothing merges until #1649 and #1112 land, or Nano says so") and plan §1 stand. The message he answered listed them as separate waits next to "your yes on the switch", so the yes does not waive them. Building slice 3 now as an unmerged PR is within this yes and D379's reasoning (reversible, no real data).
@@ -4144,9 +4144,9 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 **Source.** Nano, hearthbot thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`, message `cmsg_014AqbZs58L565hMV2pFkCX5Vf6Cm8MQy7aCfFHNPoyMpF` (author Nano, `user_017VLiNhKozoDrKfnzzxWqhg`), 2026-12-08T19:42:50Z, verbatim "yes on the switch". It answers the agent's message `cmsg_014AqbZs58L565hMV2pFkCX5Wo8G9ypNDWUn8fD4ruqZTF` (19:25:36Z): "slice 3 waits on #1649, #1112, #2111, Q79 and your yes on the switch." The expert read both bodies. Plan §1, §6, §7, §8 E3; D334, D379, D383. Note: slices 1 and 2 merged as PR #2118 on 2026-12-07, before #1649 and #1112, against D379.
 
-## D~lel:1354:switch-defaults. #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result`
+## D406. #1354 slice 3: static readers open segments under the dir lock; old layout detected by file name before any open; `Store::revision` returns `Result`
 
-**Decision.** Implementation choices in slice 3 (plan §3.3), inside the approved E3 (D~lel:1354:switch-approved):
+**Decision.** Implementation choices in slice 3 (plan §3.3), inside the approved E3 (D405):
 1. **Static readers.** They call `open_segments` while holding the orch directory `lock`. There is no read-only segment reader; adding one is an engine public API change (ask-first), so it is not added. Read-only tests ignore `<file>.hint-*` files, which the engine may write on close (housekeeping, no record; plan §3.3).
 2. **Old-layout detection.** `Store::open` and the static readers return `StoreError::NeedsMigration(dir)` when the directory holds the v1 `assignments.mmap` or any known table's `<file>.records`, checked before any table is opened. The engine's `DurabilityError::NeedsMigration` maps to the same error as a backstop.
 3. **Store API and tests.** `Store::revision` returns `Result`, so an engine `Corrupt` surfaces as `StoreError::Engine` (plan §3.3). `Store`'s v1 read-through is gone; only the fold reads v1. Tests build map-layout fixtures by writing a segment store and running `to_map`.
@@ -4161,9 +4161,9 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 **Source.** let-em-loose-expert, 2026-12-08; slice 3 working tree, `crates/apps/rusty_orch/crates/orch-store/src/lib.rs` (`StoreError::NeedsMigration`, `revision`, engine error mapping). Plan §3.3. Builds on D333 (point 4) and D381.
 
-## D~lel:1354:merge-before-1649-1112. #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3)
+## D407. #1354: slice 3 merges once CI is green and Nano has the rehearsal report, without waiting for #1649 or #1112 (supersedes D379 for slice 3)
 
-**Decision.** Slice 3 of `1354-orch-store-segments-plan.md` (PR #2258, the switch to segment stores) may merge once its CI is green and Nano has sent the §6 step 3 rehearsal report. It no longer waits for #1649 (server backup and metrics) or #1112 (phase M). This supersedes D379's merge hold for slice 3 only, and point 1 of D~lel:1354:switch-approved. It changes nothing else: review and merge rules still apply (agents never queue or merge; dottiusmaximus queues), and §6 on real state is still Nano's step (plan §7).
+**Decision.** Slice 3 of `1354-orch-store-segments-plan.md` (PR #2258, the switch to segment stores) may merge once its CI is green and Nano has sent the §6 step 3 rehearsal report. It no longer waits for #1649 (server backup and metrics) or #1112 (phase M). This supersedes D379's merge hold for slice 3 only, and point 1 of D405. It changes nothing else: review and merge rules still apply (agents never queue or merge; dottiusmaximus queues), and §6 on real state is still Nano's step (plan §7).
 
 **Why.** #1112 is parked with no PR, so waiting could hold the switch indefinitely, and neither card changes orch-store's code. The rehearsal report stays as the check on real-shaped data.
 
@@ -4173,4 +4173,4 @@ Build shape (a plan, not a decision; review and merge rules still apply): `aienv
 
 **Key.** lel:1354:merge-before-1649-1112
 
-**Source.** Nano, hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX546guZXap1UJWv5HNnWERCE` in thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`, question "Merge slice 3 before #1649 and #1112 land?". The tap record `cmsg_014AqbZs58L565hMV2pFkCX5UrQ9FMX7LDaPK8RjjjjYB5` (2026-12-08T20:08:32Z, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, option_index 1) chose "Merge once green + rehearsal in": "Merge after CI is green and you've sent the §6 step 3 rehearsal report; neither card changes orch-store's code." Other options: "Keep waiting (D379)", "Waive #1649 only". The expert read the card and the tap record. Supersedes D379 (slice 3 only) and D~lel:1354:switch-approved point 1; plan status, §1, §3.3, §8 E3.
+**Source.** Nano, hearthbot decision card `cmsg_014AqbZs58L565hMV2pFkCX546guZXap1UJWv5HNnWERCE` in thread `cmsg_014AqbZs58L565hMV2pFkCX5S4g4jA2E5UrKCi3fXCoAdh`, question "Merge slice 3 before #1649 and #1112 land?". The tap record `cmsg_014AqbZs58L565hMV2pFkCX5UrQ9FMX7LDaPK8RjjjjYB5` (2026-12-08T20:08:32Z, `chosen_by` `user_017VLiNhKozoDrKfnzzxWqhg`, option_index 1) chose "Merge once green + rehearsal in": "Merge after CI is green and you've sent the §6 step 3 rehearsal report; neither card changes orch-store's code." Other options: "Keep waiting (D379)", "Waive #1649 only". The expert read the card and the tap record. Supersedes D379 (slice 3 only) and D405 point 1; plan status, §1, §3.3, §8 E3.
