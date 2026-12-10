@@ -482,7 +482,7 @@ mod tests {
         )
         .unwrap();
         let r = collect(&ws, &host, now).unwrap();
-        assert_eq!(r.views, [other.clone()]);
+        assert_eq!(r.views, std::slice::from_ref(&other));
         assert!(ws.view(C).unwrap().exists() && ws.view(&fresh).unwrap().exists());
         assert!(!ws.view(&other).unwrap().exists());
         fs::remove_dir_all(&root).unwrap();
