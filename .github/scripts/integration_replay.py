@@ -395,9 +395,31 @@ def main() -> None:
     parser.add_argument("input", type=Path)
     parser.add_argument("--db", required=True, type=Path, help="disposable replay database")
     parser.add_argument("--crash-at", choices=["before_commit", "after_commit"], help=argparse.SUPPRESS)
+    parser.add_argument("--owner-observations", type=Path, help="local-only unbound owner observation file")
+    parser.add_argument("--public-joins", type=Path, help="normalized read-only public join evidence file")
     args = parser.parse_args()
     try:
-        result = replay(json.loads(args.input.read_text()), args.db, args.crash_at)
+        document = json.loads(args.input.read_text())
+        if bool(args.owner_observations) != bool(args.public_joins):
+            raise ValueError("owner observations and public joins must be supplied together")
+        if args.owner_observations:
+            from integration_replay_join import join_owner_observations
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as temp:
+                before = replay(document, Path(temp) / "public-only.db")
+            joined, reports = join_owner_observations(document, json.loads(args.owner_observations.read_text()),
+                                                       json.loads(args.public_joins.read_text()))
+            result = replay(joined, args.db, args.crash_at)
+            result["supplement"] = {
+                "public_only_input_sha256": before["input_sha256"], "rows": reports,
+                "admissions_before": sum(r["simulated_eligible"] for r in before["historical"]),
+                "admissions_after": sum(r["simulated_eligible"] for r in result["historical"]),
+                "owner_observation_presence_before": 0, "owner_observation_presence_after": len(reports),
+                "owner_immutable_scope_joins": sum(r["owner_immutable_scope_joined"] for r in reports),
+            }
+        else:
+            result = replay(document, args.db, args.crash_at)
         print(canonical(result))
     except (ValueError, TypeError, KeyError, sqlite3.Error) as exc:
         parser.exit(2, f"replay rejected: {exc}\n")

@@ -110,3 +110,8 @@ Component inventory after source inspection:
 reproducible evidence report. See [evidence.md](evidence.md) for collection scope,
 reconciliation, remaining gaps and Phase 2 recommendation. File hashes are in
 [SHA256SUMS](SHA256SUMS); the replay also emits the canonical JSON input SHA-256.
+
+Optional local owner observations can be joined without publishing private inputs.
+See [supplemental-joins.md](supplemental-joins.md) for the input contract, existing
+CLI flags, exact coverage joins and per-gate evidence recovery plan. Public-only
+reports remain reproducible without those optional files.
