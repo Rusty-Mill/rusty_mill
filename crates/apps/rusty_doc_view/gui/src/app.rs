@@ -54,14 +54,16 @@ fn library_list(svc: State<'_, Svc>) -> Vec<EntryView> {
         .collect()
 }
 
+// Async on purpose: building a window from a synchronous command deadlocks
+// on Windows (found running the shell on Beast, 2026-12-10).
 #[tauri::command]
-fn open_link(app: AppHandle, svc: State<'_, Svc>, input: String) -> Result<(), String> {
+async fn open_link(app: AppHandle, svc: State<'_, Svc>, input: String) -> Result<(), String> {
     let doc = svc.open(&input, now()).map_err(|e| e.to_string())?;
     open_doc_window(&app, &doc)
 }
 
 #[tauri::command]
-fn open_doc(app: AppHandle, svc: State<'_, Svc>, id: String) -> Result<(), String> {
+async fn open_doc(app: AppHandle, svc: State<'_, Svc>, id: String) -> Result<(), String> {
     let doc = doc_from(&id)?;
     svc.open(doc.url().map_err(|e| e.to_string())?.as_str(), now())
         .map_err(|e| e.to_string())?;
