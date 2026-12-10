@@ -1,4 +1,6 @@
-use crate::{DocPath, DocStore, Error, Rev, RevId, Snapshot, SnapshotStore, Ts};
+use crate::{
+    DocPath, DocStore, Document, Error, Report, ReportPath, ReportStore, Rev, RevId, Snapshot, Ts,
+};
 use rusty_sha2::{Hash, Sha256};
 use std::collections::BTreeMap;
 
@@ -6,10 +8,11 @@ use std::collections::BTreeMap;
 #[derive(Debug, Default, Clone)]
 pub struct MemStore {
     docs: BTreeMap<DocPath, Vec<(Rev, String)>>,
+    reports: BTreeMap<ReportPath, Report>,
     snaps: BTreeMap<String, Snapshot>,
 }
 
-/// Hex SHA-256 of `body`; used as the revision hash and as a view etag.
+/// Hex SHA-256 of `body`; used as the revision hash and as a report etag.
 pub(crate) fn hash_hex(body: &str) -> String {
     rusty_hex::encode(&Sha256::digest(body.as_bytes()))
 }
@@ -27,20 +30,19 @@ impl DocStore for MemStore {
         self.docs.keys().filter(starts).cloned().collect()
     }
 
-    fn head(&self, path: &DocPath) -> Option<Rev> {
-        self.docs.get(path)?.last().map(|(r, _)| r.clone())
-    }
-
-    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<String, Error> {
-        let revs = self
-            .docs
-            .get(path)
-            .ok_or_else(|| Error::NotFound(path.to_string()))?;
-        revs.iter()
+    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
+        let not_found = || Error::NotFound(path.to_string());
+        let revs = self.docs.get(path).ok_or_else(not_found)?;
+        let (rev, body) = revs
+            .iter()
             .rev()
             .find(|(r, _)| ts.is_none_or(|t| r.at <= t))
-            .map(|(_, body)| body.clone())
-            .ok_or_else(|| Error::NotFound(path.to_string()))
+            .ok_or_else(not_found)?;
+        Ok(Document {
+            path: path.clone(),
+            rev: rev.clone(),
+            body: body.clone(),
+        })
     }
 
     fn write(
@@ -50,14 +52,17 @@ impl DocStore for MemStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
-        let head = self.head(path).map(|r| r.id);
+        let head = self
+            .docs
+            .get(path)
+            .and_then(|v| v.last())
+            .map(|(r, _)| r.id);
         if head != base {
-            let conflict = Error::Conflict {
+            return Err(Error::Conflict {
                 path: path.to_string(),
                 base: base.map(|b| b.0),
                 head: head.map(|h| h.0),
-            };
-            return Err(conflict);
+            });
         }
         let rev = Rev {
             id: RevId(head.map_or(1, |h| h.0 + 1)),
@@ -79,7 +84,19 @@ impl DocStore for MemStore {
     }
 }
 
-impl SnapshotStore for MemStore {
+impl ReportStore for MemStore {
+    fn put_report(&mut self, report: Report) {
+        self.reports.insert(report.path.clone(), report);
+    }
+
+    fn report(&self, path: &ReportPath) -> Option<Report> {
+        self.reports.get(path).cloned()
+    }
+
+    fn reports(&self) -> Vec<ReportPath> {
+        self.reports.keys().cloned().collect()
+    }
+
     fn snapshot(&self, key: &str) -> Option<Snapshot> {
         self.snaps.get(key).cloned()
     }

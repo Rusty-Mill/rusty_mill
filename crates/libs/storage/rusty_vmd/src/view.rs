@@ -1,4 +1,4 @@
-use crate::{Error, Ts};
+use crate::{Error, ReportPath, Ts};
 use rusty_jinja::Template;
 use rusty_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -39,13 +39,21 @@ pub trait Source {
     fn query(&self, op: &str, args: &Value) -> Result<Vec<Value>, Error>;
 }
 
-/// A view: a template plus named queries. The template sees each query's rows
+/// A report definition: a template plus named queries. The template sees each query's rows
 /// under its name and `vars` at top level.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewDef {
     pub template: String,
     pub vars: BTreeMap<String, String>,
     pub queries: BTreeMap<String, Query>,
+}
+
+/// A read-only report at a path under `reports/`. Rendered, never versioned;
+/// its etag is the hash of the rendered bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub path: ReportPath,
+    pub def: ViewDef,
 }
 
 /// Pure: the same definition and rows give the same bytes (so the output hash is a stable etag).

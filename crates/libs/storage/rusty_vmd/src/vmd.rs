@@ -1,11 +1,12 @@
 use crate::mem::hash_hex;
 use crate::view::render;
 use crate::{
-    DocPath, DocStore, Error, Query, Rev, RevId, Snapshot, SnapshotStore, Source, Ts, ViewDef,
+    DocPath, DocStore, Document, Error, Query, Report, ReportPath, ReportStore, Rev, RevId,
+    Snapshot, Source, Ts, REPORTS_PREFIX,
 };
 use std::collections::BTreeMap;
 
-/// Freshness of one view query.
+/// Freshness of one report query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryState {
     Missing,
@@ -13,42 +14,49 @@ pub enum QueryState {
     Ready { observed_at: Ts },
 }
 
-/// Agent-facing answer to "is this authored or a view, and from where".
+/// Agent-facing answer to "is this a document or a report, and from where".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Described {
     Document {
         head: Rev,
     },
-    View {
+    Report {
         queries: BTreeMap<String, QueryState>,
     },
 }
 
-/// The single surface a mount or MCP server uses: one namespace, two kinds.
-pub struct Vmd<S> {
-    store: S,
-    views: BTreeMap<DocPath, ViewDef>,
+/// One projected path. `read_only` comes from the projection (the `reports/`
+/// prefix), not from a document kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: String,
+    pub read_only: bool,
 }
 
-impl<S: DocStore + SnapshotStore> Vmd<S> {
-    /// Wraps a store adapter.
-    pub fn new(store: S) -> Self {
-        Self {
-            store,
-            views: BTreeMap::new(),
-        }
+/// The single surface a mount, editor or MCP server uses: documents at their
+/// paths, reports under `reports/`.
+pub struct Vmd<D, R> {
+    docs: D,
+    reports: R,
+}
+
+fn is_report(path: &str) -> bool {
+    path.starts_with(REPORTS_PREFIX)
+}
+
+impl<D: DocStore, R: ReportStore> Vmd<D, R> {
+    /// Wraps a document adapter and a report adapter (may be the same `MemStore` type).
+    pub fn new(docs: D, reports: R) -> Self {
+        Self { docs, reports }
     }
 
-    /// Registers (or replaces) a view; refuses a path that holds a document.
-    pub fn put_view(&mut self, path: DocPath, def: ViewDef) -> Result<(), Error> {
-        if self.store.head(&path).is_some() {
-            return Err(Error::KindClash(path.to_string()));
-        }
-        self.views.insert(path, def);
-        Ok(())
+    /// Registers (or replaces) a report.
+    pub fn put_report(&mut self, report: Report) {
+        self.reports.put_report(report);
     }
 
-    /// Writes a document revision (compare-and-set on `base`); refuses views.
+    /// Writes a document revision (compare-and-set on `base`). A [`DocPath`]
+    /// cannot be under `reports/`, so a report cannot be written by construction.
     pub fn write(
         &mut self,
         path: &DocPath,
@@ -56,78 +64,96 @@ impl<S: DocStore + SnapshotStore> Vmd<S> {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error> {
-        if self.views.contains_key(path) {
-            return Err(Error::ReadOnly(path.to_string()));
-        }
-        self.store.write(path, body, base, now)
+        self.docs.write(path, body, base, now)
     }
 
-    /// The one read entry point: a document body, or a rendered view.
-    pub fn open(&self, path: &DocPath) -> Result<String, Error> {
-        let Some(def) = self.views.get(path) else {
-            return self.store.read(path, None);
-        };
+    /// Reads a document at its head or at `ts` (see [`DocStore::read`]).
+    pub fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
+        self.docs.read(path, ts)
+    }
+
+    /// The one read entry point for file tools: a document body, or a rendered report.
+    pub fn open(&self, path: &str) -> Result<String, Error> {
+        if !is_report(path) {
+            return Ok(self.docs.read(&DocPath::parse(path)?, None)?.body);
+        }
+        let rp = ReportPath::parse(path)?;
+        let report = self
+            .reports
+            .report(&rp)
+            .ok_or_else(|| Error::NotFound(path.to_owned()))?;
         let mut rows = BTreeMap::new();
-        for (name, q) in &def.queries {
+        for (name, q) in &report.def.queries {
             let snap = self
-                .store
+                .reports
                 .snapshot(&q.key())
                 .ok_or_else(|| Error::MissingSnapshot {
-                    view: path.to_string(),
+                    report: path.to_owned(),
                     query: name.clone(),
                 })?;
             rows.insert(name.clone(), snap.rows);
         }
-        render(def, &rows)
+        render(&report.def, &rows)
     }
 
-    /// Etag for the current content of `path`: revision hash, or hash of the rendered view.
-    pub fn etag(&self, path: &DocPath) -> Result<String, Error> {
-        match self.views.contains_key(path) {
-            true => self.open(path).map(|b| hash_hex(&b)),
-            false => self
-                .store
-                .head(path)
-                .map(|r| r.hash)
-                .ok_or_else(|| Error::NotFound(path.to_string())),
+    /// Etag: the revision hash of a document, or the hash of a rendered report.
+    pub fn etag(&self, path: &str) -> Result<String, Error> {
+        if is_report(path) {
+            return self.open(path).map(|b| hash_hex(&b));
         }
+        Ok(self.docs.read(&DocPath::parse(path)?, None)?.rev.hash)
     }
 
-    /// Every path, documents and views, sorted.
-    pub fn list(&self) -> Vec<DocPath> {
-        let mut all = self.store.list("");
-        all.extend(self.views.keys().cloned());
-        all.sort();
+    /// Every projected path, sorted; reports are marked read-only.
+    pub fn list(&self) -> Vec<Entry> {
+        let docs = self
+            .docs
+            .list("")
+            .into_iter()
+            .map(|p| (p.to_string(), false));
+        let reports = self
+            .reports
+            .reports()
+            .into_iter()
+            .map(|p| (p.to_string(), true));
+        let mut all: Vec<Entry> = docs
+            .chain(reports)
+            .map(|(path, read_only)| Entry { path, read_only })
+            .collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
         all
     }
 
-    /// Kind, and for views the freshness of each query.
-    pub fn describe(&self, path: &DocPath) -> Result<Described, Error> {
-        if let Some(def) = self.views.get(path) {
-            let queries = def
-                .queries
-                .iter()
-                .map(|(n, q)| (n.clone(), self.state(q)))
-                .collect();
-            return Ok(Described::View { queries });
+    /// Document or report, and for reports the freshness of each query.
+    pub fn describe(&self, path: &str) -> Result<Described, Error> {
+        if !is_report(path) {
+            let head = self.docs.read(&DocPath::parse(path)?, None)?.rev;
+            return Ok(Described::Document { head });
         }
-        let head = self
-            .store
-            .head(path)
-            .ok_or_else(|| Error::NotFound(path.to_string()))?;
-        Ok(Described::Document { head })
+        let rp = ReportPath::parse(path)?;
+        let report = self
+            .reports
+            .report(&rp)
+            .ok_or_else(|| Error::NotFound(path.to_owned()))?;
+        let queries = report
+            .def
+            .queries
+            .iter()
+            .map(|(n, q)| (n.clone(), self.state(q)))
+            .collect();
+        Ok(Described::Report { queries })
     }
 
     /// Pulls `query` from `source` into a snapshot observed at `now`.
     pub fn refresh(&mut self, source: &dyn Source, query: &Query, now: Ts) -> Result<(), Error> {
         let rows = source.query(&query.op, &query.args)?;
-        self.store
+        self.reports
             .put_snapshot(&query.key(), Snapshot { at: now, rows });
         Ok(())
     }
 
     fn state(&self, q: &Query) -> QueryState {
-        match self.store.snapshot(&q.key()) {
+        match self.reports.snapshot(&q.key()) {
             None => QueryState::Missing,
             Some(s) if s.rows.is_empty() => QueryState::Empty { observed_at: s.at },
             Some(s) => QueryState::Ready { observed_at: s.at },

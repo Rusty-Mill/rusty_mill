@@ -1,15 +1,19 @@
-//! Virtualized markdown (Mill Board #1589).
+//! Virtualized markdown (Mill Board #1589, design note rev 2).
 //!
-//! Markdown that is never a file until something reads it. Two things share one
-//! folder tree but are not the same thing:
+//! Two different things share one folder tree through one projection:
 //!
-//! - **Documents**: authored, versioned, read-write, held behind the [`DocStore`] port.
-//! - **Views**: read-only reports rendered from [`Snapshot`]s of external stores
-//!   ([`Source`]: remind-me, Mill Board, Attest). Rendering is pure.
+//! - **Documents**: authored, versioned, editable. Held behind the [`DocStore`] port.
+//! - **Reports**: read-only renders of queries over external stores ([`Source`]:
+//!   remind-me, Mill Board, Attest), from pushed [`Snapshot`]s. Held behind
+//!   [`ReportStore`], separate on purpose. A report is not a kind of document.
 //!
-//! [`Vmd`] ties them together and is the one surface a mount or MCP server needs.
-//! This crate does no I/O: storage and sources are adapters behind traits, and
-//! time is passed in. [`MemStore`] is the reference adapter and the test double.
+//! The projection puts reports under the reserved `reports/` prefix, so the
+//! read-only bit comes from the path and no path has two meanings.
+//! [`Vmd`] is the one surface a mount, editor or MCP server uses.
+//!
+//! This crate does no I/O: adapters implement the ports, and time is passed in.
+//! [`MemStore`] is the reference adapter and the test double. SQLite and
+//! file-tree adapters are separate.
 
 mod error;
 mod mem;
@@ -20,10 +24,10 @@ mod vmd;
 
 pub use error::Error;
 pub use mem::MemStore;
-pub use path::DocPath;
-pub use store::{DocStore, Rev, RevId, SnapshotStore};
-pub use view::{render, Query, Snapshot, Source, ViewDef};
-pub use vmd::{Described, QueryState, Vmd};
+pub use path::{DocPath, ReportPath, REPORTS_PREFIX};
+pub use store::{DocStore, Document, ReportStore, Rev, RevId};
+pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
+pub use vmd::{Described, Entry, QueryState, Vmd};
 
 /// Milliseconds since the Unix epoch, supplied by the caller.
 pub type Ts = u64;

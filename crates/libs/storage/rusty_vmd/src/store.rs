@@ -1,4 +1,4 @@
-use crate::{DocPath, Error, Snapshot, Ts};
+use crate::{DocPath, Error, Report, ReportPath, Snapshot, Ts};
 
 /// Per-path monotonic revision number. Revision `n`'s parent is `n - 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,15 +14,23 @@ pub struct Rev {
     pub at: Ts,
 }
 
-/// The storage port for authored documents. The mount and MCP surface depend
-/// only on this; SQLite, a file tree or a multi-store are adapters.
+/// An authored document at one revision. Raw or compiled markdown is a render
+/// mode of the same `body`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub path: DocPath,
+    pub rev: Rev,
+    pub body: String,
+}
+
+/// The one storage port for authored documents. The editor, the mount and the
+/// MCP surface depend only on this; SQLite or a file tree are adapters.
 pub trait DocStore {
     /// Every document path under `prefix` (use `""` for all), sorted.
     fn list(&self, prefix: &str) -> Vec<DocPath>;
-    /// The newest revision metadata, or `None` if the path has no document.
-    fn head(&self, path: &DocPath) -> Option<Rev>;
-    /// Body at the newest revision with `at <= ts` (or the head when `ts` is `None`).
-    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<String, Error>;
+    /// The document at `ts` (or its head when `None`). An adapter with no
+    /// history, such as a plain file tree, returns [`Error::Unsupported`] for `Some`.
+    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error>;
     /// Appends a revision. `base` must equal the current head id (`None` to create),
     /// otherwise [`Error::Conflict`]: compare-and-set, never overwrite.
     fn write(
@@ -32,12 +40,19 @@ pub trait DocStore {
         base: Option<RevId>,
         now: Ts,
     ) -> Result<Rev, Error>;
-    /// Full revision history, oldest first.
+    /// Full revision history, oldest first (empty if the adapter keeps none).
     fn history(&self, path: &DocPath) -> Vec<Rev>;
 }
 
-/// The port for pushed source state. Views render from here, never from live calls.
-pub trait SnapshotStore {
+/// Reports and their pushed snapshots. Separate from documents on purpose.
+/// Reports render from here, never from live calls.
+pub trait ReportStore {
+    /// Registers or replaces a report.
+    fn put_report(&mut self, report: Report);
+    /// A report by path.
+    fn report(&self, path: &ReportPath) -> Option<Report>;
+    /// Every report path, sorted.
+    fn reports(&self) -> Vec<ReportPath>;
     /// The stored snapshot for a query key, if any.
     fn snapshot(&self, key: &str) -> Option<Snapshot>;
     /// Replaces the snapshot for a query key.

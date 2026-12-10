@@ -1,8 +1,15 @@
 use rusty_json::Value;
 use rusty_vmd::{
-    Described, DocPath, Error, MemStore, Query, QueryState, RevId, Source, ViewDef, Vmd,
+    Described, DocPath, DocStore, Error, MemStore, Query, QueryState, Report, ReportPath, RevId,
+    Source, ViewDef, Vmd,
 };
 use std::collections::BTreeMap;
+
+type V = Vmd<MemStore, MemStore>;
+
+fn vmd() -> V {
+    Vmd::new(MemStore::new(), MemStore::new())
+}
 
 fn p(s: &str) -> DocPath {
     DocPath::parse(s).unwrap()
@@ -32,12 +39,21 @@ fn query() -> Query {
     }
 }
 
-fn roadmap() -> ViewDef {
+fn def() -> ViewDef {
     ViewDef {
         template: "# {{ project }}\n{% for c in cards %}- {{ c.title }}\n{% endfor %}".into(),
         vars: BTreeMap::from([("project".into(), "demo".into())]),
         queries: BTreeMap::from([("cards".into(), query())]),
     }
+}
+
+const R: &str = "reports/roadmap.md";
+
+fn with_report(v: &mut V) {
+    v.put_report(Report {
+        path: ReportPath::parse(R).unwrap(),
+        def: def(),
+    });
 }
 
 #[test]
@@ -47,134 +63,140 @@ fn bad_paths_are_unrepresentable() {
             matches!(DocPath::parse(bad), Err(Error::BadPath(_))),
             "{bad}"
         );
+        assert!(
+            matches!(ReportPath::parse(bad), Err(Error::BadPath(_))),
+            "{bad}"
+        );
     }
 }
 
 #[test]
-fn document_versions_and_time_travel() {
-    let mut v = Vmd::new(MemStore::new());
+fn reports_prefix_is_reserved_for_reports_only() {
+    assert!(matches!(DocPath::parse(R), Err(Error::Reserved(_))));
+    assert!(matches!(
+        ReportPath::parse("notes/a.md"),
+        Err(Error::NotAReportPath(_))
+    ));
+    assert!(DocPath::parse("reportsx/a.md").is_ok());
+}
+
+#[test]
+fn document_versions_and_read_at() {
+    let mut v = vmd();
     let path = p("notes/a.md");
     let r1 = v.write(&path, "one", None, 10).unwrap();
     let r2 = v.write(&path, "two", Some(r1.id), 20).unwrap();
     assert_eq!(r2.parent, Some(r1.id));
     assert_ne!(r1.hash, r2.hash);
-    assert_eq!(v.open(&path).unwrap(), "two");
-    assert_eq!(v.list(), vec![path]);
+    assert_eq!(v.open("notes/a.md").unwrap(), "two");
+    assert_eq!(v.read(&path, Some(15)).unwrap().body, "one");
+    assert_eq!(v.read(&path, Some(20)).unwrap().rev, r2);
+    assert!(matches!(v.read(&path, Some(5)), Err(Error::NotFound(_))));
 }
 
 #[test]
-fn stale_base_conflicts_and_create_over_existing_conflicts() {
-    let mut v = Vmd::new(MemStore::new());
+fn history_lists_revisions_oldest_first() {
+    let mut s = MemStore::new();
+    let path = p("a.md");
+    let r1 = s.write(&path, "one", None, 1).unwrap();
+    let r2 = s.write(&path, "two", Some(r1.id), 2).unwrap();
+    assert_eq!(s.history(&path), vec![r1, r2]);
+}
+
+#[test]
+fn stale_or_missing_base_conflicts() {
+    let mut v = vmd();
     let path = p("a.md");
     let r1 = v.write(&path, "one", None, 1).unwrap();
     v.write(&path, "two", Some(r1.id), 2).unwrap();
-    assert!(matches!(
-        v.write(&path, "x", Some(r1.id), 3),
-        Err(Error::Conflict { .. })
-    ));
-    assert!(matches!(
-        v.write(&path, "x", None, 3),
-        Err(Error::Conflict { .. })
-    ));
-    assert!(matches!(
-        v.write(&path, "x", Some(RevId(9)), 3),
-        Err(Error::Conflict { .. })
-    ));
-    assert_eq!(v.open(&path).unwrap(), "two");
+    for base in [Some(r1.id), None, Some(RevId(9))] {
+        assert!(matches!(
+            v.write(&path, "x", base, 3),
+            Err(Error::Conflict { .. })
+        ));
+    }
+    assert_eq!(v.open("a.md").unwrap(), "two");
 }
 
 #[test]
-fn view_renders_from_snapshot_and_is_deterministic() {
-    let mut v = Vmd::new(MemStore::new());
-    let path = p("docs/roadmap.md");
-    v.put_view(path.clone(), roadmap()).unwrap();
+fn report_renders_from_snapshot_and_is_deterministic() {
+    let mut v = vmd();
+    with_report(&mut v);
     v.refresh(&Fixed(vec![row("a"), row("b")]), &query(), 5)
         .unwrap();
-    let out = v.open(&path).unwrap();
-    assert_eq!(out, "# demo\n- a\n- b\n");
-    assert_eq!(v.etag(&path).unwrap(), v.etag(&path).unwrap());
+    assert_eq!(v.open(R).unwrap(), "# demo\n- a\n- b\n");
+    assert_eq!(v.etag(R).unwrap(), v.etag(R).unwrap());
 }
 
 #[test]
-fn view_without_snapshot_refuses_and_empty_snapshot_renders() {
-    let mut v = Vmd::new(MemStore::new());
-    let path = p("r.md");
-    v.put_view(path.clone(), roadmap()).unwrap();
-    assert!(matches!(v.open(&path), Err(Error::MissingSnapshot { .. })));
+fn report_without_snapshot_refuses_and_empty_snapshot_renders() {
+    let mut v = vmd();
+    with_report(&mut v);
+    assert!(matches!(v.open(R), Err(Error::MissingSnapshot { .. })));
     v.refresh(&Fixed(vec![]), &query(), 7).unwrap();
-    assert_eq!(v.open(&path).unwrap(), "# demo\n");
+    assert_eq!(v.open(R).unwrap(), "# demo\n");
 }
 
 #[test]
 fn refresh_changes_etag() {
-    let mut v = Vmd::new(MemStore::new());
-    let path = p("r.md");
-    v.put_view(path.clone(), roadmap()).unwrap();
+    let mut v = vmd();
+    with_report(&mut v);
     v.refresh(&Fixed(vec![row("a")]), &query(), 1).unwrap();
-    let before = v.etag(&path).unwrap();
+    let before = v.etag(R).unwrap();
     v.refresh(&Fixed(vec![row("b")]), &query(), 2).unwrap();
-    assert_ne!(before, v.etag(&path).unwrap());
+    assert_ne!(before, v.etag(R).unwrap());
 }
 
 #[test]
-fn views_are_read_only_and_kinds_do_not_clash() {
-    let mut v = Vmd::new(MemStore::new());
-    let view = p("r.md");
-    v.put_view(view.clone(), roadmap()).unwrap();
-    assert!(matches!(
-        v.write(&view, "x", None, 1),
-        Err(Error::ReadOnly(_))
-    ));
-    let doc = p("d.md");
-    v.write(&doc, "x", None, 1).unwrap();
-    assert!(matches!(
-        v.put_view(doc, roadmap()),
-        Err(Error::KindClash(_))
-    ));
+fn list_projects_documents_and_read_only_reports() {
+    let mut v = vmd();
+    with_report(&mut v);
+    v.write(&p("notes/a.md"), "x", None, 1).unwrap();
+    let got: Vec<_> = v
+        .list()
+        .into_iter()
+        .map(|e| (e.path, e.read_only))
+        .collect();
+    assert_eq!(got, vec![("notes/a.md".into(), false), (R.into(), true)]);
+}
+
+#[test]
+fn open_unknown_paths_are_not_found() {
+    let v = vmd();
+    assert!(matches!(v.open("nope.md"), Err(Error::NotFound(_))));
+    assert!(matches!(v.open(R), Err(Error::NotFound(_))));
+    assert!(matches!(v.open("a/../b"), Err(Error::BadPath(_))));
 }
 
 #[test]
 fn describe_reports_kind_and_freshness() {
-    let mut v = Vmd::new(MemStore::new());
-    let view = p("r.md");
-    v.put_view(view.clone(), roadmap()).unwrap();
+    let mut v = vmd();
+    with_report(&mut v);
     let missing = BTreeMap::from([("cards".to_string(), QueryState::Missing)]);
     assert_eq!(
-        v.describe(&view).unwrap(),
-        Described::View { queries: missing }
+        v.describe(R).unwrap(),
+        Described::Report { queries: missing }
     );
     v.refresh(&Fixed(vec![row("a")]), &query(), 42).unwrap();
     let ready = BTreeMap::from([("cards".to_string(), QueryState::Ready { observed_at: 42 })]);
+    assert_eq!(v.describe(R).unwrap(), Described::Report { queries: ready });
+    let rev = v.write(&p("d.md"), "x", None, 1).unwrap();
     assert_eq!(
-        v.describe(&view).unwrap(),
-        Described::View { queries: ready }
+        v.describe("d.md").unwrap(),
+        Described::Document { head: rev }
     );
-    let doc = p("d.md");
-    let rev = v.write(&doc, "x", None, 1).unwrap();
-    assert_eq!(v.describe(&doc).unwrap(), Described::Document { head: rev });
-    assert!(matches!(v.describe(&p("nope.md")), Err(Error::NotFound(_))));
+    assert!(matches!(v.describe("nope.md"), Err(Error::NotFound(_))));
 }
 
 #[test]
 fn bad_template_is_an_error_not_a_panic() {
-    let mut v = Vmd::new(MemStore::new());
-    let path = p("r.md");
-    let mut def = roadmap();
-    def.template = "{% for %}".into();
-    v.put_view(path.clone(), def).unwrap();
+    let mut v = vmd();
+    let mut d = def();
+    d.template = "{% for %}".into();
+    v.put_report(Report {
+        path: ReportPath::parse(R).unwrap(),
+        def: d,
+    });
     v.refresh(&Fixed(vec![]), &query(), 1).unwrap();
-    assert!(matches!(v.open(&path), Err(Error::Template(_))));
-}
-
-#[test]
-fn read_at_returns_the_revision_current_at_that_time() {
-    use rusty_vmd::DocStore;
-    let mut s = MemStore::new();
-    let path = p("a.md");
-    let r1 = s.write(&path, "one", None, 10).unwrap();
-    s.write(&path, "two", Some(r1.id), 20).unwrap();
-    assert_eq!(s.read(&path, Some(15)).unwrap(), "one");
-    assert_eq!(s.read(&path, Some(20)).unwrap(), "two");
-    assert!(matches!(s.read(&path, Some(5)), Err(Error::NotFound(_))));
-    assert_eq!(s.history(&path).len(), 2);
+    assert!(matches!(v.open(R), Err(Error::Template(_))));
 }
