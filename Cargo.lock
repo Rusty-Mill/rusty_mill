@@ -11366,6 +11366,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_vmd"
+version = "0.1.0"
+dependencies = [
+ "rusty_hex",
+ "rusty_jinja",
+ "rusty_json",
+ "rusty_sha2",
+]
+
+[[package]]
 name = "rusty_voice"
 version = "0.1.0"
 dependencies = [

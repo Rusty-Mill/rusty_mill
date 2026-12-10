@@ -1,0 +1,22 @@
+[package]
+name = "rusty_vmd"
+description = "Virtualized markdown: authored documents and rendered views behind one storage port. Domain only: no I/O, no unsafe."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.85"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_hex = { workspace = true }
+rusty_jinja = { workspace = true }
+rusty_json = { workspace = true }
+rusty_sha2 = { workspace = true }

@@ -32,6 +32,7 @@ Tiers:
 | skill_pack | Low | none | project-priorities |
 | expert_agents | Low | none | project-priorities |
 | tokio_migration | Low | none | project-priorities |
+| virtualized_markdown | Normal | rusty_vmd v1 (DocStore port, views); SQLite adapter and mount (#1590) follow | card-1589-approval |
 | rusty_fuse | Low | none (Phase 0 spikes #1613 to #1615 are rusty_fuse's own, not a Millwright milestone; Phase 1 blocked on its Q1) | rusty-fuse-priority |
 | agent_cloud | Low | none | project-priorities |
 | rusty_tick | Low | archive after B3 | project-priorities, board-store |
