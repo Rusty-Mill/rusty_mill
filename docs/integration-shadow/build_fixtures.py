@@ -1,4 +1,4 @@
-"""Rebuild synthetic inputs and authored expectations without calling eligibility."""
+"""Rebuild authored synthetic expectations and freeze their provenance context."""
 import copy
 from dataclasses import asdict
 import json
@@ -9,6 +9,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT / '.github/scripts'))
 import integration_replay as core
+import integration_shadow as shadow
 
 
 def build() -> None:
@@ -62,9 +63,19 @@ def build() -> None:
         labels.append(dict(snapshot_hash=core.digest(asdict(core.snapshot(s))),at=200,
                            policy_hash=core.digest(pre['policy']),expected_would_admit=expected,
                            captured_at=200,labeler='synthetic-fixture-author',rationale=rationale,outcome_seen=False))
+    # Expected booleans above are authored, never derived from a prediction.
+    # Freeze canonical provenance before comparing any prediction or outcome.
+    policy=core.record(core.Policy,pre['policy'])
+    runs={}
+    for row in observations:
+        for check in core.verified_checks(core.snapshot(row['snapshot']),policy,row['observed_at']):
+            prior=runs.get(check.run_id,check.run_binding)
+            runs[check.run_id]=check.run_binding if prior==check.run_binding else ()
+    for row,label in zip(observations,labels):
+        label['evidence_context']=shadow.freeze_context(core.snapshot(row['snapshot']),policy,200,runs,[])
     out=Path(__file__).resolve().parent
-    (out/'observations.json').write_text(json.dumps(dict(version=1,policy=pre['policy'],observations=observations),indent=2,sort_keys=True)+'\n')
-    (out/'labels.json').write_text(json.dumps(dict(version=1,labels=labels),indent=2,sort_keys=True)+'\n')
+    (out/'observations.json').write_text(json.dumps(dict(version=shadow.VERSION,policy=pre['policy'],observations=observations),indent=2,sort_keys=True)+'\n')
+    (out/'labels.json').write_text(json.dumps(dict(version=shadow.VERSION,labels=labels),indent=2,sort_keys=True)+'\n')
 
 
 if __name__=='__main__':

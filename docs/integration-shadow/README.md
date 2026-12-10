@@ -22,12 +22,15 @@ sha256sum -c docs/integration-shadow/SHA256SUMS
 sha256sum -c docs/integration-replay/SHA256SUMS
 ```
 
-The first evaluation has 34 distinct labeled snapshots, 16 would-admit controls
+The first evaluation has 34 distinct labeled material cases (34 full provenance
+snapshots), 16 would-admit controls
 (12 would-enqueue, four protected-group finality), 18 blocked, zero label
 differences and zero false admissions. The second, with **no new event**, has
 34 blocked current decisions, 34 explicitly unlabeled current-time snapshots,
 68 accumulated immutable receipts, and the same 16 observational intent markers.
-Prior labels apply only to their exact snapshot, policy and evaluation time.
+Cumulative labeled material cases remain 34 and cumulative comparisons remain 34;
+the unlabeled expiry cycle does not reset that audit. Prior labels apply only to
+their exact snapshot, policy, evaluation time and frozen effective evidence context.
 Committed `at200.json` and `at201.json` are complete reproducible CLI output,
 including every decision and label comparison. Compare with `cmp` against the
 commands above. These synthetic fixture times are explicit integers, not an elapsed live run.
@@ -58,14 +61,18 @@ One immediate SQLite transaction persists delivery, normalized snapshot,
 authenticated-as-asserted CI bindings (including original intent at its original
 decision time), immutable labels, receipts and observational markers. A separate
 shadow/core version and policy fingerprint prevent silent policy changes or reuse
-of a Phase 1/unrelated database. There is no production schema migration.
+of a Phase 1/unrelated database. Shadow format version 2 also refuses version 1
+databases: reproduce into fresh disposable storage; no old receipts are migrated
+or rewritten. There is no production schema migration.
 
 Each PR's source revision is monotonic. Lower revisions cannot refresh expiry or
 replace a revocation; independently verified CI bindings from late observations
 still participate in contradiction detection. Unverified bindings contribute no
 authority. Same delivery ID with different content, same revision with different
-snapshot, or a higher revision with older observation time quarantines the PR.
-Conflicts are retained and fail closed across restart; this slice has no automatic
+snapshot (including a superseded revision first encountered late), or a higher revision with older observation time quarantines the PR.
+The first full snapshot hash for every PR/revision is immutable and transactional,
+including late observations. A conflicting old revision quarantines the PR without
+replacing the newer projection. Conflicts are retained and fail closed across restart; this slice has no automatic
 quarantine clearing. Reused delivery IDs across PRs hold and report both PRs.
 A CI run bound to conflicting immutable identities remains contradictory forever
 in that disposable ledger. Evaluating all current projections at every explicit
@@ -81,10 +88,11 @@ service, dispatch, label-write or permission options.
 ## Fixture coverage and labels
 
 `build_fixtures.py` builds observations from immutable Phase 1 synthetic controls.
-It authors expected labels without invoking the evaluator or examining operation
-outcomes. `labels.json` contains snapshot/policy hashes, evaluation/capture times,
-fixture author, rationale and `outcome_seen: false`; normal CI needs no private
-inputs. These are authored synthetic expectations, **not independent real-run
+It authors expected booleans independently of predictions and operation outcomes,
+then freezes context through the canonical provenance path (which checks original
+intent eligibility at its original decision time). `labels.json` contains
+snapshot/policy hashes, evaluation/capture times, the frozen `evidence_context`,
+fixture author, rationale and `outcome_seen: false`; normal CI needs no private inputs. These are authored synthetic expectations, **not independent real-run
 labels** and not evidence of operational benefit.
 
 Positive controls: PR fixture IDs 1–12 complete pre-enqueue; 13–14 complete
@@ -98,21 +106,80 @@ cross-PR ID reuse, late delivery after revocation, late CI contradictions,
 unverified CI unable to poison a binding, embedded original provenance persistence,
 crash/restart before and after commit, lost acknowledgement, expiry without events,
 simulated six-day time advance, clock rollback, immutable rows/labels, foreign DB
-refusal and fixture reproduction/Phase 1 checksum preservation.
+refusal and fixture reproduction/Phase 1 checksum preservation. Review regressions
+cover old-revision contradictions first seen before or after the latest revision,
+30 repeated CLI polls across restart, effective expiry/hold case changes, stale
+labels after CI/quarantine changes, and unrelated CI not changing label context.
+An isolated audit test deliberately pairs the positive control with a blocked
+label, then proves the discrepancy survives restart and later clean/unlabeled
+polls. This injected disagreement is separate from the zero-discrepancy corpus.
+
+## Frozen context, material cases and cumulative audit
+
+A full `snapshot_hash` preserves every source revision and all original timestamps.
+Each receipt additionally freezes `evidence_context` and its `context_hash`: the
+persisted run bindings actually consulted by canonical provenance/evaluation,
+including original-intent bindings at their original decision time, plus the PR's
+quarantine holds. An absent run binding is explicit; an immutable run contradiction
+is `[]`. Unverified references and unrelated runs do not acquire authority or
+change this context. Snapshot, policy and evaluation time complete the receipt's
+inputs. The label includes this frozen context before comparison; a label for a
+different context is **unlabeled**, with an explicit context-mismatch audit record.
+Old labels and receipts stay unchanged. Freeze context before any prediction or
+outcome inspection; `freeze_context(snapshot, policy, at, runs, holds)` exposes this
+pure preparation step without choosing an expected admission result.
+
+The durable `labeled_cases` ledger counts material cases, not polling activity.
+`case_key` retains policy, exact candidate/group identity, principals, review and
+authorization assertions, evidence origin/source/scope, CI provenance, dependencies,
+holds, frozen durable context and canonical decision. Its counting projection
+omits source revision (also embedded intent revision), delivery ID and raw clock
+values. Evidence clocks become their effective `current` facts using the shared
+Phase 1 Evidence type; original intent uses its original decision time. A new
+clock/revision with unchanged effective facts creates no new case. An effective
+hold, expiry or other material change does. All full provenance hashes remain
+available in the receipt/snapshot ledger. This projection only counts cases;
+it never decides admission or relaxes the canonical evaluator.
+
+Output separates `current_*` figures from `cumulative_*` audit figures:
+
+- `current_labeled_snapshots` is this cycle's paired receipt count;
+  `current_labeled_cases` deduplicates their material keys. `current_unlabeled`
+  includes missing and context-inapplicable labels. Current comparisons,
+  differences, false admissions and context mismatches describe this cycle only.
+- `cumulative_labeled_cases` counts material keys ever paired with a matching
+  frozen label; `cumulative_comparisons` counts immutable paired receipt IDs.
+  Thirty repeat polls can produce 30 provenance receipts and comparisons but one
+  labeled material case. Label disagreements still count as labeled cases and
+  independently fail the zero-discrepancy acceptance criterion.
+- `cumulative_differences` retains every disagreeing comparison with its original
+  receipt ID, snapshot/context/case hashes and evaluation time. Cumulative false
+  admissions count comparisons; `cumulative_false_admission_cases` separately
+  counts affected material cases. Cumulative context mismatches retain excluded
+  contexts and original receipt IDs. A later clean or unlabeled cycle never
+  clears earlier discrepancies.
+
+Bindings, labels, comparisons, context-mismatch records, case keys, receipts and
+intent markers commit atomically. Restart and lost acknowledgement neither erase
+audit history nor duplicate cases/comparisons. Receipt, label, revision-binding
+and audit rows reject SQL update/delete. Only an exact matching-context label can
+create a comparison; a context mismatch never becomes an assumed blocked label.
 
 ## Future read-only shadow criteria — not authorization
 
 No live observation run occurred. A coordinator must separately authorize its
 repository, exact start/end (at most seven days), read-only evidence access and
 stop conditions. There is no live adapter in this PR. Before such a run, an
-independent labeler must capture at least 30 distinct candidate snapshots with
+independent labeler must capture at least 30 cumulatively distinct material cases,
+with full candidate snapshots and
 exact immutable source head/base, stage, scoped permission and prerequisite state,
 evidence origins and evaluation time, before inspecting actual enqueue/merge
 outcomes or controller predictions. Freeze hashes and labels first. Keep unknowns
 explicit; historical operations are not admission truth. A label without trusted
 gates is blocked, never repaired using outcomes.
 
-Measure every labeled snapshot, denominators, unexplained would-admit differences,
+Measure every full snapshot and material-case denominator, current and cumulative
+unexplained would-admit differences,
 false admissions, missing provenance and all excluded/unlabeled rows. Require zero
 false admissions and no unexplained would-admit differences; reconcile every
 conflict. Test process restart during that separately authorized bounded run,

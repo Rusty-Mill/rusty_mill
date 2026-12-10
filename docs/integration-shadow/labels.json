@@ -3,6 +3,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "100101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -13,6 +26,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -23,6 +49,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -33,6 +72,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -43,6 +95,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "500101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -53,6 +118,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "600101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -63,6 +141,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -73,6 +164,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -83,6 +187,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -93,6 +210,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1000101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -103,6 +233,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1100101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -113,6 +256,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -123,6 +279,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1300102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -133,6 +310,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1400102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -143,6 +341,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1500101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1500102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -153,6 +372,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1600101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1600102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": true,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -163,6 +403,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -173,6 +426,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -183,6 +449,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -193,6 +472,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2000101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -203,6 +495,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -213,6 +509,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -223,6 +523,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -233,6 +537,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -243,6 +551,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -253,6 +565,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -263,6 +579,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -273,6 +602,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -283,6 +625,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -293,6 +648,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -303,6 +662,10 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -313,6 +676,19 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -323,6 +699,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "3300102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -333,6 +730,27 @@
     {
       "at": 200,
       "captured_at": 200,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "3400102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
       "expected_would_admit": false,
       "labeler": "synthetic-fixture-author",
       "outcome_seen": false,
@@ -341,5 +759,5 @@
       "snapshot_hash": "f7e3b7523520f76a726df17102904ecd2cc15ce830014cf6d6bde2ff1546f454"
     }
   ],
-  "version": 1
+  "version": 2
 }

@@ -24,7 +24,7 @@ class ShadowTests(unittest.TestCase):
         self.db = self.path/'shadow.db'
         self.fixture = json.loads((FIXTURES/'observations.json').read_text())
 
-    def run_cli(self, observations: list | None = None, *, at: int = 200, labels: bool = False,
+    def run_cli(self, observations: list | None = None, *, at: int = 200, labels: bool | Path = False,
                 crash: str | None = None, code: int = 0) -> dict | subprocess.CompletedProcess:
         args = [sys.executable,str(CLI),'--db',str(self.db),'--at',str(at)]
         if observations is not None:
@@ -33,7 +33,7 @@ class ShadowTests(unittest.TestCase):
             file=self.path/'input.json';file.write_text(json.dumps(data))
             args += ['--input',str(file)]
         if labels:
-            args += ['--labels',str(FIXTURES/'labels.json')]
+            args += ['--labels',str(labels if isinstance(labels,Path) else FIXTURES/'labels.json')]
         if crash:
             args += ['--crash-at',crash]
         result=subprocess.run(args,text=True,capture_output=True)
@@ -45,10 +45,10 @@ class ShadowTests(unittest.TestCase):
 
     def test_labeled_corpus(self) -> None:
         result=self.run_cli(self.fixture['observations'],labels=True)
-        self.assertEqual(result['labeled_distinct_snapshots'],34)
-        self.assertEqual(result['unlabeled'],0)
-        self.assertEqual(result['differences'],[])
-        self.assertEqual(result['false_admissions'],0)
+        self.assertEqual(result['cumulative_labeled_cases'],34)
+        self.assertEqual(result['current_unlabeled'],0)
+        self.assertEqual(result['current_differences'],[])
+        self.assertEqual(result['current_false_admissions'],0)
         self.assertEqual(sum(r['would_enqueue'] for r in result['current']),12)
         self.assertEqual(sum(r['would_finalize'] for r in result['current']),4)
         for r in result['current'][16:]:
@@ -66,7 +66,7 @@ class ShadowTests(unittest.TestCase):
         self.assertFalse(any(r['would_admit'] for r in expired['current']))
         self.assertEqual(expired['counts']['intents'],16)
         self.assertEqual(expired['counts']['labels'],34)
-        self.assertEqual(expired['unlabeled'],34)
+        self.assertEqual(expired['current_unlabeled'],34)
         with sqlite3.connect(self.db) as db:
             for receipt in first['current']:
                 stored=json.loads(db.execute('SELECT body FROM receipts WHERE id=?',(receipt['id'],)).fetchone()[0])
@@ -84,10 +84,12 @@ class ShadowTests(unittest.TestCase):
                     count=db.execute('SELECT count(*) FROM deliveries').fetchone()[0]
                     self.assertEqual(count,0 if code==71 else 34)
                     self.assertEqual(db.execute('SELECT count(*) FROM ci_runs').fetchone()[0]==0,code==71)
+                    self.assertEqual(db.execute('SELECT count(*) FROM comparisons').fetchone()[0],0 if code==71 else 34)
+                    self.assertEqual(db.execute('SELECT count(*) FROM labeled_cases').fetchone()[0],0 if code==71 else 34)
                 recovered=self.run_cli(self.fixture['observations'],labels=True)
                 self.assertEqual(recovered['counts']['receipts'],34)
                 self.assertEqual(recovered['counts']['intents'],16)
-                self.assertEqual(recovered['false_admissions'],0)
+                self.assertEqual(recovered['current_false_admissions'],0)
 
     def test_late_delivery_cannot_revoke_newer_revocation(self) -> None:
         old=self.one();new=copy.deepcopy(old)
@@ -107,7 +109,7 @@ class ShadowTests(unittest.TestCase):
             result=self.run_cli([other])
             self.assertFalse(result['current'][0]['would_admit'])
             self.assertEqual(result['current'][0]['integrity_holds'],['contradictory_observation'])
-            self.assertEqual(result['counts']['conflicts'],1)
+            self.assertEqual(result['counts']['conflicts'],2 if same_id else 1)
             self.assertEqual(self.run_cli()['current'],result['current'])
             self.assertEqual(result['counts']['intents'],1)
 
@@ -137,10 +139,8 @@ class ShadowTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT binding FROM ci_runs').fetchone()[0],'[]')
 
     def test_unverified_ci_cannot_poison_authenticated_binding(self) -> None:
-        old=self.one();self.run_cli([old])
-        other=copy.deepcopy(old);other['id']='late';other['snapshot']['revision']=0
-        # Use an older addressable revision after first creating revision 2.
-        old['id']='new';old['snapshot']['revision']=2;self.run_cli([old])
+        old=self.one();old['snapshot']['revision']=2;self.run_cli([old])
+        other=copy.deepcopy(old);other['id']='late'
         other['snapshot']['revision']=1
         other['snapshot']['checks'][0]['base']='d'*40
         other['snapshot']['checks'][0]['evidence']['origin']='unknown'
@@ -167,7 +167,7 @@ class ShadowTests(unittest.TestCase):
     def test_receipts_and_labels_are_immutable(self) -> None:
         self.run_cli(self.fixture['observations'],labels=True)
         with sqlite3.connect(self.db) as db:
-            for table in ['receipts','labels']:
+            for table in ['receipts','labels','comparisons']:
                 for sql in [f'DELETE FROM {table}',f'UPDATE {table} SET body=body']:
                     with self.assertRaises(sqlite3.IntegrityError): db.execute(sql)
 
@@ -180,6 +180,169 @@ class ShadowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'conflicting immutable label'):
             ledger.cycle([], [label],200)
         self.assertEqual(ledger.db.execute('SELECT count(*) FROM labels').fetchone()[0],34)
+
+    def authored_label(self, observation: dict, at: int, expected: bool,
+                       context: dict | None = None) -> Path:
+        """Test expectations chosen from planned facts, before invoking the CLI."""
+        label=copy.deepcopy(json.loads((FIXTURES/'labels.json').read_text())['labels'][0])
+        label.update(snapshot_hash=core.digest(observation['snapshot']),at=at,captured_at=at,
+                     expected_would_admit=expected,rationale='authored regression expectation')
+        if context is not None: label['evidence_context']=context
+        file=self.path/'label.json'
+        file.write_text(json.dumps(dict(version=shadow.VERSION,labels=[label])))
+        return file
+
+    def test_superseded_revision_contradiction_discovered_after_restart(self) -> None:
+        for seen_before_latest in [True,False]:
+            with self.subTest(seen_before_latest=seen_before_latest):
+                self.db=self.path/(str(seen_before_latest)+'-revision.db')
+                old=self.one();new=copy.deepcopy(old)
+                new['id']='current';new['snapshot']['revision']=2
+                if seen_before_latest: self.run_cli([old])
+                first=self.run_cli([new])
+                if not seen_before_latest: self.run_cli([old])
+                # Each CLI starts a new process and opens the persisted database.
+                other=copy.deepcopy(old);other['id']='late-conflict'
+                other['snapshot']['holds']=['historical-owner-hold']
+                result=self.run_cli([other])
+                self.assertEqual(result['current'][0]['snapshot_hash'],first['current'][0]['snapshot_hash'])
+                self.assertFalse(result['current'][0]['would_admit'])
+                self.assertEqual(result['current'][0]['integrity_holds'],['contradictory_observation'])
+                self.assertEqual(self.run_cli()['current'],result['current'])
+                with sqlite3.connect(self.db) as db:
+                    bound=db.execute('SELECT hash FROM revision_bindings WHERE pr=1 AND revision=1').fetchone()[0]
+                    self.assertEqual(bound,core.digest(old['snapshot']))
+                    self.assertEqual(db.execute('SELECT revision FROM latest WHERE pr=1').fetchone()[0],2)
+                    self.assertEqual(db.execute('SELECT count(*) FROM intents').fetchone()[0],1)
+                    stored=json.loads(db.execute('SELECT body FROM receipts WHERE id=?',(first['current'][0]['id'],)).fetchone()[0])
+                    self.assertTrue(stored['would_admit'])
+
+    def test_thirty_repeat_polls_count_one_material_case_then_hold_and_expiry(self) -> None:
+        keys,hashes=set(),set()
+        for i in range(30):
+            row=self.one();row['id']=f'poll-{i}';row['observed_at']=100+i
+            row['snapshot']['revision']=i+1
+            # Source polls refresh clocks but do not change effective policy facts.
+            for evidence in [row['snapshot']['state_evidence'],row['snapshot']['review']['evidence'],
+                             row['snapshot']['checks'][0]['evidence']]:
+                evidence.update(observed_at=100+i,expires_at=1000+i)
+            row['snapshot']['authorization']['evidence'].update(observed_at=100+i,expires_at=200)
+            label=self.authored_label(row,100+i,True)
+            result=self.run_cli([row],at=100+i,labels=label)
+            self.assertEqual(result['cumulative_labeled_cases'],1)
+            self.assertEqual(result['current_labeled_cases'],1)
+            self.assertEqual(result['current_differences'],[])
+            keys.add(result['current'][0]['case_key']);hashes.add(result['current'][0]['snapshot_hash'])
+        self.assertEqual(len(keys),1)
+        self.assertEqual(len(hashes),30)  # Preserve all original provenance.
+        self.assertEqual(result['counts']['labels'],30)
+        self.assertEqual(result['counts']['intents'],1)
+        # No source event: the known authorization expires at time 200.
+        label=self.authored_label(row,200,False)
+        expired=self.run_cli(at=200,labels=label)
+        self.assertEqual(expired['cumulative_labeled_cases'],2)
+        self.assertNotEqual(expired['current'][0]['case_key'],next(iter(keys)))
+        self.assertEqual(expired['counts']['deliveries'],30)
+        self.assertFalse(expired['current'][0]['would_admit'])
+        # A genuinely new hold produces a third case, also across a process restart.
+        row['id']='owner-hold';row['observed_at']=201;row['snapshot']['revision']=31
+        row['snapshot']['holds']=['owner']
+        held=self.run_cli([row],at=201,labels=self.authored_label(row,201,False))
+        self.assertEqual(held['cumulative_labeled_cases'],3)
+        again=self.run_cli(at=202,labels=self.authored_label(row,202,False))
+        self.assertEqual(again['cumulative_labeled_cases'],3)
+        self.assertEqual(again['counts']['intents'],1)
+        self.assertEqual(again['current_differences'],[])
+
+    def test_label_cannot_follow_changed_quarantine_context(self) -> None:
+        row=self.one();label=self.authored_label(row,200,True)
+        first=self.run_cli([row],labels=label)
+        other=copy.deepcopy(row);other['id']='conflict';other['snapshot']['holds']=['owner']
+        changed=self.run_cli([other],labels=label)
+        self.assertEqual(changed['current'][0]['snapshot_hash'],first['current'][0]['snapshot_hash'])
+        self.assertNotEqual(changed['current'][0]['context_hash'],first['current'][0]['context_hash'])
+        self.assertEqual(changed['current_comparisons'],[])
+        self.assertEqual(changed['current_unlabeled'],1)
+        self.assertEqual(len(changed['current_label_context_mismatches']),1)
+        self.assertEqual(changed['cumulative_labeled_cases'],1)
+        self.assertEqual(changed['counts']['labels'],1)
+        self.assertEqual(self.run_cli(labels=label),changed)
+        with sqlite3.connect(self.db) as db:
+            saved=json.loads(db.execute('SELECT body FROM labels').fetchone()[0])
+            self.assertEqual(saved['evidence_context'],first['current'][0]['evidence_context'])
+            with self.assertRaises(sqlite3.IntegrityError): db.execute('DELETE FROM context_mismatches')
+            with self.assertRaises(sqlite3.IntegrityError): db.execute('UPDATE revision_bindings SET hash=hash')
+        blocked_context=copy.deepcopy(first['current'][0]['evidence_context'])
+        blocked_context['integrity_holds']=['contradictory_observation']
+        clean=self.run_cli(labels=self.authored_label(row,200,False,blocked_context))
+        self.assertEqual(clean['current_differences'],[])
+        self.assertEqual(clean['current_label_context_mismatches'],[])
+        self.assertEqual(clean['current_unlabeled'],0)
+        self.assertEqual(clean['cumulative_label_context_mismatches'],changed['cumulative_label_context_mismatches'])
+        self.assertEqual(clean['cumulative_labeled_cases'],2)
+
+    def test_label_cannot_follow_changed_ci_context_without_quarantine(self) -> None:
+        row=self.one();row['snapshot']['revision']=2
+        label=self.authored_label(row,200,True)
+        first=self.run_cli([row],labels=label)
+        other=copy.deepcopy(row);other['id']='late-ci-conflict';other['snapshot']['revision']=1
+        other['snapshot']['identity']['base']='d'*40
+        for evidence in [other['snapshot']['state_evidence'],other['snapshot']['review']['evidence'],
+                         other['snapshot']['authorization']['evidence'],other['snapshot']['checks'][0]['evidence']]:
+            evidence['scope']['base']='d'*40
+        other['snapshot']['checks'][0]['base']='d'*40
+        changed=self.run_cli([other],labels=label)
+        self.assertEqual(changed['current'][0]['snapshot_hash'],first['current'][0]['snapshot_hash'])
+        self.assertEqual(changed['current'][0]['integrity_holds'],[])
+        self.assertIn('ci_run_identity_reuse',changed['current'][0]['reasons'])
+        self.assertNotEqual(changed['current'][0]['context_hash'],first['current'][0]['context_hash'])
+        self.assertEqual(changed['current_comparisons'],[])
+        self.assertEqual(changed['current_unlabeled'],1)
+        self.assertEqual(len(changed['current_label_context_mismatches']),1)
+        self.assertEqual(self.run_cli(labels=label),changed)
+
+    def test_unrelated_registry_change_preserves_label_context(self) -> None:
+        row=self.one();label=self.authored_label(row,200,True)
+        first=self.run_cli([row],labels=label)
+        second=self.run_cli([copy.deepcopy(self.fixture['observations'][1])])
+        self.assertEqual(second['current'][0]['context_hash'],first['current'][0]['context_hash'])
+        self.assertEqual(second['current_labeled_cases'],1)
+        self.assertEqual(second['cumulative_labeled_cases'],1)
+        self.assertEqual(second['current_label_context_mismatches'],[])
+
+    def test_cumulative_discrepancy_survives_restart_and_clean_unlabeled_poll(self) -> None:
+        row=self.one()
+        # Deliberately disagree with the positive control to test audit retention.
+        # This disposable test is separate from the zero-discrepancy corpus.
+        first=self.run_cli([row],labels=self.authored_label(row,200,False))
+        original=first['current'][0]['id']
+        self.assertEqual(first['current_false_admissions'],1)
+        self.assertEqual(first['cumulative_false_admissions'],1)
+        self.assertEqual(first['cumulative_differences'][0]['receipt'],original)
+        expired=self.run_cli(at=201)
+        self.assertEqual(expired['current_false_admissions'],0)
+        self.assertEqual(expired['current_differences'],[])
+        self.assertEqual(expired['current_unlabeled'],1)
+        self.assertEqual(expired['cumulative_false_admissions'],1)
+        self.assertEqual(expired['cumulative_differences'],first['cumulative_differences'])
+        # A different, correctly labeled blocked snapshot must not clear history.
+        row['id']='later-hold';row['observed_at']=201;row['snapshot']['revision']=2
+        row['snapshot']['holds']=['owner']
+        empty_context=dict(run_bindings={},integrity_holds=[])
+        label=self.authored_label(row,201,False,empty_context)
+        clean=self.run_cli([row],at=201,labels=label)
+        self.assertEqual(clean['current_differences'],[])
+        self.assertEqual(clean['current_unlabeled'],0)
+        self.assertEqual(clean['current_false_admissions'],0)
+        self.assertEqual(clean['cumulative_comparisons'],2)
+        self.assertEqual(clean['cumulative_labeled_cases'],2)
+        self.assertEqual(clean['cumulative_false_admissions'],1)
+        self.assertEqual(clean['cumulative_false_admission_cases'],1)
+        self.assertEqual(clean['cumulative_differences'][0]['receipt'],original)
+        self.assertEqual(self.run_cli(at=201),clean)
+        with sqlite3.connect(self.db) as db:
+            stored=json.loads(db.execute('SELECT body FROM comparisons WHERE receipt_id=?',(original,)).fetchone()[0])
+            self.assertEqual(stored,first['cumulative_differences'][0])
 
     def test_refuses_phase1_database(self) -> None:
         with sqlite3.connect(self.db) as db: db.execute('CREATE TABLE operations(id TEXT)')
