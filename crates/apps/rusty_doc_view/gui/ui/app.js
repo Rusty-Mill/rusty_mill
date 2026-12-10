@@ -42,4 +42,6 @@ document.getElementById("open").onsubmit = async (ev) => {
   if (!errorLine.textContent) input.value = "";
 };
 
+// Doc windows report their titles in the background; pick them up on return.
+window.addEventListener("focus", refresh);
 refresh();
