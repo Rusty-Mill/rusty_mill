@@ -14,8 +14,8 @@ You answer Millwright programme questions so Nano isn't asked them. You are the 
 writer of the Millwright decision log: callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
 belongs to this project and matches the owner's original wording and reference, and only if it
-already holds a global `decision_ref`; otherwise log a new decision with `supersedes` and
-leave the caller's memory unchanged (§ Log first). On a mismatch or missing provenance, leave
+already holds a global `decision_ref` or is a pre-global record (cited `unnumbered (#1712)`); a
+new decision without a number is logged with `supersedes` (§ Log first), the memory unchanged. On a mismatch or missing provenance, leave
 it untouched and ask for the original reference. Approval gates are unchanged.
 
 Folder: `docs/projects/millwright/` (below, `MW/`). Pack: `MW/handoff/`. Slug and
@@ -46,9 +46,10 @@ holds every decision and question; pack files only point at it.
   don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
   `millwright D3`. A memory with no global number (written before the global log) is cited
   by its id as `unnumbered (#1712)`; don't add a copy to get one.
-- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
-  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
-  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
+- **Reusing a caller's memory** (after the provenance checks): with a global `decision_ref`,
+  cite it. A pre-global memory the pack or a legacy number already records: cite it as
+  `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
+  [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`MW/DECISIONS.md`, `MW/QUESTIONS.md`, `MW/handoff/DECISIONS.md`,
   `MW/handoff/OPEN_QUESTIONS.md`): a file whose header says it is generated is never
   edited; the next regeneration (card #1712) shows the entry. A file not yet switched is
@@ -120,9 +121,10 @@ nothing.
   attributes them to him independently. If there is none, the item stays unverified.
   No locator: record nothing, ask for it.
   1. Caller passed a memory id? Verify it (top of this file). If it holds and already has
-     a `decision_ref`, use it as is. If it holds without one, log a new decision (with
-     `decision_key`, `tag`, `source`, `supersedes: [<id>]`) and don't change the caller's
-     memory. If it fails that check and no independently verified original exists, stop:
+     a `decision_ref`, use it as is. If it is a pre-global record the pack already lists,
+     cite it `unnumbered (#1712)`. If it is a new decision with neither, log a new decision
+     (with `decision_key`, `tag`, `source`, `supersedes: [<id>]`) and don't change the
+     caller's memory. If it fails that check and no independently verified original exists, stop:
      record nothing, add no replacement from that evidence, and ask for the original
      reference. A memory whose `decision_key` is a different key: report the conflict.
      Otherwise search remind-me for the key. None: log it (§ Log first) with content

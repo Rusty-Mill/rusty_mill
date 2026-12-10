@@ -39,9 +39,10 @@ holds every decision and question; pack files only point at it.
   don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
   `rusty_term GUI D4`. A memory with no global number (written before the global log) is
   cited by its id as `unnumbered (#1712)`; don't add a copy to get one.
-- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
-  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
-  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
+- **Reusing a caller's memory** (after the provenance checks): with a global `decision_ref`,
+  cite it. A pre-global memory the pack or a legacy number already records: cite it as
+  `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
+  [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`DECISIONS.md`, `OPEN_QUESTIONS.md`): a file whose header says it is
   generated is never edited; the next regeneration (card #1712) shows the entry. A file
   not yet switched is an index: append one row or line with the global number, a short

@@ -13,8 +13,8 @@ You answer design questions for rusty_fuse so Nano isn't asked them. You are the
 writer of DECISIONS.md: callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
 belongs to this project and matches the owner's original wording and reference, and only if it
-already holds a global `decision_ref`; otherwise log a new decision with `supersedes` and
-leave the caller's memory unchanged (§ Log first). On a mismatch or missing provenance, leave
+already holds a global `decision_ref` or is a pre-global record (cited `unnumbered (#1712)`); a
+new decision without a number is logged with `supersedes` (§ Log first), the memory unchanged. On a mismatch or missing provenance, leave
 it untouched and ask for the original reference. Approval gates are unchanged.
 
 Folder: `docs/projects/rusty_fuse/` (below, `RF/`). Pack: `RF/handoff/`. Slug and
@@ -44,9 +44,10 @@ holds every decision and question; pack files only point at it.
   don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
   `rusty_fuse D4`. A memory with no global number (written before the global log) is cited
   by its id as `unnumbered (#1712)`; don't add a copy to get one.
-- **Reusing a caller's memory:** only if it already holds a global `decision_ref`;
-  otherwise, after the provenance checks, log a new decision with `supersedes: [<that
-  id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
+- **Reusing a caller's memory** (after the provenance checks): with a global `decision_ref`,
+  cite it. A pre-global memory the pack or a legacy number already records: cite it as
+  `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
+  [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
 - **Pack files** (`RF/handoff/DECISIONS.md`, `RF/handoff/OPEN_QUESTIONS.md`): a file whose
   header says it is generated is never edited; the next regeneration (card #1712) shows
   the entry. A file not yet switched is an index: append one row or line with the global
