@@ -68,7 +68,7 @@ def join_owner_observations(document: dict[str, Any], supplement: dict[str, Any]
             raise ValueError('exact public event and replay row join required')
         row = rows[0]
         before_decision = historical(row, record(Policy, result['policy']))
-        s = asdict(unknown_snapshot(repo, pr)) if row['snapshot'] is None else row['snapshot']
+        s = asdict(unknown_snapshot(repo, pr, "pre_enqueue")) if row['snapshot'] is None else row['snapshot']
         # Keep any independently scoped evidence already supplied. This new
         # observation adds no scope and must not overwrite that evidence.
         if s['authorization']['approved'] is None:
@@ -79,7 +79,7 @@ def join_owner_observations(document: dict[str, Any], supplement: dict[str, Any]
         row['snapshot'] = s
         decision = historical(row, record(Policy, result['policy']))
         gate_names = {
-            'identity_or_parent_provenance': 'exact enqueue head/base/group/parent identity binding',
+            'identity_or_parent_provenance': 'exact stage-appropriate head/base identity (plus immutable group/parents at finality)',
             'state_provenance': 'historical state/holds/blockers provenance',
             'closed_draft_conflicted_or_unknown': 'open/non-draft/conflict-free truth at decision time',
             'unknown_principals': 'historical author/controller attribution',
@@ -107,7 +107,7 @@ def join_owner_observations(document: dict[str, Any], supplement: dict[str, Any]
                                group_existed_by_enqueue=epoch(group['created_at']) <= enqueued))
         reports.append(dict(pr=pr, observed_at=observation['observed_at'], enqueue_at=observation['enqueue_at'],
                             event_url=observation['event_url'], observed_enqueue_head=events[0]['head_sha'],
-                            owner_observation_present=True, owner_immutable_scope_joined=False,
+                            stage=decision['stage'], owner_observation_present=True, owner_immutable_scope_joined=False,
                             public_group_candidates=groups,
                             eligible_before=before_decision['simulated_eligible'],
                             reasons_before=before_decision['reasons'],

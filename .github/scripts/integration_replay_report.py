@@ -55,7 +55,7 @@ def report(evidence: dict[str, Any], destination: Path) -> dict[str, Any]:
         write_json(destination / f'{label}-output.json', output)
         discrepancies = [r for r in output['historical'] if r['discrepancy']]
         with (destination / f'{label}-discrepancies.csv').open('w', newline='') as file:
-            writer = csv.DictWriter(file, lineterminator='\n', fieldnames=['repo', 'pr', 'at', 'operation', 'source', 'discrepancy', 'reasons'])
+            writer = csv.DictWriter(file, lineterminator='\n', fieldnames=['repo', 'pr', 'at', 'operation', 'stage', 'source', 'discrepancy', 'reasons'])
             writer.writeheader()
             writer.writerows({k: '|'.join(r[k]) if k == 'reasons' else r[k] for k in writer.fieldnames} for r in discrepancies)
         def opened(at: str) -> list[int]:
@@ -68,6 +68,10 @@ def report(evidence: dict[str, Any], destination: Path) -> dict[str, Any]:
                             inventory_equation_holds=len(initial) + count['create'] - count['merge'] - count['close'] == len(final),
                             simulated_admissions=sum(r['simulated_eligible'] for r in output['historical']),
                             historical_admission_observations=count['merge'] + count['enqueue'],
+                            admission_observations_by_stage=dict(Counter(r['stage'] for r in output['historical']
+                                                                        if r['operation'] in {'enqueue', 'merge'})),
+                            missing_provenance_by_stage=dict(Counter(r['stage'] for r in discrepancies
+                                                                    if r['discrepancy'] == 'missing_provenance')),
                             discrepancies=dict(Counter(r['discrepancy'] for r in discrepancies)),
                             provenance_complete_admission_observations=0,
                             policy_replay_complete=False))

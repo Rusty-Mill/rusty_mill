@@ -1,6 +1,6 @@
 # Evidence and assessment, 2026-12-09
 
-Home: `docs/integration-replay/evidence.md` on `main` after integration. Version 1.
+Home: `docs/integration-replay/evidence.md` on `main` after integration. Replay/report version 2; public fact format version 1.
 All times below are UTC and windows are half-open.
 
 | Metric / denominator | Baseline [Dec 7 18:56:26, Dec 8 18:56:26) | Pilot [Dec 8 18:56:26, Dec 9 18:56:26) |
@@ -10,7 +10,8 @@ All times below are UTC and windows are half-open.
 | Merged PRs | 58 | 23 |
 | Closed without merge | 0 | 1 |
 | Open at end | 9 | 8 |
-| Observed enqueue events | 56 | 23 |
+| Observed enqueue events / pre-enqueue decisions | 56 | 23 |
+| Observed merge outcomes / queued-finality decisions | 58 | 23 |
 | Observed queue removals | 65 | 24 |
 | Enqueue + merge observations evaluated | 114 | 46 |
 | Provenance-complete admission observations | 0 / 114 | 0 / 46 |
@@ -74,8 +75,9 @@ Private input result: the owner-nominated measurement ZIP and assessment resolve
 through authorized Library preparation, but both downloads returned proxy tunnel
 HTTP 403. No private source bytes were installed or committed. The historical
 owner-decision ledger and private assessment could not be compared locally.
-Existing locally supplied owner-decision evidence is therefore absent, not
-negative. Synthetic authorization fixtures are explicitly invented assertions.
+The committed public-only dataset contains no owner-decision evidence; absence
+is not a denial. Later local supplements remain separate from this public dataset.
+Synthetic authorization fixtures are explicitly invented assertions.
 There is no inferred permission. Review/authorization/holds/dependency state at
 historical admissions and full check/group provenance were not reconstructed;
 all are explicit unknowns. Historical enqueues and merges supply no ground truth
@@ -97,22 +99,35 @@ identities with **synthetic** review/permission evidence; its delayed failure an
 removal order is an adversarial simulation, not a claim about actual delivery.
 The failed old group cannot remove the new operation or consume a new attempt.
 
-Local verification at implementation time:
+Stage correction (consolidated review comment 7570121321): every enqueue row is
+now evaluated as `pre_enqueue`, requiring independently verified source-head
+review/authorization/dependencies/holds and required PR CI, without group CI.
+Every merge row is evaluated as `queued_finality`, adding exact immutable group
+provenance and green protected group CI. CSV rows and coverage totals retain
+these separate stages. Baseline remains 56 + 58 missing-provenance observations,
+pilot 23 + 23; no observed enqueue is rejected for a future group gate. Remaining
+source-head/common-gate provenance is still insufficient, so admissions stay zero.
+Private supplemental observations can improve observation coverage without filling
+those missing scopes; their actual per-row delta stays local. Public CI requires
+none of the private inputs. Card #1784 is the owner-verified tracking pointer.
 
-- 15 focused unittest cases, including 68 negative JSON events, one additional
-  invalid-parent negative, two positive controls, 12 process crash points,
-  duplicate/out-of-order events, holds/revocation, lost/early receipts and exact
-  reproduction of committed window reports. Zero false fixture admissions.
-- `changes.py check`: valid. Python compileall: passed. `git diff --check`: passed.
-- Broad `.github/scripts` suite initially ran 553 tests (before the last positive
-  control was added): six errors, all missing `cargo`, and 11 skips. The focused
-  replay tests passed. `cargo fmt --all -- --check` also could not run because
-  `cargo` is absent. No Rust source or package was changed.
-- Normal required CI is requested by the PR; GitHub owns its current state. The
-  PR head and check links in the handoff are the authority, not this document.
+Local verification of the corrected implementation:
 
-Recommendation for Phase 2: keep it unstarted. First obtain an authorized,
-sanitized owner-decision ledger and independently review current-head identity,
+- 30 focused unittest cases, including 69 negative JSON events, one additional
+  invalid-parent negative, pre-enqueue and queued-finality positives, 20 process
+  crash points, run-ID reuse across event/head identities, durable run binding,
+  untrusted-denial classification and exact stage-specific window reproduction.
+  Zero false fixture admissions.
+- `changes.py check`, Python compileall, hash verification and `git diff --check`.
+- Local broad suite cannot fully pass because `cargo` is absent (six unrelated
+  Cargo-dependent test errors; full invocation recorded in the handoff). No Rust
+  source/package or workflow changes are included. Previous PR heads passed normal
+  CI; the corrected exact head must independently pass its normal required CI.
+- GitHub owns current check/review state; links and exact SHA in the handoff are
+  the authority, not copied status here.
+
+Recommendation for Phase 2: keep it unstarted. First obtain authorized,
+sanitized head-scoped owner-decision evidence and independently review current-head identity,
 issuer/reviewer attribution and the missing historical check/group evidence.
 Then rerun this entry point, resolve or explicitly accept every remaining gap,
 and independently review the proposed live port's idempotency and reconciliation

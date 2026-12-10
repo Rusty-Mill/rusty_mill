@@ -1,8 +1,8 @@
 # Negative fixture inventory
 
-Each event below must produce zero admissions through the replay CLI. The
-`positive` event is the synthetic positive control; it is the only admitted event.
-The additional `wrong_parents` case exercises the pure evaluator and CLI rejection.
+Every non-positive event in `synthetic-replay.json` must produce zero admissions
+through the CLI. `pre-enqueue-replay.json` adds a positive without a group.
+`wrong_parents` is also checked directly and rejected at the CLI boundary.
 
 | Fixture | Expected |
 | --- | --- |
@@ -75,10 +75,16 @@ The additional `wrong_parents` case exercises the pure evaluator and CLI rejecti
 | `duplicate_group_ci` | ineligible |
 | `dependency_changed` | ineligible |
 | `dependency_unknown` | ineligible |
+| `reuse_run_id_across_event_and_head` | ineligible |
 | `wrong_parents` | ineligible / boundary rejection |
 
-The collision fixture adds early/lost receipts, immutable re-entry, old failure and
-old removal after re-entry, and acknowledgement reconciliation. Tests add a current
-owner hold, authorization revocation, out-of-order revisions, exact duplicates,
-conflicting event IDs/revisions, unmatched/early receipts, and crash/restart before
-and after all six collision events (12 crash points).
+Additional stage and review regressions:
+
+- Pre-enqueue cannot use later group evidence as PR CI; finality without group CI fails.
+- Pre-enqueue and group recovery keys are distinct and linked.
+- Reused run ID across incompatible event/head identities produces no operation.
+- Durable run binding survives restart; incompatible head reuse is rejected.
+- Contradictory historical run bindings reject affected rows in either order.
+- Untrusted issuer, public authorization origin, unknown review origin and revoked trusted evidence are classified with shared authority predicates.
+- The collision fixture uses two pre-enqueue intents and two group incarnations, lost acknowledgements, stale prior failure/removal, and reconciliation. Ten events create 20 crash/restart boundaries.
+- Other tests retain current holds, changed dependencies, duplicates/out-of-order revisions, exact event joins, fractional time validation and unmatched/early receipts.

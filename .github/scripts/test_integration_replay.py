@@ -47,6 +47,15 @@ class ReplayTests(unittest.TestCase):
                 self.assertFalse(result['eligible'])
                 self.assertTrue(result['reasons'])
 
+    def test_pre_enqueue_positive_control_through_entry_point(self) -> None:
+        doc = json.loads((FIXTURES / 'pre-enqueue-replay.json').read_text())
+        result = self.run_cli(doc)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertTrue(out['results'][0]['eligible'])
+        self.assertEqual(out['operations'][0]['identity']['stage'], 'pre_enqueue')
+        self.assertEqual(out['operations'][0]['identity']['group'], '')
+
     def test_evaluator_is_pure_and_missing_parents_cannot_admit(self) -> None:
         raw = copy.deepcopy(self.positive)
         raw['identity']['parents'] = []
@@ -88,9 +97,9 @@ class ReplayTests(unittest.TestCase):
         result = self.run_cli(doc)
         self.assertEqual(result.returncode, 0, result.stderr)
         out = json.loads(result.stdout)
-        self.assertEqual(len(out['operations']), 2)
-        ops = {op['identity']['group']: op for op in out['operations']}
-        old, new = [e['data']['identity']['group'] for e in doc['events'] if e['kind'] == 'snapshot']
+        self.assertEqual(len(out['operations']), 4)
+        ops = {op['identity']['group']: op for op in out['operations'] if op['identity']['stage'] == 'queued_finality'}
+        old, new = [e['data']['identity']['group'] for e in doc['events'] if e['kind'] == 'snapshot' and e['data']['identity']['stage'] == 'queued_finality']
         self.assertIn(ops[old]['state'], {'failed', 'removed'})
         self.assertFalse(ops[old]['currently_eligible'])
         self.assertEqual(ops[new]['state'], 'acknowledged')
@@ -193,7 +202,7 @@ class ReplayTests(unittest.TestCase):
     def test_historical_operations_cannot_supply_permissions(self) -> None:
         row = dict(repo='Rusty-Mill/rusty_mill', pr=2255, at=200, operation='enqueue', source='github:timeline/2255', snapshot=None)
         self.document['events'] = []
-        self.document['historical'] = [row, {**row, 'snapshot': self.positive, 'pr': 1}]
+        self.document['historical'] = [row, {**row, 'snapshot': json.loads((FIXTURES / 'pre-enqueue-replay.json').read_text())['events'][0]['data'], 'pr': 1}]
         out = json.loads(self.run_cli(self.document).stdout)
         self.assertEqual(out['operations'], [])
         self.assertTrue(all(not r['simulated_eligible'] for r in out['historical']))

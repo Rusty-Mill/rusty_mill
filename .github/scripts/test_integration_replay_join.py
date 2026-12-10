@@ -23,7 +23,7 @@ class JoinTests(unittest.TestCase):
                                 event_url=f'https://github.com/{self.repo}/pull/1#event-123')
         self.supplement = dict(version=1, observations=[self.observation])
         row = dict(repo=self.repo, pr=1, at=200, operation='enqueue', source='fixture:public', snapshot=None)
-        self.document = dict(version=1, now=200, policy=dict(repo=self.repo, reviewers=['reviewer'],
+        self.document = dict(version=2, now=200, policy=dict(repo=self.repo, reviewers=['reviewer'],
                              authorizers=['unbound_owner_observation'], synthetic=False), events=[], historical=[row])
         event = dict(id=123, event='added_to_merge_queue', created_at='1970-01-01T00:03:20Z', head_sha=None)
         group = dict(run_id=11, attempt=1, head='c' * 40, parents=['a' * 40, 'b' * 40],
@@ -73,7 +73,7 @@ class JoinTests(unittest.TestCase):
 
     def test_existing_independently_scoped_evidence_is_preserved(self) -> None:
         fixture = json.loads((ROOT / 'docs/integration-replay/synthetic-replay.json').read_text())
-        good = fixture['events'][0]['data']
+        good = json.loads((ROOT / 'docs/integration-replay/pre-enqueue-replay.json').read_text())['events'][0]['data']
         for e in [good['state_evidence'],good['review']['evidence'],good['authorization']['evidence']] + [c['evidence'] for c in good['checks']]:
             e['origin'] = 'owner_supplied'
         self.document['historical'][0]['snapshot'] = good

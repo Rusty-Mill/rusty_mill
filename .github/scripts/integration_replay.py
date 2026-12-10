@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-VERSION = 1
+VERSION = 2
 SHA = re.compile(r"[0-9a-f]{40}")
 ORIGINS = {"public", "owner_supplied", "synthetic", "inferred", "unknown"}
 
@@ -43,6 +43,7 @@ def integer(value: Any) -> bool:
 @dataclass(frozen=True)
 class Identity:
     """Immutable operation target. Mutable queue refs and run attempts are not keys."""
+    stage: str
     repo: str
     pr: int
     head: str
@@ -51,12 +52,22 @@ class Identity:
     parents: list[str]
 
     def valid(self) -> bool:
-        return (isinstance(self.repo, str) and bool(re.fullmatch(r"[\w.-]+/[\w.-]+", self.repo))
-                and integer(self.pr) and self.pr > 0
-                and all(isinstance(s, str) and SHA.fullmatch(s) for s in [self.head, self.base, self.group])
-                and isinstance(self.parents, list) and len(self.parents) == 2
-                and self.parents == [self.base, self.head]
+        source_valid = (isinstance(self.repo, str) and bool(re.fullmatch(r"[\w.-]+/[\w.-]+", self.repo))
+                        and integer(self.pr) and self.pr > 0
+                        and all(isinstance(x, str) and SHA.fullmatch(x) for x in [self.head, self.base])
+                        and self.head != self.base)
+        if not source_valid:
+            return False
+        if self.stage == "pre_enqueue":
+            return self.group == "" and self.parents == []
+        return (self.stage == "queued_finality" and isinstance(self.group, str)
+                and bool(SHA.fullmatch(self.group)) and self.parents == [self.base, self.head]
                 and len({self.head, self.base, self.group}) == 3)
+
+    @property
+    def pre_enqueue_key(self) -> str:
+        """Link a group incarnation to its distinct source-head enqueue intent."""
+        return Identity("pre_enqueue", self.repo, self.pr, self.head, self.base, "", []).key
 
     @property
     def key(self) -> str:
@@ -101,6 +112,11 @@ class Check:
     conclusion: str | None
     evidence: Evidence
 
+    @property
+    def run_binding(self) -> tuple[str | None, ...]:
+        """A GitHub run keeps this identity across attempts and stages."""
+        return (self.repo, self.workflow, self.event, self.head, self.base, self.app)
+
 
 @dataclass(frozen=True)
 class Dependency:
@@ -142,7 +158,37 @@ class Decision:
     reasons: tuple[str, ...]
 
 
-def evaluate(s: Snapshot, policy: Policy, now: int) -> Decision:
+def review_authoritative(s: Snapshot, policy: Policy, now: int) -> bool:
+    """Authority predicate shared by approval eligibility and denial classification."""
+    r = s.review
+    return (isinstance(r.actor, str) and r.actor in policy.reviewers
+            and r.actor not in [s.author, s.controller]
+            and r.evidence.current(s.identity, now, policy.synthetic))
+
+
+def authorization_authoritative(s: Snapshot, policy: Policy, now: int) -> bool:
+    """Trusted issuer/origin/scope/time, shared by approval and denial handling."""
+    a = s.authorization
+    return (isinstance(a.actor, str) and a.actor in policy.authorizers
+            and a.evidence.origin != "public"
+            and a.evidence.current(s.identity, now, policy.synthetic))
+
+
+def check_matches(c: Check, target: Identity, policy: Policy, now: int, green: bool = True) -> bool:
+    """Validate immutable required-check provenance; status is optional for run binding."""
+    expected = {"pull_request": target.head}
+    if target.stage == "queued_finality":
+        expected["merge_group"] = target.group
+    return (c.event in expected and c.repo == target.repo
+            and c.workflow == ".github/workflows/ci.yml" and c.name == "required-gate"
+            and c.app == "github-actions" and c.head == expected[c.event] and c.base == target.base
+            and integer(c.run_id) and c.run_id > 0 and integer(c.attempt) and c.attempt > 0
+            and (not green or c.conclusion == "success")
+            and c.evidence.current(target, now, policy.synthetic))
+
+
+def evaluate(s: Snapshot, policy: Policy, now: int,
+             known_runs: dict[int, tuple[str | None, ...]] | None = None) -> Decision:
     """One pure fail-closed policy evaluator, shared by every replay path."""
     reasons: list[str] = []
     target = s.identity
@@ -159,13 +205,9 @@ def evaluate(s: Snapshot, policy: Policy, now: int) -> Decision:
         reasons.append("unknown_principals")
     if s.holds != [] or s.blockers != []:
         reasons.append("hold_blocker_or_unknown")
-    r = s.review
-    if (r.approved is not True or not isinstance(r.actor, str) or r.actor not in policy.reviewers
-            or r.actor in [s.author, s.controller] or not current(r.evidence)):
+    if s.review.approved is not True or not review_authoritative(s, policy, now):
         reasons.append("independent_current_head_review")
-    a = s.authorization
-    if (a.approved is not True or not isinstance(a.actor, str) or a.actor not in policy.authorizers
-            or not current(a.evidence) or a.evidence.origin == "public"):
+    if s.authorization.approved is not True or not authorization_authoritative(s, policy, now):
         reasons.append("current_trusted_authorization")
     if s.dependencies is None or any(
             not integer(d.pr) or d.pr < 1 or d.pr == target.pr
@@ -173,19 +215,25 @@ def evaluate(s: Snapshot, policy: Policy, now: int) -> Decision:
             or d.required_head != d.merged_head or not current(d.evidence)
             for d in s.dependencies):
         reasons.append("dependency_unsatisfied_or_unknown")
-    # Branch green never substitutes for the protected merge-group gate.
-    for event, head in [("pull_request", target.head), ("merge_group", target.group)]:
+    # Pre-enqueue cannot depend on a group that does not exist yet. Finality
+    # independently requires the exact protected group; PR CI cannot stand in.
+    required_events = {"pull_request"}
+    if target.stage == "queued_finality":
+        required_events.add("merge_group")
+    for event in sorted(required_events):
         checks = [c for c in s.checks if c.event == event]
-        valid = len(checks) == 1 and all(
-            c.repo == target.repo and c.workflow == ".github/workflows/ci.yml"
-            and c.name == "required-gate" and c.app == "github-actions"
-            and c.head == head and c.base == target.base
-            and integer(c.run_id) and c.run_id > 0 and integer(c.attempt) and c.attempt > 0
-            and c.conclusion == "success" and current(c.evidence) for c in checks)
-        if not valid:
+        if len(checks) != 1 or not all(check_matches(c, target, policy, now) for c in checks):
             reasons.append(f"{event}_required_ci_provenance")
-    if any(c.event not in {"pull_request", "merge_group"} for c in s.checks):
-        reasons.append("unknown_ci_event")
+    if any(c.event not in required_events for c in s.checks):
+        reasons.append("stage_incompatible_ci_event")
+    runs = dict(known_runs or {})
+    for c in s.checks:
+        if not integer(c.run_id) or c.run_id < 1:
+            continue
+        if c.run_id in runs and runs[c.run_id] != c.run_binding:
+            if "ci_run_identity_reuse" not in reasons:
+                reasons.append("ci_run_identity_reuse")
+        runs[c.run_id] = c.run_binding
     return Decision(not reasons, tuple(reasons))
 
 
@@ -228,7 +276,7 @@ class Ledger:
             raise ValueError("refusing non-replay database")
         binding = canonical({"version": VERSION, "policy": asdict(policy), "now": now})
         if existing:
-            if {name for (name,) in existing} != {"replay_meta", "inbox", "snapshots", "operations", "receipts"}:
+            if {name for (name,) in existing} != {"replay_meta", "inbox", "snapshots", "operations", "receipts", "ci_runs"}:
                 self.db.close()
                 raise ValueError("refusing unexpected replay schema")
             stored = self.db.execute("SELECT binding FROM replay_meta").fetchall()
@@ -241,6 +289,7 @@ class Ledger:
             CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS snapshots (repo TEXT, pr INTEGER, revision INTEGER, payload TEXT,
                 PRIMARY KEY(repo, pr));
+            CREATE TABLE IF NOT EXISTS ci_runs (run_id INTEGER PRIMARY KEY, binding TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS operations (key TEXT PRIMARY KEY, identity TEXT NOT NULL,
                 state TEXT NOT NULL, decision TEXT NOT NULL, eligible INTEGER NOT NULL);
@@ -290,7 +339,16 @@ class Ledger:
                 if s.revision == previous[0] and canonical(data) != previous[1]:
                     raise ValueError("conflicting snapshot revision")
                 return {"status": "stale_or_duplicate", "eligible": False}
-            decision = evaluate(s, self.policy, self.now)
+            known_runs = {run_id: tuple(json.loads(binding)) for run_id, binding in
+                          self.db.execute("SELECT run_id,binding FROM ci_runs")}
+            decision = evaluate(s, self.policy, self.now, known_runs)
+            # Never overwrite a known run's immutable provenance. Even a failed
+            # but attributable check binds its run; unknown claims do not bind.
+            if "ci_run_identity_reuse" not in decision.reasons:
+                for check in s.checks:
+                    if check_matches(check, s.identity, self.policy, self.now, green=False):
+                        self.db.execute("INSERT OR IGNORE INTO ci_runs VALUES (?,?)",
+                                        (check.run_id, canonical(check.run_binding)))
             self.db.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?)",
                             (s.identity.repo, s.identity.pr, s.revision, canonical(data)))
             # Re-check current intent eligibility without rewriting its durable outcome.
@@ -326,7 +384,7 @@ class Ledger:
         raise ValueError("unknown event kind")
 
     def operations(self) -> list[dict[str, Any]]:
-        return [{"key": k, "identity": json.loads(i), "state": s, "currently_eligible": bool(e), "simulated_actionable": bool(e) and s == "pending"} for k, i, s, e in
+        return [{"key": k, "identity": json.loads(i), "pre_enqueue_key": record(Identity, json.loads(i)).pre_enqueue_key, "state": s, "currently_eligible": bool(e), "simulated_actionable": bool(e) and s == "pending"} for k, i, s, e in
                 self.db.execute("SELECT key,identity,state,eligible FROM operations ORDER BY key")]
 
 
@@ -341,7 +399,19 @@ def replay(document: dict[str, Any], db: Path, crash: str | None = None) -> dict
             or not all(isinstance(a, str) and a for a in policy.reviewers + policy.authorizers)
             or not isinstance(document["events"], list) or not isinstance(document["historical"], list)):
         raise ValueError("invalid policy/time/events/history")
-    history = [historical(row, policy) for row in document["historical"]]
+    # Contradictory attributable historical run bindings invalidate every
+    # affected row, independent of the row order in the replay file.
+    runs: dict[int, tuple[str | None, ...]] = {}
+    historic_policy = Policy(policy.repo, policy.reviewers, policy.authorizers, False)
+    for row in document["historical"]:
+        if row.get("snapshot") is None:
+            continue
+        supplied = snapshot(row["snapshot"])
+        for check in supplied.checks:
+            if check_matches(check, supplied.identity, historic_policy, row["at"], green=False):
+                old = runs.get(check.run_id)
+                runs[check.run_id] = check.run_binding if old is None or old == check.run_binding else ()
+    history = [historical(row, policy, runs) for row in document["historical"]]
     ledger = Ledger(db, policy, document["now"])
     try:
         results = [ledger.apply(e, crash) for e in document["events"]]
@@ -352,27 +422,31 @@ def replay(document: dict[str, Any], db: Path, crash: str | None = None) -> dict
         ledger.db.close()
 
 
-def unknown_snapshot(repo: str, pr: int) -> Snapshot:
+def unknown_snapshot(repo: str, pr: int, stage: str = "queued_finality") -> Snapshot:
     """Missing facts stay missing; observed historical operations supply no permissions."""
-    identity = Identity(repo, pr, "", "", "", [])
+    identity = Identity(stage, repo, pr, "", "", "", [])
     e = Evidence("unknown", "missing", 0, 0, asdict(identity))
     a = Attestation(None, None, e)
     return Snapshot(identity, 1, None, None, None, None, None, None, None, e, a, a, [], None)
 
 
-def historical(row: dict[str, Any], policy: Policy) -> dict[str, Any]:
+def historical(row: dict[str, Any], policy: Policy,
+               known_runs: dict[int, tuple[str | None, ...]] | None = None) -> dict[str, Any]:
     """Classify every historical operation against the same evaluator, with gaps explicit."""
     if (set(row) != {"repo", "pr", "at", "operation", "source", "snapshot"}
             or row["repo"] != policy.repo or not integer(row["pr"]) or row["pr"] < 1
             or not integer(row["at"]) or row["operation"] not in {"enqueue", "remove", "merge", "close", "create"}
             or not isinstance(row["source"], str) or not row["source"]):
         raise ValueError("invalid historical row")
-    s = unknown_snapshot(row["repo"], row["pr"]) if row["snapshot"] is None else snapshot(row["snapshot"])
+    stage = "pre_enqueue" if row["operation"] in {"enqueue", "create"} else "queued_finality"
+    s = unknown_snapshot(row["repo"], row["pr"], stage) if row["snapshot"] is None else snapshot(row["snapshot"])
+    if s.identity.stage != stage:
+        raise ValueError("historical snapshot stage mismatch")
     if (s.identity.repo, s.identity.pr) != (row["repo"], row["pr"]):
         raise ValueError("historical snapshot target mismatch")
     # Synthetic assertions cannot supply historical owner permissions.
     historic_policy = Policy(policy.repo, policy.reviewers, policy.authorizers, False)
-    d = evaluate(s, historic_policy, row["at"])
+    d = evaluate(s, historic_policy, row["at"], known_runs)
     observed_admission = row["operation"] in {"enqueue", "merge"}
     current = lambda e: e.current(s.identity, row["at"], False)
     # Only explicit, attributable denials establish a policy difference. Missing
@@ -380,13 +454,13 @@ def historical(row: dict[str, Any], policy: Policy) -> dict[str, Any]:
     known_denial = (
         current(s.state_evidence) and (s.open is False or s.draft is True or s.conflicted is True
                                       or bool(s.holds) or bool(s.blockers))
-        or current(s.review.evidence) and s.review.approved is False
-        or current(s.authorization.evidence) and s.authorization.approved is False
+        or review_authoritative(s, historic_policy, row["at"]) and s.review.approved is False
+        or authorization_authoritative(s, historic_policy, row["at"]) and s.authorization.approved is False
     )
     discrepancy = None
     if observed_admission and not d.eligible:
         discrepancy = "expected_policy_difference" if known_denial else "missing_provenance"
-    return {**row, "simulated_eligible": d.eligible, "reasons": list(d.reasons),
+    return {**row, "stage": stage, "simulated_eligible": d.eligible, "reasons": list(d.reasons),
             "discrepancy": discrepancy}
 
 

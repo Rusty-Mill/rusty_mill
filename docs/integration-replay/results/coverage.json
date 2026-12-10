@@ -36,9 +36,13 @@
     "historical required-check and immutable group provenance for all admissions",
     "search/API retention or deleted records outside accessible evidence"
   ],
-  "version": 1,
+  "version": 2,
   "windows": [
     {
+      "admission_observations_by_stage": {
+        "pre_enqueue": 56,
+        "queued_finality": 58
+      },
       "counts": {
         "create": 42,
         "enqueue": 56,
@@ -89,6 +93,10 @@
         2211
       ],
       "inventory_equation_holds": true,
+      "missing_provenance_by_stage": {
+        "pre_enqueue": 56,
+        "queued_finality": 58
+      },
       "policy_replay_complete": false,
       "provenance_complete_admission_observations": 0,
       "simulated_admissions": 0,
@@ -96,6 +104,10 @@
       "window": "baseline"
     },
     {
+      "admission_observations_by_stage": {
+        "pre_enqueue": 23,
+        "queued_finality": 23
+      },
       "counts": {
         "close": 1,
         "create": 23,
@@ -130,6 +142,10 @@
         2254
       ],
       "inventory_equation_holds": true,
+      "missing_provenance_by_stage": {
+        "pre_enqueue": 23,
+        "queued_finality": 23
+      },
       "policy_replay_complete": false,
       "provenance_complete_admission_observations": 0,
       "simulated_admissions": 0,
