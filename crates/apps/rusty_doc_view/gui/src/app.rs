@@ -2,7 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use doc_view_app::{ArtifactId, DocRef};
+use doc_view_app::{parse_link, ArtifactId, DocRef};
 use serde::Serialize;
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -89,11 +89,24 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
     }
     let url = doc.url().map_err(|e| e.to_string())?;
     let (nav_app, win_app, title_app) = (app.clone(), app.clone(), app.clone());
-    let title_doc = doc.clone();
+    let (title_doc, nav_doc) = (doc.clone(), doc.clone());
     WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title("Claude Doc")
         .inner_size(1100.0, 800.0)
-        .on_navigation(move |u| nav_app.state::<Svc>().navigate(u))
+        // A navigation to a different doc goes to that doc's own window, so a
+        // window's label, title and library row always describe the same doc.
+        .on_navigation(move |u| {
+            if !nav_app.state::<Svc>().navigate(u) {
+                return false;
+            }
+            match parse_link(u.as_str()) {
+                Ok(other) if other != nav_doc => {
+                    open_link_window(&nav_app, u.clone());
+                    false
+                }
+                _ => true,
+            }
+        })
         // The page opens links as new windows; route them through the same
         // policy and never create the window (spike #1591: they were swallowed).
         // An allowed destination that is a doc link opens in its own doc
@@ -101,16 +114,7 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
         // callback would deadlock on Windows, like a synchronous command.
         .on_new_window(move |u, _| {
             if win_app.state::<Svc>().navigate(&u) {
-                let app = win_app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let opened = app.state::<Svc>().open(u.as_str(), now());
-                    match opened.map(|doc| open_doc_window(&app, &doc)) {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => eprintln!("doc-view-gui: open window: {e}"),
-                        // Allowed host but not a doc link: nothing to open.
-                        Err(e) => eprintln!("doc-view-gui: new window ignored: {e}"),
-                    }
-                });
+                open_link_window(&win_app, u);
             }
             NewWindowResponse::Deny
         })
@@ -125,6 +129,21 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// Opens an allowed doc link in its own doc window. Built on another thread:
+/// creating a window from a webview callback would deadlock on Windows, like
+/// a synchronous command. A link that is not a doc is logged and ignored.
+fn open_link_window(app: &AppHandle, url: url::Url) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let opened = app.state::<Svc>().open(url.as_str(), now());
+        match opened.map(|doc| open_doc_window(&app, &doc)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("doc-view-gui: open window: {e}"),
+            Err(e) => eprintln!("doc-view-gui: link ignored: {e}"),
+        }
+    });
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
