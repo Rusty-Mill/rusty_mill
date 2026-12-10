@@ -38,7 +38,8 @@ try {
 
     Check 'editor save: temp file + rename-over lands as the new body' {
         $fs = [IO.File]::Open($tmp, 'CreateNew', 'Write')   # fails if the name exists: never overwrites
-        $b = [Text.Encoding]::UTF8.GetBytes("$orig`nrename edit"); $fs.Write($b, 0, $b.Length); $fs.Dispose()
+        try { $b = [Text.Encoding]::UTF8.GetBytes("$orig`nrename edit"); $fs.Write($b, 0, $b.Length) }
+        finally { $fs.Dispose() }
         Move-Item -LiteralPath $tmp -Destination $Doc -Force
         [IO.File]::ReadAllText($Doc).EndsWith('rename edit') -and -not (Test-Path -LiteralPath $tmp)
     }
@@ -60,10 +61,20 @@ try {
     }
 }
 finally {
-    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
-    try { [IO.File]::WriteAllBytes($Doc, $origDoc) } catch { Write-Warning "Could not restore ${Doc}: $($_.Exception.Message)" }
-    try { if (-not [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($View), [byte[]]$origView)) {
-            [IO.File]::WriteAllBytes($View, $origView) } } catch { }   # view write may be refused: that is the expected state
+    # Every cleanup step runs; a failed one counts as a failed check so the run cannot look clean.
+    try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
+    catch { Write-Host "FAIL cleanup: could not remove ${tmp}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
+    try { [IO.File]::WriteAllBytes($Doc, $origDoc) }
+    catch { Write-Host "FAIL cleanup: could not restore ${Doc}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
+    try {
+        $nowView = [IO.File]::ReadAllBytes($View)
+        if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$nowView, [byte[]]$origView)) {
+            # The view changed (a read-only violation); try to put it back, and fail the run either way.
+            Write-Host "FAIL view bytes changed during the run" -ForegroundColor Red; $fail++
+            try { [IO.File]::WriteAllBytes($View, $origView) }
+            catch { Write-Host "FAIL cleanup: could not restore ${View}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
+        }
+    } catch { Write-Host "FAIL cleanup: could not read ${View}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
 }
 
 Write-Host "$fail check(s) failed"
