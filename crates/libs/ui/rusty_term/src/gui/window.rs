@@ -4128,6 +4128,10 @@ impl WindowState<'_> {
                     s.select(row);
                     apply.extend(s.change(!back));
                 }
+                Some(Hit::Segment { row, index }) => {
+                    s.select(row);
+                    apply.extend(s.pick(index));
+                }
                 Some(Hit::Reset(row)) => {
                     s.select(row);
                     apply.extend(s.reset());
@@ -4147,7 +4151,12 @@ impl WindowState<'_> {
     fn settings_hover(&mut self, x: f64, y: f64) {
         use settings_view::Hit;
         let hovered = match self.settings_under(x, y) {
-            Some(Hit::Row(i) | Hit::Widget { row: i, .. } | Hit::Reset(i)) => Some(i),
+            Some(
+                Hit::Row(i)
+                | Hit::Widget { row: i, .. }
+                | Hit::Segment { row: i, .. }
+                | Hit::Reset(i),
+            ) => Some(i),
             _ => None,
         };
         if let Some(Overlay::Settings(s)) = &mut self.overlay
