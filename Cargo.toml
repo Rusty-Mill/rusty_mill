@@ -345,6 +345,8 @@ exclude = [
     "crates/apps/ai_env_manager/gui",
     # rusty_doc_view Phase 0 spike: throwaway Tauri window, standalone, needs Windows (card #1591).
     "crates/apps/rusty_doc_view/spike",
+    # rusty_doc_view desktop shell (Tauri): standalone workspace, like ai-env-gui.
+    "crates/apps/rusty_doc_view/gui",
     # nexus's Tauri desktop shell (`shell/src-tauri`, crate `nexus-shell`)
     # was excluded from nexus's own workspace too: it is built by `tauri
     # build` from the pnpm side, carries its own dependency graph (tauri

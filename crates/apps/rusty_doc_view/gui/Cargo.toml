@@ -1,0 +1,31 @@
+[package]
+name = "doc-view-gui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.1"
+description = "rusty_doc_view desktop shell (Tauri 2): library window, one window per doc, navigation hook. Logic lives in doc_view_app; Windows only for v1."
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Standalone workspace, like ai-env-gui: it pulls Tauri and WebKitGTK, so it
+# stays out of the root workspace. It path-depends on the core across the
+# boundary.
+[workspace]
+
+[lib]
+name = "doc_view_gui_lib"
+
+[[bin]]
+name = "doc-view-gui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+doc_view_app = { path = "../crates/doc_view_app" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+url = "2"

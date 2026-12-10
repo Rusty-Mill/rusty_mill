@@ -1,0 +1,10 @@
+body { font: 14px system-ui, sans-serif; margin: 16px; color: #1f1f1f; }
+form { display: flex; gap: 8px; }
+input { flex: 1; padding: 6px 8px; }
+#error { color: #b00020; min-height: 1.2em; margin: 8px 0; }
+ul { list-style: none; padding: 0; margin: 0; }
+li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #e3e3e3; }
+li .title { flex: 1; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li .title:hover { text-decoration: underline; }
+li button { border: 0; background: none; cursor: pointer; font-size: 14px; }
+.note { color: #666; font-size: 12px; margin-top: 16px; }
