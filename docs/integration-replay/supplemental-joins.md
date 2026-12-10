@@ -2,7 +2,7 @@
 
 Home: `docs/integration-replay/supplemental-joins.md` on `main` after integration.
 The public-only window evidence remains independent of private supplements;
-replay schema 2 records explicit stages. Supplemental owner observations
+replay schema 3 records explicit stages. Supplemental owner observations
 are optional local files outside the checkout, not public fixtures or live
 permissions. The CLI accepts only minimized metadata: repository, PR, observed
 approval time, recorded enqueue time and public enqueue event URL. Do not include
@@ -65,6 +65,7 @@ Reproducible join and coverage plan for unavailable evidence:
 | Gate | Read-only collection and exact join | Fail-closed gap |
 | --- | --- | --- |
 | Enqueue | All pages of `GET /repos/{repo}/issues/{pr}/timeline?per_page=100`; match `added_to_merge_queue` event ID and UTC time to the supplied public URL. | A null historical head remains null. Time ordering cannot manufacture the missing immutable binding. |
+| Original intent link (finality only) | Retain the pre-enqueue snapshot, exact original CI-tested base, decision time/key and an attributable link receipt. Match source head/repository/PR/base, re-evaluate the original at its decision time, and separately verify actual group first parent and check bases. | No derived group-parent key substitutes for the original intent. If the parent advanced, require current explicit owner/policy `base_advance` permission or hold for refreshed authority. |
 | Candidate group (finality only) | All pages of `GET /repos/{repo}/actions/workflows/ci.yml/runs?event=merge_group&created={start}..{end}&per_page=100`; fetch each relevant immutable run and `GET /repos/{repo}/git/commits/{group_sha}`. Retain repo/workflow/event/run/attempt/group/ordered parents/creation time. | Queue ref alone cannot choose the group; retain all candidates. Need independent historical enqueue/head/group receipt or audit artifact to prove the binding. |
 | Owner decision | Locally supplied trusted audit attestation naming issuer, exact repository/PR/reviewed head/base and intended integration scope, observed/validity times, revocation state and evidence reference. Keep original notes private. | The minimized observation has no immutable head or validity/revocation scope. Do not infer it from "last gate" wording or a later outcome. |
 | Independent review | All pages of `GET /repos/{repo}/pulls/{pr}/reviews`, plus review-dismissal/force-push timeline events. Join review ID, actor, reviewed commit, effective state and submitted time to the exact candidate head at decision time. Resolve trusted actor identities and independence from author/controller using independently attributable evidence. | `COMMENTED`, self-review, current state alone, or unbound private recollection cannot become an independently attributable approval. A separate reviewed-head audit may be needed when the policy uses non-formal review. |

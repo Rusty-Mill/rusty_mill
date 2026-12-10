@@ -1,0 +1,440 @@
+{
+  "events": [
+    {
+      "data": {
+        "author": "builder",
+        "authorization": {
+          "actor": "owner",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "",
+              "group_base": "",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "pre_enqueue"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "blockers": [],
+        "checks": [
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "conclusion": "success",
+            "event": "pull_request",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "",
+                "group_base": "",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "pre_enqueue"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 101,
+            "workflow": ".github/workflows/ci.yml"
+          }
+        ],
+        "conflicted": false,
+        "controller": "controller",
+        "dependencies": [],
+        "draft": false,
+        "holds": [],
+        "identity": {
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "group": "",
+          "group_base": "",
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "parents": [],
+          "pr": 1,
+          "repo": "Rusty-Mill/rusty_mill",
+          "stage": "pre_enqueue"
+        },
+        "intent_link": null,
+        "open": true,
+        "review": {
+          "actor": "reviewer",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "",
+              "group_base": "",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "pre_enqueue"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "revision": 1,
+        "state_evidence": {
+          "expires_at": 201,
+          "observed_at": 100,
+          "origin": "synthetic",
+          "scope": {
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "group": "",
+            "group_base": "",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "parents": [],
+            "pr": 1,
+            "repo": "Rusty-Mill/rusty_mill",
+            "stage": "pre_enqueue"
+          },
+          "source": "fixture:independent-owner-decision"
+        }
+      },
+      "id": "original-intent",
+      "kind": "snapshot"
+    },
+    {
+      "data": {
+        "author": "builder",
+        "authorization": {
+          "actor": "owner",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "blockers": [],
+        "checks": [
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "conclusion": "success",
+            "event": "pull_request",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "cccccccccccccccccccccccccccccccccccccccc",
+                "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [
+                  "dddddddddddddddddddddddddddddddddddddddd",
+                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "queued_finality"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 101,
+            "workflow": ".github/workflows/ci.yml"
+          },
+          {
+            "app": "github-actions",
+            "attempt": 1,
+            "base": "dddddddddddddddddddddddddddddddddddddddd",
+            "conclusion": "success",
+            "event": "merge_group",
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "cccccccccccccccccccccccccccccccccccccccc",
+                "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [
+                  "dddddddddddddddddddddddddddddddddddddddd",
+                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "queued_finality"
+              },
+              "source": "fixture:independent-owner-decision"
+            },
+            "head": "cccccccccccccccccccccccccccccccccccccccc",
+            "name": "required-gate",
+            "repo": "Rusty-Mill/rusty_mill",
+            "run_id": 102,
+            "workflow": ".github/workflows/ci.yml"
+          }
+        ],
+        "conflicted": false,
+        "controller": "controller",
+        "dependencies": [],
+        "draft": false,
+        "holds": [],
+        "identity": {
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "group": "cccccccccccccccccccccccccccccccccccccccc",
+          "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "parents": [
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "pr": 1,
+          "repo": "Rusty-Mill/rusty_mill",
+          "stage": "queued_finality"
+        },
+        "intent_link": {
+          "base_advance": {
+            "actor": "owner",
+            "approved": true,
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "cccccccccccccccccccccccccccccccccccccccc",
+                "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [
+                  "dddddddddddddddddddddddddddddddddddddddd",
+                  "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                ],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "queued_finality"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "decided_at": 200,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 200,
+            "origin": "synthetic",
+            "scope": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "source": "fixture:independent-owner-decision"
+          },
+          "intent": {
+            "author": "builder",
+            "authorization": {
+              "actor": "owner",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "group": "",
+                  "group_base": "",
+                  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "parents": [],
+                  "pr": 1,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "blockers": [],
+            "checks": [
+              {
+                "app": "github-actions",
+                "attempt": 1,
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "conclusion": "success",
+                "event": "pull_request",
+                "evidence": {
+                  "expires_at": 201,
+                  "observed_at": 100,
+                  "origin": "synthetic",
+                  "scope": {
+                    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "group": "",
+                    "group_base": "",
+                    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "parents": [],
+                    "pr": 1,
+                    "repo": "Rusty-Mill/rusty_mill",
+                    "stage": "pre_enqueue"
+                  },
+                  "source": "fixture:independent-owner-decision"
+                },
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "name": "required-gate",
+                "repo": "Rusty-Mill/rusty_mill",
+                "run_id": 101,
+                "workflow": ".github/workflows/ci.yml"
+              }
+            ],
+            "conflicted": false,
+            "controller": "controller",
+            "dependencies": [],
+            "draft": false,
+            "holds": [],
+            "identity": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "",
+              "group_base": "",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "pre_enqueue"
+            },
+            "intent_link": null,
+            "open": true,
+            "review": {
+              "actor": "reviewer",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "group": "",
+                  "group_base": "",
+                  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "parents": [],
+                  "pr": 1,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "revision": 1,
+            "state_evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "",
+                "group_base": "",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "pre_enqueue"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "key": "8739a8c10579ddf3e3e0349658eb711146beb746397b2206dc94f416409d72c6"
+        },
+        "open": true,
+        "review": {
+          "actor": "reviewer",
+          "approved": true,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 100,
+            "origin": "synthetic",
+            "scope": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "source": "fixture:independent-owner-decision"
+          }
+        },
+        "revision": 2,
+        "state_evidence": {
+          "expires_at": 201,
+          "observed_at": 100,
+          "origin": "synthetic",
+          "scope": {
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "group": "cccccccccccccccccccccccccccccccccccccccc",
+            "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "parents": [
+              "dddddddddddddddddddddddddddddddddddddddd",
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ],
+            "pr": 1,
+            "repo": "Rusty-Mill/rusty_mill",
+            "stage": "queued_finality"
+          },
+          "source": "fixture:independent-owner-decision"
+        }
+      },
+      "id": "stacked-finality",
+      "kind": "snapshot"
+    }
+  ],
+  "historical": [],
+  "now": 200,
+  "policy": {
+    "authorizers": [
+      "owner"
+    ],
+    "repo": "Rusty-Mill/rusty_mill",
+    "reviewers": [
+      "reviewer"
+    ],
+    "synthetic": true
+  },
+  "version": 3
+}

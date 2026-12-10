@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
-VERSION = 2
+VERSION = 3
 SHA = re.compile(r"[0-9a-f]{40}")
 ORIGINS = {"public", "owner_supplied", "synthetic", "inferred", "unknown"}
 
@@ -49,6 +49,7 @@ class Identity:
     head: str
     base: str
     group: str
+    group_base: str
     parents: list[str]
 
     def valid(self) -> bool:
@@ -59,15 +60,16 @@ class Identity:
         if not source_valid:
             return False
         if self.stage == "pre_enqueue":
-            return self.group == "" and self.parents == []
+            return self.group == "" and self.group_base == "" and self.parents == []
         return (self.stage == "queued_finality" and isinstance(self.group, str)
-                and bool(SHA.fullmatch(self.group)) and self.parents == [self.base, self.head]
-                and len({self.head, self.base, self.group}) == 3)
+                and bool(SHA.fullmatch(self.group)) and isinstance(self.group_base, str)
+                and bool(SHA.fullmatch(self.group_base)) and self.parents == [self.group_base, self.head]
+                and len({self.head, self.group_base, self.group}) == 3)
 
     @property
     def pre_enqueue_key(self) -> str:
         """Link a group incarnation to its distinct source-head enqueue intent."""
-        return Identity("pre_enqueue", self.repo, self.pr, self.head, self.base, "", []).key
+        return Identity("pre_enqueue", self.repo, self.pr, self.head, self.base, "", "", []).key
 
     @property
     def key(self) -> str:
@@ -142,6 +144,17 @@ class Snapshot:
     authorization: Attestation
     checks: list[Check]
     dependencies: list[Dependency] | None
+    intent_link: IntentLink | None
+
+
+@dataclass(frozen=True)
+class IntentLink:
+    """Attributable receipt linking finality to the original fully evidenced intent."""
+    key: str
+    decided_at: int
+    intent: Snapshot
+    evidence: Evidence
+    base_advance: Attestation
 
 
 @dataclass(frozen=True)
@@ -168,10 +181,14 @@ def review_authoritative(s: Snapshot, policy: Policy, now: int) -> bool:
 
 def authorization_authoritative(s: Snapshot, policy: Policy, now: int) -> bool:
     """Trusted issuer/origin/scope/time, shared by approval and denial handling."""
-    a = s.authorization
+    return attestation_authoritative(s.authorization, s.identity, policy, now)
+
+
+def attestation_authoritative(a: Attestation, identity: Identity, policy: Policy, now: int) -> bool:
+    """Explicit owner/policy authority for exactly this immutable scope."""
     return (isinstance(a.actor, str) and a.actor in policy.authorizers
             and a.evidence.origin != "public"
-            and a.evidence.current(s.identity, now, policy.synthetic))
+            and a.evidence.current(identity, now, policy.synthetic))
 
 
 def check_matches(c: Check, target: Identity, policy: Policy, now: int, green: bool = True) -> bool:
@@ -181,7 +198,8 @@ def check_matches(c: Check, target: Identity, policy: Policy, now: int, green: b
         expected["merge_group"] = target.group
     return (c.event in expected and c.repo == target.repo
             and c.workflow == ".github/workflows/ci.yml" and c.name == "required-gate"
-            and c.app == "github-actions" and c.head == expected[c.event] and c.base == target.base
+            and c.app == "github-actions" and c.head == expected[c.event]
+            and c.base == (target.group_base if c.event == "merge_group" else target.base)
             and integer(c.run_id) and c.run_id > 0 and integer(c.attempt) and c.attempt > 0
             and (not green or c.conclusion == "success")
             and c.evidence.current(target, now, policy.synthetic))
@@ -215,6 +233,26 @@ def evaluate(s: Snapshot, policy: Policy, now: int,
             or d.required_head != d.merged_head or not current(d.evidence)
             for d in s.dependencies):
         reasons.append("dependency_unsatisfied_or_unknown")
+    if target.stage == "pre_enqueue" and s.intent_link is not None:
+        reasons.append("pre_enqueue_link_unexpected")
+    if target.stage == "queued_finality":
+        link = s.intent_link
+        if link is None:
+            reasons.append("original_intent_link_missing")
+        else:
+            original = link.intent
+            bound = (original.identity.stage == "pre_enqueue" and original.intent_link is None
+                     and original.identity.valid() and link.key == original.identity.key == target.pre_enqueue_key
+                     and integer(link.decided_at) and integer(link.evidence.observed_at)
+                     and link.decided_at <= link.evidence.observed_at <= now
+                     and current(link.evidence))
+            if not bound:
+                reasons.append("original_intent_link_mismatch_or_provenance")
+            elif not evaluate(original, policy, link.decided_at, known_runs).eligible:
+                reasons.append("original_intent_not_eligible")
+        if target.group_base != target.base and (link is None or link.base_advance.approved is not True
+                or not attestation_authoritative(link.base_advance, target, policy, now)):
+            reasons.append("base_advance_authorization_required")
     # Pre-enqueue cannot depend on a group that does not exist yet. Finality
     # independently requires the exact protected group; PR CI cannot stand in.
     required_events = {"pull_request"}
@@ -227,7 +265,10 @@ def evaluate(s: Snapshot, policy: Policy, now: int,
     if any(c.event not in required_events for c in s.checks):
         reasons.append("stage_incompatible_ci_event")
     runs = dict(known_runs or {})
-    for c in s.checks:
+    checks_for_binding = s.checks
+    if s.intent_link is not None and s.intent_link.intent.identity.stage == "pre_enqueue":
+        checks_for_binding = s.intent_link.intent.checks + s.checks
+    for c in checks_for_binding:
         if not integer(c.run_id) or c.run_id < 1:
             continue
         if c.run_id in runs and runs[c.run_id] != c.run_binding:
@@ -253,12 +294,19 @@ def snapshot(raw: Any) -> Snapshot:
         raise ValueError("invalid checks/dependencies")
     checks = [record(Check, c) for c in s.checks]
     deps = None if s.dependencies is None else [record(Dependency, d) for d in s.dependencies]
+    link = None
+    if s.intent_link is not None:
+        raw_link = record(IntentLink, s.intent_link)
+        if not isinstance(raw_link.intent, dict) or raw_link.intent.get("intent_link") is not None:
+            raise ValueError("original intent receipt must be flat")
+        link = IntentLink(raw_link.key, raw_link.decided_at, snapshot(raw_link.intent),
+                          evidence(raw_link.evidence), attestation(raw_link.base_advance))
     return Snapshot(record(Identity, s.identity), s.revision, s.open, s.draft, s.conflicted,
                     s.author, s.controller, s.holds, s.blockers, evidence(s.state_evidence),
                     attestation(s.review), attestation(s.authorization),
                     [Check(**{**asdict(c), "evidence": evidence(c.evidence)}) for c in checks],
                     None if deps is None else [Dependency(d.pr, d.required_head, d.merged_head,
-                                                         evidence(d.evidence)) for d in deps])
+                                                         evidence(d.evidence)) for d in deps], link)
 
 
 class Ledger:
@@ -424,10 +472,10 @@ def replay(document: dict[str, Any], db: Path, crash: str | None = None) -> dict
 
 def unknown_snapshot(repo: str, pr: int, stage: str = "queued_finality") -> Snapshot:
     """Missing facts stay missing; observed historical operations supply no permissions."""
-    identity = Identity(stage, repo, pr, "", "", "", [])
+    identity = Identity(stage, repo, pr, "", "", "", "", [])
     e = Evidence("unknown", "missing", 0, 0, asdict(identity))
     a = Attestation(None, None, e)
-    return Snapshot(identity, 1, None, None, None, None, None, None, None, e, a, a, [], None)
+    return Snapshot(identity, 1, None, None, None, None, None, None, None, e, a, a, [], None, None)
 
 
 def historical(row: dict[str, Any], policy: Policy,
@@ -456,6 +504,9 @@ def historical(row: dict[str, Any], policy: Policy,
                                       or bool(s.holds) or bool(s.blockers))
         or review_authoritative(s, historic_policy, row["at"]) and s.review.approved is False
         or authorization_authoritative(s, historic_policy, row["at"]) and s.authorization.approved is False
+        or s.intent_link is not None and s.identity.group_base != s.identity.base
+        and s.intent_link.base_advance.approved is False
+        and attestation_authoritative(s.intent_link.base_advance, s.identity, historic_policy, row["at"])
     )
     discrepancy = None
     if observed_admission and not d.eligible:

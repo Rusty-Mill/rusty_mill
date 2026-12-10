@@ -24,6 +24,7 @@ python3 -m compileall -q .github/scripts/integration_replay.py .github/scripts/i
 scratch=$(mktemp -d)
 python3 .github/scripts/integration_replay.py docs/integration-replay/pre-enqueue-replay.json --db "$scratch/pre-enqueue.db" > "$scratch/pre-enqueue-output.json"
 python3 .github/scripts/integration_replay.py docs/integration-replay/synthetic-replay.json --db "$scratch/synthetic.db" > "$scratch/synthetic-output.json"
+python3 .github/scripts/integration_replay.py docs/integration-replay/unequal-bases-replay.json --db "$scratch/stacked.db" > "$scratch/stacked-output.json"
 python3 .github/scripts/integration_replay.py docs/integration-replay/collision-replay.json --db "$scratch/collision.db" > "$scratch/collision-output.json"
 python3 .github/scripts/integration_replay_report.py docs/integration-replay/public-evidence.json "$scratch/results"
 diff -r docs/integration-replay/results "$scratch/results"
@@ -33,7 +34,7 @@ sha256sum -c docs/integration-replay/SHA256SUMS
 ```
 
 `--db` must name a disposable database. A non-replay database is refused. Input
-version is 2. Schema 1 inputs/databases are refused; use the updated fixtures
+version is 3. Schema 1/2 inputs/databases are refused; use the updated fixtures
 and a fresh disposable database. Normalized public facts and local observation
 file formats remain version 1. `now` is an explicit integer UTC epoch; no wall clock is read.
 A database is bound to one version, policy and fixed time. Use a fresh database
@@ -45,7 +46,7 @@ rejected. Malformed events reject their transaction; earlier committed events
 remain durable. Historical rows are validated before event processing.
 
 The typed domain is `Identity`, `Evidence`, `Attestation`, `Check`, `Dependency`,
-`Snapshot`, `Policy` and `Decision` in `integration_replay.py`. `evaluate` is the
+`Snapshot`, `IntentLink`, `Policy` and `Decision` in `integration_replay.py`. `evaluate` is the
 single pure eligibility implementation. The ledger and historical report both
 call it. Reasons are stable explicit strings. The JSON boundary, evaluator,
 SQLite adapter and CLI have separate functions; there is no universal framework.
@@ -61,10 +62,17 @@ applies the common gates and explicit stage gates:
 | Stage | Identity and required CI | Historical observations |
 | --- | --- | --- |
 | `pre_enqueue` | Exact repository/PR/reviewed source head/base; group is empty and parents are empty. Requires independently green required `pull_request` CI. It neither waits for group creation nor accepts group evidence in place of PR CI. | Enqueue is evaluated at its enqueue time. |
-| `queued_finality` | Exact immutable group SHA and ordered parents `[base, reviewed PR head]`, distinct from source/base SHAs; independently green PR and protected `merge_group` CI. Common review/authorization/dependency/hold gates are rechecked for that scope. | Merge is verified at its merge time. |
+| `queued_finality` | Exact immutable group SHA and ordered parents `[group_base, reviewed PR head]`, distinct from source/base SHAs; independently green PR and protected `merge_group` CI. Common review/authorization/dependency/hold gates are rechecked for that scope. | Merge is verified at its merge time. |
+
+PR checks retain `base`; merge-group checks use `group_base`. Unequal bases are
+allowed only with a verified original-intent link and explicit base-advance
+authority. The synthetic [unequal-bases fixture](unequal-bases-replay.json)
+exercises this ordinary stacked-queue case, without claiming historical owner
+permission. Missing/mismatched links, original holds/revocations, untrusted or
+missing advance permission, and replacing either check base with the other fail.
 
 Every required check must have correct repository, workflow path
-(`.github/workflows/ci.yml`), check (`required-gate`), app, event, head, base, run
+(`.github/workflows/ci.yml`), check (`required-gate`), app, event, head, its appropriate base, run
 ID and attempt. No post-enqueue evidence becomes pre-enqueue eligibility. A run
 ID cannot be reused across incompatible event/head/repository/workflow/base/app
 bindings, even under a different attempt. Attribution of failed checks also pins
@@ -87,8 +95,18 @@ SQLite follows Mill Board's `BEGIN IMMEDIATE` and revision-guarded atomic
 state/event pattern: inbox deduplication, latest snapshot, decision, intent and
 receipt and immutable CI-run bindings commit together. Identity hashes include
 the stage, repository, PR, reviewed head and base. Queued-finality keys also
-include immutable group SHA and ordered parents. Each group operation reports
-its derived `pre_enqueue_key`, distinct from its own incarnation key. Mutable queue refs and attempt
+include immutable group SHA, `group_base` and ordered parents. `base` always
+retains the original PR-tested base; it is never replaced by the group parent.
+Each admitted group carries a verified `IntentLink` with the original pre-enqueue
+snapshot, decision time, key and attributable receipt evidence. The canonical
+evaluator re-verifies that original snapshot at its decision time. Its stage,
+repository, PR, source head and original base must exactly match the intent key.
+Receipt observation must follow the original decision and precede finality.
+An advanced group parent requires explicit current trusted `base_advance`
+permission scoped to both bases and that group. Otherwise
+`base_advance_authorization_required` is an explicit hold for refreshed authority;
+no authority is inferred from queue activity. Each group reports its verified
+`pre_enqueue_key`, distinct from its own incarnation key. Mutable queue refs and attempt
 numbers cannot identify an operation. Duplicate IDs with conflicting payloads
 or equal revisions with different snapshots fail. Older revisions cannot revive
 a hold/revocation or old head. New snapshots invalidate the current eligibility

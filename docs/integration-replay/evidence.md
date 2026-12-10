@@ -1,6 +1,6 @@
 # Evidence and assessment, 2026-12-09
 
-Home: `docs/integration-replay/evidence.md` on `main` after integration. Replay/report version 2; public fact format version 1.
+Home: `docs/integration-replay/evidence.md` on `main` after integration. Replay/report version 3; public fact format version 1.
 All times below are UTC and windows are half-open.
 
 | Metric / denominator | Baseline [Dec 7 18:56:26, Dec 8 18:56:26) | Pilot [Dec 8 18:56:26, Dec 9 18:56:26) |
@@ -103,7 +103,10 @@ Stage correction (consolidated review comment 7570121321): every enqueue row is
 now evaluated as `pre_enqueue`, requiring independently verified source-head
 review/authorization/dependencies/holds and required PR CI, without group CI.
 Every merge row is evaluated as `queued_finality`, adding exact immutable group
-provenance and green protected group CI. CSV rows and coverage totals retain
+provenance, an attributable original-intent receipt and green protected group CI.
+The original PR-tested base and protected first parent are separate; an advanced
+parent needs explicit authority. The public-only records lack the original-intent
+receipt, which is now an additional explicit finality gap, not invented evidence. CSV rows and coverage totals retain
 these separate stages. Baseline remains 56 + 58 missing-provenance observations,
 pilot 23 + 23; no observed enqueue is rejected for a future group gate. Remaining
 source-head/common-gate provenance is still insufficient, so admissions stay zero.
@@ -113,10 +116,11 @@ none of the private inputs. Card #1784 is the owner-verified tracking pointer.
 
 Local verification of the corrected implementation:
 
-- 30 focused unittest cases, including 69 negative JSON events, one additional
+- 34 focused unittest cases, including 69 negative JSON events, one additional
   invalid-parent negative, pre-enqueue and queued-finality positives, 20 process
   crash points, run-ID reuse across event/head identities, durable run binding,
-  untrusted-denial classification and exact stage-specific window reproduction.
+  untrusted-denial classification, unequal CI/group bases with verified original
+  intent and explicit advance authority, and exact stage-specific window reproduction.
   Zero false fixture admissions.
 - `changes.py check`, Python compileall, hash verification and `git diff --check`.
 - Local broad suite cannot fully pass because `cargo` is absent (six unrelated

@@ -68,6 +68,16 @@ class ReplayTests(unittest.TestCase):
 
     def test_positive_owner_supplied_authorization_and_satisfied_dependency(self) -> None:
         good = self.positive
+        def permitted_origins(value):
+            if isinstance(value, dict):
+                if value.get('origin') == 'synthetic':
+                    value['origin'] = 'owner_supplied'
+                for child in value.values():
+                    permitted_origins(child)
+            elif isinstance(value, list):
+                for child in value:
+                    permitted_origins(child)
+        permitted_origins(good)
         good['authorization']['evidence']['origin'] = 'owner_supplied'
         good['review']['evidence']['origin'] = 'public'
         good['state_evidence']['origin'] = 'public'

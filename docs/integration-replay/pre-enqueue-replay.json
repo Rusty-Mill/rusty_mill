@@ -13,6 +13,7 @@
             "scope": {
               "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
               "group": "",
+              "group_base": "",
               "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
               "parents": [],
               "pr": 1,
@@ -37,6 +38,7 @@
               "scope": {
                 "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "group": "",
+                "group_base": "",
                 "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "parents": [],
                 "pr": 1,
@@ -60,12 +62,14 @@
         "identity": {
           "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "group": "",
+          "group_base": "",
           "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
           "parents": [],
           "pr": 1,
           "repo": "Rusty-Mill/rusty_mill",
           "stage": "pre_enqueue"
         },
+        "intent_link": null,
         "open": true,
         "review": {
           "actor": "reviewer",
@@ -77,6 +81,7 @@
             "scope": {
               "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
               "group": "",
+              "group_base": "",
               "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
               "parents": [],
               "pr": 1,
@@ -94,6 +99,7 @@
           "scope": {
             "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "group": "",
+            "group_base": "",
             "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "parents": [],
             "pr": 1,
@@ -119,5 +125,5 @@
     ],
     "synthetic": true
   },
-  "version": 2
+  "version": 3
 }

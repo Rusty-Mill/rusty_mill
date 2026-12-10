@@ -13,6 +13,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "",
+              "group_base": "",
               "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
               "parents": [],
               "pr": 2255,
@@ -37,6 +38,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "",
+                "group_base": "",
                 "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
                 "parents": [],
                 "pr": 2255,
@@ -60,12 +62,14 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "",
+          "group_base": "",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [],
           "pr": 2255,
           "repo": "Rusty-Mill/rusty_mill",
           "stage": "pre_enqueue"
         },
+        "intent_link": null,
         "open": true,
         "review": {
           "actor": "reviewer",
@@ -77,6 +81,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "",
+              "group_base": "",
               "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
               "parents": [],
               "pr": 2255,
@@ -94,6 +99,7 @@
           "scope": {
             "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "group": "",
+            "group_base": "",
             "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
             "parents": [],
             "pr": 2255,
@@ -111,6 +117,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "",
+          "group_base": "",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [],
           "pr": 2255,
@@ -135,6 +142,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
               "parents": [
                 "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -162,6 +170,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
                 "parents": [
                   "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -192,6 +201,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
                 "parents": [
                   "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -218,6 +228,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -226,6 +237,160 @@
           "pr": 2255,
           "repo": "Rusty-Mill/rusty_mill",
           "stage": "queued_finality"
+        },
+        "intent_link": {
+          "base_advance": {
+            "actor": "owner",
+            "approved": true,
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "queued_finality"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "decided_at": 200,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 200,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "source": "fixture:independent-owner-decision"
+          },
+          "intent": {
+            "author": "builder",
+            "authorization": {
+              "actor": "owner",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "group": "",
+                  "group_base": "",
+                  "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                  "parents": [],
+                  "pr": 2255,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "blockers": [],
+            "checks": [
+              {
+                "app": "github-actions",
+                "attempt": 1,
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "conclusion": "success",
+                "event": "pull_request",
+                "evidence": {
+                  "expires_at": 201,
+                  "observed_at": 100,
+                  "origin": "synthetic",
+                  "scope": {
+                    "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                    "group": "",
+                    "group_base": "",
+                    "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                    "parents": [],
+                    "pr": 2255,
+                    "repo": "Rusty-Mill/rusty_mill",
+                    "stage": "pre_enqueue"
+                  },
+                  "source": "fixture:independent-owner-decision"
+                },
+                "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                "name": "required-gate",
+                "repo": "Rusty-Mill/rusty_mill",
+                "run_id": 1,
+                "workflow": ".github/workflows/ci.yml"
+              }
+            ],
+            "conflicted": false,
+            "controller": "controller",
+            "dependencies": [],
+            "draft": false,
+            "holds": [],
+            "identity": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "",
+              "group_base": "",
+              "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+              "parents": [],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "pre_enqueue"
+            },
+            "intent_link": null,
+            "open": true,
+            "review": {
+              "actor": "reviewer",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "group": "",
+                  "group_base": "",
+                  "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                  "parents": [],
+                  "pr": 2255,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "revision": 1,
+            "state_evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "",
+                "group_base": "",
+                "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
+                "parents": [],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "pre_enqueue"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "key": "6762706ac3970550faf7ce168dcb847fc2b8fce8bd8ee1ab6402bbe698d62fa1"
         },
         "open": true,
         "review": {
@@ -238,6 +403,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
               "parents": [
                 "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -258,6 +424,7 @@
           "scope": {
             "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+            "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
             "parents": [
               "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -278,6 +445,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -305,6 +473,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "",
+              "group_base": "",
               "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
               "parents": [],
               "pr": 2255,
@@ -329,6 +498,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "",
+                "group_base": "",
                 "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
                 "parents": [],
                 "pr": 2255,
@@ -352,12 +522,14 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "",
+          "group_base": "",
           "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
           "parents": [],
           "pr": 2255,
           "repo": "Rusty-Mill/rusty_mill",
           "stage": "pre_enqueue"
         },
+        "intent_link": null,
         "open": true,
         "review": {
           "actor": "reviewer",
@@ -369,6 +541,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "",
+              "group_base": "",
               "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
               "parents": [],
               "pr": 2255,
@@ -386,6 +559,7 @@
           "scope": {
             "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "group": "",
+            "group_base": "",
             "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
             "parents": [],
             "pr": 2255,
@@ -403,6 +577,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "",
+          "group_base": "",
           "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
           "parents": [],
           "pr": 2255,
@@ -427,6 +602,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
               "parents": [
                 "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -454,6 +630,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
                 "parents": [
                   "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -484,6 +661,7 @@
               "scope": {
                 "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
                 "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
                 "parents": [
                   "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -510,6 +688,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -518,6 +697,160 @@
           "pr": 2255,
           "repo": "Rusty-Mill/rusty_mill",
           "stage": "queued_finality"
+        },
+        "intent_link": {
+          "base_advance": {
+            "actor": "owner",
+            "approved": true,
+            "evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+                "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                "parents": [
+                  "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "fadc9b6906bac2252f49521e61b857cd6951d94f"
+                ],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "queued_finality"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "decided_at": 200,
+          "evidence": {
+            "expires_at": 201,
+            "observed_at": 200,
+            "origin": "synthetic",
+            "scope": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+              "parents": [
+                "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "fadc9b6906bac2252f49521e61b857cd6951d94f"
+              ],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "source": "fixture:independent-owner-decision"
+          },
+          "intent": {
+            "author": "builder",
+            "authorization": {
+              "actor": "owner",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "group": "",
+                  "group_base": "",
+                  "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                  "parents": [],
+                  "pr": 2255,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "blockers": [],
+            "checks": [
+              {
+                "app": "github-actions",
+                "attempt": 1,
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "conclusion": "success",
+                "event": "pull_request",
+                "evidence": {
+                  "expires_at": 201,
+                  "observed_at": 100,
+                  "origin": "synthetic",
+                  "scope": {
+                    "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                    "group": "",
+                    "group_base": "",
+                    "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                    "parents": [],
+                    "pr": 2255,
+                    "repo": "Rusty-Mill/rusty_mill",
+                    "stage": "pre_enqueue"
+                  },
+                  "source": "fixture:independent-owner-decision"
+                },
+                "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                "name": "required-gate",
+                "repo": "Rusty-Mill/rusty_mill",
+                "run_id": 3,
+                "workflow": ".github/workflows/ci.yml"
+              }
+            ],
+            "conflicted": false,
+            "controller": "controller",
+            "dependencies": [],
+            "draft": false,
+            "holds": [],
+            "identity": {
+              "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+              "group": "",
+              "group_base": "",
+              "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+              "parents": [],
+              "pr": 2255,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "pre_enqueue"
+            },
+            "intent_link": null,
+            "open": true,
+            "review": {
+              "actor": "reviewer",
+              "approved": true,
+              "evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                  "group": "",
+                  "group_base": "",
+                  "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                  "parents": [],
+                  "pr": 2255,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "revision": 3,
+            "state_evidence": {
+              "expires_at": 201,
+              "observed_at": 100,
+              "origin": "synthetic",
+              "scope": {
+                "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
+                "group": "",
+                "group_base": "",
+                "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
+                "parents": [],
+                "pr": 2255,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "pre_enqueue"
+              },
+              "source": "fixture:independent-owner-decision"
+            }
+          },
+          "key": "1a42d7a314d818221e3fb383ad5af7314042286c0d8144f773710a177b3c229e"
         },
         "open": true,
         "review": {
@@ -530,6 +863,7 @@
             "scope": {
               "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+              "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
               "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
               "parents": [
                 "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -550,6 +884,7 @@
           "scope": {
             "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+            "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
             "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
             "parents": [
               "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -570,6 +905,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -589,6 +925,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "82c8b57e17aaf8054849e6d70cf7ae8ce22d918c",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "9cdd67693dcbe3d583c1fc4d6127e5dae829bf7f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -608,6 +945,7 @@
         "identity": {
           "base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "group": "d99efe00515960a5cbf914ffb517e94661187b4d",
+          "group_base": "87075bd00c32d83cf101fbfbfa0605e0114fb201",
           "head": "fadc9b6906bac2252f49521e61b857cd6951d94f",
           "parents": [
             "87075bd00c32d83cf101fbfbfa0605e0114fb201",
@@ -635,5 +973,5 @@
     ],
     "synthetic": true
   },
-  "version": 2
+  "version": 3
 }

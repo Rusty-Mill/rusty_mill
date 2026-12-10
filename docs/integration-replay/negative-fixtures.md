@@ -88,3 +88,11 @@ Additional stage and review regressions:
 - Untrusted issuer, public authorization origin, unknown review origin and revoked trusted evidence are classified with shared authority predicates.
 - The collision fixture uses two pre-enqueue intents and two group incarnations, lost acknowledgements, stale prior failure/removal, and reconciliation. Ten events create 20 crash/restart boundaries.
 - Other tests retain current holds, changed dependencies, duplicates/out-of-order revisions, exact event joins, fractional time validation and unmatched/early receipts.
+
+Unequal-base regressions (`test_integration_replay_bases.py`) enumerate missing
+link, mismatched key, inferred link origin, original owner hold, original revoked
+authorization, rewritten original base, missing/false/untrusted/public/expired
+base-advance permission, current hold, PR CI relabeled to the group parent and
+group CI relabeled to the original tested base. The positive exercises a verified
+original receipt and explicit synthetic advance authority, including duplicate
+replay and restart. These are fixtures, not historical owner permissions.

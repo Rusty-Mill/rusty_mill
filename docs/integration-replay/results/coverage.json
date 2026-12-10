@@ -36,7 +36,7 @@
     "historical required-check and immutable group provenance for all admissions",
     "search/API retention or deleted records outside accessible evidence"
   ],
-  "version": 2,
+  "version": 3,
   "windows": [
     {
       "admission_observations_by_stage": {
