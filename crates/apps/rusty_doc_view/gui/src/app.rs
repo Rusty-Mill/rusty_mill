@@ -1,0 +1,137 @@
+//! Tauri wiring: windows and commands over [`Service`]. No rules live here.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use doc_view_app::{ArtifactId, DocRef};
+use serde::Serialize;
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+use crate::config::load_policy;
+use crate::opener::SystemOpener;
+use crate::service::Service;
+use crate::store::JsonStore;
+
+type Svc = Service<JsonStore, SystemOpener>;
+
+/// What the library window shows per doc: ids and titles only.
+#[derive(Serialize)]
+struct EntryView {
+    id: String,
+    title: String,
+    pinned: bool,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn doc_from(id: &str) -> Result<DocRef, String> {
+    ArtifactId::try_from(id.to_owned())
+        .map(DocRef::Live)
+        .map_err(|e| e.to_string())
+}
+
+fn doc_id(doc: &DocRef) -> &str {
+    match doc {
+        DocRef::Live(id) => id.as_str(),
+    }
+}
+
+#[tauri::command]
+fn library_list(svc: State<'_, Svc>) -> Vec<EntryView> {
+    svc.library()
+        .entries()
+        .iter()
+        .map(|e| EntryView {
+            id: doc_id(&e.doc).to_owned(),
+            title: e.title.clone(),
+            pinned: e.pinned,
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn open_link(app: AppHandle, svc: State<'_, Svc>, input: String) -> Result<(), String> {
+    let doc = svc.open(&input, now()).map_err(|e| e.to_string())?;
+    open_doc_window(&app, &doc)
+}
+
+#[tauri::command]
+fn open_doc(app: AppHandle, svc: State<'_, Svc>, id: String) -> Result<(), String> {
+    let doc = doc_from(&id)?;
+    svc.open(doc.url().map_err(|e| e.to_string())?.as_str(), now())
+        .map_err(|e| e.to_string())?;
+    open_doc_window(&app, &doc)
+}
+
+#[tauri::command]
+fn pin(svc: State<'_, Svc>, id: String, pinned: bool) -> Result<(), String> {
+    svc.pin(&doc_from(&id)?, pinned).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove(svc: State<'_, Svc>, id: String) -> Result<(), String> {
+    svc.remove(&doc_from(&id)?).map_err(|e| e.to_string())
+}
+
+/// One window per doc, labelled `doc-<id>` (not in any capability, so the page
+/// can call nothing). A second open of the same doc focuses its window.
+fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
+    let label = format!("doc-{}", doc_id(doc));
+    if let Some(w) = app.get_webview_window(&label) {
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    let url = doc.url().map_err(|e| e.to_string())?;
+    let (nav_app, win_app, title_app) = (app.clone(), app.clone(), app.clone());
+    let title_doc = doc.clone();
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+        .title("Claude Doc")
+        .inner_size(1100.0, 800.0)
+        .on_navigation(move |u| nav_app.state::<Svc>().navigate(u))
+        // The page opens links as new windows; route them through the same
+        // policy and never create the window (spike #1591: they were swallowed).
+        .on_new_window(move |u, _| {
+            win_app.state::<Svc>().navigate(&u);
+            NewWindowResponse::Deny
+        })
+        .on_document_title_changed(move |w, title| {
+            if let Err(e) = w.set_title(&title) {
+                eprintln!("doc-view-gui: set title: {e}");
+            }
+            if let Err(e) = title_app.state::<Svc>().retitle(&title_doc, &title, now()) {
+                eprintln!("doc-view-gui: save title: {e}");
+            }
+        })
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            library_list,
+            open_link,
+            open_doc,
+            pin,
+            remove
+        ])
+        .setup(|app| {
+            let policy = load_policy(&app.path().app_config_dir()?.join("config.json"))?;
+            let store = JsonStore::new(app.path().app_data_dir()?.join("library.json"));
+            app.manage(Service::new(store, SystemOpener, policy)?);
+            // Created after the state exists, so no command can run before it.
+            WebviewWindowBuilder::new(app, "library", WebviewUrl::App("index.html".into()))
+                .title("Claude Docs")
+                .inner_size(560.0, 640.0)
+                .min_inner_size(420.0, 360.0)
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())?;
+    Ok(())
+}
