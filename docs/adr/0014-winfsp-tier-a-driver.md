@@ -1,6 +1,6 @@
 # ADR-0014: WinFsp is a Tier A runtime driver for `rusty_fuse` on Windows
 
-Status: Proposed (draft for owner and DottiusMaximus review; no WinFsp code lands until Accepted)
+Status: Accepted (owner, 2026-12-10; WinFsp code may land once this ADR is merged)
 Date: 2026-12-10
 
 Paperwork required by rusty_fuse D25 and Q15, Mill Board #1590. Decisions D24/D25 are cited, not restated; their text is in remind-me and `docs/projects/rusty_fuse/handoff/DECISIONS.md`.
@@ -9,7 +9,7 @@ Paperwork required by rusty_fuse D25 and Q15, Mill Board #1590. Decisions D24/D2
 
 `rusty_fuse` serves one backend on three OSes. On Windows the first adapter is WinFsp (D24), on the default build (D25). WinFsp is a third-party kernel driver plus user-mode DLL. ADR-0002 defines "external" as a crates.io or git dependency, and `rusty_fuse_winfsp` will have none: it binds `winfsp-x64.dll` at run time through `rusty_win32::dynlib` (design.md § Reuse) and declares the FSP C structs itself. The driver is nonetheless an external, third-party, kernel-mode dependency of the shipped product, which is the case Tier A exists for. This ADR classifies it explicitly so it is not an unreviewed exception to "no third-party kernel code" (D7, still true on Linux and macOS).
 
-## Decision (proposed)
+## Decision
 
 Record WinFsp as a **Tier A** integration under ADR-0002 with these terms.
 
@@ -29,7 +29,7 @@ WinFsp is GPLv3 with a FLOSS exception. The exception permits linking the WinFsp
 
 1. is under a licence meeting the Free Software Definition or the Open Source Definition. The workspace licence is `MIT OR Apache-2.0` (root `Cargo.toml`), which meets both. **Fit.**
 2. shows the notice "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos" and a link to the WinFsp repository in its UI and user-facing docs. **Obligation:** the adapter's README, the `rusty_fuse_mount` docs and any mount CLI `--version`/`about` output carry it. A test asserts the string is present.
-3. is not linked or distributed with proprietary software. **Open risk:** any proprietary product that links or ships `rusty_fuse_winfsp` is outside the exception and needs WinFsp's commercial licence (vendor contact is in `License.txt`; price is the vendor's to quote). The owner must say whether any shipping profile that includes the mount is, or will be, proprietary. Until answered, `rusty_fuse_winfsp` is excluded from any such profile.
+3. is not linked or distributed with proprietary software. **Owner answer (2026-12-10): nothing that ships the mount is or will be proprietary, so this holds.** If that changes, a proprietary product that links or ships `rusty_fuse_winfsp` needs WinFsp's commercial licence (vendor contact in `License.txt`) and this ADR must be revisited first.
 
 Static linking and modified DLLs are not covered by the exception; this design does neither.
 
@@ -39,8 +39,8 @@ Nothing in this repo can establish approvability. It needs the approving authori
 
 ### Conditions before code lands
 
-- [ ] Owner Accepts this ADR (or amends it).
-- [ ] Owner answers the proprietary-shipping question above.
+- [x] Owner Accepts this ADR (2026-12-10).
+- [x] Owner answers the proprietary-shipping question above (2026-12-10).
 - [ ] `preflight.ps1` run on Nano's Windows machine; report attached to #1590.
 - [ ] `deny.toml` / `check_workspace_deps.py` unchanged: the adapter adds no crate, so no allowlist entry is needed.
 - [ ] First adapter PR is gated by a Cargo feature `winfsp` (default on for `cfg(windows)` per D25, off elsewhere), so non-Windows CI never builds it.
