@@ -381,13 +381,32 @@ class ShadowTests(unittest.TestCase):
         reversed_parents=copy.deepcopy(original['snapshot'])
         reversed_parents['identity']['parents'].reverse()
         self.assertNotEqual(shadow.material_snapshot(core.snapshot(reversed_parents),policy,200)['identity']['parents'],parents)
+        # Material facts remain distinct even while every gate stays green.
+        satisfied=copy.deepcopy(row);satisfied['id']='changed-satisfied-prerequisite'
+        satisfied['snapshot']['revision']=row['snapshot']['revision']+1
+        satisfied['snapshot']['dependencies'][0].update(required_head='e'*40,merged_head='e'*40)
+        changed=self.run_cli([satisfied],labels=self.authored_label(satisfied,200,True,context))
+        self.assertTrue(changed['current'][0]['would_finalize'])
+        self.assertEqual(changed['cumulative_labeled_cases'],2)
+        self.assertNotEqual(changed['current'][0]['case_key'],first['current'][0]['case_key'])
+        green=copy.deepcopy(satisfied);green['id']='changed-successful-check'
+        green['snapshot']['revision']=satisfied['snapshot']['revision']+1
+        changed_context=copy.deepcopy(context)
+        for check in green['snapshot']['checks']:
+            if check['event']=='merge_group':
+                old_run=str(check['run_id']);check['run_id']+=10000000
+                changed_context['run_bindings'][str(check['run_id'])]=changed_context['run_bindings'].pop(old_run)
+        changed_ci=self.run_cli([green],labels=self.authored_label(green,200,True,changed_context))
+        self.assertTrue(changed_ci['current'][0]['would_finalize'])
+        self.assertEqual(changed_ci['cumulative_labeled_cases'],3)
+        self.assertNotEqual(changed_ci['current'][0]['case_key'],changed['current'][0]['case_key'])
         # A changed prerequisite creates a genuinely distinct, blocked case.
         bad_dependency=copy.deepcopy(row);bad_dependency['id']='changed-prerequisite'
-        bad_dependency['snapshot']['revision']=row['snapshot']['revision']+1
+        bad_dependency['snapshot']['revision']=green['snapshot']['revision']+1
         bad_dependency['snapshot']['dependencies'][0]['merged_head']='e'*40
         blocked=self.run_cli([bad_dependency],labels=self.authored_label(bad_dependency,200,False,context))
         self.assertFalse(blocked['current'][0]['would_admit'])
-        self.assertEqual(blocked['cumulative_labeled_cases'],2)
+        self.assertEqual(blocked['cumulative_labeled_cases'],4)
         self.assertNotEqual(blocked['current'][0]['case_key'],first['current'][0]['case_key'])
         # Restore satisfied dependencies but change a required group check result.
         bad_check=copy.deepcopy(row);bad_check['id']='changed-check';bad_check['snapshot']['revision']=bad_dependency['snapshot']['revision']+1
@@ -395,7 +414,7 @@ class ShadowTests(unittest.TestCase):
             if check['event']=='merge_group': check['conclusion']='failure'
         failed=self.run_cli([bad_check],labels=self.authored_label(bad_check,200,False,context))
         self.assertFalse(failed['current'][0]['would_admit'])
-        self.assertEqual(failed['cumulative_labeled_cases'],3)
+        self.assertEqual(failed['cumulative_labeled_cases'],5)
         self.assertNotEqual(failed['current'][0]['case_key'],blocked['current'][0]['case_key'])
         self.assertEqual(failed['cumulative_differences'],[])
         self.assertEqual(failed['cumulative_false_admissions'],0)

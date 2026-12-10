@@ -109,7 +109,8 @@ simulated six-day time advance, clock rollback, immutable rows/labels, foreign D
 refusal and fixture reproduction/Phase 1 checksum preservation. Review regressions
 cover old-revision contradictions first seen before or after the latest revision,
 30 repeated CLI polls across restart, reordered finality checks and two satisfied
-dependencies counting one case across restart, changed prerequisite/check controls,
+dependencies counting one case across restart, changed prerequisite/check controls
+(including changes that keep every gate green),
 hold/blocker reordering, effective expiry/hold case changes, stale
 labels after CI/quarantine changes, and unrelated CI not changing label context.
 An isolated audit test deliberately pairs the positive control with a blocked
