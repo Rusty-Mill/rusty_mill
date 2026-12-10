@@ -1634,6 +1634,32 @@ mod tests {
     }
 
     #[test]
+    fn a_tracked_file_that_gitignore_matches_is_not_reported_deleted() {
+        let root = std::env::temp_dir().join(format!("orch-s2-ign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        sh(
+            &root,
+            "git init -q repo && cd repo && echo 'target/' > .gitignore && mkdir target && \
+             echo kept > target/t && echo a > a && git add .gitignore a && git add -f target/t && \
+             git -c user.name=t -c user.email=t@t commit -qm a",
+        );
+        let base = rev_parse(&root.join("repo"), "HEAD").expect("base");
+        let ws = Workspace::at(&root.join("lel/p")).expect("workspace");
+        workspace::ensure_commit(&ws, &root.join("repo"), &base).expect("base mirror");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        assert_eq!(candidate_diff(&sp.seal, &sp.wt, &base).expect("diff"), "");
+        sh(&sp.wt, "echo more >> a");
+        let diff = candidate_diff(&sp.seal, &sp.wt, &base).expect("diff");
+        assert!(
+            diff.contains("+more") && !diff.contains("target/t"),
+            "{diff}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn two_sessions_on_one_base_keep_separate_diffs() {
         let (root, ws, base) = workspace_over_repo("two");
         let (one, two) = (
