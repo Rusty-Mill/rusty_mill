@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::process::Command as StdCommand;
 
-use orch_bbp::workspace::Workspace;
+use orch_bbp::workspace::{SessionPaths, Workspace};
 
 use super::live::{git, git_out};
 
@@ -62,6 +62,37 @@ pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), St
     git(&base, &["cat-file", "-e", &has])
         .map(drop)
         .map_err(|e| format!("fetched {commit} but the base still lacks it: {e}"))
+}
+
+/// Make session `sp`'s clone and its sealed git dir from the base (§3). Both
+/// borrow base objects through alternates, so no object is copied. The agent
+/// owns `wt/.git`; `seal.git` is orch's and outside every jail root.
+///
+/// # Errors
+///
+/// When a directory or a git step fails.
+pub fn clone_session(ws: &Workspace, sp: &SessionPaths, commit: &str) -> Result<(), String> {
+    Workspace::check_commit(commit).map_err(|e| e.to_string())?;
+    let base = ws.base_objects();
+    for (what, path) in [("session", &sp.wt), ("seal", &sp.seal)] {
+        if path.exists() {
+            return Err(format!("{what} path {} already exists", path.display()));
+        }
+    }
+    fs::create_dir_all(&sp.dir).map_err(|e| format!("{}: {e}", sp.dir.display()))?;
+    clone_shared(&base, &sp.wt, false)?;
+    git(&sp.wt, &["checkout", "--detach", commit])?;
+    clone_shared(&base, &sp.seal, true)
+}
+
+fn clone_shared(base: &Path, to: &Path, bare: bool) -> Result<(), String> {
+    let mut cmd = StdCommand::new("git");
+    cmd.args(["clone", "--shared", "--no-checkout"]);
+    if bare {
+        cmd.arg("--bare");
+    }
+    cmd.arg("--").arg(base).arg(to);
+    git_out(cmd, &["clone", "--shared"]).map(drop)
 }
 
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then

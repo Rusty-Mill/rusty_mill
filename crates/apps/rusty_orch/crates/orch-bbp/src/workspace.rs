@@ -14,7 +14,7 @@
 //! ```
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Names already under the workspace root that no project may take.
 const RESERVED: [&str; 4] = ["bbp", "work", "orch-state", "slots"];
@@ -109,6 +109,25 @@ impl Workspace {
         }
         Ok(Self {
             dir: root.join(project),
+        })
+    }
+
+    /// The workspace at `dir`, an absolute path with no `..` part: what
+    /// `--workspace` names (`<root>/<project>`).
+    ///
+    /// # Errors
+    ///
+    /// When `dir` is relative or has a `..` part.
+    pub fn at(dir: &Path) -> Result<Self, LayoutError> {
+        let up = dir.components().any(|c| matches!(c, Component::ParentDir));
+        if !dir.is_absolute() || up {
+            return Err(LayoutError::BadPart {
+                what: "workspace dir",
+                part: dir.display().to_string(),
+            });
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
         })
     }
 
@@ -231,6 +250,14 @@ mod tests {
             assert!(ws().layer("n", bad).is_err(), "digest {bad:?}");
         }
         assert!(ws().layer("a@b", "d").is_err());
+    }
+
+    #[test]
+    fn at_takes_only_an_absolute_path_without_dotdot() {
+        assert!(Workspace::at(Path::new("/srv/lel/p")).is_ok());
+        for bad in ["srv/lel/p", "/srv/../etc", ""] {
+            assert!(Workspace::at(Path::new(bad)).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

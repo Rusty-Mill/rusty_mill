@@ -32,6 +32,7 @@ use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::witness;
+use super::workspace;
 use super::{
     builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
     Options, AGENT, PROGRAM, SUBMIT,
@@ -39,6 +40,7 @@ use super::{
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
+use orch_bbp::workspace::Workspace;
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 /// How long the steps before the block opens may take (the launch fence's
@@ -249,6 +251,27 @@ impl<'a> Live<'a> {
             config: None,
             tmp: None,
         }
+    }
+
+    /// The session's clone and sealed git dir in the layered workspace at
+    /// `dir` (#1380 S2): the base is refreshed from `--repo` first. Returns
+    /// the extra read roots the clone needs: the base objects (its
+    /// alternates) and the toolchain when the host has one.
+    fn clone_from_workspace(&mut self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let ws = Workspace::at(dir).map_err(|e| e.to_string())?;
+        let claim = self.session.claim.0.to_string();
+        let sp = ws
+            .session(&claim, self.session.n)
+            .map_err(|e| e.to_string())?;
+        workspace::ensure_commit(&ws, &self.o.repo, &self.base)?;
+        workspace::clone_session(&ws, &sp, &self.base)?;
+        self.paths.git_dir = Some(sp.seal);
+        self.paths.worktree = sp.wt;
+        let toolchain = ws.toolchain();
+        Ok([ws.base_objects()]
+            .into_iter()
+            .chain(toolchain.exists().then_some(toolchain))
+            .collect())
     }
 
     /// Mint and write the session's token; the slot for `jail.json`. Logs
@@ -532,15 +555,21 @@ impl Ports for Live<'_> {
     fn prepare(&mut self, _: &Session) -> Result<(), String> {
         let p = &self.paths;
         std::fs::create_dir_all(&p.run).map_err(|e| format!("{}: {e}", p.run.display()))?;
-        if let Some(parent) = p.worktree.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
         refuse_gitlinks(&git(&self.o.repo, &["ls-tree", "-r", "-z", &self.base])?)?;
-        let repo = Repo::open(&self.o.repo)?;
-        let worktree = repo.add_detached(&p.worktree, &self.base)?;
-        // Read now, before the agent can rewrite `.git` in its worktree.
-        self.paths.git_dir = Some(admin_dir(&repo, &worktree)?);
-        self.paths.worktree = worktree;
+        let mut extra = self.o.read.clone();
+        if let Some(dir) = &self.o.workspace {
+            extra.extend(self.clone_from_workspace(dir)?);
+        } else {
+            if let Some(parent) = p.worktree.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            let repo = Repo::open(&self.o.repo)?;
+            let worktree = repo.add_detached(&p.worktree, &self.base)?;
+            // Read now, before the agent can rewrite `.git` in its worktree.
+            self.paths.git_dir = Some(admin_dir(&repo, &worktree)?);
+            self.paths.worktree = worktree;
+        }
         bbp(
             &self.o.bbp,
             &["cgroup-open", "--task", &self.o.task, "--cgroup"],
@@ -567,7 +596,7 @@ impl Ports for Live<'_> {
             worktree: &self.paths.worktree,
             config: &config,
             tmp: &tmp,
-            extra: &self.o.read,
+            extra: &extra,
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
             env: mux::exact_env(|k| std::env::var(k).ok())
@@ -1481,6 +1510,93 @@ mod tests {
         let diff = candidate_diff(&admin, &wt, &base).expect("diff");
         assert!(diff.contains("+b"), "{diff}");
         assert!(!marker.exists(), "the planted fsmonitor ran");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A repo with one commit and a workspace over it; returns the repo's
+    /// root dir, the workspace, and the base commit.
+    fn workspace_over_repo(tag: &str) -> (PathBuf, Workspace, String) {
+        let root = std::env::temp_dir().join(format!("orch-s2-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        sh(
+            &root,
+            "git init -q repo && cd repo && echo a > a && echo gone > gone && git add . && \
+             git -c user.name=t -c user.email=t@t commit -qm a",
+        );
+        let base = rev_parse(&root.join("repo"), "HEAD").expect("base");
+        let ws = Workspace::at(&root.join("lel/p")).expect("workspace");
+        workspace::ensure_commit(&ws, &root.join("repo"), &base).expect("base mirror");
+        (root, ws, base)
+    }
+
+    #[test]
+    fn a_session_clone_borrows_the_base_and_the_agent_can_commit_in_it() {
+        let (root, ws, base) = workspace_over_repo("clone");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        let alt = std::fs::read_to_string(sp.wt.join(".git/objects/info/alternates")).expect("alt");
+        assert_eq!(
+            alt.trim(),
+            ws.base_objects().join("objects").display().to_string()
+        );
+        assert_eq!(std::fs::read_to_string(sp.wt.join("a")).expect("a"), "a\n");
+        sh(
+            &sp.wt,
+            "echo b > b && git add b && git -c user.name=a -c user.email=a@a commit -qm b",
+        );
+        // Nothing the agent made reached the base.
+        let base_dir = ws.base_objects();
+        let in_base = git(&base_dir, &["rev-list", "--all", "--count"]).expect("count");
+        assert_eq!(in_base.trim(), "1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_diff_comes_from_the_sealed_dir_whatever_the_agent_commits() {
+        let (root, ws, base) = workspace_over_repo("seal");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        sh(
+            &sp.wt,
+            "echo new > n && rm gone && git add -A && \
+             git -c user.name=a -c user.email=a@a commit -qm c && echo more >> a",
+        );
+        let diff = candidate_diff(&sp.seal, &sp.wt, &base).expect("diff");
+        for want in ["+new", "-gone", "+more"] {
+            assert!(diff.contains(want), "{want}: {diff}");
+        }
+        assert!(!sp.wt.join(".git").starts_with(&sp.seal));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_sessions_on_one_base_keep_separate_diffs() {
+        let (root, ws, base) = workspace_over_repo("two");
+        let (one, two) = (
+            ws.session("7", 1).expect("one"),
+            ws.session("8", 1).expect("two"),
+        );
+        for sp in [&one, &two] {
+            workspace::clone_session(&ws, sp, &base).expect("clone");
+        }
+        sh(&one.wt, "echo one > x");
+        sh(&two.wt, "echo two > y");
+        let (d1, d2) = (
+            candidate_diff(&one.seal, &one.wt, &base).expect("d1"),
+            candidate_diff(&two.seal, &two.wt, &base).expect("d2"),
+        );
+        assert!(d1.contains("+one") && !d1.contains("+two"), "{d1}");
+        assert!(d2.contains("+two") && !d2.contains("+one"), "{d2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_session_path_that_exists_is_not_cloned_over() {
+        let (root, ws, base) = workspace_over_repo("twice");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        assert!(workspace::clone_session(&ws, &sp, &base).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
