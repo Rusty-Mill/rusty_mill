@@ -297,6 +297,16 @@ pub(crate) trait Renderer {
         false
     }
 
+    /// Run `source` (a user WGSL `post` function, `[window] shader`) over every
+    /// frame, or stop shading on `None`. `Err` says why it could not; the
+    /// renderer then draws unshaded. Only the GPU renderer shades.
+    fn set_shader(&mut self, source: Option<&str>) -> Result<(), String> {
+        match source {
+            None => Ok(()),
+            Some(_) => Err("shaders need the GPU renderer".to_owned()),
+        }
+    }
+
     /// Whether presenting already waits for the display refresh (vsync), so
     /// the window need not pace output repaints itself (see `pace`).
     fn waits_for_vsync(&self) -> bool {

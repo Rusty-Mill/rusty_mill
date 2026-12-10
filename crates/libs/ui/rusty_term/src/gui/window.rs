@@ -3643,6 +3643,7 @@ impl WindowState<'_> {
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
         self.apply_blur();
+        self.apply_shader();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -4417,6 +4418,33 @@ impl WindowState<'_> {
         }
     }
 
+    /// Load the `[window] shader` file into the renderer, or clear the shader
+    /// when none is set. A file that can't be read or compiled leaves the
+    /// window unshaded and says why in a notice.
+    fn apply_shader(&mut self) {
+        let path = self.config.shader.clone();
+        let result = path
+            .as_deref()
+            .map(read_shader)
+            .transpose()
+            .and_then(|src| match &mut self.renderer {
+                Some(r) => r.set_shader(src.as_deref()),
+                None => Ok(()),
+            });
+        let Err(why) = result else {
+            return;
+        };
+        // A failed compile already dropped the old shader; make sure none stays.
+        if let Some(r) = &mut self.renderer {
+            let _ = r.set_shader(None);
+        }
+        eprintln!("rusty_term: shader: {why}");
+        self.show_notice(Some(super::source::Notice {
+            title: "Shader not applied".to_owned(),
+            detail: why,
+        }));
+    }
+
     /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
     /// the windowing system can't (winit: macOS and KDE Wayland only).
     fn apply_blur(&self) {
@@ -4502,6 +4530,7 @@ impl WindowState<'_> {
                 self.renderer = Some(r);
             }
             self.apply_opacity();
+            self.apply_shader();
             let size = window.inner_size();
             self.apply_size(size.width, size.height);
             // A keymap zoom (Ctrl+=/Ctrl+-) returns without any other
@@ -5079,6 +5108,7 @@ impl WindowState<'_> {
         }
         self.apply_opacity();
         self.apply_blur();
+        self.apply_shader();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -9048,6 +9078,11 @@ fn load_forward_trust() -> std::collections::HashSet<String> {
         .unwrap_or_default()
         .into_iter()
         .collect()
+}
+
+/// The shader file at `path`, read whole; the error names the file.
+fn read_shader(path: &std::path::Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Remember forward `entry` on disk (see [`link_trust::add_forward`]).
