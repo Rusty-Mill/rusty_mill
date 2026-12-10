@@ -154,6 +154,7 @@ members = [
     "crates/foundation/rusty_rsa",
     "crates/libs/storage/rusty_sqlite",
     "crates/libs/storage/rusty_vmd",
+    "crates/libs/storage/rusty_vmd_files",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",

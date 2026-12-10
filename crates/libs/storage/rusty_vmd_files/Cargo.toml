@@ -1,0 +1,21 @@
+[package]
+name = "rusty_vmd_files"
+description = "Files-on-disk DocStore adapter for rusty_vmd: a directory of markdown files, symlink-safe, atomic writes, no history."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.98.1"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_atomic_file = { workspace = true }
+rusty_confined_fs = { workspace = true }
+rusty_vmd = { path = "../rusty_vmd" }
