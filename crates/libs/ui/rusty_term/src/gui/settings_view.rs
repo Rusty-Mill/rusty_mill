@@ -1,0 +1,871 @@
+//! Painting the settings page (C61 T5b, gui-design D121-D125) into one
+//! pixmap under the strip, with the boxes a click can hit. It draws what
+//! [`Settings`] holds and decides nothing: keys, edits and persistence stay
+//! in `settings.rs`. Sizes are logical px times the DPI scale; colours are
+//! the chrome's (D34).
+
+use super::chrome::Chrome;
+use super::font::{GlyphSource, Style};
+use super::paint::{Pixmap, Rect, mix};
+use super::settings::{Field, Settings, Widget};
+use super::text::{UiText, Weight};
+use super::widgets::{self, CONTROL_H, Look};
+
+const SIDEBAR_W: f32 = 200.0;
+const SIDEBAR_ITEM_H: f32 = 36.0;
+const TOP: f32 = 16.0;
+const CARD_X: f32 = 32.0;
+const CARD_W_MAX: f32 = 640.0;
+const TITLE_H: f32 = 40.0;
+pub(crate) const ROW_H: f32 = 64.0;
+const FOOT_H: f32 = 36.0;
+const WIDGET_W: f32 = 184.0;
+const SWATCH: f32 = 10.0;
+const TITLE_PX: f32 = 17.0;
+const LABEL_PX: f32 = 14.0;
+const SMALL_PX: f32 = 12.0;
+const RADIUS: f32 = 6.0;
+const BAR_W: f32 = 3.0;
+const DOT: f32 = 6.0;
+const SCROLLBAR_W: f32 = 4.0;
+
+/// What a point on the page lands on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Hit {
+    Category(usize),
+    Search,
+    /// A card, by list index.
+    Row(usize),
+    /// A card's value control: `back` on a stepper's left arrow.
+    Widget {
+        row: usize,
+        back: bool,
+    },
+}
+
+/// A painted page: its pixels and the boxes a click can hit.
+pub(crate) struct Painted {
+    pub pixmap: Pixmap,
+    categories: Vec<Rect>,
+    search: Rect,
+    rows: Vec<(Rect, usize)>,
+    widgets: Vec<(Rect, usize, f32)>,
+    /// How many cards fit under the title, for scrolling.
+    pub visible: usize,
+}
+
+impl Painted {
+    /// What is under `(x, y)`, in the page's own px.
+    pub(crate) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(i) = self.categories.iter().position(|r| r.contains(x, y)) {
+            return Some(Hit::Category(i));
+        }
+        if self.search.contains(x, y) {
+            return Some(Hit::Search);
+        }
+        if let Some(&(r, row, back_w)) = self.widgets.iter().find(|(r, ..)| r.contains(x, y)) {
+            return Some(Hit::Widget {
+                row,
+                back: x < r.x + back_w,
+            });
+        }
+        self.rows
+            .iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|&(_, i)| Hit::Row(i))
+    }
+}
+
+/// How many cards fit in a page `height` px tall at scale `s`.
+pub(crate) fn visible_rows(height: f32, s: f32) -> usize {
+    let room = height - (TOP + TITLE_H + FOOT_H) * s;
+    (room / (ROW_H * s)).floor().max(0.0) as usize
+}
+
+/// The key hints under the page and the save state at its right.
+fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
+    if st.editing.is_some() {
+        &[("Enter", "apply"), ("Esc", "keep old value")]
+    } else if st.is_setup() && st.on_last_step() {
+        &[
+            ("Enter", "finish"),
+            ("t", "test alert"),
+            ("Esc", "skip setup"),
+            ("Left/Right", "change"),
+        ]
+    } else if st.is_setup() {
+        &[
+            ("Enter", "next step"),
+            ("Esc", "skip setup"),
+            ("Left/Right", "change"),
+            ("Shift+Tab", "back"),
+        ]
+    } else if st.filter.is_some() {
+        &[
+            ("type", "to refine"),
+            ("Up/Down", "result"),
+            ("Esc", "back"),
+        ]
+    } else {
+        &[
+            ("Tab", "category"),
+            ("Up/Down", "row"),
+            ("Left/Right", "change"),
+            ("/", "search"),
+            ("Enter", "edit"),
+            ("Esc", "close & save"),
+        ]
+    }
+}
+
+/// The cursor shape `name` drawn in the stepper's text colour, left of the
+/// value, in the box's own height.
+fn cursor_preview(out: &mut Pixmap, name: &str, b: Rect, arrow: f32, (c, s): (&Chrome, f32)) {
+    let (w, h) = (9.0 * s, 14.0 * s);
+    let (x, y) = (b.x + arrow + 4.0 * s, b.y + (b.h - h) / 2.0);
+    let shape = match name {
+        "underline" => Rect {
+            x,
+            y: y + h - 2.0 * s,
+            w,
+            h: 2.0 * s,
+        },
+        "bar" => Rect {
+            x,
+            y,
+            w: 2.0 * s,
+            h,
+        },
+        _ => Rect { x, y, w, h },
+    };
+    out.fill(shape, 0.0, c.text);
+}
+
+/// `text` centred in `[x, x + room)`, cut with `…` to fit. A character the
+/// interface font lacks is drawn from `fallback` (the terminal's fonts), so
+/// a theme named outside the embedded coverage stays readable.
+fn value_text(
+    out: &mut Pixmap,
+    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
+    text: &str,
+    (px, x, room, base): (f32, f32, f32, f32),
+    color: u32,
+) {
+    let cell = fallback.cell_size().0 as f32;
+    // A fallback glyph takes its own width (at least one cell), so wide
+    // characters neither overlap their neighbours nor outrun the fit.
+    let advance = |font: &UiText, fallback: &mut dyn GlyphSource, c: char| {
+        if font.covers(c) {
+            return font.width(c.encode_utf8(&mut [0; 4]), Weight::Regular, px);
+        }
+        let g = fallback.glyph(c, Style::new(false, false));
+        cell.max((g.left + g.width as i32) as f32 + 1.0)
+    };
+    let ellipsis = advance(font, fallback, '\u{2026}');
+    let mut shown: Vec<char> = text.chars().collect();
+    let mut widths: Vec<f32> = shown.iter().map(|&c| advance(font, fallback, c)).collect();
+    if widths.iter().sum::<f32>() > room {
+        let mut used = ellipsis;
+        let keep = widths
+            .iter()
+            .take_while(|&&w| {
+                used += w;
+                used <= room
+            })
+            .count();
+        shown.truncate(keep);
+        widths.truncate(keep);
+        shown.push('\u{2026}');
+        widths.push(ellipsis);
+    }
+    let width: f32 = widths.iter().sum();
+    let mut pen = x + ((room - width) / 2.0).max(0.0);
+    let mut run = String::new();
+    let mut run_x = pen;
+    for (c, w) in shown.into_iter().zip(widths) {
+        if font.covers(c) {
+            if run.is_empty() {
+                run_x = pen;
+            }
+            run.push(c);
+            pen += w;
+            continue;
+        }
+        if !run.is_empty() {
+            out.text(font, &run, Weight::Regular, px, run_x, base, color);
+            run.clear();
+        }
+        let g = fallback.glyph(c, Style::new(false, false));
+        let at = (pen as i32 + g.left, base as i32 + g.top);
+        blit(
+            out,
+            &g.coverage,
+            (g.width, g.height),
+            at,
+            (x, x + room),
+            color,
+        );
+        pen += w;
+    }
+    if !run.is_empty() {
+        out.text(font, &run, Weight::Regular, px, run_x, base, color);
+    }
+}
+
+/// Blend an 8-bit coverage bitmap at `(x, y)`, clipped to `[min_x, max_x)`.
+fn blit(
+    out: &mut Pixmap,
+    coverage: &[u8],
+    (w, h): (usize, usize),
+    (x, y): (i32, i32),
+    (min_x, max_x): (f32, f32),
+    color: u32,
+) {
+    let (ow, oh) = (out.width, out.height);
+    let pixels = out.pixels_mut();
+    for gy in 0..h {
+        for gx in 0..w {
+            let (tx, ty) = (x + gx as i32, y + gy as i32);
+            if tx < 0
+                || ty < 0
+                || tx as usize >= ow
+                || ty as usize >= oh
+                || (tx as f32) < min_x
+                || tx as f32 >= max_x
+            {
+                continue;
+            }
+            let i = ty as usize * ow + tx as usize;
+            pixels[i] = mix(pixels[i], color, f32::from(coverage[gy * w + gx]) / 255.0);
+        }
+    }
+}
+
+/// Paints `st` into a `w` × `h` px page.
+pub(crate) fn paint(
+    st: &Settings,
+    (c, s): (&Chrome, f32),
+    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
+    (w, h): (usize, usize),
+) -> Painted {
+    let mut out = Pixmap::new(w, h, c.base);
+    let (wf, hf) = (w as f32, h as f32);
+    let setup = st.is_setup();
+    let filtering = st.filter.is_some();
+    let mut painted = Painted {
+        pixmap: Pixmap::new(1, 1, c.base),
+        categories: Vec::new(),
+        search: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        },
+        rows: Vec::new(),
+        widgets: Vec::new(),
+        visible: visible_rows(hf, s),
+    };
+    let foot_y = hf - FOOT_H * s;
+
+    // A narrow window shrinks the sidebar and the card margins so no
+    // control reaches over the sidebar.
+    let side = (SIDEBAR_W * s).min(wf * 0.3);
+    let margin = if wf < 600.0 * s { 16.0 * s } else { CARD_X * s };
+    // Sidebar: the active category on a raised band with the accent bar.
+    out.fill(
+        Rect {
+            x: side,
+            y: 0.0,
+            w: s,
+            h: foot_y,
+        },
+        0.0,
+        c.line,
+    );
+    for (i, (label, _)) in st.sections().iter().enumerate() {
+        let r = Rect {
+            x: 8.0 * s,
+            y: (TOP + i as f32 * SIDEBAR_ITEM_H) * s,
+            w: side - 16.0 * s,
+            h: SIDEBAR_ITEM_H * s,
+        };
+        let active = i == st.cat && !filtering;
+        if active {
+            out.fill(r, RADIUS * s, c.raised);
+            out.fill(
+                Rect {
+                    x: r.x,
+                    y: r.y + 8.0 * s,
+                    w: BAR_W * s,
+                    h: r.h - 16.0 * s,
+                },
+                BAR_W * s / 2.0,
+                c.accent,
+            );
+        }
+        let label = if setup {
+            format!("{}  {label}", i + 1)
+        } else {
+            (*label).to_string()
+        };
+        let color = if active { c.text } else { c.muted };
+        let weight = if active {
+            Weight::Medium
+        } else {
+            Weight::Regular
+        };
+        let base = r.y + r.h / 2.0 + font.centre_drop(LABEL_PX * s);
+        let lw = out.text(
+            font,
+            &label,
+            weight,
+            LABEL_PX * s,
+            r.x + 16.0 * s,
+            base,
+            color,
+        );
+        if st.section_modified(i) {
+            let d = DOT * s;
+            out.fill(
+                Rect {
+                    x: r.x + 16.0 * s + lw + 8.0 * s,
+                    y: r.y + (r.h - d) / 2.0,
+                    w: d,
+                    h: d,
+                },
+                d / 2.0,
+                c.accent,
+            );
+        }
+        painted.categories.push(r);
+    }
+
+    // Title row and the search affordance.
+    let cx = side + margin;
+    let cw = (wf - cx - margin).min(CARD_W_MAX * s).max(0.0);
+    let widget_w = (WIDGET_W * s).min(cw * 0.5);
+    let title = if filtering {
+        match st.len() {
+            0 => "No settings match".to_string(),
+            1 => "1 result".to_string(),
+            n => format!("{n} results"),
+        }
+    } else if setup {
+        format!(
+            "Set up rusty_term: step {} of {}",
+            st.cat + 1,
+            st.sections().len()
+        )
+    } else {
+        st.sections()[st.cat].0.to_string()
+    };
+    let title_base = (TOP + TITLE_H / 2.0) * s + font.centre_drop(TITLE_PX * s);
+    out.text(
+        font,
+        &title,
+        Weight::Medium,
+        TITLE_PX * s,
+        cx,
+        title_base,
+        c.text,
+    );
+    if !setup {
+        let sw = (160.0 * s).min(cw * 0.6);
+        let r = Rect {
+            x: cx + cw - sw,
+            y: (TOP + 6.0) * s,
+            w: sw,
+            h: CONTROL_H * s,
+        };
+        out.fill(r, RADIUS * s, c.sunk);
+        out.border(r, RADIUS * s, s, if filtering { c.accent } else { c.line });
+        let (text, color) = match &st.filter {
+            Some(q) => (format!("/{q}_"), c.text),
+            None => ("/ search".to_string(), c.muted),
+        };
+        let fit = font.fit(&text, Weight::Regular, SMALL_PX * s, r.w - 20.0 * s);
+        let base = r.y + r.h / 2.0 + font.centre_drop(SMALL_PX * s);
+        out.text(
+            font,
+            &fit,
+            Weight::Regular,
+            SMALL_PX * s,
+            r.x + 10.0 * s,
+            base,
+            color,
+        );
+        painted.search = r;
+    }
+    out.fill(
+        Rect {
+            x: cx,
+            y: (TOP + TITLE_H) * s - s,
+            w: cw,
+            h: s,
+        },
+        0.0,
+        c.line,
+    );
+
+    // Cards.
+    let list = st.rows();
+    let scroll = st.scroll.min(list.len().saturating_sub(1));
+    let top = (TOP + TITLE_H) * s + 4.0 * s;
+    for (vi, row) in list.iter().enumerate().skip(scroll).take(painted.visible) {
+        let y = top + (vi - scroll) as f32 * ROW_H * s;
+        let r = Rect {
+            x: cx - 8.0 * s,
+            y,
+            w: cw + 16.0 * s,
+            h: (ROW_H - 4.0) * s,
+        };
+        let selected = vi == st.sel;
+        let hovered = st.hover == Some(vi) && !row.disabled;
+        if selected || hovered {
+            out.fill(r, RADIUS * s, c.raised);
+        }
+        if selected {
+            out.fill(
+                Rect {
+                    x: r.x,
+                    y: r.y + 10.0 * s,
+                    w: BAR_W * s,
+                    h: r.h - 20.0 * s,
+                },
+                BAR_W * s / 2.0,
+                c.accent,
+            );
+        }
+        let label_color = if row.disabled { c.muted } else { c.text };
+        let base = y + 22.0 * s;
+        let lw = out.text(
+            font,
+            row.label,
+            Weight::Medium,
+            LABEL_PX * s,
+            cx,
+            base,
+            label_color,
+        );
+        let mut after = cx + lw;
+        if row.modified {
+            let d = DOT * s;
+            out.fill(
+                Rect {
+                    x: after + 8.0 * s,
+                    y: base - 10.0 * s,
+                    w: d,
+                    h: d,
+                },
+                d / 2.0,
+                c.accent,
+            );
+            after += 8.0 * s + d;
+        }
+        if let Some(cat) = row.category {
+            out.text(
+                font,
+                &format!("\u{B7} {cat}"),
+                Weight::Regular,
+                SMALL_PX * s,
+                after + 10.0 * s,
+                base,
+                c.muted,
+            );
+        }
+        let room = cw - widget_w - 16.0 * s;
+        let desc = font.fit(row.description, Weight::Regular, SMALL_PX * s, room);
+        out.text(
+            font,
+            &desc,
+            Weight::Regular,
+            SMALL_PX * s,
+            cx,
+            y + 42.0 * s,
+            c.muted,
+        );
+
+        // The value control, right-aligned.
+        let wr = Rect {
+            x: cx + cw - widget_w,
+            y: y + 6.0 * s,
+            w: widget_w,
+            h: CONTROL_H * s,
+        };
+        let look = Look {
+            hover: hovered || selected,
+            focus: false,
+            disabled: row.disabled,
+        };
+        let editing = selected && st.editing.is_some();
+        match &row.widget {
+            Widget::Toggle(on) => {
+                let t = widgets::switch(&mut out, wr, *on, look, (c, s));
+                painted.widgets.push((t, vi, 0.0));
+            }
+            Widget::Choice(v) | Widget::Number(v) => {
+                // The cursor row's value leads with a block glyph the
+                // interface font lacks: drawn as a shape instead.
+                let name = if row.field == Field::Cursor {
+                    v.split_once(' ').map_or(v.as_str(), |(_, n)| n)
+                } else {
+                    v.as_str()
+                };
+                let shown = match (&st.editing, editing) {
+                    (Some(buf), true) => format!("{buf}_"),
+                    _ => name.to_string(),
+                };
+                let (b, back) = widgets::stepper(&mut out, wr, look, (c, s));
+                if row.field == Field::Cursor {
+                    cursor_preview(&mut out, name, b, back, (c, s));
+                }
+                let room = b.w - 2.0 * back;
+                let base = b.y + b.h / 2.0 + font.centre_drop(LABEL_PX * s);
+                let color = if look.disabled { c.muted } else { c.text };
+                value_text(
+                    &mut out,
+                    (&mut *font, &mut *fallback),
+                    &shown,
+                    (LABEL_PX * s, b.x + back, room, base),
+                    color,
+                );
+                painted.widgets.push((b, vi, back));
+            }
+        }
+        if row.next_launch && !editing {
+            let tag = "next launch";
+            let tw = font.width(tag, Weight::Regular, SMALL_PX * s);
+            out.text(
+                font,
+                tag,
+                Weight::Regular,
+                SMALL_PX * s,
+                wr.x - tw - 12.0 * s,
+                base + 8.0 * s - s,
+                c.muted,
+            );
+        }
+        // The theme row previews its palette under the control.
+        if row.field == Field::Theme
+            && let Some(t) = st.theme_value()
+        {
+            let sw = SWATCH * s;
+            let x0 = wr.x + wr.w - 16.0 * (sw + 2.0 * s);
+            for (k, color) in t.palette16.iter().enumerate() {
+                let sq = Rect {
+                    x: x0 + k as f32 * (sw + 2.0 * s),
+                    y: wr.y + wr.h + 6.0 * s,
+                    w: sw,
+                    h: sw,
+                };
+                out.fill(sq, 2.0 * s, *color);
+            }
+        }
+        painted.rows.push((r, vi));
+    }
+
+    // Scrollbar when the list continues past the window.
+    let (n, vis) = (list.len(), painted.visible);
+    if n > vis && vis > 0 {
+        let track = Rect {
+            x: cx + cw + 20.0 * s,
+            y: top,
+            w: SCROLLBAR_W * s,
+            h: vis as f32 * ROW_H * s - 4.0 * s,
+        };
+        out.fill(track, SCROLLBAR_W * s / 2.0, c.line);
+        let thumb_h = (track.h * vis as f32 / n as f32).max(16.0 * s);
+        let denom = (n - vis).max(1) as f32;
+        let thumb_y = track.y + (track.h - thumb_h) * scroll as f32 / denom;
+        out.fill(
+            Rect {
+                y: thumb_y,
+                h: thumb_h,
+                ..track
+            },
+            SCROLLBAR_W * s / 2.0,
+            c.muted,
+        );
+    }
+
+    // Footer: key hints at the left, the save state at the right.
+    out.fill(
+        Rect {
+            x: 0.0,
+            y: foot_y,
+            w: wf,
+            h: s,
+        },
+        0.0,
+        c.line,
+    );
+    let fbase = foot_y + FOOT_H * s / 2.0 + font.centre_drop(SMALL_PX * s);
+    let status = if setup {
+        "saves when you finish"
+    } else if st.dirty() {
+        "modified - saves on close"
+    } else {
+        "saved"
+    };
+    let sw = font.width(status, Weight::Regular, SMALL_PX * s);
+    let limit = wf - sw - 48.0 * s;
+    let mut x = 16.0 * s;
+    for (key, verb) in hints(st) {
+        let kw = font.width(key, Weight::Medium, SMALL_PX * s);
+        let vw = font.width(verb, Weight::Regular, SMALL_PX * s);
+        if x + kw + vw + 20.0 * s > limit {
+            break; // drop trailing hints rather than clip mid-word
+        }
+        out.text(font, key, Weight::Medium, SMALL_PX * s, x, fbase, c.text);
+        out.text(
+            font,
+            verb,
+            Weight::Regular,
+            SMALL_PX * s,
+            x + kw + 6.0 * s,
+            fbase,
+            c.muted,
+        );
+        x += kw + vw + 24.0 * s;
+    }
+    let scolor = if st.dirty() && !setup {
+        c.text
+    } else {
+        c.muted
+    };
+    out.text(
+        font,
+        status,
+        Weight::Regular,
+        SMALL_PX * s,
+        wf - sw - 16.0 * s,
+        fbase,
+        scolor,
+    );
+
+    painted.pixmap = out;
+    painted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::core::Theme;
+    use crate::gui::font::Glyph;
+    use std::rc::Rc;
+
+    /// A fallback whose every glyph is a solid block, `.0` px wide, 10 high,
+    /// in 8 × 16 cells.
+    struct Solid(usize);
+
+    impl GlyphSource for Solid {
+        fn cell_size(&self) -> (usize, usize) {
+            (8, 16)
+        }
+        fn baseline(&self) -> i32 {
+            12
+        }
+        fn glyph(&mut self, _: char, _: Style) -> Rc<Glyph> {
+            Rc::new(Glyph {
+                width: self.0,
+                height: 10,
+                left: 1,
+                top: -10,
+                coverage: vec![255; self.0 * 10],
+                color: None,
+            })
+        }
+    }
+
+    fn settings() -> Settings {
+        Settings::new(&Config::default(), &Theme::default(), 18.0, &[], true)
+    }
+
+    /// The page at `logical` px wide and 600 high, scaled by `s`.
+    fn page_at(logical: usize, s: f32) -> Painted {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let size = ((logical as f32 * s) as usize, (600.0 * s) as usize);
+        paint(&settings(), (&c, s), (&mut font, &mut Solid(6)), size)
+    }
+
+    fn page() -> (Painted, f32) {
+        (page_at(900, 1.0), 1.0)
+    }
+
+    fn overlap(a: Rect, b: Rect) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    #[test]
+    fn visible_rows_follow_the_height_and_never_underflow() {
+        assert_eq!(visible_rows(600.0, 1.0), 7);
+        assert_eq!(visible_rows(10.0, 1.0), 0);
+        assert_eq!(visible_rows(1200.0, 2.0), 7, "scale cancels out");
+    }
+
+    #[test]
+    fn the_page_maps_sidebar_search_cards_and_dead_space() {
+        let (p, _) = page();
+        assert_eq!(p.hit(20.0, 30.0), Some(Hit::Category(0)));
+        assert_eq!(p.hit(20.0, 70.0), Some(Hit::Category(1)));
+        assert_eq!(p.hit(20.0, 300.0), None, "below the last category");
+        let s = p.search;
+        assert_eq!(p.hit(s.x + 5.0, s.y + 5.0), Some(Hit::Search));
+        let (r, i) = p.rows[1];
+        assert_eq!(p.hit(r.x + 5.0, r.y + 5.0), Some(Hit::Row(i)));
+    }
+
+    #[test]
+    fn a_stepper_hits_back_on_its_left_arrow_and_forward_elsewhere() {
+        let (p, _) = page();
+        let (r, row, back_w) = p.widgets[0];
+        assert_eq!(
+            p.hit(r.x + 2.0, r.y + 4.0),
+            Some(Hit::Widget { row, back: true })
+        );
+        assert_eq!(
+            p.hit(r.x + back_w + 10.0, r.y + 4.0),
+            Some(Hit::Widget { row, back: false })
+        );
+    }
+
+    #[test]
+    fn the_active_category_is_marked_with_the_accent() {
+        let c = Chrome::from_theme(&Theme::default());
+        let (p, _) = page();
+        let r = p.categories[0];
+        let at = (r.y as usize + 12) * 900 + r.x as usize + 1;
+        assert_eq!(p.pixmap.pixels()[at], c.accent);
+    }
+
+    #[test]
+    fn narrow_windows_keep_controls_off_the_sidebar_at_1x_and_2x() {
+        for s in [1.0, 2.0] {
+            for logical in [360, 420, 600, 900] {
+                let p = page_at(logical, s);
+                let controls: Vec<Rect> = std::iter::once(p.search)
+                    .chain(p.widgets.iter().map(|w| w.0))
+                    .collect();
+                for ctl in &controls {
+                    for cat in &p.categories {
+                        assert!(!overlap(*ctl, *cat), "{logical}@{s}: {ctl:?} over {cat:?}");
+                    }
+                    assert!(ctl.x >= 0.0 && ctl.x + ctl.w <= p.pixmap.width as f32);
+                }
+                // Search, the first stepper's back arrow and the next
+                // category each land on themselves.
+                let c = p.search;
+                assert_eq!(p.hit(c.x + c.w / 2.0, c.y + c.h / 2.0), Some(Hit::Search));
+                let (r, row, _) = p.widgets[0];
+                assert_eq!(
+                    p.hit(r.x + 2.0 * s, r.y + r.h / 2.0),
+                    Some(Hit::Widget { row, back: true }),
+                    "{logical}@{s}"
+                );
+                let cat = p.categories[1];
+                assert_eq!(
+                    p.hit(cat.x + cat.w / 2.0, cat.y + cat.h / 2.0),
+                    Some(Hit::Category(1))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_outside_the_font_is_drawn_from_the_fallback() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        assert!(font.covers('x') && !font.covers('\u{65e5}'));
+        let mut out = Pixmap::new(120, 30, c.base);
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid(6)),
+            "\u{65e5}",
+            (13.0, 10.0, 100.0, 20.0),
+            0xFF0000,
+        );
+        let hits = out.pixels().iter().filter(|&&p| p == 0xFF0000).count();
+        assert_eq!(hits, 60, "the fallback's 6 x 10 block is painted");
+    }
+
+    #[test]
+    fn long_values_are_cut_to_the_room() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut out = Pixmap::new(120, 30, c.base);
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid(6)),
+            &"w".repeat(40),
+            (13.0, 10.0, 50.0, 20.0),
+            0xFF0000,
+        );
+        let right = (0..30)
+            .flat_map(|y| (62..120).map(move |x| (x, y)))
+            .any(|(x, y)| out.pixels()[y * 120 + x] != c.base);
+        assert!(!right, "nothing past the room");
+    }
+
+    #[test]
+    fn the_cursor_row_draws_its_shape() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut out = Pixmap::new(100, 40, c.base);
+        let b = Rect {
+            x: 10.0,
+            y: 6.0,
+            w: 80.0,
+            h: 28.0,
+        };
+        cursor_preview(&mut out, "bar", b, 26.0, (&c, 1.0));
+        assert_eq!(out.pixels()[20 * 100 + 10 + 26 + 4], c.text);
+    }
+
+    #[test]
+    fn wide_fallback_glyphs_do_not_overlap_or_leave_the_value_area() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut out = Pixmap::new(200, 30, c.base);
+        // Three 16 px glyphs in 8 px cells, into a 40 px room.
+        value_text(
+            &mut out,
+            (&mut font, &mut Solid(16)),
+            "\u{65e5}\u{672c}\u{8a9e}",
+            (13.0, 20.0, 40.0, 20.0),
+            0xFF0000,
+        );
+        let painted: Vec<usize> = (0..200)
+            .filter(|&x| (0..30).any(|y| out.pixels()[y * 200 + x] == 0xFF0000))
+            .collect();
+        assert!(!painted.is_empty());
+        assert!(
+            painted.iter().all(|&x| (20..60).contains(&x)),
+            "{painted:?}"
+        );
+        // Whole glyphs plus the ellipsis fit, so fewer than three show.
+        let blocks = out.pixels().iter().filter(|&&p| p == 0xFF0000).count();
+        assert!(blocks <= 2 * 16 * 10, "{blocks} px: at most two glyphs fit");
+    }
+
+    #[test]
+    fn tiny_windows_keep_the_painted_arrows_and_hit_zones_aligned() {
+        for s in [1.0, 2.0] {
+            let p = page_at(160, s);
+            let (r, row, back_w) = p.widgets[0];
+            assert!(back_w <= r.w / 3.0 + 0.01, "back zone is a third at most");
+            let y = r.y + r.h / 2.0;
+            // The painted right arrow is the last `back_w` of the box.
+            assert_eq!(
+                p.hit(r.x + r.w - back_w / 2.0, y),
+                Some(Hit::Widget { row, back: false }),
+                "right arrow goes forward at {s}x"
+            );
+            assert_eq!(
+                p.hit(r.x + back_w / 2.0, y),
+                Some(Hit::Widget { row, back: true }),
+                "left arrow goes back at {s}x"
+            );
+        }
+    }
+}

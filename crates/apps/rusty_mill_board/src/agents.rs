@@ -5,7 +5,7 @@
 //! connector's writes then carry both, so every claim, comment and move names one agent that
 //! nobody else can pose as. The `#` is not a character an actor name or a step-1 label may
 //! hold, so no bearer-token holder can write under a registered id. Entries idle for [`IDLE_MS`] expire; a connector holds at most
-//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; the cap never reclaims a slot, and its 24-hour unused count is advisory (an agent that only reads looks idle); only the [`IDLE_MS`] expiry forgets an unused agent. The file is private (it holds the keys).
+//! [`MAX_PER_CONNECTOR`] live agents. Reads carry no agent key, so only writes count as use; at the cap a new registration takes the slot of the longest-unused agent if that one has had no write for [`RECLAIM_MS`] (an agent that only reads looks idle, so the window is a week); otherwise the 24-hour unused count is advisory and only the [`IDLE_MS`] expiry forgets an agent. A reclaimed agent's claims are left for the next revoke-stale preview to offer. The file is private (it holds the keys).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +17,8 @@ use crate::identities::new_token;
 
 /// Live agents one connector may hold.
 pub const MAX_PER_CONNECTOR: usize = 64;
+/// At the cap, an agent unused this long (7 days) gives up its slot to a new registration.
+pub const RECLAIM_MS: i64 = 7 * 24 * 3600 * 1000;
 /// An agent idle this long (30 days) is forgotten.
 pub const IDLE_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Longest nickname, in characters.
@@ -146,23 +148,46 @@ impl Registry {
         grant: Grant,
         now: i64,
     ) -> Result<(String, String), String> {
-        self.expire(now);
-        let live = self
-            .agents
-            .values()
-            .filter(|a| a.connector == connector)
-            .count();
-        if live >= MAX_PER_CONNECTOR {
-            let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
-            return Err(format!(
-                "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
-            ));
-        }
         let id = format!("{connector}#{}", &new_token()?[..6]);
         let key = new_token()?;
+        self.add(connector, grant, now, id.clone(), key.clone(), &write_file)?;
+        Ok((id, key))
+    }
+
+    /// Add agent `id` holding `key`, replacing the connector's longest-unused agent at the cap.
+    /// Changes nothing unless it succeeds (the file is written before memory changes).
+    fn add(
+        &mut self,
+        connector: &str,
+        grant: Grant,
+        now: i64,
+        id: String,
+        key: String,
+        write: &dyn Fn(&std::path::Path, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // Expiry is applied to the candidate too, so a failed registration changes nothing.
+        let mut next = self.agents.clone();
+        next.retain(|_, a| now - a.seen_ms <= IDLE_MS);
+        let live = next.values().filter(|a| a.connector == connector).count();
+        let victim = if live < MAX_PER_CONNECTOR {
+            None
+        } else {
+            match self.reclaimable(connector, now) {
+                Some(id) => Some(id),
+                None => {
+                    let idle = self.stale_of(connector, now, 24 * 3600 * 1000);
+                    return Err(format!(
+                        "{connector} already has {MAX_PER_CONNECTOR} registered agents ({idle} look unused over 24h; reads are not counted, so check before revoking): use Settings > Agents, revoke stale or revoke one"
+                    ));
+                }
+            }
+        };
+        if self.agents.contains_key(&id) {
+            return Err("agent id collided; try again".into());
+        }
         let agent = Agent {
             connector: connector.to_owned(),
-            key: key.clone(),
+            key,
             created_ms: now,
             seen_ms: now,
             grant,
@@ -170,11 +195,33 @@ impl Registry {
             saved_ms: now,
             loaded_ms: None,
         };
-        if self.agents.insert(id.clone(), agent).is_some() {
-            return Err("agent id collided; try again".into());
+        // Everything that can fail is done before memory changes: the candidate registry is
+        // written first and replaces the live one only if that write succeeds.
+        if let Some(old) = &victim {
+            next.remove(old);
         }
-        self.save()?;
-        Ok((id, key))
+        next.insert(id, agent);
+        let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        if let Some(path) = &self.path
+            && let Err(e) = write(path, &json)
+        {
+            // The write can fail after it replaced the file (a parent-directory sync error).
+            // The file is the judge. Anything but the candidate: memory keeps the old registry
+            // and the call fails. The candidate: it is visible but not known durable, so the
+            // same write is repeated. If that succeeds the registration stands; if not, memory
+            // follows the file (they must agree) but nothing is acknowledged, and the next
+            // revoke-stale run repeats the write.
+            if std::fs::read_to_string(path).ok().as_deref() != Some(json.as_str()) {
+                return Err(e);
+            }
+            if let Err(again) = write(path, &json) {
+                self.agents = next;
+                self.unsaved_revoke = true;
+                return Err(again);
+            }
+        }
+        self.agents = next;
+        Ok(())
     }
 
     /// The grant of `id` if it is a live agent of `connector` holding `key`; a hit counts as use.
@@ -333,8 +380,15 @@ impl Registry {
         self.agents.values().filter(mine).filter(idle).count()
     }
 
-    fn expire(&mut self, now: i64) {
-        self.agents.retain(|_, a| now - a.seen_ms <= IDLE_MS);
+    /// `connector`'s longest-unused agent, if it is unused for more than [`RECLAIM_MS`]: the
+    /// one a registration at the cap may replace.
+    fn reclaimable(&self, connector: &str, now: i64) -> Option<String> {
+        self.agents
+            .iter()
+            .filter(|(_, a)| a.connector == connector)
+            .min_by_key(|(_, a)| a.last_use_upper_bound())
+            .filter(|(_, a)| now - a.last_use_upper_bound() > RECLAIM_MS)
+            .map(|(id, _)| id.clone())
     }
 
     fn save(&self) -> Result<(), String> {
@@ -342,9 +396,13 @@ impl Registry {
             return Ok(());
         };
         let json = serde_json::to_string_pretty(&self.agents).map_err(|e| e.to_string())?;
-        rusty_atomic_file::write_private(path, json.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        write_file(path, &json)
     }
+}
+
+fn write_file(path: &std::path::Path, json: &str) -> Result<(), String> {
+    rusty_atomic_file::write_private(path, json.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -388,6 +446,201 @@ mod tests {
         assert!(e.contains("31 look unused over 24h"), "{e}");
         assert!(e.contains("revoke stale"), "{e}");
         assert_eq!(r.list().len(), MAX_PER_CONNECTOR, "nothing was revoked");
+    }
+
+    #[test]
+    fn a_full_connector_reclaims_only_an_agent_unused_over_a_week() {
+        let mut r = Registry::default();
+        let (old, _) = r.register("c", Grant::default(), 0).expect("old");
+        for i in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), RECLAIM_MS - 1 + i as i64)
+                .expect("fill");
+        }
+        let e = r.register("c", Grant::default(), RECLAIM_MS);
+        assert!(e.is_err(), "unused exactly a week is not enough");
+        let (new, _) = r
+            .register("c", Grant::default(), RECLAIM_MS + 1)
+            .expect("reclaims");
+        assert!(!r.contains(&old) && r.contains(&new));
+        assert_eq!(r.list().len(), MAX_PER_CONNECTOR);
+        assert!(
+            r.register("c", Grant::default(), RECLAIM_MS + 2).is_err(),
+            "the rest are recent"
+        );
+    }
+
+    #[test]
+    fn a_failed_registration_leaves_the_registry_unchanged() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        let (old, key) = r.register("c", Grant::default(), 0).expect("old");
+        for _ in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), 1).expect("fill");
+        }
+        let before = r.agents.clone();
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+        assert!(r.register("c", Grant::default(), RECLAIM_MS + 2).is_err());
+        assert_eq!(r.agents, before, "nothing reclaimed, nothing added");
+        assert!(r.verify("c", &old, &key, RECLAIM_MS + 3).is_some());
+        assert!(!r.has_unsaved_revoke());
+    }
+
+    #[test]
+    fn a_failed_registration_does_not_even_expire_agents() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        r.register("c", Grant::default(), 0).expect("idle");
+        let before = r.agents.clone();
+        std::fs::remove_dir_all(&dir).expect("remove dir");
+        assert!(r.register("c", Grant::default(), IDLE_MS + 1).is_err());
+        assert_eq!(
+            r.agents, before,
+            "expiry waits for a registration that succeeds"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A write that replaces the file and then reports failure, as a parent-directory sync can.
+    fn replaced_then_failed(path: &std::path::Path, json: &str) -> Result<(), String> {
+        write_file(path, json)?;
+        Err("sync parent directory failed".into())
+    }
+
+    /// As [`replaced_then_failed`], on the first call only: the repeated write succeeds.
+    fn failing_once_after_replacing() -> impl Fn(&std::path::Path, &str) -> Result<(), String> {
+        let first = std::cell::Cell::new(true);
+        move |path, json| {
+            if first.replace(false) {
+                replaced_then_failed(path, json)
+            } else {
+                write_file(path, json)
+            }
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_file_was_replaced_is_reconciled_below_and_at_the_cap() {
+        for fill in [1, MAX_PER_CONNECTOR] {
+            let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let file = dir.join("agents.json");
+            let mut r = Registry::open(file.clone(), 0).expect("open");
+            let (old, key) = r.register("c", Grant::default(), 0).expect("old");
+            for _ in 1..fill {
+                r.register("c", Grant::default(), 1).expect("fill");
+            }
+            let at_cap = fill == MAX_PER_CONNECTOR;
+            let (id, new_key) = ("c#aaaaaa".to_string(), "k".to_string());
+            r.add(
+                "c",
+                Grant::default(),
+                RECLAIM_MS + 2,
+                id.clone(),
+                new_key.clone(),
+                &failing_once_after_replacing(),
+            )
+            .expect("the repeated write is durable, so the registration stands");
+            assert!(r.verify("c", &id, &new_key, RECLAIM_MS + 3).is_some());
+            assert_eq!(r.contains(&old), !at_cap, "reclaimed only at the cap");
+            r.save().expect("a later write keeps the same registry");
+            let mut again = Registry::open(file, 0).expect("reopen");
+            assert!(
+                again.verify("c", &id, &new_key, 5).is_some(),
+                "new agent survives"
+            );
+            assert_eq!(again.verify("c", &old, &key, 5).is_some(), !at_cap);
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_sync_that_keeps_failing_acknowledges_nothing_and_memory_follows_the_file() {
+        for fill in [1, MAX_PER_CONNECTOR] {
+            let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+            std::fs::create_dir_all(&dir).expect("dir");
+            let file = dir.join("agents.json");
+            let mut r = Registry::open(file.clone(), 0).expect("open");
+            for _ in 0..fill {
+                r.register("c", Grant::default(), 0).expect("fill");
+            }
+            let e = r
+                .add(
+                    "c",
+                    Grant::default(),
+                    RECLAIM_MS + 1,
+                    "c#cccccc".into(),
+                    "k".into(),
+                    &replaced_then_failed,
+                )
+                .expect_err("never acknowledged");
+            assert!(e.contains("sync"), "{e}");
+            assert!(
+                r.has_unsaved_revoke(),
+                "the next revoke-stale run repeats the write"
+            );
+            let reopened = Registry::open(file, 0).expect("reopen");
+            let ids = |r: &Registry| r.list().into_iter().map(|a| a.id).collect::<Vec<_>>();
+            assert_eq!(ids(&r), ids(&reopened), "memory matches the file");
+            std::fs::remove_dir_all(dir).ok();
+        }
+    }
+
+    #[test]
+    fn a_failure_that_left_the_file_alone_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("agents-{}", new_token().expect("rand")));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mut r = Registry::open(dir.join("agents.json"), 0).expect("open");
+        r.register("c", Grant::default(), 0).expect("one");
+        let before = r.agents.clone();
+        let e = r
+            .add(
+                "c",
+                Grant::default(),
+                1,
+                "c#bbbbbb".into(),
+                "k".into(),
+                &|_, _| Err("disk full".into()),
+            )
+            .expect_err("fails");
+        assert_eq!(e, "disk full");
+        assert_eq!(r.agents, before);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_id_collision_replaces_nothing() {
+        let mut r = Registry::default();
+        let (taken, key) = r.register("c", Grant::default(), 0).expect("first");
+        let before = r.agents.clone();
+        let e = r
+            .add(
+                "c",
+                Grant::default(),
+                1,
+                taken.clone(),
+                "other".into(),
+                &write_file,
+            )
+            .expect_err("collides");
+        assert!(e.contains("collided"), "{e}");
+        assert_eq!(r.agents, before, "the existing entry is untouched");
+        assert!(r.verify("c", &taken, &key, 2).is_some());
+        assert!(r.verify("c", &taken, "other", 2).is_none());
+    }
+
+    #[test]
+    fn use_keeps_an_agent_from_being_reclaimed() {
+        let mut r = Registry::default();
+        let (busy, key) = r.register("c", Grant::default(), 0).expect("busy");
+        for _ in 1..MAX_PER_CONNECTOR {
+            r.register("c", Grant::default(), 0).expect("fill");
+        }
+        assert!(r.verify("c", &busy, &key, RECLAIM_MS).is_some());
+        r.register("c", Grant::default(), RECLAIM_MS + 1)
+            .expect("an unused one goes");
+        assert!(r.contains(&busy), "the used agent stays");
     }
 
     #[test]

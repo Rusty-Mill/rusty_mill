@@ -19,6 +19,9 @@ pub struct Spelling {
     pub status: String,
     /// Repositories its registry entry links (none when it is only in cards or the status list).
     pub repos: Vec<String>,
+    /// The name is also a repository's own name, so it is that repository's own project: it
+    /// cannot be removed, only emptied of cards and returned to `active`.
+    pub repo_project: bool,
 }
 
 impl Spelling {
@@ -31,7 +34,15 @@ impl Spelling {
             archived: 0,
             status: status.to_owned(),
             repos,
+            repo_project: false,
         }
+    }
+
+    /// Mark this name as a repository's own project.
+    #[must_use]
+    pub fn named_like_a_repository(mut self, yes: bool) -> Self {
+        self.repo_project = yes;
+        self
     }
 
     fn cards(&self) -> usize {

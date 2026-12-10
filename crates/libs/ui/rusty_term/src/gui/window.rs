@@ -59,9 +59,10 @@ use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors, blend};
+use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors};
 use super::ribbon;
-use super::settings::{Field, Settings, SetupBaseline, Widget};
+use super::settings::{Field, Settings, SetupBaseline};
+use super::settings_view;
 use super::source::{
     Act, Downloaded, Explore, Explored, Feed, Float, FloatAt, Forwarded, Listed, PaneIo, Remote,
     Show, Source, Tree, Uploaded,
@@ -92,33 +93,10 @@ const INIT_ROWS: u16 = 24;
 const RESIZE_BORDER: f64 = 6.0;
 /// Grid row where overlay (menu / settings) list rows begin (header sits above).
 const OVERLAY_ITEMS_TOP: usize = 2;
-/// Settings-page layout (cells): the category sidebar's width, the rows one
-/// setting card occupies (title+widget, description, spacing), and the rows
-/// reserved below the list (a blank spacer plus the key-hint footer).
-const SETTINGS_SIDEBAR_W: usize = 16;
-const SETTINGS_ROW_H: usize = 3;
-const SETTINGS_FOOTER_H: usize = 2;
-/// First content row of the settings page: one blank row of breathing space
-/// under the chrome bar, so the sidebar band and page title don't sit flush
-/// against the tab strip.
-const SETTINGS_TOP: usize = 1;
 /// Width of the command dock in cells (its divider column adds one more).
 const DOCK_CELLS: usize = 30;
 /// Narrowest pane area the dock may leave behind; below this it auto-hides.
 const DOCK_MIN_PANE: usize = 40;
-/// First grid row of the setting cards: the page title + its rule sit on
-/// the two rows above (the strip tab names the page, so no header row).
-const SETTINGS_CARDS_TOP: usize = SETTINGS_TOP + 2;
-/// Width of the clickable `/ search` affordance at the title row's right.
-const SETTINGS_SEARCH_W: usize = 14;
-/// First column of a setting card's text (right of the sidebar + separator).
-const SETTINGS_CARD_X: usize = SETTINGS_SIDEBAR_W + 3;
-/// Cells left free at the cards' right edge (the value widget ends here).
-const SETTINGS_RIGHT_PAD: usize = 3;
-/// Cap on the card column's width. On a wide window an uncapped card puts
-/// the value ~200 cells from its label — the eye loses the pairing — so the
-/// content column stays readable-width like a settings page, not a table.
-const SETTINGS_CARD_W_MAX: usize = 80;
 /// Two clicks on the drag strip within this window toggle maximize.
 const DOUBLE_CLICK_MS: u128 = 400;
 /// Default inner margin around the pane area (`[window] padding` overrides).
@@ -315,10 +293,6 @@ struct Trail {
     to: (usize, usize),
     since: Instant,
 }
-
-/// Text coverage of a disabled settings row: 45% (pack D26), standing in for
-/// opacity since a cell has no alpha.
-const DISABLED_ALPHA: u8 = 115;
 
 /// What a click on a given chrome-bar cell does.
 #[derive(Clone, Copy, PartialEq)]
@@ -880,6 +854,9 @@ struct WindowState<'a> {
     explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
+    /// The settings page's text, and its last painting for hit testing.
+    settings_font: super::text::UiText,
+    settings_page: Option<settings_view::Painted>,
     /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
     tab: Option<Box<dyn ExternalTab>>,
     /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
@@ -1449,6 +1426,8 @@ impl WindowState<'_> {
         let tokens = self.chrome_colors();
         let divider = tokens.line;
         if self.overlay.is_some() {
+            self.paint_settings_page(&tokens);
+            let page_y = self.chrome_h();
             let page = self.build_overlay_grid().frame_view();
             let (Some(renderer), Some(window)) = (self.renderer.as_mut(), self.window.as_ref())
             else {
@@ -1470,6 +1449,10 @@ impl WindowState<'_> {
             let strip = self.strip.painted();
             let scene = Scene {
                 strip: strip.map(|s| &s.pixmap),
+                page: self
+                    .settings_page
+                    .as_ref()
+                    .map(|p| (&p.pixmap, (0, page_y))),
                 ..Scene::default()
             };
             renderer.render(
@@ -3659,6 +3642,7 @@ impl WindowState<'_> {
         let status_changed =
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
+        self.apply_blur();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -3722,7 +3706,8 @@ impl WindowState<'_> {
             self.config_font_size(),
             &self.shells,
             opacity_supported,
-        );
+        )
+        .with_blur_supported(blur_supported());
         self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -3743,6 +3728,7 @@ impl WindowState<'_> {
             &self.shells,
             opacity_supported,
         )
+        .with_blur_supported(blur_supported())
         .into_setup(&self.config, self.theme);
         self.overlay = Some(Overlay::Settings(Box::new(s)));
         if let Some(window) = &self.window {
@@ -3981,6 +3967,7 @@ impl WindowState<'_> {
     /// an edit in progress commits it (blur), like any form.
     fn overlay_move(&mut self, forward: bool) {
         let mut committed = None;
+        let visible = self.settings_visible_rows();
         match &mut self.overlay {
             Some(Overlay::Menu { items, sel }) => {
                 let n = items.len();
@@ -3995,7 +3982,6 @@ impl WindowState<'_> {
             Some(Overlay::Settings(s)) => {
                 committed = s.commit_edit();
                 s.move_sel(forward);
-                let visible = settings_visible(self.rows as usize);
                 s.ensure_visible(visible);
             }
             None => {}
@@ -4072,6 +4058,91 @@ impl WindowState<'_> {
         }
     }
 
+    /// How many setting cards fit under the page title in this window.
+    fn settings_visible_rows(&self) -> usize {
+        let h = self
+            .window
+            .as_ref()
+            .map_or(0, |w| w.inner_size().height as usize);
+        settings_view::visible_rows(
+            h.saturating_sub(self.chrome_h()) as f32,
+            self.scale_factor as f32,
+        )
+    }
+
+    /// Paint the settings page into `settings_page` when it is the open
+    /// overlay (the cell grid under it stays blank), else drop the last one.
+    fn paint_settings_page(&mut self, tokens: &Chrome) {
+        let (Some(Overlay::Settings(s)), Some(window)) =
+            (self.overlay.as_ref(), self.window.as_ref())
+        else {
+            self.settings_page = None;
+            return;
+        };
+        let size = window.inner_size();
+        let (w, h) = (
+            size.width as usize,
+            (size.height as usize).saturating_sub(self.chrome_h()),
+        );
+        self.settings_page = Some(settings_view::paint(
+            s,
+            (tokens, self.scale_factor as f32),
+            (&mut self.settings_font, &mut self.ui_font),
+            (w, h),
+        ));
+    }
+
+    /// What the settings page has under window pixel `(x, y)`.
+    fn settings_under(&self, x: f64, y: f64) -> Option<settings_view::Hit> {
+        let top = self.chrome_h() as f64;
+        self.settings_page.as_ref()?.hit(x as f32, (y - top) as f32)
+    }
+
+    /// A click on the settings page: it blurs an in-progress edit first
+    /// (committing it, like any form), then switches category, opens the
+    /// search, selects a card or changes its value.
+    fn settings_click(&mut self, x: f64, y: f64) {
+        use settings_view::Hit;
+        let hit = self.settings_under(x, y);
+        let mut apply: Vec<Field> = Vec::new();
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            apply.extend(s.commit_edit());
+            match hit {
+                Some(Hit::Category(i)) => s.set_category(i),
+                Some(Hit::Search) => s.start_filter(),
+                Some(Hit::Row(i)) => s.select(i),
+                Some(Hit::Widget { row, back }) => {
+                    s.select(row);
+                    apply.extend(s.change(!back));
+                }
+                None => {}
+            }
+        }
+        for field in apply {
+            self.apply_setting(field);
+        }
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// Highlight the card under the pointer.
+    fn settings_hover(&mut self, x: f64, y: f64) {
+        use settings_view::Hit;
+        let hovered = match self.settings_under(x, y) {
+            Some(Hit::Row(i) | Hit::Widget { row: i, .. }) => Some(i),
+            _ => None,
+        };
+        if let Some(Overlay::Settings(s)) = &mut self.overlay
+            && hovered != s.hover
+        {
+            s.hover = hovered;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     /// The overlay-grid cell under window pixel `(x, y)`, `None` above the
     /// chrome bar. Mirrors the overlay's own layout: the bar sits flush on
     /// top, the grid below it inset by `pad`.
@@ -4088,10 +4159,13 @@ impl WindowState<'_> {
     /// row under the pointer (activating it for a menu); on the settings page
     /// also switch sidebar categories and cycle a clicked value widget.
     fn overlay_click(&mut self, x: f64, y: f64) {
-        let Some((col, grid_row)) = self.overlay_cell(x, y) else {
+        if matches!(self.overlay, Some(Overlay::Settings(_))) {
+            self.settings_click(x, y);
+            return;
+        }
+        let Some((_, grid_row)) = self.overlay_cell(x, y) else {
             return;
         };
-        let mut apply: Vec<Field> = Vec::new();
         let mut activate = false;
         match &mut self.overlay {
             Some(Overlay::Menu { items, sel }) => {
@@ -4102,43 +4176,7 @@ impl WindowState<'_> {
                     activate = true;
                 }
             }
-            Some(Overlay::Settings(s)) => {
-                // A click anywhere blurs an in-progress number edit,
-                // committing it first (like any form).
-                apply.extend(s.commit_edit());
-                let grid_rows = self.rows as usize;
-                let grid_cols = self.cols as usize;
-                let sections = s.sections().len();
-                match settings_hit(
-                    col,
-                    grid_row,
-                    grid_cols,
-                    grid_rows,
-                    s.scroll,
-                    s.len(),
-                    sections,
-                ) {
-                    SettingsHit::Category(i) => s.set_category(i),
-                    SettingsHit::Search => s.start_filter(),
-                    SettingsHit::Row(i) => {
-                        s.select(i);
-                        // Inside the value widget: the left arrow cell cycles
-                        // back, anywhere else forward (toggles just flip).
-                        let row = &s.rows()[i];
-                        let wtext = widget_text(&row.widget, true);
-                        let value_end = settings_value_end(grid_cols);
-                        let wcol = value_end.saturating_sub(wtext.chars().count());
-                        if col >= wcol && col < value_end {
-                            apply.extend(s.change(col != wcol));
-                        }
-                    }
-                    SettingsHit::None => {}
-                }
-            }
-            None => {}
-        }
-        for field in apply {
-            self.apply_setting(field);
+            Some(Overlay::Settings(_)) | None => {}
         }
         if activate {
             self.overlay_activate();
@@ -4180,6 +4218,9 @@ impl WindowState<'_> {
         let focus_follows_mouse = s.focus_follows_mouse();
         let dim_inactive = s.dim_inactive();
         let opacity = s.opacity();
+        let blur = s.blur();
+        let (font_weight, line_height, letter_spacing) =
+            (s.font_weight(), s.line_height(), s.letter_spacing());
         let launch_mode = s.launch_mode_value();
         let cols = s.cols_value();
         let rows = s.rows_value();
@@ -4211,6 +4252,23 @@ impl WindowState<'_> {
                 if self.rebuild_fonts(px, self.config.ligatures.unwrap_or(true)) {
                     self.base_px = px;
                     self.config.font_size = Some(font_size);
+                }
+            }
+            Field::FontWeight | Field::LineHeight | Field::LetterSpacing => {
+                // The glyph cache is built from the config, so set only the
+                // touched value first; a refused rebuild restores the config
+                // and the page (untouched rows keep their exact values).
+                let old = self.config.clone();
+                match field {
+                    Field::FontWeight => self.config.font_weight = Some(font_weight),
+                    Field::LineHeight => self.config.line_height = Some(line_height),
+                    _ => self.config.letter_spacing = Some(letter_spacing),
+                }
+                if !self.rebuild_font_at(self.font_px, self.config.ligatures.unwrap_or(true)) {
+                    self.config = old;
+                    if let Some(Overlay::Settings(s)) = self.overlay.as_mut() {
+                        s.revert_font_row(field, &self.config);
+                    }
                 }
             }
             Field::Ligatures => {
@@ -4277,6 +4335,10 @@ impl WindowState<'_> {
             Field::Opacity => {
                 self.config.opacity = Some(opacity);
                 self.apply_opacity();
+            }
+            Field::Blur => {
+                self.config.blur = Some(blur);
+                self.apply_blur();
             }
             // Launch-time only: persisted on close, applied by the next launch.
             Field::LaunchMode => self.config.launch_mode = launch_mode,
@@ -4352,6 +4414,14 @@ impl WindowState<'_> {
         let opacity = self.config.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
         if let Some(r) = &mut self.renderer {
             r.set_opacity(opacity);
+        }
+    }
+
+    /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
+    /// the windowing system can't (winit: macOS and KDE Wayland only).
+    fn apply_blur(&self) {
+        if let Some(w) = &self.window {
+            w.set_blur(self.config.blur.unwrap_or(false));
         }
     }
 
@@ -4518,333 +4588,8 @@ impl WindowState<'_> {
                     bg,
                 );
             }
-            Some(Overlay::Settings(s)) => {
-                // No header row: the strip's own "Settings" tab names the
-                // page, so the content starts at the top and the save state
-                // lives in the footer.
-                let footer_top = rows.saturating_sub(SETTINGS_FOOTER_H);
-                // Hover and selection both raise the row (D38); only the
-                // selection carries the accent bar, so the two never read as
-                // the same state when both are on screen.
-                let sel_bg = tokens.raised;
-                let hover_bg = tokens.raised;
-                // Selected-card description: full text on the raised band.
-                let mid = fg;
-                let accent = tokens.accent;
-
-                // Category sidebar: active gets an accent bar + tint (flush
-                // to the `│` rule separating it from the cards), the rest
-                // render dim; a category holding modified settings carries an
-                // accent dot. While a search is on, results span categories,
-                // so no sidebar entry is "the" active one.
-                let filtering = s.filter.is_some();
-                let setup = s.is_setup();
-                for (i, (label, _)) in s.sections().iter().enumerate() {
-                    let r = SETTINGS_TOP + i * 2;
-                    if r >= footer_top {
-                        break;
-                    }
-                    let active = i == s.cat && !filtering;
-                    let (cfg, cbg) = if active {
-                        fill_row(&mut g, r, 0, SETTINGS_SIDEBAR_W + 1, fg, sel_bg);
-                        write_row(&mut g, r, 0, "\u{258C}", accent, sel_bg);
-                        (fg, sel_bg)
-                    } else {
-                        (dim, bg)
-                    };
-                    // Setup numbers its steps, so the order reads as a path.
-                    let label = if setup {
-                        format!("{}  {label}", i + 1)
-                    } else {
-                        label.to_string()
-                    };
-                    write_row(&mut g, r, 2, &label, cfg, cbg);
-                    if s.section_modified(i) {
-                        let dcol = 2 + label.chars().count() + 1;
-                        write_row(&mut g, r, dcol, "\u{2022}", accent, cbg);
-                    }
-                }
-                for r in SETTINGS_TOP..footer_top {
-                    write_row(&mut g, r, SETTINGS_SIDEBAR_W + 1, "\u{2502}", dim, bg);
-                }
-                // The sidebar's idle bottom answers "what file does Esc save
-                // into, and which build is this" without opening the docs.
-                if footer_top >= 2 {
-                    if let Some(name) = self
-                        .config_path
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .and_then(|n| n.to_str())
-                    {
-                        let shown: String = name.chars().take(SETTINGS_SIDEBAR_W - 2).collect();
-                        write_row(&mut g, footer_top - 2, 2, &shown, dim, bg);
-                    }
-                    write_row(
-                        &mut g,
-                        footer_top - 1,
-                        2,
-                        concat!("v", env!("CARGO_PKG_VERSION")),
-                        dim,
-                        bg,
-                    );
-                }
-
-                // Title row: the active category's name — or the search
-                // result count — left, and the search affordance right (the
-                // live query while one is active, a dim `/ search` invite
-                // otherwise). The rule underneath anchors the column width.
-                let value_end = settings_value_end(cols);
-                let title = if filtering {
-                    match s.len() {
-                        0 => "No settings match".to_string(),
-                        1 => "1 result".to_string(),
-                        n => format!("{n} results"),
-                    }
-                } else if setup {
-                    format!(
-                        "Set up rusty_term: step {} of {}",
-                        s.cat + 1,
-                        s.sections().len()
-                    )
-                } else {
-                    s.sections()[s.cat].0.to_string()
-                };
-                write_row(&mut g, SETTINGS_TOP, SETTINGS_CARD_X, &title, fg, bg);
-                match &s.filter {
-                    _ if setup => {} // no search in setup
-                    Some(q) => {
-                        let qcol = value_end.saturating_sub(q.chars().count() + 2);
-                        write_row(&mut g, SETTINGS_TOP, qcol, &format!("/{q}"), fg, bg);
-                        write_row(
-                            &mut g,
-                            SETTINGS_TOP,
-                            value_end.saturating_sub(1),
-                            "_",
-                            dim,
-                            bg,
-                        );
-                    }
-                    None => {
-                        let t = "/ search";
-                        write_row(
-                            &mut g,
-                            SETTINGS_TOP,
-                            value_end.saturating_sub(t.len()),
-                            t,
-                            dim,
-                            bg,
-                        );
-                    }
-                }
-                let rule_w = value_end.saturating_sub(SETTINGS_CARD_X);
-                write_row(
-                    &mut g,
-                    SETTINGS_TOP + 1,
-                    SETTINGS_CARD_X,
-                    &"\u{2500}".repeat(rule_w),
-                    dim,
-                    bg,
-                );
-
-                // Setting cards: title + right-aligned value widget, then a
-                // dim one-line description. Highlight bands stop at the card
-                // column's edge, not the window's. The scroll clamp guards a
-                // scroll left past the end by a resize.
-                let visible = settings_visible(rows);
-                let list = s.rows();
-                let scroll = s.scroll.min(list.len().saturating_sub(1));
-                for (vi, row) in list.iter().enumerate().skip(scroll).take(visible) {
-                    let top = SETTINGS_CARDS_TOP + (vi - scroll) * SETTINGS_ROW_H;
-                    let selected = vi == s.sel;
-                    // A disabled row takes no hover (D26).
-                    let hovered = s.hover == Some(vi) && !row.disabled;
-                    let rbg = if selected {
-                        sel_bg
-                    } else if hovered {
-                        hover_bg
-                    } else {
-                        bg
-                    };
-                    if rbg != bg {
-                        fill_row(&mut g, top, SETTINGS_SIDEBAR_W + 2, value_end + 1, fg, rbg);
-                        fill_row(
-                            &mut g,
-                            top + 1,
-                            SETTINGS_SIDEBAR_W + 2,
-                            value_end + 1,
-                            fg,
-                            rbg,
-                        );
-                    }
-                    if selected {
-                        write_row(&mut g, top, SETTINGS_SIDEBAR_W + 2, "\u{258C}", accent, rbg);
-                    }
-                    // Disabled = 45% opacity (D26, D43), blended since a cell
-                    // has no alpha; exempt from the contrast floor.
-                    let disabled_fg = blend(rbg, fg, DISABLED_ALPHA);
-                    let label_fg = if row.disabled { disabled_fg } else { fg };
-                    write_row(&mut g, top, SETTINGS_CARD_X, row.label, label_fg, rbg);
-                    // An accent dot marks a value changed from its default —
-                    // the same gate that decides what lands in the config
-                    // file, so customizations are visible at a glance.
-                    let mut after = SETTINGS_CARD_X + row.label.chars().count();
-                    if row.modified {
-                        write_row(&mut g, top, after + 1, "\u{2022}", accent, rbg);
-                        after += 2;
-                    }
-                    // Search results span categories; tag each row with its
-                    // home so "Scrollback" isn't ambiguous out of context.
-                    if let Some(cat) = row.category {
-                        write_row(&mut g, top, after + 2, &format!("\u{B7} {cat}"), dim, rbg);
-                    }
-                    let desc_fg = if selected { mid } else { dim };
-                    write_row(
-                        &mut g,
-                        top + 1,
-                        SETTINGS_CARD_X,
-                        row.description,
-                        desc_fg,
-                        rbg,
-                    );
-                    // The theme row previews its palette: the 16 ANSI colors
-                    // as swatches on the description row, so cycling themes
-                    // is a visual choice rather than a name lottery. Skipped
-                    // when a narrow column would run them into the
-                    // description text — a broken overlap is worse than no
-                    // preview.
-                    let swatch0 = value_end.saturating_sub(16);
-                    if row.field == Field::Theme
-                        && swatch0 >= SETTINGS_CARD_X + row.description.chars().count() + 2
-                        && let Some(t) = s.theme_value()
-                    {
-                        for (k, color) in t.palette16.iter().enumerate() {
-                            let mut cell = Cell::blank();
-                            cell.ch = '\u{2588}';
-                            cell.fg = *color;
-                            cell.bg = rbg;
-                            g.set_cell(swatch0 + k, top + 1, cell);
-                        }
-                    }
-                    // An in-progress edit shows the typed buffer + a cursor
-                    // cell in place of the value.
-                    let editing_this = selected && s.editing.is_some();
-                    // Hover gets the `< >` affordance too — but never on a
-                    // disabled row, which renders inert.
-                    let active = (selected || hovered) && !row.disabled && !editing_this;
-                    let wtext = match (&s.editing, editing_this) {
-                        (Some(buf), true) => format!("{buf}_"),
-                        _ => widget_text(&row.widget, active),
-                    };
-                    let wlen = wtext.chars().count();
-                    let wcol = value_end.saturating_sub(wlen);
-                    let wfg = if row.disabled {
-                        disabled_fg
-                    } else {
-                        match row.widget {
-                            Widget::Toggle(false) if !editing_this => dim,
-                            _ => fg,
-                        }
-                    };
-                    write_row(&mut g, top, wcol, &wtext, wfg, rbg);
-                    if active && matches!(row.widget, Widget::Choice(_) | Widget::Number(_)) {
-                        // The cycle arrows read as controls, not value text.
-                        write_row(&mut g, top, wcol, "<", dim, rbg);
-                        write_row(&mut g, top, value_end.saturating_sub(1), ">", dim, rbg);
-                    }
-                    // "next launch" tag: scannable, out of the description.
-                    if row.next_launch && !editing_this {
-                        let tag = "next launch";
-                        let tcol = wcol.saturating_sub(tag.len() + 2);
-                        write_row(&mut g, top, tcol, tag, dim, rbg);
-                    }
-                }
-                // Proportional scrollbar when the list continues past the
-                // window: position and extent at a glance, not just "more".
-                if list.len() > visible && visible > 0 {
-                    let track_top = SETTINGS_CARDS_TOP;
-                    let track_h = (visible * SETTINGS_ROW_H).saturating_sub(1).max(1);
-                    let thumb_h = (track_h * visible / list.len()).max(1);
-                    let denom = (list.len() - visible).max(1);
-                    let thumb_top = track_top + (track_h - thumb_h) * scroll / denom;
-                    for r in track_top..track_top + track_h {
-                        let (ch, color) = if (thumb_top..thumb_top + thumb_h).contains(&r) {
-                            ('\u{2590}', dim) // ▐ thumb
-                        } else {
-                            ('\u{2502}', tokens.line) // │ track
-                        };
-                        let mut cell = Cell::blank();
-                        cell.ch = ch;
-                        cell.fg = color;
-                        cell.bg = bg;
-                        g.set_cell(value_end + 2, r, cell);
-                    }
-                }
-                // Footer: keycap-styled contextual hints (keys bright, verbs
-                // dim, so the eye can find the key it needs) with the save
-                // state at the right — live changes persist on close, so
-                // "modified" is a promise, not a warning.
-                let hints: &[(&str, &str)] = if s.editing.is_some() {
-                    &[("Enter", "apply"), ("Esc", "keep old value")]
-                } else if setup && s.on_last_step() {
-                    // Most-needed first: a narrow window drops the tail.
-                    &[
-                        ("Enter", "finish"),
-                        ("t", "test alert"),
-                        ("Esc", "skip setup"),
-                        ("Left/Right", "change"),
-                    ]
-                } else if setup {
-                    &[
-                        ("Enter", "next step"),
-                        ("Esc", "skip setup"),
-                        ("Left/Right", "change"),
-                        ("Shift+Tab", "back"),
-                    ]
-                } else if filtering {
-                    &[
-                        ("type", "to refine"),
-                        ("Up/Down", "result"),
-                        ("Esc", "back"),
-                    ]
-                } else {
-                    &[
-                        ("Tab", "category"),
-                        ("Up/Down", "row"),
-                        ("Left/Right", "change"),
-                        ("/", "search"),
-                        ("Enter", "edit"),
-                        ("Esc", "close & save"),
-                    ]
-                };
-                let status = if setup {
-                    "saves when you finish"
-                } else if s.dirty() {
-                    "modified - saves on close"
-                } else {
-                    "saved"
-                };
-                let hrow = rows.saturating_sub(1);
-                let limit = cols.saturating_sub(status.chars().count() + 4);
-                let mut hcol = 2;
-                for (key, verb) in hints {
-                    if hcol + key.chars().count() + verb.chars().count() + 4 > limit {
-                        break; // drop trailing hints rather than clip mid-word
-                    }
-                    write_row(&mut g, hrow, hcol, key, fg, bg);
-                    hcol += key.chars().count() + 1;
-                    write_row(&mut g, hrow, hcol, verb, dim, bg);
-                    hcol += verb.chars().count() + 3;
-                }
-                let scol = cols.saturating_sub(status.chars().count() + 2);
-                write_row(
-                    &mut g,
-                    hrow,
-                    scol,
-                    status,
-                    if s.dirty() && !setup { fg } else { dim },
-                    bg,
-                );
-            }
+            // The settings page is pixels (`settings_view`), not cells.
+            Some(Overlay::Settings(_)) => {}
             None => {}
         }
         g
@@ -4868,93 +4613,6 @@ fn menu_items() -> Vec<MenuItem> {
 /// Whether setup is on its notifications step (where `t` sends a test).
 fn on_notify_step(s: &Settings) -> bool {
     s.is_setup() && s.sections()[s.cat].1.contains(&Field::CommandNotify)
-}
-
-/// How many setting cards fit in a `grid_rows`-tall overlay grid.
-fn settings_visible(grid_rows: usize) -> usize {
-    grid_rows.saturating_sub(SETTINGS_CARDS_TOP + SETTINGS_FOOTER_H) / SETTINGS_ROW_H
-}
-
-/// The column a card's value widget ends at (exclusive): the window's right
-/// pad, or the card-width cap on a wide window — whichever is nearer.
-fn settings_value_end(cols: usize) -> usize {
-    (cols.saturating_sub(SETTINGS_RIGHT_PAD)).min(SETTINGS_SIDEBAR_W + 2 + SETTINGS_CARD_W_MAX)
-}
-
-/// What a settings-page cell `(col, row)` lands on, for clicks and hover.
-/// `scroll`/`len` describe the active category's list; `Row` carries the
-/// *list* index (scroll already added). `cols` sizes the search affordance's
-/// zone at the title row's right edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SettingsHit {
-    Category(usize),
-    Row(usize),
-    /// The `/ search` affordance on the title row.
-    Search,
-    None,
-}
-
-fn settings_hit(
-    col: usize,
-    row: usize,
-    cols: usize,
-    grid_rows: usize,
-    scroll: usize,
-    len: usize,
-    sections: usize,
-) -> SettingsHit {
-    let footer = grid_rows.saturating_sub(SETTINGS_FOOTER_H);
-    if row < SETTINGS_TOP || row >= footer {
-        return SettingsHit::None;
-    }
-    if col < SETTINGS_SIDEBAR_W {
-        // Sidebar entries sit on every other row, and the whole strip is
-        // clickable: the gap row belongs to the entry above it.
-        let i = (row - SETTINGS_TOP) / 2;
-        if i < sections {
-            return SettingsHit::Category(i);
-        }
-        return SettingsHit::None;
-    }
-    // Title row: its right end is the search affordance.
-    let value_end = settings_value_end(cols);
-    if row == SETTINGS_TOP {
-        if col >= value_end.saturating_sub(SETTINGS_SEARCH_W) && col < value_end {
-            return SettingsHit::Search;
-        }
-        return SettingsHit::None;
-    }
-    // Card area (below the page title + rule): a card's title and
-    // description rows both count; the spacing row between cards is dead.
-    let Some(r) = row.checked_sub(SETTINGS_CARDS_TOP) else {
-        return SettingsHit::None;
-    };
-    let card = r / SETTINGS_ROW_H;
-    if r % SETTINGS_ROW_H < 2 && card < settings_visible(grid_rows) {
-        let i = scroll + card;
-        if i < len {
-            return SettingsHit::Row(i);
-        }
-    }
-    SettingsHit::None
-}
-
-/// A value widget's cell text. Toggles render a block-glyph switch (boxdraw
-/// synthesizes U+2588/2591, so no font dependency); a selected *or hovered*
-/// choice/number grows `< value >` cycle arrows — hover gets the affordance
-/// too, so values don't read as static text until clicked.
-fn widget_text(w: &Widget, active: bool) -> String {
-    match w {
-        Widget::Toggle(true) => "[\u{2588}\u{2588}] on".to_string(),
-        Widget::Toggle(false) => "[\u{2591}\u{2591}] off".to_string(),
-        Widget::Choice(v) | Widget::Number(v) => {
-            if active {
-                format!("< {v} >")
-            } else {
-                v.clone()
-            }
-        }
-    }
 }
 
 /// Write ASCII `text` into grid `row` from `col` (width-1 cells) in the given
@@ -5420,6 +5078,7 @@ impl WindowState<'_> {
             }
         }
         self.apply_opacity();
+        self.apply_blur();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -8146,31 +7805,7 @@ impl WindowState<'_> {
                 }
                 self.popover_hover(position.x, position.y);
                 self.focus_under_pointer(position.x, position.y);
-                // Settings-page hover: highlight the card under the pointer.
-                if let Some((col, grid_row)) = self.overlay_cell(position.x, position.y) {
-                    let grid_rows = self.rows as usize;
-                    let grid_cols = self.cols as usize;
-                    if let Some(Overlay::Settings(s)) = &mut self.overlay {
-                        let hovered = match settings_hit(
-                            col,
-                            grid_row,
-                            grid_cols,
-                            grid_rows,
-                            s.scroll,
-                            s.len(),
-                            s.sections().len(),
-                        ) {
-                            SettingsHit::Row(i) => Some(i),
-                            _ => None,
-                        };
-                        if hovered != s.hover {
-                            s.hover = hovered;
-                            if let Some(window) = &self.window {
-                                window.request_redraw();
-                            }
-                        }
-                    }
-                }
+                self.settings_hover(position.x, position.y);
                 if self.update_hover_link()
                     && let Some(window) = &self.window
                 {
@@ -8400,8 +8035,8 @@ impl WindowState<'_> {
                 }
                 // The settings overlay owns the wheel while it's up: scroll
                 // its list (wheel-up = toward the top, like the scrollback).
+                let visible = self.settings_visible_rows();
                 if let Some(Overlay::Settings(s)) = &mut self.overlay {
-                    let visible = settings_visible(self.rows as usize);
                     s.scroll_by(-lines, visible);
                     if let Some(window) = &self.window {
                         window.request_redraw();
@@ -8546,6 +8181,9 @@ impl<'a> App<'a> {
             explorer_origin: None,
             explorer_peer_takeover: None,
             overview: OverviewUi::new().ok_or("the interface font failed to parse")?,
+            settings_font: super::text::UiText::embedded()
+                .ok_or("the interface font failed to parse")?,
+            settings_page: None,
             tab: (self.tab)(),
             tab_badge: None,
             links: load_trust(),
@@ -9748,13 +9386,11 @@ mod tests {
     #[cfg(not(windows))]
     use super::shell_quote;
     use super::{
-        ConsumedKeys, Copied, Hit, ImeCommitTarget, KeyRelease, MenuKind, SETTINGS_CARDS_TOP,
-        SETTINGS_FOOTER_H, SETTINGS_ROW_H, SETTINGS_SEARCH_W, SETTINGS_SIDEBAR_W, SelectionDrag,
-        SettingsHit, UI_FONT_PX, Widget, Zoom, accumulate_scroll_lines, arrow_presses, copy_text,
-        drag_scroll_direction, dropped_file_paste, encode_paste, fmt_runtime, ime_commit_target,
-        ime_cursor_area_origin, menu_items, osc52_reply, pane_pixel_point, physical_px,
-        pressed_after_focus, put_text, read_git_branch, release_input, route_key_down,
-        settings_hit, settings_value_end, settings_visible, widget_text, zoom_px,
+        ConsumedKeys, Copied, Hit, ImeCommitTarget, KeyRelease, MenuKind, SelectionDrag,
+        UI_FONT_PX, Zoom, accumulate_scroll_lines, arrow_presses, copy_text, drag_scroll_direction,
+        dropped_file_paste, encode_paste, fmt_runtime, ime_commit_target, ime_cursor_area_origin,
+        menu_items, osc52_reply, pane_pixel_point, physical_px, pressed_after_focus, put_text,
+        read_git_branch, release_input, route_key_down, zoom_px,
     };
     use crate::core::Cell;
 
@@ -9878,18 +9514,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_visible_scales_with_the_window_and_never_underflows() {
-        // 24 grid rows: 1 top pad + 2 title/rule + 2 footer leaves 19, at
-        // 3 rows per card = 6.
-        assert_eq!(settings_visible(24), 6);
-        // A taller window fits another card.
-        assert_eq!(settings_visible(26), 7);
-        // A tiny window still returns 0 rather than wrapping.
-        assert_eq!(settings_visible(0), 0);
-        assert_eq!(settings_visible(SETTINGS_CARDS_TOP + SETTINGS_FOOTER_H), 0);
-    }
-
-    #[test]
     fn the_settings_toggle_reaches_an_open_overlay() {
         // Ctrl+, (the default chord) must close the page and skip setup, so
         // it runs as an action even while the overlay owns the keyboard.
@@ -9900,125 +9524,6 @@ mod tests {
         for other in [None, Some(Action::OpenSetup), Some(Action::CopyOrSend)] {
             assert!(!super::overlay_passes_through(other), "{other:?}");
         }
-    }
-
-    #[test]
-    fn settings_hit_reaches_every_setup_step_in_the_sidebar() {
-        let (cols, rows) = (100, 30);
-        let fourth = super::SETTINGS_TOP + 3 * 2;
-        assert_eq!(
-            settings_hit(2, fourth, cols, rows, 0, 1, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(2, fourth, cols, rows, 0, 1, 4),
-            SettingsHit::Category(3)
-        );
-    }
-
-    #[test]
-    fn settings_value_end_caps_the_card_column_on_a_wide_window() {
-        // Narrow window: the right pad governs.
-        assert_eq!(settings_value_end(80), 77);
-        // Wide window: the card-width cap governs, so the value stays near
-        // its label instead of drifting to the window edge.
-        assert_eq!(settings_value_end(240), SETTINGS_SIDEBAR_W + 2 + 80);
-    }
-
-    #[test]
-    fn settings_hit_maps_sidebar_cards_search_and_dead_space() {
-        let (cols, rows) = (100, 24); // 6 visible cards (see above)
-        // The top-pad row is dead everywhere.
-        assert_eq!(settings_hit(2, 0, cols, rows, 0, 7, 3), SettingsHit::None);
-        // Sidebar: categories every other row, with the gap row belonging to
-        // the entry above it — the whole strip is clickable.
-        let t = super::SETTINGS_TOP;
-        assert_eq!(
-            settings_hit(2, t, cols, rows, 0, 7, 3),
-            SettingsHit::Category(0)
-        );
-        assert_eq!(
-            settings_hit(2, t + 1, cols, rows, 0, 7, 3),
-            SettingsHit::Category(0)
-        );
-        assert_eq!(
-            settings_hit(0, t + 2, cols, rows, 0, 7, 3),
-            SettingsHit::Category(1)
-        );
-        assert_eq!(
-            settings_hit(2, t + 4, cols, rows, 0, 7, 3),
-            SettingsHit::Category(2)
-        );
-        // Below the last category the strip is dead.
-        assert_eq!(
-            settings_hit(2, t + 6, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        // The title row's right end is the search affordance; its left is dead.
-        let value_end = settings_value_end(cols);
-        assert_eq!(
-            settings_hit(value_end - 1, t, cols, rows, 0, 7, 3),
-            SettingsHit::Search
-        );
-        assert_eq!(
-            settings_hit(value_end - SETTINGS_SEARCH_W, t, cols, rows, 0, 7, 3),
-            SettingsHit::Search,
-        );
-        assert_eq!(
-            settings_hit(SETTINGS_SIDEBAR_W + 4, t, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        // Card area starts below the title + rule; the rule row and the
-        // spacer between cards are dead.
-        let x = SETTINGS_SIDEBAR_W + 4;
-        assert_eq!(
-            settings_hit(x, t + 1, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP, cols, rows, 0, 7, 3),
-            SettingsHit::Row(0)
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + 1, cols, rows, 0, 7, 3),
-            SettingsHit::Row(0)
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + 2, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + SETTINGS_ROW_H, cols, rows, 0, 7, 3),
-            SettingsHit::Row(1),
-        );
-        // Scroll offsets the list index the same card resolves to.
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP, cols, rows, 3, 7, 3),
-            SettingsHit::Row(3)
-        );
-        // Past the end of a short list: dead.
-        assert_eq!(
-            settings_hit(x, SETTINGS_CARDS_TOP + SETTINGS_ROW_H, cols, rows, 0, 1, 3),
-            SettingsHit::None,
-        );
-        // Footer rows never hit.
-        assert_eq!(
-            settings_hit(x, rows - 1, cols, rows, 0, 7, 3),
-            SettingsHit::None
-        );
-    }
-
-    #[test]
-    fn widget_text_grows_cycle_arrows_only_when_selected() {
-        let choice = Widget::Choice("dracula".into());
-        assert_eq!(widget_text(&choice, false), "dracula");
-        assert_eq!(widget_text(&choice, true), "< dracula >");
-        // Toggles render the same switch either way — selection flips, it
-        // doesn't cycle.
-        let on = Widget::Toggle(true);
-        assert_eq!(widget_text(&on, false), widget_text(&on, true));
-        assert!(widget_text(&on, true).ends_with("on"));
-        assert!(widget_text(&Widget::Toggle(false), true).ends_with("off"));
     }
 
     #[test]
@@ -11004,5 +10509,32 @@ mod tests {
             );
             assert!(parser.lock().take_responses().is_empty());
         }
+    }
+}
+
+/// Whether the OS can blur behind a window. Only macOS is known to: winit
+/// cannot report whether a Wayland compositor exposes the KDE blur protocol,
+/// and session variables don't name the real backend (an X11 window inside a
+/// Wayland session sees them too), so Linux fails closed.
+fn blur_supported() -> bool {
+    blur_supported_on(std::env::consts::OS)
+}
+
+fn blur_supported_on(os: &str) -> bool {
+    os == "macos"
+}
+
+#[cfg(test)]
+mod blur_tests {
+    use super::blur_supported_on;
+
+    #[test]
+    fn only_macos_is_known_to_blur() {
+        assert!(blur_supported_on("macos"));
+        // KDE Wayland session variables with an X11 backend, or a Wayland
+        // compositor without the blur protocol, can't be told apart from
+        // working KDE Wayland here, so Linux stays disabled.
+        assert!(!blur_supported_on("linux"));
+        assert!(!blur_supported_on("windows"));
     }
 }

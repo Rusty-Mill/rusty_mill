@@ -82,3 +82,8 @@ rusty_win32 = { workspace = true }
 # `RUSTY_CONSOLE_HOST=own`: our own console host instead of ConPTY. Links
 # rusty_term_core without `l13`, as the line above for the server's grids.
 rusty_conhost = { workspace = true }
+
+[dev-dependencies]
+# The web client's core, driven over the server's own socket by
+# tests/web_view.rs (C15 W4 convergence).
+rusty_mux_web = { path = "../web" }

@@ -141,19 +141,17 @@ let retry = () => {};
 let flush = () => {};
 $("retry").addEventListener("click", () => retry());
 
-$("f").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const block = bytesOf($("block").value);
-  if (block.length !== 16) {
-    $("status").textContent = "Error: the block id is not a uuid.";
-    return;
-  }
-  if (current) current.close();
-  // The old connection's view is freed when its socket closes: nothing may
-  // reach it from now on, Retry included.
-  typing = retry = flush = () => {};
-  $("retry").hidden = true;
-  const ws = new WebSocket($("url").value);
+// Reconnect (D44): a dropped connection is retried for 30 s, the server's
+// grace, with the client id and token the last Welcome gave. The server then
+// keeps this client (shares, lease), and the page attaches again and gets a
+// fresh checkpoint. Typing asks for the lease again (D46, D684).
+const GRACE_MS = 30000;
+let wanted = null; // the connection the user asked for: { block, url, token }
+let again = null; // the pending reconnect timer
+
+function connect(resume, since) {
+  const { block, url, token } = wanted;
+  const ws = new WebSocket(url);
   current = ws;
   ws.binaryType = "arraybuffer";
   const view = x.mux_new();
@@ -171,9 +169,16 @@ $("f").addEventListener("submit", (e) => {
   };
   ws.onopen = () => {
     if (current !== ws) return;
-    $("status").textContent = "Connected, attaching…";
-    ws.send(bytesOf($("token").value)); // C56: the token is the first 32 bytes
-    const p = put(block), r = x.mux_start(view, p);
+    $("status").textContent = resume ? "Reconnected, attaching…" : "Connected, attaching…";
+    ws.send(bytesOf(token)); // C56: the token is the first 32 bytes
+    const p = put(block);
+    let r;
+    if (resume) {
+      const c = put(resume.client), t = put(resume.token);
+      r = x.mux_resume(view, p, c, t);
+      x.mux_free(c, 16);
+      x.mux_free(t, 16);
+    } else r = x.mux_start(view, p);
     x.mux_free(p, 16);
     if (r < 0) return fail(view, ws);
     flush();
@@ -192,15 +197,56 @@ $("f").addEventListener("submit", (e) => {
     if (x.mux_ready(view)) {
       if (r !== 2) $("status").textContent = x.mux_lease(view) === 2 ? "Attached, typing (lease held)." : "Attached. Click the screen and type.";
       paint(view);
+      since = null; // attached: a later drop starts a new grace
     }
   };
   ws.onclose = () => {
-    if (current === ws) {
-      if (!$("status").textContent.startsWith("Error")) $("status").textContent = "Disconnected.";
+    // What the next connection resumes with: read it before the view goes.
+    const c = x.mux_alloc(16), t = x.mux_alloc(16);
+    const ok = x.mux_takeover(view, c, t) === 0;
+    const next = ok && { client: new Uint8Array(x.memory.buffer, c, 16).slice(), token: new Uint8Array(x.memory.buffer, t, 16).slice() };
+    x.mux_free(c, 16);
+    x.mux_free(t, 16);
+    const mine = current === ws;
+    if (mine) {
       typing = retry = flush = () => {}; // the view is about to be freed
       current = null;
       if (document.activeElement === $("keys")) $("screen").focus(); // never leave focus on a dead capture
     }
     x.mux_drop(view);
+    if (!mine) return;
+    const failed = $("status").textContent.startsWith("Error") || $("status").textContent.startsWith("Refused");
+    const t0 = since ?? performance.now();
+    const left = GRACE_MS - (performance.now() - t0);
+    if (failed || (!next && !resume) || left <= 0) {
+      if (!failed) $("status").textContent = "Disconnected.";
+      return;
+    }
+    $("status").textContent = `Reconnecting (${Math.ceil(left / 1000)} s left)…`;
+    again = setTimeout(() => {
+      again = null;
+      if (wanted) connect(next || resume, t0);
+    }, Math.min(1000, left));
   };
+}
+
+$("f").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const block = bytesOf($("block").value);
+  if (block.length !== 16) {
+    $("status").textContent = "Error: the block id is not a uuid.";
+    return;
+  }
+  clearTimeout(again);
+  wanted = { block, url: $("url").value, token: $("token").value };
+  if (current) {
+    const old = current;
+    current = null; // its close is not ours to retry
+    old.close();
+  }
+  // The old connection's view is freed when its socket closes: nothing may
+  // reach it from now on, Retry included.
+  typing = retry = flush = () => {};
+  $("retry").hidden = true;
+  connect(null, null);
 });

@@ -44,3 +44,14 @@ the owning system's own interface.
 - #1704 to #1707 are owner-gated: none starts without Nano's go-ahead.
 - Design questions on moved or neighbouring code go to that code's expert first
   (`rusty-term-expert`, `let-em-loose-expert`), per CLAUDE.md.
+
+## Decisions and questions
+
+DECISIONS.md and QUESTIONS.md are generated from remind-me (project Wheelhouse)
+by the `export` command named in each file's header; do not hand-edit them. The
+last line of each is a seal over the file's exact bytes, and CI fails when it
+no longer matches (`.github/scripts/check_export_seals.sh`). DECISIONS.md holds
+only what Nano has stated, each row with its date, reason and record; agents do
+not add defaults there. New questions are added in remind-me and take the next
+global number. Answered questions from before the switch are frozen in
+[QUESTIONS-legacy.md](QUESTIONS-legacy.md).
