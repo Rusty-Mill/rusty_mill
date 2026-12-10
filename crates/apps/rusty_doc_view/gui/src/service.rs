@@ -68,8 +68,12 @@ impl<S: LibraryStore, O: Opener> Service<S, O> {
     }
 
     /// Records the page title a doc window reported.
-    pub fn retitle(&self, doc: &DocRef, title: &str, now: u64) -> Result<(), ServiceError> {
-        self.update(|lib| Ok(lib.opened(doc, title, now)))
+    /// A doc removed while its window is open is not re-added: the title is dropped.
+    pub fn retitle(&self, doc: &DocRef, title: &str) -> Result<(), ServiceError> {
+        match self.update(|lib| Ok(lib.retitled(doc, title)?)) {
+            Err(ServiceError::Library(_)) => Ok(()),
+            other => other,
+        }
     }
 
     pub fn pin(&self, doc: &DocRef, pinned: bool) -> Result<(), ServiceError> {
@@ -240,12 +244,18 @@ mod tests {
         let (store, spy) = (MemStore::default(), Spy::default());
         let svc = service(&store, &spy).expect("new");
         svc.open(LINK, 1).expect("open");
-        svc.retitle(&doc(), "Design", 2).expect("retitle");
+        svc.retitle(&doc(), "Design").expect("retitle");
         assert_eq!(svc.library().entries()[0].title, "Design");
         svc.pin(&doc(), true).expect("pin");
         assert!(svc.library().entries()[0].pinned);
         svc.remove(&doc()).expect("remove");
         assert!(svc.library().entries().is_empty());
+        svc.retitle(&doc(), "Late title")
+            .expect("ignored, not an error");
+        assert!(
+            svc.library().entries().is_empty(),
+            "removed doc is not resurrected by a title change"
+        );
         assert!(matches!(svc.remove(&doc()), Err(ServiceError::Library(_))));
         assert!(matches!(
             svc.pin(&doc(), true),

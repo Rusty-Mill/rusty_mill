@@ -118,7 +118,7 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
             if let Err(e) = w.set_title(&title) {
                 eprintln!("doc-view-gui: set title: {e}");
             }
-            if let Err(e) = title_app.state::<Svc>().retitle(&title_doc, &title, now()) {
+            if let Err(e) = title_app.state::<Svc>().retitle(&title_doc, &title) {
                 eprintln!("doc-view-gui: save title: {e}");
             }
         })
