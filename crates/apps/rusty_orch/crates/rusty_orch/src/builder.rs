@@ -34,6 +34,8 @@ pub mod reconcile;
 pub mod token;
 #[cfg(target_os = "linux")]
 pub mod witness;
+#[cfg(target_os = "linux")]
+pub mod workspace;
 
 /// `<state>/tokens`: session tokens and orch's revoked list, not the store.
 pub const TOKENS_DIR: &str = "tokens";

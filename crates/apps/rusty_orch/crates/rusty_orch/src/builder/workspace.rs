@@ -1,0 +1,187 @@
+//! #1380 S1: the base of a project's layered workspace (design §2): a bare
+//! mirror of `--repo` that only orch writes, under the workspace `lock`.
+//! The layout itself is `orch_bbp::workspace`.
+
+use std::fs::{self, File, OpenOptions};
+use std::path::Path;
+use std::process::Command as StdCommand;
+
+use orch_bbp::workspace::Workspace;
+
+use super::live::{git, git_out};
+
+/// The held workspace lock; released on drop.
+#[derive(Debug)]
+pub struct Lock(#[allow(dead_code)] File);
+
+/// Take the workspace's `lock`, waiting for another holder. Only orch's quick
+/// metadata steps hold it (§6.2); no agent process ever does.
+///
+/// # Errors
+///
+/// When the workspace directory or lock file cannot be made or locked.
+pub fn lock(ws: &Workspace) -> Result<Lock, String> {
+    fs::create_dir_all(ws.dir()).map_err(|e| format!("{}: {e}", ws.dir().display()))?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(ws.lock())
+        .map_err(|e| format!("{}: {e}", ws.lock().display()))?;
+    file.lock()
+        .map_err(|e| format!("{}: {e}", ws.lock().display()))?;
+    Ok(Lock(file))
+}
+
+/// Make sure the base holds `commit`, creating the mirror on first use and
+/// fetching `commit` from `repo` when it is missing. Idempotent. Takes `lock`
+/// itself.
+///
+/// # Errors
+///
+/// When `commit` is not a full object id, or a git step or the lock fails.
+pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), String> {
+    Workspace::check_commit(commit).map_err(|e| e.to_string())?;
+    let _held = lock(ws)?;
+    let base = ws.base_objects();
+    if !base.join("HEAD").exists() {
+        create(&base, repo)?;
+    }
+    let has = format!("{commit}^{{commit}}");
+    if git(&base, &["cat-file", "-e", &has]).is_ok() {
+        return Ok(());
+    }
+    let mut cmd = StdCommand::new("git");
+    cmd.arg("-C")
+        .arg(&base)
+        .arg("fetch")
+        .arg("--no-tags")
+        .arg(repo)
+        .arg(commit);
+    git_out(cmd, &["fetch", commit])?;
+    git(&base, &["cat-file", "-e", &has])
+        .map(drop)
+        .map_err(|e| format!("fetched {commit} but the base still lacks it: {e}"))
+}
+
+/// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
+/// the settings that keep every object a builder clone may borrow (§2).
+fn create(base: &Path, repo: &Path) -> Result<(), String> {
+    let parent = base.parent().ok_or("base has no parent")?;
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let mut cmd = StdCommand::new("git");
+    cmd.args(["clone", "--bare", "--no-local", "--"])
+        .arg(repo)
+        .arg(base);
+    git_out(cmd, &["clone", "--bare", "--no-local"])?;
+    for (k, v) in [("gc.pruneExpire", "never"), ("gc.auto", "0")] {
+        git(base, &["config", k, v])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    fn sh(dir: &Path, script: &str) -> String {
+        let out = StdCommand::new("sh")
+            .arg("-c")
+            .arg(script)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("orch-ws-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A repo with one commit; returns (repo, head).
+    fn repo(root: &Path) -> (std::path::PathBuf, String) {
+        let r = root.join("repo");
+        fs::create_dir_all(&r).unwrap();
+        sh(
+            &r,
+            "git init -q -b main . && echo a > f && git add f && git commit -qm one",
+        );
+        let head = sh(&r, "git rev-parse HEAD");
+        (r, head)
+    }
+
+    #[test]
+    fn the_base_is_created_once_and_a_second_call_changes_nothing() {
+        let root = tmp("idem");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let base = ws.base_objects();
+        assert_eq!(sh(&base, "git config gc.pruneExpire"), "never");
+        assert_eq!(sh(&base, "git config gc.auto"), "0");
+        let before = sh(&base, "git count-objects -v");
+        ensure_commit(&ws, &r, &head).unwrap();
+        assert_eq!(sh(&base, "git count-objects -v"), before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_commit_made_after_creation_is_fetched() {
+        let root = tmp("fetch");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        sh(&r, "echo b > f && git commit -qam two");
+        let next = sh(&r, "git rev-parse HEAD");
+        assert!(git(&ws.base_objects(), &["cat-file", "-e", &next]).is_err());
+        ensure_commit(&ws, &r, &next).unwrap();
+        assert!(git(&ws.base_objects(), &["cat-file", "-e", &next]).is_ok());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_or_malformed_commit_is_refused() {
+        let root = tmp("bad");
+        let (r, _) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        assert!(ensure_commit(&ws, &r, "main").is_err());
+        assert!(ensure_commit(&ws, &r, &"1".repeat(40)).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_second_taker_waits_for_the_lock() {
+        let root = tmp("lock");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        let held = lock(&ws).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let w2 = ws.clone();
+        let t = thread::spawn(move || {
+            let _l = lock(&w2).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "took a held lock"
+        );
+        drop(held);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
