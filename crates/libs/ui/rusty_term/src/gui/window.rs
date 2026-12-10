@@ -4128,6 +4128,10 @@ impl WindowState<'_> {
                     s.select(row);
                     apply.extend(s.change(!back));
                 }
+                Some(Hit::Slider { row, frac }) => {
+                    s.select(row);
+                    apply.extend(s.pick_opacity(frac));
+                }
                 Some(Hit::Segment { row, index }) => {
                     s.select(row);
                     apply.extend(s.pick(index));
@@ -4155,6 +4159,7 @@ impl WindowState<'_> {
                 Hit::Row(i)
                 | Hit::Widget { row: i, .. }
                 | Hit::Segment { row: i, .. }
+                | Hit::Slider { row: i, .. }
                 | Hit::Reset(i),
             ) => Some(i),
             _ => None,
