@@ -77,6 +77,13 @@ pub(crate) struct Painted {
 
 impl Painted {
     /// What is under `(x, y)`, in the page's own px.
+    /// The slider value `x` means on the track of card `row`, even past its
+    /// ends (clamped). `None` when that card has no slider on the page.
+    pub(crate) fn slider_frac(&self, row: usize, x: f32) -> Option<f32> {
+        let &(track, _) = self.sliders.iter().find(|&&(_, r)| r == row)?;
+        Some(widgets::slider_value(track, x))
+    }
+
     pub(crate) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         if let Some(i) = self.categories.iter().position(|r| r.contains(x, y)) {
             return Some(Hit::Category(i));
@@ -1299,6 +1306,21 @@ mod tests {
             Some(Hit::Slider { frac, .. }) => assert!(frac > 0.95),
             other => panic!("expected the slider, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_dragged_slider_follows_the_pointer_past_its_ends() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.cat = 2;
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        let &(r, row) = p.sliders.first().expect("a slider");
+        let mid = p.slider_frac(row, r.x + r.w / 2.0).expect("on the page");
+        assert!((mid - 0.5).abs() < 0.01);
+        assert_eq!(p.slider_frac(row, r.x - 300.0), Some(0.0));
+        assert_eq!(p.slider_frac(row, r.x + r.w + 300.0), Some(1.0));
+        assert_eq!(p.slider_frac(row + 99, r.x), None, "no such slider");
     }
 
     #[test]
