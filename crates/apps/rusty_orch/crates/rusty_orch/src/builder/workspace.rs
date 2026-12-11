@@ -216,7 +216,7 @@ fn create(base: &Path, repo: &Path) -> Result<(), String> {
 /// equivalent paths to the same source compare equal. Recovery is the
 /// operator's: remove the base to rebuild it.
 fn bound_to(base: &Path, repo: &Path) -> Result<(), String> {
-    let url = git(base, &["config", "--get", "remote.origin.url"]).map_err(|_| {
+    let url = git(base, &["config", "--local", "--get", "remote.origin.url"]).map_err(|_| {
         format!(
             "{} records no source repository; remove it to rebuild",
             base.display()
@@ -358,6 +358,25 @@ mod tests {
         let err = ensure_commit(&ws, &r, &head).unwrap_err();
         assert!(err.contains("no source"), "{err}");
         assert_eq!(base_state(&ws), before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_inherited_origin_url_is_not_a_binding() {
+        let root = tmp("inherit");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        fs::create_dir_all(ws.base_objects()).unwrap();
+        sh(&ws.base_objects(), "git init -q --bare .");
+        // A global or system `remote.origin.url` naming `r` must not count.
+        std::env::set_var("GIT_CONFIG_COUNT", "1");
+        std::env::set_var("GIT_CONFIG_KEY_0", "remote.origin.url");
+        std::env::set_var("GIT_CONFIG_VALUE_0", &r);
+        let refused = ensure_commit(&ws, &r, &head);
+        std::env::remove_var("GIT_CONFIG_COUNT");
+        std::env::remove_var("GIT_CONFIG_KEY_0");
+        std::env::remove_var("GIT_CONFIG_VALUE_0");
+        assert!(refused.unwrap_err().contains("no source"));
         fs::remove_dir_all(&root).unwrap();
     }
 
