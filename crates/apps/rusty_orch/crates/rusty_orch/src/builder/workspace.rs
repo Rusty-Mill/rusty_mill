@@ -134,7 +134,7 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     // write bit cannot move to another parent, but it can be renamed in place.
     let tree = parent.join(format!(".{commit}.tmp"));
     let index = parent.join(format!(".{commit}.index"));
-    let _ = fs::remove_dir_all(&tree);
+    discard(&tree)?;
     fs::create_dir(&tree).map_err(|e| format!("{}: {e}", tree.display()))?;
     let at = |args: &[&str]| {
         let mut cmd = StdCommand::new("git");
@@ -156,6 +156,33 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
 /// The marker whose mtime is `commit`'s view's last use.
 pub fn view_used_path(ws: &Workspace, commit: &str) -> PathBuf {
     ws.dir().join("views").join(format!("{commit}.used"))
+}
+
+/// Remove a leftover tree, restoring the owner write bit first: an
+/// interrupted sealed build leaves read-only directories a non-root orch
+/// cannot delete.
+fn discard(tree: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(tree).is_err() {
+        return Ok(());
+    }
+    make_writable(tree)?;
+    fs::remove_dir_all(tree).map_err(|e| format!("{}: {e}", tree.display()))
+}
+
+/// Add the owner write bit to `dir` and every directory under it.
+pub(super) fn make_writable(dir: &Path) -> Result<(), String> {
+    let mut perm = fs::symlink_metadata(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .permissions();
+    perm.set_mode(perm.mode() | 0o200);
+    fs::set_permissions(dir, perm).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            make_writable(&e.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Drop every write bit under `dir`, children before parents; symlinks are
@@ -443,6 +470,24 @@ mod tests {
                 .status();
             fs::remove_dir_all(&root).unwrap();
         });
+    }
+
+    #[test]
+    fn an_interrupted_sealed_view_build_is_retried() {
+        let root = tmp("interrupted");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        // What a crash after sealing leaves: a read-only temp tree.
+        let tree = ws.dir().join("views").join(format!(".{head}.tmp"));
+        fs::create_dir_all(tree.join("d")).unwrap();
+        fs::write(tree.join("d/x"), "stale").unwrap();
+        seal_read_only(&tree).unwrap();
+        let view = ensure_view(&ws, &head).unwrap();
+        assert!(view.join("f").exists());
+        assert!(!view.join("d").exists());
+        make_writable(&root).unwrap();
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

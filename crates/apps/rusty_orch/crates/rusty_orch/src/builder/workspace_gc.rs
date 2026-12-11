@@ -13,7 +13,7 @@ use orch_bbp::workspace::{SessionPaths, Workspace};
 use orch_lens::builder::Session;
 
 use super::live::{git, populated};
-use super::workspace::{lock, view_used_path};
+use super::workspace::{lock, make_writable, view_used_path};
 
 /// What GC asks the machine.
 pub trait Host {
@@ -263,25 +263,6 @@ fn collect_views(ws: &Workspace, now_ms: u64, kept: &[Reservation]) -> Result<Ve
     }
     gone.sort();
     Ok(gone)
-}
-
-fn make_writable(dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let set = |p: &Path| {
-        let mut perm = fs::symlink_metadata(p)?.permissions();
-        perm.set_mode(perm.mode() | 0o200);
-        fs::set_permissions(p, perm)
-    };
-    set(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    for e in fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-    {
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            make_writable(&e.path())?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
