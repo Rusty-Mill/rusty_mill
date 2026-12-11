@@ -518,7 +518,9 @@ fn paint_fonts(
 ) -> usize {
     const ITEM_H: f32 = 32.0;
     let cell_h = terminal.cell_size().1 as f32;
-    let box_h = cell_h * 2.0 + 24.0 * s;
+    // The sample yields to the list: one row of it always stays on the page.
+    let room_h = (area.h - 16.0 * s - ITEM_H * s).max(0.0);
+    let box_h = (cell_h * 2.0 + 24.0 * s).min(room_h);
     let sample = Rect { h: box_h, ..area };
     out.fill(sample, RADIUS * s, c.sunk);
     out.border(sample, RADIUS * s, s, c.line);
@@ -530,6 +532,9 @@ fn paint_fonts(
     ];
     for (k, line) in lines.iter().enumerate() {
         let y = sample.y + 12.0 * s + k as f32 * cell_h + base;
+        if y + 6.0 * s > sample.y + box_h {
+            break;
+        }
         terminal_line(out, terminal, line, (x, y, room), c.text);
     }
     let fonts = st.fallback_fonts();
@@ -1450,6 +1455,34 @@ mod tests {
         st.fonts_scroll_by(isize::MAX);
         let end = at(&st, &mut font, 270);
         assert_ne!(short.pixmap.pixels(), end.pixmap.pixels());
+    }
+
+    #[test]
+    fn a_tiny_page_keeps_a_row_below_the_sample() {
+        let mut font = UiText::embedded().expect("embedded font");
+        let c = Chrome::from_theme(&Theme::default());
+        let cfg = Config {
+            font_fallback: vec!["/no/such/font.ttf".into()],
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        st.fonts_open = true;
+        st.fonts_scroll_by(isize::MAX);
+        // The full sample is taller than this page; the list must still show.
+        let (w, h) = (500, 180);
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (w, h),
+        );
+        assert!(p.fonts_max > 0);
+        let foot = (h - 36) * w;
+        let strip = &p.pixmap.pixels()[foot + 20..foot + 480];
+        assert!(
+            strip.iter().all(|&x| x == strip[0]),
+            "nothing over the footer"
+        );
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
