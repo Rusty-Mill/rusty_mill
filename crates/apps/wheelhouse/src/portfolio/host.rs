@@ -2,7 +2,7 @@
 //! blocks), paints the [`View`] and scrolls it. Read-only: no key is bound to
 //! an action, and nothing here writes to Portfolio Intelligence.
 
-use super::paint::{INSET, STRIP_H, paint, size, visible};
+use super::paint::{INSET, STRIP_H, paint, size};
 use super::rows::{Row, rows};
 use super::{CliSource, Config, Process, View};
 use rusty_term::gui::{Badge, Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
@@ -143,9 +143,7 @@ impl ExternalTab for PortfolioHost {
         }
         let rows = self.rows();
         let (w, h) = size(view, scale);
-        let skip = self
-            .skip
-            .min(rows.len().saturating_sub(visible(h, scale)).max(0) + rows.len());
+        let skip = self.skip.min(rows.len().saturating_sub(1));
         let look = (chrome, scale, w, h, skip, rows);
         if matches!(&self.painted, Some((l, _)) if *l == look) {
             return;
