@@ -100,10 +100,16 @@ class HTTPSExchange:
                 or not request.target.startswith('/') or request.target.startswith('//')):
             raise Unavailable('http_scope')
         if request.method=='POST':
-            try:query=json.loads(request.body)['query']
+            try:
+                document=json.loads(request.body);query=document['query'];variables=document['variables']
             except (TypeError,KeyError,ValueError) as exc:raise Unavailable('read_query_required') from exc
             if request.target!='/graphql' or query not in {THREAD_QUERY,QUEUE_QUERY}:
                 raise Unavailable('graphql_mutation_or_unknown_query')
+            if (variables.get('owner')!='Rusty-Mill' or variables.get('name')!='rusty_mill'
+                    or set(variables)!={'owner','name','cursor'} | ({'number'} if query==THREAD_QUERY else set())
+                    or (query==THREAD_QUERY and (not core.integer(variables['number']) or variables['number']<1))
+                    or not (variables['cursor'] is None or isinstance(variables['cursor'],str))):
+                raise Unavailable('graphql_repository_or_variable_scope')
         connection=http.client.HTTPSConnection(HOST,timeout=15,context=ssl.create_default_context())
         try:
             connection.request(request.method,request.target,body=request.body,headers=request.headers)

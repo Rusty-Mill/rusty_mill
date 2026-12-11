@@ -234,6 +234,9 @@ class ServiceTests(unittest.TestCase):
                     readers.Request('GET','foreign.example','/',{}),
                     readers.Request('POST','api.github.com','/graphql',{},b'{"query":"mutation {enqueue}"}')]:
             with self.assertRaises(readers.Unavailable):client(req)
+        with self.assertRaisesRegex(readers.Unavailable,'variable_scope'):
+            client(readers.Request('POST','api.github.com','/graphql',{},json.dumps(dict(query=readers.THREAD_QUERY,
+                variables=dict(owner='foreign',name='repository',number=1,cursor=None))).encode()))
         data=raw_fixture();data['http'][key(data,'/actions/artifacts/')][0].update(status=302,headers={'location':'https://foreign.example'})
         gh,_=self.github(data);gh.pull(1)
         with self.assertRaisesRegex(readers.Unavailable,'redirect_refused'):gh.required_ci(1,'pre_enqueue',None)
