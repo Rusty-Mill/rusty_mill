@@ -94,8 +94,8 @@ pub struct Entry {
 /// does not exist. Parent directories must already exist
 /// ([`create_dir_all`]).
 ///
-/// The bytes are written to a staging sibling named `.<name>.<pid>.<n>.tmp`
-/// in the same directory, synced, renamed over `rel`, and the directory is
+/// The bytes are written to a staging sibling named `.confined-<pid>-<n>.tmp`
+/// in the same directory (a name already taken is skipped, up to 16 tries), synced, renamed over `rel`, and the directory is
 /// synced, so a reader sees the old file or the new one, never a mix. A
 /// failure before the rename leaves `rel` unchanged and removes the staging
 /// file; a failure syncing the directory comes after the replacement and
@@ -176,17 +176,39 @@ impl Backend {
     }
 }
 
-/// A staging name for `last`: `.<last>.<pid>.<n>.tmp`.
-fn staging_name(last: &OsStr) -> OsString {
+/// How many fresh staging names `replace` tries before giving up.
+const STAGING_TRIES: usize = 16;
+
+/// A fresh staging name, `.confined-<pid>-<n>.tmp`. Its length does not
+/// depend on the target's name, so a target at the filesystem's name limit
+/// can still be replaced.
+fn staging_name() -> OsString {
     static N: AtomicU64 = AtomicU64::new(0);
-    let mut name = OsString::from(".");
-    name.push(last);
-    name.push(format!(
-        ".{}.{}.tmp",
+    OsString::from(format!(
+        ".confined-{}-{}.tmp",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
-    ));
-    name
+    ))
+}
+
+/// Creates a staging file with `open`, trying up to [`STAGING_TRIES`] fresh
+/// names from `next`. A name that already exists (for example a leftover
+/// from a crash) is skipped and left untouched; any other error is final.
+fn create_staging<T>(
+    mut next: impl FnMut() -> OsString,
+    mut open: impl FnMut(&OsStr) -> io::Result<T>,
+) -> io::Result<(OsString, T)> {
+    for _ in 0..STAGING_TRIES {
+        let name = next();
+        match open(&name) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            other => return other.map(|made| (name, made)),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free staging name",
+    ))
 }
 
 /// `rel`'s names, refusing anything that could leave `root`.
@@ -218,7 +240,7 @@ mod fd_walk {
     //! Descriptor walk: every component is opened relative to its parent's
     //! fd with `O_NOFOLLOW`, so there is no window between check and use.
 
-    use super::{Backend, Entry, Kind, Opened, not_a_regular_file, staging_name};
+    use super::{Backend, Entry, Kind, Opened, create_staging, not_a_regular_file, staging_name};
     use rusty_libc::Errno;
     use rusty_libc::fd::{
         AT_FDCWD, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY,
@@ -293,9 +315,12 @@ mod fd_walk {
     fn replace(root: &Path, parents: &[&OsStr], last: &OsStr, bytes: &[u8]) -> io::Result<()> {
         let dir = open_parent(root, parents)?;
         let target = c_name(last)?;
-        let tmp = c_name(&staging_name(last))?;
         let create = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
-        let mut file = File::from(owned(openat(dir.as_raw_fd(), &tmp, create, 0o666)?));
+        let (tmp_name, mut file) = create_staging(staging_name, |name| {
+            let fd = openat(dir.as_raw_fd(), &c_name(name)?, create, 0o666)?;
+            Ok(File::from(owned(fd)))
+        })?;
+        let tmp = c_name(&tmp_name)?;
         let staged = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         let published = staged.and_then(|()| {
@@ -388,7 +413,7 @@ mod checked {
     //! the open by a local process is not. Also built for Linux tests, so
     //! this fallback's behavior is checked there.
 
-    use super::{Backend, Entry, Kind, Opened, not_a_regular_file, staging_name};
+    use super::{Backend, Entry, Kind, Opened, create_staging, not_a_regular_file, staging_name};
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Write};
@@ -408,8 +433,13 @@ mod checked {
 
     fn replace(root: &Path, parents: &[&OsStr], last: &OsStr, bytes: &[u8]) -> io::Result<()> {
         let dir = walk(root, parents, false)?;
-        let tmp = dir.join(staging_name(last));
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let (tmp_name, mut file) = create_staging(staging_name, |name| {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))
+        })?;
+        let tmp = dir.join(tmp_name);
         let staged = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         let published = staged.and_then(|()| fs::rename(&tmp, dir.join(last)));
@@ -556,6 +586,7 @@ mod checked {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use std::io::Write;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -832,6 +863,80 @@ mod tests {
                 .collect();
             assert_eq!(names, vec![OsString::from("f.md")], "{name}");
         }
+    }
+
+    #[test]
+    fn staging_names_do_not_depend_on_the_target_name() {
+        assert!(staging_name().len() < 64);
+    }
+
+    #[test]
+    fn replace_works_for_a_target_at_the_name_length_limit() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            let long = format!("{}.md", "a".repeat(252)); // 255 bytes
+            b.replace(&s.root, Path::new(&long), b"one").expect(name);
+            b.replace(&s.root, Path::new(&long), b"two").expect(name);
+            assert_eq!(
+                std::fs::read(s.root.join(&long)).expect(name),
+                b"two",
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_staging_skips_a_taken_name_and_leaves_it_alone() {
+        let s = Scratch::new("stale");
+        std::fs::write(s.root.join(".stale-1.tmp"), b"left by a crash").expect("stale");
+        let mut names = [".stale-1.tmp", ".stale-2.tmp"]
+            .into_iter()
+            .map(OsString::from);
+        let (made, _file) = create_staging(
+            || names.next().expect("a name"),
+            |n| {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(s.root.join(n))
+            },
+        )
+        .expect("second name is free");
+        assert_eq!(made, OsString::from(".stale-2.tmp"));
+        assert_eq!(
+            std::fs::read(s.root.join(".stale-1.tmp")).expect("stale"),
+            b"left by a crash"
+        );
+    }
+
+    #[test]
+    fn create_staging_gives_up_after_a_bounded_number_of_tries() {
+        let mut tries = 0;
+        let err = create_staging(
+            || OsString::from("x"),
+            |_| -> io::Result<()> {
+                tries += 1;
+                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+            },
+        )
+        .expect_err("all taken");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(tries, STAGING_TRIES);
+    }
+
+    #[test]
+    fn create_staging_does_not_retry_other_errors() {
+        let mut tries = 0;
+        let err = create_staging(
+            || OsString::from("x"),
+            |_| -> io::Result<()> {
+                tries += 1;
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            },
+        )
+        .expect_err("denied");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tries, 1);
     }
 
     #[test]
