@@ -19,6 +19,9 @@
 //!   stopped. Not covered anywhere: mounts and hard links inside the tree, and
 //!   content or listing changes by other accounts. The root is trusted and may
 //!   be a symlink; keep the tree owned by the account running the store.
+//! - **Best-effort read stability.** A read compares length and full-resolution
+//!   mtime before and after and retries; this detects most edits made while
+//!   reading but is not a snapshot.
 //! - **Atomic publication.** A write is staged in a sibling, synced and renamed
 //!   over the target, so a reader sees the old file or the new one.
 //! - **File/directory rule.** A write whose path has a file as an ancestor, or
@@ -36,7 +39,7 @@ use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts, REPORTS_PREF
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Deepest directory nesting `list` descends into; bounds the walk.
 const MAX_DEPTH: usize = 32;
@@ -64,12 +67,36 @@ fn io_err(path: &DocPath, e: io::Error) -> Error {
     }
 }
 
-fn mtime_ms(meta: &fs::Metadata) -> Ts {
-    let since = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+/// A modification time as the millisecond `Ts` a `Rev` carries. Only the
+/// accepted timestamp is converted; a time before the epoch is `0`.
+fn to_ms(t: SystemTime) -> Ts {
+    let since = t.duration_since(UNIX_EPOCH).ok();
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// What `load` compares before and after a read: the length and the
+/// full-resolution modification time. Millisecond rounding is applied only to
+/// the timestamp that is finally accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+/// The stamp of `meta`. A platform or filesystem that reports no modification
+/// time is an error, not a silent zero.
+fn stamp_of(meta: &fs::Metadata) -> io::Result<Stamp> {
+    Ok(Stamp {
+        len: meta.len(),
+        modified: meta.modified()?,
+    })
+}
+
+/// Best-effort check that a read saw one version: the stamp did not change
+/// across the read and the bytes read match the length. Not a snapshot; an
+/// in-place edit that keeps the length and the timestamp can evade it.
+fn read_was_stable(before: Stamp, after: Stamp, bytes_read: usize) -> bool {
+    before == after && after.len == bytes_read as u64
 }
 
 impl FileStore {
@@ -84,9 +111,10 @@ impl FileStore {
 
     /// Body and revision of the file, or `None` if it does not exist.
     ///
-    /// An external editor may rewrite the file mid-read; the size and mtime are
-    /// compared before and after, and the read is retried a few times before it
-    /// fails, so a mixed-version body is never reported as a revision.
+    /// An external editor may rewrite the file mid-read. The length and the
+    /// full-resolution mtime are compared before and after ([`read_was_stable`]),
+    /// and the read is retried a few times before it fails. This is best-effort
+    /// detection, not a snapshot or a guarantee against every in-place edit.
     fn load(&self, path: &DocPath) -> Result<Option<(String, Rev)>, Error> {
         for _ in 0..READ_ATTEMPTS {
             let mut file =
@@ -95,14 +123,14 @@ impl FileStore {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                     Err(e) => return Err(io_err(path, e)),
                 };
-            let stamp = |f: &fs::File| f.metadata().map(|m| (m.len(), mtime_ms(&m)));
+            let stamp = |f: &fs::File| f.metadata().and_then(|m| stamp_of(&m));
             let before = stamp(&file).map_err(|e| io_err(path, e))?;
             let mut body = String::new();
             file.read_to_string(&mut body)
                 .map_err(|e| io_err(path, e))?;
             let after = stamp(&file).map_err(|e| io_err(path, e))?;
-            if before == after && after.0 == body.len() as u64 {
-                let rev = Rev::derived(&body, after.1);
+            if read_was_stable(before, after, body.len()) {
+                let rev = Rev::derived(&body, to_ms(after.modified));
                 return Ok(Some((body, rev)));
             }
         }
@@ -222,11 +250,52 @@ impl DocStore for FileStore {
             .map_err(|e| io_err(path, e))?;
         let at = rusty_confined_fs::open_for_read(&self.root, rel)
             .and_then(|f| f.metadata())
-            .map_or(now, |m| mtime_ms(&m));
+            .and_then(|m| m.modified())
+            .map_or(now, to_ms);
         Ok(Rev::derived(body, at))
     }
 
     fn history(&self, _path: &DocPath) -> Result<Vec<Rev>, Error> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn stamp(len: u64, nanos: u64) -> Stamp {
+        Stamp {
+            len,
+            modified: UNIX_EPOCH + Duration::from_nanos(nanos),
+        }
+    }
+
+    #[test]
+    fn an_unchanged_stamp_with_matching_bytes_is_stable() {
+        let s = stamp(5, 1_000_000);
+        assert!(read_was_stable(s, s, 5));
+    }
+
+    #[test]
+    fn a_sub_millisecond_mtime_change_is_detected() {
+        // Same millisecond once converted, but a different full-resolution time.
+        let (a, b) = (stamp(5, 1_000_000), stamp(5, 1_000_500));
+        assert_eq!(to_ms(a.modified), to_ms(b.modified));
+        assert!(!read_was_stable(a, b, 5));
+    }
+
+    #[test]
+    fn a_length_change_or_short_read_is_detected() {
+        let s = stamp(5, 1_000_000);
+        assert!(!read_was_stable(s, stamp(6, 1_000_000), 5));
+        assert!(!read_was_stable(s, s, 4));
+    }
+
+    #[test]
+    fn only_the_accepted_timestamp_is_rounded_to_milliseconds() {
+        assert_eq!(to_ms(UNIX_EPOCH + Duration::from_nanos(1_999_999)), 1);
+        assert_eq!(to_ms(UNIX_EPOCH - Duration::from_secs(1)), 0);
     }
 }

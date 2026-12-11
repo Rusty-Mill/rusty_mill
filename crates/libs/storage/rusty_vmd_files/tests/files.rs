@@ -105,7 +105,7 @@ fn list_is_sorted_filtered_and_skips_reports_dir_and_staging_files() {
     s.write(&p("a.md"), "x", None, 1).unwrap();
     fs::create_dir_all(dir.0.join("reports")).unwrap();
     fs::write(dir.0.join("reports/r.md"), "x").unwrap();
-    fs::write(dir.0.join(".a.md.42.0.tmp"), "partial").unwrap();
+    fs::write(dir.0.join(".confined-42-0.tmp"), "partial").unwrap();
     let all: Vec<_> = s.list("").unwrap().iter().map(|d| d.to_string()).collect();
     assert_eq!(all, ["a.md", "b/z.md"]);
     assert_eq!(s.list("b/").unwrap().len(), 1);
