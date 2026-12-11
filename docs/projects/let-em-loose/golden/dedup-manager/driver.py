@@ -100,9 +100,11 @@ class Env:
         q = Path(p) if os.path.isabs(p) else Path.cwd() / p
         for lab, root in roots.items():
             for r, x in ((root, q), (Path(os.path.realpath(root)), Path(os.path.realpath(q)))):
-                rel = os.path.relpath(x, r)
-                if os.path.normcase(os.path.commonpath([x, r])) == os.path.normcase(str(r)):
-                    return f"{lab}/{Path(rel).as_posix()}"
+                try:  # different drives or mounts raise: not under this root
+                    if os.path.normcase(os.path.commonpath([x, r])) == os.path.normcase(str(r)):
+                        return f"{lab}/{Path(os.path.relpath(x, r)).as_posix()}"
+                except ValueError:
+                    continue
         sys.exit(f"path {p} is under no scanned root")
 
     def shape_roots(self, groups: list[dict], roots: dict[str, Path]) -> list[dict]:
