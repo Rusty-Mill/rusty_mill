@@ -41,13 +41,28 @@ pub const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
 /// `LOAD_LIBRARY_SEARCH_SYSTEM32`: look for dependencies in `%windir%\system32`.
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
+/// True for `X:\...`, `X:/...` and `\\server\...` / `\\?\...` forms; not for `\foo` or `C:foo`.
+fn is_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    let sep = |c: u8| c == b'\\' || c == b'/';
+    match b {
+        [d, b':', c, ..] => d.is_ascii_alphabetic() && sep(*c),
+        [a, c, ..] => sep(*a) && sep(*c),
+        _ => false,
+    }
+}
+
 /// Loads `path` via `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_*` `flags`, which replace the
 /// standard search order. Unlike [`load_library`], a restricted flag set keeps the current
 /// directory and `PATH` out of the module's dependency lookup.
 ///
-/// With [`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`] set, `path` must be absolute; Windows refuses a
-/// relative one with `ERROR_INVALID_PARAMETER`.
+/// With [`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`] set, `path` must be absolute. A relative one is
+/// rejected here with [`Win32Error::ERROR_INVALID_PARAMETER`], before any load, because
+/// Windows would otherwise resolve an already-loaded module by name and succeed.
 pub fn load_library_ex(path: &str, flags: u32) -> Result<RawHandle, Win32Error> {
+    if flags & LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR != 0 && !is_absolute(path) {
+        return Err(Win32Error::ERROR_INVALID_PARAMETER);
+    }
     let wide = to_wide(path)?;
     // SAFETY: `wide` is a valid null-terminated UTF-16 string for the duration of this call;
     // the reserved `file` argument must be null.
@@ -128,6 +143,35 @@ mod tests {
         let windir = std::env::var("SystemRoot").unwrap();
         let module = load_library_ex(&format!("{windir}\\System32\\kernel32.dll"), flags).unwrap();
         assert!(!module.is_null());
+        unsafe { free_library(module).unwrap() };
+    }
+
+    #[test]
+    fn load_library_ex_with_dll_load_dir_rejects_a_relative_path_before_loading() {
+        // kernel32 is already loaded, so only a pre-call check can refuse it deterministically.
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let err = load_library_ex("kernel32.dll", flags).unwrap_err();
+        assert_eq!(err, Win32Error::ERROR_INVALID_PARAMETER);
+    }
+
+    #[test]
+    fn is_absolute_accepts_drive_and_unc_forms_only() {
+        for ok in [
+            "C:\\a.dll",
+            "c:/a.dll",
+            "\\\\srv\\s\\a.dll",
+            "\\\\?\\C:\\a.dll",
+        ] {
+            assert!(is_absolute(ok), "{ok}");
+        }
+        for bad in ["a.dll", "\\a.dll", "C:a.dll", ".\\a.dll", ""] {
+            assert!(!is_absolute(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn load_library_ex_without_dll_load_dir_accepts_a_name() {
+        let module = load_library_ex("kernel32.dll", LOAD_LIBRARY_SEARCH_SYSTEM32).unwrap();
         unsafe { free_library(module).unwrap() };
     }
 
