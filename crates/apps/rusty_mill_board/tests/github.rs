@@ -5,12 +5,15 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rusty_mill_board::api::Shared;
 use rusty_mill_board::board::{Board, Roles};
 use rusty_mill_board::github::{GithubConfig, GithubForge};
-use rusty_mill_board::store::MemStore;
+use rusty_mill_board::projects::Projects;
+use rusty_mill_board::store::{MemStore, Store};
 use rusty_mill_board::sync::{Forge, SyncError, reconcile};
+use rusty_mill_board::syncer::Syncer;
 
 /// What the mock saw: request line, lowercase headers, body.
 #[derive(Debug, Clone)]
@@ -181,4 +184,52 @@ fn api_errors_name_the_status_and_never_the_token() {
         "{msg}"
     );
     assert!(!msg.contains("s3cret"));
+}
+
+/// Start a [`Syncer`] on a board holding one card with no issue, against a server that answers
+/// every request with an empty list; returns the request lines of its first run.
+fn first_run(issue_sync: bool) -> Vec<String> {
+    let (base, log) = mock(vec![(200, "[]".into()); 4]);
+    let projects = Projects::parse(r#"{"version":2,"repos":{"r":{"github":"o/r"}},"projects":{}}"#)
+        .expect("projects");
+    let board: Arc<Shared> = Arc::new(
+        Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects),
+    );
+    let human = board.roles().actor("nano", "human").expect("role");
+    board.add(&human, "Ship", "details", vec![]).expect("add");
+    let syncer = Syncer::new(board);
+    let config = GithubConfig::new(&base, "o/r", "s3cret").expect("config");
+    syncer
+        .start(config, "o/r", Duration::from_secs(3600), false, issue_sync)
+        .expect("start");
+    // The merge watch runs first, then the mirror, if any, straight after it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while log.lock().expect("log").is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let seen = log.lock().expect("log");
+    seen.iter().map(|s| s.line.clone()).collect()
+}
+
+#[test]
+fn without_issue_sync_only_merged_pull_requests_are_read() {
+    let lines = first_run(false);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("GET /repos/o/r/pulls?"), "{lines:?}");
+}
+
+#[test]
+fn with_issue_sync_an_unlinked_card_is_sent_as_an_issue() {
+    let lines = first_run(true);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("POST /repos/o/r/issues")),
+        "{lines:?}"
+    );
 }

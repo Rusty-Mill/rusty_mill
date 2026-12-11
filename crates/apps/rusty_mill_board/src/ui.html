@@ -1939,16 +1939,19 @@ function serverTab(){
 function githubTab(){
   const t=el("div"),err=el("div",null,"err"),g=cfg.github||{};
   if(!cfg.files.github)t.append(unwritable("--github-config FILE"));
-  t.append(el("p",g.repo?"Syncing "+g.repo+(g.running?" (running)":" (not running)"):"Not syncing.","note"));
+  t.append(el("p",g.repo?(g.issue_sync?"Syncing ":"Watching merged pull requests, no issue sync, ")+g.repo+(g.running?" (running)":" (not running)"):"Not syncing.","note"));
   const repo=field("input",{value:g.repo||"",placeholder:"owner/name",size:28}),api_=field("input",{value:g.api||"https://api.github.com",size:36}),
         secs=field("input",{type:"number",min:5,value:g.interval_secs||60,style:"width:6em"}),
-        tok=field("input",{type:"password",placeholder:g.has_token?"unchanged (stored)":"token with issues read/write",size:36,autocomplete:"off"});
+        tok=field("input",{type:"password",placeholder:g.has_token?"unchanged (stored)":"access token",size:36,autocomplete:"off"}),
+        mirror=field("input",{type:"checkbox",checked:g.issue_sync!==false}),mirrorLabel=el("label");
+  mirrorLabel.append(mirror," Mirror cards to GitHub issues");
   const lab=(l,i)=>{const r=el("div",null,"row");r.append(el("label",l),i);return r};
   const save=el("button","Save and "+(g.repo?"restart":"start")+" sync"),off=el("button","Turn sync off");save.type=off.type="button";
-  save.onclick=guard(err,()=>setting("settings_github_set",{repo:repo.value,api:api_.value,interval_secs:Number(secs.value),token:tok.value}));
+  save.onclick=guard(err,()=>setting("settings_github_set",{repo:repo.value,api:api_.value,interval_secs:Number(secs.value),token:tok.value,issue_sync:mirror.checked}));
   off.onclick=guard(err,()=>setting("settings_github_clear",{}));
   const row=el("div",null,"row");row.append(save);if(g.repo)row.append(off);
-  t.append(lab("Repository",repo),lab("API URL",api_),lab("Every (seconds)",secs),lab("Token",tok),row,err,
+  t.append(lab("Repository",repo),lab("API URL",api_),lab("Every (seconds)",secs),lab("Token",tok),mirrorLabel,
+    el("p","On, every card without an issue gets one in this repository and open issues become cards (token: issues read/write). Off, the board only watches merged pull requests of its registered repositories (token: pull requests read).","note"),row,err,
     el("p","The token is stored in github.json, readable only by the account running the board, and is never shown again.","note"));
   return t;
 }

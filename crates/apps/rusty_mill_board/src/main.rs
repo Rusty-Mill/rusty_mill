@@ -770,6 +770,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 api: cli.github_api.clone(),
                 interval_secs: cli.github_secs,
                 auto_close: false,
+                issue_sync: true,
                 token: cli
                     .github_token
                     .clone()
@@ -786,6 +787,7 @@ fn run(cli: Cli) -> Result<(), String> {
             &file.repo,
             Duration::from_secs(file.interval_secs),
             file.auto_close,
+            file.issue_sync,
         )?;
     }
 
