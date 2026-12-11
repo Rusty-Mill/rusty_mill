@@ -911,6 +911,8 @@ struct WindowState<'a> {
     clipboard: Option<arboard::Clipboard>,
     /// Current pointer position in physical pixels, used for hit-testing.
     mouse_pos: (f64, f64),
+    /// The settings slider row being dragged, while the button is down.
+    slider_drag: Option<usize>,
     /// Fractional remainder of the last `MouseWheel` delta-to-lines
     /// conversion. High-resolution wheels and slow trackpad flicks emit many
     /// events with less than one line's worth of delta each; rounding each
@@ -4179,6 +4181,7 @@ impl WindowState<'_> {
                 Some(Hit::Slider { row, frac }) => {
                     s.select(row);
                     apply.extend(s.pick_opacity(frac));
+                    self.slider_drag = Some(row);
                 }
                 Some(Hit::Segment { row, index }) => {
                     s.select(row);
@@ -4197,6 +4200,34 @@ impl WindowState<'_> {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// Follow the pointer along the slider being dragged, even off its
+    /// track (the value clamps). `false` when no drag is on.
+    fn settings_drag(&mut self, x: f64) -> bool {
+        let Some(row) = self.slider_drag else {
+            return false;
+        };
+        let frac = self
+            .settings_page
+            .as_ref()
+            .and_then(|p| p.slider_frac(row, x as f32));
+        let live = matches!(self.overlay, Some(Overlay::Settings(_)));
+        let (Some(frac), true) = (frac, live) else {
+            self.slider_drag = None;
+            return false;
+        };
+        let mut changed = None;
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            changed = s.pick_opacity(frac);
+        }
+        if let Some(field) = changed {
+            self.apply_setting(field);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        true
     }
 
     /// Highlight the card under the pointer.
@@ -7900,6 +7931,9 @@ impl WindowState<'_> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
+                if self.settings_drag(position.x) {
+                    return;
+                }
                 // A float held follows the pointer and nothing else does: no
                 // hover, selection or mouse report for the drag (D91).
                 if self.drag_float_to(position.x, position.y) {
@@ -8064,6 +8098,9 @@ impl WindowState<'_> {
                     }
                     ElementState::Released => {
                         if kind == MouseButtonKind::Left {
+                            if self.slider_drag.take().is_some() {
+                                return;
+                            }
                             if self.end_float_drag() {
                                 self.mouse_button_down = None;
                                 return;
@@ -8328,6 +8365,7 @@ impl<'a> App<'a> {
             theme: self.config.theme,
             clipboard: arboard::Clipboard::new().ok(),
             mouse_pos: (0.0, 0.0),
+            slider_drag: None,
             scroll_accum: 0.0,
             drag: SelectionDrag::default(),
             hover: None,
