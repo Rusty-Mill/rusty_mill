@@ -2,9 +2,11 @@
 //! RAM and timing of one store, as one markdown row for `phase-m.md`.
 //!
 //! `measure` never touches the store it is given: it copies the store's files
-//! into a private scratch directory, measures that copy (which includes
+//! into an owner-only scratch directory, measures that copy (which includes
 //! appending writes and compacting), and removes the directory afterwards.
-//! Even so, point it at a backup of a real store, never a live one.
+//! It copies exactly the store's own files (never a sibling that shares the
+//! name's prefix) and refuses symlinks. The input must be a quiescent backup
+//! of a store: nothing may be writing it, and never a live one.
 //!
 //! ```text
 //! # Make a store of a known shape (a separate process, so generating the
@@ -64,16 +66,20 @@ mod linux {
     use super::gate_support::{dir_bytes, rss_bytes};
     use rusty_multimodal_db::generic::memory::{
         create_memory_production_stack, open_memory_production_stack_portable, AccessCountField,
-        CategoryField, Memory, MemoryProductionStack,
+        CategoryField, Memory, MemoryProductionStack, MEMORY_RELATION_LABELS,
     };
     use rusty_multimodal_db::generic::query::{AllIds, Compact, GetById, Insert};
     use rusty_multimodal_db_engine::fulltext::FullTextIndex;
+    use rusty_multimodal_db_engine::generic::insert_log::log_path;
+    use rusty_multimodal_db_engine::generic::record_blob::blob_path;
     use rusty_multimodal_db_engine::generic::store::Ordered;
     use rusty_multimodal_db_engine::generic::traits::{
         IndexedField, OrderedField, Record, ScannableField, SchemaTag,
     };
     use rusty_multimodal_db_engine::generic::GenericMmapStore;
     use serde::{Deserialize, Serialize};
+    use std::ffi::OsString;
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
     use uuid::Uuid;
@@ -210,8 +216,9 @@ mod linux {
 
     // ---- a private directory this process created, and only it removes ----
 
-    /// A directory made with `create_dir` (it fails if the name exists, even as
-    /// a symlink), removed on drop. Nothing else is ever deleted.
+    /// An owner-only (0700) directory made with one non-recursive `mkdir` (it
+    /// fails if the name exists, even as a symlink), removed on drop. Nothing
+    /// else is ever deleted.
     struct Scratch(PathBuf);
 
     impl Scratch {
@@ -222,7 +229,7 @@ mod linux {
             for attempt in 0..100u32 {
                 let dir = std::env::temp_dir()
                     .join(format!("{tag}_{}_{nanos}_{attempt}", std::process::id()));
-                match std::fs::create_dir(&dir) {
+                match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
                     Ok(()) => return Ok(Self(dir)),
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(format!("create {dir:?}: {e}")),
@@ -240,28 +247,54 @@ mod linux {
         }
     }
 
-    /// Copy the store's files (every regular file beside `src` whose name starts
-    /// with the slot file's) into `into`; return the copied slot file's path.
-    fn copy_store(src: &Path, into: &Path) -> Result<PathBuf, Fail> {
-        let name = src
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or("store path is not a UTF-8 file name")?;
-        let dir = src.parent().ok_or("store path has no parent directory")?;
-        let mut copied = 0;
-        for entry in std::fs::read_dir(dir).map_err(err("read store dir"))? {
-            let entry = entry.map_err(err("read store dir"))?;
-            let file = entry.file_name();
-            let is_file = entry.metadata().map_err(err("stat"))?.is_file();
-            if is_file && file.to_string_lossy().starts_with(name) {
-                std::fs::copy(entry.path(), into.join(&file)).map_err(err("copy"))?;
-                copied += 1;
+    /// The files a store of `kind` keeps beside its slot file, each by name
+    /// derived from the engine's own path helpers, with whether it must exist.
+    /// An exact list: a sibling that merely shares the slot file's prefix is
+    /// not the store's.
+    fn store_files(kind: Kind, slot: &Path) -> Vec<(PathBuf, bool)> {
+        let mut files = vec![
+            (slot.to_path_buf(), true),
+            (blob_path(slot), true),
+            (log_path(slot), false),
+        ];
+        if kind == Kind::Memory {
+            let with_suffix = |suffix: &str| {
+                let mut name: OsString = slot.as_os_str().to_owned();
+                name.push(suffix);
+                PathBuf::from(name)
+            };
+            let edges = with_suffix(&format!(".{}.edges", MEMORY_RELATION_LABELS[0]));
+            files.push((log_path(&edges), false));
+            files.push((edges, true));
+            files.push((with_suffix(".relations"), true));
+        }
+        files
+    }
+
+    /// Copy exactly the store's own files into `into`, refusing anything that is
+    /// not a regular file (symlinks are never followed), and return the copied
+    /// slot file's path. The source must be a quiescent backup: nothing may be
+    /// writing it while it is copied.
+    fn copy_store(kind: Kind, src: &Path, into: &Path) -> Result<PathBuf, Fail> {
+        let mut found = Vec::new();
+        for (path, required) in store_files(kind, src) {
+            match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_file() => found.push(path),
+                Ok(_) => {
+                    return Err(format!(
+                        "{path:?} is not a regular file (symlinks are refused)"
+                    ))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => {}
+                Err(e) => return Err(format!("{path:?}: {e}")),
             }
         }
-        if copied == 0 {
-            return Err(format!("no store files named {name}* in {dir:?}"));
+        for path in &found {
+            let name = path.file_name().ok_or("store file has no name")?;
+            std::fs::copy(path, into.join(name)).map_err(err("copy"))?;
         }
-        Ok(into.join(name))
+        let slot = src.file_name().ok_or("store path has no file name")?;
+        Ok(into.join(slot))
     }
 
     // ---- measurement ----
@@ -507,11 +540,8 @@ mod linux {
 
     /// Measure a private copy of the store at `src`; `src` is only read.
     fn measure(kind: Kind, src: &Path, writes: u64, sample: Sampler) -> Result<Row, Fail> {
-        if !src.is_file() {
-            return Err(format!("{src:?} is not a store file; run gen first"));
-        }
         let scratch = Scratch::new("footprint")?;
-        let copy = copy_store(src, &scratch.0)?;
+        let copy = copy_store(kind, src, &scratch.0)?;
         let disk = dir_bytes(&scratch.0);
         let mut row = open_steps(kind, &copy, sample)?;
         row.disk = disk;
@@ -594,6 +624,57 @@ mod linux {
                 let docs = if kind == Kind::Memory { 50 } else { 0 };
                 assert_eq!(last.index_docs, docs, "{name}: index alive at its sample");
             }
+        }
+
+        /// The copy takes exactly the store's files: an unrelated prefix sibling
+        /// stays behind, a symlinked member is refused (never followed), the
+        /// scratch directory is owner-only, and the source is not changed.
+        #[test]
+        fn copy_takes_only_the_stores_files_and_refuses_symlinks() {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let src = Scratch::new("footprint_test").unwrap();
+            let slot = src.0.join("store.mmap");
+            gen_store(Kind::Memory, &slot, 10, 32).unwrap();
+            std::fs::write(src.0.join("store.mmap.notes"), b"unrelated").unwrap();
+            std::fs::write(src.0.join("store.mmap-old"), b"unrelated").unwrap();
+            let listing = |dir: &Path| {
+                let mut names: Vec<_> = std::fs::read_dir(dir)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = (listing(&src.0), dir_bytes(&src.0));
+
+            let into = Scratch::new("footprint_test").unwrap();
+            let mode = std::fs::metadata(&into.0).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "scratch is owner-only");
+            copy_store(Kind::Memory, &slot, &into.0).unwrap();
+            let copied = listing(&into.0);
+            assert!(!copied.iter().any(|n| n.to_string_lossy().contains("notes")));
+            assert!(!copied.iter().any(|n| n.to_string_lossy().ends_with("-old")));
+            assert_eq!(
+                copied.len(),
+                4,
+                "slot, records, edges, manifest: {copied:?}"
+            );
+
+            // A symlink where a store file belongs is refused and copies nothing.
+            let secret = src.0.join("secret");
+            std::fs::write(&secret, b"outside the store").unwrap();
+            symlink(&secret, src.0.join("store.mmap.inserts")).unwrap();
+            let refused = Scratch::new("footprint_test").unwrap();
+            assert!(copy_store(Kind::Memory, &slot, &refused.0).is_err());
+            assert!(listing(&refused.0).is_empty(), "nothing copied on refusal");
+
+            std::fs::remove_file(src.0.join("store.mmap.inserts")).unwrap();
+            std::fs::remove_file(&secret).unwrap();
+            assert_eq!(
+                (listing(&src.0), dir_bytes(&src.0)),
+                before,
+                "source unchanged"
+            );
         }
 
         #[test]
