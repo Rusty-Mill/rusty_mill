@@ -300,8 +300,12 @@ mod tests {
 
     #[test]
     fn at_takes_only_an_absolute_path_without_dotdot() {
-        assert!(Workspace::at(Path::new("/srv/lel/p")).is_ok());
-        for bad in ["srv/lel/p", "/srv/../etc", ""] {
+        // Absolute on every platform: `/srv/..` has no drive on Windows.
+        let abs = std::env::temp_dir().join("lel").join("p");
+        assert!(Workspace::at(&abs).is_ok());
+        let dotdot = abs.join("..").join("etc");
+        assert!(Workspace::at(&dotdot).is_err());
+        for bad in ["srv/lel/p", ""] {
             assert!(Workspace::at(Path::new(bad)).is_err(), "{bad:?}");
         }
     }

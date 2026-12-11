@@ -673,6 +673,17 @@ fn read_font_file(p: &std::path::Path) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| e.to_string())
 }
 
+/// Whether the loader would accept a configured fallback font: the file is
+/// read as [`load_set`] reads it, and its bytes must parse as a font, as
+/// [`FontCache::new`] requires of every fallback it keeps. `Err` carries the
+/// reason, one line.
+pub(crate) fn fallback_usable(p: &std::path::Path) -> Result<(), String> {
+    let bytes = read_font_file(p)?;
+    Font::parse(&bytes)
+        .map(|_| ())
+        .map_err(|_| "not a usable font file".to_string())
+}
+
 /// Load a styled variant: the explicit `configured` path if readable, else a
 /// sibling of `regular` whose name swaps "Regular" for, or appends, a `token`.
 fn load_variant(
