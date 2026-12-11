@@ -216,7 +216,16 @@ fn create(base: &Path, repo: &Path) -> Result<(), String> {
 /// equivalent paths to the same source compare equal. Recovery is the
 /// operator's: remove the base to rebuild it.
 fn bound_to(base: &Path, repo: &Path) -> Result<(), String> {
-    let url = git(base, &["config", "--local", "--get", "remote.origin.url"]).map_err(|_| {
+    bound_with(base, repo, &[])
+}
+
+/// [`bound_to`] with extra environment for the one `git config` child, so a
+/// test can inject inherited configuration without touching the process.
+fn bound_with(base: &Path, repo: &Path, env: &[(&str, &str)]) -> Result<(), String> {
+    let args = ["config", "--local", "--get", "remote.origin.url"];
+    let mut cmd = StdCommand::new("git");
+    cmd.arg("-C").arg(base).args(args).envs(env.iter().copied());
+    let url = git_out(cmd, &args).map_err(|_| {
         format!(
             "{} records no source repository; remove it to rebuild",
             base.display()
@@ -364,19 +373,20 @@ mod tests {
     #[test]
     fn an_inherited_origin_url_is_not_a_binding() {
         let root = tmp("inherit");
-        let (r, head) = repo(&root);
+        let (r, _) = repo(&root);
         let ws = Workspace::new(&root.join("lel"), "p").unwrap();
         fs::create_dir_all(ws.base_objects()).unwrap();
         sh(&ws.base_objects(), "git init -q --bare .");
-        // A global or system `remote.origin.url` naming `r` must not count.
-        std::env::set_var("GIT_CONFIG_COUNT", "1");
-        std::env::set_var("GIT_CONFIG_KEY_0", "remote.origin.url");
-        std::env::set_var("GIT_CONFIG_VALUE_0", &r);
-        let refused = ensure_commit(&ws, &r, &head);
-        std::env::remove_var("GIT_CONFIG_COUNT");
-        std::env::remove_var("GIT_CONFIG_KEY_0");
-        std::env::remove_var("GIT_CONFIG_VALUE_0");
-        assert!(refused.unwrap_err().contains("no source"));
+        // A global or system `remote.origin.url` naming `r`, given to the one
+        // child only: it must not count as the base's own binding.
+        let r_str = r.to_str().unwrap();
+        let inherited = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "remote.origin.url"),
+            ("GIT_CONFIG_VALUE_0", r_str),
+        ];
+        let err = bound_with(&ws.base_objects(), &r.canonicalize().unwrap(), &inherited);
+        assert!(err.unwrap_err().contains("no source"));
         fs::remove_dir_all(&root).unwrap();
     }
 
