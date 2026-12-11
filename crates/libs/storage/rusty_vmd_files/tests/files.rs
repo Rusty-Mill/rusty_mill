@@ -185,3 +185,46 @@ fn the_reports_root_stays_reserved_even_as_a_file_on_disk() {
     assert!(s.list("").unwrap().is_empty());
     assert!(DocPath::parse("reports").is_err());
 }
+
+/// Write A, B, A, then write with the token taken at the first A. The file
+/// adapter's token is a content ETag, so it is valid again; `MemStore`'s per-path
+/// counter rejects it. The difference is intentional and documented.
+fn a_b_a_then_stale_write(store: &mut impl DocStore) -> Result<(), Error> {
+    let path = p("a.md");
+    let t1 = store.write(&path, "A", None, 1)?;
+    store.write(&path, "B", Some(t1.id.clone()), 2)?;
+    store.write(&path, "A", store.read(&path, None)?.rev.id.into(), 3)?;
+    store.write(&path, "C", Some(t1.id), 4).map(drop)
+}
+
+#[test]
+fn a_b_a_is_accepted_by_the_content_etag_adapter() {
+    let dir = Dir::new();
+    let mut s = FileStore::new(&dir.0).unwrap();
+    assert!(a_b_a_then_stale_write(&mut s).is_ok());
+    assert_eq!(s.read(&p("a.md"), None).unwrap().body, "C");
+}
+
+#[test]
+fn a_b_a_is_rejected_by_the_counting_store() {
+    let mut m = rusty_vmd::MemStore::new();
+    assert!(matches!(
+        a_b_a_then_stale_write(&mut m),
+        Err(Error::Conflict { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_directory_is_refused_by_write_and_listing_without_touching_outside() {
+    let dir = Dir::new();
+    let outside = Dir::new();
+    fs::create_dir(dir.0.join("real")).unwrap();
+    std::os::unix::fs::symlink(&outside.0, dir.0.join("real/link")).unwrap();
+    let mut s = FileStore::new(&dir.0).unwrap();
+    assert!(s.write(&p("real/link/x.md"), "x", None, 1).is_err());
+    assert!(fs::read_dir(&outside.0).unwrap().next().is_none());
+    s.write(&p("real/ok.md"), "ok", None, 2).unwrap();
+    let listed: Vec<_> = s.list("").unwrap().iter().map(|d| d.to_string()).collect();
+    assert_eq!(listed, vec!["real/ok.md".to_string()]);
+}

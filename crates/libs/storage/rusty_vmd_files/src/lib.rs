@@ -5,24 +5,33 @@
 //! - **No history.** The revision id is derived from the content hash
 //!   ([`Rev::derived`]), `at` is the file's mtime, `parent` is `None`, and
 //!   `read` with a timestamp is [`Error::Unsupported`].
-//! - **Symlink-safe.** Reads and directory creation go through
-//!   `rusty_confined_fs`; a symlink anywhere below the root is refused. `list`
-//!   skips symlinks. The root itself may be a symlink.
-//! - **Atomic writes.** Temp file and rename via `rusty_atomic_file`.
+//! - **Content ETag, not a durable revision.** The revision id is a hash of
+//!   the bytes, so after A -> B -> A a token taken at the first A is valid
+//!   again: compare-and-set here is "write only if the bytes are unchanged".
+//!   A client that needs strict stale-revision protection (a writable mount,
+//!   multi-writer sync, merge logic) must use a durable-revision store, not
+//!   this one. See `docs/projects/virtualized_markdown/file-adapter-design.md`.
+//! - **No symlink is followed.** Reads, directory creation, listing and writes
+//!   go through `rusty_confined_fs`. On Linux every path component is opened by
+//!   descriptor with `O_NOFOLLOW`, so a symlink at any component, before or
+//!   during an operation, is refused (listing skips symlinks). Elsewhere the
+//!   confined crate only checks, so a symlink swapped in mid-call is not
+//!   stopped. Not covered anywhere: mounts and hard links inside the tree, and
+//!   content or listing changes by other accounts. The root is trusted and may
+//!   be a symlink; keep the tree owned by the account running the store.
+//! - **Atomic publication.** A write is staged in a sibling, synced and renamed
+//!   over the target, so a reader sees the old file or the new one.
 //! - **File/directory rule.** A write whose path has a file as an ancestor, or
 //!   that names an existing directory (even empty), is [`Error::PathConflict`],
 //!   the same rule `rusty_vmd::conflicts` states for every adapter.
-//! - **Compare-and-set** is checked, then written: it protects against stale
-//!   editors, not against two concurrent writers. `rusty_vmd`'s single-writer
-//!   rule still applies.
-//! - The reserved `reports/` directory and atomic-write staging files
-//!   (`.<name>.<pid>.<n>.tmp`) are never listed.
-//! - **Known race.** Confinement stops symlinks that are already in place. A
-//!   local process that can write inside the root and swaps a directory for a
-//!   symlink *during* a `write` or `list` is not stopped: the atomic replace and
-//!   the directory walk are path-based after the confined check. Do not point
-//!   this at a directory that untrusted local users can modify.
+//! - **Not serialized.** The compare-and-set check and the replace are separate
+//!   steps: two writers can both pass the check and both publish, and the last
+//!   rename wins. This is a stale-editor guard, not a concurrency guard;
+//!   `rusty_vmd`'s single-writer rule applies.
+//! - The reserved `reports/` directory and staging files (`.<...>.tmp`, including
+//!   leftovers from a crash) are never listed.
 
+use rusty_confined_fs::Kind;
 use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts, REPORTS_PREFIX};
 use std::fs;
 use std::io::{self, Read};
@@ -35,8 +44,9 @@ const MAX_DEPTH: usize = 32;
 /// How many times `load` retries a read that raced an external edit.
 const READ_ATTEMPTS: usize = 3;
 
-/// `rusty_atomic_file` stages a write in a sibling named `.<name>.<pid>.<n>.tmp`.
-/// Such names are never documents: `list` skips them, including leftovers from a crash.
+/// `rusty_confined_fs::replace` stages a write in a sibling named
+/// `.confined-<pid>-<n>.tmp`. Such names are never documents: `list` skips them,
+/// including leftovers from a crash.
 fn is_staging_name(name: &str) -> bool {
     name.starts_with('.') && name.ends_with(".tmp")
 }
@@ -99,55 +109,64 @@ impl FileStore {
         Err(Error::Io(format!("{path}: changed while being read")))
     }
 
+    /// The kind of entry `name` in directory `dir` (relative to the root), read
+    /// through the confined listing. `None` if the directory or entry is absent.
+    fn kind_of(&self, dir: &Path, name: &str) -> io::Result<Option<Kind>> {
+        let entries = match rusty_confined_fs::list(&self.root, dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(entries.into_iter().find(|e| e.name == name).map(|e| e.kind))
+    }
+
     /// The `rusty_vmd::conflicts` rule on a real tree: a proper ancestor that is
-    /// a file, or the target itself being a directory (even an empty one).
+    /// not a directory (a file, or a symlink), or the target itself being a
+    /// directory (even an empty one).
     fn check_path_conflict(&self, path: &DocPath) -> Result<(), Error> {
         let clash = |with: &str| Error::PathConflict {
             path: path.to_string(),
             with: with.into(),
         };
-        let mut prefix = String::new();
+        let mut dir = PathBuf::new();
         let mut segments = path.as_str().split('/').peekable();
         while let Some(seg) = segments.next() {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(seg);
-            let Ok(meta) = fs::symlink_metadata(self.root.join(&prefix)) else {
-                return Ok(());
-            };
+            let kind = self.kind_of(&dir, seg).map_err(|e| io_err(path, e))?;
+            dir.push(seg);
             let last = segments.peek().is_none();
-            if (!last && !meta.is_dir()) || (last && meta.is_dir()) {
-                return Err(clash(&prefix));
+            match kind {
+                None => return Ok(()),
+                Some(Kind::Dir) if last => return Err(clash(&dir.to_string_lossy())),
+                Some(Kind::Dir) => {}
+                Some(_) if last => return Ok(()),
+                Some(_) => return Err(clash(&dir.to_string_lossy())),
             }
         }
         Ok(())
     }
 
-    fn walk(&self, dir: &Path, rel: &str, depth: usize, out: &mut Vec<DocPath>) -> io::Result<()> {
+    fn walk(&self, rel: &str, depth: usize, out: &mut Vec<DocPath>) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Ok(());
         }
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+        for entry in rusty_confined_fs::list(&self.root, Path::new(rel))? {
+            let Some(name) = entry.name.to_str() else {
                 continue;
             };
-            if is_staging_name(&name) {
+            if is_staging_name(name) {
                 continue;
             }
             let rel_path = if rel.is_empty() {
-                name
+                name.to_owned()
             } else {
                 format!("{rel}/{name}")
             };
-            if kind.is_dir() {
-                if rel_path != REPORTS_PREFIX.trim_end_matches('/') {
-                    self.walk(&entry.path(), &rel_path, depth + 1, out)?;
+            match entry.kind {
+                Kind::Dir if rel_path != REPORTS_PREFIX.trim_end_matches('/') => {
+                    self.walk(&rel_path, depth + 1, out)?;
                 }
-            } else if kind.is_file() {
-                out.extend(DocPath::parse(&rel_path));
+                Kind::File => out.extend(DocPath::parse(&rel_path)),
+                _ => {}
             }
         }
         Ok(())
@@ -157,7 +176,7 @@ impl FileStore {
 impl DocStore for FileStore {
     fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
         let mut out = Vec::new();
-        self.walk(&self.root, "", 0, &mut out)
+        self.walk("", 0, &mut out)
             .map_err(|e| Error::Io(format!("{}: {e}", self.root.display())))?;
         out.retain(|p| p.as_str().starts_with(prefix));
         out.sort();
@@ -199,9 +218,11 @@ impl DocStore for FileStore {
         if let Some(parent) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
             rusty_confined_fs::create_dir_all(&self.root, parent).map_err(|e| io_err(path, e))?;
         }
-        let target = self.root.join(rel);
-        rusty_atomic_file::write(&target, body.as_bytes()).map_err(|e| io_err(path, e))?;
-        let at = fs::metadata(&target).map(|m| mtime_ms(&m)).unwrap_or(now);
+        rusty_confined_fs::replace(&self.root, rel, body.as_bytes())
+            .map_err(|e| io_err(path, e))?;
+        let at = rusty_confined_fs::open_for_read(&self.root, rel)
+            .and_then(|f| f.metadata())
+            .map_or(now, |m| mtime_ms(&m));
         Ok(Rev::derived(body, at))
     }
 

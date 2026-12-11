@@ -11389,7 +11389,6 @@ dependencies = [
 name = "rusty_vmd_files"
 version = "0.1.0"
 dependencies = [
- "rusty_atomic_file",
  "rusty_confined_fs",
  "rusty_vmd",
 ]

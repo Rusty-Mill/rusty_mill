@@ -169,7 +169,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | libs | rusty_tonic | rusty_tonic | Dependency-free gRPC protocol core: status codes and error details, validated metadata, message framing with a receive limit, grpc-timeout, and request/response header lists. Sans-IO; no async, no HTTP/2, no code generation. |
 | libs | rusty_ttf_parser | rusty-ttf-parser | A #![no_std], allocation-free, zero-dependency TrueType/OpenType reader: cmap, GSUB lookups and PNG colour bitmaps |
 | libs | rusty_vmd | rusty_vmd | Virtualized markdown: authored documents and read-only reports behind separate storage ports. Domain only: no I/O, no unsafe. |
-| libs | rusty_vmd_files | rusty_vmd_files | Files-on-disk DocStore adapter for rusty_vmd: a directory of markdown files, symlink-safe, atomic writes, no history. |
+| libs | rusty_vmd_files | rusty_vmd_files | Files-on-disk DocStore adapter for rusty_vmd: a directory of markdown files, no symlink followed on Linux, atomic publication, no history. |
 | libs | rusty_vulkan | rusty_vulkan | A #![no_std] + alloc sovereign raw Vulkan / Metal hardware command buffer and GPU surface layer |
 | libs | rusty_whisper | rusty-whisper | A pure-Rust port of whisper.cpp (OpenAI Whisper speech recognition) |
 | libs | rusty_wiremock | rusty_wiremock | A blocking std::net HTTP mock server that answers canned responses, for Rusty Mill test suites |
