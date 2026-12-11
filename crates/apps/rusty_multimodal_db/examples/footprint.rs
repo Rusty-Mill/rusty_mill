@@ -1,8 +1,10 @@
 //! Paged-records phase M footprint tool (design §10, "Phase M method"): the
 //! RAM and timing of one store, as one markdown row for `phase-m.md`.
 //!
-//! **Run it against a backup copy, never a live store.** `measure` appends
-//! writes and compacts, so it changes the store it opens.
+//! `measure` never touches the store it is given: it copies the store's files
+//! into a private scratch directory, measures that copy (which includes
+//! appending writes and compacting), and removes the directory afterwards.
+//! Even so, point it at a backup of a real store, never a live one.
 //!
 //! ```text
 //! # Make a store of a known shape (a separate process, so generating the
@@ -52,11 +54,17 @@ fn main() {
     }
 }
 
+/// The gate benches' RSS and directory-size helpers, shared rather than copied.
+#[cfg(target_os = "linux")]
+#[path = "../../../libs/storage/rusty_multimodal_db_engine/benches/gate_support/mod.rs"]
+mod gate_support;
+
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::gate_support::{dir_bytes, rss_bytes};
     use rusty_multimodal_db::generic::memory::{
         create_memory_production_stack, open_memory_production_stack_portable, AccessCountField,
-        CategoryField, Memory,
+        CategoryField, Memory, MemoryProductionStack,
     };
     use rusty_multimodal_db::generic::query::{AllIds, Compact, GetById, Insert};
     use rusty_multimodal_db_engine::fulltext::FullTextIndex;
@@ -66,11 +74,12 @@ mod linux {
     };
     use rusty_multimodal_db_engine::generic::GenericMmapStore;
     use serde::{Deserialize, Serialize};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Instant;
     use uuid::Uuid;
 
     type Fail = String;
+    type Index = FullTextIndex<Uuid, 2>;
     const MIB: f64 = 1024.0 * 1024.0;
     const DEFAULT_BODY: usize = 1024;
     const DEFAULT_WRITES: u64 = 1000;
@@ -156,6 +165,11 @@ mod linux {
         Uuid::from_u128(u128::from(i) + 1)
     }
 
+    /// Ids for the appended writes: a tagged range the generated records never use.
+    fn appended_id(i: u64) -> Uuid {
+        Uuid::from_u128((0xF007_F007u128 << 96) | u128::from(i))
+    }
+
     fn filler(i: u64, bytes: usize) -> String {
         format!("record {i}: buy groceries, milk, eggs, bread, coffee; ")
             .chars()
@@ -164,9 +178,9 @@ mod linux {
             .collect()
     }
 
-    fn task(i: u64, body_bytes: usize) -> Task {
+    fn task(id: Uuid, i: u64, body_bytes: usize) -> Task {
         Task {
-            id: id(i),
+            id,
             list_id: Uuid::from_u128(u128::from(i % 20) + 1_000_000),
             title: format!("task {i}"),
             body: filler(i, body_bytes),
@@ -175,9 +189,9 @@ mod linux {
         }
     }
 
-    fn memory(i: u64, body_bytes: usize) -> Memory {
+    fn memory(id: Uuid, i: u64, body_bytes: usize) -> Memory {
         Memory {
-            id: id(i),
+            id,
             content: filler(i, body_bytes),
             category: ["general", "decision", "fact", "reference"][(i % 4) as usize].to_owned(),
             tags: vec![format!("project-{}", i % 50), "rusty_mill".to_owned()],
@@ -194,37 +208,85 @@ mod linux {
         }
     }
 
-    // ---- measurement ----
+    // ---- a private directory this process created, and only it removes ----
 
-    /// `VmRSS` in bytes.
-    fn rss() -> Result<u64, Fail> {
-        let status = std::fs::read_to_string("/proc/self/status")
-            .map_err(|e| format!("read /proc/self/status: {e}"))?;
-        let kib = status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmRSS:"))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|n| n.parse::<u64>().ok())
-            .ok_or("no VmRSS line in /proc/self/status")?;
-        Ok(kib * 1024)
+    /// A directory made with `create_dir` (it fails if the name exists, even as
+    /// a symlink), removed on drop. Nothing else is ever deleted.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Result<Self, Fail> {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            for attempt in 0..100u32 {
+                let dir = std::env::temp_dir()
+                    .join(format!("{tag}_{}_{nanos}_{attempt}", std::process::id()));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => return Ok(Self(dir)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(format!("create {dir:?}: {e}")),
+                }
+            }
+            Err("could not create a fresh scratch directory".to_owned())
+        }
     }
 
-    /// Bytes in the regular files directly beside the slot file (the store's
-    /// own files: records, logs, edge blob, manifest).
-    fn disk_bytes(path: &Path) -> Result<u64, Fail> {
-        let dir = path.parent().ok_or("store path has no parent directory")?;
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("read {dir:?}: {e}"))?;
-        let stem = path
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                eprintln!("footprint: could not remove {:?}: {e}", self.0);
+            }
+        }
+    }
+
+    /// Copy the store's files (every regular file beside `src` whose name starts
+    /// with the slot file's) into `into`; return the copied slot file's path.
+    fn copy_store(src: &Path, into: &Path) -> Result<PathBuf, Fail> {
+        let name = src
             .file_name()
             .and_then(|n| n.to_str())
-            .ok_or("store path is not UTF-8")?;
-        Ok(entries
-            .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().starts_with(stem))
-            .filter_map(|e| e.metadata().ok())
-            .filter(std::fs::Metadata::is_file)
-            .map(|m| m.len())
-            .sum())
+            .ok_or("store path is not a UTF-8 file name")?;
+        let dir = src.parent().ok_or("store path has no parent directory")?;
+        let mut copied = 0;
+        for entry in std::fs::read_dir(dir).map_err(err("read store dir"))? {
+            let entry = entry.map_err(err("read store dir"))?;
+            let file = entry.file_name();
+            let is_file = entry.metadata().map_err(err("stat"))?.is_file();
+            if is_file && file.to_string_lossy().starts_with(name) {
+                std::fs::copy(entry.path(), into.join(&file)).map_err(err("copy"))?;
+                copied += 1;
+            }
+        }
+        if copied == 0 {
+            return Err(format!("no store files named {name}* in {dir:?}"));
+        }
+        Ok(into.join(name))
+    }
+
+    // ---- measurement ----
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Step {
+        Baseline,
+        Core,
+        Layers,
+        FullText,
+    }
+
+    /// What the process holds alive at the moment of a sample.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Held {
+        records: usize,
+        index_docs: usize,
+    }
+
+    /// Reads RSS at a step. The real one is `/proc/self/status`; a test passes
+    /// one that records the order and what was alive instead.
+    type Sampler<'a> = &'a mut dyn FnMut(Step, Held) -> Result<u64, Fail>;
+
+    fn real_sampler(_: Step, _: Held) -> Result<u64, Fail> {
+        rss_bytes().ok_or_else(|| "no VmRSS in /proc/self/status".to_owned())
     }
 
     #[derive(Default)]
@@ -277,6 +339,16 @@ mod linux {
         move |e| format!("{what}: {e}")
     }
 
+    fn build_index(stack: &MemoryProductionStack) -> Index {
+        let mut index = Index::new();
+        for id in stack.all_ids() {
+            if let Some(m) = GetById::<Memory>::get(stack, id) {
+                index.upsert(id, [&m.content, &m.tags.join(" ")]);
+            }
+        }
+        index
+    }
+
     // ---- per-kind steps ----
 
     fn gen_store(kind: Kind, path: &Path, records: u64, body: usize) -> Result<(), Fail> {
@@ -288,107 +360,164 @@ mod linux {
         }
         match kind {
             Kind::Memory => {
-                let all = (0..records).map(|i| memory(i, body)).collect();
+                let all = (0..records).map(|i| memory(id(i), i, body)).collect();
                 drop(create_memory_production_stack(all, &[], path).map_err(err("create"))?);
             }
             Kind::Core | Kind::Tick => {
-                let all = (0..records).map(|i| task(i, body)).collect();
+                let all = (0..records).map(|i| task(id(i), i, body)).collect();
                 drop(Core::create(all, path).map_err(err("create"))?);
             }
         }
         Ok(())
     }
 
-    fn index_all(stack: &impl AllIds<Memory>, get: impl Fn(Uuid) -> Option<Memory>) -> usize {
-        let mut index = FullTextIndex::<Uuid, 2>::new();
-        for id in stack.all_ids() {
-            if let Some(m) = get(id) {
-                index.upsert(id, [&m.content, &m.tags.join(" ")]);
-            }
-        }
-        index.len()
-    }
-
-    fn measure(kind: Kind, path: &Path, writes: u64) -> Result<Row, Fail> {
-        if !path.exists() {
-            return Err(format!("{path:?} does not exist; run gen first"));
-        }
+    /// Open the store step by step, sampling RSS after each with everything
+    /// opened so far still alive. Returns the record count and the samples.
+    fn open_steps(kind: Kind, path: &Path, sample: Sampler) -> Result<Row, Fail> {
         let mut row = Row {
-            writes,
-            base: rss()?,
+            base: sample(
+                Step::Baseline,
+                Held {
+                    records: 0,
+                    index_docs: 0,
+                },
+            )?,
             ..Row::default()
         };
         match kind {
             Kind::Core => {
                 let core = Core::open_portable(path).map_err(err("open core"))?;
-                row.core = rss()?;
                 row.records = core.all_ids().len();
-                drop(core);
+                row.core = sample(
+                    Step::Core,
+                    Held {
+                        records: row.records,
+                        index_docs: 0,
+                    },
+                )?;
             }
             Kind::Tick => {
                 let core = Core::open_portable(path).map_err(err("open core"))?;
-                row.core = rss()?;
                 row.records = core.all_ids().len();
-                let sorted = Ordered::<_, Task, SortOrder>::new(core);
-                let stack: TickStack = Ordered::new(sorted);
-                row.layers = Some(rss()?);
+                row.core = sample(
+                    Step::Core,
+                    Held {
+                        records: row.records,
+                        index_docs: 0,
+                    },
+                )?;
+                let stack: TickStack = Ordered::new(Ordered::new(core));
+                row.layers = Some(sample(
+                    Step::Layers,
+                    Held {
+                        records: row.records,
+                        index_docs: 0,
+                    },
+                )?);
                 drop(stack);
             }
             Kind::Memory => {
-                // Core alone first, then the whole stack on a fresh open, so the
-                // two RSS steps are not each other's cache.
                 let core = MemoryCore::open_portable(path).map_err(err("open core"))?;
-                row.core = rss()?;
+                row.records = core.all_ids().len();
+                row.core = sample(
+                    Step::Core,
+                    Held {
+                        records: row.records,
+                        index_docs: 0,
+                    },
+                )?;
+                // The whole stack on a fresh open, so the two steps are not each
+                // other's cache.
                 drop(core);
                 let stack =
                     open_memory_production_stack_portable(path).map_err(err("open stack"))?;
-                row.layers = Some(rss()?);
-                row.records = index_all(&stack, |id| GetById::<Memory>::get(&stack, id));
-                row.fulltext = Some(rss()?);
-                drop(stack);
+                row.layers = Some(sample(
+                    Step::Layers,
+                    Held {
+                        records: row.records,
+                        index_docs: 0,
+                    },
+                )?);
+                let index = build_index(&stack);
+                let held = Held {
+                    records: row.records,
+                    index_docs: index.len(),
+                };
+                row.fulltext = Some(sample(Step::FullText, held)?);
+                drop((stack, index));
             }
         }
-        append_and_time(kind, path, row.records as u64, &mut row)?;
-        row.disk = disk_bytes(path)?;
         Ok(row)
     }
 
-    /// Append `row.writes` new records, then time the clean reopen and the
-    /// compaction of what those writes left.
-    fn append_and_time(kind: Kind, path: &Path, first: u64, row: &mut Row) -> Result<(), Fail> {
-        let range = first..first + row.writes;
+    /// Append `writes` new records, check that exactly that many were added,
+    /// then time the clean reopen and the compaction of what the writes left.
+    fn write_reopen_compact(
+        kind: Kind,
+        path: &Path,
+        writes: u64,
+        row: &mut Row,
+    ) -> Result<(), Fail> {
+        let before = row.records;
+        let expect = before + writes as usize;
+        let check = |found: usize| -> Result<(), Fail> {
+            if found == expect {
+                return Ok(());
+            }
+            Err(format!(
+                "{writes} writes left {found} records, expected {expect}"
+            ))
+        };
         match kind {
             Kind::Memory => {
                 let mut stack =
                     open_memory_production_stack_portable(path).map_err(err("open for writes"))?;
-                for i in range {
+                for i in 0..writes {
                     stack
-                        .insert(memory(i, DEFAULT_BODY))
+                        .insert(memory(appended_id(i), i, DEFAULT_BODY))
                         .map_err(err("insert"))?;
                 }
                 drop(stack);
                 let (opened, ms) = timed(|| open_memory_production_stack_portable(path));
                 row.reopen_ms = ms;
                 let mut stack = opened.map_err(err("reopen"))?;
+                check(stack.all_ids().len())?;
                 let (done, ms) = timed(|| stack.compact());
                 row.compact_ms = ms;
                 done.map_err(err("compact"))?;
             }
             Kind::Core | Kind::Tick => {
                 let mut core = Core::open_portable(path).map_err(err("open for writes"))?;
-                for i in range {
-                    core.insert(task(i, DEFAULT_BODY)).map_err(err("insert"))?;
+                for i in 0..writes {
+                    core.insert(task(appended_id(i), i, DEFAULT_BODY))
+                        .map_err(err("insert"))?;
                 }
                 drop(core);
                 let (opened, ms) = timed(|| Core::open_portable(path));
                 row.reopen_ms = ms;
                 let mut core = opened.map_err(err("reopen"))?;
+                check(core.all_ids().len())?;
                 let (done, ms) = timed(|| core.compact());
                 row.compact_ms = ms;
                 done.map_err(err("compact"))?;
             }
         }
         Ok(())
+    }
+
+    /// Measure a private copy of the store at `src`; `src` is only read.
+    fn measure(kind: Kind, src: &Path, writes: u64, sample: Sampler) -> Result<Row, Fail> {
+        if !src.is_file() {
+            return Err(format!("{src:?} is not a store file; run gen first"));
+        }
+        let scratch = Scratch::new("footprint")?;
+        let copy = copy_store(src, &scratch.0)?;
+        let disk = dir_bytes(&scratch.0);
+        let mut row = open_steps(kind, &copy, sample)?;
+        row.disk = disk;
+        row.writes = writes;
+        write_reopen_compact(kind, &copy, writes, &mut row)?;
+        Ok(row)
     }
 
     pub fn run(args: Vec<String>) -> Result<(), Fail> {
@@ -404,11 +533,10 @@ mod linux {
                 (None, None) => Err(usage.to_owned()),
             }
         };
-        let (Some(verb), Some(kind), Some(path)) = (word(0), word(1), word(2)) else {
+        let (Some(verb), Some(kind_word), Some(path)) = (word(0), word(1), word(2)) else {
             return Err(usage.to_owned());
         };
-        let kind_name = kind;
-        let kind = Kind::parse(kind)?;
+        let kind = Kind::parse(kind_word)?;
         let path = Path::new(path);
         match verb {
             "gen" => gen_store(
@@ -418,10 +546,8 @@ mod linux {
                 number(4, Some(DEFAULT_BODY as u64))? as usize,
             ),
             "measure" => {
-                print_row(
-                    kind_name,
-                    &measure(kind, path, number(3, Some(DEFAULT_WRITES))?)?,
-                );
+                let writes = number(3, Some(DEFAULT_WRITES))?;
+                print_row(kind_word, &measure(kind, path, writes, &mut real_sampler)?);
                 Ok(())
             }
             _ => Err(usage.to_owned()),
@@ -432,33 +558,59 @@ mod linux {
     mod tests {
         use super::*;
 
-        /// Every kind generates and measures a tiny store, so the tool cannot rot.
+        /// Every kind generates and measures a tiny store in the order the row
+        /// reports, with the full-text index alive at its sample, and the
+        /// supplied store is left exactly as it was.
         #[test]
-        fn every_kind_generates_and_measures() {
+        fn every_kind_measures_in_order_and_leaves_the_source_alone() {
             for (kind, name) in [
                 (Kind::Core, "core"),
                 (Kind::Memory, "memory"),
                 (Kind::Tick, "tick"),
             ] {
-                let dir =
-                    std::env::temp_dir().join(format!("footprint_{name}_{}", std::process::id()));
-                let path = dir.join("store.mmap");
-                let _ = std::fs::remove_dir_all(&dir);
+                let dir = Scratch::new("footprint_test").unwrap();
+                let path = dir.0.join("store.mmap");
                 gen_store(kind, &path, 50, 64).unwrap();
-                let row = measure(kind, &path, 5).unwrap();
+                let before = dir_bytes(&dir.0);
+
+                let mut seen = Vec::new();
+                let row = measure(kind, &path, 5, &mut |step, held| {
+                    seen.push((step, held));
+                    Ok(1)
+                })
+                .unwrap();
+
+                let steps: Vec<Step> = seen.iter().map(|(s, _)| *s).collect();
+                let expected: &[Step] = match kind {
+                    Kind::Core => &[Step::Baseline, Step::Core],
+                    Kind::Tick => &[Step::Baseline, Step::Core, Step::Layers],
+                    Kind::Memory => &[Step::Baseline, Step::Core, Step::Layers, Step::FullText],
+                };
+                assert_eq!(steps, expected, "{name}");
                 assert_eq!(row.records, 50, "{name}");
-                assert!(row.base > 0 && row.core > 0 && row.disk > 0, "{name}");
-                assert_eq!(row.layers.is_some(), kind != Kind::Core, "{name}");
-                assert_eq!(row.fulltext.is_some(), kind == Kind::Memory, "{name}");
-                let _ = std::fs::remove_dir_all(&dir);
+                assert_eq!(row.disk, before, "{name}: disk is the copy of the source");
+                assert_eq!(dir_bytes(&dir.0), before, "{name}: source untouched");
+                let last = seen.last().unwrap().1;
+                let docs = if kind == Kind::Memory { 50 } else { 0 };
+                assert_eq!(last.index_docs, docs, "{name}: index alive at its sample");
             }
+        }
+
+        #[test]
+        fn scratch_dirs_are_distinct_and_remove_only_themselves() {
+            let a = Scratch::new("footprint_test").unwrap();
+            let b = Scratch::new("footprint_test").unwrap();
+            assert_ne!(a.0, b.0);
+            let kept = b.0.clone();
+            drop(a);
+            assert!(kept.is_dir(), "dropping one scratch leaves the other");
         }
 
         #[test]
         fn refuses_bad_input() {
             assert!(Kind::parse("sqlite").is_err());
             let missing = std::env::temp_dir().join("footprint_missing/none.mmap");
-            assert!(measure(Kind::Core, &missing, 1).is_err());
+            assert!(measure(Kind::Core, &missing, 1, &mut real_sampler).is_err());
             assert!(run(vec!["gen".into()]).is_err());
         }
     }
