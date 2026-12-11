@@ -97,7 +97,7 @@ impl PortfolioHost {
         out
     }
 
-    /// Up and Down select a finding (scroll in the detail); A (Approve) opens or closes the detail.
+    /// Up and Down select a finding (scroll in the detail); Enter opens or closes the detail; Approve and Pick do nothing.
     /// Nothing here acts on Portfolio Intelligence's data.
     fn step(&mut self, key: TabKey) {
         let max = self.rows().len().saturating_sub(1);
@@ -118,7 +118,7 @@ impl PortfolioHost {
                 self.sel = (self.sel + 1).min(last);
                 self.follow = true;
             }
-            (TabKey::Approve, _) if items(&self.view) > 0 => {
+            (TabKey::Enter, _) if items(&self.view) > 0 => {
                 self.detail = !self.detail;
                 self.skip = 0;
                 self.follow = true;
@@ -287,7 +287,7 @@ mod tests {
         tab.step(TabKey::Down);
         assert_eq!(tab.sel, 1, "stops at the last finding");
         assert_eq!(tab.rows().iter().filter(|r| r.picked).count(), 1);
-        tab.step(TabKey::Approve);
+        tab.step(TabKey::Enter);
         assert!(tab.detail);
         assert!(tab.rows()[0].title.contains("s1"));
         tab.step(TabKey::Down);
@@ -295,8 +295,19 @@ mod tests {
             tab.sel, 1,
             "Down scrolls the detail, it does not move the selection"
         );
-        tab.step(TabKey::Approve);
+        tab.step(TabKey::Enter);
         assert!(!tab.detail);
+    }
+
+    #[test]
+    fn approve_and_pick_never_open_or_change_anything() {
+        let mut tab = with_findings(2);
+        let before = (tab.sel, tab.skip, tab.detail);
+        for key in [TabKey::Approve, TabKey::Pick(0), TabKey::Pick(1)] {
+            tab.step(key);
+            assert_eq!((tab.sel, tab.skip, tab.detail), before, "{key:?}");
+        }
+        assert!(tab.out.is_none(), "no read was started by a key");
     }
 
     #[test]
@@ -312,12 +323,12 @@ mod tests {
     #[test]
     fn enter_and_pick_do_nothing_without_findings_and_closing_forgets_the_selection() {
         let mut tab = with_findings(0);
-        tab.step(TabKey::Approve);
+        tab.step(TabKey::Enter);
         tab.step(TabKey::Pick(1));
         assert!(!tab.detail);
         let mut tab = with_findings(2);
         tab.step(TabKey::Down);
-        tab.step(TabKey::Approve);
+        tab.step(TabKey::Enter);
         tab.close();
         assert_eq!((tab.sel, tab.detail), (0, false));
     }

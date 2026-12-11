@@ -18,6 +18,9 @@ pub enum TabKey {
     Down,
     /// Approve the selected decision.
     Approve,
+    /// Enter: open, or go back. Never an approval: a tab that has nothing to
+    /// open ignores it.
+    Enter,
     /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
     /// (also Esc or a click off the panel).
     Pick(usize),

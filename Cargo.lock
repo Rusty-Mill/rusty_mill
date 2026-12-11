@@ -11386,6 +11386,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_vmd_files"
+version = "0.1.0"
+dependencies = [
+ "rusty_confined_fs",
+ "rusty_vmd",
+]
+
+[[package]]
 name = "rusty_voice"
 version = "0.1.0"
 dependencies = [

@@ -171,7 +171,11 @@ pub fn detail(view: &View, n: usize) -> Vec<Row> {
             }
         }
     };
-    let mut out = vec![row(headline(f), "Press A to go back to the list.", tone)];
+    let mut out = vec![row(
+        headline(f),
+        "Press Enter to go back to the list.",
+        tone,
+    )];
     entries(&mut out, "Repositories", &f.repositories);
     entries(&mut out, "Evidence", &f.evidence);
     if let (Some(since), Some(days)) = (&f.since, f.window_days) {
