@@ -3910,11 +3910,13 @@ impl WindowState<'_> {
         }
         if s.fonts_open {
             // The fallback-font list is read-only: Esc or Enter closes it.
-            if matches!(
-                &event.logical_key,
-                Key::Named(NamedKey::Escape | NamedKey::Enter)
-            ) {
-                s.fonts_open = false;
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape | NamedKey::Enter) => s.fonts_open = false,
+                Key::Named(NamedKey::ArrowUp) => s.fonts_scroll_by(-1),
+                Key::Named(NamedKey::ArrowDown) => s.fonts_scroll_by(1),
+                Key::Named(NamedKey::Home) => s.fonts_scroll_by(isize::MIN),
+                Key::Named(NamedKey::End) => s.fonts_scroll_by(isize::MAX),
+                _ => {}
             }
             return;
         }
@@ -4151,7 +4153,7 @@ impl WindowState<'_> {
         self.settings_page = Some(settings_view::paint(
             s,
             (tokens, self.scale_factor as f32),
-            (&mut self.settings_font, &mut self.ui_font),
+            (&mut self.settings_font, &mut self.ui_font, &mut self.font),
             (w, h),
         ));
     }

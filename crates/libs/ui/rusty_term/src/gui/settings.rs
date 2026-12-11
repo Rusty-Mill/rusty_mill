@@ -410,6 +410,26 @@ pub(crate) struct Picker {
     pub broken: Vec<(String, String)>,
 }
 
+/// How a configured fallback font fares against the loader.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum FontStatus {
+    /// Not checked yet (the list has not been opened).
+    Unchecked,
+    /// The loader accepts it.
+    Found,
+    /// No such file.
+    Missing,
+    /// The file exists but the loader skips it, and why.
+    Unusable(String),
+}
+
+/// One configured fallback font.
+#[derive(Clone, Debug)]
+pub(crate) struct FallbackFont {
+    pub path: String,
+    pub status: FontStatus,
+}
+
 /// What Esc puts back after a preview.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Restore {
@@ -442,11 +462,13 @@ pub(crate) struct Settings {
     pub scroll: usize,
     /// Row under the mouse pointer, if any (hover highlight).
     pub hover: Option<usize>,
-    /// The configured fallback fonts as `(path, found)`, checked when the page
-    /// opened; read-only (set in the config file).
-    fallback: Vec<(String, bool)>,
+    /// The configured fallback fonts, read-only (set in the config file). Each
+    /// is checked the way the loader checks it, when the list opens.
+    fallback: Vec<FallbackFont>,
     /// Whether the fallback-font list is open over the page.
     pub fonts_open: bool,
+    /// First list entry shown in the fallback-font list.
+    pub fonts_scroll: usize,
     /// The theme picker, while open; it owns the keyboard and the page body.
     pub picker: Option<Box<Picker>>,
     /// Active search query. While `Some`, the page shows one flat list of
@@ -596,9 +618,13 @@ impl Settings {
                 .font_fallback
                 .iter()
                 .take(config::FONT_FALLBACK_MAX)
-                .map(|p| (p.display().to_string(), p.is_file()))
+                .map(|p| FallbackFont {
+                    path: p.display().to_string(),
+                    status: FontStatus::Unchecked,
+                })
                 .collect(),
             fonts_open: false,
+            fonts_scroll: 0,
             picker: None,
             filter: None,
             editing: None,
@@ -1157,28 +1183,56 @@ impl Settings {
         self.resolve_at(i).map(Preview::Theme)
     }
 
-    /// The Font fallback row's value: how many configured fonts were found.
+    /// The Font fallback row's value: how many were found, once checked.
     fn fallback_summary(&self) -> String {
-        let found = self.fallback.iter().filter(|f| f.1).count();
-        match self.fallback.len() {
-            0 => "none set".to_string(),
-            n => format!("{found} of {n} found"),
+        let n = self.fallback.len();
+        if n == 0 {
+            return "none set".to_string();
         }
+        if self
+            .fallback
+            .iter()
+            .any(|f| f.status == FontStatus::Unchecked)
+        {
+            return format!("{n} set");
+        }
+        let found = self
+            .fallback
+            .iter()
+            .filter(|f| f.status == FontStatus::Found)
+            .count();
+        format!("{found} of {n} found")
     }
 
-    /// The configured fallback fonts as `(path, found)`.
-    pub(crate) fn fallback_fonts(&self) -> &[(String, bool)] {
+    /// The configured fallback fonts.
+    pub(crate) fn fallback_fonts(&self) -> &[FallbackFont] {
         &self.fallback
     }
 
-    /// Open the fallback-font list on the highlighted Font fallback row.
-    /// `false` for any other row, or first-run setup.
+    /// Open the fallback-font list on the highlighted Font fallback row,
+    /// checking each font the way the loader does. `false` for any other
+    /// row, or first-run setup.
     pub(crate) fn open_fonts(&mut self) -> bool {
         if self.field() != Some(Field::FontFallback) || self.is_setup() {
             return false;
         }
+        for f in &mut self.fallback {
+            let path = std::path::Path::new(&f.path);
+            f.status = match super::font::fallback_usable(path) {
+                Ok(()) => FontStatus::Found,
+                Err(_) if !path.exists() => FontStatus::Missing,
+                Err(why) => FontStatus::Unusable(why),
+            };
+        }
         self.fonts_open = true;
+        self.fonts_scroll = 0;
         true
+    }
+
+    /// Scroll the fallback-font list by `delta` entries, within the list.
+    pub(crate) fn fonts_scroll_by(&mut self, delta: isize) {
+        let last = self.fallback.len().saturating_sub(1);
+        self.fonts_scroll = self.fonts_scroll.saturating_add_signed(delta).min(last);
     }
 
     /// Open the theme picker on the highlighted Color theme row; `live` is
@@ -2751,28 +2805,41 @@ mod tests {
     }
 
     #[test]
-    fn font_fallback_reports_found_and_missing_fonts_and_never_persists() {
+    fn font_fallback_checks_like_the_loader_and_never_persists() {
         let dir = std::env::temp_dir().join(format!("rt-fonts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let there = dir.join("there.ttf");
-        std::fs::write(&there, b"x").unwrap();
+        // Exists, but is not a font: the loader skips it, so it is not Found.
+        let junk = dir.join("junk.ttf");
+        std::fs::write(&junk, b"x").unwrap();
+        let good = dir.join("good.ttf");
+        std::fs::write(&good, include_bytes!("testdata/ligtest.ttf")).unwrap();
         let cfg = Config {
-            font_fallback: vec![there.clone(), dir.join("gone.ttf")],
+            font_fallback: vec![junk, dir.join("gone.ttf"), dir.clone(), good],
             ..Config::default()
         };
         let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
-        let fonts: Vec<bool> = s.fallback_fonts().iter().map(|f| f.1).collect();
-        assert_eq!(fonts, [true, false]);
         select_field(&mut s, Field::FontFallback);
+        assert_eq!(s.rows()[s.sel].widget, Widget::Choice("4 set".into()));
+        assert_eq!(s.change(true), None, "arrows change nothing");
+        assert!(s.open_fonts() && s.fonts_open);
+        let st: Vec<&FontStatus> = s.fallback_fonts().iter().map(|f| &f.status).collect();
+        assert!(matches!(st[0], FontStatus::Unusable(_)), "{st:?}");
+        assert_eq!(st[1], &FontStatus::Missing);
+        assert!(
+            matches!(st[2], FontStatus::Unusable(_)),
+            "a directory is not a font"
+        );
+        assert_eq!(st[3], &FontStatus::Found, "a real font is accepted");
         assert_eq!(
             s.rows()[s.sel].widget,
-            Widget::Choice("1 of 2 found".into())
+            Widget::Choice("1 of 4 found".into())
         );
-        assert_eq!(s.change(true), None, "arrows change nothing");
-        assert!(!s.dirty());
-        assert!(s.open_fonts() && s.fonts_open);
-        assert!(s.edits().is_empty(), "nothing to write");
+        assert!(!s.dirty() && s.edits().is_empty(), "nothing to write");
+        s.fonts_scroll_by(99);
+        assert_eq!(s.fonts_scroll, 3, "clamped to the last entry");
+        s.fonts_scroll_by(-99);
+        assert_eq!(s.fonts_scroll, 0);
         select_field(&mut s, Field::Padding);
         s.fonts_open = false;
         assert!(!s.open_fonts(), "only the fallback row opens it");
