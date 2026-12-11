@@ -13,6 +13,8 @@
 //!   lock
 //! ```
 
+pub mod gc;
+
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 

@@ -122,6 +122,11 @@ fn clone_shared(base: &Path, to: &Path, bare: bool) -> Result<(), String> {
 pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     let view = ws.view(commit).map_err(|e| e.to_string())?;
     let _held = lock(ws)?;
+    // Each use rewrites the marker, so its mtime is the view's last use (D259).
+    let used = view_used_path(ws, commit);
+    fs::create_dir_all(view.parent().ok_or("view has no parent")?)
+        .and_then(|()| fs::write(&used, b""))
+        .map_err(|e| format!("{}: {e}", used.display()))?;
     if view.exists() {
         return Ok(view);
     }
@@ -148,6 +153,11 @@ pub fn ensure_view(ws: &Workspace, commit: &str) -> Result<PathBuf, String> {
     seal_read_only(&tree)?;
     fs::rename(&tree, &view).map_err(|e| format!("{}: {e}", view.display()))?;
     Ok(view)
+}
+
+/// The marker whose mtime is `commit`'s view's last use.
+pub fn view_used_path(ws: &Workspace, commit: &str) -> PathBuf {
+    ws.dir().join("views").join(format!("{commit}.used"))
 }
 
 /// Remove a leftover tree, restoring the owner write bit first: an

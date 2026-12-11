@@ -33,6 +33,7 @@ use rusty_worktree::Repo;
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::witness;
 use super::workspace;
+use super::workspace_gc;
 use super::{
     builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
     Options, AGENT, PROGRAM, SUBMIT,
@@ -40,7 +41,8 @@ use super::{
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
-use orch_bbp::workspace::Workspace;
+use orch_bbp::workspace::gc::{Phase as GcPhase, Reservation};
+use orch_bbp::workspace::{SessionPaths, Workspace};
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 /// How long the steps before the block opens may take (the launch fence's
@@ -134,7 +136,9 @@ pub fn run(o: &Options) -> Result<String, String> {
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    let removable = workspace_removable(ports.torn_down(), &notes);
     ports.witness();
+    ports.finish_workspace(removable);
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -199,6 +203,8 @@ struct Live<'a> {
     tmp: Option<SessionDir>,
     /// The session's build cache dir, when it has a workspace (#1380 S4).
     cache: Option<PathBuf>,
+    /// The session's workspace and paths, once reserved (#1380 S5).
+    reserved: Option<(Workspace, SessionPaths)>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -253,6 +259,7 @@ impl<'a> Live<'a> {
             config: None,
             tmp: None,
             cache: None,
+            reserved: None,
         }
     }
 
@@ -266,6 +273,15 @@ impl<'a> Live<'a> {
         let sp = ws
             .session(&claim, self.session.n)
             .map_err(|e| e.to_string())?;
+        let res = Reservation {
+            state: GcPhase::Reserved,
+            owner: workspace_gc::current_owner()?,
+            commit: self.base.clone(),
+            view: None,
+            since_ms: now_ms()?,
+        };
+        workspace_gc::reserve(&ws, &sp, &res, self.o.free_floor_bytes)?;
+        self.reserved = Some((ws.clone(), sp.clone()));
         workspace::ensure_commit(&ws, &self.o.repo, &self.base)?;
         workspace::clone_session(&ws, &sp, &self.base)?;
         match workspace::seed_cache(&ws, &sp)? {
@@ -282,6 +298,37 @@ impl<'a> Live<'a> {
             .into_iter()
             .chain(toolchain.exists().then_some(toolchain))
             .collect())
+    }
+
+    /// Move the session's reservation on; a failure is a stderr line, since
+    /// stopping the agent matters more (the same rule as the row's save).
+    fn phase(&self, phase: GcPhase) {
+        let Some((ws, sp)) = &self.reserved else {
+            return;
+        };
+        if let Err(e) = workspace_gc::set_phase(ws, sp, phase) {
+            eprintln!("rusty_orch builder: reservation: {e}");
+        }
+    }
+
+    /// The witness and candidate are recorded: the session's dir goes, but
+    /// only when `removable` (see [`workspace_removable`]); otherwise its
+    /// reservation stays for GC to keep or report.
+    fn finish_workspace(&mut self, removable: bool) {
+        if !removable {
+            if self.reserved.is_some() {
+                eprintln!(
+                    "rusty_orch builder: workspace kept: teardown or the final save is unconfirmed"
+                );
+            }
+            return;
+        }
+        let Some((ws, sp)) = self.reserved.take() else {
+            return;
+        };
+        if let Err(e) = workspace_gc::finish(&ws, &sp) {
+            eprintln!("rusty_orch builder: workspace cleanup: {e}");
+        }
     }
 
     /// Mint and write the session's token; the slot for `jail.json`. Logs
@@ -312,13 +359,18 @@ impl<'a> Live<'a> {
         Ok(token::slot(file.path()))
     }
 
+    /// The holder is gone and the agent's cgroup is confirmed empty.
+    fn torn_down(&self) -> bool {
+        self.holder.is_none() && self.cgroup_empty().unwrap_or(false)
+    }
+
     /// The witness (#1382 slice 5, D401, D402), once the session is over and
     /// saved: the token is revoked first, then the log is read and reported
     /// only if the cgroup is confirmed empty and the holder is gone. A
     /// failure is a stderr line and never changes how the session ended
     /// (D188). Nothing runs without `--call-log` or a token.
     fn witness(&mut self) {
-        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
+        let torn_down = self.torn_down();
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
@@ -669,7 +721,9 @@ impl Ports for Live<'_> {
         self.open_own().map_err(|e| match e {
             MuxError::Lost(e) => Refused::Lost(e),
             other => Refused::Failed(other.to_string()),
-        })
+        })?;
+        self.phase(GcPhase::Running);
+        Ok(())
     }
 
     fn turn(&mut self, deadline_ms: u64) -> Ran {
@@ -753,8 +807,16 @@ impl Ports for Live<'_> {
     }
 
     fn submit(&mut self) -> Result<Option<ArtId>, String> {
+        self.phase(GcPhase::Finalizing);
         self.post()
     }
+}
+
+/// A session's workspace may go only when its agent is confirmed gone and its
+/// terminal row was saved: otherwise it holds in-use files, or the only
+/// record that the diff was taken (design §6.1).
+fn workspace_removable(torn_down: bool, notes: &[String]) -> bool {
+    torn_down && !notes.iter().any(|n| n.starts_with("save:"))
 }
 
 /// The archive record's label and why for a session that ended `end`
@@ -1648,6 +1710,16 @@ mod tests {
         workspace::clone_session(&ws, &sp, &base).expect("clone");
         assert!(workspace::clone_session(&ws, &sp, &base).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_workspace_is_kept_unless_teardown_and_the_save_are_confirmed() {
+        let none: Vec<String> = Vec::new();
+        assert!(workspace_removable(true, &none));
+        assert!(!workspace_removable(false, &none), "agent may still run");
+        let failed = vec!["term: refused".to_owned(), "save: disk full".to_owned()];
+        assert!(!workspace_removable(true, &failed), "the row may be open");
+        assert!(workspace_removable(true, &["term: refused".to_owned()]));
     }
 
     #[test]
