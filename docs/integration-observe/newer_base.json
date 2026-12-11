@@ -1,0 +1,1039 @@
+{
+  "config": {
+    "app_id": 1001,
+    "authorizers": [
+      "owner"
+    ],
+    "base_ref": "main",
+    "capture_id": "synthetic-queued_finality-newer",
+    "card_id": "fixture-card-1",
+    "pr": 1,
+    "repository": "Rusty-Mill/rusty_mill",
+    "repository_id": 1000,
+    "reviewers": [
+      "reviewer"
+    ],
+    "stage": "queued_finality",
+    "workflow_id": 42
+  },
+  "fixture_only": true,
+  "replies": [
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.repository",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "Rusty-Mill/rusty_mill"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "default_branch": "main",
+          "full_name": "Rusty-Mill/rusty_mill",
+          "id": 1000
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.pull",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "author": "builder",
+          "base": "dddddddddddddddddddddddddddddddddddddddd",
+          "base_ref": "main",
+          "conflicted": false,
+          "draft": false,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "head_repository_id": 1000,
+          "number": 1,
+          "open": true
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.main",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "main"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ref": "main",
+          "sha": "dddddddddddddddddddddddddddddddddddddddd"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "mill-board.fixture.invalid",
+        "operation": "board.card",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "fixture-card-1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "mill-board.fixture.invalid",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "blockers": [],
+          "claims": [],
+          "claims_complete": true,
+          "declared_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dependencies": [
+            {
+              "head": "1111111111111111111111111111111111111111",
+              "pr": 901
+            },
+            {
+              "head": "2222222222222222222222222222222222222222",
+              "pr": 902
+            }
+          ],
+          "dependencies_complete": true,
+          "holds": [],
+          "holds_complete": true,
+          "id": "fixture-card-1",
+          "pr": 1,
+          "repository": "Rusty-Mill/rusty_mill",
+          "revision": 1
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.timeline",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "at": 150,
+            "event": "commented",
+            "id": 10
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.reviews",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "actor": "reviewer",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": 20,
+            "pr": 1,
+            "repository_id": 1000,
+            "state": "APPROVED",
+            "submitted_at": 100
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.threads",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.queue",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "group": "cccccccccccccccccccccccccccccccccccccccc",
+          "id": "synthetic-immutable-queue-incarnation",
+          "incarnation_complete": true,
+          "parents": [
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "pr": 1,
+          "source_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.ci",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "app": "github-actions",
+            "app_id": 1001,
+            "attempt": 1,
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "event": "pull_request",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": 10001,
+            "jobs": [
+              {
+                "attempt": 1,
+                "completed_at": 190,
+                "conclusion": "success",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "id": 10003,
+                "name": "required-gate",
+                "run_id": 10001,
+                "status": "completed"
+              }
+            ],
+            "jobs_complete": true,
+            "repository": "Rusty-Mill/rusty_mill",
+            "repository_id": 1000,
+            "required_binding_complete": true,
+            "run_id": 10001,
+            "tested_commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "tested_tree": {
+              "artifact_id": 10002,
+              "attempt": 1,
+              "expired": false,
+              "file": "tested-tree.txt",
+              "first_parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "run_id": 10001,
+              "tree": "ffffffffffffffffffffffffffffffffffffffff"
+            },
+            "workflow": ".github/workflows/ci.yml",
+            "workflow_id": 42
+          },
+          {
+            "app": "github-actions",
+            "app_id": 1001,
+            "attempt": 1,
+            "base": "dddddddddddddddddddddddddddddddddddddddd",
+            "event": "merge_group",
+            "head": "cccccccccccccccccccccccccccccccccccccccc",
+            "id": 10002,
+            "jobs": [
+              {
+                "attempt": 1,
+                "completed_at": 190,
+                "conclusion": "success",
+                "head": "cccccccccccccccccccccccccccccccccccccccc",
+                "id": 10004,
+                "name": "required-gate",
+                "run_id": 10002,
+                "status": "completed"
+              }
+            ],
+            "jobs_complete": true,
+            "repository": "Rusty-Mill/rusty_mill",
+            "repository_id": 1000,
+            "required_binding_complete": true,
+            "run_id": 10002,
+            "tested_commit": "cccccccccccccccccccccccccccccccccccccccc",
+            "tested_tree": {
+              "artifact_id": 10003,
+              "attempt": 1,
+              "expired": false,
+              "file": "tested-tree.txt",
+              "first_parent": "dddddddddddddddddddddddddddddddddddddddd",
+              "run_id": 10002,
+              "tree": "9999999999999999999999999999999999999999"
+            },
+            "workflow": ".github/workflows/ci.yml",
+            "workflow_id": 42
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "tree": "9999999999999999999999999999999999999999"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "tree": "ffffffffffffffffffffffffffffffffffffffff"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "cccccccccccccccccccccccccccccccccccccccc"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "tree": "9999999999999999999999999999999999999999"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.dependency",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "901"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "head": "1111111111111111111111111111111111111111",
+          "merge_commit": "5555555555555555555555555555555555555555",
+          "merged": true,
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1111111111111111111111111111111111111111"
+          ],
+          "pr": 901,
+          "repository_id": 1000
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "5555555555555555555555555555555555555555"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1111111111111111111111111111111111111111"
+          ],
+          "sha": "5555555555555555555555555555555555555555",
+          "tree": "3333333333333333333333333333333333333333"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.dependency",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "902"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "head": "2222222222222222222222222222222222222222",
+          "merge_commit": "6666666666666666666666666666666666666666",
+          "merged": true,
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2222222222222222222222222222222222222222"
+          ],
+          "pr": 902,
+          "repository_id": 1000
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "6666666666666666666666666666666666666666"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2222222222222222222222222222222222222222"
+          ],
+          "sha": "6666666666666666666666666666666666666666",
+          "tree": "3333333333333333333333333333333333333333"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "owner-receipts.fixture.invalid",
+        "operation": "owner.verified_receipts",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "owner-receipts.fixture.invalid",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "authorization": {
+            "action": "finalize",
+            "approved": true,
+            "expires_at": 201,
+            "issued_at": 100,
+            "issuer": "owner",
+            "operation": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "reference": "synthetic-owner-reference",
+            "revoked": false
+          },
+          "base_advance": {
+            "action": "advance_base",
+            "approved": true,
+            "expires_at": 201,
+            "issued_at": 100,
+            "issuer": "owner",
+            "operation": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "reference": "synthetic-base-advance",
+            "revoked": false
+          },
+          "core_version": 4,
+          "fixture_verified_hash": "bbbdf4b91de459516494b91cd14ee820ec90509d644bb92901a02dc4775eae11",
+          "hold_coverage": {
+            "card_id": "fixture-card-1",
+            "card_revision": 1,
+            "reviews": "a44cb98ba05a11bc2bd4da006816abc61d7851fa92f406fd10e57ecb63dc6a56",
+            "threads": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            "timeline": "1feea5852f65cef54fde9e9d07b27f8a91abbb4c7c4d5eb2ec67e63d1cd63fb2"
+          },
+          "holds": [],
+          "holds_complete": true,
+          "original_intent": {
+            "attested_at": 200,
+            "decided_at": 200,
+            "expires_at": 260,
+            "key": "8739a8c10579ddf3e3e0349658eb711146beb746397b2206dc94f416409d72c6",
+            "operation": {
+              "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "group": "cccccccccccccccccccccccccccccccccccccccc",
+              "group_base": "dddddddddddddddddddddddddddddddddddddddd",
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "parents": [
+                "dddddddddddddddddddddddddddddddddddddddd",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ],
+              "pr": 1,
+              "repo": "Rusty-Mill/rusty_mill",
+              "stage": "queued_finality"
+            },
+            "reference": "synthetic-original-intent",
+            "snapshot": {
+              "author": "builder",
+              "authorization": {
+                "actor": "owner",
+                "approved": true,
+                "evidence": {
+                  "expires_at": 201,
+                  "observed_at": 100,
+                  "origin": "synthetic",
+                  "scope": {
+                    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "group": "",
+                    "group_base": "",
+                    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "parents": [],
+                    "pr": 1,
+                    "repo": "Rusty-Mill/rusty_mill",
+                    "stage": "pre_enqueue"
+                  },
+                  "source": "fixture:independent-owner-decision"
+                }
+              },
+              "blockers": [],
+              "checks": [
+                {
+                  "app": "github-actions",
+                  "attempt": 1,
+                  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "conclusion": "success",
+                  "event": "pull_request",
+                  "evidence": {
+                    "expires_at": 201,
+                    "observed_at": 100,
+                    "origin": "synthetic",
+                    "scope": {
+                      "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "group": "",
+                      "group_base": "",
+                      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                      "parents": [],
+                      "pr": 1,
+                      "repo": "Rusty-Mill/rusty_mill",
+                      "stage": "pre_enqueue"
+                    },
+                    "source": "fixture:independent-owner-decision"
+                  },
+                  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "name": "required-gate",
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "run_id": 101,
+                  "workflow": ".github/workflows/ci.yml"
+                }
+              ],
+              "conflicted": false,
+              "controller": "controller",
+              "dependencies": [],
+              "draft": false,
+              "holds": [],
+              "identity": {
+                "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "group": "",
+                "group_base": "",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "parents": [],
+                "pr": 1,
+                "repo": "Rusty-Mill/rusty_mill",
+                "stage": "pre_enqueue"
+              },
+              "intent_link": null,
+              "open": true,
+              "review": {
+                "actor": "reviewer",
+                "approved": true,
+                "evidence": {
+                  "expires_at": 201,
+                  "observed_at": 100,
+                  "origin": "synthetic",
+                  "scope": {
+                    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "group": "",
+                    "group_base": "",
+                    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "parents": [],
+                    "pr": 1,
+                    "repo": "Rusty-Mill/rusty_mill",
+                    "stage": "pre_enqueue"
+                  },
+                  "source": "fixture:independent-owner-decision"
+                }
+              },
+              "revision": 1,
+              "state_evidence": {
+                "expires_at": 201,
+                "observed_at": 100,
+                "origin": "synthetic",
+                "scope": {
+                  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "group": "",
+                  "group_base": "",
+                  "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "parents": [],
+                  "pr": 1,
+                  "repo": "Rusty-Mill/rusty_mill",
+                  "stage": "pre_enqueue"
+                },
+                "source": "fixture:independent-owner-decision"
+              }
+            },
+            "snapshot_hash": "f2ba5cdbbd69b911728d29dce96751af23da2063087744dc8e8eaf436d5558c2"
+          },
+          "review_receipt": null,
+          "revocations_complete": true,
+          "sequence": 1
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.timeline",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "at": 150,
+            "event": "commented",
+            "id": 10
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.reviews",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "actor": "reviewer",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": 20,
+            "pr": 1,
+            "repository_id": 1000,
+            "state": "APPROVED",
+            "submitted_at": 100
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.threads",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.ci",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "items": [
+          {
+            "app": "github-actions",
+            "app_id": 1001,
+            "attempt": 1,
+            "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "event": "pull_request",
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "id": 10001,
+            "jobs": [
+              {
+                "attempt": 1,
+                "completed_at": 190,
+                "conclusion": "success",
+                "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "id": 10003,
+                "name": "required-gate",
+                "run_id": 10001,
+                "status": "completed"
+              }
+            ],
+            "jobs_complete": true,
+            "repository": "Rusty-Mill/rusty_mill",
+            "repository_id": 1000,
+            "required_binding_complete": true,
+            "run_id": 10001,
+            "tested_commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "tested_tree": {
+              "artifact_id": 10002,
+              "attempt": 1,
+              "expired": false,
+              "file": "tested-tree.txt",
+              "first_parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "run_id": 10001,
+              "tree": "ffffffffffffffffffffffffffffffffffffffff"
+            },
+            "workflow": ".github/workflows/ci.yml",
+            "workflow_id": 42
+          },
+          {
+            "app": "github-actions",
+            "app_id": 1001,
+            "attempt": 1,
+            "base": "dddddddddddddddddddddddddddddddddddddddd",
+            "event": "merge_group",
+            "head": "cccccccccccccccccccccccccccccccccccccccc",
+            "id": 10002,
+            "jobs": [
+              {
+                "attempt": 1,
+                "completed_at": 190,
+                "conclusion": "success",
+                "head": "cccccccccccccccccccccccccccccccccccccccc",
+                "id": 10004,
+                "name": "required-gate",
+                "run_id": 10002,
+                "status": "completed"
+              }
+            ],
+            "jobs_complete": true,
+            "repository": "Rusty-Mill/rusty_mill",
+            "repository_id": 1000,
+            "required_binding_complete": true,
+            "run_id": 10002,
+            "tested_commit": "cccccccccccccccccccccccccccccccccccccccc",
+            "tested_tree": {
+              "artifact_id": 10003,
+              "attempt": 1,
+              "expired": false,
+              "file": "tested-tree.txt",
+              "first_parent": "dddddddddddddddddddddddddddddddddddddddd",
+              "run_id": 10002,
+              "tree": "9999999999999999999999999999999999999999"
+            },
+            "workflow": ".github/workflows/ci.yml",
+            "workflow_id": 42
+          }
+        ],
+        "next_page": null,
+        "observed_at": 200,
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.pull",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "author": "builder",
+          "base": "dddddddddddddddddddddddddddddddddddddddd",
+          "base_ref": "main",
+          "conflicted": false,
+          "draft": false,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "head_repository_id": 1000,
+          "number": 1,
+          "open": true
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.main",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "main"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ref": "main",
+          "sha": "dddddddddddddddddddddddddddddddddddddddd"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "mill-board.fixture.invalid",
+        "operation": "board.card",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "fixture-card-1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "mill-board.fixture.invalid",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "blockers": [],
+          "claims": [],
+          "claims_complete": true,
+          "declared_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "dependencies": [
+            {
+              "head": "1111111111111111111111111111111111111111",
+              "pr": 901
+            },
+            {
+              "head": "2222222222222222222222222222222222222222",
+              "pr": 902
+            }
+          ],
+          "dependencies_complete": true,
+          "holds": [],
+          "holds_complete": true,
+          "id": "fixture-card-1",
+          "pr": 1,
+          "repository": "Rusty-Mill/rusty_mill",
+          "revision": 1
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "owner-receipts.fixture.invalid",
+        "operation": "owner.fence",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "1"
+      },
+      "response": {
+        "capture_id": "synthetic-queued_finality-newer",
+        "complete": true,
+        "host": "owner-receipts.fixture.invalid",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "hash": "5e63713acc247643c13567a8ab069c4b7d1dcc43a37a4da55861e04bb094115a",
+          "sequence": 1
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    }
+  ],
+  "version": 1
+}

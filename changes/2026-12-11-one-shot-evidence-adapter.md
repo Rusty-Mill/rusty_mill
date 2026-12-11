@@ -1,0 +1,9 @@
+---
+category: Added
+changelog: Add a fixture-tested opt-in one-shot evidence adapter using the existing shadow ledger.
+---
+## 2026-12-11 - One-shot evidence adapter source
+
+- **Added:** bounded named read ports, exact candidate/review/CI/owner/dependency evidence joins and checkpoint-last crash recovery into the canonical offline evaluator and shadow ledger.
+- **Validation:** synthetic controls for both stages and authorized newer bases; enumerated fail-closed negatives and disposable CLI recovery tests; earlier fixture/report checksums and results preserved.
+- **Known limitations:** fake transport and synthetic contracts only. Production endpoints, private verification and complete provenance joins are activation gates. No live observation, actuator, scheduler, permissions or automation change.
