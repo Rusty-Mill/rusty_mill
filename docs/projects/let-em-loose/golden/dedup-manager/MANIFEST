@@ -1,4 +1,4 @@
-ce8e01c1566c7639902a7e12b71401985843c904e46cf8d21604a489bdd5de86  README.md
+4819620a5f3736b6f8e7f5179661268d9fd47b9ed50501952a8fc7c52cc6049b  README.md
 eb0283dada43600822044cd5536f59c831ddd644c879d0334ddd87460324ace1  cases/01-exact-three-videos/case.toml
 c3e0daf8626c62808034a27f8b3e8f1832a5bb444a8c16bcf87cab7860ff85ee  cases/01-exact-three-videos/want.json
 610a67463f04dd42f9f4f1f1b3f51f32ae813244e5a571b35473af24ab36a8e9  cases/02-exact-renamed/case.toml
@@ -7,6 +7,8 @@ c3e0daf8626c62808034a27f8b3e8f1832a5bb444a8c16bcf87cab7860ff85ee  cases/01-exact
 6b1b75e21139c9410096a2d792e4c1bea0d710689ed224b02c20f15b2250d5d1  cases/03-same-image-bare-copy/want.json
 474183737301bb935f6580be4215ec5757a8185ce22ea97e9e7128dc651d9317  cases/04-same-image-both-tagged/case.toml
 a1d5c4442168112a3dab8deb791004a5ee667204ad3a60647e9d8e4f0eedfce1  cases/04-same-image-both-tagged/want.json
+12d59a6744e6c1ae6f3836b6a9920381515f38444028a034130cd5ec43683699  cases/05-cross-share/case.toml
+db7da269637ab2bd77d5eed07240441db5cdb34b794c37ba2b800f8193f2074e  cases/05-cross-share/want.json
 4f335481a8b0d683da228e4f7de9f9f9229bd03a552f3cf4f6ec83cba58b093e  cases/06-same-name-size-different-bytes/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/06-same-name-size-different-bytes/want.json
 bf2dd5c8e3eddbd151e783b438c403387cb1330c87f41a0e8e8bf07ec23b5484  cases/07-similar-photos-different-pixels/case.toml
@@ -27,9 +29,13 @@ d1274451e3219137992c95f35e3ab386429f1a0f39b76592b782ec8b491dd43d  cases/14-link-
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/14-link-outside-root-not-followed/want.json
 3a8a6d2f587454e562bb270810dad0ed7c49264c857ef3d2094f55a13b7f1121  cases/15-duplicate-only-outside-roots/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/15-duplicate-only-outside-roots/want.json
+e649203c606cb61cc1d4b25f34827646a4f9a08b7c05fe3125475192a72c236d  cases/16-unc-vs-mapped/case.toml
+4890cecb53f9347bfee1f5910483d6191320516dc7ca0f49d0d38d9a642c7e7a  cases/16-unc-vs-mapped/want.json
 f79d79c92e25b2137a18bb06c8e2cb9e7fc5f77d399664bdc48a0873545288f1  cases/17-two-empty-files-no-group/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/17-two-empty-files-no-group/want.json
 c79c376343a32f696612a22e37d79a044e88158ccd4df81f965bdb35dae5ba5f  cases/18-png-vs-bmp-no-group/case.toml
 37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/18-png-vs-bmp-no-group/want.json
-013022fca51a85c62a042c06355331521fc515628fc90c35faf2765b9250351e  driver.py
-set fdc96e9834185f72c8bb98650b974fcb1939ea6ffe520964a792d46aa7550f28
+a7da28e730fe9b6336b84b38e4593567985a223cf543994a90568f193c1edc47  cases/19-junction-outside-root-not-followed/case.toml
+37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570  cases/19-junction-outside-root-not-followed/want.json
+c6a3065f6452239bb975bddcfd08be6c4ca404efca7dd8ad7f6d1017d614428e  driver.py
+set 1b99595d32c6e9288988d21a21a6ddaca80c4bca64fe50cac1c559f4b39945e7

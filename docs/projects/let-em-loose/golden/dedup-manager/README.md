@@ -30,10 +30,20 @@ Judgement calls: "approve all refused" (case 11) is tested through the seam as
 fixtures are hand-built PNG/BMP (no codec dependency), so "richer metadata" means
 extra `tEXt` chunks.
 
-## Pending: Windows cases (need Nano's real, read-only samples)
+## Windows cases (5, 16, 19)
 
-5 cross-share, 16 UNC vs mapped drive, and the junction variant of 14. They list
-absolute host-only fixture paths in MANIFEST. Add them, then re-generate MANIFEST.
+| Case | Intent line |
+|---|---|
+| 05 cross-share | the same file under a local root and a share root: one `bytes` group across both |
+| 16 unc-vs-mapped | one share folder scanned as `\\host\share\...` and as its mapped drive: same groups; both names in one run still give one group of two files, not four |
+| 19 junction-outside-root-not-followed | a junction (symlink off Windows) leaving the root is not followed |
+
+All fixtures are built at run time; nothing private is committed. **On Windows** set
+`GOLDEN_SHARE_UNC` and `GOLDEN_SHARE_DRIVE` to the two names of one writable test
+share (for example `\\lxc\share` and `Z:\`); each run makes and removes its own
+subfolder, and case 19 uses `mklink /J`. **Elsewhere** the cases use Linux stand-ins (a second
+root, a symlink alias for the mapped drive, a symlink), so CI can run them, but only a
+Windows run proves the Windows semantics.
 
 ## Sign-off
 

@@ -54,6 +54,7 @@ class Env:
         self.base = Path(tempfile.mkdtemp(prefix="golden-")).resolve()
         self.root, self.state, self.q = self.base / "root", self.base / "state", self.base / "q"
         self.root.mkdir()
+        self.cleanup: list[Path] = []
 
     def put(self, rel: str, data: bytes, where: Path | None = None) -> Path:
         p = (where or self.root) / rel
@@ -80,6 +81,29 @@ class Env:
         for g in groups:
             files = sorted(self.rel(f["path"]) for f in g["files"])
             out.append({"kind": g["kind"], "files": files, "keeper_in_group": self.rel(g["keeper"]) in files,
+                        "reason_given": bool(g.get("keeper_reason"))})
+        return sorted(out, key=lambda g: g["files"])
+
+    def scan_roots(self, roots: dict[str, Path]) -> list[dict]:
+        a = ["scan", "--state", str(self.state), *map(str, roots.values())]
+        return json.loads(self.seam(*a).stdout)["groups"]
+
+    def label(self, roots: dict[str, Path], p: str) -> str:
+        """`<root label>/<path under that root>`, whichever name the seam printed."""
+        q = Path(p) if os.path.isabs(p) else Path.cwd() / p
+        for lab, root in roots.items():
+            for r, x in ((root, q), (Path(os.path.realpath(root)), Path(os.path.realpath(q)))):
+                rel = os.path.relpath(x, r)
+                if os.path.normcase(os.path.commonpath([x, r])) == os.path.normcase(str(r)):
+                    return f"{lab}/{Path(rel).as_posix()}"
+        sys.exit(f"path {p} is under no scanned root")
+
+    def shape_roots(self, groups: list[dict], roots: dict[str, Path]) -> list[dict]:
+        out = []
+        for g in groups:
+            files = sorted(self.label(roots, f["path"]) for f in g["files"])
+            out.append({"kind": g["kind"], "files": files,
+                        "keeper_in_group": self.label(roots, g["keeper"]) in files,
                         "reason_given": bool(g.get("keeper_reason"))})
         return sorted(out, key=lambda g: g["files"])
 
@@ -247,10 +271,76 @@ def png_vs_bmp(e: Env):
     return e.shape(e.scan())
 
 
+# ---- Windows cases (#1238). On Windows they use a real SMB share named by two
+# env vars (UNC name and mapped drive letter of the SAME folder, writable test
+# share). Elsewhere they run on Linux stand-ins (a second root, a symlink alias,
+# a symlink) so the case stays runnable in CI; only a Windows run proves the
+# Windows semantics.
+
+WIN = os.name == "nt"
+
+
+def share_dirs(e: Env) -> tuple[Path, Path]:
+    """(UNC view, mapped-drive view) of one fresh, empty folder on the share."""
+    if not WIN:
+        real = e.base / "share"
+        real.mkdir()
+        alias = e.base / "mapped"
+        alias.symlink_to(real, target_is_directory=True)
+        return real, alias
+    try:
+        unc, drive = Path(os.environ["GOLDEN_SHARE_UNC"]), Path(os.environ["GOLDEN_SHARE_DRIVE"])
+    except KeyError as k:
+        sys.exit(f"Windows cases need {k.args[0]} (UNC name and mapped drive of one test share)")
+    sub = f"golden-{e.base.name}"
+    (unc / sub).mkdir()
+    e.cleanup.append(unc / sub)
+    return unc / sub, drive / sub
+
+
+def cross_share(e: Env):
+    local, (share, _) = e.base / "local", share_dirs(e)
+    v = blob(5, 65536)
+    e.put("clip.mp4", v, local)
+    e.put("clip.mp4", v, share)
+    e.put("only-on-share.bin", blob(51), share)
+    roots = {"local": local, "share": share}
+    return e.shape_roots(e.scan_roots(roots), roots)
+
+
+def unc_vs_mapped(e: Env):
+    unc, mapped = share_dirs(e)
+    v = blob(16)
+    e.put("a.bin", v, unc)
+    e.put("sub/a.bin", v, unc)
+    ru, rm = {"root": unc}, {"root": mapped}
+    by_unc = e.shape_roots(e.scan_roots(ru), ru)
+    by_map = e.shape_roots(e.scan_roots(rm), rm)
+    both = e.scan_roots({"unc": unc, "mapped": mapped})
+    return {"unc_one_group_of_two": len(by_unc) == 1 and len(by_unc[0]["files"]) == 2,
+            "same_groups_by_either_name": by_unc == by_map,
+            "both_names_one_group_of_two_files": len(both) == 1 and len(both[0]["files"]) == 2}
+
+
+def junction_outside_root(e: Env):
+    outside = e.base / "elsewhere"
+    e.put("x.bin", blob(16), outside)
+    e.put("own.bin", blob(16))
+    if WIN:
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(e.root / "linkdir"), str(outside)],
+                           capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f"mklink /J failed: {r.stderr.strip()}")
+    else:
+        (e.root / "linkdir").symlink_to(outside, target_is_directory=True)
+    return e.shape(e.scan())
+
+
 CASES = {f.__name__: f for f in (three_videos, renamed, img_bare_copy, img_both_tagged, same_name_size,
                                  similar_pixels, resized, container_swap, no_move_before_confirm,
                                  last_copy_kept, quarantine_restorable, keeper_untouched,
-                                 link_outside_root, only_outside_roots, empty_files, png_vs_bmp)}
+                                 link_outside_root, only_outside_roots, empty_files, png_vs_bmp,
+                                 cross_share, unc_vs_mapped, junction_outside_root)}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in CASES:
@@ -259,4 +349,6 @@ if __name__ == "__main__":
     try:
         print(json.dumps(CASES[sys.argv[1]](env), sort_keys=True))
     finally:
+        for p in env.cleanup:
+            shutil.rmtree(p, ignore_errors=True)
         shutil.rmtree(env.base, ignore_errors=True)

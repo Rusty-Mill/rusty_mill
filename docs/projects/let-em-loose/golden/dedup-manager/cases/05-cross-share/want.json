@@ -1,0 +1,11 @@
+[
+ {
+  "files": [
+   "local/clip.mp4",
+   "share/clip.mp4"
+  ],
+  "keeper_in_group": true,
+  "kind": "bytes",
+  "reason_given": true
+ }
+]
