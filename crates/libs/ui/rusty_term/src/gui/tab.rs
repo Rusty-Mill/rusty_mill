@@ -1,7 +1,6 @@
-//! The seam for a tab the window hosts but does not own (Wheelhouse
-//! decision `tab-seam`): the strip draws its label, the window routes its
+//! The seam for a tab the window hosts but does not own: the strip draws its label, the window routes its
 //! keys and repaints to it, and its worker threads reach it through a
-//! [`Poster`]. The "let em loose" tab is the first implementor.
+//! [`Poster`]. The hosting app supplies the implementor.
 
 use std::any::Any;
 use std::time::Instant;

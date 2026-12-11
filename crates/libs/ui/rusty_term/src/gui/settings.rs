@@ -49,6 +49,8 @@ const OPACITY_STEP: f32 = 0.05;
 /// enhanced thresholds. (The config accepts any 1.0–21.0; a custom value
 /// seeds to the nearest step.)
 const CONTRAST_STEPS: [f32; 4] = [1.0, 3.0, 4.5, 7.0];
+/// The labels of [`CONTRAST_STEPS`] on the segmented control.
+const CONTRAST_LABELS: [&str; 4] = ["Off", "3", "4.5", "7"];
 /// Command-finished alert choices, in seconds; `0` is off. The config accepts
 /// any 0–86400, and a custom value seeds to the nearest step.
 const NOTIFY_STEPS: [u64; 6] = [0, 5, 10, 30, 60, 300];
@@ -251,7 +253,9 @@ impl Field {
             Field::Blink => "Blink the cursor",
             Field::CursorTrail => "Brief fading trail when the cursor jumps",
             Field::ReduceMotion => "Solid cursor, no trail; system follows the OS setting",
-            Field::MinContrast => "Recolor text that falls under this contrast ratio",
+            Field::MinContrast => {
+                "Recolors terminal text under this ratio; the interface keeps its colours"
+            }
             Field::Shell => "Program spawned in new tabs",
             Field::Scrollback => "History lines kept per pane",
             Field::CopyHtml => "Copy also puts styled HTML on the clipboard",
@@ -272,6 +276,15 @@ impl Field {
         }
     }
 
+    /// Rows that offer "Reset" back to the built-in value (D125): the font
+    /// rows, whose values are fiddly to step back to.
+    pub(crate) fn resettable(self) -> bool {
+        matches!(
+            self,
+            Field::FontSize | Field::FontWeight | Field::LineHeight | Field::LetterSpacing
+        )
+    }
+
     /// Whether this setting only takes effect at the next launch (rendered
     /// as a dim "next launch" tag beside the value, instead of burying the
     /// caveat in description prose).
@@ -287,6 +300,9 @@ pub(crate) enum Widget {
     Toggle(bool),
     Choice(String),
     Number(String),
+    /// A few exclusive choices shown side by side (D124): the labels and the
+    /// chosen index. ←/→ still step through them.
+    Segmented(&'static [&'static str], usize),
 }
 
 /// One rendered row of the active category (or of the search results).
@@ -308,6 +324,11 @@ pub(crate) struct Row {
     /// The value differs from its built-in default — rendered as an accent
     /// dot so customizations are visible at a glance.
     pub modified: bool,
+    /// Draw the value as a slider filled to this fraction (opacity, D125).
+    /// The widget still holds the number text, so typing a value works.
+    pub slider: Option<f32>,
+    /// Shows a "Reset" link: a resettable row that is modified and enabled.
+    pub resettable: bool,
 }
 
 /// The settings page state: current values plus navigation (active category,
@@ -356,6 +377,45 @@ struct ThemeList {
     dir: Option<std::path::PathBuf>,
 }
 
+/// The theme picker open over the page (D122): the list entry under the
+/// cursor (an index into the names, `names.len()` is `auto`), the entry the
+/// page opened on, and the user files that do not load, for the notice.
+#[derive(Clone)]
+pub(crate) struct Picker {
+    pub cursor: usize,
+    pub orig: usize,
+    /// Whether the Color theme row was already changed when the picker
+    /// opened, so cancelling restores that and not just the value.
+    was_touched: bool,
+    /// The live theme and whether it followed the system when the picker
+    /// opened: Esc restores these exactly, not the list entry that stands
+    /// in for them (a custom theme shows as `default`).
+    live: Theme,
+    live_auto: bool,
+    /// A preview was applied, so Esc has something to undo.
+    moved: bool,
+    pub broken: Vec<(String, String)>,
+}
+
+/// What Esc puts back after a preview.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Restore {
+    /// Follow the system again.
+    Auto,
+    /// This exact theme.
+    Theme(Theme),
+}
+
+/// What the picker's preview pane draws for an entry.
+pub(crate) enum Preview {
+    /// A theme that loads.
+    Theme(Theme),
+    /// A user theme file that does not load: its name and the reason.
+    Failed(String, String),
+    /// `auto`: the dark and light themes it pairs (`None` when one broke).
+    Auto(Option<Theme>, Option<Theme>),
+}
+
 #[derive(Clone)]
 pub(crate) struct Settings {
     /// First-run setup mode: what setup opened over, which leaving without
@@ -369,6 +429,8 @@ pub(crate) struct Settings {
     pub scroll: usize,
     /// Row under the mouse pointer, if any (hover highlight).
     pub hover: Option<usize>,
+    /// The theme picker, while open; it owns the keyboard and the page body.
+    pub picker: Option<Box<Picker>>,
     /// Active search query. While `Some`, the page shows one flat list of
     /// every setting (across all categories) whose label or description
     /// matches, and the sidebar deactivates.
@@ -512,6 +574,7 @@ impl Settings {
             sel: 0,
             scroll: 0,
             hover: None,
+            picker: None,
             filter: None,
             editing: None,
             touched: Vec::new(),
@@ -995,6 +1058,198 @@ impl Settings {
         changed
     }
 
+    /// Where the opacity sits between its floor and fully opaque, 0..=1.
+    pub(crate) fn opacity_frac(&self) -> f32 {
+        ((self.opacity - OPACITY_MIN) / (1.0 - OPACITY_MIN)).clamp(0.0, 1.0)
+    }
+
+    /// Set the opacity row from a slider position `frac` (0..=1), snapped to
+    /// the 5% grid. `None` when the row isn't opacity, is disabled, or the
+    /// value doesn't change.
+    pub(crate) fn pick_opacity(&mut self, frac: f32) -> Option<Field> {
+        let field = self.field()?;
+        if field != Field::Opacity || self.is_disabled(field) || !frac.is_finite() {
+            return None;
+        }
+        let step = (OPACITY_STEP * 100.0).round();
+        let floor = (OPACITY_MIN * 100.0).round();
+        let pct = (floor + frac.clamp(0.0, 1.0) * (100.0 - floor)) / step;
+        let next = pct.round() * step;
+        let next = next.clamp(floor, 100.0) / 100.0;
+        if (next - self.opacity).abs() < 0.001 {
+            return None;
+        }
+        self.opacity = next;
+        self.touch(field);
+        Some(field)
+    }
+
+    /// The picker's entries as `(name, tag)`: every theme, then `auto`, then
+    /// each user theme file that does not load (tagged `Failed`, kept so its
+    /// reason can be read, never applied; D122).
+    pub(crate) fn picker_entries(&self) -> Vec<(String, &'static str)> {
+        let dir = self.themes.dir.as_deref();
+        let mut out: Vec<(String, &'static str)> = self
+            .themes
+            .names
+            .iter()
+            .map(|n| {
+                let tag = if config::theme_file::is_user(n, dir) {
+                    "User"
+                } else {
+                    "Built-in"
+                };
+                (n.clone(), tag)
+            })
+            .collect();
+        out.push(("auto".to_string(), "System"));
+        if let Some(p) = &self.picker {
+            out.extend(p.broken.iter().map(|(n, _)| (n.clone(), "Failed")));
+        }
+        out
+    }
+
+    /// Whether entry `i` of the picker is a failed theme file.
+    fn picker_failed(&self, i: usize) -> Option<&(String, String)> {
+        let p = self.picker.as_ref()?;
+        p.broken.get(i.checked_sub(self.themes.names.len() + 1)?)
+    }
+
+    /// What entry `i` previews as; `None` past the end of the list.
+    pub(crate) fn picker_preview(&self, i: usize) -> Option<Preview> {
+        if let Some((n, why)) = self.picker_failed(i) {
+            return Some(Preview::Failed(n.clone(), why.clone()));
+        }
+        if i == self.themes.names.len() {
+            return Some(Preview::Auto(
+                self.resolve_at(self.theme_dark),
+                self.resolve_at(self.theme_light),
+            ));
+        }
+        self.resolve_at(i).map(Preview::Theme)
+    }
+
+    /// Open the theme picker on the highlighted Color theme row; `live` is
+    /// the theme on screen now. `false` (and
+    /// nothing opens) for any other row, a disabled row, or first-run setup,
+    /// which keeps its one-key cycling.
+    pub(crate) fn open_picker(&mut self, live: Theme) -> bool {
+        if self.field() != Some(Field::Theme) || self.is_setup() || self.is_disabled(Field::Theme) {
+            return false;
+        }
+        self.picker = Some(Box::new(Picker {
+            cursor: self.theme,
+            orig: self.theme,
+            was_touched: self.touched.contains(&Field::Theme),
+            live,
+            live_auto: self.theme_is_auto(),
+            moved: false,
+            broken: config::theme_file::broken(self.themes.dir.as_deref()),
+        }));
+        true
+    }
+
+    /// Move the picker's cursor one entry (wrapping) and make it the page's
+    /// theme, so the window previews it live.
+    pub(crate) fn picker_move(&mut self, forward: bool) -> Option<Field> {
+        let n = self.picker_entries().len();
+        let cursor = wrap(self.picker.as_ref()?.cursor, n, forward);
+        self.picker_pick(cursor)
+    }
+
+    /// Put the picker's cursor on entry `i` and make it the page's theme.
+    /// `None` when no picker is open, `i` is out of range, or `i` is a failed
+    /// theme file: the cursor lands on it to show its reason, and the active
+    /// theme stays as it was.
+    pub(crate) fn picker_pick(&mut self, i: usize) -> Option<Field> {
+        if i >= self.picker_entries().len() {
+            return None;
+        }
+        let failed = self.picker_failed(i).is_some();
+        let p = self.picker.as_mut()?;
+        p.cursor = i;
+        if failed {
+            return None;
+        }
+        p.moved = true;
+        self.theme = i;
+        self.touch(Field::Theme);
+        Some(Field::Theme)
+    }
+
+    /// Enter: keep what the cursor is on and close the picker. Refused
+    /// (`false`, the picker stays open) on a failed theme file, which cannot
+    /// be kept.
+    pub(crate) fn picker_keep(&mut self) -> bool {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| self.picker_failed(p.cursor).is_some())
+        {
+            return false;
+        }
+        self.picker = None;
+        true
+    }
+
+    /// Close the picker whatever the cursor is on, leaving the active theme
+    /// as the last preview set it (a click elsewhere on the page).
+    pub(crate) fn picker_leave(&mut self) {
+        self.picker = None;
+    }
+
+    /// Esc: close the picker and go back to the theme on screen when it
+    /// opened. Returns what to put back when a preview had been applied.
+    pub(crate) fn picker_cancel(&mut self) -> Option<Restore> {
+        let p = self.picker.take()?;
+        if !p.was_touched {
+            self.touched.retain(|&f| f != Field::Theme);
+        }
+        self.theme = p.orig;
+        p.moved.then_some(if p.live_auto {
+            Restore::Auto
+        } else {
+            Restore::Theme(p.live)
+        })
+    }
+
+    /// Choose segment `i` of the highlighted segmented row. `None` when the
+    /// row isn't segmented, `i` is out of range, the row is disabled, or the
+    /// segment is already chosen.
+    pub(crate) fn pick(&mut self, i: usize) -> Option<Field> {
+        let field = self.field()?;
+        let Widget::Segmented(labels, cur) = self.widget(field) else {
+            return None;
+        };
+        if i >= labels.len() || i == cur || self.is_disabled(field) {
+            return None;
+        }
+        match field {
+            Field::MinContrast => self.min_contrast = i,
+            _ => return None,
+        }
+        self.touch(field);
+        Some(field)
+    }
+
+    /// Put the highlighted row back to its built-in value. `None` when the
+    /// row has no reset, is already at its default, or is disabled; the
+    /// returned field is what the window applies.
+    pub(crate) fn reset(&mut self) -> Option<Field> {
+        let field = self.field()?;
+        if !field.resettable() || self.is_disabled(field) || !self.is_modified(field) {
+            return None;
+        }
+        match field {
+            Field::FontSize => self.font_size = DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight = FontWeight::Regular,
+            Field::LineHeight => self.line_height = 100,
+            _ => self.letter_spacing = 0,
+        }
+        self.touch(field);
+        Some(field)
+    }
+
     /// Jump a stepped number to its bound (Home = minimum, End = maximum) by
     /// stepping until the value stops moving. Choices and toggles don't
     /// jump — they wrap, so they have no bound to land on.
@@ -1305,6 +1560,8 @@ impl Settings {
                     disabled,
                     category: filtering.then_some(cat),
                     modified: self.is_modified(f),
+                    slider: (f == Field::Opacity).then(|| self.opacity_frac()),
+                    resettable: f.resettable() && self.is_modified(f) && !disabled,
                 }
             })
             .collect()
@@ -1343,10 +1600,7 @@ impl Settings {
             Field::ReduceMotion => {
                 Widget::Choice(reduce_motion_name(self.reduce_motion).to_string())
             }
-            Field::MinContrast => Widget::Choice(match self.min_contrast() {
-                None => "off".to_string(),
-                Some(r) => format!("{r}:1"),
-            }),
+            Field::MinContrast => Widget::Segmented(&CONTRAST_LABELS, self.min_contrast),
             Field::Shell => Widget::Choice(match self.shell {
                 0 => "(default)".to_string(),
                 i => self.shells[i - 1].0.clone(),
@@ -2306,6 +2560,178 @@ mod tests {
     }
 
     #[test]
+    fn slider_pick_snaps_to_the_grid_and_respects_bounds() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Opacity);
+        assert_eq!(s.opacity_frac(), 1.0);
+        assert_eq!(s.pick_opacity(1.0), None, "unchanged");
+        assert_eq!(s.pick_opacity(0.0), Some(Field::Opacity));
+        assert_eq!(s.opacity(), 0.30, "floored above zero");
+        assert_eq!(s.pick_opacity(f32::NAN), None);
+        s.pick_opacity(0.5);
+        assert_eq!(s.opacity(), 0.65);
+        assert!(s.rows()[s.sel].slider.is_some());
+        select_field(&mut s, Field::Padding);
+        assert_eq!(s.pick_opacity(0.5), None, "not the opacity row");
+    }
+
+    #[test]
+    fn picker_previews_live_keeps_on_enter_and_restores_on_esc() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Padding);
+        assert!(
+            !s.open_picker(Theme::default()),
+            "only the theme row opens it"
+        );
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(Theme::default()));
+        let start = s.theme_name().to_string();
+        assert_eq!(s.picker_move(true), Some(Field::Theme));
+        let next = s.theme_name().to_string();
+        assert_ne!(start, next);
+        assert!(s.dirty(), "a preview is a change until Esc");
+        assert!(matches!(s.picker_cancel(), Some(Restore::Theme(_))));
+        assert_eq!(s.theme_name(), start);
+        assert!(
+            !s.dirty(),
+            "cancelling an untouched row leaves it untouched"
+        );
+        assert!(s.picker.is_none());
+
+        assert!(s.open_picker(Theme::default()));
+        s.picker_move(true);
+        s.picker_keep();
+        assert_eq!(s.theme_name(), next);
+        assert!(s.dirty());
+        assert_eq!(s.picker_cancel(), None, "nothing open to cancel");
+    }
+
+    #[test]
+    fn esc_restores_the_exact_live_theme_even_when_it_matches_no_name() {
+        let mut s = seeded();
+        let custom = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        s.picker_move(true);
+        match s.picker_cancel() {
+            Some(Restore::Theme(t)) => assert_eq!(t, custom),
+            _ => panic!("expected the live theme back"),
+        }
+        assert!(!s.dirty());
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        assert!(
+            s.picker_cancel().is_none(),
+            "nothing previewed, nothing to undo"
+        );
+    }
+
+    #[test]
+    fn failed_theme_files_stay_listed_with_their_reason_and_are_never_applied() {
+        let dir = std::env::temp_dir().join(format!("rt-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("alpha.toml"), "[colors]\nforeground = \"oops\"\n").unwrap();
+        std::fs::write(dir.join("beta.toml"), "[colors]\nbackground = \"#12\"\n").unwrap();
+        // A broken override of a built-in theme.
+        std::fs::write(dir.join("nord.toml"), "[colors]\ncolor99 = \"#000000\"\n").unwrap();
+        let cfg = Config {
+            themes_dir: Some(dir.clone()),
+            ..Config::default()
+        };
+        let live = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(live));
+        let entries = s.picker_entries();
+        let failed: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.1 == "Failed")
+            .map(|e| e.0.as_str())
+            .collect();
+        assert_eq!(failed, ["nord", "alpha", "beta"], "each file, in order");
+        assert!(
+            !entries.iter().any(|e| e.0 == "nord" && e.1 != "Failed"),
+            "the broken override replaces the preset entry"
+        );
+        // Each failed entry previews its own reason.
+        let mut reasons = Vec::new();
+        let first_failed = entries.len() - 3;
+        for (i, entry) in entries.iter().enumerate().skip(first_failed) {
+            match s.picker_preview(i) {
+                Some(Preview::Failed(name, why)) => {
+                    assert_eq!(name, entry.0);
+                    assert!(!why.is_empty());
+                    reasons.push(why);
+                }
+                _ => panic!("entry {i} should preview as failed"),
+            }
+        }
+        reasons.sort();
+        reasons.dedup();
+        assert_eq!(reasons.len(), 3, "three different reasons");
+        // Landing on one applies nothing, and Enter is refused there.
+        let before = s.theme_name().to_string();
+        assert_eq!(s.picker_pick(first_failed + 1), None);
+        assert_eq!(s.theme_name(), before);
+        assert!(!s.dirty(), "browsing a failed file changes nothing");
+        assert!(!s.picker_keep(), "a failed theme cannot be kept");
+        assert!(s.picker.is_some());
+        // Esc after a real preview still restores the exact live theme.
+        s.picker_pick(0);
+        s.picker_pick(first_failed);
+        assert_eq!(s.picker_cancel(), Some(Restore::Theme(live)));
+        assert_eq!(s.theme_name(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn picker_pick_refuses_a_bad_index_and_lists_auto_last() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Theme);
+        s.open_picker(Theme::default());
+        let entries = s.picker_entries();
+        assert_eq!(entries.last().map(|e| e.0.as_str()), Some("auto"));
+        assert_eq!(s.picker_pick(entries.len()), None, "past the end");
+        assert_eq!(s.picker_pick(entries.len() - 1), Some(Field::Theme));
+        assert!(s.auto_theme());
+        assert!(matches!(
+            s.picker_preview(entries.len() - 1),
+            Some(Preview::Auto(..))
+        ));
+        assert!(matches!(s.picker_preview(0), Some(Preview::Theme(_))));
+    }
+
+    #[test]
+    fn picker_does_not_open_in_setup_or_on_a_disabled_row() {
+        let mut s = seeded().into_setup(&Config::default(), Theme::default());
+        select_field(&mut s, Field::Theme);
+        assert!(!s.open_picker(Theme::default()));
+    }
+
+    #[test]
+    fn picking_a_contrast_segment_sets_it_and_refuses_bad_picks() {
+        let mut s = seeded();
+        select_field(&mut s, Field::MinContrast);
+        assert_eq!(s.pick(0), None, "already chosen");
+        assert_eq!(s.pick(9), None, "out of range");
+        assert_eq!(s.pick(3), Some(Field::MinContrast));
+        assert_eq!(s.min_contrast(), Some(7.0));
+        assert_eq!(
+            s.rows()[s.sel].widget,
+            Widget::Segmented(&CONTRAST_LABELS, 3)
+        );
+        select_field(&mut s, Field::Scrollback);
+        assert_eq!(s.pick(1), None, "not a segmented row");
+    }
+
+    #[test]
     fn min_contrast_off_removes_the_key() {
         let cfg = Config {
             minimum_contrast: Some(4.5),
@@ -2710,6 +3136,28 @@ mod tests {
             shell.value.is_none() && !shell.insert,
             "default shell removes any existing line"
         );
+    }
+
+    #[test]
+    fn reset_restores_font_rows_only_when_modified() {
+        let mut s = seeded();
+        select_field(&mut s, Field::LineHeight);
+        assert_eq!(s.reset(), None, "already at default");
+        s.change(true);
+        assert!(
+            s.rows()
+                .iter()
+                .any(|r| r.field == Field::LineHeight && r.resettable)
+        );
+        assert_eq!(s.reset(), Some(Field::LineHeight));
+        assert_eq!(s.line_height(), 1.0);
+        select_field(&mut s, Field::Scrollback);
+        s.change(false);
+        assert_eq!(s.reset(), None, "only font rows reset");
+        select_field(&mut s, Field::FontSize);
+        s.change(true);
+        assert_eq!(s.reset(), Some(Field::FontSize));
+        assert_eq!(s.font_size(), DEFAULT_FONT_PX);
     }
 
     #[test]

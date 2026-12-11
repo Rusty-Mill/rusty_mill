@@ -153,6 +153,7 @@ members = [
     "crates/foundation/rusty_retry",
     "crates/foundation/rusty_rsa",
     "crates/libs/storage/rusty_sqlite",
+    "crates/libs/storage/rusty_vmd",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_conformance",
     "crates/libs/storage/rusty_fuse/crates/rusty_fuse_passthrough",
@@ -228,6 +229,7 @@ members = [
     "crates/apps/ai_env_manager/crates/ai_env_manifest",
     "crates/apps/ai_env_manager/crates/ai_env_app",
     "crates/apps/ai_env_manager/crates/ai_env_cli",
+    "crates/apps/rusty_doc_view/crates/doc_view_app",
     "crates/apps/rusty_rsi/crates/rsi-core",
     "crates/apps/rusty_rsi/crates/rsi-runtime",
     "crates/apps/rusty_rsi/crates/rsi-cli",
@@ -342,6 +344,8 @@ exclude = [
     "crates/apps/rusty_key/desktop/src-tauri",
     # Ai Env Manager desktop shell (Tauri): standalone workspace, like rusty_key.
     "crates/apps/ai_env_manager/gui",
+    # rusty_doc_view Phase 0 spike: throwaway Tauri window, standalone, needs Windows (card #1591).
+    "crates/apps/rusty_doc_view/spike",
     # nexus's Tauri desktop shell (`shell/src-tauri`, crate `nexus-shell`)
     # was excluded from nexus's own workspace too: it is built by `tauri
     # build` from the pnpm side, carries its own dependency graph (tauri

@@ -34,3 +34,15 @@ In case C the log prefix reads `[root]`, because `run` hard-codes that label. Th
 process there is really the `spike` user (`su spike` in `run.sh`).
 The `fusermount3` fd-passing path was not exercised. The Q7 probe on the GitHub CI
 runners was not run.
+
+`evidence-2026-12-10-cloud.log` adds a Claude Code cloud container (Firecracker,
+kernel 6.18.44, uid 0): the root cases pass, and a non-root user cannot open
+`/dev/fuse` (0600 root), so the userns mount is unreachable there. That is a
+Q7 data point for sandboxes, not for GitHub runners; the runner probe is still open.
+
+`evidence-2026-12-10-github-runner.log` is the Q7 probe on a GitHub `ubuntu-latest`
+runner (one-off workflow, not committed): `/dev/fuse` is 0666, `fusermount3` and sudo
+exist, and the root flow passes. As the non-root `runner` user, plain `mount(2)` gets
+EPERM and the userns uid/gid map write is denied, because
+`kernel.apparmor_restrict_unprivileged_userns=1`. The `fusermount3` fd-passing path and
+Windows ProjFS are still not run.

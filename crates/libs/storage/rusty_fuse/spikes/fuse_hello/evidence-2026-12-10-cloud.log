@@ -1,0 +1,14 @@
+# Spike B, second environment: Claude Code cloud container (Q7 data point, not a GitHub runner)
+env: Linux 6.18.44-fc x86_64 (Firecracker), uid=0, /dev/fuse crw------- root, no fusermount3, Seccomp mode 2, user.max_user_namespaces=64270
+build: cargo build --release (rustc 1.98.1), no warnings that matter
+
+== A: root, `run` (mount + self-test + umount2)
+mount(2): ok; ls, cat hello.txt, cat dir/a.txt, ENOENT, statfs == FUSE_SUPER_MAGIC: all ok; umount2: ok
+kernel FUSE protocol 7.45, negotiated 7.31; opcodes: INIT, LOOKUP, GETATTR, OPENDIR, READDIR, RELEASEDIR, OPEN, READ, RELEASE, STATFS (+ op25/op52 -> ENOSYS)
+GO: yes, exit=0
+
+== B: non-root (nobody, setpriv), `run` and `userns`
+run:   open /dev/fuse: FAIL Errno(13) EACCES (device is root-only 0600 here)
+userns: unshare(CLONE_NEWUSER|CLONE_NEWNS) ok, uid map ok, inner uid=0, then open /dev/fuse: FAIL Errno(13)
+Reading: the userns step is permitted here; the block is device permissions, not CAP_SYS_ADMIN or seccomp. Case D (mount in userns) cannot be reached in this container.
+leftover mounts: 0
