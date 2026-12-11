@@ -20,6 +20,14 @@ pub const fn dll_name() -> &'static str {
     }
 }
 
+/// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`.
+pub const SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+/// `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+pub const SEARCH_SYSTEM32: u32 = 0x0000_0800;
+/// How WinFsp's DLL and its dependencies are looked up: only the DLL's own install directory,
+/// then System32. Never the current directory, `PATH`, the application directory or user dirs.
+pub const LOAD_FLAGS: u32 = SEARCH_DLL_LOAD_DIR | SEARCH_SYSTEM32;
+
 /// The absolute DLL path under WinFsp's install directory, or `None` when
 /// `install_dir` is not an absolute path (a relative one could be planted).
 #[must_use]
@@ -44,6 +52,26 @@ pub fn dll_path(install_dir: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LOAD_LIBRARY_SEARCH_APPLICATION_DIR`, `_USER_DIRS` and `_DEFAULT_DIRS`: each can reach a
+    /// directory an attacker controls, so none may be used to load WinFsp.
+    const SEARCH_BROAD: u32 = 0x0000_0200 | 0x0000_0400 | 0x0000_1000;
+
+    #[test]
+    fn load_policy_is_install_dir_plus_system32_only() {
+        assert_eq!(LOAD_FLAGS & SEARCH_DLL_LOAD_DIR, SEARCH_DLL_LOAD_DIR);
+        assert_eq!(LOAD_FLAGS & SEARCH_SYSTEM32, SEARCH_SYSTEM32);
+        assert_eq!(
+            LOAD_FLAGS & SEARCH_BROAD,
+            0,
+            "no application, user or default dirs"
+        );
+        assert_eq!(
+            LOAD_FLAGS,
+            SEARCH_DLL_LOAD_DIR | SEARCH_SYSTEM32,
+            "no other bits"
+        );
+    }
 
     #[test]
     fn dll_path_joins_bin_and_requires_an_absolute_dir() {

@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryW(file_name: *const u16) -> RawHandle;
+    fn LoadLibraryExW(file_name: *const u16, file: RawHandle, flags: u32) -> RawHandle;
     fn GetProcAddress(module: RawHandle, proc_name: *const u8) -> *mut core::ffi::c_void;
     fn FreeLibrary(module: RawHandle) -> i32;
 }
@@ -28,6 +29,29 @@ pub fn load_library(name: &str) -> Result<RawHandle, Win32Error> {
     // SAFETY: `wide` is a valid null-terminated UTF-16 string for the
     // duration of this call.
     let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    if handle.is_null() {
+        return Err(Win32Error::last());
+    }
+    Ok(handle)
+}
+
+/// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`: also look for the module's own dependencies in the
+/// directory the module was loaded from. Needs an absolute path.
+pub const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+/// `LOAD_LIBRARY_SEARCH_SYSTEM32`: look for dependencies in `%windir%\system32`.
+pub const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+/// Loads `path` via `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_*` `flags`, which replace the
+/// standard search order. Unlike [`load_library`], a restricted flag set keeps the current
+/// directory and `PATH` out of the module's dependency lookup.
+///
+/// With [`LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`] set, `path` must be absolute; Windows refuses a
+/// relative one with `ERROR_INVALID_PARAMETER`.
+pub fn load_library_ex(path: &str, flags: u32) -> Result<RawHandle, Win32Error> {
+    let wide = to_wide(path)?;
+    // SAFETY: `wide` is a valid null-terminated UTF-16 string for the duration of this call;
+    // the reserved `file` argument must be null.
+    let handle = unsafe { LoadLibraryExW(wide.as_ptr(), core::ptr::null_mut(), flags) };
     if handle.is_null() {
         return Err(Win32Error::last());
     }
@@ -96,6 +120,21 @@ mod tests {
         let proc = unsafe { get_proc_address(module, "GetCurrentProcessId") };
         assert!(proc.unwrap().is_some());
         unsafe { free_library(module).unwrap() };
+    }
+
+    #[test]
+    fn load_library_ex_with_a_restricted_flag_set_loads_an_absolute_system_dll() {
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let windir = std::env::var("SystemRoot").unwrap();
+        let module = load_library_ex(&format!("{windir}\\System32\\kernel32.dll"), flags).unwrap();
+        assert!(!module.is_null());
+        unsafe { free_library(module).unwrap() };
+    }
+
+    #[test]
+    fn load_dll_load_dir_refuses_a_relative_path() {
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        assert!(load_library_ex("kernel32.dll", flags).is_err());
     }
 
     #[test]

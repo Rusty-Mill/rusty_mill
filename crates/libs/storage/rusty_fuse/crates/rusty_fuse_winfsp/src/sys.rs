@@ -3,13 +3,13 @@
 
 #![allow(unsafe_code)]
 
-use rusty_win32::dynlib::{free_library, load_library};
+use rusty_win32::dynlib::{free_library, load_library_ex};
 use rusty_win32::handle::RawHandle;
 use rusty_win32::registry::{
     close_key, open_key, query_value, RegistryValue, HKEY_LOCAL_MACHINE, KEY_READ,
 };
 
-use crate::{dll_name, dll_path, MountError};
+use crate::{dll_name, dll_path, MountError, LOAD_FLAGS};
 
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 /// WinFsp's installer records its directory under the 32-bit view (it is a 32-bit MSI);
@@ -39,8 +39,9 @@ fn install_dir() -> Option<String> {
 
 impl Driver {
     /// Loads the WinFsp DLL by absolute path from the installation the registry
-    /// names. It never searches the current directory or `PATH`, so a planted
-    /// `winfsp-x64.dll` cannot be run in place of the driver's.
+    /// names, with the loader restricted to that directory and System32
+    /// ([`LOAD_FLAGS`]). Neither the DLL nor its dependencies are searched for in the
+    /// current directory or on `PATH`, so a planted DLL cannot run in their place.
     ///
     /// # Errors
     /// [`MountError::DriverMissing`] when WinFsp is not installed or the DLL cannot be loaded.
@@ -53,7 +54,7 @@ impl Driver {
         if !std::path::Path::new(&path).is_file() {
             return Err(missing(ERROR_FILE_NOT_FOUND));
         }
-        load_library(&path)
+        load_library_ex(&path, LOAD_FLAGS)
             .map(|module| Self { module })
             .map_err(|e| missing(e.code()))
     }
@@ -61,7 +62,7 @@ impl Driver {
 
 impl Drop for Driver {
     fn drop(&mut self) {
-        // SAFETY: `module` came from `load_library`, is owned by this value and
+        // SAFETY: `module` came from `load_library_ex`, is owned by this value and
         // is not used after drop. A failed unload has no recovery, so it is ignored.
         let _ = unsafe { free_library(self.module) };
     }
