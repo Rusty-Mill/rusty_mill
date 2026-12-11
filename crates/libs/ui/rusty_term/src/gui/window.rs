@@ -4150,12 +4150,16 @@ impl WindowState<'_> {
             size.width as usize,
             (size.height as usize).saturating_sub(self.chrome_h()),
         );
-        self.settings_page = Some(settings_view::paint(
+        let painted = settings_view::paint(
             s,
             (tokens, self.scale_factor as f32),
             (&mut self.settings_font, &mut self.ui_font, &mut self.font),
             (w, h),
-        ));
+        );
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            s.fonts_scroll = s.fonts_scroll.min(painted.fonts_max);
+        }
+        self.settings_page = Some(painted);
     }
 
     /// What the settings page has under window pixel `(x, y)`.

@@ -71,6 +71,8 @@ pub(crate) struct Painted {
     picker_items: Vec<(Rect, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
+    /// Last useful `fonts_scroll` of the fallback page.
+    pub fonts_max: usize,
 }
 
 impl Painted {
@@ -513,9 +515,8 @@ fn paint_fonts(
     (c, s): (&Chrome, f32),
     (font, terminal): (&mut UiText, &mut dyn GlyphSource),
     area: Rect,
-) {
+) -> usize {
     const ITEM_H: f32 = 32.0;
-    const NOTE_LINE: f32 = 18.0;
     let cell_h = terminal.cell_size().1 as f32;
     let box_h = cell_h * 2.0 + 24.0 * s;
     let sample = Rect { h: box_h, ..area };
@@ -561,19 +562,41 @@ fn paint_fonts(
         }
         words
     };
-    // The note keeps the bottom of the page; the list scrolls above it.
+    // One scrolling column: the fonts, then the note, a line per row, so
+    // every diagnostic stays reachable however many there are.
+    let mut rows: Vec<Option<usize>> = (0..fonts.len()).map(Some).collect();
     let note_lines = wrap(font, &note, px, area.w);
-    let note_n = note_lines.len().min(5);
-    let note_h = note_n as f32 * NOTE_LINE * s + 8.0 * s;
+    rows.extend(note_lines.iter().map(|_| None));
     let top = area.y + box_h + 16.0 * s;
-    let region = (area.y + area.h - note_h - top).max(0.0);
+    let region = (area.y + area.h - top).max(0.0);
     let shown = ((region / (ITEM_H * s)).floor() as usize).max(1);
-    let first = st.fonts_scroll.min(fonts.len().saturating_sub(shown));
+    let max = rows.len().saturating_sub(shown);
+    let first = st.fonts_scroll.min(max);
     let list_w = area.w.min(520.0 * s);
-    for (k, f) in fonts.iter().enumerate().skip(first).take(shown) {
+    let note_color = if fonts.iter().all(|f| f.status == FontStatus::Found) {
+        c.muted
+    } else {
+        c.text
+    };
+    for (k, row) in rows.iter().enumerate().skip(first).take(shown) {
+        let y = top + (k - first) as f32 * ITEM_H * s;
+        let Some(i) = *row else {
+            let line = &note_lines[k - fonts.len()];
+            out.text(
+                font,
+                line,
+                Weight::Regular,
+                px,
+                area.x,
+                y + 18.0 * s,
+                note_color,
+            );
+            continue;
+        };
+        let f = &fonts[i];
         let r = Rect {
             x: area.x,
-            y: top + (k - first) as f32 * ITEM_H * s,
+            y,
             w: list_w,
             h: (ITEM_H - 2.0) * s,
         };
@@ -585,13 +608,8 @@ fn paint_fonts(
         };
         widgets::list_row(out, r, &f.path, tag, (false, false, false), (c, s), font);
     }
-    if fonts.len() > shown {
-        let more = format!(
-            "{}-{} of {}",
-            first + 1,
-            (first + shown).min(fonts.len()),
-            fonts.len()
-        );
+    if max > 0 {
+        let more = format!("{}-{} of {}", first + 1, first + shown, rows.len());
         let w = font.width(&more, Weight::Regular, px);
         out.text(
             font,
@@ -603,23 +621,7 @@ fn paint_fonts(
             c.muted,
         );
     }
-    let note_color = if fonts.iter().all(|f| f.status == FontStatus::Found) {
-        c.muted
-    } else {
-        c.text
-    };
-    let y0 = area.y + area.h - note_h + NOTE_LINE * s;
-    for (k, line) in note_lines.iter().take(note_n).enumerate() {
-        out.text(
-            font,
-            line,
-            Weight::Regular,
-            px,
-            area.x,
-            y0 + k as f32 * NOTE_LINE * s,
-            note_color,
-        );
-    }
+    max
 }
 
 /// Paints `st` into a `w` × `h` px page.
@@ -649,6 +651,7 @@ pub(crate) fn paint(
         sliders: Vec::new(),
         picker_items: Vec::new(),
         visible: visible_rows(hf, s),
+        fonts_max: 0,
     };
     let foot_y = hf - FOOT_H * s;
 
@@ -813,7 +816,7 @@ pub(crate) fn paint(
         );
     }
     if st.fonts_open {
-        paint_fonts(
+        painted.fonts_max = paint_fonts(
             &mut out,
             st,
             (c, s),
@@ -1420,6 +1423,33 @@ mod tests {
             strip.iter().all(|&p| p == strip[0]),
             "list stays above the footer"
         );
+    }
+
+    #[test]
+    fn a_long_note_scrolls_with_the_list() {
+        let mut font = UiText::embedded().expect("embedded font");
+        let c = Chrome::from_theme(&Theme::default());
+        let cfg = Config {
+            font_fallback: vec!["/no/such/font.ttf".into()],
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        st.fonts_open = true;
+        let at = |st: &Settings, font: &mut UiText, h| {
+            paint(
+                st,
+                (&c, 1.0),
+                (font, &mut Solid(6), &mut Solid(6)),
+                (500, h),
+            )
+        };
+        let tall = at(&st, &mut font, 900);
+        assert_eq!(tall.fonts_max, 0, "everything fits a tall page");
+        let short = at(&st, &mut font, 270);
+        assert!(short.fonts_max > 0, "the note needs scrolling here");
+        st.fonts_scroll_by(isize::MAX);
+        let end = at(&st, &mut font, 270);
+        assert_ne!(short.pixmap.pixels(), end.pixmap.pixels());
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

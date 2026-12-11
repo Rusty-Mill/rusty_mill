@@ -1229,10 +1229,10 @@ impl Settings {
         true
     }
 
-    /// Scroll the fallback-font list by `delta` entries, within the list.
+    /// Scroll the fallback-font page by `delta` rows. The painter knows the
+    /// page's length, so it clamps the top (see `Painted::fonts_max`).
     pub(crate) fn fonts_scroll_by(&mut self, delta: isize) {
-        let last = self.fallback.len().saturating_sub(1);
-        self.fonts_scroll = self.fonts_scroll.saturating_add_signed(delta).min(last);
+        self.fonts_scroll = self.fonts_scroll.saturating_add_signed(delta);
     }
 
     /// Open the theme picker on the highlighted Color theme row; `live` is
@@ -2836,8 +2836,6 @@ mod tests {
             Widget::Choice("1 of 4 found".into())
         );
         assert!(!s.dirty() && s.edits().is_empty(), "nothing to write");
-        s.fonts_scroll_by(99);
-        assert_eq!(s.fonts_scroll, 3, "clamped to the last entry");
         s.fonts_scroll_by(-99);
         assert_eq!(s.fonts_scroll, 0);
         select_field(&mut s, Field::Padding);
