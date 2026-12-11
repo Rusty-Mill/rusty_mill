@@ -65,7 +65,7 @@ pub(crate) enum Spot {
     Detached,
     /// The hosted tab's waiting-count chip: opens the tab (D53, D106).
     Inbox,
-    /// The hosted app tab (D103); Wheelhouse supplies it.
+    /// The hosted app tab (D103); the hosting app supplies it.
     Hosted,
     Minimize,
     Maximize,
@@ -281,7 +281,7 @@ pub(crate) fn paint(
     );
     x += DIVIDER_SPACE * s + 1.0;
 
-    // "+" and the LEL tab keep their room: the LEL tab is the only way in.
+    // "+" and the hosted tab keep their room: the hosted tab is the only way in.
     let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(look.tab, font, s);
     // The inbox chip yields first: its count alone, then nothing (D129).
     if let Some(badge) = &look.badge {

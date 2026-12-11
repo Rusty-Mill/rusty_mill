@@ -880,7 +880,7 @@ struct WindowState<'a> {
     explorer_peer_takeover: Option<(u64, super::explorer::Snapshot)>,
     /// The session overview (gui-design D97).
     overview: OverviewUi,
-    /// The hosted tab beside the session tabs: "let em loose" (gui-design D103).
+    /// The hosted tab beside the session tabs (gui-design D103).
     tab: Option<Box<dyn ExternalTab>>,
     /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
     /// window's read can change it, so a change repaints this one.
@@ -2168,7 +2168,7 @@ impl WindowState<'_> {
         if self.overlay.is_some() {
             return self.overlay_click(x, y);
         }
-        // The "let em loose" page is the client's own: a click on it reaches no block.
+        // The hosted page is the client's own: a click on it reaches no block.
         if self.tab_owns_body() {
             return;
         }
@@ -3198,7 +3198,7 @@ impl WindowState<'_> {
         id: Option<u64>,
         build: impl FnOnce(usize, usize) -> MouseEvent,
     ) -> bool {
-        // The "let em loose" page hides the panes: they hear nothing (D103).
+        // The hosted page hides the panes: they hear nothing (D103).
         if self.mods.shift_key() || self.tab_owns_body() {
             return false;
         }
@@ -7008,7 +7008,7 @@ impl WindowState<'_> {
         }
     }
 
-    /// Leave search and copy mode, so the "let em loose" page owns the keys
+    /// Leave search and copy mode, so the hosted page owns the keys
     /// outright and the prefix is never eaten by a mode behind it.
     fn end_terminal_modes(&mut self) {
         if self.searching.take().is_some() {
@@ -7065,7 +7065,7 @@ impl WindowState<'_> {
     }
 
     /// A key while the hosted tab is open: arrows move its selection and A
-    /// approves (D58); the rest is dropped ("let em loose", D105).
+    /// approves (D58); the rest is dropped (the hosted tab, D105).
     fn tab_key(&mut self, key: &Key) {
         use winit::keyboard::NamedKey;
         let mapped = match key {
@@ -7855,7 +7855,7 @@ impl WindowState<'_> {
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
-                // The "let em loose" tab takes arrows and drops the rest (D105: Esc does
+                // The hosted tab takes arrows and drops the rest (D105: Esc does
                 // nothing); the prefix still reaches its handler.
                 if self.tab_open()
                     && self.overlay.is_none()
