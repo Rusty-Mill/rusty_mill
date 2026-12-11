@@ -9,7 +9,9 @@ or performed by this PR. All development inputs are synthetic.
 It accepts `Config`, a disposable/local DB path, `GitHubReads`, `MillBoardReads`,
 an explicit clock and optional `AuthorityBoundary`, with `opt_in=True, once=True`.
 `GitHubReads` accepts an exchange and explicitly supplied `InjectedAuth` headers;
-`HTTPSExchange` implements standard-library HTTPS reads. Importing these modules
+`HTTPSExchange` implements standard-library HTTPS reads. Artifact bytes use a
+separate injected `ArtifactArchives` port; absent injection is explicitly
+`artifact_download_reader_unavailable`. Importing these modules
 performs no I/O. There is no credential discovery, environment-token lookup,
 CLI live flag, actuator, scheduler, webhook or installed caller. Constructing a
 client is not permission to invoke it against services. Activation needs a
@@ -73,7 +75,7 @@ coverage remain unchanged. No historical unknown is filled with synthetic grants
 | Threads: fixed `ObservationThreads` GraphQL | Pinned repository database ID, complete cursor pagination, unresolved threads conservatively block | Schema/access and retention need separately authorized verification |
 | Queue: fixed `ObservationQueue` GraphQL | Exact PR, immutable entry ID and group SHA, complete ordered parents `[group_base, source_head]`; separate commit read | Deployed queue fields/permissions unproven; missing fields/null parents block finality |
 | CI: REST head check-runs, workflow runs, run detail, exact attempt jobs | Pin app ID/slug, workflow ID/path, event/head/repo; select latest run_number without success filtering; check-suite and check-run URL bind latest run/attempt/executed job | Newer queued/failed run cannot be replaced by an older green gate; ambiguous/changed attempts block |
-| CI tested artifact: run artifacts and bounded ZIP | Artifact workflow_run ID/repository/head, required file tree/base, exact immutable commit/tree/ordered parents; merge-group SHA is independently bound | Artifact API lacks authenticated rerun-attempt field: attempt >1 blocks. Standard artifact downloads may redirect; all redirects are refused, so absent direct body access blocks actual CI capture |
+| CI tested artifact: run artifacts and injected archive port | Artifact workflow_run ID/repository/head and size budget, exact artifact ID; verify documented SHA-256 archive digest when present, require one unambiguous tested-tree record, then immutable commit/tree/parents | Existing GitHub connector download operation plus trusted bounded materializer can be injected. Default unavailable; generic API reader never follows redirects. Attempt >1 remains unprovable and blocked |
 | PR tested commit | Current immutable PR merge object must match artifact tree and ordered tested-base/source-head parents | This is a content/parent anchor, not a claim run.head_sha is executed merge SHA. Historical old-base tests without a matching immutable anchor block; no inference from refs/times |
 | Dependency: merged PR, merge commit, compare merge...applicable_base | Require exact declared source head, second merge parent, immutable merge commit and ancestry in PR tested base or finality group base; repeat dependency/commit/ancestry at end fence | Squash/rebase or unsupported source binding blocks; a merge elsewhere is insufficient |
 | Board: existing authenticated `card_get(id, history='all')` RPC injection | Read actual card ID/number/rev/project, claim, comments and resolved references/log blocker; hash raw card and fence revision/content | Existing Board scope is free text and deps are card UUIDs. It does not prove immutable PR/head, complete explicit hold coverage or dependency PR/head declarations. These three joins prevent evidence-complete observation/admission. No endpoint or structured declaration is invented |
@@ -94,14 +96,57 @@ owner service. No input-file option can install the verifier. Original intent is
 bound and evaluated at its original decision time, independently from current
 finality authorization. Newer group bases require a separate exact scoped grant.
 
+## Artifact handoff
+
+[GitHub documents archive download as a 302](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact),
+with a short-lived Location URL. It is not a direct 200 ZIP API. The raw fake
+exchange now returns that 302 shape. `RawArtifactDownloads` simulates the existing
+connector's handling and returns an opaque synthetic materialized-file reference;
+it does not follow a URL. Fake materialized ZIP bytes live separately from HTTP
+responses. No synthetic 200 ZIP represents production behavior.
+
+`ConnectorArtifactArchives(download, materialize, clock=explicit_clock)` wraps the already-supported
+GitHub `download_workflow_artifact(repo_full_name, artifact_id)` read operation.
+The injected trusted connector owns its existing exact download operation;
+`materialize(reference, max_bytes=..., deadline=...)` must be an already-authorized
+bounded file reader. No such clients are discovered/installed or invoked live by
+this PR. The port receives only fixed repository/run/artifact identity, digest and
+bounds, never the generic GitHub authorization header or a redirect URL. Wrapper
+failures are sanitized. References and signed URLs are not retained in audit,
+reports, checkpoints or ledger. Generic redirects remain refused.
+
+The authenticated artifact list binds its immutable artifact ID to the selected
+run/head/repository, and oversized metadata blocks before downloading. The returned
+archive must match the provider `sha256:...` digest when present; malformed or
+conflicting digests fail closed. Legacy missing digests remain explicitly null in
+provenance, relying on the trusted exact artifact reader for byte identity. Exactly
+one non-directory tested record is required; duplicate ZIP names cannot hide a
+conflicting record. The archive digest, artifact/run IDs and provider digest are
+retained as provenance, not download URLs. Rerun attempt attribution remains an
+independent activation gap. A caller without the authorized connector/materializer
+must leave this injection unavailable; it cannot enable general cross-host egress.
+
 ## Bounds, fences and recovery
 
 At most 80 named reads and 160 underlying HTTP calls per pass, ten pages of 100
-records, one MiB per body/member, and a 30-second capture deadline. Raw REST Link
+records and one MiB per body/member. The 30-second bound is an **admission
+deadline**, not a transport cancellation guarantee. Raw REST Link
 headers are pinned to exact expected next paths on the same host; keyed API
 collections must match stable `total_count`. GraphQL errors, partial/missing
 pages, conflicting overlap, identity disagreement and unsupported fields block.
-Exact overlaps deduplicate by immutable ID. Fixed GET routes and two fixed
+Exact overlaps deduplicate by immutable ID. GitHub HTTP, artifact, Board and
+private reads are checked before/after calls; late results are rejected and no
+subsequent adapter-owned source call starts after the admission deadline. The
+artifact wrapper also checks between connector download and materialization; it
+requires an explicit clock when a deadline is present. Completion time stays
+the actual completion time even on overrun. The built-in HTTPS 15-second socket
+timeout is an inactivity bound, not an absolute wall-clock limit. Injected
+exchanges, connector downloads, materializers, Board RPC and private reader/verifier
+clients (including any internal subcalls) must supply their own finite runtime/resource bounds. In particular the
+existing connector API does not expose a cancellation/deadline parameter; this
+wrapper cannot promise it returns within 30 seconds. A future run needs an approved
+bounded-client execution contract. No thread/process watchdog or timeout service is
+introduced here. Fixed GET routes and two fixed
 read-only GraphQL queries are the only exchange operations; no arbitrary query,
 mutation route or cross-host redirect is available.
 
@@ -109,7 +154,7 @@ No sleep/retry loop exists. 429/503 stops with bounded 1–60 second Retry-After
 the committed journal enforces it on later invocations. This avoids duplicating
 `rusty_retry`. State evidence expires after 60 seconds, review/CI after one hour
 from original fact time, grants at explicit expiry capped at one hour. Completion
-time is the evaluation time, not the capture deadline. New polls do not renew old
+time is the evaluation time, including late responses, not the admission deadline. New polls do not renew old
 facts. These conservative bounds are not an approved live policy/cadence.
 
 The one-shot entry takes a local advisory writer lock. Before ledger application,
@@ -130,9 +175,10 @@ and restrictive umask under a separately approved retention protocol.
 
 ## Validation and future dry protocol
 
-The existing 18 adapter protocol tests plus 13 raw service tests cover both stages,
+The existing 18 adapter protocol tests plus 16 raw service tests cover both stages,
 newer-base positives, stale/foreign/dismissed reviews, unbound/revoked/expired
-receipts, holds, dependency ancestry/end fences, latest CI provenance, incomplete
+receipts, holds, dependency ancestry/end fences, latest CI provenance, artifact 302 handoff/digest/duplicate-record checks and
+client admission deadline overruns, incomplete
 and overlapping reads, revision ABA, rate/backoff, scopes/write refusal,
 crash/restart/lost acknowledgement and expiry without events. Every authored
 synthetic negative is enumerated in `results.json`. Raw tests deliberately keep

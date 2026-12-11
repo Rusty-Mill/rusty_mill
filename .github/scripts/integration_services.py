@@ -37,6 +37,15 @@ class ServiceTransport:
         self.authority_request=None
         self.extra_receipts=[]
 
+    def _guard(self) -> None:
+        if self.clock()>self.github.deadline:raise Unavailable('service_admission_deadline')
+
+    def _card(self, card_id: str) -> dict:
+        self._guard()
+        result=self.board.card(card_id)
+        self._guard()
+        return result
+
     def _owner(self) -> dict:
         pull=self.records.get('github.pull')
         runs=self.collections.get('github.ci',[])
@@ -51,7 +60,9 @@ class ServiceTransport:
                       **{name:core.digest(self.collections['github.'+name]) for name in ['timeline','reviews','threads']})
         self.authority_request=AuthorityRequest(self.config.repository,self.config.pr,self.config.stage,
                                                asdict(identity),self.clock(),coverage)
+        self._guard()
         private=self.authority.snapshot(self.authority_request)
+        self._guard()
         if private['revocations_complete'] is not True:raise Unavailable('private_revocation_coverage_incomplete')
         self.private=private
         return private
@@ -66,7 +77,7 @@ class ServiceTransport:
         op=request.operation
         try:
             if op=='board.card':
-                data=self.board.card(request.subject)
+                data=self._card(request.subject)
                 if self.first_card is None:self.first_card=data
             elif op=='owner.verified_receipts':
                 data=self._owner();self.first_owner=data
@@ -105,7 +116,7 @@ class ServiceTransport:
         gaps=[]
         if self.first_card is not None:
             try:
-                last=self.board.card(self.config.card_id);self.last_card=last
+                last=self._card(self.config.card_id);self.last_card=last
                 self.extra_receipts.append(dict(operation='board.card.fence',hash=core.digest(last),observed_at=self.clock()))
                 if last!=self.first_card:gaps.append('board_revision_or_content_changed_during_capture')
             except (Unavailable,KeyError,TypeError,ValueError):gaps.append('board_final_revision_unavailable')
@@ -127,6 +138,7 @@ class ServiceObservationSource(adapter.ObservationAdapter):
     def __init__(self, config: adapter.Config, transport: ServiceTransport, started: int, revision: int, previous: dict) -> None:
         self.started=started
         super().__init__(config,transport,started+adapter.MAX_SPAN,revision,previous)
+        transport.github.deadline=self.at
 
     def read(self) -> tuple[core.Policy,list[shadow.Observation]]:
         policy,observations=super().read()
@@ -135,7 +147,7 @@ class ServiceObservationSource(adapter.ObservationAdapter):
         if transport.first_card is not None:
             self.gaps.extend('unsupported_join:'+name for name in transport.first_card.get('unsupported',[]))
         self.reads.receipts.extend(transport.extra_receipts)
-        self.reads.receipts.extend(dict(operation='github.raw',**r) for r in transport.github.audit)
+        self.reads.receipts.extend(dict({'operation':'github.raw'},**r) for r in transport.github.audit)
         for name,record,first,field in [('card',transport.last_card,transport.first_card,'revision'),
                                          ('owner',transport.last_owner,transport.first_owner,'sequence')]:
             if record is not None:
@@ -147,9 +159,11 @@ class ServiceObservationSource(adapter.ObservationAdapter):
                 except (adapter.Gap,KeyError,TypeError,ValueError) as exc:
                     self.gaps.append('service_revision_fence:'+str(exc))
         self.evaluated_at=transport.clock()
-        if not core.integer(self.evaluated_at) or not self.started<=self.evaluated_at<=self.at:
-            self.gaps.append('service_capture_time_budget')
+        if not core.integer(self.evaluated_at) or self.evaluated_at<self.started:
+            self.gaps.append('service_capture_clock_invalid')
             self.evaluated_at=self.started
+        elif self.evaluated_at>self.at:
+            self.gaps.append('service_admission_deadline')
         raw=asdict(observations[0]);raw['observed_at']=self.evaluated_at
         if self.gaps:
             e=asdict(adapter.evidence(self.identity,'adapter:incomplete',self.evaluated_at,

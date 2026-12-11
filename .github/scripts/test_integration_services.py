@@ -3,6 +3,7 @@ import base64
 import copy
 from dataclasses import asdict
 import io
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -30,7 +31,7 @@ def raw_fixture(stage='pre_enqueue'):
     pull=dict(number=1,base=dict(ref='main',sha=BASE,repo=profile),head=dict(sha=HEAD,repo=profile),
               state='open',draft=False,mergeable=True,user=dict(login='builder'),updated_at=STAMP,
               merge_commit_sha=MERGE,merged=False,merged_at=None)
-    http={}
+    http={};archives={}
     def add(path, data, method='GET', query=None, **extra):
         key=method+' '+path+(' '+query if query else '')
         http[key]=[dict(json=data,**extra)]
@@ -68,7 +69,12 @@ def raw_fixture(stage='pre_enqueue'):
              name='tested-tree',expired=False,workflow_run=dict(id=run_id,repository_id=1000,head_sha=head))]))
         blob=io.BytesIO()
         with zipfile.ZipFile(blob,'w') as z:z.writestr(zipfile.ZipInfo(adapter.TESTED_RECORD_FILE,(1980,1,1,0,0,0)),TREE+' '+BASE+'\n')
-        http['GET '+prefix+f'/actions/artifacts/{artifact}/zip']=[dict(base64=base64.b64encode(blob.getvalue()).decode())]
+        archives[str(artifact)]=base64.b64encode(blob.getvalue()).decode()
+        body_digest='sha256:'+hashlib.sha256(blob.getvalue()).hexdigest()
+        artifact_key='GET '+prefix+f'/actions/runs/{run_id}/artifacts?name=tested-tree&per_page=100&page=1'
+        http[artifact_key][0]['json']['artifacts'][0].update(digest=body_digest,size_in_bytes=len(blob.getvalue()))
+        http['GET '+prefix+f'/actions/artifacts/{artifact}/zip']=[dict(json={},status=302,
+            headers={'location':'https://synthetic-download.invalid/archive?synthetic=discarded'})]
         add(prefix+'/git/commits/'+commit,dict(sha=commit,tree=dict(sha=TREE),parents=[dict(sha=BASE),dict(sha=HEAD)]))
     dep=copy.deepcopy(pull);dep.update(number=901,merged=True,merged_at=STAMP,merge_commit_sha=DEP)
     dep['head']['sha']=DH
@@ -77,7 +83,7 @@ def raw_fixture(stage='pre_enqueue'):
     add(prefix+'/compare/'+DEP+'...'+BASE,dict(status='ahead',base_commit=dict(sha=DEP),merge_base_commit=dict(sha=DEP)))
     board=dict(card=dict(id='synthetic-card-id',number=1787,rev=1,project='rusty_mill',claim=None,
                         comments=[],deps=[],scope='Synthetic human text, not an authority schema.'))
-    return dict(fixture_only=True,config=config,http=http,board=[board])
+    return dict(fixture_only=True,config=config,http=http,board=[board],archives=archives)
 
 
 def key(data,contains):
@@ -95,7 +101,7 @@ class ServiceTests(unittest.TestCase):
 
     def github(self,data):
         exchange=fixture.RawExchange(data['http'])
-        return readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42),exchange
+        return readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42,archives=fixture.archives(data,exchange)),exchange
 
     def cli(self,data,at=200,crash=None,code=0):
         path=self.path/'raw.json';path.write_text(json.dumps(data))
@@ -239,7 +245,8 @@ class ServiceTests(unittest.TestCase):
                 variables=dict(owner='foreign',name='repository',number=1,cursor=None))).encode()))
         data=raw_fixture();data['http'][key(data,'/actions/artifacts/')][0].update(status=302,headers={'location':'https://foreign.example'})
         gh,_=self.github(data);gh.pull(1)
-        with self.assertRaisesRegex(readers.Unavailable,'redirect_refused'):gh.required_ci(1,'pre_enqueue',None)
+        with self.assertRaisesRegex(readers.Unavailable,'redirect_refused'):
+            gh._request('/repos/'+REPO+'/actions/artifacts/40001/zip')
 
     def test_raw_identity_completeness_and_deadline_fail_closed(self):
         data=raw_fixture();body(data,'GET /repos/'+REPO)['id']=999
@@ -254,6 +261,113 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(exchange.calls,[])
         gh,_=self.github(raw_fixture())
         with self.assertRaisesRegex(readers.Unavailable,'repository_scope'):gh.get('/actions/runs/1/cancel')
+
+    def test_exact_artifact_handoff_302_default_unavailable_and_no_url_retention(self):
+        data=raw_fixture();gh,exchange=self.github(data);gh.pull(1)
+        requests=[];original=gh.archives
+        def capture(request):requests.append(request);return original(request)
+        gh.archives=capture
+        gh.required_ci(1,'pre_enqueue',None)
+        self.assertEqual((requests[0].repository,requests[0].run_id,requests[0].artifact_id),(REPO,10001,40001))
+        self.assertEqual(requests[0].digest,body(data,'/artifacts?')['artifacts'][0]['digest'])
+        archive=[r for r in exchange.requests if '/actions/artifacts/' in r.target]
+        self.assertEqual(len(archive),1);self.assertEqual(archive[0].headers,{})
+        self.assertTrue(all(r.host=='api.github.com' for r in exchange.requests))
+        self.assertNotIn('synthetic-download',json.dumps(gh.audit))
+        gh,exchange=self.github(data);gh.archives=None;gh.pull(1)
+        with self.assertRaisesRegex(readers.Unavailable,'artifact_download_reader_unavailable'):
+            gh.required_ci(1,'pre_enqueue',None)
+        self.assertFalse(any('/actions/artifacts/' in r.target for r in exchange.requests))
+        data['http'][key(data,'/actions/artifacts/')][0]['status']=200
+        gh,_=self.github(data);gh.pull(1)
+        with self.assertRaisesRegex(readers.Unavailable,'artifact_reader_failed'):gh.required_ci(1,'pre_enqueue',None)
+        result=self.cli(raw_fixture())
+        self.assertNotIn('synthetic-download',json.dumps(result))
+        self.assertNotIn('synthetic-download',Path(str(self.db)+'.observer.json').read_text())
+
+    def test_archive_identity_digest_and_single_tested_record(self):
+        data=raw_fixture();gh,_=self.github(data);gh.pull(1)
+        gh.archives=readers.ConnectorArtifactArchives(lambda **args:dict(artifact_id=999,file_uri={}),
+                                                    lambda ref,**bounds:b'')
+        with self.assertRaisesRegex(readers.Unavailable,'download_identity'):gh.required_ci(1,'pre_enqueue',None)
+        data=raw_fixture();body(data,'/artifacts?')['artifacts'][0]['digest']='sha256:'+'0'*64
+        gh,_=self.github(data);gh.pull(1)
+        with self.assertRaisesRegex(readers.Unavailable,'digest_mismatch'):gh.required_ci(1,'pre_enqueue',None)
+        for duplicate in [False,True]:
+            data=raw_fixture();blob=io.BytesIO()
+            with zipfile.ZipFile(blob,'w') as z:
+                z.writestr('unrelated.txt','synthetic')
+                if duplicate:
+                    import warnings
+                    with warnings.catch_warnings():
+                        warnings.simplefilter('ignore',UserWarning)
+                        for _ in range(2):z.writestr(adapter.TESTED_RECORD_FILE,TREE+' '+BASE)
+            data['archives']['40001']=base64.b64encode(blob.getvalue()).decode()
+            body(data,'/artifacts?')['artifacts'][0].update(digest='sha256:'+hashlib.sha256(blob.getvalue()).hexdigest(),size_in_bytes=len(blob.getvalue()))
+            gh,_=self.github(data);gh.pull(1)
+            with self.assertRaisesRegex(readers.Unavailable,'tested_record_missing_or_ambiguous'):
+                gh.required_ci(1,'pre_enqueue',None)
+        gh,_=self.github(raw_fixture());gh.pull(1)
+        def private_error(**kwargs):raise readers.Unavailable('https://secret.invalid/signed?credential=synthetic')
+        gh.archives=readers.ConnectorArtifactArchives(private_error,lambda *args,**kwargs:b'')
+        with self.assertRaisesRegex(readers.Unavailable,'^artifact_reader_failed$'):gh.required_ci(1,'pre_enqueue',None)
+        data=raw_fixture();body(data,'/artifacts?')['artifacts'][0]['size_in_bytes']=readers.MAX_BODY+1
+        gh,exchange=self.github(data);gh.pull(1)
+        with self.assertRaisesRegex(readers.Unavailable,'metadata_size_budget'):gh.required_ci(1,'pre_enqueue',None)
+        self.assertFalse(any('/actions/artifacts/' in r.target for r in exchange.requests))
+        data=raw_fixture();del body(data,'/artifacts?')['artifacts'][0]['digest']
+        gh,_=self.github(data);gh.pull(1);self.assertEqual(len(gh.required_ci(1,'pre_enqueue',None)),1)
+        self.assertIsNone(next(r['provider_digest'] for r in gh.audit if r.get('operation')=='artifact.archive'))
+
+    def test_admission_deadline_rejects_overrun_from_each_injected_client(self):
+        now=[200];data=raw_fixture();gh,exchange=self.github(data);gh.pull(1)
+        gh.clock=lambda:now[0];gh.deadline=230
+        original=gh.archives
+        def late_archive(request):
+            blob=original(request);now[0]=231;return blob
+        gh.archives=late_archive
+        with self.assertRaisesRegex(readers.Unavailable,'artifact_admission_deadline'):
+            gh.required_ci(1,'pre_enqueue',None)
+        now[0]=200;materialized=[]
+        def delayed_download(**args):
+            now[0]=231;return dict(artifact_id=40001,file_uri={})
+        port=readers.ConnectorArtifactArchives(delayed_download,
+            lambda ref,**bounds:materialized.append(ref),clock=lambda:now[0])
+        request=readers.ArchiveRequest(REPO,10001,40001,None,readers.MAX_BODY,230)
+        with self.assertRaisesRegex(readers.Unavailable,'artifact_admission_deadline'):port(request)
+        self.assertEqual(materialized,[])
+        now[0]=200;gh,exchange=self.github(data);gh.clock=lambda:now[0];gh.deadline=230
+        original_exchange=gh.exchange
+        def late_http(request):
+            response=original_exchange(request);now[0]=231;return response
+        gh.exchange=late_http
+        with self.assertRaisesRegex(readers.Unavailable,'http_capture_deadline'):gh.repository()
+        now[0]=200;gh,_=self.github(data);board=fixture.RawBoard(data['board'])
+        def late_board(operation,arguments):
+            result=board(operation,arguments);now[0]=231;return result
+        config=core.record(adapter.Config,data['config'])
+        transport=services.ServiceTransport(config,gh,readers.MillBoardReads(late_board),readers.AuthorityBoundary(),lambda:now[0])
+        source=services.ServiceObservationSource(config,transport,200,1,{})
+        _,observations=source.read()
+        self.assertEqual(source.evaluated_at,231)
+        self.assertIn('service_admission_deadline',source.gaps)
+        self.assertEqual(len(board.calls),1)
+        self.assertFalse(core.evaluate(observations[0].snapshot,source.policy,231).eligible)
+        # A verified private response completing too late is unusable as well.
+        now[0]=200;gh,_=self.github(data)
+        transport=services.ServiceTransport(config,gh,readers.MillBoardReads(fixture.RawBoard(data['board'])),
+                                             readers.AuthorityBoundary(),lambda:now[0])
+        source=services.ServiceObservationSource(config,transport,200,1,{})
+        source.read()
+        class LatePrivate:
+            calls=0
+            def snapshot(self,request):
+                self.calls+=1;now[0]=231;return dict(revocations_complete=True)
+        private=LatePrivate();transport.authority=private
+        with self.assertRaisesRegex(readers.Unavailable,'service_admission_deadline'):transport._owner()
+        self.assertEqual(private.calls,1)
+        with self.assertRaisesRegex(readers.Unavailable,'service_admission_deadline'):transport._owner()
+        self.assertEqual(private.calls,1)
 
     def test_restart_lost_ack_duplicate_and_expiry_without_reads(self):
         for crash,code in [('before_commit',71),('after_commit',72)]:

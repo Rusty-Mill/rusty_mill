@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import hashlib
 import http.client
 import io
 import json
@@ -132,10 +133,82 @@ def sha(value: str) -> str:
     return value
 
 
+@dataclass(frozen=True)
+class ArchiveRequest:
+    repository: str
+    run_id: int
+    artifact_id: int
+    digest: str | None
+    max_bytes: int
+    deadline: int | None
+
+
+class ArtifactArchives(Protocol):
+    """Trusted exact-operation read; implementation must bound bytes and runtime.
+
+    No auth header or redirect URL is passed here. No default downloader is
+    installed. A separately authorized caller may inject an existing service.
+    """
+    def __call__(self, request: ArchiveRequest) -> bytes: ...
+
+
+class DownloadArtifact(Protocol):
+    def __call__(self, *, repo_full_name: str, artifact_id: int) -> dict: ...
+
+
+class MaterializedArchive(Protocol):
+    def __call__(self, reference: dict, *, max_bytes: int, deadline: int | None) -> bytes: ...
+
+
+class ConnectorArtifactArchives:
+    """Injection wrapper for existing github.download_workflow_artifact.
+
+    The trusted connector owns its exact download/redirect operation. A trusted
+    bounded materializer resolves its opaque file reference. Neither is called
+    on import, discovered or installed here. References/URLs never enter audit
+    records, exceptions, checkpoints or the ledger. This wrapper cannot enforce
+    cancellation of injected clients; deadline violations invalidate admission.
+    """
+    def __init__(self, download: DownloadArtifact, materialize: MaterializedArchive,
+                 *, clock: Callable[[],int] | None = None) -> None:
+        self.download,self.materialize,self.clock=download,materialize,clock
+
+    def _guard(self, request: ArchiveRequest) -> None:
+        if request.deadline is not None:
+            if self.clock is None:raise Unavailable('artifact_reader_clock_unavailable')
+            if self.clock()>request.deadline:raise Unavailable('artifact_admission_deadline')
+
+    def __call__(self, request: ArchiveRequest) -> bytes:
+        if (request.repository!=REPO or not core.integer(request.artifact_id) or request.artifact_id<1
+                or not core.integer(request.run_id) or request.run_id<1 or request.max_bytes!=MAX_BODY):
+            raise Unavailable('artifact_read_scope')
+        self._guard(request)
+        try:
+            result=self.download(repo_full_name=REPO,artifact_id=request.artifact_id)
+        except Exception:
+            raise Unavailable('artifact_reader_failed') from None
+        self._guard(request)
+        if not isinstance(result,dict) or result.get('artifact_id')!=request.artifact_id:
+            raise Unavailable('artifact_download_identity')
+        try:
+            blob=self.materialize(result['file_uri'],max_bytes=request.max_bytes,deadline=request.deadline)
+        except Exception:
+            # Provider failures may contain signed URLs; never persist them.
+            raise Unavailable('artifact_reader_failed') from None
+        self._guard(request)
+        if not isinstance(blob,bytes) or len(blob)>request.max_bytes:raise Unavailable('artifact_body_budget')
+        return blob
+
+
 class GitHubReads:
-    """Only fixed Rusty Mill reads and fixed GraphQL queries can reach an exchange."""
+    """Fixed reads with an admission deadline, not cancellation of injected I/O.
+
+    Exchanges need their own bounded runtime; the built-in socket timeout is an
+    inactivity timeout. Late responses are unusable and no later read starts.
+    """
     def __init__(self, exchange: Exchange, auth: InjectedAuth, repository_id: int,
-                 app_id: int, workflow_id: int) -> None:
+                 app_id: int, workflow_id: int, *, archives: ArtifactArchives | None = None) -> None:
+        self.archives=archives
         self.exchange,self.auth=exchange,auth
         self.repository_id,self.app_id,self.workflow_id=repository_id,app_id,workflow_id
         self.calls=0
@@ -354,9 +427,28 @@ class GitHubReads:
         artifact=artifacts[0];binding=artifact['workflow_run']
         if binding['id']!=run['id'] or binding['repository_id']!=self.repository_id or binding['head_sha']!=head:
             raise Unavailable('artifact_run_binding')
-        blob=self._request(f'/repos/{REPO}/actions/artifacts/{artifact["id"]}/zip',binary=True)
+        size=artifact['size_in_bytes']
+        if not core.integer(size) or not 0<size<=MAX_BODY:raise Unavailable('artifact_metadata_size_budget')
+        if self.archives is None:raise Unavailable('artifact_download_reader_unavailable')
+        digest=artifact.get('digest')
+        if digest is not None and (not isinstance(digest,str) or not re.fullmatch(r'sha256:[0-9a-f]{64}',digest)):
+            raise Unavailable('artifact_archive_digest_unsupported')
+        if self.clock is not None and self.clock()>self.deadline:raise Unavailable('artifact_admission_deadline')
+        try:
+            blob=self.archives(ArchiveRequest(REPO,run['id'],artifact['id'],digest,MAX_BODY,self.deadline))
+        except Unavailable:raise
+        except Exception:
+            raise Unavailable('artifact_reader_failed') from None
+        if self.clock is not None and self.clock()>self.deadline:raise Unavailable('artifact_admission_deadline')
+        if not isinstance(blob,bytes) or len(blob)>MAX_BODY:raise Unavailable('artifact_body_budget')
+        actual='sha256:'+hashlib.sha256(blob).hexdigest()
+        if digest is not None and actual!=digest:raise Unavailable('artifact_archive_digest_mismatch')
+        self.audit.append(dict(operation='artifact.archive',repository=REPO,run_id=run['id'],
+                               artifact_id=artifact['id'],archive_digest=actual,provider_digest=digest))
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            info=archive.getinfo(TESTED_RECORD_FILE)
+            matches=[info for info in archive.infolist() if info.filename==TESTED_RECORD_FILE]
+            if len(matches)!=1 or matches[0].is_dir():raise Unavailable('tested_record_missing_or_ambiguous')
+            info=matches[0]
             if info.file_size>MAX_BODY:raise Unavailable('artifact_member_budget')
             values=archive.read(info).decode().split()
         if len(values)!=2:raise Unavailable('tested_record_shape')

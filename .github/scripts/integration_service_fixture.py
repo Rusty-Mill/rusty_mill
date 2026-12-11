@@ -6,10 +6,11 @@ import base64
 from dataclasses import asdict
 import json
 from pathlib import Path
+from typing import Callable
 
 import integration_observe as adapter
 import integration_replay as core
-from integration_readers import GitHubReads, InjectedAuth, MillBoardReads, Request, Response
+from integration_readers import ConnectorArtifactArchives, GitHubReads, InjectedAuth, MillBoardReads, Request, Response
 from integration_services import observe_services
 
 
@@ -17,6 +18,7 @@ class RawExchange:
     def __init__(self, responses: dict) -> None:
         self.responses=responses
         self.calls=[]
+        self.requests=[]
         self.positions={}
 
     def __call__(self, request: Request) -> Response:
@@ -25,12 +27,40 @@ class RawExchange:
         if request.host!='api.github.com':raise ValueError('fixture_host')
         key=request.method+' '+request.target
         if request.body is not None:key+=' '+json.loads(request.body)['query']
-        self.calls.append(key)
+        self.calls.append(key);self.requests.append(request)
         position=self.positions.get(key,0);self.positions[key]=position+1
         replies=self.responses[key]
         reply=replies[min(position,len(replies)-1)]
         body=base64.b64decode(reply['base64'],validate=True) if 'base64' in reply else json.dumps(reply['json']).encode()
         return Response(reply.get('status',200),reply.get('headers',{}),body)
+
+
+class RawArtifactDownloads:
+    """Simulate existing connector's exact 302 handoff, without URL following.
+
+    The ZIP comes from an opaque synthetic materialized-file fixture. Its bytes
+    are not represented as a 200 response from the GitHub archive API.
+    """
+    def __init__(self, exchange: RawExchange, archives: dict) -> None:
+        self.exchange,self.archives=exchange,archives
+
+    def download(self, *, repo_full_name: str, artifact_id: int) -> dict:
+        if repo_full_name!='Rusty-Mill/rusty_mill':raise ValueError('fixture_artifact_scope')
+        response=self.exchange(Request('GET','api.github.com',
+            f'/repos/{repo_full_name}/actions/artifacts/{artifact_id}/zip',{}))
+        if response.status!=302 or not response.headers.get('location'):
+            raise ValueError('fixture_expected_provider_302')
+        return dict(artifact_id=artifact_id,file_uri=dict(file_id=str(artifact_id)))
+
+    def materialize(self, reference: dict, *, max_bytes: int, deadline: int | None) -> bytes:
+        blob=base64.b64decode(self.archives[reference['file_id']],validate=True)
+        if len(blob)>max_bytes:raise ValueError('fixture_artifact_size')
+        return blob
+
+
+def archives(data: dict, exchange: RawExchange, *, clock: Callable[[],int] = lambda:200) -> ConnectorArtifactArchives:
+    source=RawArtifactDownloads(exchange,data['archives'])
+    return ConnectorArtifactArchives(source.download,source.materialize,clock=clock)
 
 
 class RawBoard:
@@ -49,7 +79,7 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
     config=core.record(adapter.Config,data['config']);config.validate()
     exchange=RawExchange(data['http']);board=RawBoard(data['board'])
     result=observe_services(config,db,GitHubReads(exchange,InjectedAuth('synthetic-no-credential'),
-        config.repository_id,config.app_id,config.workflow_id),MillBoardReads(board),clock=lambda:at,
+        config.repository_id,config.app_id,config.workflow_id,archives=archives(data,exchange,clock=lambda:at)),MillBoardReads(board),clock=lambda:at,
         once=True,opt_in=True,crash=crash)
     result.update(raw_fixture_only=True,http_reads=len(exchange.calls),board_reads=len(board.calls))
     return result

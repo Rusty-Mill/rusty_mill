@@ -24,7 +24,7 @@ def reproduce():
                ('wrong_job_check',lambda d:cases.body(d,'/attempts/1/jobs')['jobs'][0].update(check_run_url='https://api.github.com/foreign')),
                ('wrong_artifact_head',lambda d:cases.body(d,'/artifacts?')['artifacts'][0]['workflow_run'].update(head_sha=cases.DH)),
                ('wrong_tested_parents',lambda d:cases.body(d,'/git/commits/'+cases.MERGE)['parents'].reverse()),
-               ('artifact_redirect',lambda d:d['http'][cases.key(d,'/actions/artifacts/')][0].update(status=302)),
+               ('unexpected_archive_200',lambda d:d['http'][cases.key(d,'/actions/artifacts/')][0].update(status=200)),
                ('incomplete_threads',lambda d:cases.body(d,'POST /graphql').update(errors=[dict(message='synthetic partial response')])),
                ('board_revision_ABA',lambda d:d['board'].append(dict(card={**d['board'][0]['card'],'rev':3}))),
                ('bounded_backoff',lambda d:d['http'][cases.key(d,'/pulls/1')][0].update(status=429,headers={'retry-after':'5'}))]
@@ -51,7 +51,9 @@ def reproduce():
     joins=[]
     for stage in ['pre_enqueue','queued_finality']:
         data=cases.raw_fixture(stage);config=data['config']
-        gh=readers.GitHubReads(fixture.RawExchange(data['http']),readers.InjectedAuth('synthetic-no-credential'),1000,1001,42)
+        exchange=fixture.RawExchange(data['http'])
+        gh=readers.GitHubReads(exchange,readers.InjectedAuth('synthetic-no-credential'),1000,1001,42,
+                              archives=fixture.archives(data,exchange))
         gh.pull(1);group=gh.queue(1) if stage=='queued_finality' else None
         checks=gh.required_ci(1,stage,group)
         joins.append(dict(stage=stage,events=[r['event'] for r in checks],run_attempts=[[r['run_id'],r['attempt']] for r in checks]))
@@ -60,7 +62,7 @@ def reproduce():
                 admission_controls='Normalized synthetic controls remain in results.json; real Board declarations and private verifier unavailable.',
                 unsupported=['Board immutable PR/head, explicit hold completeness and dependency head declarations',
                              'Default private authenticated authority/revocation interface',
-                             'Redirect-free artifact body access and authenticated artifact rerun-attempt attribution',
+                             'Trusted bounded connector artifact reader/materializer wiring and authenticated rerun-attempt attribution',
                              'Historical PR tested-commit anchor if current merge object differs',
                              'Deployed queue GraphQL schema/access and cross-service consistency/retention'])
 

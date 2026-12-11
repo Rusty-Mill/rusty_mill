@@ -46,7 +46,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 14,
-      "input_hash": "d69a7a3954165d24de9fecfc12291859f436390c57f1b788f63565fc4873070b",
+      "input_hash": "555b67e58eab0007292160e004a66105893589eb98e3805d42f618e3b4d3a54f",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -71,7 +71,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 24,
-      "input_hash": "545de69936ad6aa548d0173fcd76100582d3f7c1ad0bd5922737298a7a5c93a3",
+      "input_hash": "c04b026af918d2a46d9bba72f53b5153fa4834cb5e785ea1457bb17511ae1243",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -98,7 +98,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 8,
-      "input_hash": "43420f407cc53c5b529448bb85d480720c85fca5c125b9f4fa89a2f08831e56e",
+      "input_hash": "a716c8f14130098dcceace12f57d4e37c6be6f1d7d6fe1fe2277225d7c69e40a",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -124,7 +124,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 7,
-      "input_hash": "80b96fb85212583403186ad19a2056b522d440aaab57840432f399e730cc5493",
+      "input_hash": "8380664e89f4a3d6d6c3d39b9322ddec87d77d31f7b13c0a4514a21d5b053a46",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -150,7 +150,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 10,
-      "input_hash": "5797db0637ec9f744031b6b341e43bd8532d28de1c5ca47a7446e094f7f606f3",
+      "input_hash": "6b720ba17a19c5f44006650d0004a574f113ce6fea95594426197d1abc926763",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -176,7 +176,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 10,
-      "input_hash": "35a96c8b00a48c21fa8cbe8172a4027ff081aaeb2e52e0d401aa4504740f55bb",
+      "input_hash": "c0f530c895d7035539e15c35530ac5630683ea0eae857c41b1fb4d0ac477b5c2",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -202,7 +202,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 11,
-      "input_hash": "4ac69c6612bc3970f061699519ea157663af5d44bce52f824bbcd2e06c6c1826",
+      "input_hash": "8509948d95948d9db19240370daafd91f42033de8e46eac1c17de6bde60164a5",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -228,7 +228,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 13,
-      "input_hash": "8fa0fec24017c0749dcdeb1c100d2f8b8fb044e5e78587e79ebd5bfa5fb4e044",
+      "input_hash": "75f2b4bae3aa7e5ba71f500b4f65e362b350beaea7ba2de7140a10c4e78160ab",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -245,16 +245,16 @@
     },
     {
       "board_reads": 2,
-      "case": "artifact_redirect",
+      "case": "unexpected_archive_200",
       "gaps": [
-        "unsupported_service_read:cross_host_or_other_redirect_refused",
+        "unsupported_service_read:artifact_reader_failed",
         "private_authenticated_revision_fence_unavailable",
         "unsupported_join:board_candidate_head_declaration",
         "unsupported_join:board_explicit_hold_coverage",
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 12,
-      "input_hash": "958d5f3a8a3ff36237624f84ecb81070801bb2aad8d1ce11cf771e633d37bb96",
+      "input_hash": "6aaa531fe9eef16e97e8100bcaf181d9279dcd339709631ca7f3553dbfb226c0",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -266,7 +266,7 @@
         "dependency_unsatisfied_or_unknown",
         "pull_request_required_ci_provenance"
       ],
-      "receipt": "f497e4876a955bc713feb2320af239064263113961f76d70e2ef4b30780b2c0e",
+      "receipt": "cb7c9eefef110c1e2615e9d9685a42318145f6e2542894d647772641758a6114",
       "would_admit": false
     },
     {
@@ -280,7 +280,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 6,
-      "input_hash": "52e01e3b574e5630e8a34d6f4d7ce1af855970fd6c5f1de21678fa398ee56628",
+      "input_hash": "81873e10cfca5d89bc4be046bae816c7f0c44622773167ec2e06d90fa2459ea8",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -307,7 +307,7 @@
         "unsupported_join:board_dependency_pr_head_declarations"
       ],
       "http_reads": 14,
-      "input_hash": "ad4af3601bc031e26090437c634e10c33f8d19fe5c0517ce27193d67c7c017a2",
+      "input_hash": "2b166424f6b6cb7ac4e5edb5a8330a503214d9ba87087c0107ad2ee5f59b03db",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -329,7 +329,7 @@
         "private_authenticated_revision_fence_unavailable"
       ],
       "http_reads": 2,
-      "input_hash": "ec862b8b9c0c20be249652fd9a32c82d05e64d68a45811861fe01ad7ad0d2eb2",
+      "input_hash": "b071c9369251347f0b7d58774e27d3953b48262b39f30732e0adc2c9d6689382",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -349,7 +349,7 @@
   "unsupported": [
     "Board immutable PR/head, explicit hold completeness and dependency head declarations",
     "Default private authenticated authority/revocation interface",
-    "Redirect-free artifact body access and authenticated artifact rerun-attempt attribution",
+    "Trusted bounded connector artifact reader/materializer wiring and authenticated rerun-attempt attribution",
     "Historical PR tested-commit anchor if current merge object differs",
     "Deployed queue GraphQL schema/access and cross-service consistency/retention"
   ],
