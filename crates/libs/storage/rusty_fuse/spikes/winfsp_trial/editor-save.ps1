@@ -5,12 +5,13 @@ Fixture contract: -Doc is a writable document; -View is a read-only view that em
 text (so a token written to the doc must appear in the view after reopening).
 No mount exists yet; this is for the first adapter PR.
 Usage: .\editor-save.ps1 -Doc X:\fixture.md -View X:\views\fixture-view.md -ConfirmDisposable
-Exit code = number of failed checks. Restores -Doc and -View bytes and removes its own temp file.
+Exit code = number of failed checks. Restores -Doc and -View bytes and removes its temp file only if this run created it.
 #>
 [CmdletBinding()] param(
     [Parameter(Mandatory)] [string]$Doc,
     [Parameter(Mandatory)] [string]$View,
-    [Parameter(Mandatory)] [switch]$ConfirmDisposable
+    [Parameter(Mandatory)] [switch]$ConfirmDisposable,
+    [string]$TempName = ('.editor-tmp-' + [guid]::NewGuid().ToString('N'))   # fixed only by selftest.ps1
 )
 $ErrorActionPreference = 'Stop'
 if (-not $ConfirmDisposable) { throw 'Pass -ConfirmDisposable: this script writes to the mount.' }
@@ -25,7 +26,9 @@ $origDoc  = [IO.File]::ReadAllBytes($Doc)
 $origView = [IO.File]::ReadAllBytes($View)
 $orig     = [Text.Encoding]::UTF8.GetString($origDoc)
 $dir      = Split-Path -Parent $Doc
-$tmp      = Join-Path $dir (".editor-tmp-" + [guid]::NewGuid().ToString('N'))
+if ($TempName -ne (Split-Path -Leaf $TempName)) { throw '-TempName must be a file name, not a path.' }
+$tmp      = Join-Path $dir $TempName
+$tmpCreated = $false   # set only once THIS run created $tmp; cleanup never touches a file it did not create
 $token    = 'tok-' + [guid]::NewGuid().ToString('N')
 
 try {
@@ -37,7 +40,8 @@ try {
     }
 
     Check 'editor save: temp file + rename-over lands as the new body' {
-        $fs = [IO.File]::Open($tmp, 'CreateNew', 'Write')   # fails if the name exists: never overwrites
+        $fs = [IO.File]::Open($tmp, 'CreateNew', 'Write')   # throws if the name exists: never overwrites
+        $script:tmpCreated = $true
         try { $b = [Text.Encoding]::UTF8.GetBytes("$orig`nrename edit"); $fs.Write($b, 0, $b.Length) }
         finally { $fs.Dispose() }
         Move-Item -LiteralPath $tmp -Destination $Doc -Force
@@ -65,7 +69,7 @@ try {
 }
 finally {
     # Every cleanup step runs; a failed one counts as a failed check so the run cannot look clean.
-    try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
+    try { if ($tmpCreated -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Force } }
     catch { Write-Host "FAIL cleanup: could not remove ${tmp}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
     try { [IO.File]::WriteAllBytes($Doc, $origDoc) }
     catch { Write-Host "FAIL cleanup: could not restore ${Doc}: $($_.Exception.Message)" -ForegroundColor Red; $fail++ }
