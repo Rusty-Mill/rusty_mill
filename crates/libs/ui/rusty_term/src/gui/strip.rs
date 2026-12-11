@@ -31,6 +31,8 @@ const DIVIDER_H: f32 = 24.0;
 const TAB_PAD: (f32, f32) = (12.0, 14.0);
 const THUMB_GAP: f32 = 10.0;
 const TAB_GAP: f32 = 6.0;
+/// Room the hosted tabs always leave for a terminal tab, so a hosted page has a way back.
+const KEEP_TAB: f32 = 230.0;
 /// The widest a tab's label gets before it is cut short (D45 d).
 const LABEL_MAX: f32 = 160.0;
 const THUMB: (f32, f32) = (26.0, 16.0);
@@ -282,7 +284,10 @@ pub(crate) fn paint(
     x += DIVIDER_SPACE * s + 1.0;
 
     // "+" and the hosted tab keep their room: the hosted tab is the only way in.
-    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(&look.tabs, font, s);
+    let plus = (TAB_GAP + ADD_BOX + TAB_GAP) * s;
+    // Hosted tabs yield from the end before the terminal tab does.
+    let all = hosted_width(&look.tabs, font, s);
+    let reserve = plus + all;
     // The inbox chip yields first: its count alone, then nothing (D129).
     if let Some(badge) = &look.badge {
         let count = badge.count.to_string();
@@ -297,6 +302,10 @@ pub(crate) fn paint(
     }
 
     // The tabs, then "+".
+    // The first hosted tab keeps its room (the only way in); later ones yield
+    // so a terminal tab stays to go back to.
+    let first = hosted_width(&look.tabs[..look.tabs.len().min(1)], font, s);
+    let reserve = plus + all.min((right - x - plus - KEEP_TAB * s).max(first));
     let room = right - x - reserve;
     for plan in plan_tabs(&session.windows, font, s, room) {
         if x + plan.w > right - reserve {
@@ -1051,6 +1060,41 @@ mod tests {
             }
         }
         assert!(seen_second && first_end > 0.0);
+    }
+
+    #[test]
+    fn overflowing_hosted_tabs_leave_a_terminal_tab_to_return_to() {
+        let mut f = font();
+        let sess = session(2);
+        let many = Look {
+            tabs: vec![
+                ("let em loose", false),
+                ("portfolio", false),
+                ("mill board", false),
+            ],
+            badge: None,
+            ..look(1.0)
+        };
+        // The first hosted tab keeps its room as before; later ones must not
+        // cost the terminal tab.
+        let none = Look {
+            tabs: vec![("let em loose", false)],
+            ..many.clone()
+        };
+        for width in (300..1400).step_by(20) {
+            let has = |l: &Look, f: &mut UiText| {
+                let s = paint(&sess, &[], l, width, f);
+                s.spots.iter().any(|(_, k)| matches!(k, Spot::Tab(_)))
+            };
+            if !has(&none, &mut f) {
+                continue; // too narrow for a tab beside the first hosted one
+            }
+            let s = paint(&sess, &[], &many, width, &mut f);
+            assert!(
+                s.spots.iter().any(|(_, k)| matches!(k, Spot::Tab(_))),
+                "{width}px: no terminal tab to return to"
+            );
+        }
     }
 
     #[test]
