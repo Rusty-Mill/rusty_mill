@@ -1,4 +1,4 @@
-//! The Portfolio Intelligence tab's model (card #1707, slices 1 and 2): the port the
+//! The Portfolio Intelligence tab's model (card #1707, slices 1 to 3): the port the
 //! tab reads through and the pure view built from its answers.
 //!
 //! Portfolio Intelligence (PI) is the only source of truth: this module ranks,
@@ -8,10 +8,17 @@
 //! behind [`PortfolioSource`].
 
 mod cli;
+mod host;
+mod paint;
+mod rows;
+mod setup;
 mod view;
 mod wire;
 
 pub use cli::{CliSource, Config, Output, Process, Runner};
+pub use host::PortfolioHost;
+pub use rows::{Row, Tone, rows};
+pub use setup::from_settings;
 pub use view::{Snapshot, View, headline};
 pub use wire::Scope;
 
