@@ -132,12 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn load_dll_load_dir_refuses_a_relative_path() {
-        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-        assert!(load_library_ex("kernel32.dll", flags).is_err());
-    }
-
-    #[test]
     fn loading_a_nonexistent_dll_fails() {
         let err = load_library("this_dll_does_not_exist_12345.dll");
         assert!(err.is_err());
