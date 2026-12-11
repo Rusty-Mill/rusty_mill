@@ -6,8 +6,11 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orch_bbp::workspace::{SessionPaths, Workspace};
+
+use orch_bbp::bounded::output_within;
 
 use super::live::{git, git_out};
 
@@ -197,6 +200,107 @@ fn drop_write(path: &Path) -> Result<(), String> {
     fs::set_permissions(path, perm).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// How a session's cache came to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seed {
+    /// `target/` is a reflink copy of the base's.
+    Reflinked,
+    /// `target/` is empty, and why: no base build yet, or no reflink here.
+    Cold(String),
+}
+
+/// Give session `sp` its `cache/target`: a reflink copy of `base/target`
+/// (§5, D256), taken under the lock so a refresh never swaps it mid-copy.
+/// Without a base build or a reflink filesystem it is an empty dir, never
+/// a full copy.
+///
+/// # Errors
+///
+/// When the cache dir cannot be made or the lock fails.
+pub fn seed_cache(ws: &Workspace, sp: &SessionPaths) -> Result<Seed, String> {
+    let target = sp.cache.join("target");
+    fs::create_dir_all(&sp.cache).map_err(|e| format!("{}: {e}", sp.cache.display()))?;
+    let cold = |why: String| -> Result<Seed, String> {
+        fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        Ok(Seed::Cold(why))
+    };
+    let base = ws.base_target();
+    let _held = lock(ws)?;
+    if !base.exists() {
+        return cold("no base build yet".into());
+    }
+    let out = StdCommand::new("cp")
+        .args(["-a", "--reflink=always", "--"])
+        .arg(&base)
+        .arg(&target)
+        .output()
+        .map_err(|e| format!("cp: {e}"))?;
+    if out.status.success() {
+        return Ok(Seed::Reflinked);
+    }
+    // `cp` may have made part of it before refusing.
+    let _ = fs::remove_dir_all(&target);
+    cold(format!(
+        "reflink copy refused: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+/// orch's trusted build of `commit` into `base/target` (§5): run `argv` in the
+/// read-only view with `CARGO_TARGET_DIR` set to a fresh dir, and swap it in
+/// only when the build succeeds, so a failed build keeps the old cache. The
+/// build itself runs outside the lock; only the swap takes it. Run it outside
+/// any jail.
+///
+/// # Errors
+///
+/// When the view, the command or the swap fails.
+pub fn refresh_target(ws: &Workspace, commit: &str, argv: &[String]) -> Result<(), String> {
+    let (program, args) = argv.split_first().ok_or("no build command")?;
+    let view = ensure_view(ws, commit)?;
+    // Its own staging dir per call: concurrent refreshes never share output.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let next = ws
+        .dir()
+        .join(format!("base/target.next.{}.{stamp}", std::process::id()));
+    let built = build_into(&next, &view, program, args);
+    if built.is_err() {
+        let _ = fs::remove_dir_all(&next);
+    }
+    built?;
+    let _held = lock(ws)?;
+    let (live, old) = (ws.base_target(), ws.dir().join("base/target.old"));
+    let _ = fs::remove_dir_all(&old);
+    if live.exists() {
+        fs::rename(&live, &old).map_err(|e| format!("{}: {e}", live.display()))?;
+    }
+    fs::rename(&next, &live).map_err(|e| format!("{}: {e}", live.display()))?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
+}
+
+/// Run the trusted build in `view` with `CARGO_TARGET_DIR=next`.
+fn build_into(next: &Path, view: &Path, program: &str, args: &[String]) -> Result<(), String> {
+    fs::create_dir_all(next).map_err(|e| format!("{}: {e}", next.display()))?;
+    let mut cmd = StdCommand::new(program);
+    cmd.args(args)
+        .current_dir(view)
+        .env("CARGO_TARGET_DIR", next);
+    let out = output_within(cmd, BUILD_WAIT).map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{program}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+/// How long a trusted base build may take.
+const BUILD_WAIT: Duration = Duration::from_secs(3600);
+
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
 /// [`retain`].
 fn create(base: &Path, repo: &Path) -> Result<(), String> {
@@ -257,7 +361,6 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::thread;
-    use std::time::Duration;
 
     fn sh(dir: &Path, script: &str) -> String {
         let out = StdCommand::new("sh")
@@ -516,6 +619,109 @@ mod tests {
         ensure_commit(&ws, &r, &head).unwrap();
         assert!(ensure_view(&ws, &"1".repeat(40)).is_err());
         assert!(!ws.view(&"1".repeat(40)).unwrap().exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cold_cache_is_an_empty_target_and_a_seeded_one_matches_the_base() {
+        let root = tmp("seed");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        let sp = ws.session("7", 1).unwrap();
+        assert!(matches!(seed_cache(&ws, &sp), Ok(Seed::Cold(_))));
+        assert_eq!(fs::read_dir(sp.cache.join("target")).unwrap().count(), 0);
+        fs::create_dir_all(ws.base_target().join("debug")).unwrap();
+        fs::write(ws.base_target().join("debug/dep"), "built").unwrap();
+        let sp2 = ws.session("8", 1).unwrap();
+        let seed = seed_cache(&ws, &sp2).unwrap();
+        let copy = sp2.cache.join("target/debug/dep");
+        match seed {
+            // A filesystem without reflink gives a cold start, never a full copy.
+            Seed::Cold(why) => {
+                assert!(why.contains("reflink"), "{why}");
+                assert!(!copy.exists());
+            }
+            Seed::Reflinked => assert_eq!(fs::read_to_string(&copy).unwrap(), "built"),
+        }
+        // Whatever the session writes stays in its cache.
+        fs::write(sp2.cache.join("target/new"), "x").unwrap();
+        assert!(!ws.base_target().join("new").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn sh_argv(script: &str) -> Vec<String> {
+        ["sh", "-c", script].map(String::from).to_vec()
+    }
+
+    fn staging(ws: &Workspace) -> usize {
+        fs::read_dir(ws.dir().join("base"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("target.next"))
+            .count()
+    }
+
+    #[test]
+    fn a_build_that_cannot_run_leaves_no_staging_dir() {
+        let root = tmp("norun");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let argv = vec!["/nonexistent/builder".to_owned()];
+        assert!(refresh_target(&ws, &head, &argv).is_err());
+        assert_eq!(staging(&ws), 0);
+        fs::remove_dir_all(&root).unwrap_or_else(|_| {
+            let _ = make_writable(&root);
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+
+    #[test]
+    fn concurrent_refreshes_each_publish_a_whole_cache() {
+        let root = tmp("concurrent");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let run = |n: u8| {
+            let (ws, head) = (ws.clone(), head.clone());
+            thread::spawn(move || {
+                let script = format!("sleep 0.2; echo {n} > \"$CARGO_TARGET_DIR/v\"; echo {n} > \"$CARGO_TARGET_DIR/w\"");
+                refresh_target(&ws, &head, &sh_argv(&script)).unwrap();
+            })
+        };
+        let (a, b) = (run(1), run(2));
+        a.join().unwrap();
+        b.join().unwrap();
+        let read = |n: &str| fs::read_to_string(ws.base_target().join(n)).unwrap();
+        assert_eq!(read("v"), read("w"));
+        assert_eq!(staging(&ws), 0);
+        assert!(!ws.dir().join("base/target.old").exists());
+        let _ = make_writable(&root);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_good_build_replaces_the_base_target_and_a_failed_one_keeps_it() {
+        let root = tmp("refresh");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        refresh_target(&ws, &head, &sh_argv("echo one > \"$CARGO_TARGET_DIR/v\"")).unwrap();
+        let v = || fs::read_to_string(ws.base_target().join("v")).unwrap();
+        assert_eq!(v(), "one\n");
+        let bad = sh_argv("echo two > \"$CARGO_TARGET_DIR/v\"; echo boom >&2; exit 3");
+        assert!(refresh_target(&ws, &head, &bad)
+            .unwrap_err()
+            .contains("boom"));
+        assert_eq!(v(), "one\n");
+        assert!(!ws.dir().join("base/target.next").exists());
+        refresh_target(&ws, &head, &sh_argv("echo three > \"$CARGO_TARGET_DIR/v\"")).unwrap();
+        assert_eq!(v(), "three\n");
+        assert!(!ws.dir().join("base/target.old").exists());
+        assert!(refresh_target(&ws, &head, &[]).is_err());
+        let _ = StdCommand::new("chmod")
+            .args(["-R", "u+w"])
+            .arg(&root)
+            .status();
         fs::remove_dir_all(&root).unwrap();
     }
 
