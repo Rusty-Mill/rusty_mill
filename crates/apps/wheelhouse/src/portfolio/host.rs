@@ -107,11 +107,16 @@ impl ExternalTab for PortfolioHost {
         }
     }
 
-    /// Hide the tab; a read still out is dropped when it lands.
+    /// Hide the tab: a read still out is dropped when it lands, and what was
+    /// read is dropped too (the data is sensitive; the note's "Grant and scope").
     fn close(&mut self) {
         self.open = false;
         self.out = None;
         self.painted = None;
+        self.skip = 0;
+        if self.config.is_ok() {
+            self.view = View::Loading;
+        }
     }
 
     fn key(&mut self, key: TabKey, _poster: &Poster) {
@@ -160,5 +165,42 @@ impl ExternalTab for PortfolioHost {
             ((STRIP_H + INSET) * self.scale).round() as usize,
         );
         Some((pixmap, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(config: Result<Config, String>) -> PortfolioHost {
+        PortfolioHost::new(config).expect("embedded font")
+    }
+
+    #[test]
+    fn closing_drops_what_was_read() {
+        let mut tab = host(Ok(Config {
+            cli: "c".into(),
+            database: "d".into(),
+            registry_id: "r".into(),
+            policy: "p".into(),
+            activity: None,
+            scope: super::super::Scope {
+                knowledge: "K".into(),
+                effective: "E".into(),
+                stale_before: "S".into(),
+            },
+        }));
+        tab.view = View::Empty { as_of: now() };
+        tab.open = true;
+        tab.close();
+        assert_eq!(tab.view, View::Loading);
+    }
+
+    #[test]
+    fn closing_keeps_the_unconfigured_notice() {
+        let mut tab = host(Err("cli".into()));
+        tab.open = true;
+        tab.close();
+        assert!(matches!(tab.view, View::Unconfigured { .. }));
     }
 }
