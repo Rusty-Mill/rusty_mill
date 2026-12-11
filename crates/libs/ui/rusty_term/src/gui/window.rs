@@ -240,11 +240,16 @@ pub(crate) enum UserEvent {
     RerunRefused(String),
     /// What a hosted tab's worker thread posted ([`Poster::post`]): the
     /// window that asked and the payload for [`ExternalTab::event`].
-    Tab(WindowId, Box<dyn std::any::Any + Send>),
+    Tab(WindowId, usize, Box<dyn std::any::Any + Send>),
 }
 
 /// A painted page and its window px.
 type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
+
+/// The hosted tab whose page is shown, if any.
+fn open_tab(tabs: &[Box<dyn ExternalTab>]) -> Option<&dyn ExternalTab> {
+    tabs.iter().find(|t| t.is_open()).map(|t| &**t)
+}
 
 /// The hosted tab's body to show: not while a settings page or shell
 /// menu is up (`no_overlay` false), which take the window.
@@ -308,8 +313,8 @@ enum Hit {
     Window(u64),
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
-    /// The hosted tab beside the session tabs (gui-design D103).
-    Hosted,
+    /// Hosted tab `n` beside the session tabs (gui-design D103).
+    Hosted(usize),
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// The hosted tab's inbox chip: selects the tab until the D53 popover
@@ -327,7 +332,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
-            Hit::Hosted => Spot::Hosted,
+            Hit::Hosted(i) => Spot::Hosted(i),
             Hit::Detached => Spot::Detached,
             Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
@@ -352,7 +357,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
-            Spot::Hosted => Hit::Hosted,
+            Spot::Hosted(i) => Hit::Hosted(i),
             Spot::Detached => Hit::Detached,
             Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
@@ -552,7 +557,7 @@ impl Tab {
 /// Blocks until the window closes or the source's window is gone.
 pub fn run_attached<'a>(
     source: &'a dyn Source,
-    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
+    tab: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
     first: Tree,
     focus: u64,
     config: &Config,
@@ -573,7 +578,7 @@ pub fn run_attached<'a>(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
-    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
+    tab: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -858,10 +863,10 @@ struct WindowState<'a> {
     settings_font: super::text::UiText,
     settings_page: Option<settings_view::Painted>,
     /// The hosted tab beside the session tabs (gui-design D103).
-    tab: Option<Box<dyn ExternalTab>>,
+    hosted: Vec<Box<dyn ExternalTab>>,
     /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
     /// window's read can change it, so a change repaints this one.
-    tab_badge: Option<Badge>,
+    tab_badges: Vec<Option<Badge>>,
     /// The trusted link origins (C63, D69-D72).
     links: link_policy::Policy,
     /// The (pane, remote port) forwards the user agreed to, for this
@@ -1495,7 +1500,7 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
-        if let Some(tab) = &mut self.tab {
+        for tab in &mut self.hosted {
             tab.repaint(tokens, scale, view);
         }
         let oy = self.grid_oy();
@@ -1532,7 +1537,7 @@ impl WindowState<'_> {
                 &self.overview,
                 (
                     &self.explorer,
-                    tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                    tab_page(open_tab(&self.hosted), self.overlay.is_none()),
                 ),
             );
             renderer.render(
@@ -1718,7 +1723,7 @@ impl WindowState<'_> {
             &self.overview,
             (
                 &self.explorer,
-                tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                tab_page(open_tab(&self.hosted), self.overlay.is_none()),
             ),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
@@ -1934,8 +1939,12 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
-            tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
-            badge: self.tab.as_deref().and_then(|t| t.badge()),
+            tabs: self
+                .hosted
+                .iter()
+                .map(|t| (t.title(), t.is_open()))
+                .collect(),
+            badge: self.hosted.iter().find_map(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2527,12 +2536,20 @@ impl WindowState<'_> {
                 self.tab_close();
                 self.source.new_window();
             }
-            Hit::Hosted | Hit::Inbox => {
+            Hit::Hosted(_) | Hit::Inbox => {
+                let i = match hit {
+                    Hit::Hosted(i) => i,
+                    _ => self
+                        .hosted
+                        .iter()
+                        .position(|t| t.badge().is_some())
+                        .unwrap_or(0),
+                };
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
                 self.end_terminal_modes();
-                self.tab_open_page();
+                self.tab_open_page(i);
             }
             Hit::Session => {
                 self.close_overlay();
@@ -4971,15 +4988,20 @@ impl WindowState<'_> {
             .min()
     }
 
-    /// The hosted tab's timers (the chip's read every 60 s), and a repaint
-    /// when its chip changed, wherever the read ran.
+    /// The hosted tabs' timers (the chip's read every 60 s), and a repaint
+    /// when a chip changed, wherever the read ran.
     fn tick_tab(&mut self, now: Instant) -> Option<Instant> {
-        let poster = self.poster()?;
-        let tab = self.tab.as_mut()?;
-        let next = tab.tick(now, &poster);
-        let badge = tab.badge();
-        if badge != self.tab_badge {
-            self.tab_badge = badge;
+        let mut next = None;
+        for i in 0..self.hosted.len() {
+            let poster = self.poster(i)?;
+            next = next
+                .into_iter()
+                .chain(self.hosted[i].tick(now, &poster))
+                .min();
+        }
+        let badges: Vec<_> = self.hosted.iter().map(|t| t.badge()).collect();
+        if badges != self.tab_badges {
+            self.tab_badges = badges;
             self.redraw_window();
         }
         next
@@ -6819,9 +6841,14 @@ impl WindowState<'_> {
         }
     }
 
-    /// Whether the hosted tab's page is shown at all.
+    /// The hosted tab whose page is shown, if any.
+    fn open_index(&self) -> Option<usize> {
+        self.hosted.iter().position(|t| t.is_open())
+    }
+
+    /// Whether a hosted tab's page is shown at all.
     fn tab_open(&self) -> bool {
-        self.tab.as_ref().is_some_and(|t| t.is_open())
+        self.open_index().is_some()
     }
 
     /// Whether the hosted tab's page is what the window shows: open and
@@ -6831,76 +6858,82 @@ impl WindowState<'_> {
     }
 
     fn tab_close(&mut self) {
-        if let Some(tab) = &mut self.tab {
+        for tab in &mut self.hosted {
             tab.close();
         }
     }
 
-    /// Where the hosted tab's worker threads post to.
-    fn poster(&self) -> Option<Poster> {
-        Some(Poster::new(self.proxy.clone(), self.window_id()?))
+    /// Where hosted tab `i`'s worker threads post to.
+    fn poster(&self, i: usize) -> Option<Poster> {
+        Some(Poster::new(self.proxy.clone(), self.window_id()?, i))
     }
 
-    /// The window is up: the hosted tab starts what its chip needs, so
+    /// The window is up: each hosted tab starts what its chip needs, so
     /// every window shows it from startup (gui-design D53, D129).
     fn tab_start(&mut self) {
-        let Some(poster) = self.poster() else {
-            return;
-        };
-        if let Some(tab) = &mut self.tab {
-            tab.start(&poster);
+        for i in 0..self.hosted.len() {
+            if let Some(poster) = self.poster(i) {
+                self.hosted[i].start(&poster);
+            }
         }
     }
 
-    /// Show the hosted tab's page.
-    fn tab_open_page(&mut self) {
-        let Some(poster) = self.poster() else {
+    /// Show hosted tab `i`'s page; one page at a time, so the others close.
+    fn tab_open_page(&mut self, i: usize) {
+        let Some(poster) = self.poster(i) else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
+        for (j, tab) in self.hosted.iter_mut().enumerate() {
+            if j != i {
+                tab.close();
+            }
+        }
+        if let Some(tab) = self.hosted.get_mut(i) {
             tab.open(&poster);
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection and A
-    /// approves (D58); the rest is dropped (the hosted tab, D105).
+    /// A key while a hosted tab is open: arrows move its selection, A
+    /// approves (D58), Enter, R and P act, Left and Right step sideways;
+    /// the rest is dropped (the hosted tab, D105).
     fn tab_key(&mut self, key: &Key) {
         use winit::keyboard::NamedKey;
+        // A plain letter (Shift allowed); Ctrl, Alt or Cmd with it is another key.
+        let plain = !(self.mods.control_key() || self.mods.alt_key() || self.mods.super_key());
+        let letter = |c: &str, want: &str| plain && c.eq_ignore_ascii_case(want);
         let mapped = match key {
             Key::Named(NamedKey::ArrowUp) => TabKey::Up,
             Key::Named(NamedKey::ArrowDown) => TabKey::Down,
-            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
-            Key::Character(c)
-                if c.eq_ignore_ascii_case("a")
-                    && !(self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()) =>
-            {
-                TabKey::Approve
-            }
+            Key::Named(NamedKey::ArrowLeft) => TabKey::Left,
+            Key::Named(NamedKey::ArrowRight) => TabKey::Right,
+            Key::Named(NamedKey::Enter) => TabKey::Enter,
+            Key::Character(c) if letter(c, "a") => TabKey::Approve,
+            Key::Character(c) if letter(c, "r") => TabKey::Refresh,
+            Key::Character(c) if letter(c, "p") => TabKey::Cycle,
             _ => return,
         };
         self.tab_send(mapped);
     }
 
-    /// Give the tab `key`, then show or drop its confirm.
+    /// Give the open tab `key`, then show or drop its confirm.
     fn tab_send(&mut self, key: TabKey) {
-        let Some(poster) = self.poster() else {
+        let Some(i) = self.open_index() else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
-            tab.key(key, &poster);
-        }
+        let Some(poster) = self.poster(i) else {
+            return;
+        };
+        self.hosted[i].key(key, &poster);
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
-    /// Show the confirm the tab wants (D58), under the strip at the right;
+    /// Show the confirm the open tab wants (D58), under the strip at the right;
     /// drop ours when it wants none. A confirm that is not the tab's is left.
     fn tab_sync_confirm(&mut self) {
-        let want = self.tab.as_ref().and_then(|t| t.confirm());
+        let want = open_tab(&self.hosted).and_then(|t| t.confirm());
         let ours = self
             .confirm
             .as_ref()
@@ -6928,12 +6961,12 @@ impl WindowState<'_> {
         }
     }
 
-    /// A hosted tab's worker posted `payload`.
-    fn tab_event(&mut self, payload: Box<dyn std::any::Any + Send>) {
-        let Some(poster) = self.poster() else {
+    /// Hosted tab `i`'s worker posted `payload`.
+    fn tab_event(&mut self, i: usize, payload: Box<dyn std::any::Any + Send>) {
+        let Some(poster) = self.poster(i) else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
+        if let Some(tab) = self.hosted.get_mut(i) {
             tab.event(payload, &poster);
         }
         self.tab_sync_confirm();
@@ -8271,8 +8304,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
-    /// Makes each window's hosted tab (`None`: the window has none).
-    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
+    /// Makes each window's hosted tabs, in strip order (empty: none).
+    tab: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8323,8 +8356,8 @@ impl<'a> App<'a> {
             settings_font: super::text::UiText::embedded()
                 .ok_or("the interface font failed to parse")?,
             settings_page: None,
-            tab: (self.tab)(),
-            tab_badge: None,
+            hosted: (self.tab)(),
+            tab_badges: Vec::new(),
             links: load_trust(),
             forward_trust: load_forward_trust(),
             forward_asks: ForwardAsks::default(),
@@ -8545,9 +8578,9 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
-            UserEvent::Tab(id, payload) => {
+            UserEvent::Tab(id, tab, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
-                    w.tab_event(payload);
+                    w.tab_event(tab, payload);
                 }
             }
             UserEvent::Listed(ask, listed) => {

@@ -18,6 +18,16 @@ pub enum TabKey {
     Down,
     /// Approve the selected decision.
     Approve,
+    /// Move to the previous column or pane.
+    Left,
+    /// Move to the next column or pane.
+    Right,
+    /// Open the selected row.
+    Enter,
+    /// Read again (the R key).
+    Refresh,
+    /// Cycle to the next choice, such as a project (the P key).
+    Cycle,
     /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
     /// (also Esc or a click off the panel).
     Pick(usize),
@@ -50,16 +60,20 @@ pub struct Badge {
 pub struct Poster {
     proxy: EventLoopProxy<UserEvent>,
     id: WindowId,
+    /// Which hosted tab of the window the payload is for.
+    tab: usize,
 }
 
 impl Poster {
-    pub(crate) fn new(proxy: EventLoopProxy<UserEvent>, id: WindowId) -> Self {
-        Self { proxy, id }
+    pub(crate) fn new(proxy: EventLoopProxy<UserEvent>, id: WindowId, tab: usize) -> Self {
+        Self { proxy, id, tab }
     }
 
     /// Send `payload` to the tab; lost silently if the loop has ended.
     pub fn post(&self, payload: Box<dyn Any + Send>) {
-        let _ = self.proxy.send_event(UserEvent::Tab(self.id, payload));
+        let _ = self
+            .proxy
+            .send_event(UserEvent::Tab(self.id, self.tab, payload));
     }
 }
 

@@ -346,6 +346,10 @@ impl ExternalTab for LelHost {
                 Some(key) => key,
                 None => return,
             },
+            // The Mill Board tab's keys; the inbox has no use for them.
+            TabKey::Left | TabKey::Right | TabKey::Enter | TabKey::Refresh | TabKey::Cycle => {
+                return;
+            }
         };
         if let Some(ask) = self.ui.key(key) {
             self.send(ask, poster);

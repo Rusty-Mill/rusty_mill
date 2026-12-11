@@ -65,8 +65,8 @@ pub(crate) enum Spot {
     Detached,
     /// The hosted tab's waiting-count chip: opens the tab (D53, D106).
     Inbox,
-    /// The hosted app tab (D103); the hosting app supplies it.
-    Hosted,
+    /// Hosted app tab `n` (D103); the hosting app supplies them.
+    Hosted(usize),
     Minimize,
     Maximize,
     Close,
@@ -81,9 +81,9 @@ pub(crate) struct Look {
     pub pressed: Option<Spot>,
     /// Whether the detached popover is open (D61: raised, accent border).
     pub detached_open: bool,
-    /// The hosted tab's label and whether it is the one shown (D103);
-    /// `None`: no such tab.
-    pub tab: Option<(&'static str, bool)>,
+    /// Each hosted tab's label and whether it is the one shown (D103),
+    /// in strip order; empty: none.
+    pub tabs: Vec<(&'static str, bool)>,
     /// What waits on the hosted tab (its chip, D53, D106, D129).
     pub badge: Option<super::tab::Badge>,
     /// The link to the server is down: tabs, "+" and the detached chip
@@ -282,7 +282,7 @@ pub(crate) fn paint(
     x += DIVIDER_SPACE * s + 1.0;
 
     // "+" and the hosted tab keep their room: the hosted tab is the only way in.
-    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(look.tab, font, s);
+    let reserve = (TAB_GAP + ADD_BOX + TAB_GAP) * s + hosted_width(&look.tabs, font, s);
     // The inbox chip yields first: its count alone, then nothing (D129).
     if let Some(badge) = &look.badge {
         let count = badge.count.to_string();
@@ -303,7 +303,7 @@ pub(crate) fn paint(
             break;
         }
         let r = chip(x, plan.w);
-        let selected = plan.tab.shown && !look.tab.is_some_and(|(_, open)| open);
+        let selected = plan.tab.shown && !look.tabs.iter().any(|&(_, open)| open);
         let spot = Spot::Tab(plan.tab.key);
         surface(&mut p, look, spot, r, selected.then_some(c.base));
         if selected {
@@ -356,17 +356,20 @@ pub(crate) fn paint(
         spots.push((r, Spot::NewWindow));
         x += r.w + TAB_GAP * s;
     }
-    if let Some((label, open)) = look.tab {
-        hosted_tab(
+    for (i, &(label, open)) in look.tabs.iter().enumerate() {
+        let Some(w) = hosted_tab(
             &mut p,
             &mut spots,
             look,
-            (label, open),
+            (i, label, open),
             font,
             x,
             right,
             (mid, base),
-        );
+        ) else {
+            break;
+        };
+        x += w + TAB_GAP * s;
     }
     if look.offline {
         disable_server_spots(&mut p, &mut spots, c.frame);
@@ -374,28 +377,30 @@ pub(crate) fn paint(
     Strip { pixmap: p, spots }
 }
 
-/// The hosted tab's widest size in px (selected, medium weight), as
-/// [`hosted_tab`] sizes it; none without one.
-fn hosted_width(tab: Option<(&str, bool)>, font: &UiText, s: f32) -> f32 {
-    let Some((label, _)) = tab else {
-        return 0.0;
-    };
-    (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, Weight::Medium, TEXT_PX * s)
+/// The hosted tabs' widest size in px (each selected, medium weight, with
+/// the gap after it), as [`hosted_tab`] sizes them; zero without any.
+fn hosted_width(tabs: &[(&str, bool)], font: &UiText, s: f32) -> f32 {
+    tabs.iter()
+        .map(|(label, _)| {
+            (TAB_PAD.0 + TAB_PAD.1 + TAB_GAP) * s + font.width(label, Weight::Medium, TEXT_PX * s)
+        })
+        .sum()
 }
 
-/// The hosted tab (`label`, open) at `x` (D103), if it fits before
-/// `right`. It keeps working offline: it is the client's own, not the server's.
+/// Hosted tab `i` (`label`, open) at `x` (D103), if it fits before
+/// `right`; its width when drawn. It keeps working offline: it is the
+/// client's own, not the server's.
 #[expect(clippy::too_many_arguments)]
 fn hosted_tab(
     p: &mut Pixmap,
     spots: &mut Vec<(Rect, Spot)>,
     look: &Look,
-    (label, open): (&str, bool),
+    (i, label, open): (usize, &str, bool),
     font: &mut UiText,
     x: f32,
     right: f32,
     (mid, base): (f32, f32),
-) {
+) -> Option<f32> {
     let (s, c) = (look.scale, &look.chrome);
     let weight = if open {
         Weight::Medium
@@ -404,7 +409,7 @@ fn hosted_tab(
     };
     let w = (TAB_PAD.0 + TAB_PAD.1) * s + font.width(label, weight, TEXT_PX * s);
     if x + w > right {
-        return;
+        return None;
     }
     let r = Rect {
         x,
@@ -412,11 +417,11 @@ fn hosted_tab(
         w,
         h: CHIP_H * s,
     };
-    surface(p, look, Spot::Hosted, r, open.then_some(c.base));
+    surface(p, look, Spot::Hosted(i), r, open.then_some(c.base));
     if open {
         p.border(r, CHIP_R * s, 1.0, c.line);
     }
-    let lit = open || look.hover == Some(Spot::Hosted) || look.pressed == Some(Spot::Hosted);
+    let lit = open || look.hover == Some(Spot::Hosted(i)) || look.pressed == Some(Spot::Hosted(i));
     let fg = if lit { c.text } else { c.muted };
     p.text(
         font,
@@ -427,7 +432,8 @@ fn hosted_tab(
         base,
         fg,
     );
-    spots.push((r, Spot::Hosted));
+    spots.push((r, Spot::Hosted(i)));
+    Some(w)
 }
 
 /// Fade the spots that need the server to 45% and drop them (D62).
@@ -724,7 +730,7 @@ mod tests {
             hover: None,
             pressed: None,
             detached_open: false,
-            tab: Some(("let em loose", false)),
+            tabs: vec![("let em loose", false)],
             badge: None,
             offline: false,
         }
@@ -759,7 +765,7 @@ mod tests {
                 Spot::Tab(11),
                 Spot::Tab(12),
                 Spot::NewWindow,
-                Spot::Hosted,
+                Spot::Hosted(0),
                 Spot::Minimize,
                 Spot::Maximize,
                 Spot::Close,
@@ -938,7 +944,7 @@ mod tests {
         let shut = paint(&with_detached(1), &[], &look(1.0), 1200, &mut f);
         let open = Look {
             detached_open: true,
-            tab: Some(("let em loose", false)),
+            tabs: vec![("let em loose", false)],
             badge: None,
             ..look(1.0)
         };
@@ -963,7 +969,7 @@ mod tests {
                 Spot::Maximize,
                 Spot::Close,
                 Spot::Session,
-                Spot::Hosted
+                Spot::Hosted(0)
             ]
         );
     }
@@ -974,7 +980,7 @@ mod tests {
         let sess = session(3);
         let plain = paint(&sess, &[], &look(1.0), 1400, &mut f);
         let lit = Look {
-            tab: Some(("let em loose", true)),
+            tabs: vec![("let em loose", true)],
             badge: None,
             ..look(1.0)
         };
@@ -983,7 +989,7 @@ mod tests {
         let at = |s: &super::Strip| {
             s.spots
                 .iter()
-                .find(|(_, k)| *k == Spot::Hosted)
+                .find(|(_, k)| *k == Spot::Hosted(0))
                 .map(|&(r, _)| r)
         };
         assert!(at(&plain).is_some_and(|r| r.w > 0.0));
@@ -995,12 +1001,46 @@ mod tests {
     fn without_a_hosted_tab_the_strip_has_no_spot_for_one() {
         let mut f = font();
         let none = Look {
-            tab: None,
+            tabs: vec![],
             badge: None,
             ..look(1.0)
         };
         let strip = paint(&session(3), &[], &none, 1400, &mut f);
-        assert!(!strip.spots.iter().any(|&(_, k)| k == Spot::Hosted));
+        assert!(!strip.spots.iter().any(|&(_, k)| k == Spot::Hosted(0)));
+    }
+
+    #[test]
+    fn several_hosted_tabs_each_get_a_spot_in_order() {
+        let mut f = font();
+        let two = Look {
+            tabs: vec![("let em loose", false), ("mill board", true)],
+            badge: None,
+            ..look(1.0)
+        };
+        let strip = paint(&session(3), &[], &two, 1400, &mut f);
+        let at = |i| {
+            strip
+                .spots
+                .iter()
+                .find(|(_, k)| *k == Spot::Hosted(i))
+                .map(|&(r, _)| r)
+        };
+        let (a, b) = (at(0).expect("first"), at(1).expect("second"));
+        assert!(a.x + a.w <= b.x, "tabs overlap: {a:?} {b:?}");
+        assert!(at(2).is_none());
+    }
+
+    #[test]
+    fn a_tab_that_does_not_fit_leaves_out_the_ones_after_it() {
+        let mut f = font();
+        let two = Look {
+            tabs: vec![("let em loose", false), ("mill board", false)],
+            badge: None,
+            ..look(1.0)
+        };
+        let strip = paint(&session(3), &[], &two, 320, &mut f);
+        let has = |i| strip.spots.iter().any(|&(_, k)| k == Spot::Hosted(i));
+        assert!(!has(1) || has(0), "a later tab drawn without the first");
     }
 
     #[test]
@@ -1009,7 +1049,7 @@ mod tests {
         for width in [700, 900, 1100, 1400] {
             let strip = paint(&session(12), &[], &look(1.0), width, &mut f);
             let has = |spot| strip.spots.iter().any(|&(_, k)| k == spot);
-            assert!(has(Spot::Hosted), "{width}px: LEL tab");
+            assert!(has(Spot::Hosted(0)), "{width}px: LEL tab");
             assert!(has(Spot::NewWindow), "{width}px: +");
         }
     }
@@ -1060,7 +1100,7 @@ mod tests {
             for windows in [1, 3, 12] {
                 let strip = paint(&session(windows), &[], &waiting(12), width, &mut f);
                 let has = |spot| spot_rect(&strip, spot).is_some();
-                assert!(has(Spot::Hosted), "{width}px, {windows}: LEL tab");
+                assert!(has(Spot::Hosted(0)), "{width}px, {windows}: LEL tab");
                 assert!(has(Spot::NewWindow), "{width}px, {windows}: +");
                 let Some(chip) = spot_rect(&strip, Spot::Inbox) else {
                     continue;
