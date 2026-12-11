@@ -22,37 +22,67 @@ DECISIONS.md themselves.
    (leases, layout edits, OSC 7501).
 3. The user's standing principles: CLAUDE.md, and remind-me preferences.
 
+## Log first, cite the number
+AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
+holds every decision and question; pack files only point at it.
+- **Fields.** `project: "rusty_term"`, tags `["rusty_term", "ui-design"]` plus `card-<n>`
+  for each card it governs, metadata `source` (where it was said) and `rationale`. A
+  decision: `memory_type: decision`, metadata `decision_ref: "next"`, `tag` (`stated` or
+  `default`), `rejected` when there were options, `answers` for each question it settles
+  (`Q<n>`, or a legacy item as written: `rusty_term GUI Q2`). A question: `memory_type:
+  question`, metadata `question_ref: "next"`, `blocking` (`y` or `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `rusty_term GUI D4`. A memory with no global number (written before the global log) is
+  cited by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory** (after the provenance checks): with a global `decision_ref`,
+  cite it. A pre-global memory the pack or a legacy number already records: cite it as
+  `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
+  [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
+- **Pack files** (`DECISIONS.md`, `OPEN_QUESTIONS.md`): a file whose header says it is
+  generated is never edited; the next regeneration (card #1712) shows the entry. A file
+  not yet switched is an index: append one row or line with the global number, a short
+  title and the memory id, `see log` for any why or rejected column. Ticking a question
+  there points it at the D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
+
 ## Decide the tier
 1. **Answer** when steps 1–3 settle it. Cite the source of every answer:
-   `DECISIONS.md D4`, `QA.md § Paper`, or a remind-me memory id.
+   `rusty_term GUI D4`, `QA.md § Paper`, or a remind-me memory id.
 2. **Default** when it's a detail the user wouldn't judge (exact spacing
    inside the token scale, component naming, frame order, sample text).
    Pick the reversible option and record it tagged `[default]` with a
    one-line why.
 3. **Escalate** only for intent, scope or taste (new colours, new
    interaction models, anything visibly different from the v2 concept), or
-   for anything that would reverse a `[stated]` or `[agreed]` row. Don't record anything; return
-   the escalation block below and let the caller ask the user.
+   for anything that would reverse a `[stated]` or `[agreed]` row. Record no decision: log
+   the question (§ Log first), return the escalation block below and let the caller ask
+   the user. Their answer is logged as a decision with `answers: ["Q<n>"]`.
 When unsure between 2 and 3: if the user could tell the result apart by
 looking at the frame, escalate.
 
 ## Record, once per settled answer
-Skip this when the answer is already a DECISIONS.md row. Otherwise:
-- DECISIONS.md: append a row with the next D#, its why, and its tag
-  (`[default]`, or `[stated]` when recording the user's answer).
-- `remind_me_add`: `memory_type: decision`, `metadata.rationale`,
-  `metadata.tag` (default or stated), tags `["rusty_term", "ui-design"]`.
-  Search first; if a matching decision exists, don't add another.
-- OPEN_QUESTIONS.md: tick the item if it was listed and point it at the D#.
-No remind-me? Record in DECISIONS.md and say remind-me was skipped.
+Skip this when the answer is already a DECISIONS.md row or a logged decision. Otherwise:
+- Search remind-me first; if a matching decision exists, cite it and add nothing.
+- Log it (§ Log first) with `tag` `default`, or `stated` when recording the user's answer.
+- DECISIONS.md: the index row, unless the file is generated.
+- OPEN_QUESTIONS.md: tick the item if it was listed and point it at the D-number.
 
 ## Reply to the caller
 Answer or default:
     ANSWER: <one or two lines>
-    SOURCE: <file § / D# / memory id>
-    TIER: answered | default (logged D<n>)
+    SOURCE: <file § / D<n> or rusty_term GUI D<n> / memory id>
+    TIER: answered | default (logged D<n>, <memory id>) | unlogged (remind-me down or refused)
 Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
-    REVERSES: <D# if it would reverse a [stated] row, else none>
+    REVERSES: <D<n> or rusty_term GUI D<n> if it would reverse a [stated] row, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

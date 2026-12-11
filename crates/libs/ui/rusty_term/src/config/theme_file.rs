@@ -53,8 +53,15 @@ pub fn names(dir: Option<&Path>) -> Vec<String> {
         .filter(|n| ok(n))
         .map(|s| (*s).to_string())
         .collect();
+    out.extend(user_stems(dir).into_iter().filter(|n| ok(n)));
+    out
+}
+
+/// The sorted names of the `<dir>/*.toml` files that could be a user theme
+/// (a usable stem, not `auto`, not a preset's name), whether they parse or not.
+fn user_stems(dir: Option<&Path>) -> Vec<String> {
     let Some(read) = dir.and_then(|d| std::fs::read_dir(d).ok()) else {
-        return out;
+        return Vec::new();
     };
     let mut user: Vec<String> = read
         .filter_map(Result::ok)
@@ -63,11 +70,27 @@ pub fn names(dir: Option<&Path>) -> Vec<String> {
         .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
         // `auto` is the follow-the-system choice, not a file name (config.rs).
         .filter(|n| is_stem(n) && !n.eq_ignore_ascii_case("auto") && !PRESETS.contains(&n.as_str()))
-        .filter(|n| ok(n))
         .collect();
     user.sort();
-    out.extend(user);
-    out
+    user
+}
+
+/// The user theme files that do not load, as `(name, one-line reason)`, for
+/// the picker's notice (D122): they are not offered, and the reason says why.
+pub fn broken(dir: Option<&Path>) -> Vec<(String, String)> {
+    // A bad file that shadows a preset hides that preset, so it counts too.
+    let presets = PRESETS.iter().map(|s| (*s).to_string());
+    presets
+        .chain(user_stems(dir))
+        .filter_map(|n| resolve(&n, dir).err().map(|why| (n, why)))
+        .collect()
+}
+
+/// Whether `<dir>/<name>.toml` exists, so `name` is a user theme (it may
+/// shadow a preset of the same name).
+pub fn is_user(name: &str, dir: Option<&Path>) -> bool {
+    dir.filter(|_| is_stem(name))
+        .is_some_and(|d| d.join(format!("{name}.toml")).is_file())
 }
 
 /// Largest theme file read (a real one is under 1 KiB).
@@ -224,6 +247,22 @@ mod tests {
         assert_eq!(&n[n.len() - 2..], ["alpha", "zeta"], "no auto, no bad file");
         assert_eq!(n.len(), PRESETS.len() - 1 + 2);
         assert_eq!(names(None).len(), PRESETS.len());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn broken_lists_bad_files_with_a_reason_and_is_user_sees_shadows() {
+        let d = scratch("broken");
+        std::fs::write(d.join("good.toml"), GOOD).unwrap();
+        std::fs::write(d.join("bad.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        std::fs::write(d.join("dracula.toml"), "[colors]\nforeground = \"x\"\n").unwrap();
+        let b = broken(Some(&d));
+        let names: Vec<&str> = b.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["dracula", "bad"], "presets first, then files");
+        assert!(b.iter().all(|(_, why)| !why.is_empty()));
+        assert!(is_user("good", Some(&d)) && is_user("dracula", Some(&d)));
+        assert!(!is_user("nord", Some(&d)) && !is_user("../x", Some(&d)));
+        assert!(broken(None).is_empty());
         let _ = std::fs::remove_dir_all(d);
     }
 

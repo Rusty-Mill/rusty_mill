@@ -232,6 +232,7 @@ committed; print them with `generate_workspace_map.py /tmp/metadata.json --count
 | apps | rusty_agent_gateway | agentgateway-tls | TLS termination for rusty_agent_gateway, over rusty_tls |
 | apps | rusty_bbp_host | rusty_bbp_host | Host for the Blackboard Protocol: the per-turn MCP server agents talk to, the human channel CLI, and task administration over a rusty_bbp file store |
 | apps | rusty_croc | rusty-croc | Rust port of croc (https://github.com/schollz/croc) — secure peer-to-peer file transfer |
+| apps | rusty_doc_view | doc_view_app | rusty_doc_view core: link parser, navigation policy and library model. No I/O, no Tauri types. |
 | apps | rusty_fair_play | rusty_fair_play | Fair Play household cards: a JSON HTTP API and web UI over rusty_multimodal_db's fair_play domain |
 | apps | rusty_fedora_agent | rusty_fedora_agent | Unprivileged local agent exposing scoped systemd/dnf/config-file control over HTTP -- the backend rusty_homelab_mcp's fedora module talks to. |
 | apps | rusty_hister | rusty-hister-core | Shared types, IDs, and error types for the rusty_hister crate cluster (a Rust port of asciimoo/hister) |
