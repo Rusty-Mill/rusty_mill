@@ -182,18 +182,29 @@ def last_copy_kept(e: Env):
 
 def quarantine_restorable(e: Env):
     v = blob(12)
+    paths = {f"{d}/x.bin" for d in "abc"}
     for d in "abc":
         e.put(f"{d}/x.bin", v)
     e.put("solo.bin", blob(13))
-    before = sorted(e.tree().values())
-    g = e.scan()
-    e.quarantine(g)
-    after = sorted([hashlib.sha256(p.read_bytes()).hexdigest() for p in e.root.rglob("*") if p.is_file()]
-                   + [hashlib.sha256(p.read_bytes()).hexdigest() for p in e.q_files()])
     outside = e.put("outside.bin", blob(14), e.base)
+    outside_hash = hashlib.sha256(outside.read_bytes()).hexdigest()
+    h = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    before = e.tree()
+    g = e.scan()
+    keeper = e.rel(g[0]["keeper"])
+    moved = paths - {keeper}
+    e.quarantine(g)
+    mid = e.tree()
+    q_hashes = sorted(h(p) for p in e.q_files())
     e.seam("purge", "--into", str(e.q), "--confirm")
-    return {"every_byte_accounted_for": before == after, "purge_emptied_quarantine": not e.q_files(),
-            "purge_left_other_files": outside.exists() and (e.root / "solo.bin").exists()}
+    return {
+        "exactly_non_keepers_left_root": keeper in paths and set(before) - set(mid) == moved,
+        "quarantine_holds_their_bytes": q_hashes == sorted(before[m] for m in moved) and len(moved) == 2,
+        "root_otherwise_unchanged": all(mid[k] == before[k] for k in mid),
+        "purge_emptied_quarantine": not e.q_files(),
+        "purge_left_root_map_identical": e.tree() == mid,
+        "purge_left_outside_identical": outside.exists() and h(outside) == outside_hash,
+    }
 
 
 def keeper_untouched(e: Env):
