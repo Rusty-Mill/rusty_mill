@@ -620,10 +620,13 @@ fn workspace_gc_needs_every_flag_and_an_absolute_workspace() {
         .map(String::from)
         .to_vec()
     };
-    let o = gc_options(full("/srv/lel/p")).expect("parse");
-    assert_eq!(o.workspace, std::path::Path::new("/srv/lel/p"));
+    // Absolute on every platform: `/srv/..` has no drive on Windows.
+    let abs = std::env::temp_dir().join("lel").join("p");
+    let abs = abs.to_str().expect("utf-8 temp dir");
+    let o = gc_options(full(abs)).expect("parse");
+    assert_eq!(o.workspace, std::path::Path::new(abs));
     assert!(gc_options(full("rel/p")).is_err());
-    let mut short = full("/srv/lel/p");
+    let mut short = full(abs);
     short.truncate(8);
     assert!(gc_options(short).is_err());
     assert!(gc_options(["run".to_owned()]).is_err());
