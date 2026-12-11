@@ -17,7 +17,14 @@ import tempfile
 import zlib
 from pathlib import Path
 
-SEAM = Path.cwd() / "seam" / "run"
+def _seam() -> Path:
+    """`seam/run`; on Windows also `run.exe`, `run.cmd` or `run.bat` (it cannot exec a script by shebang)."""
+    base = Path.cwd() / "seam" / "run"
+    names = [base] + ([base.with_suffix(x) for x in (".exe", ".cmd", ".bat")] if os.name == "nt" else [])
+    return next((n for n in names if n.exists()), base)
+
+
+SEAM = _seam()
 
 
 def blob(seed: int, n: int = 4096) -> bytes:
