@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orch_bbp::workspace::{SessionPaths, Workspace};
 
@@ -266,21 +266,18 @@ pub fn seed_cache(ws: &Workspace, sp: &SessionPaths) -> Result<Seed, String> {
 pub fn refresh_target(ws: &Workspace, commit: &str, argv: &[String]) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("no build command")?;
     let view = ensure_view(ws, commit)?;
-    let next = ws.dir().join("base/target.next");
-    let _ = fs::remove_dir_all(&next);
-    fs::create_dir_all(&next).map_err(|e| format!("{}: {e}", next.display()))?;
-    let mut cmd = StdCommand::new(program);
-    cmd.args(args)
-        .current_dir(&view)
-        .env("CARGO_TARGET_DIR", &next);
-    let out = output_within(cmd, BUILD_WAIT).map_err(|e| format!("{program}: {e}"))?;
-    if !out.status.success() {
+    // Its own staging dir per call: concurrent refreshes never share output.
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let next = ws
+        .dir()
+        .join(format!("base/target.next.{}.{stamp}", std::process::id()));
+    let built = build_into(&next, &view, program, args);
+    if built.is_err() {
         let _ = fs::remove_dir_all(&next);
-        return Err(format!(
-            "{program}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
     }
+    built?;
     let _held = lock(ws)?;
     let (live, old) = (ws.base_target(), ws.dir().join("base/target.old"));
     let _ = fs::remove_dir_all(&old);
@@ -290,6 +287,23 @@ pub fn refresh_target(ws: &Workspace, commit: &str, argv: &[String]) -> Result<(
     fs::rename(&next, &live).map_err(|e| format!("{}: {e}", live.display()))?;
     let _ = fs::remove_dir_all(&old);
     Ok(())
+}
+
+/// Run the trusted build in `view` with `CARGO_TARGET_DIR=next`.
+fn build_into(next: &Path, view: &Path, program: &str, args: &[String]) -> Result<(), String> {
+    fs::create_dir_all(next).map_err(|e| format!("{}: {e}", next.display()))?;
+    let mut cmd = StdCommand::new(program);
+    cmd.args(args)
+        .current_dir(view)
+        .env("CARGO_TARGET_DIR", next);
+    let out = output_within(cmd, BUILD_WAIT).map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{program}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
 }
 
 /// How long a trusted base build may take.
@@ -529,6 +543,53 @@ mod tests {
 
     fn sh_argv(script: &str) -> Vec<String> {
         ["sh", "-c", script].map(String::from).to_vec()
+    }
+
+    fn staging(ws: &Workspace) -> usize {
+        fs::read_dir(ws.dir().join("base"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("target.next"))
+            .count()
+    }
+
+    #[test]
+    fn a_build_that_cannot_run_leaves_no_staging_dir() {
+        let root = tmp("norun");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let argv = vec!["/nonexistent/builder".to_owned()];
+        assert!(refresh_target(&ws, &head, &argv).is_err());
+        assert_eq!(staging(&ws), 0);
+        fs::remove_dir_all(&root).unwrap_or_else(|_| {
+            let _ = make_writable(&root);
+            fs::remove_dir_all(&root).unwrap();
+        });
+    }
+
+    #[test]
+    fn concurrent_refreshes_each_publish_a_whole_cache() {
+        let root = tmp("concurrent");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let run = |n: u8| {
+            let (ws, head) = (ws.clone(), head.clone());
+            thread::spawn(move || {
+                let script = format!("sleep 0.2; echo {n} > \"$CARGO_TARGET_DIR/v\"; echo {n} > \"$CARGO_TARGET_DIR/w\"");
+                refresh_target(&ws, &head, &sh_argv(&script)).unwrap();
+            })
+        };
+        let (a, b) = (run(1), run(2));
+        a.join().unwrap();
+        b.join().unwrap();
+        let read = |n: &str| fs::read_to_string(ws.base_target().join(n)).unwrap();
+        assert_eq!(read("v"), read("w"));
+        assert_eq!(staging(&ws), 0);
+        assert!(!ws.dir().join("base/target.old").exists());
+        let _ = make_writable(&root);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
