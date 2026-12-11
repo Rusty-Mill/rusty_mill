@@ -604,7 +604,7 @@ fn tool_turn(sink: Box<dyn Write + Send>) -> Result<Turn, TurnError> {
         "session/prompt" => {
             send(&update(json!({
                 "sessionUpdate": "tool_call", "toolCallId": "t1",
-                "title": "mcp__gw__read\u{1b}[31m", "kind": "other", "status": "pending"
+                "title": "mcp__gw__read", "kind": "other", "status": "pending"
             })));
             send(&update(
                 json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
@@ -631,7 +631,85 @@ fn tool_calls_are_captured_as_clean_json_lines() {
     let v = Value::parse(lines[0]).expect("json");
     assert_eq!(v.get("id").and_then(Value::as_str), Some("t1"));
     assert_eq!(v.get("kind").and_then(Value::as_str), Some("other"));
-    assert!(!got.contains('\u{1b}'), "control bytes are escaped");
+}
+
+#[test]
+fn only_identifier_shaped_values_persist() {
+    let mut seen = Vec::new();
+    for (title, kind, id) in [
+        ("mcp__gw__read", "read", "t-1"),
+        ("Read /home/u/.ssh/id_rsa", "weird", "x y"),
+        ("mcp__gw__read {\"token\":\"sk-1\"}", "execute", "ok"),
+        ("mcp__a__b__c", "other", "t2"),
+        ("mcp____x", "other", "t3"),
+    ] {
+        let sink = Shared::default();
+        let (orch, agent) = UnixStream::pair().expect("pair");
+        let (t, k, i) = (title.to_owned(), kind.to_owned(), id.to_owned());
+        let agent = fake_agent(agent, move |method, _p, send| match method {
+            "initialize" => Some(json!({"protocolVersion": 1, "agentCapabilities": {}})),
+            "session/new" => Some(json!({"sessionId": "s1"})),
+            "session/prompt" => {
+                send(&update(
+                    json!({"sessionUpdate": "tool_call", "toolCallId": i.clone(), "title": t.clone(), "kind": k.clone()}),
+                ));
+                Some(json!({"stopReason": "end_turn"}))
+            }
+            _ => None,
+        });
+        let mut c = client(&orch).with_tools(Box::new(sink.clone()));
+        c.turn(Path::new("/w"), "go").expect("turn");
+        drop(c);
+        orch.shutdown(std::net::Shutdown::Both).expect("shutdown");
+        agent.join().expect("agent");
+        seen.push(String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8"));
+    }
+    let v = |s: &str| Value::parse(s.trim()).expect("json");
+    assert_eq!(
+        v(&seen[0]),
+        json!({"id": "t-1", "title": "mcp__gw__read", "kind": "read"})
+    );
+    assert_eq!(
+        v(&seen[1]),
+        json!({"id": null, "title": null, "kind": "unrecognized"})
+    );
+    assert_eq!(v(&seen[2])["title"], Value::Null);
+    assert_eq!(v(&seen[3])["title"], Value::Null);
+    assert_eq!(v(&seen[4])["title"], Value::Null);
+    assert!(!seen.iter().any(|s| s.contains("ssh") || s.contains("sk-1")));
+}
+
+#[test]
+fn the_sink_stops_at_the_record_cap() {
+    let sink = Shared::default();
+    let (orch, agent) = UnixStream::pair().expect("pair");
+    let agent = fake_agent(agent, |method, _p, send| match method {
+        "initialize" => Some(json!({"protocolVersion": 1, "agentCapabilities": {}})),
+        "session/new" => Some(json!({"sessionId": "s1"})),
+        "session/prompt" => {
+            for n in 0..4200 {
+                send(&update(
+                    json!({"sessionUpdate": "tool_call", "toolCallId": format!("t{n}")}),
+                ));
+            }
+            Some(json!({"stopReason": "end_turn"}))
+        }
+        _ => None,
+    });
+    let mut c = client(&orch).with_tools(Box::new(sink.clone()));
+    c.turn(Path::new("/w"), "go").expect("turn");
+    drop(c);
+    orch.shutdown(std::net::Shutdown::Both).expect("shutdown");
+    agent.join().expect("agent");
+    assert_eq!(
+        sink.0
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count(),
+        4096
+    );
 }
 
 #[test]

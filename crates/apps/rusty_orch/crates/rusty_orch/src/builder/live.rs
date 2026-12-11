@@ -487,14 +487,19 @@ impl<'a> Live<'a> {
         let reader = ours.try_clone().map_err(|e| format!("acp: {e}"))?;
         let writer = ours.try_clone().map_err(|e| format!("acp: {e}"))?;
         let log = File::create(self.acp_log()).map_err(|e| format!("acp.log: {e}"))?;
-        let tools_path = self.paths.run.join("acp-tools.jsonl");
+        // Capture only when the witness is on (`--call-log`).
+        let tools_path = self
+            .o
+            .call_log
+            .is_some()
+            .then(|| self.paths.run.join("acp-tools.jsonl"));
         let cwd = self.paths.worktree.clone();
         let intent = cwd.join(super::INTENT).is_file();
         let text = builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);
-            if let Ok(tools) = File::create(tools_path) {
+            if let Some(tools) = tools_path.and_then(|p| open_tools(&p)) {
                 client = client.with_tools(Box::new(tools));
             }
             let _ = tx.send(client.turn(&cwd, &text));
@@ -1036,6 +1041,26 @@ pub fn session_tmp(run: &Path) -> Result<SessionDir, String> {
     session_dir(run.join("tmp"))
 }
 
+/// The ACP tool-call sidecar: new, 0600, never through a symlink. An
+/// existing file or any error means no capture, never a failed turn.
+fn open_tools(path: &Path) -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rusty_libc::fd::O_NOFOLLOW | rusty_libc::fd::O_CLOEXEC)
+        .open(path);
+    match opened {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!("rusty_orch builder: no acp-tools.jsonl: {e}");
+            None
+        }
+    }
+}
+
 /// Creates `dir`, private and new, and guards it.
 fn session_dir(dir: PathBuf) -> Result<SessionDir, String> {
     use std::os::unix::fs::DirBuilderExt;
@@ -1411,6 +1436,32 @@ fn bbp(bin: &Path, args: &[&str], dir: &Path, path: &Path) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sidecar is new and 0600; an existing file or a symlink gives no
+    /// capture and leaves the target alone.
+    #[test]
+    fn the_tools_sidecar_is_new_private_and_never_followed() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("orch-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let fresh = root.join("fresh.jsonl");
+        assert!(open_tools(&fresh).is_some());
+        let mode = std::fs::metadata(&fresh)
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(open_tools(&fresh).is_none(), "existing file refused");
+        let target = root.join("target");
+        std::fs::write(&target, "keep").expect("target");
+        let link = root.join("link.jsonl");
+        symlink(&target, &link).expect("symlink");
+        assert!(open_tools(&link).is_none(), "symlink refused");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// The record says how the session ended and names a stored candidate,
     /// within the mux's 256-byte, no-control-character limit.
