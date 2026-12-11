@@ -388,9 +388,16 @@ impl Reader {
     }
 
     /// Every entry of the state dir with its bytes.
+    /// Every state file with its bytes, except the segment stores'
+    /// recovery hints, which closing a table may write (housekeeping, not a
+    /// record: #1354 plan §3.3).
     fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(&self.o.state)
             .expect("list")
+            .filter(|e| {
+                let name = e.as_ref().expect("entry").file_name();
+                !name.to_string_lossy().contains(".hint-")
+            })
             .map(|e| {
                 let e = e.expect("entry");
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -507,8 +514,8 @@ fn a_partial_or_corrupt_store_fails_closed() {
         let names: Vec<String> = r.snapshot().into_keys().collect();
         let blob = names
             .into_iter()
-            .find(|n| n.starts_with("builder-sessions.mmap.") && !n.ends_with(".inserts"))
-            .expect("records companion");
+            .find(|n| n.starts_with("builder-sessions.mmap.seg-"))
+            .expect("segment file");
         r.state_file(&blob)
     };
     type Break = fn(&Reader, PathBuf);
@@ -523,11 +530,11 @@ fn a_partial_or_corrupt_store_fails_closed() {
         ("no builder table", |r, _| {
             std::fs::remove_file(r.state_file("builder-sessions.mmap")).expect("rm");
         }),
-        ("no records companion", |_, blob| {
+        ("no segment file", |_, blob| {
             std::fs::remove_file(blob).expect("rm")
         }),
-        ("corrupt companion", |_, blob| {
-            std::fs::write(blob, b"not a blob").expect("write")
+        ("corrupt segment file", |_, blob| {
+            std::fs::write(blob, b"not a segment").expect("write")
         }),
     ];
     for (name, break_it) in cases {
@@ -580,4 +587,47 @@ fn reconcile_takes_the_board_the_store_and_the_mux() {
     assert!(matches!(missing, Err(ArgsError::Usage(_))), "{missing:?}");
     let other = reconcile_options(["run"].map(String::from));
     assert!(matches!(other, Err(ArgsError::Usage(_))), "{other:?}");
+}
+
+#[test]
+fn the_free_floor_defaults_to_40_gib_and_takes_a_number() {
+    assert_eq!(
+        options(argv(&[])).expect("parse").free_floor_bytes,
+        40 << 30
+    );
+    let o = options(argv(&["--free-floor-bytes", "1024"])).expect("parse");
+    assert_eq!(o.free_floor_bytes, 1024);
+    assert!(options(argv(&["--free-floor-bytes", "lots"])).is_err());
+}
+
+#[test]
+fn workspace_gc_needs_every_flag_and_an_absolute_workspace() {
+    let full = |ws: &str| -> Vec<String> {
+        [
+            "gc",
+            "cfg.json",
+            "--workspace",
+            ws,
+            "--dir",
+            "/d",
+            "--task",
+            "t",
+            "--state",
+            "/s",
+            "--cgroup-parent",
+            "/c",
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    // Absolute on every platform: `/srv/..` has no drive on Windows.
+    let abs = std::env::temp_dir().join("lel").join("p");
+    let abs = abs.to_str().expect("utf-8 temp dir");
+    let o = gc_options(full(abs)).expect("parse");
+    assert_eq!(o.workspace, std::path::Path::new(abs));
+    assert!(gc_options(full("rel/p")).is_err());
+    let mut short = full(abs);
+    short.truncate(8);
+    assert!(gc_options(short).is_err());
+    assert!(gc_options(["run".to_owned()]).is_err());
 }

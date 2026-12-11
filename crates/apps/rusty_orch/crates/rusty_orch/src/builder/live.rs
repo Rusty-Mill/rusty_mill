@@ -32,6 +32,8 @@ use rusty_worktree::Repo;
 
 use super::token::{self, Seat as TokenSeat, Signer, TokenFile};
 use super::witness;
+use super::workspace;
+use super::workspace_gc;
 use super::{
     builder_prompt, check_rerun, dep_texts, fence, read_sessions, replace, row, with_store,
     Options, AGENT, PROGRAM, SUBMIT,
@@ -39,6 +41,8 @@ use super::{
 use crate::lens::bbp::{run_id, Child as BbpChild, Session as Seat};
 use crate::lens::run::board;
 use crate::lens::seal;
+use orch_bbp::workspace::gc::{Phase as GcPhase, Reservation};
+use orch_bbp::workspace::{SessionPaths, Workspace};
 
 /// How long one step before the turn (`cgroup-open`, git) may take.
 /// How long the steps before the block opens may take (the launch fence's
@@ -132,7 +136,9 @@ pub fn run(o: &Options) -> Result<String, String> {
     let Outcome { session, notes } =
         seq::run(&mut ports, session, Duration::from_secs(limits.wall_secs))
             .map_err(|e| e.to_string())?;
+    let removable = workspace_removable(ports.torn_down(), &notes);
     ports.witness();
+    ports.finish_workspace(removable);
     Ok(format!("{}\n", row(&session, &notes).to_json_string()))
 }
 
@@ -195,6 +201,10 @@ struct Live<'a> {
     /// The session's temp dir once made, `TMPDIR` in the jail; removed like
     /// `config` (D351).
     tmp: Option<SessionDir>,
+    /// The session's build cache dir, when it has a workspace (#1380 S4).
+    cache: Option<PathBuf>,
+    /// The session's workspace and paths, once reserved (#1380 S5).
+    reserved: Option<(Workspace, SessionPaths)>,
 }
 
 /// The cgroup holder and what orch keeps of it.
@@ -248,6 +258,76 @@ impl<'a> Live<'a> {
             jti: None,
             config: None,
             tmp: None,
+            cache: None,
+            reserved: None,
+        }
+    }
+
+    /// The session's clone and sealed git dir in the layered workspace at
+    /// `dir` (#1380 S2): the base is refreshed from `--repo` first. Returns
+    /// the extra read roots the clone needs: the base objects (its
+    /// alternates) and the toolchain when the host has one.
+    fn clone_from_workspace(&mut self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let ws = Workspace::at(dir).map_err(|e| e.to_string())?;
+        let claim = self.session.claim.0.to_string();
+        let sp = ws
+            .session(&claim, self.session.n)
+            .map_err(|e| e.to_string())?;
+        let res = Reservation {
+            state: GcPhase::Reserved,
+            owner: workspace_gc::current_owner()?,
+            commit: self.base.clone(),
+            view: None,
+            since_ms: now_ms()?,
+        };
+        workspace_gc::reserve(&ws, &sp, &res, self.o.free_floor_bytes)?;
+        self.reserved = Some((ws.clone(), sp.clone()));
+        workspace::ensure_commit(&ws, &self.o.repo, &self.base)?;
+        workspace::clone_session(&ws, &sp, &self.base)?;
+        match workspace::seed_cache(&ws, &sp)? {
+            workspace::Seed::Reflinked => {}
+            workspace::Seed::Cold(why) => {
+                eprintln!("rusty_orch builder: cold build cache: {why}");
+            }
+        }
+        self.cache = Some(sp.cache.clone());
+        self.paths.git_dir = Some(sp.seal);
+        self.paths.worktree = sp.wt;
+        let toolchain = ws.toolchain();
+        Ok([ws.base_objects()]
+            .into_iter()
+            .chain(toolchain.exists().then_some(toolchain))
+            .collect())
+    }
+
+    /// Move the session's reservation on; a failure is a stderr line, since
+    /// stopping the agent matters more (the same rule as the row's save).
+    fn phase(&self, phase: GcPhase) {
+        let Some((ws, sp)) = &self.reserved else {
+            return;
+        };
+        if let Err(e) = workspace_gc::set_phase(ws, sp, phase) {
+            eprintln!("rusty_orch builder: reservation: {e}");
+        }
+    }
+
+    /// The witness and candidate are recorded: the session's dir goes, but
+    /// only when `removable` (see [`workspace_removable`]); otherwise its
+    /// reservation stays for GC to keep or report.
+    fn finish_workspace(&mut self, removable: bool) {
+        if !removable {
+            if self.reserved.is_some() {
+                eprintln!(
+                    "rusty_orch builder: workspace kept: teardown or the final save is unconfirmed"
+                );
+            }
+            return;
+        }
+        let Some((ws, sp)) = self.reserved.take() else {
+            return;
+        };
+        if let Err(e) = workspace_gc::finish(&ws, &sp) {
+            eprintln!("rusty_orch builder: workspace cleanup: {e}");
         }
     }
 
@@ -279,13 +359,18 @@ impl<'a> Live<'a> {
         Ok(token::slot(file.path()))
     }
 
+    /// The holder is gone and the agent's cgroup is confirmed empty.
+    fn torn_down(&self) -> bool {
+        self.holder.is_none() && self.cgroup_empty().unwrap_or(false)
+    }
+
     /// The witness (#1382 slice 5, D401, D402), once the session is over and
     /// saved: the token is revoked first, then the log is read and reported
     /// only if the cgroup is confirmed empty and the holder is gone. A
     /// failure is a stderr line and never changes how the session ended
     /// (D188). Nothing runs without `--call-log` or a token.
     fn witness(&mut self) {
-        let torn_down = self.holder.is_none() && self.cgroup_empty().unwrap_or(false);
+        let torn_down = self.torn_down();
         let to = witness::Target {
             bbp: &self.o.bbp,
             dir: &self.o.dir,
@@ -532,15 +617,21 @@ impl Ports for Live<'_> {
     fn prepare(&mut self, _: &Session) -> Result<(), String> {
         let p = &self.paths;
         std::fs::create_dir_all(&p.run).map_err(|e| format!("{}: {e}", p.run.display()))?;
-        if let Some(parent) = p.worktree.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
         refuse_gitlinks(&git(&self.o.repo, &["ls-tree", "-r", "-z", &self.base])?)?;
-        let repo = Repo::open(&self.o.repo)?;
-        let worktree = repo.add_detached(&p.worktree, &self.base)?;
-        // Read now, before the agent can rewrite `.git` in its worktree.
-        self.paths.git_dir = Some(admin_dir(&repo, &worktree)?);
-        self.paths.worktree = worktree;
+        let mut extra = self.o.read.clone();
+        if let Some(dir) = &self.o.workspace {
+            extra.extend(self.clone_from_workspace(dir)?);
+        } else {
+            if let Some(parent) = p.worktree.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            let repo = Repo::open(&self.o.repo)?;
+            let worktree = repo.add_detached(&p.worktree, &self.base)?;
+            // Read now, before the agent can rewrite `.git` in its worktree.
+            self.paths.git_dir = Some(admin_dir(&repo, &worktree)?);
+            self.paths.worktree = worktree;
+        }
         bbp(
             &self.o.bbp,
             &["cgroup-open", "--task", &self.o.task, "--cgroup"],
@@ -567,7 +658,8 @@ impl Ports for Live<'_> {
             worktree: &self.paths.worktree,
             config: &config,
             tmp: &tmp,
-            extra: &self.o.read,
+            extra: &extra,
+            cache: self.cache.as_deref(),
             // CPU seconds: the wall clock across a few cores' worth of build.
             cpu_secs: self.wall_secs.saturating_mul(4).max(1),
             env: mux::exact_env(|k| std::env::var(k).ok())
@@ -629,7 +721,9 @@ impl Ports for Live<'_> {
         self.open_own().map_err(|e| match e {
             MuxError::Lost(e) => Refused::Lost(e),
             other => Refused::Failed(other.to_string()),
-        })
+        })?;
+        self.phase(GcPhase::Running);
+        Ok(())
     }
 
     fn turn(&mut self, deadline_ms: u64) -> Ran {
@@ -713,8 +807,16 @@ impl Ports for Live<'_> {
     }
 
     fn submit(&mut self) -> Result<Option<ArtId>, String> {
+        self.phase(GcPhase::Finalizing);
         self.post()
     }
+}
+
+/// A session's workspace may go only when its agent is confirmed gone and its
+/// terminal row was saved: otherwise it holds in-use files, or the only
+/// record that the diff was taken (design §6.1).
+fn workspace_removable(torn_down: bool, notes: &[String]) -> bool {
+    torn_down && !notes.iter().any(|n| n.starts_with("save:"))
 }
 
 /// The archive record's label and why for a session that ended `end`
@@ -768,6 +870,9 @@ pub struct JailInputs<'a> {
     /// The session's own temp dir, from [`session_tmp`] (D351).
     pub tmp: &'a Path,
     pub extra: &'a [PathBuf],
+    /// The session's cache dir, a write root holding its reflink-seeded
+    /// `target/` as `CARGO_TARGET_DIR` (#1380 S4); `None` without a workspace.
+    pub cache: Option<&'a Path>,
     pub cpu_secs: u64,
     pub env: BTreeMap<String, String>,
     /// The token slot (#1382, D232).
@@ -800,6 +905,14 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
     let config = i.config.display().to_string();
     let tmp = i.tmp.display().to_string();
     let mut env = i.env.clone();
+    let mut write = vec![worktree.clone(), config.clone(), tmp.clone()];
+    if let Some(cache) = i.cache {
+        write.push(cache.display().to_string());
+        env.insert(
+            TARGET_VAR.to_owned(),
+            cache.join("target").display().to_string(),
+        );
+    }
     env.insert(CONFIG_VAR.to_owned(), config.clone());
     env.insert(TMP_VAR.to_owned(), tmp.clone());
     env.insert(ZSH_TMP_VAR.to_owned(), format!("{tmp}/zsh"));
@@ -813,7 +926,7 @@ pub fn jail_file(i: &JailInputs<'_>) -> JailFile {
         status: i.status.display().to_string(),
         cwd: worktree.clone(),
         read,
-        write: vec![worktree, config, tmp],
+        write,
         limits: FileLimits {
             cpu_secs: i.cpu_secs,
             memory_bytes: ADDRESS_SPACE,
@@ -840,6 +953,8 @@ const TMP_VAR: &str = "TMPDIR";
 /// default. With no `/tmp` the heredoc fails after its `> file` made the
 /// file, which is left empty (the 2026-12-07 `toy-1412f` run).
 const ZSH_TMP_VAR: &str = "TMPPREFIX";
+/// Where cargo puts a build: the session's own cache dir (#1380 S4).
+const TARGET_VAR: &str = "CARGO_TARGET_DIR";
 /// Where the CLI sends its model requests.
 const BASE_URL_VAR: &str = "ANTHROPIC_BASE_URL";
 /// The model the CLI asks for. Without a login it has no account default,
@@ -1047,7 +1162,7 @@ pub(super) fn now_ms() -> Result<u64, String> {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = StdCommand::new("git");
     cmd.arg("-C").arg(dir).args(args);
     git_out(cmd, args)
@@ -1253,7 +1368,7 @@ fn admin_dir(repo: &Repo, worktree: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn git_out(cmd: StdCommand, args: &[&str]) -> Result<String, String> {
+pub(super) fn git_out(cmd: StdCommand, args: &[&str]) -> Result<String, String> {
     let out = output_within(cmd, STEP_WAIT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if !out.status.success() {
         return Err(format!(
@@ -1484,6 +1599,153 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A repo with one commit and a workspace over it; returns the repo's
+    /// root dir, the workspace, and the base commit.
+    fn workspace_over_repo(tag: &str) -> (PathBuf, Workspace, String) {
+        let root = std::env::temp_dir().join(format!("orch-s2-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        sh(
+            &root,
+            "git init -q repo && cd repo && echo a > a && echo gone > gone && git add . && \
+             git -c user.name=t -c user.email=t@t commit -qm a",
+        );
+        let base = rev_parse(&root.join("repo"), "HEAD").expect("base");
+        let ws = Workspace::at(&root.join("lel/p")).expect("workspace");
+        workspace::ensure_commit(&ws, &root.join("repo"), &base).expect("base mirror");
+        (root, ws, base)
+    }
+
+    #[test]
+    fn a_session_clone_borrows_the_base_and_the_agent_can_commit_in_it() {
+        let (root, ws, base) = workspace_over_repo("clone");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        let alt = std::fs::read_to_string(sp.wt.join(".git/objects/info/alternates")).expect("alt");
+        assert_eq!(
+            alt.trim(),
+            ws.base_objects().join("objects").display().to_string()
+        );
+        assert_eq!(std::fs::read_to_string(sp.wt.join("a")).expect("a"), "a\n");
+        sh(
+            &sp.wt,
+            "echo b > b && git add b && git -c user.name=a -c user.email=a@a commit -qm b",
+        );
+        // Nothing the agent made reached the base.
+        let base_dir = ws.base_objects();
+        let in_base = git(&base_dir, &["rev-list", "--all", "--count"]).expect("count");
+        assert_eq!(in_base.trim(), "1");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_diff_comes_from_the_sealed_dir_whatever_the_agent_commits() {
+        let (root, ws, base) = workspace_over_repo("seal");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        sh(
+            &sp.wt,
+            "echo new > n && rm gone && git add -A && \
+             git -c user.name=a -c user.email=a@a commit -qm c && echo more >> a",
+        );
+        let diff = candidate_diff(&sp.seal, &sp.wt, &base).expect("diff");
+        for want in ["+new", "-gone", "+more"] {
+            assert!(diff.contains(want), "{want}: {diff}");
+        }
+        assert!(!sp.wt.join(".git").starts_with(&sp.seal));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_tracked_file_that_gitignore_matches_is_not_reported_deleted() {
+        let root = std::env::temp_dir().join(format!("orch-s2-ign-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        sh(
+            &root,
+            "git init -q repo && cd repo && echo 'target/' > .gitignore && mkdir target && \
+             echo kept > target/t && echo a > a && git add .gitignore a && git add -f target/t && \
+             git -c user.name=t -c user.email=t@t commit -qm a",
+        );
+        let base = rev_parse(&root.join("repo"), "HEAD").expect("base");
+        let ws = Workspace::at(&root.join("lel/p")).expect("workspace");
+        workspace::ensure_commit(&ws, &root.join("repo"), &base).expect("base mirror");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        assert_eq!(candidate_diff(&sp.seal, &sp.wt, &base).expect("diff"), "");
+        sh(&sp.wt, "echo more >> a");
+        let diff = candidate_diff(&sp.seal, &sp.wt, &base).expect("diff");
+        assert!(
+            diff.contains("+more") && !diff.contains("target/t"),
+            "{diff}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn two_sessions_on_one_base_keep_separate_diffs() {
+        let (root, ws, base) = workspace_over_repo("two");
+        let (one, two) = (
+            ws.session("7", 1).expect("one"),
+            ws.session("8", 1).expect("two"),
+        );
+        for sp in [&one, &two] {
+            workspace::clone_session(&ws, sp, &base).expect("clone");
+        }
+        sh(&one.wt, "echo one > x");
+        sh(&two.wt, "echo two > y");
+        let (d1, d2) = (
+            candidate_diff(&one.seal, &one.wt, &base).expect("d1"),
+            candidate_diff(&two.seal, &two.wt, &base).expect("d2"),
+        );
+        assert!(d1.contains("+one") && !d1.contains("+two"), "{d1}");
+        assert!(d2.contains("+two") && !d2.contains("+one"), "{d2}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_session_path_that_exists_is_not_cloned_over() {
+        let (root, ws, base) = workspace_over_repo("twice");
+        let sp = ws.session("7", 1).expect("paths");
+        workspace::clone_session(&ws, &sp, &base).expect("clone");
+        assert!(workspace::clone_session(&ws, &sp, &base).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_workspace_is_kept_unless_teardown_and_the_save_are_confirmed() {
+        let none: Vec<String> = Vec::new();
+        assert!(workspace_removable(true, &none));
+        assert!(!workspace_removable(false, &none), "agent may still run");
+        let failed = vec!["term: refused".to_owned(), "save: disk full".to_owned()];
+        assert!(!workspace_removable(true, &failed), "the row may be open");
+        assert!(workspace_removable(true, &["term: refused".to_owned()]));
+    }
+
+    #[test]
+    fn a_session_cache_is_a_write_root_and_the_cargo_target() {
+        let env: BTreeMap<String, String> = BTreeMap::new();
+        let file = jail_file(&JailInputs {
+            cgroup: Path::new("/sys/fs/cgroup/lel-store-ab/builder-7-1-10"),
+            status: Path::new("/s/builders/7/1/status"),
+            worktree: Path::new("/w/sessions/7/1/wt"),
+            config: Path::new("/s/builders/7/1/claude"),
+            tmp: Path::new("/s/builders/7/1/tmp"),
+            extra: &[],
+            cache: Some(Path::new("/w/sessions/7/1/cache")),
+            cpu_secs: 10,
+            env,
+            token: token::slot(Path::new("/s/tokens/7-1.jwt")),
+            gateway: "127.0.0.1:18412".parse().expect("addr"),
+            model: "opus".to_owned(),
+        });
+        assert!(file.write.contains(&"/w/sessions/7/1/cache".to_owned()));
+        assert_eq!(
+            file.env.get("CARGO_TARGET_DIR").map(String::as_str),
+            Some("/w/sessions/7/1/cache/target")
+        );
+    }
+
     #[test]
     fn the_jail_file_holds_the_v0_contract() {
         let extra = [PathBuf::from("/opt/node")];
@@ -1496,6 +1758,7 @@ mod tests {
             config: Path::new("/s/builders/7/1/claude"),
             tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &extra,
+            cache: None,
             cpu_secs: 10_800,
             env,
             token: token.clone(),
@@ -1572,6 +1835,7 @@ mod tests {
             config: Path::new("/s/builders/7/1/claude"),
             tmp: Path::new("/s/builders/7/1/tmp"),
             extra: &[],
+            cache: None,
             cpu_secs: 60,
             env: BTreeMap::new(),
             token: token.clone(),

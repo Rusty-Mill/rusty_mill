@@ -59,7 +59,7 @@ pub(crate) struct Scene<'a> {
     pub over: &'a [(Pixmap, (usize, usize))],
     pub floats: &'a [FloatLayer<'a>],
     pub top: &'a [(Pixmap, (usize, usize))],
-    /// A client-local page (the LEL tab) at window px, under `top` and the
+    /// A client-local page (a hosted tab) at window px, under `top` and the
     /// popover, so a popover opens over it.
     pub page: Option<(&'a Pixmap, (usize, usize))>,
     pub pop: Option<(&'a Pixmap, (usize, usize))>,

@@ -240,11 +240,13 @@ before=$(sessions) || die "rusty_orch builder sessions failed on the empty store
 
 # ---- 6. The paid part: two concurrent builders (D197 item 4), detached so a closed terminal can't stop them
 echo "=== 6. two builders, ${WALL}s wall each, from $(date -u +%FT%TZ)"
+# #1380: TOY_WORKSPACE=/srv/lel/<project> gives both builders an alternates clone of one shared base.
+WSARGS=(); [ -z "${TOY_WORKSPACE:-}" ] || WSARGS=(--workspace "$TOY_WORKSPACE")
 launch() {
   setsid "$BIN/rusty_orch" builder run "$CFG" --bbp "$BIN/bbp" --dir "$D" --task "$TASK" --claim "$CLAIM" \
     --state "$STATE" --repo "$T/repo" --base "$BASE" --cgroup-parent "$CG/$SCOPE" --slots "$SLOTS" \
     --mux-ctl "$BIN/rusty-mux-ctl" --mux-socket "$SOCK" --jail "$BIN/lel-jail" "${READ[@]}" \
-    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$POLICY" \
+    --gateway "$GATEWAY" --token-key "$KEY" --token-kid "$KID" --lens-policy "$POLICY" "${WSARGS[@]}" \
     >"$OUT/row-$1.json" 2>"$OUT/builder-$1.err" </dev/null &
   echo $!
 }

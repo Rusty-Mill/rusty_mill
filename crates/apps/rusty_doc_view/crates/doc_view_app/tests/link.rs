@@ -1,7 +1,7 @@
 use doc_view_app::{parse_link, ArtifactId, DocRef, LinkError};
 
 const SHORT: &str = "Ef5tMy6SsCxptofHMXDPwA";
-const UUID: &str = "6e9813a0-2c37-4403-9d87-feffb0b2b29d";
+const UUID: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 
 fn short() -> DocRef {
     DocRef::Live(ArtifactId::Short(SHORT.into()))
