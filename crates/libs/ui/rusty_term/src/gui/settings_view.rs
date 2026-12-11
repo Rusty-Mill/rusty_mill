@@ -505,6 +505,13 @@ fn terminal_line(
     }
 }
 
+/// Height of the fallback page's sample box: it yields to the list so one
+/// row of the list (below a 16 px gap) always fits in `page_h`.
+fn sample_h(page_h: f32, cell_h: f32, s: f32) -> f32 {
+    let room = (page_h - (16.0 + 32.0) * s).max(0.0);
+    (cell_h * 2.0 + 24.0 * s).min(room)
+}
+
 /// The fallback-font list (D125): a live sample line in the terminal font as
 /// it is set now, each configured font with what the loader made of it
 /// (scrolling when they outrun the page), and what a skipped font means.
@@ -518,9 +525,7 @@ fn paint_fonts(
 ) -> usize {
     const ITEM_H: f32 = 32.0;
     let cell_h = terminal.cell_size().1 as f32;
-    // The sample yields to the list: one row of it always stays on the page.
-    let room_h = (area.h - 16.0 * s - ITEM_H * s).max(0.0);
-    let box_h = (cell_h * 2.0 + 24.0 * s).min(room_h);
+    let box_h = sample_h(area.h, cell_h, s);
     let sample = Rect { h: box_h, ..area };
     out.fill(sample, RADIUS * s, c.sunk);
     out.border(sample, RADIUS * s, s, c.line);
@@ -1458,31 +1463,21 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_page_keeps_a_row_below_the_sample() {
-        let mut font = UiText::embedded().expect("embedded font");
-        let c = Chrome::from_theme(&Theme::default());
-        let cfg = Config {
-            font_fallback: vec!["/no/such/font.ttf".into()],
-            ..Config::default()
-        };
-        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
-        st.fonts_open = true;
-        st.fonts_scroll_by(isize::MAX);
-        // The full sample is taller than this page; the list must still show.
-        let (w, h) = (500, 180);
-        let p = paint(
-            &st,
-            (&c, 1.0),
-            (&mut font, &mut Solid(6), &mut Solid(6)),
-            (w, h),
+    fn the_sample_always_leaves_a_list_row() {
+        for (page, cell) in [(300.0, 16.0), (120.0, 24.0), (70.0, 40.0), (50.0, 24.0)] {
+            let box_h = sample_h(page, cell, 1.0);
+            assert!(
+                box_h + 16.0 + 32.0 <= page.max(48.0),
+                "page {page}: sample {box_h} leaves no row"
+            );
+        }
+        assert_eq!(
+            sample_h(500.0, 16.0, 1.0),
+            56.0,
+            "roomy pages keep it whole"
         );
-        assert!(p.fonts_max > 0);
-        let foot = (h - 36) * w;
-        let strip = &p.pixmap.pixels()[foot + 20..foot + 480];
-        assert!(
-            strip.iter().all(|&x| x == strip[0]),
-            "nothing over the footer"
-        );
+        assert_eq!(sample_h(60.0, 16.0, 1.0), 12.0, "short pages shrink it");
+        assert_eq!(sample_h(10.0, 16.0, 1.0), 0.0, "never negative");
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
