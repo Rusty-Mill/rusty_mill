@@ -3871,7 +3871,7 @@ impl WindowState<'_> {
         let (mut field, mut restore) = (None, None);
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => restore = s.picker_cancel(),
-            Key::Named(NamedKey::Enter) => s.picker_keep(),
+            Key::Named(NamedKey::Enter) => _ = s.picker_keep(),
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => field = s.picker_move(false),
             Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => field = s.picker_move(true),
             _ => {}
@@ -4163,11 +4163,11 @@ impl WindowState<'_> {
             apply.extend(s.commit_edit());
             match hit {
                 Some(Hit::Category(i)) => {
-                    s.picker_keep();
+                    s.picker_leave();
                     s.set_category(i);
                 }
                 Some(Hit::Search) => {
-                    s.picker_keep();
+                    s.picker_leave();
                     s.start_filter();
                 }
                 Some(Hit::Row(i)) => s.select(i),

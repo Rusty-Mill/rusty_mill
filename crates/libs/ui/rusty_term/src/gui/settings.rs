@@ -410,6 +410,8 @@ pub(crate) enum Restore {
 pub(crate) enum Preview {
     /// A theme that loads.
     Theme(Theme),
+    /// A user theme file that does not load: its name and the reason.
+    Failed(String, String),
     /// `auto`: the dark and light themes it pairs (`None` when one broke).
     Auto(Option<Theme>, Option<Theme>),
 }
@@ -1082,7 +1084,9 @@ impl Settings {
         Some(field)
     }
 
-    /// The picker's entries as `(name, tag)`: every theme, then `auto`.
+    /// The picker's entries as `(name, tag)`: every theme, then `auto`, then
+    /// each user theme file that does not load (tagged `Failed`, kept so its
+    /// reason can be read, never applied; D122).
     pub(crate) fn picker_entries(&self) -> Vec<(String, &'static str)> {
         let dir = self.themes.dir.as_deref();
         let mut out: Vec<(String, &'static str)> = self
@@ -1099,11 +1103,23 @@ impl Settings {
             })
             .collect();
         out.push(("auto".to_string(), "System"));
+        if let Some(p) = &self.picker {
+            out.extend(p.broken.iter().map(|(n, _)| (n.clone(), "Failed")));
+        }
         out
+    }
+
+    /// Whether entry `i` of the picker is a failed theme file.
+    fn picker_failed(&self, i: usize) -> Option<&(String, String)> {
+        let p = self.picker.as_ref()?;
+        p.broken.get(i.checked_sub(self.themes.names.len() + 1)?)
     }
 
     /// What entry `i` previews as; `None` past the end of the list.
     pub(crate) fn picker_preview(&self, i: usize) -> Option<Preview> {
+        if let Some((n, why)) = self.picker_failed(i) {
+            return Some(Preview::Failed(n.clone(), why.clone()));
+        }
         if i == self.themes.names.len() {
             return Some(Preview::Auto(
                 self.resolve_at(self.theme_dark),
@@ -1136,27 +1152,49 @@ impl Settings {
     /// Move the picker's cursor one entry (wrapping) and make it the page's
     /// theme, so the window previews it live.
     pub(crate) fn picker_move(&mut self, forward: bool) -> Option<Field> {
-        let n = self.themes.names.len() + 1;
+        let n = self.picker_entries().len();
         let cursor = wrap(self.picker.as_ref()?.cursor, n, forward);
         self.picker_pick(cursor)
     }
 
     /// Put the picker's cursor on entry `i` and make it the page's theme.
-    /// `None` when no picker is open or `i` is out of range.
+    /// `None` when no picker is open, `i` is out of range, or `i` is a failed
+    /// theme file: the cursor lands on it to show its reason, and the active
+    /// theme stays as it was.
     pub(crate) fn picker_pick(&mut self, i: usize) -> Option<Field> {
-        if i > self.themes.names.len() {
+        if i >= self.picker_entries().len() {
             return None;
         }
+        let failed = self.picker_failed(i).is_some();
         let p = self.picker.as_mut()?;
         p.cursor = i;
+        if failed {
+            return None;
+        }
         p.moved = true;
         self.theme = i;
         self.touch(Field::Theme);
         Some(Field::Theme)
     }
 
-    /// Enter: keep what the cursor is on and close the picker.
-    pub(crate) fn picker_keep(&mut self) {
+    /// Enter: keep what the cursor is on and close the picker. Refused
+    /// (`false`, the picker stays open) on a failed theme file, which cannot
+    /// be kept.
+    pub(crate) fn picker_keep(&mut self) -> bool {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| self.picker_failed(p.cursor).is_some())
+        {
+            return false;
+        }
+        self.picker = None;
+        true
+    }
+
+    /// Close the picker whatever the cursor is on, leaving the active theme
+    /// as the last preview set it (a click elsewhere on the page).
+    pub(crate) fn picker_leave(&mut self) {
         self.picker = None;
     }
 
@@ -2592,13 +2630,75 @@ mod tests {
     }
 
     #[test]
+    fn failed_theme_files_stay_listed_with_their_reason_and_are_never_applied() {
+        let dir = std::env::temp_dir().join(format!("rt-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("alpha.toml"), "[colors]\nforeground = \"oops\"\n").unwrap();
+        std::fs::write(dir.join("beta.toml"), "[colors]\nbackground = \"#12\"\n").unwrap();
+        // A broken override of a built-in theme.
+        std::fs::write(dir.join("nord.toml"), "[colors]\ncolor99 = \"#000000\"\n").unwrap();
+        let cfg = Config {
+            themes_dir: Some(dir.clone()),
+            ..Config::default()
+        };
+        let live = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(live));
+        let entries = s.picker_entries();
+        let failed: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.1 == "Failed")
+            .map(|e| e.0.as_str())
+            .collect();
+        assert_eq!(failed, ["nord", "alpha", "beta"], "each file, in order");
+        assert!(
+            !entries.iter().any(|e| e.0 == "nord" && e.1 != "Failed"),
+            "the broken override replaces the preset entry"
+        );
+        // Each failed entry previews its own reason.
+        let mut reasons = Vec::new();
+        let first_failed = entries.len() - 3;
+        for (i, entry) in entries.iter().enumerate().skip(first_failed) {
+            match s.picker_preview(i) {
+                Some(Preview::Failed(name, why)) => {
+                    assert_eq!(name, entry.0);
+                    assert!(!why.is_empty());
+                    reasons.push(why);
+                }
+                _ => panic!("entry {i} should preview as failed"),
+            }
+        }
+        reasons.sort();
+        reasons.dedup();
+        assert_eq!(reasons.len(), 3, "three different reasons");
+        // Landing on one applies nothing, and Enter is refused there.
+        let before = s.theme_name().to_string();
+        assert_eq!(s.picker_pick(first_failed + 1), None);
+        assert_eq!(s.theme_name(), before);
+        assert!(!s.dirty(), "browsing a failed file changes nothing");
+        assert!(!s.picker_keep(), "a failed theme cannot be kept");
+        assert!(s.picker.is_some());
+        // Esc after a real preview still restores the exact live theme.
+        s.picker_pick(0);
+        s.picker_pick(first_failed);
+        assert_eq!(s.picker_cancel(), Some(Restore::Theme(live)));
+        assert_eq!(s.theme_name(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn picker_pick_refuses_a_bad_index_and_lists_auto_last() {
         let mut s = seeded();
         select_field(&mut s, Field::Theme);
         s.open_picker(Theme::default());
         let entries = s.picker_entries();
         assert_eq!(entries.last().map(|e| e.0.as_str()), Some("auto"));
-        assert_eq!(s.picker_pick(entries.len()), None);
+        assert_eq!(s.picker_pick(entries.len()), None, "past the end");
         assert_eq!(s.picker_pick(entries.len() - 1), Some(Field::Theme));
         assert!(s.auto_theme());
         assert!(matches!(

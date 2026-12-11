@@ -281,6 +281,43 @@ fn blit(
     }
 }
 
+/// `text` broken into lines no wider than `width` at `px`, at spaces where
+/// it can and anywhere when one word is wider than a line.
+fn wrap(font: &UiText, text: &str, px: f32, width: f32) -> Vec<String> {
+    let w = |s: &str| font.width(s, Weight::Regular, px);
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let cur = lines.last_mut().expect("never empty");
+        let joined = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if w(&joined) <= width {
+            *cur = joined;
+            continue;
+        }
+        let mut rest = word.to_string();
+        if !cur.is_empty() {
+            lines.push(String::new());
+        }
+        while w(&rest) > width && rest.chars().count() > 1 {
+            let mut cut = String::new();
+            for ch in rest.chars() {
+                if w(&format!("{cut}{ch}")) > width && !cut.is_empty() {
+                    break;
+                }
+                cut.push(ch);
+            }
+            rest = rest[cut.len()..].to_string();
+            *lines.last_mut().expect("never empty") = cut;
+            lines.push(String::new());
+        }
+        *lines.last_mut().expect("never empty") = rest;
+    }
+    lines
+}
+
 /// A sample terminal in `theme`'s own colours with its 16 swatches (D122),
 /// drawn inside `r`. Text uses the interface font, since the sample shows
 /// colours, not the terminal's glyphs.
@@ -355,15 +392,8 @@ fn paint_picker(
     area: Rect,
 ) {
     const ITEM_H: f32 = 32.0;
-    const NOTICE_H: f32 = 32.0;
     let list_w = (area.w * 0.42).min(260.0 * s);
-    let notice = p.broken.first();
-    let room = area.h
-        - if notice.is_some() {
-            (NOTICE_H + 8.0) * s
-        } else {
-            0.0
-        };
+    let room = area.h;
     let shown = ((room / (ITEM_H * s)).floor() as usize).max(1);
     let entries = st.picker_entries();
     let first = (p.cursor + 1).saturating_sub(shown);
@@ -415,17 +445,27 @@ fn paint_picker(
                 }
             }
         }
+        Some(Preview::Failed(name, why)) => {
+            // Not applied: the active theme stays as it was.
+            let head = Rect {
+                h: CONTROL_H * s,
+                ..pane
+            };
+            widgets::notice(
+                out,
+                head,
+                &format!("{name}.toml is not applied"),
+                (c, s),
+                font,
+            );
+            let px = SMALL_PX * s;
+            let lines = wrap(font, &why, px, pane.w - 8.0 * s);
+            for (k, line) in lines.iter().take(8).enumerate() {
+                let y = head.y + head.h + 20.0 * s + k as f32 * 18.0 * s;
+                out.text(font, line, Weight::Regular, px, pane.x + 4.0 * s, y, c.text);
+            }
+        }
         None => widgets::notice(out, pane, "This theme does not load", (c, s), font),
-    }
-    if let Some((name, why)) = notice {
-        let r = Rect {
-            x: area.x,
-            y: area.y + area.h - NOTICE_H * s,
-            w: area.w,
-            h: NOTICE_H * s,
-        };
-        let words = format!("{name}.toml is not offered: {why}");
-        widgets::notice(out, r, &words, (c, s), font);
     }
 }
 
@@ -1082,6 +1122,20 @@ mod tests {
             p.picker_items.iter().any(|&(_, i)| i == last),
             "the cursor entry is drawn"
         );
+    }
+
+    #[test]
+    fn wrap_keeps_every_line_within_the_width_and_loses_no_text() {
+        let font = UiText::embedded().expect("embedded font");
+        let text =
+            "theme file /a/very/long/path/to/broken-theme.toml: line 3 is not a #RRGGBB colour";
+        let lines = wrap(&font, text, 12.0, 120.0);
+        assert!(lines.len() > 1);
+        for l in &lines {
+            assert!(font.width(l, Weight::Regular, 12.0) <= 120.0 + 0.5, "{l}");
+        }
+        let joined: String = lines.join(" ").split_whitespace().collect();
+        assert_eq!(joined, text.split_whitespace().collect::<String>());
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
