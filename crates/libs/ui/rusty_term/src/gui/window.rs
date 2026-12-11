@@ -3860,15 +3860,54 @@ impl WindowState<'_> {
         }
     }
 
+    /// Keys while the theme picker is open (D122): arrows preview live,
+    /// Enter keeps, Esc goes back to the theme the page opened with.
+    fn picker_key(&mut self, event: &KeyEvent) {
+        use super::settings::Restore;
+        use winit::keyboard::{Key, NamedKey};
+        let Some(Overlay::Settings(s)) = &mut self.overlay else {
+            return;
+        };
+        let (mut field, mut restore) = (None, None);
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => restore = s.picker_cancel(),
+            Key::Named(NamedKey::Enter) => _ = s.picker_keep(),
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowLeft) => field = s.picker_move(false),
+            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowRight) => field = s.picker_move(true),
+            _ => {}
+        }
+        if let Some(field) = field {
+            self.apply_setting(field);
+        }
+        // Esc puts back the exact theme that was on screen, not the list
+        // entry standing in for it.
+        match restore {
+            Some(Restore::Auto) => {
+                self.config.theme_auto = true;
+                let t = self.auto_theme(None);
+                self.apply_theme_live(t);
+            }
+            Some(Restore::Theme(t)) => {
+                self.config.theme_auto = false;
+                self.apply_theme_live(t);
+            }
+            None => {}
+        }
+    }
+
     /// Keys on the settings page. An in-progress number edit owns the
     /// keyboard first (digits, Backspace, Enter commit, Esc cancel); then
     /// Esc peels one layer at a time (edit → filter → page); typing filters
     /// (or, digits on a number row, starts an edit); the rest navigates.
     fn settings_key(&mut self, event: &KeyEvent) {
         use winit::keyboard::{Key, NamedKey};
+        let live = self.theme;
         let Some(Overlay::Settings(s)) = &mut self.overlay else {
             return;
         };
+        if s.picker.is_some() {
+            return self.picker_key(event);
+        }
         let editing = s.editing.is_some();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
@@ -3891,6 +3930,8 @@ impl WindowState<'_> {
                 } else if s.is_setup() {
                     // Enter is setup's primary action: the next step.
                     s.cycle_category(true);
+                } else if s.open_picker(live) {
+                    // The Color theme row opens its picker.
                 } else if !s.begin_edit(None) {
                     // Not an editable number: Enter cycles, mirroring →.
                     self.overlay_change(true);
@@ -4121,13 +4162,20 @@ impl WindowState<'_> {
         if let Some(Overlay::Settings(s)) = &mut self.overlay {
             apply.extend(s.commit_edit());
             match hit {
-                Some(Hit::Category(i)) => s.set_category(i),
-                Some(Hit::Search) => s.start_filter(),
+                Some(Hit::Category(i)) => {
+                    s.picker_leave();
+                    s.set_category(i);
+                }
+                Some(Hit::Search) => {
+                    s.picker_leave();
+                    s.start_filter();
+                }
                 Some(Hit::Row(i)) => s.select(i),
                 Some(Hit::Widget { row, back }) => {
                     s.select(row);
                     apply.extend(s.change(!back));
                 }
+                Some(Hit::PickerItem(i)) => apply.extend(s.picker_pick(i)),
                 Some(Hit::Slider { row, frac }) => {
                     s.select(row);
                     apply.extend(s.pick_opacity(frac));

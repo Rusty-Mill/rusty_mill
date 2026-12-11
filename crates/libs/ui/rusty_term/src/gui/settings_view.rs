@@ -7,9 +7,10 @@
 use super::chrome::Chrome;
 use super::font::{GlyphSource, Style};
 use super::paint::{Pixmap, Rect, mix};
-use super::settings::{Field, Settings, Widget};
+use super::settings::{Field, Picker, Preview, Settings, Widget};
 use super::text::{UiText, Weight};
 use super::widgets::{self, CONTROL_H, Look};
+use crate::core::Theme;
 
 const SIDEBAR_W: f32 = 200.0;
 const SIDEBAR_ITEM_H: f32 = 36.0;
@@ -41,6 +42,8 @@ pub(crate) enum Hit {
         row: usize,
         back: bool,
     },
+    /// An entry of the open theme picker, by list index.
+    PickerItem(usize),
     /// One segment of a card's segmented control.
     Segment {
         row: usize,
@@ -65,6 +68,7 @@ pub(crate) struct Painted {
     resets: Vec<(Rect, usize)>,
     segments: Vec<(Rect, usize, usize)>,
     sliders: Vec<(Rect, usize)>,
+    picker_items: Vec<(Rect, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
 }
@@ -80,6 +84,9 @@ impl Painted {
         }
         if let Some(&(_, row)) = self.resets.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(Hit::Reset(row));
+        }
+        if let Some(&(_, i)) = self.picker_items.iter().find(|(r, _)| r.contains(x, y)) {
+            return Some(Hit::PickerItem(i));
         }
         if let Some(&(track, row)) = self.sliders.iter().find(|(r, _)| r.contains(x, y)) {
             return Some(Hit::Slider {
@@ -111,7 +118,13 @@ pub(crate) fn visible_rows(height: f32, s: f32) -> usize {
 
 /// The key hints under the page and the save state at its right.
 fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
-    if st.editing.is_some() {
+    if st.picker.is_some() {
+        &[
+            ("Up/Down", "preview"),
+            ("Enter", "keep"),
+            ("Esc", "go back"),
+        ]
+    } else if st.editing.is_some() {
         &[("Enter", "apply"), ("Esc", "keep old value")]
     } else if st.is_setup() && st.on_last_step() {
         &[
@@ -268,6 +281,194 @@ fn blit(
     }
 }
 
+/// `text` broken into lines no wider than `width` at `px`, at spaces where
+/// it can and anywhere when one word is wider than a line.
+fn wrap(font: &UiText, text: &str, px: f32, width: f32) -> Vec<String> {
+    let w = |s: &str| font.width(s, Weight::Regular, px);
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let cur = lines.last_mut().expect("never empty");
+        let joined = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if w(&joined) <= width {
+            *cur = joined;
+            continue;
+        }
+        let mut rest = word.to_string();
+        if !cur.is_empty() {
+            lines.push(String::new());
+        }
+        while w(&rest) > width && rest.chars().count() > 1 {
+            let mut cut = String::new();
+            for ch in rest.chars() {
+                if w(&format!("{cut}{ch}")) > width && !cut.is_empty() {
+                    break;
+                }
+                cut.push(ch);
+            }
+            rest = rest[cut.len()..].to_string();
+            *lines.last_mut().expect("never empty") = cut;
+            lines.push(String::new());
+        }
+        *lines.last_mut().expect("never empty") = rest;
+    }
+    lines
+}
+
+/// A sample terminal in `theme`'s own colours with its 16 swatches (D122),
+/// drawn inside `r`. Text uses the interface font, since the sample shows
+/// colours, not the terminal's glyphs.
+fn sample(out: &mut Pixmap, r: Rect, theme: &Theme, (c, s): (&Chrome, f32), font: &mut UiText) {
+    out.fill(r, RADIUS * s, theme.bg);
+    out.border(r, RADIUS * s, s, c.line);
+    let px = LABEL_PX * s;
+    let (x, mut y) = (r.x + 14.0 * s, r.y + 22.0 * s);
+    let p = &theme.palette16;
+    // The swatches sit at the bottom: two rows of eight, or one row of
+    // sixteen when the pane is short. Text lines go only where they fit above.
+    let short = r.h < 150.0 * s;
+    let sw = (SWATCH * 1.6 * s).min((r.w - 28.0 * s - 15.0 * 3.0 * s) / 16.0);
+    let rows = if short { 1.0 } else { 2.0 };
+    let top = r.y + r.h - rows * sw - (rows - 1.0) * 3.0 * s - 10.0 * s;
+    let line = |out: &mut Pixmap, font: &mut UiText, y: f32, parts: &[(&str, u32)]| {
+        let mut pen = x;
+        for (text, color) in parts {
+            pen += out.text(font, text, Weight::Regular, px, pen, y, *color);
+            if text.ends_with(' ') {
+                pen += 0.3 * px; // the measured width leaves out the space
+            }
+        }
+    };
+    let lines: [&[(&str, u32)]; 4] = [
+        &[("$ ", p[2]), ("ls --color", theme.fg)],
+        &[("src  ", p[4]), ("docs  ", p[6]), ("README", theme.fg)],
+        &[("warning: ", p[3]), ("unused import", theme.fg)],
+        &[("error: ", p[1]), ("not found", theme.fg)],
+    ];
+    let step = 20.0 * s;
+    for parts in lines {
+        if y + 4.0 * s > top - 6.0 * s {
+            break; // the next line would run into the swatches
+        }
+        line(out, font, y, parts);
+        y += step;
+    }
+    if y - 12.0 * s + 16.0 * s < top - 4.0 * s {
+        out.fill(
+            Rect {
+                x,
+                y: y - 12.0 * s,
+                w: 9.0 * s,
+                h: 16.0 * s,
+            },
+            0.0,
+            theme.cursor,
+        );
+    }
+    for (k, color) in p.iter().enumerate() {
+        let (col, row) = if short { (k, 0) } else { (k % 8, k / 8) };
+        let sq = Rect {
+            x: x + col as f32 * (sw + 3.0 * s),
+            y: top + row as f32 * (sw + 3.0 * s),
+            w: sw,
+            h: sw,
+        };
+        out.fill(sq, 2.0 * s, *color);
+    }
+}
+
+/// The theme picker (D122): the list at the left, the preview of the entry
+/// under the cursor at the right, and the notice for a theme file that does
+/// not load under the list, in `area`.
+fn paint_picker(
+    out: &mut Pixmap,
+    st: &Settings,
+    p: &Picker,
+    (c, s): (&Chrome, f32),
+    (font, painted): (&mut UiText, &mut Painted),
+    area: Rect,
+) {
+    const ITEM_H: f32 = 32.0;
+    let list_w = (area.w * 0.42).min(260.0 * s);
+    let room = area.h;
+    let shown = ((room / (ITEM_H * s)).floor() as usize).max(1);
+    let entries = st.picker_entries();
+    let first = (p.cursor + 1).saturating_sub(shown);
+    for (i, (name, tag)) in entries.iter().enumerate().skip(first).take(shown) {
+        let r = Rect {
+            x: area.x,
+            y: area.y + (i - first) as f32 * ITEM_H * s,
+            w: list_w,
+            h: (ITEM_H - 2.0) * s,
+        };
+        widgets::list_row(
+            out,
+            r,
+            name,
+            tag,
+            (i == p.orig, i == p.cursor, false),
+            (c, s),
+            font,
+        );
+        painted.picker_items.push((r, i));
+    }
+    let pane = Rect {
+        x: area.x + list_w + 16.0 * s,
+        y: area.y,
+        w: (area.w - list_w - 16.0 * s).max(0.0),
+        // `auto` shows two samples, so it gets room for both.
+        h: (if p.cursor + 1 == entries.len() {
+            340.0
+        } else {
+            220.0
+        } * s)
+            .min(room),
+    };
+    match st.picker_preview(p.cursor) {
+        Some(Preview::Theme(t)) => sample(out, pane, &t, (c, s), font),
+        Some(Preview::Auto(dark, light)) => {
+            let half = Rect {
+                h: (pane.h - 8.0 * s) / 2.0,
+                ..pane
+            };
+            for (k, t) in [dark, light].iter().enumerate() {
+                let r = Rect {
+                    y: half.y + k as f32 * (half.h + 8.0 * s),
+                    ..half
+                };
+                match t {
+                    Some(t) => sample(out, r, t, (c, s), font),
+                    None => widgets::notice(out, r, "This theme does not load", (c, s), font),
+                }
+            }
+        }
+        Some(Preview::Failed(name, why)) => {
+            // Not applied: the active theme stays as it was.
+            let head = Rect {
+                h: CONTROL_H * s,
+                ..pane
+            };
+            widgets::notice(
+                out,
+                head,
+                &format!("{name}.toml is not applied"),
+                (c, s),
+                font,
+            );
+            let px = SMALL_PX * s;
+            let lines = wrap(font, &why, px, pane.w - 8.0 * s);
+            for (k, line) in lines.iter().take(8).enumerate() {
+                let y = head.y + head.h + 20.0 * s + k as f32 * 18.0 * s;
+                out.text(font, line, Weight::Regular, px, pane.x + 4.0 * s, y, c.text);
+            }
+        }
+        None => widgets::notice(out, pane, "This theme does not load", (c, s), font),
+    }
+}
+
 /// Paints `st` into a `w` × `h` px page.
 pub(crate) fn paint(
     st: &Settings,
@@ -293,6 +494,7 @@ pub(crate) fn paint(
         resets: Vec::new(),
         segments: Vec::new(),
         sliders: Vec::new(),
+        picker_items: Vec::new(),
         visible: visible_rows(hf, s),
     };
     let foot_y = hf - FOOT_H * s;
@@ -374,7 +576,9 @@ pub(crate) fn paint(
     let cx = side + margin;
     let cw = (wf - cx - margin).min(CARD_W_MAX * s).max(0.0);
     let widget_w = (WIDGET_W * s).min(cw * 0.5);
-    let title = if filtering {
+    let title = if st.picker.is_some() {
+        "Color theme".to_string()
+    } else if filtering {
         match st.len() {
             0 => "No settings match".to_string(),
             1 => "1 result".to_string(),
@@ -437,8 +641,27 @@ pub(crate) fn paint(
         c.line,
     );
 
-    // Cards.
-    let list = st.rows();
+    // Cards, or the theme picker in their place.
+    if let Some(p) = &st.picker {
+        paint_picker(
+            &mut out,
+            st,
+            p,
+            (c, s),
+            (font, &mut painted),
+            Rect {
+                x: cx,
+                y: (TOP + TITLE_H) * s + 8.0 * s,
+                w: cw,
+                h: foot_y - (TOP + TITLE_H) * s - 16.0 * s,
+            },
+        );
+    }
+    let list = if st.picker.is_some() {
+        Vec::new()
+    } else {
+        st.rows()
+    };
     let scroll = st.scroll.min(list.len().saturating_sub(1));
     let top = (TOP + TITLE_H) * s + 4.0 * s;
     for (vi, row) in list.iter().enumerate().skip(scroll).take(painted.visible) {
@@ -859,6 +1082,60 @@ mod tests {
             Some(Hit::Slider { frac, .. }) => assert!(frac > 0.95),
             other => panic!("expected the slider, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_picker_lists_themes_beside_a_preview_and_hits_entries() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.sel = 0; // Color theme
+        assert!(st.open_picker(Theme::default()));
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert!(p.picker_items.len() >= 3, "several entries fit");
+        assert!(
+            p.rows.is_empty() && p.widgets.is_empty(),
+            "no cards under it"
+        );
+        let &(r, i) = &p.picker_items[1];
+        assert_eq!(p.hit(r.x + 4.0, r.y + r.h / 2.0), Some(Hit::PickerItem(i)));
+        let plain = paint(
+            &settings(),
+            (&c, 1.0),
+            (&mut font, &mut Solid(6)),
+            (900, 600),
+        );
+        assert_ne!(p.pixmap.pixels(), plain.pixmap.pixels());
+    }
+
+    #[test]
+    fn a_cursor_past_the_visible_entries_scrolls_the_list_to_keep_it_shown() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let mut st = settings();
+        st.sel = 0;
+        st.open_picker(Theme::default());
+        let last = st.picker_entries().len() - 1;
+        st.picker_pick(last);
+        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 300));
+        assert!(
+            p.picker_items.iter().any(|&(_, i)| i == last),
+            "the cursor entry is drawn"
+        );
+    }
+
+    #[test]
+    fn wrap_keeps_every_line_within_the_width_and_loses_no_text() {
+        let font = UiText::embedded().expect("embedded font");
+        let text =
+            "theme file /a/very/long/path/to/broken-theme.toml: line 3 is not a #RRGGBB colour";
+        let lines = wrap(&font, text, 12.0, 120.0);
+        assert!(lines.len() > 1);
+        for l in &lines {
+            assert!(font.width(l, Weight::Regular, 12.0) <= 120.0 + 0.5, "{l}");
+        }
+        let joined: String = lines.join(" ").split_whitespace().collect();
+        assert_eq!(joined, text.split_whitespace().collect::<String>());
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {
