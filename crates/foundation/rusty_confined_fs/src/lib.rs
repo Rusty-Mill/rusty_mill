@@ -194,12 +194,18 @@ fn staging_name() -> OsString {
 /// Creates a staging file with `open`, trying up to [`STAGING_TRIES`] fresh
 /// names from `next`. A name that already exists (for example a leftover
 /// from a crash) is skipped and left untouched; any other error is final.
+/// The target's own name, `avoid`, is never used, so the staging file can
+/// not be created at the path being published.
 fn create_staging<T>(
+    avoid: &OsStr,
     mut next: impl FnMut() -> OsString,
     mut open: impl FnMut(&OsStr) -> io::Result<T>,
 ) -> io::Result<(OsString, T)> {
     for _ in 0..STAGING_TRIES {
         let name = next();
+        if name == avoid {
+            continue;
+        }
         match open(&name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             other => return other.map(|made| (name, made)),
@@ -316,7 +322,7 @@ mod fd_walk {
         let dir = open_parent(root, parents)?;
         let target = c_name(last)?;
         let create = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
-        let (tmp_name, mut file) = create_staging(staging_name, |name| {
+        let (tmp_name, mut file) = create_staging(last, staging_name, |name| {
             let fd = openat(dir.as_raw_fd(), &c_name(name)?, create, 0o666)?;
             Ok(File::from(owned(fd)))
         })?;
@@ -433,7 +439,7 @@ mod checked {
 
     fn replace(root: &Path, parents: &[&OsStr], last: &OsStr, bytes: &[u8]) -> io::Result<()> {
         let dir = walk(root, parents, false)?;
-        let (tmp_name, mut file) = create_staging(staging_name, |name| {
+        let (tmp_name, mut file) = create_staging(last, staging_name, |name| {
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -893,6 +899,7 @@ mod tests {
             .into_iter()
             .map(OsString::from);
         let (made, _file) = create_staging(
+            OsStr::new("target"),
             || names.next().expect("a name"),
             |n| {
                 OpenOptions::new()
@@ -910,9 +917,27 @@ mod tests {
     }
 
     #[test]
+    fn create_staging_never_uses_the_target_name() {
+        let mut names = ["target", "other"].into_iter().map(OsString::from);
+        let mut opened = Vec::new();
+        let (made, ()) = create_staging(
+            OsStr::new("target"),
+            || names.next().expect("a name"),
+            |n| {
+                opened.push(n.to_owned());
+                Ok(())
+            },
+        )
+        .expect("second name");
+        assert_eq!(made, OsString::from("other"));
+        assert_eq!(opened, vec![OsString::from("other")]);
+    }
+
+    #[test]
     fn create_staging_gives_up_after_a_bounded_number_of_tries() {
         let mut tries = 0;
         let err = create_staging(
+            OsStr::new("target"),
             || OsString::from("x"),
             |_| -> io::Result<()> {
                 tries += 1;
@@ -928,6 +953,7 @@ mod tests {
     fn create_staging_does_not_retry_other_errors() {
         let mut tries = 0;
         let err = create_staging(
+            OsStr::new("target"),
             || OsString::from("x"),
             |_| -> io::Result<()> {
                 tries += 1;
