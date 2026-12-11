@@ -53,13 +53,16 @@ use orch_lens::taint::Taints;
 use rusty_multimodal_db_engine::dir_lock::{DirLock, DirLockError};
 use rusty_multimodal_db_engine::durability::record_blob::Fnv1a64;
 use rusty_multimodal_db_engine::durability::DurabilityError;
-use rusty_multimodal_db_engine::generic::query::{AllIds, GetById};
+use rusty_multimodal_db_engine::generic::query::{
+    AllIds, ForEachRecord, Insert, Replace, TryGetById,
+};
+use rusty_multimodal_db_engine::generic::record_blob::blob_path;
+use rusty_multimodal_db_engine::generic::segment_store::{HeapOptions, SegmentStore};
 use rusty_multimodal_db_engine::generic::traits::{
     IndexedField, Record, ScannableField, SchemaTag,
 };
-use rusty_multimodal_db_engine::generic::GenericMmapStore;
 
-use assignments::{AssignmentRecord, LegacyAssignmentRecord};
+use assignments::AssignmentRecord;
 use builder_keyed::BuilderKeyedRecord;
 use builder_launches::BuilderLaunchRecord;
 use builder_sessions::BuilderSessionRecord;
@@ -158,6 +161,9 @@ pub enum StoreError {
     /// The directory is the output of a migration or rollback that did
     /// not finish (#1354): it holds a `migrating` marker.
     Migrating(PathBuf),
+    /// The directory, or one of its tables, is still on the map layout
+    /// (#1354 slice 3): run `rusty_orch store migrate` on it.
+    NeedsMigration(PathBuf),
     /// `rusty_orch store migrate` or `rollback` refused to start; the
     /// message says why. Nothing was written.
     MigrationRefused(String),
@@ -181,6 +187,12 @@ impl fmt::Display for StoreError {
                 dir.display()
             ),
             Self::MigrationRefused(why) => write!(f, "{why}"),
+            Self::NeedsMigration(dir) => write!(
+                f,
+                "{} is on the old store layout: stop orch and run \
+                 `rusty_orch store migrate --state <dir> --to <new dir>`",
+                dir.display()
+            ),
         }
     }
 }
@@ -214,29 +226,28 @@ pub fn fingerprint(goal_json: &str) -> u64 {
 /// One data directory, locked for this process, holding goal snapshots and
 /// each goal's assignment record.
 pub struct Store {
-    goals: GenericMmapStore<GoalRecord, ById, Revision>,
-    assignments: GenericMmapStore<AssignmentRecord, ById, Revision>,
-    legacy: Option<GenericMmapStore<LegacyAssignmentRecord, ById, Revision>>,
-    meters: GenericMmapStore<MeterRecord, ById, Revision>,
-    taints: GenericMmapStore<TaintRecord, ById, Revision>,
-    probes: GenericMmapStore<ProbeRecord, ById, Revision>,
-    hunts: GenericMmapStore<HuntRecord, ById, Revision>,
-    lens_states: GenericMmapStore<LensStateRecord, ById, Revision>,
-    builder_sessions: GenericMmapStore<BuilderSessionRecord, ById, Revision>,
-    builder_launches: GenericMmapStore<BuilderLaunchRecord, ById, Revision>,
-    builder_keyed: GenericMmapStore<BuilderKeyedRecord, ById, Revision>,
-    watch: GenericMmapStore<WatchRecord, ById, Revision>,
-    lens_records: GenericMmapStore<LensRecordRecord, ById, Revision>,
-    lessons: GenericMmapStore<LessonRecord, ById, Revision>,
+    goals: Table<GoalRecord>,
+    assignments: Table<AssignmentRecord>,
+    meters: Table<MeterRecord>,
+    taints: Table<TaintRecord>,
+    probes: Table<ProbeRecord>,
+    hunts: Table<HuntRecord>,
+    lens_states: Table<LensStateRecord>,
+    builder_sessions: Table<BuilderSessionRecord>,
+    builder_launches: Table<BuilderLaunchRecord>,
+    builder_keyed: Table<BuilderKeyedRecord>,
+    watch: Table<WatchRecord>,
+    lens_records: Table<LensRecordRecord>,
+    lessons: Table<LessonRecord>,
     /// Opened on the first calibration read or stamp, so an ordinary open
     /// never creates or reads the calibration file (#1397).
-    settlements: Option<GenericMmapStore<SettlementSeenRecord, ById, Revision>>,
+    settlements: Option<Table<SettlementSeenRecord>>,
     /// Opened on the first shadow save, so a run without `--shadow` leaves
     /// no shadow file and never reads one (lel:596:shadow-record).
-    shadows: Option<GenericMmapStore<ShadowRecord, ById, Revision>>,
+    shadows: Option<Table<ShadowRecord>>,
     /// Opened when first read or saved; a store that never asked has no
     /// question file (lel:596:question-record).
-    questions: Option<GenericMmapStore<QuestionRecord, ById, Revision>>,
+    questions: Option<Table<QuestionRecord>>,
     dir: PathBuf,
     _lock: DirLock,
 }
@@ -253,94 +264,36 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let lock = DirLock::acquire(dir, LOCK_FILE)?;
         refuse_migrating(dir)?;
+        refuse_map_layout(dir)?;
         let path = dir.join(GOALS_FILE);
-        let goals = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let goals = open_table(&path)?;
         let path = dir.join(ASSIGNMENTS_FILE);
-        let assignments = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let assignments = open_table(&path)?;
         let path = dir.join(METERS_FILE);
-        let meters = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let meters = open_table(&path)?;
         let path = dir.join(TAINTS_FILE);
-        let taints = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let taints = open_table(&path)?;
         let path = dir.join(PROBES_FILE);
-        let probes = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let probes = open_table(&path)?;
         let path = dir.join(HUNTS_FILE);
-        let hunts = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let hunts = open_table(&path)?;
         let path = dir.join(LENS_STATES_FILE);
-        let lens_states = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let lens_states = open_table(&path)?;
         let path = dir.join(BUILDER_SESSIONS_FILE);
-        let builder_sessions = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let builder_sessions = open_table(&path)?;
         let path = dir.join(BUILDER_LAUNCH_FILE);
-        let builder_launches = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let builder_launches = open_table(&path)?;
         let path = dir.join(BUILDER_KEYED_FILE);
-        let builder_keyed = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let builder_keyed = open_table(&path)?;
         let path = dir.join(WATCH_FILE);
-        let watch = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let watch = open_table(&path)?;
         let path = dir.join(LENS_RECORDS_FILE);
-        let lens_records = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
+        let lens_records = open_table(&path)?;
         let path = dir.join(LESSONS_FILE);
-        let lessons = if path.exists() {
-            GenericMmapStore::open_portable(&path)?
-        } else {
-            GenericMmapStore::create(Vec::new(), &path)?
-        };
-        let path = dir.join(LEGACY_ASSIGNMENTS_FILE);
-        let legacy = if path.exists() {
-            Some(GenericMmapStore::open_portable(&path)?)
-        } else {
-            None
-        };
+        let lessons = open_table(&path)?;
         Ok(Self {
             goals,
             assignments,
-            legacy,
             meters,
             taints,
             probes,
@@ -368,7 +321,7 @@ impl Store {
     /// the domain's own constructors.
     pub fn load(&self, goal: GoalId) -> Result<Option<GoalState>, StoreError> {
         self.goals
-            .get(record::key(goal))
+            .try_get(record::key(goal))?
             .map(GoalRecord::into_state)
             .transpose()
     }
@@ -380,10 +333,15 @@ impl Store {
     /// failed initial insert can synthesize generation one from the durable log.
     /// It therefore does not prove how many calls to [`Store::save`] returned
     /// successfully.
-    pub fn revision(&self, goal: GoalId) -> u64 {
-        self.goals
-            .get(record::key(goal))
-            .map_or(0, |r| r.revision as u64)
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Engine`] when the record cannot be read.
+    pub fn revision(&self, goal: GoalId) -> Result<u64, StoreError> {
+        Ok(self
+            .goals
+            .try_get(record::key(goal))?
+            .map_or(0, |r| r.revision as u64))
     }
 
     /// Save `state`, replacing the previous snapshot of its goal. A successful
@@ -401,7 +359,7 @@ impl Store {
         if plan != board {
             return Err(StoreError::GoalMismatch { plan, board });
         }
-        let revision = self.revision(plan) + 1;
+        let revision = self.revision(plan)? + 1;
         let record = GoalRecord::from_state(state, revision);
         if revision == 1 {
             self.goals
@@ -424,13 +382,13 @@ impl Store {
     /// [`StoreError::Corrupt`] when the record does not rebuild through
     /// [`Factory::restore`].
     pub fn load_factory(&self, goal: GoalId) -> Result<Factory, StoreError> {
-        self.assignment_record(goal)
+        self.assignment_record(goal)?
             .map_or_else(|| Ok(Factory::default()), AssignmentRecord::into_factory)
     }
 
-    /// The v2 record of `goal`, or its v1 record read as unleased.
-    fn assignment_record(&self, goal: GoalId) -> Option<AssignmentRecord> {
-        assignment_record_in(&self.assignments, self.legacy.as_ref(), record::key(goal))
+    /// The assignment record of `goal`, if one was saved.
+    fn assignment_record(&self, goal: GoalId) -> Result<Option<AssignmentRecord>, StoreError> {
+        Ok(self.assignments.try_get(record::key(goal))?)
     }
 
     /// Save `factory` as the assignment record of `goal`. A successful return
@@ -440,11 +398,9 @@ impl Store {
     ///
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_factory(&mut self, goal: GoalId, factory: &Factory) -> Result<(), StoreError> {
-        let first = self.assignments.get(record::key(goal)).is_none();
-        let revision = self
-            .assignment_record(goal)
-            .map_or(0, |r| r.revision as u64)
-            + 1;
+        let existing = self.assignment_record(goal)?;
+        let first = existing.is_none();
+        let revision = existing.map_or(0, |r| r.revision as u64) + 1;
         let record = AssignmentRecord::from_factory(goal, factory, revision);
         if first {
             self.assignments
@@ -469,7 +425,7 @@ impl Store {
     /// experiment or lists a task twice.
     pub fn load_meter(&self, experiment: &str) -> Result<Option<Snapshot>, StoreError> {
         self.meters
-            .get(meters::key(experiment))
+            .try_get(meters::key(experiment))?
             .map(|r| r.into_snapshot(experiment))
             .transpose()
     }
@@ -482,7 +438,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another
     /// experiment's meter; [`StoreError::Engine`] when the write fails.
     pub fn save_meter(&mut self, experiment: &str, snapshot: &Snapshot) -> Result<(), StoreError> {
-        let existing = self.meters.get(meters::key(experiment));
+        let existing = self.meters.try_get(meters::key(experiment))?;
         if let Some(r) = &existing {
             if r.experiment != experiment {
                 return Err(StoreError::Corrupt(format!(
@@ -509,7 +465,7 @@ impl Store {
     /// app or slot.
     pub fn watch_slot(&self, app: &str, slot: &str) -> Result<WatchSlot, StoreError> {
         self.watch
-            .get(watch::key(app, slot))
+            .try_get(watch::key(app, slot))?
             .map_or(Ok(WatchSlot::default()), |r| r.into_slot(app, slot))
     }
 
@@ -526,7 +482,7 @@ impl Store {
         slot: &str,
         row: &WatchSlot,
     ) -> Result<(), StoreError> {
-        let existing = self.watch.get(watch::key(app, slot));
+        let existing = self.watch.try_get(watch::key(app, slot))?;
         if let Some(r) = &existing {
             r.check(app, slot)?;
         }
@@ -550,7 +506,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another probe;
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_probe(&mut self, row: &ProbeRow) -> Result<(), StoreError> {
-        let existing = self.probes.get(probes::key(row));
+        let existing = self.probes.try_get(probes::key(row))?;
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -577,7 +533,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another hunt;
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_hunt(&mut self, row: &HuntRow) -> Result<(), StoreError> {
-        let existing = self.hunts.get(hunts::key(row));
+        let existing = self.hunts.try_get(hunts::key(row))?;
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -604,7 +560,7 @@ impl Store {
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_shadow(&mut self, row: &ShadowRow) -> Result<(), StoreError> {
         let table = self.shadow_table()?;
-        let existing = table.get(shadows::key(row));
+        let existing = table.try_get(shadows::key(row))?;
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -623,18 +579,12 @@ impl Store {
     }
 
     /// The shadow table, opened or created on first use under the store's lock.
-    fn shadow_table(
-        &mut self,
-    ) -> Result<&mut GenericMmapStore<ShadowRecord, ById, Revision>, StoreError> {
+    fn shadow_table(&mut self) -> Result<&mut Table<ShadowRecord>, StoreError> {
         let table = match self.shadows.take() {
             Some(table) => table,
             None => {
                 let path = self.dir.join(SHADOWS_FILE);
-                if path.exists() {
-                    GenericMmapStore::open_portable(&path)?
-                } else {
-                    GenericMmapStore::create(Vec::new(), &path)?
-                }
+                open_table(&path)?
             }
         };
         Ok(self.shadows.insert(table))
@@ -670,7 +620,7 @@ impl Store {
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_question(&mut self, row: &QuestionRow) -> Result<(), StoreError> {
         let table = self.question_table()?;
-        let existing = table.get(questions::key(row));
+        let existing = table.try_get(questions::key(row))?;
         if let Some(r) = &existing {
             if !r.is(row) {
                 return Err(StoreError::Corrupt(
@@ -689,18 +639,12 @@ impl Store {
     }
 
     /// The question table, opened or created on first use under the store's lock.
-    fn question_table(
-        &mut self,
-    ) -> Result<&mut GenericMmapStore<QuestionRecord, ById, Revision>, StoreError> {
+    fn question_table(&mut self) -> Result<&mut Table<QuestionRecord>, StoreError> {
         let table = match self.questions.take() {
             Some(table) => table,
             None => {
                 let path = self.dir.join(QUESTIONS_FILE);
-                if path.exists() {
-                    GenericMmapStore::open_portable(&path)?
-                } else {
-                    GenericMmapStore::create(Vec::new(), &path)?
-                }
+                open_table(&path)?
             }
         };
         Ok(self.questions.insert(table))
@@ -719,7 +663,7 @@ impl Store {
         let table = self.question_table()?;
         let mut rows = Vec::new();
         for id in table.all_ids() {
-            let Some(record) = table.get(id) else {
+            let Some(record) = table.try_get(id)? else {
                 continue;
             };
             let row = record.into_row()?;
@@ -742,7 +686,7 @@ impl Store {
     pub fn hunts(&self, task: Option<&str>) -> Result<Vec<HuntRow>, StoreError> {
         let mut rows = Vec::new();
         for id in self.hunts.all_ids() {
-            let Some(record) = self.hunts.get(id) else {
+            let Some(record) = self.hunts.try_get(id)? else {
                 continue;
             };
             let row = record.into_row()?;
@@ -763,7 +707,7 @@ impl Store {
     pub fn probes(&self, task: Option<&str>) -> Result<Vec<ProbeRow>, StoreError> {
         let mut rows = Vec::new();
         for id in self.probes.all_ids() {
-            let Some(record) = self.probes.get(id) else {
+            let Some(record) = self.probes.try_get(id)? else {
                 continue;
             };
             let row = record.into_row()?;
@@ -793,7 +737,7 @@ impl Store {
     /// board.
     pub fn load_lens_state(&self, board: &str) -> Result<Option<Saved>, StoreError> {
         self.lens_states
-            .get(lens_states::key(board))
+            .try_get(lens_states::key(board))?
             .map(|r| r.into_saved(board))
             .transpose()
     }
@@ -805,7 +749,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another board's
     /// memory; [`StoreError::Engine`] when the write fails.
     pub fn save_lens_state(&mut self, board: &str, saved: &Saved) -> Result<(), StoreError> {
-        let existing = self.lens_states.get(lens_states::key(board));
+        let existing = self.lens_states.try_get(lens_states::key(board))?;
         if let Some(r) = &existing {
             if r.board != board {
                 return Err(StoreError::Corrupt(format!(
@@ -836,7 +780,7 @@ impl Store {
     /// row does not check out.
     pub fn load_builder_sessions(&self, board: &str) -> Result<Vec<Session>, StoreError> {
         self.builder_sessions
-            .get(builder_sessions::key(board))
+            .try_get(builder_sessions::key(board))?
             .map_or(Ok(Vec::new()), |r| r.into_sessions(board))
     }
 
@@ -876,7 +820,9 @@ impl Store {
         sessions: &[Session],
     ) -> Result<(), StoreError> {
         orch_lens::builder::check(sessions).map_err(StoreError::Corrupt)?;
-        let existing = self.builder_sessions.get(builder_sessions::key(board));
+        let existing = self
+            .builder_sessions
+            .try_get(builder_sessions::key(board))?;
         if let Some(r) = &existing {
             if r.board != board {
                 return Err(StoreError::Corrupt(format!(
@@ -906,7 +852,7 @@ impl Store {
     /// does not check out.
     pub fn load_builder_launches(&self, board: &str) -> Result<Vec<Launch>, StoreError> {
         self.builder_launches
-            .get(builder_launches::key(board))
+            .try_get(builder_launches::key(board))?
             .map_or(Ok(Vec::new()), |r| r.into_launches(board))
     }
 
@@ -926,7 +872,9 @@ impl Store {
         launches: &[Launch],
     ) -> Result<(), StoreError> {
         builder_launches::check(launches).map_err(StoreError::Corrupt)?;
-        let existing = self.builder_launches.get(builder_launches::key(board));
+        let existing = self
+            .builder_launches
+            .try_get(builder_launches::key(board))?;
         if let Some(r) = &existing {
             if r.board != board {
                 return Err(StoreError::Corrupt(format!(
@@ -952,13 +900,14 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Corrupt`] when the record names another board.
+    /// [`StoreError::Corrupt`] when the record names another board;
+    /// [`StoreError::Engine`] when it cannot be read.
     pub fn load_builder_keyed(
         &self,
         board: &str,
     ) -> Result<Vec<(rusty_bbp::MsgId, u32)>, StoreError> {
         self.builder_keyed
-            .get(builder_keyed::key(board))
+            .try_get(builder_keyed::key(board))?
             .map_or(Ok(Vec::new()), |r| r.into_keyed(board))
     }
 
@@ -974,7 +923,7 @@ impl Store {
         board: &str,
         keyed: &[(rusty_bbp::MsgId, u32)],
     ) -> Result<(), StoreError> {
-        let existing = self.builder_keyed.get(builder_keyed::key(board));
+        let existing = self.builder_keyed.try_get(builder_keyed::key(board))?;
         if let Some(r) = &existing {
             if r.board != board {
                 return Err(StoreError::Corrupt(format!(
@@ -1004,7 +953,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another job;
     /// [`StoreError::Engine`] when the write fails.
     pub fn save_lens_review(&mut self, board: &str, row: &Review) -> Result<(), StoreError> {
-        let existing = self.lens_records.get(lens_records::key(board, row));
+        let existing = self.lens_records.try_get(lens_records::key(board, row))?;
         if existing.as_ref().is_some_and(|r| !r.is(board, row)) {
             return Err(StoreError::Corrupt(
                 "lens record key holds another job".to_owned(),
@@ -1036,7 +985,7 @@ impl Store {
         claim: u64,
         trigger: Trigger,
     ) -> Result<Option<Written>, StoreError> {
-        let Some(r) = self.lessons.get(lessons::key(board, claim, trigger)) else {
+        let Some(r) = self.lessons.try_get(lessons::key(board, claim, trigger))? else {
             return Ok(None);
         };
         if !r.is(board, claim, trigger) {
@@ -1058,7 +1007,7 @@ impl Store {
     pub fn save_lesson(&mut self, board: &str, row: &Written) -> Result<(), StoreError> {
         let existing = self
             .lessons
-            .get(lessons::key(board, row.claim, row.trigger));
+            .try_get(lessons::key(board, row.claim, row.trigger))?;
         if let Some(r) = &existing {
             if !r.is(board, row.claim, row.trigger) {
                 return Err(StoreError::Corrupt(
@@ -1093,7 +1042,7 @@ impl Store {
     pub fn settlement_seen(&mut self, board: &str, s: &Seen) -> Result<Option<Seen>, StoreError> {
         let Some(r) = self
             .settlement_table()?
-            .get(settlements::key(board, s.claim, s.epoch, s.rev))
+            .try_get(settlements::key(board, s.claim, s.epoch, s.rev))?
         else {
             return Ok(None);
         };
@@ -1116,7 +1065,7 @@ impl Store {
     /// fails.
     pub fn save_settlement_seen(&mut self, board: &str, s: &Seen) -> Result<(), StoreError> {
         let table = self.settlement_table()?;
-        let existing = table.get(settlements::key(board, s.claim, s.epoch, s.rev));
+        let existing = table.try_get(settlements::key(board, s.claim, s.epoch, s.rev))?;
         if let Some(r) = &existing {
             if !r.is(board, s) {
                 return Err(StoreError::Corrupt(
@@ -1151,18 +1100,12 @@ impl Store {
 
     /// The `settlement_seen` table, opened or created on first use under the
     /// store's lock.
-    fn settlement_table(
-        &mut self,
-    ) -> Result<&mut GenericMmapStore<SettlementSeenRecord, ById, Revision>, StoreError> {
+    fn settlement_table(&mut self) -> Result<&mut Table<SettlementSeenRecord>, StoreError> {
         let table = match self.settlements.take() {
             Some(table) => table,
             None => {
                 let path = self.dir.join(SETTLEMENTS_FILE);
-                if path.exists() {
-                    GenericMmapStore::open_portable(&path)?
-                } else {
-                    GenericMmapStore::create(Vec::new(), &path)?
-                }
+                open_table(&path)?
             }
         };
         Ok(self.settlements.insert(table))
@@ -1175,17 +1118,19 @@ impl Store {
     ///
     /// [`StoreError::Corrupt`] when a record does not check out.
     pub fn lens_reviews(&self, board: &str) -> Result<Vec<Review>, StoreError> {
-        let ids = self.lens_records.all_ids();
-        reviews(
-            ids.into_iter().filter_map(|id| self.lens_records.get(id)),
-            board,
-        )
+        let mut records = Vec::new();
+        self.lens_records.for_each_overlaid(&mut |r| {
+            records.push(r);
+            Ok(())
+        })?;
+        reviews(records, board)
     }
 
-    /// [`Store::lens_reviews`] for the store in `dir`, read without changing
-    /// anything: it takes the directory's existing lock, making no file, and
-    /// reads the lens record table's saved records and insert log as
-    /// [`Store::open`] would recover them, writing nothing back.
+    /// [`Store::lens_reviews`] for the store in `dir`, read without writing
+    /// a record: it takes the directory's existing lock, making no lock
+    /// file, and reads the lens record table as [`Store::open`] would
+    /// recover it. The engine's housekeeping may still write the table's
+    /// recovery hint on close (#1354 plan §3.3).
     ///
     /// # Errors
     ///
@@ -1200,8 +1145,8 @@ impl Store {
         reviews(records, board)
     }
 
-    /// [`Store::load_meter`] for the store in `dir`, read without changing
-    /// anything, as [`Store::read_lens_reviews`]. `None` when no meter was
+    /// [`Store::load_meter`] for the store in `dir`, read without writing a
+    /// record, as [`Store::read_lens_reviews`]. `None` when no meter was
     /// saved under `experiment`, or the store has no meter table yet.
     ///
     /// # Errors
@@ -1217,8 +1162,8 @@ impl Store {
             .transpose()
     }
 
-    /// [`Store::load_taints`] for the store in `dir`, read without changing
-    /// anything, as [`Store::read_lens_reviews`]; empty when none was saved.
+    /// [`Store::load_taints`] for the store in `dir`, read without writing a
+    /// record, as [`Store::read_lens_reviews`]; empty when none was saved.
     ///
     /// # Errors
     ///
@@ -1240,7 +1185,7 @@ impl Store {
     /// task or an unknown class.
     pub fn load_taints(&self, task: &str) -> Result<Taints, StoreError> {
         self.taints
-            .get(taints::key(task))
+            .try_get(taints::key(task))?
             .map_or(Ok(Taints::default()), |r| r.into_taints(task))
     }
 
@@ -1252,7 +1197,7 @@ impl Store {
     /// [`StoreError::Corrupt`] when the key already holds another task's
     /// table; [`StoreError::Engine`] when the write fails.
     pub fn save_taints(&mut self, task: &str, taints: &Taints) -> Result<(), StoreError> {
-        let existing = self.taints.get(taints::key(task));
+        let existing = self.taints.try_get(taints::key(task))?;
         if let Some(r) = &existing {
             if r.task != task {
                 return Err(StoreError::Corrupt(format!(
@@ -1296,15 +1241,62 @@ fn merge(mut old: Review, row: &Review) -> Review {
     old
 }
 
-/// The v2 record under `key`, or its v1 record read as unleased: the one
-/// read-through rule, shared by [`Store::load_factory`] and the fold.
-fn assignment_record_in(
-    v2: &GenericMmapStore<AssignmentRecord, ById, Revision>,
-    v1: Option<&GenericMmapStore<LegacyAssignmentRecord, ById, Revision>>,
-    key: i64,
-) -> Option<AssignmentRecord> {
-    v2.get(key)
-        .or_else(|| v1.and_then(|v1| v1.get(key)).map(AssignmentRecord::from))
+/// One orch-store table on the engine's segment layout (#1354 slice 3).
+type Table<R> = SegmentStore<R, ById, Revision>;
+
+/// Bounds every orch-store record type meets.
+pub(crate) trait OrchRecord:
+    IndexedField<ById, Id = i64>
+    + ScannableField<Revision, ScanValue = i64>
+    + SchemaTag
+    + Clone
+    + serde::Serialize
+    + serde::de::DeserializeOwned
+{
+}
+
+impl<R> OrchRecord for R where
+    R: IndexedField<ById, Id = i64>
+        + ScannableField<Revision, ScanValue = i64>
+        + SchemaTag
+        + Clone
+        + serde::Serialize
+        + serde::de::DeserializeOwned
+{
+}
+
+/// Open the table at `path`, or create it when it has no file yet. The
+/// caller holds the directory's lock and has run [`refuse_map_layout`].
+fn open_table<R: OrchRecord>(path: &Path) -> Result<Table<R>, StoreError> {
+    let opened = if path.exists() {
+        Table::open_segments(path, HeapOptions::default())
+    } else {
+        Table::create_segments(path, HeapOptions::default())
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    opened.map_err(|e| layout_error(dir, e))
+}
+
+/// The engine's `NeedsMigration` for a table of `dir` as
+/// [`StoreError::NeedsMigration`] for the directory.
+fn layout_error(dir: &Path, e: DurabilityError) -> StoreError {
+    match e {
+        DurabilityError::NeedsMigration { .. } => StoreError::NeedsMigration(dir.to_path_buf()),
+        e => StoreError::Engine(e),
+    }
+}
+
+/// Refuse `dir` while any table, or the v1 `assignments.mmap`, is still on
+/// the map layout, before anything is opened or created: an old-layout or
+/// mixed directory is migrated with `rusty_orch store migrate`, never
+/// opened or converted in place (paged-records design §11).
+fn refuse_map_layout(dir: &Path) -> Result<(), StoreError> {
+    let old = dir.join(LEGACY_ASSIGNMENTS_FILE).exists()
+        || migrate::table_files().any(|file| blob_path(&dir.join(file)).exists());
+    if old {
+        return Err(StoreError::NeedsMigration(dir.to_path_buf()));
+    }
+    Ok(())
 }
 
 /// Refuse `dir` while it holds a `migrating` marker (#1354). Called with
@@ -1318,18 +1310,12 @@ fn refuse_migrating(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// Every saved record of the table `file` in the store at `dir`, read under
-/// the directory's existing lock and recovered as [`Store::open`] would,
-/// writing nothing; `None` when the table file doesn't exist. A table file
-/// whose header [`Store::open`] would refuse fails here too.
-fn read_table<R>(dir: &Path, file: &str) -> Result<Option<Vec<R>>, StoreError>
-where
-    R: IndexedField<ById, Id = i64>
-        + ScannableField<Revision, ScanValue = i64>
-        + SchemaTag
-        + Clone
-        + serde::Serialize
-        + serde::de::DeserializeOwned,
-{
+/// the directory's existing lock and recovered as [`Store::open`] would;
+/// `None` when the table file doesn't exist. It writes no record: the
+/// engine's own housekeeping (the table's `<file>.lock`, torn-tail recovery,
+/// the active segment's hint on close) is all it changes. A table
+/// [`Store::open`] would refuse fails here too.
+fn read_table<R: OrchRecord>(dir: &Path, file: &str) -> Result<Option<Vec<R>>, StoreError> {
     let _lock = DirLock::acquire_existing(dir, LOCK_FILE).map_err(|e| match e {
         DirLockError::Io(path, e) if e.kind() == std::io::ErrorKind::NotFound => {
             StoreError::Missing(path)
@@ -1337,13 +1323,20 @@ where
         e => e.into(),
     })?;
     refuse_migrating(dir)?;
+    refuse_map_layout(dir)?;
     let path = dir.join(file);
     if !path.is_file() {
         return Ok(None);
     }
-    Ok(Some(
-        GenericMmapStore::<R, ById, Revision>::read_checked_records(&path)?,
-    ))
+    let table = Table::<R>::open_segments(&path, HeapOptions::default())
+        .map_err(|e| layout_error(dir, e))?;
+    let mut records = Vec::new();
+    table.for_each_overlaid(&mut |r| {
+        records.push(r);
+        Ok(())
+    })?;
+    table.close()?;
+    Ok(Some(records))
 }
 
 /// Every blind review job in `records` saved for `board`, sorted by lens,
