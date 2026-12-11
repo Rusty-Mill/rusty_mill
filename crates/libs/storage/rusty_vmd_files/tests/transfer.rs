@@ -1,0 +1,99 @@
+//! Export to plain markdown files and import back, through `copy_documents`.
+
+use rusty_vmd::{copy_documents, DocPath, DocStore, Error, MemStore};
+use rusty_vmd_files::FileStore;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A unique temp directory removed on drop.
+struct Dir(PathBuf);
+impl Dir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vmd_transfer_{}_{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn p(s: &str) -> DocPath {
+    DocPath::parse(s).unwrap()
+}
+
+/// Bodies a text-mangling exporter would change.
+const DOCS: [(&str, &str); 5] = [
+    ("bom.md", "\u{feff}# title\n"),
+    ("crlf.md", "a\r\nb\r\n"),
+    ("empty.md", ""),
+    ("notes/deep/front.md", "---\nkey: value\n---\nno newline"),
+    ("unicode.md", "naïve ☃ 𝄞\0\n"),
+];
+
+#[test]
+fn export_then_import_keeps_every_byte() {
+    let dir = Dir::new();
+    let mut original = MemStore::new();
+    for (path, body) in DOCS {
+        original.write(&p(path), body, None, 1).unwrap();
+    }
+
+    let mut files = FileStore::new(&dir.0).unwrap();
+    copy_documents(&original, &mut files, 2).unwrap();
+    for (path, body) in DOCS {
+        assert_eq!(
+            fs::read(dir.0.join(path)).unwrap(),
+            body.as_bytes(),
+            "{path}"
+        );
+    }
+
+    let mut back = MemStore::new();
+    let done = copy_documents(&files, &mut back, 3).unwrap();
+    assert_eq!(done.copied.len(), DOCS.len());
+    for (path, body) in DOCS {
+        assert_eq!(back.read(&p(path), None).unwrap().body, body, "{path}");
+    }
+}
+
+#[test]
+fn a_file_that_is_not_utf8_fails_the_import_with_nothing_written() {
+    let dir = Dir::new();
+    fs::write(dir.0.join("a.md"), "fine").unwrap();
+    fs::write(dir.0.join("b.md"), [0xff, 0xfe, 0x00]).unwrap();
+    let files = FileStore::new(&dir.0).unwrap();
+    let mut to = MemStore::new();
+
+    let err = copy_documents(&files, &mut to, 1).unwrap_err();
+
+    assert!(
+        matches!(err, Error::Io(ref m) if m.starts_with("b.md:")),
+        "{err}"
+    );
+    assert!(to.list("").unwrap().is_empty());
+}
+
+#[test]
+fn export_never_overwrites_an_edited_file() {
+    let dir = Dir::new();
+    fs::write(dir.0.join("b.md"), "edited by hand").unwrap();
+    let mut from = MemStore::new();
+    from.write(&p("a.md"), "a", None, 1).unwrap();
+    from.write(&p("b.md"), "stored", None, 1).unwrap();
+    let mut files = FileStore::new(&dir.0).unwrap();
+
+    let err = copy_documents(&from, &mut files, 2).unwrap_err();
+
+    assert!(matches!(err, Error::Conflict { .. }), "{err}");
+    assert!(!dir.0.join("a.md").exists());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("b.md")).unwrap(),
+        "edited by hand"
+    );
+}
