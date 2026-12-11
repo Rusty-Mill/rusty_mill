@@ -53,12 +53,14 @@ mod prefix;
 mod render;
 mod ribbon;
 mod settings;
+mod settings_view;
 mod shape;
 pub mod source;
 mod strip;
 mod tab;
 mod taskbar;
 mod text;
+mod widgets;
 mod window;
 
 pub use chrome::Chrome;

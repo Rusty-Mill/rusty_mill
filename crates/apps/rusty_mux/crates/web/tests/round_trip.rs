@@ -466,3 +466,96 @@ fn a_stale_failure_for_no_pending_request_is_ignored() {
     answer(&mut view, Message::Done { req, created: None });
     assert!(matches!(&drain(&mut view)[..], [Message::Input { data, .. }] if data == b"abc"));
 }
+
+fn welcome_for(client: ClientId, token: Option<Uuid>) -> Vec<u8> {
+    let m = Message::Welcome {
+        features: Features::CHECKPOINT_V6.union(Features::TAKEOVER),
+        client,
+        cursor: None,
+        token,
+        version: None,
+        lazy_images: false,
+    };
+    encode(&m).expect("frame")
+}
+
+#[test]
+fn the_hello_asks_for_a_token_and_the_welcome_gives_it_to_the_next_connection() {
+    let (client, token) = (ClientId::from_uuid(Uuid::new_v4()), Uuid::new_v4());
+    let mut first = View::default();
+    first.start([1; 16]).expect("start");
+    assert!(matches!(
+        &drain(&mut first)[..],
+        [Message::Hello { features, takeover: None, .. }] if features.contains(Features::TAKEOVER)
+    ));
+    assert_eq!(first.takeover(), None, "no token before the Welcome");
+    first
+        .push(&welcome_for(client, Some(token)))
+        .expect("welcome");
+    let kept = first.takeover().expect("a token");
+    assert_eq!(kept, (*client.uuid().as_bytes(), *token.as_bytes()));
+
+    let mut second = View::default();
+    second.start_with([1; 16], Some(kept)).expect("start");
+    let sent = drain(&mut second);
+    assert!(matches!(
+        &sent[..],
+        [Message::Hello { takeover: Some(t), .. }] if t.client == client && t.token == token
+    ));
+    assert!(!second.resumed(), "not until the Welcome says so");
+    second
+        .push(&welcome_for(client, Some(Uuid::new_v4())))
+        .expect("welcome");
+    assert!(second.resumed());
+    assert_ne!(
+        second.takeover().map(|t| t.1),
+        Some(*token.as_bytes()),
+        "a fresh token"
+    );
+    assert!(matches!(&drain(&mut second)[..], [Message::Attach { .. }]));
+}
+
+#[test]
+fn a_new_client_after_the_grace_is_not_a_resume_and_asks_the_lease_again() {
+    let mut view = View::default();
+    view.start_with([1; 16], Some(([2; 16], [3; 16])))
+        .expect("start");
+    drain(&mut view);
+    view.push(&welcome_for(ClientId::from_uuid(Uuid::new_v4()), None))
+        .expect("welcome");
+    assert!(!view.resumed());
+    assert_eq!(
+        view.takeover(),
+        None,
+        "no token, nothing to resume next time"
+    );
+    assert_eq!(
+        view.lease(),
+        Lease::None,
+        "the lease is asked for again on typing (D46)"
+    );
+}
+
+#[test]
+fn the_c_abi_resumes() {
+    let (client, token) = (ClientId::from_uuid(Uuid::new_v4()), Uuid::new_v4());
+    let (block, c, t) = ([1u8; 16], *client.uuid().as_bytes(), *token.as_bytes());
+    let w = welcome_for(client, Some(Uuid::new_v4()));
+    unsafe {
+        let view = ffi::mux_new();
+        assert_eq!(
+            ffi::mux_resume(view, block.as_ptr(), c.as_ptr(), t.as_ptr()),
+            0
+        );
+        assert_eq!(ffi::mux_push(view, w.as_ptr(), w.len()), 0);
+        assert_eq!(ffi::mux_resumed(view), 1);
+        let (mut c2, mut t2) = ([0u8; 16], [0u8; 16]);
+        assert_eq!(ffi::mux_takeover(view, c2.as_mut_ptr(), t2.as_mut_ptr()), 0);
+        assert_eq!((c2, t2 == t), (c, false));
+        assert_eq!(
+            ffi::mux_resume(view, std::ptr::null(), c.as_ptr(), t.as_ptr()),
+            -1
+        );
+        ffi::mux_drop(view);
+    }
+}

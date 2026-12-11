@@ -10,7 +10,9 @@
 //! clamping/formatting/persistence logic stays unit-testable without a live
 //! window.
 
-use crate::config::{self, ClipboardPolicy, Config, LaunchMode, ReduceMotion, SettingEdit};
+use crate::config::{
+    self, ClipboardPolicy, Config, FontWeight, LaunchMode, ReduceMotion, SettingEdit,
+};
 use crate::core::{CursorShape, SCROLLBACK_MAX, Theme};
 use crate::shells::DetectedShell;
 
@@ -34,6 +36,11 @@ const DEFAULT_PAD: u32 = 8;
 /// Padding adjuster bounds/step (the config clamps to 0–64).
 const PAD_MAX: u32 = 64;
 const PAD_STEP: u32 = 2;
+/// Line height steps, in hundredths of the font's natural height (the config
+/// clamps to 0.8-2.0).
+const LINE_HEIGHT_STEP: u32 = 5;
+const LINE_HEIGHT_MIN: u32 = 80;
+const LINE_HEIGHT_MAX: u32 = 200;
 /// Opacity adjuster bounds/step; floored above 0 so a stray ←-mash can't
 /// make the window invisible from inside the window.
 const OPACITY_MIN: f32 = 0.30;
@@ -42,6 +49,8 @@ const OPACITY_STEP: f32 = 0.05;
 /// enhanced thresholds. (The config accepts any 1.0–21.0; a custom value
 /// seeds to the nearest step.)
 const CONTRAST_STEPS: [f32; 4] = [1.0, 3.0, 4.5, 7.0];
+/// The labels of [`CONTRAST_STEPS`] on the segmented control.
+const CONTRAST_LABELS: [&str; 4] = ["Off", "3", "4.5", "7"];
 /// Command-finished alert choices, in seconds; `0` is off. The config accepts
 /// any 0–86400, and a custom value seeds to the nearest step.
 const NOTIFY_STEPS: [u64; 6] = [0, 5, 10, 30, 60, 300];
@@ -84,6 +93,9 @@ pub(crate) enum Field {
     ThemeDark,
     ThemeLight,
     FontSize,
+    FontWeight,
+    LineHeight,
+    LetterSpacing,
     Ligatures,
     Cursor,
     Blink,
@@ -105,6 +117,7 @@ pub(crate) enum Field {
     FocusFollowsMouse,
     DimInactive,
     Opacity,
+    Blur,
     LaunchMode,
     Cols,
     Rows,
@@ -118,6 +131,9 @@ impl Field {
             Field::ThemeDark => "theme_dark",
             Field::ThemeLight => "theme_light",
             Field::FontSize => "font_size",
+            Field::FontWeight => "font_weight",
+            Field::LineHeight => "line_height",
+            Field::LetterSpacing => "letter_spacing",
             Field::Ligatures => "ligatures",
             Field::Cursor => "cursor_style",
             Field::Blink => "cursor_blink",
@@ -137,6 +153,7 @@ impl Field {
             Field::FocusFollowsMouse => "focus_follows_mouse",
             Field::DimInactive => "dim_inactive_panes",
             Field::Opacity => "opacity",
+            Field::Blur => "blur",
             Field::LaunchMode => "launch_mode",
             Field::Cols => "cols",
             Field::Rows => "rows",
@@ -151,6 +168,9 @@ impl Field {
                 Field::ThemeDark,
                 Field::ThemeLight,
                 Field::FontSize,
+                Field::FontWeight,
+                Field::LineHeight,
+                Field::LetterSpacing,
                 Field::Ligatures,
                 Field::Cursor,
                 Field::Blink,
@@ -174,6 +194,7 @@ impl Field {
                 Field::FocusFollowsMouse,
                 Field::DimInactive,
                 Field::Opacity,
+                Field::Blur,
                 Field::LaunchMode,
                 Field::Cols,
                 Field::Rows,
@@ -188,6 +209,9 @@ impl Field {
             Field::ThemeDark => "Dark theme",
             Field::ThemeLight => "Light theme",
             Field::FontSize => "Font size",
+            Field::FontWeight => "Font weight",
+            Field::LineHeight => "Line height",
+            Field::LetterSpacing => "Letter spacing",
             Field::Ligatures => "Ligatures",
             Field::Cursor => "Cursor shape",
             Field::Blink => "Cursor blink",
@@ -207,6 +231,7 @@ impl Field {
             Field::FocusFollowsMouse => "Focus follows mouse",
             Field::DimInactive => "Dim inactive panes",
             Field::Opacity => "Opacity",
+            Field::Blur => "Background blur",
             Field::LaunchMode => "Launch mode",
             Field::Cols => "Columns",
             Field::Rows => "Rows",
@@ -220,12 +245,17 @@ impl Field {
             Field::ThemeDark => "Used when the system is dark",
             Field::ThemeLight => "Used when the system is light",
             Field::FontSize => "Terminal font size in pixels (Ctrl+= / Ctrl+- zoom too)",
+            Field::FontWeight => "Base face for text; bold needs a bold font file",
+            Field::LineHeight => "Row height as a multiple of the font's natural height",
+            Field::LetterSpacing => "Extra width added to each cell, in pixels",
             Field::Ligatures => "Programming-font ligatures, when the font has them",
             Field::Cursor => "Default cursor shape; programs may override it",
             Field::Blink => "Blink the cursor",
             Field::CursorTrail => "Brief fading trail when the cursor jumps",
             Field::ReduceMotion => "Solid cursor, no trail; system follows the OS setting",
-            Field::MinContrast => "Recolor text that falls under this contrast ratio",
+            Field::MinContrast => {
+                "Recolors terminal text under this ratio; the interface keeps its colours"
+            }
             Field::Shell => "Program spawned in new tabs",
             Field::Scrollback => "History lines kept per pane",
             Field::CopyHtml => "Copy also puts styled HTML on the clipboard",
@@ -239,10 +269,20 @@ impl Field {
             Field::FocusFollowsMouse => "Pointing at a pane focuses it, as a click does",
             Field::DimInactive => "Unfocused panes show at 70%",
             Field::Opacity => "Window background opacity",
+            Field::Blur => "Blur what shows through a translucent window",
             Field::LaunchMode => "How new windows open",
             Field::Cols => "Initial width in cells",
             Field::Rows => "Initial height in cells",
         }
+    }
+
+    /// Rows that offer "Reset" back to the built-in value (D125): the font
+    /// rows, whose values are fiddly to step back to.
+    pub(crate) fn resettable(self) -> bool {
+        matches!(
+            self,
+            Field::FontSize | Field::FontWeight | Field::LineHeight | Field::LetterSpacing
+        )
     }
 
     /// Whether this setting only takes effect at the next launch (rendered
@@ -260,6 +300,9 @@ pub(crate) enum Widget {
     Toggle(bool),
     Choice(String),
     Number(String),
+    /// A few exclusive choices shown side by side (D124): the labels and the
+    /// chosen index. ←/→ still step through them.
+    Segmented(&'static [&'static str], usize),
 }
 
 /// One rendered row of the active category (or of the search results).
@@ -281,6 +324,11 @@ pub(crate) struct Row {
     /// The value differs from its built-in default — rendered as an accent
     /// dot so customizations are visible at a glance.
     pub modified: bool,
+    /// Draw the value as a slider filled to this fraction (opacity, D125).
+    /// The widget still holds the number text, so typing a value works.
+    pub slider: Option<f32>,
+    /// Shows a "Reset" link: a resettable row that is modified and enabled.
+    pub resettable: bool,
 }
 
 /// The settings page state: current values plus navigation (active category,
@@ -329,6 +377,45 @@ struct ThemeList {
     dir: Option<std::path::PathBuf>,
 }
 
+/// The theme picker open over the page (D122): the list entry under the
+/// cursor (an index into the names, `names.len()` is `auto`), the entry the
+/// page opened on, and the user files that do not load, for the notice.
+#[derive(Clone)]
+pub(crate) struct Picker {
+    pub cursor: usize,
+    pub orig: usize,
+    /// Whether the Color theme row was already changed when the picker
+    /// opened, so cancelling restores that and not just the value.
+    was_touched: bool,
+    /// The live theme and whether it followed the system when the picker
+    /// opened: Esc restores these exactly, not the list entry that stands
+    /// in for them (a custom theme shows as `default`).
+    live: Theme,
+    live_auto: bool,
+    /// A preview was applied, so Esc has something to undo.
+    moved: bool,
+    pub broken: Vec<(String, String)>,
+}
+
+/// What Esc puts back after a preview.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Restore {
+    /// Follow the system again.
+    Auto,
+    /// This exact theme.
+    Theme(Theme),
+}
+
+/// What the picker's preview pane draws for an entry.
+pub(crate) enum Preview {
+    /// A theme that loads.
+    Theme(Theme),
+    /// A user theme file that does not load: its name and the reason.
+    Failed(String, String),
+    /// `auto`: the dark and light themes it pairs (`None` when one broke).
+    Auto(Option<Theme>, Option<Theme>),
+}
+
 #[derive(Clone)]
 pub(crate) struct Settings {
     /// First-run setup mode: what setup opened over, which leaving without
@@ -342,6 +429,8 @@ pub(crate) struct Settings {
     pub scroll: usize,
     /// Row under the mouse pointer, if any (hover highlight).
     pub hover: Option<usize>,
+    /// The theme picker, while open; it owns the keyboard and the page body.
+    pub picker: Option<Box<Picker>>,
     /// Active search query. While `Some`, the page shows one flat list of
     /// every setting (across all categories) whose label or description
     /// matches, and the sidebar deactivates.
@@ -358,6 +447,8 @@ pub(crate) struct Settings {
     /// false the opacity row renders disabled and refuses changes rather
     /// than silently doing nothing.
     opacity_supported: bool,
+    /// Whether the OS can blur behind the window (see `window.rs`).
+    blur_supported: bool,
     // --- values ---
     /// The theme names the rows cycle (boxed: it would swell every overlay).
     themes: Box<ThemeList>,
@@ -367,6 +458,13 @@ pub(crate) struct Settings {
     theme_dark: usize,
     theme_light: usize,
     font_size: f32,
+    font_weight: FontWeight,
+    /// Hundredths of the natural height.
+    line_height: u32,
+    letter_spacing: i32,
+    /// The font triple as the page opened: a row that ends back here after a
+    /// failed rebuild is no longer touched.
+    font_base: (FontWeight, u32, i32),
     ligatures: bool,
     cursor: CursorShape,
     blink: bool,
@@ -391,6 +489,7 @@ pub(crate) struct Settings {
     command_marks: bool,
     focus_follows_mouse: bool,
     dim_inactive: bool,
+    blur: bool,
     opacity: f32,
     /// `None` = normal window.
     launch_mode: Option<LaunchMode>,
@@ -475,15 +574,25 @@ impl Settings {
             sel: 0,
             scroll: 0,
             hover: None,
+            picker: None,
             filter: None,
             editing: None,
             touched: Vec::new(),
             opacity_supported,
+            blur_supported: false,
             themes,
             theme,
             theme_dark,
             theme_light,
             font_size,
+            font_weight: cfg.font_weight.unwrap_or(FontWeight::Regular),
+            line_height: line_height_hundredths(cfg),
+            letter_spacing: cfg.letter_spacing.unwrap_or(0),
+            font_base: (
+                cfg.font_weight.unwrap_or(FontWeight::Regular),
+                line_height_hundredths(cfg),
+                cfg.letter_spacing.unwrap_or(0),
+            ),
             ligatures: cfg.ligatures.unwrap_or(true),
             cursor: cfg.cursor_style.unwrap_or_default(),
             blink: cfg.cursor_blink.unwrap_or(false),
@@ -502,6 +611,7 @@ impl Settings {
             status_bar: cfg.status_bar.unwrap_or(true),
             command_marks: cfg.command_marks.unwrap_or(true),
             focus_follows_mouse: cfg.focus_follows_mouse.unwrap_or(false),
+            blur: cfg.blur.unwrap_or(false),
             dim_inactive: cfg
                 .dim_inactive_panes
                 .unwrap_or(config::DIM_INACTIVE_DEFAULT),
@@ -543,6 +653,34 @@ impl Settings {
     /// The rows changed since the page opened.
     pub(crate) fn touched(&self) -> &[Field] {
         &self.touched
+    }
+
+    /// Put a font row back to what the running config holds after a failed
+    /// glyph-cache rebuild, so neither the page nor the file keeps a value
+    /// that was refused. The row stays touched only if it differs from how
+    /// the page opened (an earlier change that did apply still persists).
+    pub(crate) fn revert_font_row(&mut self, f: Field, cfg: &Config) {
+        match f {
+            Field::FontWeight => {
+                self.font_weight = cfg.font_weight.unwrap_or(FontWeight::Regular);
+                if self.font_weight == self.font_base.0 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LineHeight => {
+                self.line_height = line_height_hundredths(cfg);
+                if self.line_height == self.font_base.1 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            Field::LetterSpacing => {
+                self.letter_spacing = cfg.letter_spacing.unwrap_or(0);
+                if self.letter_spacing == self.font_base.2 {
+                    self.touched.retain(|&t| t != f);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn touch(&mut self, f: Field) {
@@ -669,7 +807,10 @@ impl Settings {
         let Some(field) = self.field() else {
             return false;
         };
-        if self.is_disabled(field) || !matches!(self.widget(field), Widget::Number(_)) {
+        if self.is_disabled(field)
+            || matches!(field, Field::LineHeight | Field::LetterSpacing)
+            || !matches!(self.widget(field), Widget::Number(_))
+        {
             return false;
         }
         self.editing = Some(match seed {
@@ -815,8 +956,11 @@ impl Settings {
     /// Why `f` is inert, in words (a fallback, not an error: D123, D125).
     fn disabled_reason(&self, f: Field) -> Option<&'static str> {
         match f {
-            Field::Opacity if !self.opacity_supported => {
+            Field::Opacity | Field::Blur if !self.opacity_supported => {
                 Some("Requires the GPU renderer (launch with --gpu)")
+            }
+            Field::Blur if !self.blur_supported => {
+                Some("Needs system blur support (macOS only for now)")
             }
             Field::ThemeDark | Field::ThemeLight if self.themes.names.is_empty() => {
                 Some("No usable theme files to pair")
@@ -862,6 +1006,9 @@ impl Settings {
             Field::ThemeDark => self.differs(self.theme_dark, "default"),
             Field::ThemeLight => self.differs(self.theme_light, "solarized-light"),
             Field::FontSize => self.font_size != DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight != FontWeight::Regular,
+            Field::LineHeight => self.line_height != 100,
+            Field::LetterSpacing => self.letter_spacing != 0,
             Field::Ligatures => !self.ligatures,
             Field::Cursor => self.cursor != CursorShape::default(),
             Field::Blink => self.blink,
@@ -881,6 +1028,7 @@ impl Settings {
             Field::FocusFollowsMouse => self.focus_follows_mouse,
             Field::DimInactive => !self.dim_inactive,
             Field::Opacity => self.opacity != 1.0,
+            Field::Blur => self.blur,
             Field::LaunchMode => self.launch_mode.is_some(),
             Field::Cols => self.cols != DEFAULT_COLS,
             Field::Rows => self.rows != DEFAULT_ROWS,
@@ -908,6 +1056,198 @@ impl Settings {
             changed = self.change(forward);
         }
         changed
+    }
+
+    /// Where the opacity sits between its floor and fully opaque, 0..=1.
+    pub(crate) fn opacity_frac(&self) -> f32 {
+        ((self.opacity - OPACITY_MIN) / (1.0 - OPACITY_MIN)).clamp(0.0, 1.0)
+    }
+
+    /// Set the opacity row from a slider position `frac` (0..=1), snapped to
+    /// the 5% grid. `None` when the row isn't opacity, is disabled, or the
+    /// value doesn't change.
+    pub(crate) fn pick_opacity(&mut self, frac: f32) -> Option<Field> {
+        let field = self.field()?;
+        if field != Field::Opacity || self.is_disabled(field) || !frac.is_finite() {
+            return None;
+        }
+        let step = (OPACITY_STEP * 100.0).round();
+        let floor = (OPACITY_MIN * 100.0).round();
+        let pct = (floor + frac.clamp(0.0, 1.0) * (100.0 - floor)) / step;
+        let next = pct.round() * step;
+        let next = next.clamp(floor, 100.0) / 100.0;
+        if (next - self.opacity).abs() < 0.001 {
+            return None;
+        }
+        self.opacity = next;
+        self.touch(field);
+        Some(field)
+    }
+
+    /// The picker's entries as `(name, tag)`: every theme, then `auto`, then
+    /// each user theme file that does not load (tagged `Failed`, kept so its
+    /// reason can be read, never applied; D122).
+    pub(crate) fn picker_entries(&self) -> Vec<(String, &'static str)> {
+        let dir = self.themes.dir.as_deref();
+        let mut out: Vec<(String, &'static str)> = self
+            .themes
+            .names
+            .iter()
+            .map(|n| {
+                let tag = if config::theme_file::is_user(n, dir) {
+                    "User"
+                } else {
+                    "Built-in"
+                };
+                (n.clone(), tag)
+            })
+            .collect();
+        out.push(("auto".to_string(), "System"));
+        if let Some(p) = &self.picker {
+            out.extend(p.broken.iter().map(|(n, _)| (n.clone(), "Failed")));
+        }
+        out
+    }
+
+    /// Whether entry `i` of the picker is a failed theme file.
+    fn picker_failed(&self, i: usize) -> Option<&(String, String)> {
+        let p = self.picker.as_ref()?;
+        p.broken.get(i.checked_sub(self.themes.names.len() + 1)?)
+    }
+
+    /// What entry `i` previews as; `None` past the end of the list.
+    pub(crate) fn picker_preview(&self, i: usize) -> Option<Preview> {
+        if let Some((n, why)) = self.picker_failed(i) {
+            return Some(Preview::Failed(n.clone(), why.clone()));
+        }
+        if i == self.themes.names.len() {
+            return Some(Preview::Auto(
+                self.resolve_at(self.theme_dark),
+                self.resolve_at(self.theme_light),
+            ));
+        }
+        self.resolve_at(i).map(Preview::Theme)
+    }
+
+    /// Open the theme picker on the highlighted Color theme row; `live` is
+    /// the theme on screen now. `false` (and
+    /// nothing opens) for any other row, a disabled row, or first-run setup,
+    /// which keeps its one-key cycling.
+    pub(crate) fn open_picker(&mut self, live: Theme) -> bool {
+        if self.field() != Some(Field::Theme) || self.is_setup() || self.is_disabled(Field::Theme) {
+            return false;
+        }
+        self.picker = Some(Box::new(Picker {
+            cursor: self.theme,
+            orig: self.theme,
+            was_touched: self.touched.contains(&Field::Theme),
+            live,
+            live_auto: self.theme_is_auto(),
+            moved: false,
+            broken: config::theme_file::broken(self.themes.dir.as_deref()),
+        }));
+        true
+    }
+
+    /// Move the picker's cursor one entry (wrapping) and make it the page's
+    /// theme, so the window previews it live.
+    pub(crate) fn picker_move(&mut self, forward: bool) -> Option<Field> {
+        let n = self.picker_entries().len();
+        let cursor = wrap(self.picker.as_ref()?.cursor, n, forward);
+        self.picker_pick(cursor)
+    }
+
+    /// Put the picker's cursor on entry `i` and make it the page's theme.
+    /// `None` when no picker is open, `i` is out of range, or `i` is a failed
+    /// theme file: the cursor lands on it to show its reason, and the active
+    /// theme stays as it was.
+    pub(crate) fn picker_pick(&mut self, i: usize) -> Option<Field> {
+        if i >= self.picker_entries().len() {
+            return None;
+        }
+        let failed = self.picker_failed(i).is_some();
+        let p = self.picker.as_mut()?;
+        p.cursor = i;
+        if failed {
+            return None;
+        }
+        p.moved = true;
+        self.theme = i;
+        self.touch(Field::Theme);
+        Some(Field::Theme)
+    }
+
+    /// Enter: keep what the cursor is on and close the picker. Refused
+    /// (`false`, the picker stays open) on a failed theme file, which cannot
+    /// be kept.
+    pub(crate) fn picker_keep(&mut self) -> bool {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| self.picker_failed(p.cursor).is_some())
+        {
+            return false;
+        }
+        self.picker = None;
+        true
+    }
+
+    /// Close the picker whatever the cursor is on, leaving the active theme
+    /// as the last preview set it (a click elsewhere on the page).
+    pub(crate) fn picker_leave(&mut self) {
+        self.picker = None;
+    }
+
+    /// Esc: close the picker and go back to the theme on screen when it
+    /// opened. Returns what to put back when a preview had been applied.
+    pub(crate) fn picker_cancel(&mut self) -> Option<Restore> {
+        let p = self.picker.take()?;
+        if !p.was_touched {
+            self.touched.retain(|&f| f != Field::Theme);
+        }
+        self.theme = p.orig;
+        p.moved.then_some(if p.live_auto {
+            Restore::Auto
+        } else {
+            Restore::Theme(p.live)
+        })
+    }
+
+    /// Choose segment `i` of the highlighted segmented row. `None` when the
+    /// row isn't segmented, `i` is out of range, the row is disabled, or the
+    /// segment is already chosen.
+    pub(crate) fn pick(&mut self, i: usize) -> Option<Field> {
+        let field = self.field()?;
+        let Widget::Segmented(labels, cur) = self.widget(field) else {
+            return None;
+        };
+        if i >= labels.len() || i == cur || self.is_disabled(field) {
+            return None;
+        }
+        match field {
+            Field::MinContrast => self.min_contrast = i,
+            _ => return None,
+        }
+        self.touch(field);
+        Some(field)
+    }
+
+    /// Put the highlighted row back to its built-in value. `None` when the
+    /// row has no reset, is already at its default, or is disabled; the
+    /// returned field is what the window applies.
+    pub(crate) fn reset(&mut self) -> Option<Field> {
+        let field = self.field()?;
+        if !field.resettable() || self.is_disabled(field) || !self.is_modified(field) {
+            return None;
+        }
+        match field {
+            Field::FontSize => self.font_size = DEFAULT_FONT_PX,
+            Field::FontWeight => self.font_weight = FontWeight::Regular,
+            Field::LineHeight => self.line_height = 100,
+            _ => self.letter_spacing = 0,
+        }
+        self.touch(field);
+        Some(field)
     }
 
     /// Jump a stepped number to its bound (Home = minimum, End = maximum) by
@@ -956,6 +1296,28 @@ impl Settings {
                     (self.font_size - 1.0).ceil()
                 };
                 self.font_size = next.clamp(FONT_MIN, FONT_MAX);
+            }
+            Field::FontWeight => {
+                self.font_weight = match self.font_weight {
+                    FontWeight::Regular => FontWeight::Bold,
+                    FontWeight::Bold => FontWeight::Regular,
+                }
+            }
+            Field::LineHeight => {
+                // Integer hundredths on a 0.05 grid, like opacity: a seeded
+                // 1.12 lands on 1.10/1.15 and never accumulates float noise.
+                let h = self.line_height;
+                let h = if forward {
+                    (h / LINE_HEIGHT_STEP + 1) * LINE_HEIGHT_STEP
+                } else {
+                    h.div_ceil(LINE_HEIGHT_STEP).saturating_sub(1) * LINE_HEIGHT_STEP
+                };
+                self.line_height = h.clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
+            }
+            Field::LetterSpacing => {
+                let (lo, hi) = config::LETTER_SPACING;
+                let next = self.letter_spacing + if forward { 1 } else { -1 };
+                self.letter_spacing = next.clamp(lo, hi);
             }
             Field::Ligatures => self.ligatures = !self.ligatures,
             Field::Cursor => {
@@ -1012,6 +1374,7 @@ impl Settings {
             Field::CommandMarks => self.command_marks = !self.command_marks,
             Field::FocusFollowsMouse => self.focus_follows_mouse = !self.focus_follows_mouse,
             Field::DimInactive => self.dim_inactive = !self.dim_inactive,
+            Field::Blur => self.blur = !self.blur,
             Field::Opacity => {
                 // Step in integer percent so a config-seeded 0.87 lands on
                 // the 85/90 grid (float step-and-round accumulates noise like
@@ -1087,6 +1450,16 @@ impl Settings {
     pub(crate) fn font_size(&self) -> f32 {
         self.font_size
     }
+    pub(crate) fn font_weight(&self) -> FontWeight {
+        self.font_weight
+    }
+    /// The line height as a multiple of the natural height.
+    pub(crate) fn line_height(&self) -> f32 {
+        self.line_height as f32 / 100.0
+    }
+    pub(crate) fn letter_spacing(&self) -> i32 {
+        self.letter_spacing
+    }
     pub(crate) fn ligatures(&self) -> bool {
         self.ligatures
     }
@@ -1146,6 +1519,14 @@ impl Settings {
     pub(crate) fn opacity(&self) -> f32 {
         self.opacity
     }
+    pub(crate) fn blur(&self) -> bool {
+        self.blur
+    }
+    /// Mark whether the OS can blur behind the window.
+    pub(crate) fn with_blur_supported(mut self, yes: bool) -> Self {
+        self.blur_supported = yes;
+        self
+    }
     /// The reduced-motion override, `None` to follow the OS.
     pub(crate) fn reduce_motion(&self) -> Option<ReduceMotion> {
         self.reduce_motion
@@ -1179,6 +1560,8 @@ impl Settings {
                     disabled,
                     category: filtering.then_some(cat),
                     modified: self.is_modified(f),
+                    slider: (f == Field::Opacity).then(|| self.opacity_frac()),
+                    resettable: f.resettable() && self.is_modified(f) && !disabled,
                 }
             })
             .collect()
@@ -1191,6 +1574,15 @@ impl Settings {
             Field::ThemeDark => Widget::Choice(self.name_at(self.theme_dark)),
             Field::ThemeLight => Widget::Choice(self.name_at(self.theme_light)),
             Field::FontSize => Widget::Number(format!("{} px", fmt_px(self.font_size))),
+            Field::FontWeight => Widget::Choice(
+                match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                }
+                .to_string(),
+            ),
+            Field::LineHeight => Widget::Number(format!("{:.2}", self.line_height())),
+            Field::LetterSpacing => Widget::Number(format!("{} px", self.letter_spacing)),
             Field::Ligatures => Widget::Toggle(self.ligatures),
             // The shape previews itself: a full/bottom/left block beside the
             // name (boxdraw synthesizes all three, so no font dependency).
@@ -1208,10 +1600,7 @@ impl Settings {
             Field::ReduceMotion => {
                 Widget::Choice(reduce_motion_name(self.reduce_motion).to_string())
             }
-            Field::MinContrast => Widget::Choice(match self.min_contrast() {
-                None => "off".to_string(),
-                Some(r) => format!("{r}:1"),
-            }),
+            Field::MinContrast => Widget::Segmented(&CONTRAST_LABELS, self.min_contrast),
             Field::Shell => Widget::Choice(match self.shell {
                 0 => "(default)".to_string(),
                 i => self.shells[i - 1].0.clone(),
@@ -1227,6 +1616,7 @@ impl Settings {
             Field::CommandMarks => Widget::Toggle(self.command_marks),
             Field::FocusFollowsMouse => Widget::Toggle(self.focus_follows_mouse),
             Field::DimInactive => Widget::Toggle(self.dim_inactive),
+            Field::Blur => Widget::Toggle(self.blur),
             Field::Opacity => Widget::Number(format!("{}%", (self.opacity * 100.0).round())),
             Field::LaunchMode => Widget::Choice(launch_mode_name(self.launch_mode).to_string()),
             Field::Cols => Widget::Number(self.cols.to_string()),
@@ -1271,6 +1661,27 @@ impl Settings {
                 key: "font_size",
                 value: Some(fmt_px(self.font_size)),
                 insert: self.font_size != DEFAULT_FONT_PX,
+            },
+            SettingEdit {
+                section: "window",
+                key: "font_weight",
+                value: Some(config::toml_string(match self.font_weight {
+                    FontWeight::Regular => "regular",
+                    FontWeight::Bold => "bold",
+                })),
+                insert: self.font_weight != FontWeight::Regular,
+            },
+            SettingEdit {
+                section: "window",
+                key: "line_height",
+                value: Some(format!("{:.2}", self.line_height())),
+                insert: self.line_height != 100,
+            },
+            SettingEdit {
+                section: "window",
+                key: "letter_spacing",
+                value: Some(self.letter_spacing.to_string()),
+                insert: self.letter_spacing != 0,
             },
             SettingEdit {
                 section: "window",
@@ -1382,6 +1793,12 @@ impl Settings {
                 value: Some(format!("{:.2}", self.opacity)),
                 insert: self.opacity != 1.0,
             },
+            SettingEdit {
+                section: "window",
+                key: "blur",
+                value: Some(self.blur.to_string()),
+                insert: self.blur, // default is off
+            },
             match self.reduce_motion {
                 Some(m) => SettingEdit {
                     section: "window",
@@ -1442,6 +1859,12 @@ impl Settings {
 }
 
 /// A command-alert threshold for its row: "off", seconds, or whole minutes.
+/// The configured line height in the page's hundredths, on its bounds.
+fn line_height_hundredths(cfg: &Config) -> u32 {
+    ((cfg.line_height.unwrap_or(1.0) * 100.0).round() as u32)
+        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX)
+}
+
 fn fmt_secs(secs: u64) -> String {
     match secs {
         0 => "off".to_string(),
@@ -1772,6 +2195,29 @@ mod tests {
     }
 
     #[test]
+    fn blur_is_gated_on_gpu_then_system_support() {
+        let mk = |gpu: bool, os: bool| {
+            Settings::new(&Config::default(), &Theme::default(), 18.0, &[], gpu)
+                .with_blur_supported(os)
+        };
+        let mut s = mk(false, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("GPU"));
+        s.change(true);
+        assert!(!s.blur(), "disabled row refuses changes");
+        let mut s = mk(true, false);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).unwrap().contains("blur"));
+        let mut s = mk(true, true);
+        select_field(&mut s, Field::Blur);
+        assert!(s.disabled_reason(Field::Blur).is_none());
+        s.change(true);
+        assert!(s.blur());
+        let e = s.edits().into_iter().find(|e| e.key == "blur").unwrap();
+        assert!(e.insert && e.value.as_deref() == Some("true"));
+    }
+
+    #[test]
     fn every_field_appears_in_exactly_one_category() {
         let all: Vec<Field> = PAGE_SECTIONS
             .iter()
@@ -1784,7 +2230,7 @@ mod tests {
                 "{f:?} appears exactly once",
             );
         }
-        assert_eq!(all.len(), 26, "all fields are reachable from the sidebar");
+        assert_eq!(all.len(), 30, "all fields are reachable from the sidebar");
     }
 
     #[test]
@@ -2114,6 +2560,178 @@ mod tests {
     }
 
     #[test]
+    fn slider_pick_snaps_to_the_grid_and_respects_bounds() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Opacity);
+        assert_eq!(s.opacity_frac(), 1.0);
+        assert_eq!(s.pick_opacity(1.0), None, "unchanged");
+        assert_eq!(s.pick_opacity(0.0), Some(Field::Opacity));
+        assert_eq!(s.opacity(), 0.30, "floored above zero");
+        assert_eq!(s.pick_opacity(f32::NAN), None);
+        s.pick_opacity(0.5);
+        assert_eq!(s.opacity(), 0.65);
+        assert!(s.rows()[s.sel].slider.is_some());
+        select_field(&mut s, Field::Padding);
+        assert_eq!(s.pick_opacity(0.5), None, "not the opacity row");
+    }
+
+    #[test]
+    fn picker_previews_live_keeps_on_enter_and_restores_on_esc() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Padding);
+        assert!(
+            !s.open_picker(Theme::default()),
+            "only the theme row opens it"
+        );
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(Theme::default()));
+        let start = s.theme_name().to_string();
+        assert_eq!(s.picker_move(true), Some(Field::Theme));
+        let next = s.theme_name().to_string();
+        assert_ne!(start, next);
+        assert!(s.dirty(), "a preview is a change until Esc");
+        assert!(matches!(s.picker_cancel(), Some(Restore::Theme(_))));
+        assert_eq!(s.theme_name(), start);
+        assert!(
+            !s.dirty(),
+            "cancelling an untouched row leaves it untouched"
+        );
+        assert!(s.picker.is_none());
+
+        assert!(s.open_picker(Theme::default()));
+        s.picker_move(true);
+        s.picker_keep();
+        assert_eq!(s.theme_name(), next);
+        assert!(s.dirty());
+        assert_eq!(s.picker_cancel(), None, "nothing open to cancel");
+    }
+
+    #[test]
+    fn esc_restores_the_exact_live_theme_even_when_it_matches_no_name() {
+        let mut s = seeded();
+        let custom = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        s.picker_move(true);
+        match s.picker_cancel() {
+            Some(Restore::Theme(t)) => assert_eq!(t, custom),
+            _ => panic!("expected the live theme back"),
+        }
+        assert!(!s.dirty());
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(custom));
+        assert!(
+            s.picker_cancel().is_none(),
+            "nothing previewed, nothing to undo"
+        );
+    }
+
+    #[test]
+    fn failed_theme_files_stay_listed_with_their_reason_and_are_never_applied() {
+        let dir = std::env::temp_dir().join(format!("rt-picker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("alpha.toml"), "[colors]\nforeground = \"oops\"\n").unwrap();
+        std::fs::write(dir.join("beta.toml"), "[colors]\nbackground = \"#12\"\n").unwrap();
+        // A broken override of a built-in theme.
+        std::fs::write(dir.join("nord.toml"), "[colors]\ncolor99 = \"#000000\"\n").unwrap();
+        let cfg = Config {
+            themes_dir: Some(dir.clone()),
+            ..Config::default()
+        };
+        let live = Theme {
+            fg: 0x123456,
+            ..Theme::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::Theme);
+        assert!(s.open_picker(live));
+        let entries = s.picker_entries();
+        let failed: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.1 == "Failed")
+            .map(|e| e.0.as_str())
+            .collect();
+        assert_eq!(failed, ["nord", "alpha", "beta"], "each file, in order");
+        assert!(
+            !entries.iter().any(|e| e.0 == "nord" && e.1 != "Failed"),
+            "the broken override replaces the preset entry"
+        );
+        // Each failed entry previews its own reason.
+        let mut reasons = Vec::new();
+        let first_failed = entries.len() - 3;
+        for (i, entry) in entries.iter().enumerate().skip(first_failed) {
+            match s.picker_preview(i) {
+                Some(Preview::Failed(name, why)) => {
+                    assert_eq!(name, entry.0);
+                    assert!(!why.is_empty());
+                    reasons.push(why);
+                }
+                _ => panic!("entry {i} should preview as failed"),
+            }
+        }
+        reasons.sort();
+        reasons.dedup();
+        assert_eq!(reasons.len(), 3, "three different reasons");
+        // Landing on one applies nothing, and Enter is refused there.
+        let before = s.theme_name().to_string();
+        assert_eq!(s.picker_pick(first_failed + 1), None);
+        assert_eq!(s.theme_name(), before);
+        assert!(!s.dirty(), "browsing a failed file changes nothing");
+        assert!(!s.picker_keep(), "a failed theme cannot be kept");
+        assert!(s.picker.is_some());
+        // Esc after a real preview still restores the exact live theme.
+        s.picker_pick(0);
+        s.picker_pick(first_failed);
+        assert_eq!(s.picker_cancel(), Some(Restore::Theme(live)));
+        assert_eq!(s.theme_name(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn picker_pick_refuses_a_bad_index_and_lists_auto_last() {
+        let mut s = seeded();
+        select_field(&mut s, Field::Theme);
+        s.open_picker(Theme::default());
+        let entries = s.picker_entries();
+        assert_eq!(entries.last().map(|e| e.0.as_str()), Some("auto"));
+        assert_eq!(s.picker_pick(entries.len()), None, "past the end");
+        assert_eq!(s.picker_pick(entries.len() - 1), Some(Field::Theme));
+        assert!(s.auto_theme());
+        assert!(matches!(
+            s.picker_preview(entries.len() - 1),
+            Some(Preview::Auto(..))
+        ));
+        assert!(matches!(s.picker_preview(0), Some(Preview::Theme(_))));
+    }
+
+    #[test]
+    fn picker_does_not_open_in_setup_or_on_a_disabled_row() {
+        let mut s = seeded().into_setup(&Config::default(), Theme::default());
+        select_field(&mut s, Field::Theme);
+        assert!(!s.open_picker(Theme::default()));
+    }
+
+    #[test]
+    fn picking_a_contrast_segment_sets_it_and_refuses_bad_picks() {
+        let mut s = seeded();
+        select_field(&mut s, Field::MinContrast);
+        assert_eq!(s.pick(0), None, "already chosen");
+        assert_eq!(s.pick(9), None, "out of range");
+        assert_eq!(s.pick(3), Some(Field::MinContrast));
+        assert_eq!(s.min_contrast(), Some(7.0));
+        assert_eq!(
+            s.rows()[s.sel].widget,
+            Widget::Segmented(&CONTRAST_LABELS, 3)
+        );
+        select_field(&mut s, Field::Scrollback);
+        assert_eq!(s.pick(1), None, "not a segmented row");
+    }
+
+    #[test]
     fn min_contrast_off_removes_the_key() {
         let cfg = Config {
             minimum_contrast: Some(4.5),
@@ -2171,10 +2789,10 @@ mod tests {
 
     #[test]
     fn ensure_visible_scrolls_the_selection_into_the_window() {
-        let mut s = seeded(); // Appearance: 10 rows
-        s.sel = 9;
+        let mut s = seeded(); // Appearance: 13 rows
+        s.sel = 12;
         s.ensure_visible(3);
-        assert_eq!(s.scroll, 7, "selection at the bottom of a 3-row window");
+        assert_eq!(s.scroll, 10, "selection at the bottom of a 3-row window");
         s.sel = 0;
         s.ensure_visible(3);
         assert_eq!(s.scroll, 0, "scrolls back up");
@@ -2182,9 +2800,9 @@ mod tests {
 
     #[test]
     fn scroll_by_clamps_to_the_list() {
-        let mut s = seeded(); // 10 rows
+        let mut s = seeded(); // 13 rows
         s.scroll_by(100, 3);
-        assert_eq!(s.scroll, 7, "at most len - visible");
+        assert_eq!(s.scroll, 10, "at most len - visible");
         s.scroll_by(-100, 3);
         assert_eq!(s.scroll, 0);
     }
@@ -2198,7 +2816,8 @@ mod tests {
         assert_eq!(rows[0].widget, Widget::Choice("default".into()));
         assert_eq!(rows[3].label, "Font size");
         assert_eq!(rows[3].widget, Widget::Number("18 px".into()));
-        assert_eq!(rows[4].widget, Widget::Toggle(true), "ligatures default on");
+        assert_eq!(rows[4].label, "Font weight");
+        assert_eq!(rows[7].widget, Widget::Toggle(true), "ligatures default on");
     }
 
     #[test]
@@ -2517,5 +3136,97 @@ mod tests {
             shell.value.is_none() && !shell.insert,
             "default shell removes any existing line"
         );
+    }
+
+    #[test]
+    fn reset_restores_font_rows_only_when_modified() {
+        let mut s = seeded();
+        select_field(&mut s, Field::LineHeight);
+        assert_eq!(s.reset(), None, "already at default");
+        s.change(true);
+        assert!(
+            s.rows()
+                .iter()
+                .any(|r| r.field == Field::LineHeight && r.resettable)
+        );
+        assert_eq!(s.reset(), Some(Field::LineHeight));
+        assert_eq!(s.line_height(), 1.0);
+        select_field(&mut s, Field::Scrollback);
+        s.change(false);
+        assert_eq!(s.reset(), None, "only font rows reset");
+        select_field(&mut s, Field::FontSize);
+        s.change(true);
+        assert_eq!(s.reset(), Some(Field::FontSize));
+        assert_eq!(s.font_size(), DEFAULT_FONT_PX);
+    }
+
+    #[test]
+    fn font_rows_step_clamp_and_persist_only_when_touched() {
+        let mut s = seeded();
+        assert_eq!(s.line_height(), 1.0);
+        assert!(s.edits().is_empty(), "defaults write nothing");
+
+        select_field(&mut s, Field::FontWeight);
+        assert_eq!(s.change(true), Some(Field::FontWeight));
+        assert_eq!(s.font_weight(), FontWeight::Bold);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.05);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(false);
+        assert_eq!(s.letter_spacing(), -1);
+        let e = s.edits();
+        let get = |k: &str| e.iter().find(|e| e.key == k).unwrap();
+        assert_eq!(get("font_weight").value.as_deref(), Some("\"bold\""));
+        assert_eq!(get("line_height").value.as_deref(), Some("1.05"));
+        assert_eq!(get("letter_spacing").value.as_deref(), Some("-1"));
+        assert!(get("line_height").insert && get("letter_spacing").insert);
+    }
+
+    #[test]
+    fn font_rows_hit_their_bounds_and_seed_off_grid_values() {
+        let cfg = Config {
+            line_height: Some(1.12),
+            letter_spacing: Some(8),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::LineHeight);
+        s.change(true);
+        assert_eq!(s.line_height(), 1.15, "1.12 snaps up to the 0.05 grid");
+        s.jump(true);
+        assert_eq!(s.line_height(), 2.0);
+        s.jump(false);
+        assert_eq!(s.line_height(), 0.8);
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        assert_eq!(s.letter_spacing(), 8, "clamped to the config range");
+        assert!(!s.begin_edit(Some('3')), "steppers do not take typing");
+    }
+
+    #[test]
+    fn a_refused_font_change_is_reverted_and_not_persisted() {
+        let cfg = Config {
+            line_height: Some(1.125),
+            ..Config::default()
+        };
+        let mut s = Settings::new(&cfg, &Theme::default(), 18.0, &shells(), true);
+        select_field(&mut s, Field::FontWeight);
+        s.change(true);
+        assert!(s.edits().iter().any(|e| e.key == "font_weight"));
+        s.revert_font_row(Field::FontWeight, &cfg);
+        assert_eq!(s.font_weight(), FontWeight::Regular);
+        assert!(s.edits().is_empty(), "nothing left to write");
+        // A change that did apply earlier stays touched through a later refusal.
+        select_field(&mut s, Field::LetterSpacing);
+        s.change(true);
+        let applied = Config {
+            letter_spacing: Some(1),
+            ..cfg.clone()
+        };
+        s.change(true);
+        s.revert_font_row(Field::LetterSpacing, &applied);
+        assert_eq!(s.letter_spacing(), 1);
+        assert!(s.edits().iter().any(|e| e.key == "letter_spacing"));
     }
 }

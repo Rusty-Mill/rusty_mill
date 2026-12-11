@@ -28,7 +28,7 @@ C56's WebSocket (card #685, an owner gate of its own) and passes the Phase 4 con
 3. W3 input and lease: keys, IME, lease ask and re-ask.
 4. W4 reconnect and convergence test against TUI and GUI.
 
-W1 can start before C56; W2 onwards waits on #685. W1 is built as `rusty_mux_web` (D680, D681); W2 is built (D683, D682): the page is `crates/apps/rusty_mux/crates/web/www`, served beside `rusty_mux_web.wasm`; a guest must be shared the session first (C14). W3 types through the lease (D684); a guest needs a full `GrantLease`.
+W1 can start before C56; W2 onwards waits on #685. W1 is built as `rusty_mux_web` (D680, D681); W2 is built (D683, D682): the page is `crates/apps/rusty_mux/crates/web/www`, served beside `rusty_mux_web.wasm`; a guest must be shared the session first (C14). W3 types through the lease (D684); a guest needs a full `GrantLease`. W4 is built (D685): reconnect inside D44's grace with the client token, and `rusty_mux_server/tests/web_view.rs` for convergence; the keyboard-focus and reconnect browser checks run in CI (`rusty-mux-web-wasm`) with Playwright 1.63.0 as a pinned dev dependency (Nano approved, 2026-12-09).
 
 ## Needs Nano (Q113, non-blocking until the build)
 

@@ -193,6 +193,9 @@ jobs:
           set -euo pipefail
           git fetch --depth=1 origin "$BASE_SHA"
           python3 .github/scripts/lel_decisions.py check --final --base "$BASE_SHA"
+      # Generated pack files end with a seal over their exact bytes (#1712, remind-me D249);
+      # a hand edit breaks it. Store-free: no remind-me binary.
+      - run: bash .github/scripts/check_export_seals.sh rusty_mill docs/projects/packs.tsv
       # The #1092 inbox board deploy script's checks and fixture flow, against in-memory fakes:
       # no sudo, no bbp, no board (bash and jq only).
       - run: bash docs/projects/let-em-loose/1092-board-lib.test.sh
@@ -1487,6 +1490,22 @@ jobs:
         run: cargo build -p rusty_mux_web --target wasm32-unknown-unknown --release --locked
       - name: run the wasm module on a recorded stream
         run: node crates/apps/rusty_mux/crates/web/tests/wasm_smoke.mjs target/wasm32-unknown-unknown/release/rusty_mux_web.wasm
+      # Owner approved Playwright as a dev dependency for these (2026-12-09);
+      # pinned by tests/package-lock.json, installed with `npm ci`.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/apps/rusty_mux/crates/web/tests/package-lock.json
+      - name: Install Playwright and Chromium
+        working-directory: crates/apps/rusty_mux/crates/web/tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Browser checks (keyboard focus, reconnect)
+        run: |
+          node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
+          node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
 
   rusty-config-no-std-check:
     concurrency:

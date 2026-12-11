@@ -141,6 +141,11 @@ pub struct Config {
     /// has no alpha channel to composite through, so it stays fully opaque
     /// regardless of this setting (see `gui::gpu`'s uniform buffer).
     pub opacity: Option<f32>,
+    /// Blur what shows through a translucent window (`[window] blur`, default
+    /// off). Needs the GPU renderer and a system that blurs. The settings row
+    /// is enabled on macOS only; setting the key requests blur on any system,
+    /// which only macOS and KDE Wayland honor (elsewhere it does nothing).
+    pub blur: Option<bool>,
     /// Inner margin in pixels around the terminal content, below the chrome
     /// bar (`[window] padding`; default 8, 0 restores the flush layout). The
     /// band paints in the theme background so content reads as inset.
@@ -357,6 +362,7 @@ impl Config {
 # letter_spacing = 0       # -2..8 device px added to each cell's width
 # launch_mode = "maximized" # or "fullscreen"
 # opacity = 0.9            # 0.0-1.0; GPU renderer (--features gui-gpu) only
+# blur = true              # blur behind a translucent window (macOS; KDE Wayland via config only)
 # padding = 8               # pixels of inner margin around the terminal (0 = flush)
 # status_bar = false        # hide the bottom status ribbon (default on)
 # reduce_motion = "on"      # "system" (default, follow the OS), "on" or "off"
@@ -1057,6 +1063,10 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
             cfg.opacity = Some(v as f32);
         }
+        ("window", "blur") => match value {
+            Value::Bool(b) => cfg.blur = Some(b),
+            _ => return Err(format!("{key}: expected true or false")),
+        },
         ("window", "quake_height") => {
             let v = match value {
                 Value::Float(f) => f,

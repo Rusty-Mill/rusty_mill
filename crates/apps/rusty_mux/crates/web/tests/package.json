@@ -1,0 +1,9 @@
+{
+  "name": "rusty-mux-web-browser-tests",
+  "private": true,
+  "description": "Browser regressions for the web client page (keys_focus.mjs, reconnect.mjs). Not published; CI installs it with `npm ci`.",
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

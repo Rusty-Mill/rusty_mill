@@ -1,0 +1,33 @@
+//! Virtualized markdown (Mill Board #1589, design note rev 2).
+//!
+//! Two different things share one folder tree through one projection:
+//!
+//! - **Documents**: authored, versioned, editable. Held behind the [`DocStore`] port.
+//! - **Reports**: read-only renders of queries over external stores ([`Source`]:
+//!   remind-me, Mill Board, Attest), from pushed [`Snapshot`]s. Held behind
+//!   [`ReportStore`], separate on purpose. A report is not a kind of document.
+//!
+//! The projection puts reports under the reserved `reports/` prefix, so the
+//! read-only bit comes from the path and no path has two meanings.
+//! [`Vmd`] is the one surface a mount, editor or MCP server uses.
+//!
+//! This crate does no I/O: adapters implement the ports, and time is passed in.
+//! [`MemStore`] is the reference adapter and the test double. SQLite and
+//! file-tree adapters are separate.
+
+mod error;
+mod mem;
+mod path;
+mod store;
+mod view;
+mod vmd;
+
+pub use error::Error;
+pub use mem::MemStore;
+pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
+pub use store::{DocStore, Document, ReportStore, Rev, RevId};
+pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
+pub use vmd::{Described, Entry, QueryState, Vmd};
+
+/// Milliseconds since the Unix epoch, supplied by the caller.
+pub type Ts = u64;

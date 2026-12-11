@@ -388,9 +388,16 @@ impl Reader {
     }
 
     /// Every entry of the state dir with its bytes.
+    /// Every state file with its bytes, except the segment stores'
+    /// recovery hints, which closing a table may write (housekeeping, not a
+    /// record: #1354 plan §3.3).
     fn snapshot(&self) -> BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(&self.o.state)
             .expect("list")
+            .filter(|e| {
+                let name = e.as_ref().expect("entry").file_name();
+                !name.to_string_lossy().contains(".hint-")
+            })
             .map(|e| {
                 let e = e.expect("entry");
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -507,8 +514,8 @@ fn a_partial_or_corrupt_store_fails_closed() {
         let names: Vec<String> = r.snapshot().into_keys().collect();
         let blob = names
             .into_iter()
-            .find(|n| n.starts_with("builder-sessions.mmap.") && !n.ends_with(".inserts"))
-            .expect("records companion");
+            .find(|n| n.starts_with("builder-sessions.mmap.seg-"))
+            .expect("segment file");
         r.state_file(&blob)
     };
     type Break = fn(&Reader, PathBuf);
@@ -523,11 +530,11 @@ fn a_partial_or_corrupt_store_fails_closed() {
         ("no builder table", |r, _| {
             std::fs::remove_file(r.state_file("builder-sessions.mmap")).expect("rm");
         }),
-        ("no records companion", |_, blob| {
+        ("no segment file", |_, blob| {
             std::fs::remove_file(blob).expect("rm")
         }),
-        ("corrupt companion", |_, blob| {
-            std::fs::write(blob, b"not a blob").expect("write")
+        ("corrupt segment file", |_, blob| {
+            std::fs::write(blob, b"not a segment").expect("write")
         }),
     ];
     for (name, break_it) in cases {
@@ -538,6 +545,22 @@ fn a_partial_or_corrupt_store_fails_closed() {
         let before = r.snapshot();
         assert!(sessions(&r.o).is_err(), "{name}: must fail");
         assert_eq!(r.snapshot(), before, "{name}: nothing repaired or made");
+    }
+}
+
+#[test]
+fn call_log_is_optional_and_absolute() {
+    assert_eq!(options(argv(&[])).expect("parse").call_log, None);
+    // Absolute on every platform: `/srv/..` is not absolute on Windows.
+    let abs = std::env::temp_dir().join("call-log");
+    let o = options(argv(&["--call-log", &abs.to_string_lossy()])).expect("parse");
+    assert_eq!(o.call_log, Some(abs));
+    for bad in ["call-log", "./x", ""] {
+        let e = options(argv(&["--call-log", bad])).expect_err(bad);
+        assert!(
+            matches!(&e, ArgsError::Usage(m) if m.contains("--call-log")),
+            "{bad}: {e:?}"
+        );
     }
 }
 

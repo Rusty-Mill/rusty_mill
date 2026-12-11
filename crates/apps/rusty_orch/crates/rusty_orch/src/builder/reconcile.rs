@@ -55,6 +55,7 @@ pub fn pass(
     let launches = store
         .load_builder_launches(board)
         .map_err(|e| e.to_string())?;
+    let keyed = store.load_builder_keyed(board).map_err(|e| e.to_string())?;
     let verdicts = launch::reconcile(&sessions, &launches, now);
     let mut lines = Vec::new();
     for verdict in verdicts {
@@ -79,7 +80,14 @@ pub fn pass(
                 }
             }
         };
-        lines.push(apply(store, board, (claim, n), found, now)?);
+        lines.push(apply(
+            store,
+            board,
+            (claim, n),
+            found,
+            keyed.contains(&(claim, n)),
+            now,
+        )?);
     }
     Ok(lines)
 }
@@ -90,6 +98,7 @@ fn apply(
     board: &str,
     (claim, n): (MsgId, u32),
     found: Option<Keyed>,
+    keyed: bool,
     now: u64,
 ) -> Result<String, String> {
     let sessions = store
@@ -115,18 +124,20 @@ fn apply(
             ));
         }
         Some(Keyed::Ended(block)) => Some(block.clone()),
-        // No block under the key is not proof that none was opened: the
-        // launch may predate keys, or may still be paused before its open.
-        // Such a row is left for a human, never aborted on absence.
-        Some(Keyed::None) => {
+        // No block under the key proves nothing for a launch that predates
+        // keys (it has no row in the keyed table): such a row is left for a
+        // human. For a keyed launch it is the answer for one that never
+        // reached the mux, so the row is aborted; a launcher that was only
+        // paused finds its running save fenced and runs no turn.
+        Some(Keyed::None) if !keyed => {
             return Ok(line(
                 &claim,
                 n,
                 "left",
-                "the mux holds no block under its key, which does not prove none was opened",
+                "it predates launch keys, so no block under its key proves nothing",
             ));
         }
-        None => None,
+        Some(Keyed::None) | None => None,
     };
     let (ended, record) = match launch::abort(session.clone(), l.clone(), generation, now) {
         Ok(pair) => pair,
@@ -152,6 +163,7 @@ fn apply(
         .map_err(|e| e.to_string())?;
     let why = match bound {
         Some(block) => format!("its block {block} had already ended"),
+        None if found.is_some() => "the mux holds no block under its key".to_owned(),
         None => "it was never opened and passed launch_by".to_owned(),
     };
     Ok(line(&claim, n, "aborted", &why))
@@ -292,20 +304,48 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_session_with_no_block_under_its_key_is_left_never_aborted() {
-        // Also the legacy unbound row: a launch from before keys has none, so
-        // a key-capable mux answers none, and the row must stay as it is.
-        let (mut store, d) = store("none", true);
+    fn an_opened_legacy_row_with_no_block_under_its_key_is_left_never_aborted() {
+        // A launch from before keys has no row in the keyed table, so a
+        // key-capable mux answering none proves nothing.
+        let (mut store, d) = store("legacy", true);
+        store.save_builder_keyed(BOARD, &[]).expect("unkeyed");
         let mut m = mux(Ok(Keyed::None));
         assert!(pass(&mut store, BOARD, 1_500, &mut m)
             .expect("pass")
             .is_empty());
         let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
-        assert!(lines[0].contains("left"), "{lines:?}");
+        assert!(
+            lines[0].contains("left") && lines[0].contains("predates"),
+            "{lines:?}"
+        );
         assert_eq!(m.1, [launch::key(BOARD, MsgId(7), 1, 1)]);
         let (s, l) = row(&store);
         assert!(s.live());
         assert_eq!((l.generation, l.block), (1, None));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_opened_keyed_row_with_no_block_under_its_key_is_aborted() {
+        let (mut store, d) = store("keyed", true);
+        let mut m = mux(Ok(Keyed::None));
+        assert!(pass(&mut store, BOARD, 1_500, &mut m)
+            .expect("pass")
+            .is_empty());
+        let lines = pass(&mut store, BOARD, 1_501, &mut m).expect("pass");
+        assert!(
+            lines[0].contains("aborted") && lines[0].contains("under its key"),
+            "{lines:?}"
+        );
+        let (s, l) = row(&store);
+        assert!(matches!(
+            s.phase,
+            Phase::Ended {
+                end: End::Aborted,
+                ..
+            }
+        ));
+        assert_eq!((l.generation, l.block), (2, None));
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -330,10 +370,11 @@ mod tests {
         let a = pass(&mut store, "boardA", 1_501, &mut mux).expect("pass");
         assert!(a.is_empty(), "boardA has no rows here: {a:?}");
         // The rows sit under BOARD; its key differs from A's, so it finds
-        // nothing of A's and is left, not bound to A's block.
+        // nothing of A's: its own launch has no block under its key, and it
+        // is not bound to A's.
         let lines = pass(&mut store, BOARD, 1_501, &mut mux).expect("pass");
         assert!(
-            lines[0].contains("left") && !lines[0].contains("BA"),
+            lines[0].contains("aborted") && !lines[0].contains("BA"),
             "{lines:?}"
         );
         assert_eq!(row(&store).1.block, None);

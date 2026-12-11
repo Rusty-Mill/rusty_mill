@@ -63,6 +63,66 @@ pub unsafe extern "C" fn mux_start(view: *mut View, block: *const u8) -> i32 {
     }
 }
 
+/// Like [`mux_start`], continuing the client whose 16 id bytes are at
+/// `client` and 16 token bytes at `token` (from [`mux_takeover`] of the
+/// connection that dropped). Returns 0 or -1.
+///
+/// # Safety
+/// `view` is live; `block`, `client` and `token` each point at 16 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_resume(
+    view: *mut View,
+    block: *const u8,
+    client: *const u8,
+    token: *const u8,
+) -> i32 {
+    let Some(view) = (unsafe { view.as_mut() }) else {
+        return -1;
+    };
+    let read = |p: *const u8| {
+        (!p.is_null())
+            .then(|| <[u8; 16]>::try_from(unsafe { std::slice::from_raw_parts(p, 16) }).ok())
+            .flatten()
+    };
+    let (Some(block), Some(client), Some(token)) = (read(block), read(client), read(token)) else {
+        return -1;
+    };
+    match view.start_with(block, Some((client, token))) {
+        Ok(()) => 0,
+        Err(e) => {
+            view.set_last_error(e);
+            -1
+        }
+    }
+}
+
+/// Write the connection's 16 client id bytes at `client` and the 16 token
+/// bytes for the next [`mux_resume`] at `token`. Returns 0, or -1 when the
+/// `Welcome` gave none.
+///
+/// # Safety
+/// `view` is live; `client` and `token` each point at 16 writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_takeover(view: *const View, client: *mut u8, token: *mut u8) -> i32 {
+    let Some((c, t)) = unsafe { view.as_ref() }.and_then(View::takeover) else {
+        return -1;
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(c.as_ptr(), client, 16);
+        std::ptr::copy_nonoverlapping(t.as_ptr(), token, 16);
+    }
+    0
+}
+
+/// 1 once the `Welcome` continued the client given to [`mux_resume`].
+///
+/// # Safety
+/// `view` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mux_resumed(view: *const View) -> i32 {
+    unsafe { view.as_ref() }.is_some_and(|v| v.resumed()).into()
+}
+
 /// The bytes to send now; length from [`mux_out_len`]. Call [`mux_sent`]
 /// once they are sent.
 ///

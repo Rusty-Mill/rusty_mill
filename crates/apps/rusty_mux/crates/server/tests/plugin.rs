@@ -551,14 +551,25 @@ impl Server {
         }
     }
 
-    fn stop(mut self) {
-        let _ = self.stop.take().expect("running").send(());
-        self.thread
-            .take()
-            .expect("running")
-            .join()
-            .expect("server thread");
-        let _ = std::fs::remove_file(&self.socket);
+    fn stop(self) {
+        drop(self);
+    }
+}
+
+/// Stops the server (which ends every block, and so every plugin), joins its
+/// thread and removes the socket, on success and on unwind alike.
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let joined = thread.join();
+            let _ = std::fs::remove_file(&self.socket);
+            if joined.is_err() && !std::thread::panicking() {
+                panic!("server thread panicked");
+            }
+        }
     }
 }
 
@@ -606,4 +617,121 @@ fn a_plugins_block_comes_back_read_only_with_its_screen() {
     drop(client);
     second.stop();
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// The SDK's own sample plugin (`rusty-mux-block-counter`), found beside the
+/// test binary's `deps` folder; built there first if `cargo test` did not.
+fn counter_binary() -> PathBuf {
+    // Always ask Cargo: it is a no-op when the sample is current, and a stale
+    // executable would pass this test against old SDK code. Its own report of
+    // where the executable went holds for any profile or target directory.
+    let mut cargo = std::process::Command::new(env!("CARGO"));
+    cargo.args([
+        "build",
+        "-q",
+        "--message-format=json-render-diagnostics",
+        "-p",
+        "rusty_mux_block",
+        "--bin",
+        "rusty-mux-block-counter",
+    ]);
+    if !cfg!(debug_assertions) {
+        cargo.arg("--release");
+    }
+    let out = cargo.output().expect("run cargo");
+    assert!(out.status.success(), "cannot build the sample");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split("\"executable\":\"").nth(1))
+        .filter_map(|r| r.split('"').next())
+        .map(PathBuf::from)
+        .find(|p| p.ends_with("rusty-mux-block-counter"))
+        .expect("cargo did not report the sample's executable")
+}
+
+/// The whole path of C66 with the real SDK sample: the server lists its type,
+/// a client launches a block of it, the lease holder calls its methods, and
+/// its events reach the client.
+#[test]
+fn the_sdk_sample_works_through_the_server() {
+    let server = Server::start(
+        Config {
+            plugins: Plugins::new(vec![PluginDef {
+                name: "counter".into(),
+                exec: counter_binary(),
+            }])
+            .expect("plugins"),
+            ..shell()
+        },
+        "sample",
+    );
+    let mut client = Client::connect_with(
+        &server.socket,
+        PLUGINS
+            .union(Features::BLOCK_CALL)
+            .union(Features::PLUGIN_EVENTS)
+            .union(Features::EVENT_SEQ),
+        None,
+    );
+    let window = window_for(&mut client);
+    let launch = Launch {
+        block_type: Some("counter".into()),
+        ..Launch::default()
+    };
+    let block = match create(&mut client, window, launch).as_slice() {
+        [
+            ..,
+            Message::Done {
+                created: Some(id), ..
+            },
+        ] => BlockId::from_uuid(*id),
+        other => panic!("not created: {other:?}"),
+    };
+    client.request(|req| Message::Attach { req, block });
+    client.request(|req| Message::AcquireLease { req, block });
+    screen_has(&mut client, block, "count: 0");
+    let mut call = |method: &str, args: Vec<(String, Value)>| {
+        let method = method.to_owned();
+        client.answer(|req| Message::BlockCall {
+            req,
+            block,
+            method: method.clone(),
+            args: args.clone(),
+        })
+    };
+    match call("counter.add", vec![("n".into(), Value::Text("5".into()))]).as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "5"),
+        other => panic!("expected 5, got {other:?}"),
+    }
+    match call("counter.get", Vec::new()).as_slice() {
+        [Message::Text { text, .. }] => assert_eq!(text, "5"),
+        other => panic!("expected 5, got {other:?}"),
+    }
+    screen_has(&mut client, block, "count: 5");
+    // The event travels apart from the drawing, so wait for it.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !client.events.iter().any(|(_, e)| {
+        matches!(e, rusty_mux_core::Event::PluginEvent { name, value, .. }
+            if name == "changed" && value == "5")
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no `changed` event reached the client"
+        );
+        client.recv();
+    }
+}
+
+/// Receive until the block's screen, from its attach checkpoint or later
+/// output, shows `needle`.
+fn screen_has(client: &mut Client, block: BlockId, needle: &str) {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !client.text(block).contains(needle) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {needle:?}: {}",
+            client.text(block)
+        );
+        client.recv();
+    }
 }
