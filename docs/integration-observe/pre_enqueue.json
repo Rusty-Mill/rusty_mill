@@ -359,6 +359,30 @@
     {
       "request": {
         "host": "api.github.com",
+        "operation": "github.ancestry",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "5555555555555555555555555555555555555555:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ancestor": true,
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": "5555555555555555555555555555555555555555"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
         "operation": "github.dependency",
         "page": 1,
         "repository": "Rusty-Mill/rusty_mill",
@@ -415,6 +439,30 @@
     },
     {
       "request": {
+        "host": "api.github.com",
+        "operation": "github.ancestry",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "6666666666666666666666666666666666666666:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ancestor": true,
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": "6666666666666666666666666666666666666666"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
         "host": "owner-receipts.fixture.invalid",
         "operation": "owner.verified_receipts",
         "page": 1,
@@ -463,6 +511,168 @@
           "review_receipt": null,
           "revocations_complete": true,
           "sequence": 1
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.dependency",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "901"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "head": "1111111111111111111111111111111111111111",
+          "merge_commit": "5555555555555555555555555555555555555555",
+          "merged": true,
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1111111111111111111111111111111111111111"
+          ],
+          "pr": 901,
+          "repository_id": 1000
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "5555555555555555555555555555555555555555"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "1111111111111111111111111111111111111111"
+          ],
+          "sha": "5555555555555555555555555555555555555555",
+          "tree": "3333333333333333333333333333333333333333"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.ancestry",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "5555555555555555555555555555555555555555:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ancestor": true,
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": "5555555555555555555555555555555555555555"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.dependency",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "902"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "head": "2222222222222222222222222222222222222222",
+          "merge_commit": "6666666666666666666666666666666666666666",
+          "merged": true,
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2222222222222222222222222222222222222222"
+          ],
+          "pr": 902,
+          "repository_id": 1000
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.commit",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "6666666666666666666666666666666666666666"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "parents": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2222222222222222222222222222222222222222"
+          ],
+          "sha": "6666666666666666666666666666666666666666",
+          "tree": "3333333333333333333333333333333333333333"
+        },
+        "repository": "Rusty-Mill/rusty_mill",
+        "repository_id": 1000,
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "host": "api.github.com",
+        "operation": "github.ancestry",
+        "page": 1,
+        "repository": "Rusty-Mill/rusty_mill",
+        "subject": "6666666666666666666666666666666666666666:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "response": {
+        "capture_id": "synthetic-pre_enqueue",
+        "complete": true,
+        "host": "api.github.com",
+        "next_page": null,
+        "observed_at": 200,
+        "record": {
+          "ancestor": true,
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "merge": "6666666666666666666666666666666666666666"
         },
         "repository": "Rusty-Mill/rusty_mill",
         "repository_id": 1000,
@@ -723,5 +933,5 @@
       }
     }
   ],
-  "version": 1
+  "version": 2
 }

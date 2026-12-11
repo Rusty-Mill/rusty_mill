@@ -16,18 +16,18 @@
     "docs/integration-shadow/at200.json",
     "docs/integration-shadow/at201.json"
   ],
-  "negative_cases": 92,
+  "negative_cases": 94,
   "protocol_tests": "python3 -m unittest discover -s .github/scripts -p test_integration_observe.py -v",
   "rows": [
     {
       "at": 200,
       "case": "pre_enqueue",
       "expected": true,
-      "input_hash": "7e3d70291960577c3010089d17d2b2a6523d2ab32d1da57dc39a47e5cc3dcf15",
+      "input_hash": "657c5415f5eca37375ac95fcd6c6b7112f8be232222e2dd608cfba84d7fa0738",
       "reasons": [],
       "receipt": "835f3b1bd454e9804a754c39d539573097ed3436b8d17fc0f2fa887329a3687b",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": true
     },
@@ -35,11 +35,11 @@
       "at": 200,
       "case": "queued_finality",
       "expected": true,
-      "input_hash": "33755fac29f9f258f4489b83765291af282e0a03013b0d104a2eb754d0f99d05",
+      "input_hash": "ada66d6d58b4969c1626be61ce328e2aa12804e8be6a8c903046e6a53251c3a5",
       "reasons": [],
       "receipt": "fab983a02d73d469bc0b516961f5e27ea36eeb447f365872387e5b832592c0f1",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": true
     },
@@ -47,11 +47,11 @@
       "at": 200,
       "case": "newer_base_finality",
       "expected": true,
-      "input_hash": "a9d2db70563f735ac737343f71f04b9ae868d1a6681f859fe5c856cdd2a81a19",
+      "input_hash": "8e31578839746a96c4dbe82118736dd8b62c49cb5f7d5c0989c66345ff1d23ea",
       "reasons": [],
       "receipt": "81add94a3514082b2fb0ed4e78e8768d8477d33586a941906511cf6441c035f6",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": true
     },
@@ -59,13 +59,13 @@
       "at": 200,
       "case": "stale-head-review",
       "expected": false,
-      "input_hash": "be0328e2851069ece6f32d308f03141c75533e76502bc348e3795a2e052e5fff",
+      "input_hash": "556ed22451096d29a24f1c2c10ac01f63c99927c239028310590c290b69fbab1",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "ecf0a6db028e82e08730bdaa1169d527336d9cd7e09e37c7e19a70c7558ef4cd",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -73,7 +73,7 @@
       "at": 200,
       "case": "foreign-review",
       "expected": false,
-      "input_hash": "a803a9a1b1f1257b0cc50ed0f4a9fc6d147405a975ec899c2291d0ca575870d3",
+      "input_hash": "11aeff9665151de217b97386448fe0f0101626582c15fb8c52846adb14aabdb2",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -97,13 +97,13 @@
       "at": 200,
       "case": "dismissed-review",
       "expected": false,
-      "input_hash": "ea52f486d83630e04030073a849664133bc927d0804d9e1ce1e4fece4b5b69ca",
+      "input_hash": "c0de696fe62620c43643477a8706a6c6aa84b1b8dd452c9ff310289d74354d19",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "ecf0a6db028e82e08730bdaa1169d527336d9cd7e09e37c7e19a70c7558ef4cd",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -111,13 +111,13 @@
       "at": 200,
       "case": "late-review-dismissal",
       "expected": false,
-      "input_hash": "102a016cf0563e8e0692475a9ac37094c8e3fe448e91129e4a592ae6d3c0c82f",
+      "input_hash": "3c36a235d0a43e8ed06e1e6a172a975486d06541fb3093faece694413db01548",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "ecf0a6db028e82e08730bdaa1169d527336d9cd7e09e37c7e19a70c7558ef4cd",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -125,13 +125,13 @@
       "at": 200,
       "case": "author-self-review",
       "expected": false,
-      "input_hash": "5cc2a951809123c9e4d1611e2ad8ee47a03da210449e8c550c5279a27f689571",
+      "input_hash": "2de8184ca65e6ef118f603518235fc32a71bd30013fcbc58568a5230b300632c",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "a0afad7e79c23b96be67fc114d58ed908d69572b384ba3778672ccb9e3e3ca81",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -139,13 +139,13 @@
       "at": 200,
       "case": "blocking-thread",
       "expected": false,
-      "input_hash": "ff1a53ae17181502117a35c09d1b54c8867d12e5799cd4a99fd3a4ae2cc0a1af",
+      "input_hash": "e320d01b46aa571cf0e6c786c1fc16d17aa88c0f24062852797191f9c6c4f076",
       "reasons": [
         "hold_blocker_or_unknown"
       ],
       "receipt": "2a5d0ea9e1b0a8f4c30f3b2c08732356798c7cf059672625cecfd1150ccc664e",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -153,14 +153,14 @@
       "at": 200,
       "case": "changes-requested",
       "expected": false,
-      "input_hash": "d7b0d15e979e7ca9f6a2b8ea67c4bfc753ae6ccc5464088dc6e1e769142846ee",
+      "input_hash": "9871b64be55e4beebb36945e6d5d1306cee1c404e819bf45dbd43ab882f1ec82",
       "reasons": [
         "hold_blocker_or_unknown",
         "independent_current_head_review"
       ],
       "receipt": "bf602b34d736fb09f53e256bb0d6574cb88fa760e146114788bfc338433e9751",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -168,13 +168,13 @@
       "at": 200,
       "case": "expired-owner",
       "expected": false,
-      "input_hash": "edcef15d0a220a408d2f261a79353b9b5ab74b887322575d2a6c3a07da107150",
+      "input_hash": "065ea79e7da17883e1eaa704e0457928dfceac9f950bc1b9e6b016919fb4b581",
       "reasons": [
         "current_trusted_authorization"
       ],
       "receipt": "ea6e818fd6bb3795a6b843bf15887f8be8260b6d5b509ec95b0f8afe00e17af9",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -182,13 +182,13 @@
       "at": 200,
       "case": "revoked-owner",
       "expected": false,
-      "input_hash": "b211be9d872445306bc1d7e79a58bf4255003f53c35497a002c94fa13fc5eb38",
+      "input_hash": "114930ff3b559dd84e25a34a63985552b02101bdd297516764d90591cd7b36e1",
       "reasons": [
         "current_trusted_authorization"
       ],
       "receipt": "5b9ba1e5788c009f3e5555067d01bad1c9f6b12953b4aa0a2ce9cd1d1b4dbb8b",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -196,7 +196,7 @@
       "at": 200,
       "case": "unknown-revocation",
       "expected": false,
-      "input_hash": "f34cba4ee71004b92d9eaa3c2ee9095c2940fa7a05ef3d638c4b5d4573337c37",
+      "input_hash": "29fdf9cabbcfe784c570304a2f196d5fc217b44f1f471ab2c525dca0cff74c17",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -211,7 +211,7 @@
       "source_gaps": [
         "unknown_owner_state"
       ],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -219,7 +219,7 @@
       "at": 200,
       "case": "incomplete-revocations",
       "expected": false,
-      "input_hash": "33e7c15c20ada05e34c6b1d3ea72517061d73abdc72102b2f20b5b6b189ac737",
+      "input_hash": "d3ee90abda0fc280375f88f4f4c24f52a82d216dd242d6897b02506d16971da3",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -234,7 +234,7 @@
       "source_gaps": [
         "incomplete_owner_revocation_coverage"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -242,13 +242,13 @@
       "at": 200,
       "case": "untrusted-owner",
       "expected": false,
-      "input_hash": "80a3311bd8f5a47e6ed093199cee3c9b560452ab5d97ac7df9827f7b34d30a59",
+      "input_hash": "8cc41566b264b504d977088df7cd787d50ace2bd76b687880df9dd8e5c8a8049",
       "reasons": [
         "current_trusted_authorization"
       ],
       "receipt": "bc9f85a60761cd92a68ed6e8f20e46d9511099b29f9d19b449ec835f4a471937",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -256,13 +256,13 @@
       "at": 200,
       "case": "unbound-owner-head",
       "expected": false,
-      "input_hash": "1fdce7a6c708829018b0b07ae59b73c87a8ce3cf39bb7441c9748407acd626f2",
+      "input_hash": "5fb30e6db1aa83caba182e6ea9889096afd02d9ef90faa68b60c4536bd65da7a",
       "reasons": [
         "current_trusted_authorization"
       ],
       "receipt": "d0e27eef8417883b216eaa1accf5c281987787f0952486edbd293a62289941cb",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -270,7 +270,7 @@
       "at": 200,
       "case": "wrong-owner-action",
       "expected": false,
-      "input_hash": "f46a3703da4f441c65ee54169eb5144a56b5fc7d943048d707c686f8a7e68400",
+      "input_hash": "209724f573e676c713899c5ee63577b6c334691479150117d65df5fb5897545e",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -285,7 +285,7 @@
       "source_gaps": [
         "owner_scope_action_or_hold_coverage"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -293,13 +293,13 @@
       "at": 200,
       "case": "owner-hold",
       "expected": false,
-      "input_hash": "30fe4039a3af05d978d7b08ec2a4e3ea6dac7784b96c3ba7ea4f3fd29dbb6d2d",
+      "input_hash": "7dd7a519639cf8300f88eb8667b7e41b410111f07f17f82e8e90c8fd60fa2b6c",
       "reasons": [
         "hold_blocker_or_unknown"
       ],
       "receipt": "21b481775b95052e04d64e932aec6ee3b9c48f0a953edfe2af61116e043abb88",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -307,13 +307,13 @@
       "at": 200,
       "case": "board-hold",
       "expected": false,
-      "input_hash": "adfa7f10cbba58800c685c5c7aeede1209d9c81551a68b0a2193fb6d3e4ae502",
+      "input_hash": "a420577dd49a1f93838c966e2d22a88c6d4c9b9a01a48ce31114846ace134b26",
       "reasons": [
         "hold_blocker_or_unknown"
       ],
       "receipt": "7c7e4b00ac6b3baaf672e7800b38437844c5d21da8b324f19b89609b6921633a",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -321,7 +321,7 @@
       "at": 200,
       "case": "incomplete-board-holds",
       "expected": false,
-      "input_hash": "3b8db6e5d66bba10e63be3d8cf010100d06cea572e086b0ead150e29fd4cbe02",
+      "input_hash": "eb311ac1df42928013444b2cef0114c46987a6dbd9e503dc4ae9515c1a1d768c",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -344,7 +344,7 @@
       "at": 200,
       "case": "unknown-claims",
       "expected": false,
-      "input_hash": "aa7f9ef0bb2fd80618206054119d7a90f21b92a724dd657979d3d892c74c23cf",
+      "input_hash": "92103dfe18475d8a294f57d076169bb1c380a7506db0990c41b770af4a0f0de4",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -367,13 +367,59 @@
       "at": 200,
       "case": "changed-dependency-head",
       "expected": false,
-      "input_hash": "93622aa901dde2a45eeaba7ab7a12ce6034045e61c446aef8f94322a07fe5224",
+      "input_hash": "00aed24489de29cf70b76b0ef2c827b06f4afb8ab0ef325b13a0dfce2b36f36e",
       "reasons": [
         "dependency_unsatisfied_or_unknown"
       ],
       "receipt": "eb52fa5dab18516e6d5ccdee56e6f1c916f386bcfa064d0f26dff3a20978dadf",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
+      "stage": "pre_enqueue",
+      "would_admit": false
+    },
+    {
+      "at": 200,
+      "case": "dependency-merged-outside-base",
+      "expected": false,
+      "input_hash": "671b09a4de764fa3067076a8124301c92d3bb818b1553932cc504ce6418a1a5f",
+      "reasons": [
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "3c0854bb704ddd8f870ddcdac4fedabff19a0e471c69e34b14e84ee722894db7",
+      "source_gaps": [
+        "dependency_not_in_candidate_base_ancestry"
+      ],
+      "source_reads": 12,
+      "stage": "pre_enqueue",
+      "would_admit": false
+    },
+    {
+      "at": 200,
+      "case": "dependency-changed-at-fence",
+      "expected": false,
+      "input_hash": "15c9bd9b09228196666978e9d2cb70a5a772d14ef5f1b2e32b163f64f668e965",
+      "reasons": [
+        "state_provenance",
+        "closed_draft_conflicted_or_unknown",
+        "unknown_principals",
+        "hold_blocker_or_unknown",
+        "independent_current_head_review",
+        "current_trusted_authorization",
+        "dependency_unsatisfied_or_unknown",
+        "pull_request_required_ci_provenance"
+      ],
+      "receipt": "05ac42f7ca787f61a24c254c5a2d3d96c260bbb47b736f3f15e87e0f5ea5609d",
+      "source_gaps": [
+        "dependency_fence_changed"
+      ],
+      "source_reads": 17,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -381,7 +427,7 @@
       "at": 200,
       "case": "unmerged-dependency",
       "expected": false,
-      "input_hash": "bc90baebc0c7cb0203227cbb36dc3a3a2654c699c12ec4fff6c42bf9208b5e84",
+      "input_hash": "3ef7973e6a2d5c65f5028347e3c7322234cec1c1ea1d6a3b3625f748f86ccec0",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -404,7 +450,7 @@
       "at": 200,
       "case": "wrong-merged-dependency-parent",
       "expected": false,
-      "input_hash": "eeda7973a323cc275eed7a8afcf770a89741b0dc06ae11dd7277cbc298f1221d",
+      "input_hash": "9334cc8dd1d295a3abd2bc508eba9c6cdd5ba328dd29b684ef331eae4a27d917",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -427,7 +473,7 @@
       "at": 200,
       "case": "ci-repository",
       "expected": false,
-      "input_hash": "832df7daf7d5f98aa2cc70a9efbbcdd73621b12646d8623e02505c6237b93dd3",
+      "input_hash": "d5745b7bf557e6228284e9a49593916ec8f83427905f6092065ce8f67d3cada9",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -450,7 +496,7 @@
       "at": 200,
       "case": "ci-repository_id",
       "expected": false,
-      "input_hash": "e401ac144fdb0edda25b8721ed20bba28074de4509174fb7475e39f297a857d0",
+      "input_hash": "31a33a5e1b77dc3dfe9e9c7236b3541dd40a8fc6f365d5c24e79c19a53d9d8a6",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -473,7 +519,7 @@
       "at": 200,
       "case": "ci-app_id",
       "expected": false,
-      "input_hash": "dc6614d4651146d50b635c8634816f2a3155312b17a1078ab05779f4e538453d",
+      "input_hash": "c43d81eac985eab1aea5328d4559e00ef71536fde938928cab6d9eefac6cf10e",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -496,7 +542,7 @@
       "at": 200,
       "case": "ci-app",
       "expected": false,
-      "input_hash": "487b8e872851c1e94504975fbdf17061022bdf1ec347b1cd19932167a4a1c724",
+      "input_hash": "85a39500cb77d6cc17de842c5d7f0b5d02db90df9ef00f81adf8807b34559234",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -519,7 +565,7 @@
       "at": 200,
       "case": "ci-workflow",
       "expected": false,
-      "input_hash": "ee284bee3321805cbc4189c137a77b27026e6e6a7011fa869eb91760dd9926e8",
+      "input_hash": "62d526d010df2b7a34f5cfc62d1e8e4bd0210a68d6d540307bd8edf768c2a0c3",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -542,7 +588,7 @@
       "at": 200,
       "case": "ci-workflow_id",
       "expected": false,
-      "input_hash": "dbaae77ccb2db6e09be8a6b6a4ca3e09354c200faa8e300d04d82d1c43918a74",
+      "input_hash": "2421fe355bf58aca7ecba42f8a11c7c7ed553bf7ffa23e6256c5886e8909275a",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -565,7 +611,7 @@
       "at": 200,
       "case": "ci-event",
       "expected": false,
-      "input_hash": "e37b90f988338911ca675d63719ba33d23ec4afe95b56449f98aa95016162a28",
+      "input_hash": "3e6dae34d70995d940c7b715e8830b76574917e5c0fc5edf33d879a449a05730",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -589,7 +635,7 @@
       "at": 200,
       "case": "ci-head",
       "expected": false,
-      "input_hash": "b50e94cc7212eb5c32f744dc629e7e84080c9244fd405814e90e9edfd44e78a6",
+      "input_hash": "a8b8a48b8849828608c86f23ee6529605ef76451068f8736c85d0b3d4a6b17cc",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -612,7 +658,7 @@
       "at": 200,
       "case": "ci-base",
       "expected": false,
-      "input_hash": "f77116ab0130052717c0e698a119ae22d638f67931d23ba82727a2ec3831fd03",
+      "input_hash": "87a4388b10236967f46f18efde49006804e93e5d776958349cef657e186622ef",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -635,7 +681,7 @@
       "at": 200,
       "case": "ci-attempt",
       "expected": false,
-      "input_hash": "9dc16d0b4b2322a7bc00c1a34ae0f1d79b1e323cf65c82273c098fd9b1d0d375",
+      "input_hash": "eccac6b7f9036e390a8c856deef54f028ffae179760fa4c9c71a7aa06db1a55c",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -658,7 +704,7 @@
       "at": 200,
       "case": "ci-jobs_complete",
       "expected": false,
-      "input_hash": "c4627c4fb0939d48e32742c345eb78b1b63e1be188e130d6ef6e5fae248d85c6",
+      "input_hash": "ccee606410ae857113cbdcc2d7fb1758708d2af1732997fcaa749248544b6d12",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -681,7 +727,7 @@
       "at": 200,
       "case": "ci-required_binding_complete",
       "expected": false,
-      "input_hash": "f0d4a07033003c40bbfca35ee5aedcc1da417dbe2cbfa4f8c2d3afb883ba3341",
+      "input_hash": "7bfd963e178eeea84bd4bb4f18fefd246bfac1fb98c3a9651fd4898247dfaba6",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -704,7 +750,7 @@
       "at": 200,
       "case": "job-name",
       "expected": false,
-      "input_hash": "d79eaac9783d4cd0fe5e373bade7e3c2913bf5ee04e5658319c13c2754e5f200",
+      "input_hash": "b953e247befff36a7dcceae70266e02d4c1e3a018ee4b74556362c9d2420153d",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -727,7 +773,7 @@
       "at": 200,
       "case": "job-head",
       "expected": false,
-      "input_hash": "dc920bb1893ce9e347c787db21eb3a2b25363bafeede44bec50eb9ac27f0d4b1",
+      "input_hash": "e5ed3f71bb9af1072e631114f4406c1a4476599acc66901bcadb2a24c3c7cc31",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -750,7 +796,7 @@
       "at": 200,
       "case": "job-attempt",
       "expected": false,
-      "input_hash": "ad6c5408e20b85d0a7def7ef4cad792accae2f1ef218e666b6c25a15cf53a9fb",
+      "input_hash": "27d7ce3d68a1e753a3074c2e81347cd3cecc53c0b51dba2ca6269de8a7163604",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -773,7 +819,7 @@
       "at": 200,
       "case": "job-run_id",
       "expected": false,
-      "input_hash": "c4ca891c571f932def737e6469dc4c02479ccccee8e4b88ec1614e0ea2f4bdf6",
+      "input_hash": "a1f05f7ee87bc4b86c5b3029a653ed3086a5928a27f1ab043e1c5fae77103247",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -796,7 +842,7 @@
       "at": 200,
       "case": "job-status",
       "expected": false,
-      "input_hash": "db276c56c2e769ca86e150db25a12f2a5a5d13987050e37927efee050db70536",
+      "input_hash": "746037fb2404f94a5d338baacc01de8450374d71de13426682690b76e906c60a",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -819,13 +865,13 @@
       "at": 200,
       "case": "job-conclusion",
       "expected": false,
-      "input_hash": "458f311d5ab2f5605a27e555c1e4d79b730bb074bace29698e40387455bced15",
+      "input_hash": "2a636c521c6ef3e66cf4e1baff1185ca960e758fc56ba6b9ab25377d90f7ac0f",
       "reasons": [
         "pull_request_required_ci_provenance"
       ],
       "receipt": "a1156875114ebf7473294848765db6f471283663e2d29a1022715095e38c4fb9",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -833,7 +879,7 @@
       "at": 200,
       "case": "wrong-tested-tree",
       "expected": false,
-      "input_hash": "21823de5d779663e7fe333211d59144d704c7d20113b07e65364b29441225a3c",
+      "input_hash": "ed0ee4e61ba51c110fdb215f9034ad22762f2479d41ac7a5aa84a251bb6602c8",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -856,7 +902,7 @@
       "at": 200,
       "case": "wrong-tested-tree-attempt",
       "expected": false,
-      "input_hash": "b3d7f3c7704acd6ebfde6e5cf21524fd753c254ec3f84b27232ae9e1fb8f68fa",
+      "input_hash": "94e939c02c32e4d8ee2bb6c3ff22a5dcba3b17647ab13e2586219bf053c1e492",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -879,7 +925,7 @@
       "at": 200,
       "case": "wrong-tested-parent",
       "expected": false,
-      "input_hash": "23c7260aacc6b174a5bed2721705eaefa58412a0194246c31d7a8ea234c4eb5c",
+      "input_hash": "6971089cb6958c9ed0988a1697eb613d4c8c1df0a4e20915ab634f7e4698eec7",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -902,13 +948,13 @@
       "at": 200,
       "case": "draft",
       "expected": false,
-      "input_hash": "897ccf83ac0158d5de2036a310c31ba9c33617b15825d0fa5dbac52a2206aa46",
+      "input_hash": "a258221058830fae2c18e94954533665156ab333266edc59623b624c5077dca4",
       "reasons": [
         "closed_draft_conflicted_or_unknown"
       ],
       "receipt": "a553b28452f52bc04abe46dcd63311a436ac6d2f8402466de3343c2c0b2b1416",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -916,13 +962,13 @@
       "at": 200,
       "case": "closed",
       "expected": false,
-      "input_hash": "7036390c43fdfea3ba0fda011009373b0c1caa0a8f560f94ffc68d551401bc26",
+      "input_hash": "3852ca642d4bddf688880a5743091a095584a296c4d38ece9fb5d607325e5151",
       "reasons": [
         "closed_draft_conflicted_or_unknown"
       ],
       "receipt": "c9f939c288dd50d627b00aba7d0f187a2ecfd595192f974f7dcfecbb5451af0e",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -930,13 +976,13 @@
       "at": 200,
       "case": "unknown-conflict",
       "expected": false,
-      "input_hash": "6e103a2d6023fc0fb6aa902648bbe046fd982a8a795f38624ef786dd4dd6ac64",
+      "input_hash": "74427d6b18ea68b071b757d6c8666453e6316c7de5cc9af81487ffdbd98f9835",
       "reasons": [
         "closed_draft_conflicted_or_unknown"
       ],
       "receipt": "2e297b64143c5ebce28ae1496d5a16cfcf8d8eb396a1b4c4b4401dbcc1f18129",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -944,7 +990,7 @@
       "at": 200,
       "case": "changed-pull-fence",
       "expected": false,
-      "input_hash": "66ac4c5a6c9692cf7db1d00b0d6fab9dc1fa1a97875968081ca29b6116d61d9e",
+      "input_hash": "b095fd6590079ae8c0b15c9498b403aa0944e0fc976f61507e1c0cc6c32ebd68",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -959,7 +1005,7 @@
       "source_gaps": [
         "identity_or_authority_fence_changed"
       ],
-      "source_reads": 19,
+      "source_reads": 27,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -967,7 +1013,7 @@
       "at": 200,
       "case": "changed-main-fence",
       "expected": false,
-      "input_hash": "7b56786430fddc04fe0ab3eae3b1879c1a72f0bf2a3f0a17a031f4d635d16075",
+      "input_hash": "c2b7901a3161c8cb1aa5beb8a1dc9afdcf6f4a4f31e7b81f7a6a28988b84e1c7",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -982,7 +1028,7 @@
       "source_gaps": [
         "identity_or_authority_fence_changed"
       ],
-      "source_reads": 20,
+      "source_reads": 28,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -990,7 +1036,7 @@
       "at": 200,
       "case": "changed-board-fence",
       "expected": false,
-      "input_hash": "55436cf011d408d06e1a6b93fc1bfce773c814561d42cd907b83ac8bf246aa89",
+      "input_hash": "47bfcc423145a416d2502b906a6ad01f6ec5ab580b7bd782c71928adb9267f9d",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1005,7 +1051,7 @@
       "source_gaps": [
         "identity_or_authority_fence_changed"
       ],
-      "source_reads": 21,
+      "source_reads": 29,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1013,7 +1059,7 @@
       "at": 200,
       "case": "changed-owner-fence",
       "expected": false,
-      "input_hash": "7a291a6c2d877ccc652cc80855aa6466fe0b0101226b65e42444554b6826131e",
+      "input_hash": "6f99dbb66386536e459115e5ada6e8e3a74ddcc5663347f338f3c6f3b557778e",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1028,7 +1074,7 @@
       "source_gaps": [
         "identity_or_authority_fence_changed"
       ],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1036,7 +1082,7 @@
       "at": 200,
       "case": "foreign-response-repo",
       "expected": false,
-      "input_hash": "64489f5dcc5f80f574197bc1e7192e07c359c1c3064571077d3ba1741b02b4d3",
+      "input_hash": "02b635a28b0c15e65dc264a3563ad15c64b698d38a92cf6dc89d6b741cde57fd",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1060,7 +1106,7 @@
       "at": 200,
       "case": "mixed-capture",
       "expected": false,
-      "input_hash": "ff641c46ba9a066d0b7e39e2b3340813c848176f4c3d4cdcd65c6d12b0d43b82",
+      "input_hash": "51a562ddc35eedcd804c7ccb8be1013932ba944c6e4158fc2e018d23af418d1a",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1084,7 +1130,7 @@
       "at": 200,
       "case": "stale-capture",
       "expected": false,
-      "input_hash": "7b926b4458886446fd7c10e40bca4a4e8c1ae3ba5ef0ce258e0c9080f6290349",
+      "input_hash": "ff2f842f6faa62816a3b5c284528dc6f4f1e40e18c298b1d24f801b71de7e172",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1108,7 +1154,7 @@
       "at": 200,
       "case": "future-capture",
       "expected": false,
-      "input_hash": "42c8d67958d4d3b92ccc3181c585fb4b6c682ebb764c8f65be272f1c36f018f3",
+      "input_hash": "39ea3ff18bfac26a270eac49f399e1f8ac9c534cf2e851d9b83bd37e19c87857",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1132,7 +1178,7 @@
       "at": 200,
       "case": "redirect",
       "expected": false,
-      "input_hash": "d4b8bc3d11eb28ef240a1a56f561d4342515f2ac6f71d4be9a4a2614ec3e4012",
+      "input_hash": "6960ec357f8fd178f59b5e087e7fbdea04a28b3c0f22c1b37b8826bedc41cbd2",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1156,7 +1202,7 @@
       "at": 200,
       "case": "partial-graphql",
       "expected": false,
-      "input_hash": "a5d4c9da5b855779e9756cde1bacc45fd29f007057d9427a8012e098f45de5b7",
+      "input_hash": "17b76f3345db61597149bd8767e287523f96b41e3c1a5380892e1dfb4a74fa4d",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1180,7 +1226,7 @@
       "at": 200,
       "case": "truncated-read",
       "expected": false,
-      "input_hash": "871b7c3c6c2777e6d63468a8f95e76db8418cbff283df864bb664e60f9fe009c",
+      "input_hash": "662615def154f12f3029ce5c67bab2c3fd116432e9d28ae683d16703b6b8db97",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1204,7 +1250,7 @@
       "at": 200,
       "case": "unsupported-threads",
       "expected": false,
-      "input_hash": "92e33e82e1acf867d6bd3f6b82c79a4b227b1a4c55ef66e3524b930cfae200cf",
+      "input_hash": "69d4834a0bbd46c1e7b0ece7c88b26fae5853ce2ac9e65549220efc4bdd17a3f",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1228,7 +1274,7 @@
       "at": 200,
       "case": "incomplete-pages",
       "expected": false,
-      "input_hash": "98a207a8c52cddefbf887248883cdf3c361dbb4d193e074ff4a5d6411297b94f",
+      "input_hash": "db1fa11d7dabbd5a9fb1cb1e0f3ae3ce25dbcdf35e2a720d47a1f87210be12b3",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1252,7 +1298,7 @@
       "at": 200,
       "case": "wrong-page-cursor",
       "expected": false,
-      "input_hash": "44025576d17f699ff19682fa768a1ee95d77841403b1f9b6256321ce8add1890",
+      "input_hash": "f91383908a2f315cafd26c98003a9b11c092214d3a4bf705b81590676c463f48",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1276,7 +1322,7 @@
       "at": 200,
       "case": "wrong-group-parents",
       "expected": false,
-      "input_hash": "2736e7650db48627c55675bb30d2dd53101790bf3a24f7413243fed7bc98922a",
+      "input_hash": "8ba37f689ea7c5d38e04527b1da64ff90d14275a61561de95cdbba5c19a066da",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1303,7 +1349,7 @@
       "at": 200,
       "case": "wrong-queue-incarnation",
       "expected": false,
-      "input_hash": "1477cb80d5fbe62980cc1ed9bdfe40323a66e75592125c637852a060b3346428",
+      "input_hash": "1132dc4adf6ba6e03eb4b920dd6da3ab60cbd726976e6d6bc95e656c29e207f3",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1328,7 +1374,7 @@
       "at": 200,
       "case": "wrong-queue-source-head",
       "expected": false,
-      "input_hash": "c44521ea6a33b485c67443941b8016ad6cd84c4cbfdb1e9316171dd77b84078c",
+      "input_hash": "b6ebba96d3de4675e319e0c06847a37fd3ba74a6ea1c8c923da1f132dd57f38f",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1353,7 +1399,7 @@
       "at": 200,
       "case": "missing-original-intent",
       "expected": false,
-      "input_hash": "8f700a0246ae93c124deb69b61d3fcd929c0dbee32a8d07a7e2072c938d14374",
+      "input_hash": "9b3df1692d06b9915e0ed4f30c2d1f08dd8694d8d33e1293eb955c7a06bf51cb",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1370,7 +1416,7 @@
       "source_gaps": [
         "malformed_source:TypeError"
       ],
-      "source_reads": 17,
+      "source_reads": 19,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1378,7 +1424,7 @@
       "at": 200,
       "case": "wrong-original-intent-head",
       "expected": false,
-      "input_hash": "f2b9a3de3e8e448ebf5951f87c28ce50ad98b868b90ca5abe76e75608dddd695",
+      "input_hash": "65d341508a1406fce924c8737eeb7e97c8a064d3e281e408de4cc683da3fb9c7",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1395,7 +1441,7 @@
       "source_gaps": [
         "original_intent_receipt_hash"
       ],
-      "source_reads": 17,
+      "source_reads": 19,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1403,13 +1449,13 @@
       "at": 200,
       "case": "expired-original-receipt",
       "expected": false,
-      "input_hash": "09db3419943c3a5a8492c478d79c2b0a3b46bfacf9c0cfb0dd3730712edd6cc5",
+      "input_hash": "a1e8de7ac3f8ce2cc5af0e601fdee953a04ca88fe18eda32f0e631ae60e42190",
       "reasons": [
         "original_intent_link_mismatch_or_provenance"
       ],
       "receipt": "cc33145fba0b809049d5a316f2194a07e6414f27531576745f9e67ce8501d138",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1417,7 +1463,7 @@
       "at": 200,
       "case": "missing-original-reference",
       "expected": false,
-      "input_hash": "747e4fcf6f93850ad4e4173604fe4d916e590aa1f4a098abf66a73fd5042fe2d",
+      "input_hash": "199797c0b32aadde9a19f4d2057ea723ca0418ed9b059f721f1ccc9673c29b55",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1434,7 +1480,7 @@
       "source_gaps": [
         "missing_original_reference"
       ],
-      "source_reads": 17,
+      "source_reads": 19,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1442,13 +1488,13 @@
       "at": 200,
       "case": "wrong-original-time",
       "expected": false,
-      "input_hash": "f52c304a22691b7277c92c974a3b149b38aae4130016b1789a2831659eab56d4",
+      "input_hash": "8833c72788f88273c6b792497265e534d669ee068a579a7717e87268b6543214",
       "reasons": [
         "original_intent_link_mismatch_or_provenance"
       ],
       "receipt": "3264d7bc4a69ee9779a5708fe1f7bd7e4c876fa559cfdc5f073fc6e242b61dba",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1456,7 +1502,7 @@
       "at": 200,
       "case": "wrong-original-key",
       "expected": false,
-      "input_hash": "cc9ca65b88941018861568802c01504563cf52d8a98c23997f81e36aa0d9efe5",
+      "input_hash": "216723dd4c80ad3dca79b296cd07784c945efa67dabc7b69cbd59234d36b8f1d",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1473,7 +1519,7 @@
       "source_gaps": [
         "original_intent_receipt_hash"
       ],
-      "source_reads": 17,
+      "source_reads": 19,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1481,13 +1527,13 @@
       "at": 200,
       "case": "wrong-original-operation",
       "expected": false,
-      "input_hash": "96fabcc3fbb98a084d8060703d533c48e9e374a7a0aab0da769dc99f6b0e56f5",
+      "input_hash": "34069931a6c2db96af0950270e540a8a2c976043d8a208788801ec43580ec48b",
       "reasons": [
         "original_intent_link_mismatch_or_provenance"
       ],
       "receipt": "2f4f43d37918f6865943da9556892cb903c80d4a1150500c1a2ec96998abf2ad",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1495,13 +1541,13 @@
       "at": 200,
       "case": "unapproved-newer-base",
       "expected": false,
-      "input_hash": "ce1f15a442f0cc4a76a26d039a067c7683a0ef88f05222438103e9f19ee04220",
+      "input_hash": "2c0c350263bbf1dc336e5a4f5e90221d5665834d8e0f8312d6d1fe0c10b3b5a8",
       "reasons": [
         "base_advance_authorization_required"
       ],
       "receipt": "0e7815f1a2867752f761ad9f1dd639f90d23adf4fc892662fe72911c9aa21e2e",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1509,13 +1555,13 @@
       "at": 200,
       "case": "expired-newer-base",
       "expected": false,
-      "input_hash": "2f9eda377f80ee729b0a16d15ec907770e8d6f66ea7ad568395e5df72d9e8d16",
+      "input_hash": "aecaa0236842325ed60679328e4abe65e9da24c93a0e3ce3551667c887ee8a35",
       "reasons": [
         "base_advance_authorization_required"
       ],
       "receipt": "8046c02571f8228b75ac2c355715d74a828c249424ecbdb66738eb54e08e0005",
       "source_gaps": [],
-      "source_reads": 25,
+      "source_reads": 33,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1523,7 +1569,7 @@
       "at": 200,
       "case": "future-owner",
       "expected": false,
-      "input_hash": "4c965fac3269f0a0e3d4289f60a05fc0cd3106f4eaa3d25629a437ab50c965bd",
+      "input_hash": "6c3b7f4206d902231f97742e2c327c62c00134f192a2ddc5d4a39825ce731259",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1538,7 +1584,7 @@
       "source_gaps": [
         "malformed_source:ValueError"
       ],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1546,7 +1592,7 @@
       "at": 200,
       "case": "missing-owner-reference",
       "expected": false,
-      "input_hash": "d0b8661829ef3d7e85aa70b8d630f7656f5b8caa08ffc8338e3f338e5f27fae8",
+      "input_hash": "b79a46b726eee27e0899f2befe8c88f06eb0721b81593ce9740cca31d42f4fc8",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1561,7 +1607,7 @@
       "source_gaps": [
         "owner_scope_action_or_hold_coverage"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1569,7 +1615,7 @@
       "at": 200,
       "case": "incomplete-owner-holds",
       "expected": false,
-      "input_hash": "9b32d1653a1f0cc83723b7504ecb448819cd2c7a1d545b868ea9f6045288ef00",
+      "input_hash": "48ee4402a5be875d746f451b6e0ee9bcc497d1e17c248b7a99e21cb03918f616",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1584,7 +1630,7 @@
       "source_gaps": [
         "owner_scope_action_or_hold_coverage"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1592,7 +1638,7 @@
       "at": 200,
       "case": "incomplete-claims",
       "expected": false,
-      "input_hash": "89751712f66dde6eeda9b92fa88e5b13a2ce4703d74773da7f38daf86caf9317",
+      "input_hash": "0cf8c8908a2fb6880f94cffe2f4c92e08479ea47c8c04d3ea1c288610dde3230",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1615,7 +1661,7 @@
       "at": 200,
       "case": "incomplete-dependencies",
       "expected": false,
-      "input_hash": "c5f637ea939295bd602f6cb6bee6d357a2d13d3e56b82f43d5cfcbd04263ec33",
+      "input_hash": "e80bc166ed4225870e5b9b6c32f6a36a1bd3819c74bb235cb4ca18ab5ea7c644",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1638,7 +1684,7 @@
       "at": 200,
       "case": "wrong-board-declaration",
       "expected": false,
-      "input_hash": "f30761bef75e7e735d10f76c79e05caef7e0203ade580f9a7e1cc73e0c5ee1f0",
+      "input_hash": "37ce1741741caaad0f4f0dc9e73ac6928961f35baad83dc8f5ed25d1db8feb50",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1661,7 +1707,7 @@
       "at": 200,
       "case": "wrong-base-advance-action",
       "expected": false,
-      "input_hash": "fed205c9ea38f3c93e4af2691ff81a4f7aa9781ca519f5a219d0b423a4ab60a1",
+      "input_hash": "ff4b35eb6d4814c8b67db21c48afb08dd2003f9b43c12914df7a713d8a0567f0",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1679,7 +1725,7 @@
       "source_gaps": [
         "wrong_base_advance_action"
       ],
-      "source_reads": 17,
+      "source_reads": 19,
       "stage": "queued_finality",
       "would_admit": false
     },
@@ -1687,7 +1733,7 @@
       "at": 200,
       "case": "merge-group-ci-repository",
       "expected": false,
-      "input_hash": "f4181a99ffe50ad557e3027fbe5ed17c35b58b6c7785986381564d28bdbf19d4",
+      "input_hash": "aed970ff966b3ca032b6dc38e457f974ae2f4c985b44372da5c260adece63048",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1713,7 +1759,7 @@
       "at": 200,
       "case": "merge-group-ci-app_id",
       "expected": false,
-      "input_hash": "d0fdfba4f8bef0b9f7eed2db89edab7883d1e32705642163e4b8da4cb07cb9a9",
+      "input_hash": "1f60fba23c5aa64ae40a1a009020382c1e1104aa831d33eb194d249a88e9e6ef",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1739,7 +1785,7 @@
       "at": 200,
       "case": "merge-group-ci-workflow",
       "expected": false,
-      "input_hash": "5fcdc17f1d05545b73982f14c79831bff71974dd4ce6a347376789a2bfc92651",
+      "input_hash": "ba4fa9092edc8ff7f0f81799548f691097b4843195459827f48e0f2748d62951",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1765,7 +1811,7 @@
       "at": 200,
       "case": "merge-group-ci-event",
       "expected": false,
-      "input_hash": "279342b33279179b9002f560919407afce685d36512e30f959e1c652d05b60a8",
+      "input_hash": "9389c2130375b7410f1c8156adb4dd1b590913b573ea2b0e919bb62bae7b0e07",
       "reasons": [
         "identity_or_parent_provenance",
         "state_provenance",
@@ -1792,7 +1838,7 @@
       "at": 200,
       "case": "merge-group-ci-head",
       "expected": false,
-      "input_hash": "7be5e75247cbbde7b7d76d33eddcb76f858ef21a8cf96cdee264d8a94b9e353c",
+      "input_hash": "5625bfb67daa7b86fcab5640e17532c95c0082a2f008a23100c5beedb42f10d8",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1818,7 +1864,7 @@
       "at": 200,
       "case": "merge-group-ci-base",
       "expected": false,
-      "input_hash": "331fe7b4155fcca6a623153d260f9c7127b24c43257138e8d6f1c5751135f908",
+      "input_hash": "66ded93c3b89f7d774643d801f82869e67611668aa3aeb8ebfe22a1588117db5",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1844,7 +1890,7 @@
       "at": 200,
       "case": "merge-group-ci-attempt",
       "expected": false,
-      "input_hash": "e71f772a674241272b6932b81f8a64e03615e548e43581abae9663633e1952a6",
+      "input_hash": "6165b5d21a3905209a64ac4cae5ad971d89f45e33967d43bcc9901d8015bbe81",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1870,13 +1916,13 @@
       "at": 200,
       "case": "codex-issuer",
       "expected": false,
-      "input_hash": "d37336a1ce173c3bfaa3bfdfc8f8bba7eb5527ac8d4223386727fde276e1aa2c",
+      "input_hash": "71d63b77951021ef3dff0bbbc50442923d3308db410d2adcb0517e0727a152bc",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "6b9515d574bb99e385c751cf0b2a5ee2fa784360169c3e6debf3153df168854f",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1884,13 +1930,13 @@
       "at": 200,
       "case": "codex-expires_at",
       "expected": false,
-      "input_hash": "8ea3d9d8da83ca8948a475a0cfb88b0b72285ed64f61f072ecb4c147591bcb91",
+      "input_hash": "24b4829f48128c7cf5e5623d64e60d197c892a686476592d9935c95afe3c7001",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "623f223476ca16546de21f23c69dcc346fc2db9ea31a826d53d4a150e0ca8fb4",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1898,13 +1944,13 @@
       "at": 200,
       "case": "codex-revoked",
       "expected": false,
-      "input_hash": "9d6734ae42197fa203ce83b8fe6b6fb87f5d31f8b05fdbc5502ddaa2b8d22065",
+      "input_hash": "9070df1e3d113ff639792752ca8b55816929734213771f95b0e6044a6cb00bd8",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "47741174dc047e823ff12ca78a6d47fdef99dc40142120d112b05d2bd8f1f46d",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1912,7 +1958,7 @@
       "at": 200,
       "case": "codex-action",
       "expected": false,
-      "input_hash": "391ebcdf73551a54ee99018761fc37f40c2e388246e4ff386ec3e1b297ad2d04",
+      "input_hash": "311c2e919b1f7790c072a29f68b9930000ee9646a2c7003de1b1a89e019391c3",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1927,7 +1973,7 @@
       "source_gaps": [
         "codex_receipt_action"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1935,7 +1981,7 @@
       "at": 200,
       "case": "codex-reference",
       "expected": false,
-      "input_hash": "9550e2f62d13d8c876ffbb666a62cc9652442ecaa026aed6419fb30a11e2e8d3",
+      "input_hash": "6ce3ef8736b3d73b17775ca2790d6ded72492c4eff8f84b4b41c9578a45a4282",
       "reasons": [
         "state_provenance",
         "closed_draft_conflicted_or_unknown",
@@ -1950,7 +1996,7 @@
       "source_gaps": [
         "missing_receipt_reference"
       ],
-      "source_reads": 14,
+      "source_reads": 16,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1958,13 +2004,13 @@
       "at": 5000,
       "case": "stale-review-age",
       "expected": false,
-      "input_hash": "81f3242588d6ccd6e677082c0f87596ac3cfa74293fa59bf565ea7f09ef1297c",
+      "input_hash": "47ece8c1e1543ddfd5832587c6117dfa8f06e6cda0aee9f10b9f63d120370e54",
       "reasons": [
         "independent_current_head_review"
       ],
       "receipt": "02e94e8e0013fa0ba2dd00cf8c45470f6b52aad4dd8b5e53e8d311859f419c4d",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     },
@@ -1972,24 +2018,24 @@
       "at": 5000,
       "case": "stale-ci-age",
       "expected": false,
-      "input_hash": "6fd3fb6452c25f02149c5e84c977689a37e705989709ece8999b1290dc3cd5fa",
+      "input_hash": "d833bc0efd1a48f1683c94ce5879354664de64beaa07a874a236abedde879334",
       "reasons": [
         "pull_request_required_ci_provenance"
       ],
       "receipt": "61ce77e8a36c26f9a290a0d89e04733160d2930a542260f2ee0f2d9f5a5f068a",
       "source_gaps": [],
-      "source_reads": 22,
+      "source_reads": 30,
       "stage": "pre_enqueue",
       "would_admit": false
     }
   ],
   "shadow_version": 3,
   "unverified": [
-    "live source authentication and endpoint projections",
+    "deployment authentication/access and GraphQL queue schema",
     "private issuer/signature and revocation service verification",
     "no-redirect tested-tree artifact acquisition and attempt provenance",
-    "production hosts, completeness/consistency fields and retention",
+    "Board immutable declarations, cross-service consistency and retention",
     "elapsed observation, independent real labels and operational benefit"
   ],
-  "version": 1
+  "version": 2
 }

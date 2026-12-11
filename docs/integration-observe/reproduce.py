@@ -62,10 +62,10 @@ def reproduce() -> dict:
                     false_admissions=false_admissions,differences=differences,rows=rows,
                     immutable_reports_reproduced=verified,
                     protocol_tests='python3 -m unittest discover -s .github/scripts -p test_integration_observe.py -v',
-                    unverified=['live source authentication and endpoint projections',
+                    unverified=['deployment authentication/access and GraphQL queue schema',
                                 'private issuer/signature and revocation service verification',
                                 'no-redirect tested-tree artifact acquisition and attempt provenance',
-                                'production hosts, completeness/consistency fields and retention',
+                                'Board immutable declarations, cross-service consistency and retention',
                                 'elapsed observation, independent real labels and operational benefit'])
 
 

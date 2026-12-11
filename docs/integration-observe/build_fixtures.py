@@ -89,13 +89,22 @@ def capture(stage: str = 'pre_enqueue', newer: bool = False) -> dict:
     add('github.ci','1',items=runs)
     if stage=='queued_finality':add('github.commit',identity['group'],commits[identity['group']])
     for row in runs:add('github.commit',row['tested_commit'],commits[row['tested_commit']])
+    dependency_reads=[]
     for i,dep in enumerate(dependencies):
         sha=str(5+i)*40
         merged=dict(pr=dep['pr'],repository_id=1000,merged=True,head=dep['head'],merge_commit=sha,
                     parents=[tested_base,dep['head']])
         add('github.dependency',str(dep['pr']),merged)
-        add('github.commit',sha,dict(sha=sha,tree='3'*40,parents=merged['parents']))
+        commit_record=dict(sha=sha,tree='3'*40,parents=merged['parents'])
+        ancestry=dict(merge=sha,base=main,ancestor=True)
+        add('github.commit',sha,commit_record)
+        add('github.ancestry',sha+':'+main,ancestry)
+        dependency_reads.append((dep,merged,commit_record,ancestry))
     add('owner.verified_receipts','1',private)
+    for dep,merged,commit_record,ancestry in dependency_reads:
+        add('github.dependency',str(dep['pr']),merged)
+        add('github.commit',merged['merge_commit'],commit_record)
+        add('github.ancestry',merged['merge_commit']+':'+main,ancestry)
     for name,stream in [('timeline',timeline),('reviews',reviews),('threads',threads),('ci',runs)]:
         add('github.'+name,'1',items=stream)
     add('github.pull','1',pull);add('github.main','main',main_record);add('board.card',card['id'],card)

@@ -6,4 +6,4 @@ changelog: Add a fixture-tested opt-in one-shot evidence adapter using the exist
 
 - **Added:** bounded named read ports, exact candidate/review/CI/owner/dependency evidence joins and checkpoint-last crash recovery into the canonical offline evaluator and shadow ledger.
 - **Validation:** synthetic controls for both stages and authorized newer bases; enumerated fail-closed negatives and disposable CLI recovery tests; earlier fixture/report checksums and results preserved.
-- **Known limitations:** fake transport and synthetic contracts only. Production endpoints, private verification and complete provenance joins are activation gates. No live observation, actuator, scheduler, permissions or automation change.
+- **Known limitations:** injected read-only HTTPS/GitHub and existing Board card_get backends are tested only on raw fake exchanges. Board immutable declarations, a private authenticated verifier and complete deployment provenance remain activation gates. No live observation, actuator, scheduler, permissions or automation change.

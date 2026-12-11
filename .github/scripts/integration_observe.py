@@ -1,8 +1,7 @@
-"""Opt-in one-shot evidence adapter; this slice supplies only a fake transport.
+"""Opt-in one-shot adapter. Default CLI remains fixture-only.
 
-No HTTP client, credentials, actuator or scheduler exists. Named read contracts
-are projections, not claims that a live endpoint supplies these fields. Missing
-or unsupported coverage becomes an ineligible observation in the existing ledger.
+The injected service backend lives in integration_services; no activation or
+credential discovery is installed. Unsupported joins remain ineligible.
 """
 from __future__ import annotations
 
@@ -14,14 +13,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from ci_plan import TESTED_RECORD_FILE
 
 import integration_replay as core
 import integration_shadow as shadow
 
-VERSION = 1
+VERSION = 2
 MAX_READS = 80
 MAX_PAGES = 10
 PAGE_SIZE = 100
@@ -36,7 +35,7 @@ HOSTS = {'github':'api.github.com','board':'mill-board.fixture.invalid',
          'owner':'owner-receipts.fixture.invalid'}
 READS = frozenset({'github.repository','github.pull','github.main','github.timeline',
                   'github.reviews','github.threads','github.queue','github.ci',
-                  'github.commit','github.dependency','board.card',
+                  'github.commit','github.dependency','github.ancestry','board.card',
                   'owner.verified_receipts','owner.fence'})
 
 
@@ -115,7 +114,9 @@ class Reads:
     """Bounded, pinned named reads. Zero automatic retries and no redirect following."""
     def __init__(self, transport: ReadTransport, config: Config, at: int) -> None:
         if transport.fixture_only is not True:
-            raise Gap('live_transport_not_implemented_or_authorized')
+            from integration_services import ServiceTransport
+            if not isinstance(transport,ServiceTransport):
+                raise Gap('unconfigured_production_transport')
         config.validate()
         self.transport,self.config,self.at = transport,config,at
         self.receipts: list[dict[str, Any]] = []
@@ -130,6 +131,7 @@ class Reads:
                            subject == 'main' if operation=='github.main' else
                            isinstance(subject,str) and bool(core.SHA.fullmatch(subject)) if operation=='github.commit' else
                            subject.isdigit() and int(subject)>0 if operation=='github.dependency' else
+                           len(subject.split(':'))==2 and all(core.SHA.fullmatch(s) for s in subject.split(':')) if operation=='github.ancestry' else
                            subject == self.config.card_id if operation=='board.card' else subject == str(self.config.pr))
         if not allowed_subject:
             raise Gap('unsupported_read_subject')
@@ -224,6 +226,10 @@ class VerifiedOwnerReadPort:
 
     def receipts(self) -> dict[str, Any]:
         record = self.reads.one('owner.verified_receipts',str(self.pr))
+        if self.reads.transport.fixture_only is not True:
+            if not self.reads.transport.verified_owner_payload(record):
+                raise Gap('unverified_production_owner')
+            return record
         if record['revocations_complete'] is not True:
             raise Gap('incomplete_owner_revocation_coverage')
         proof = record['fixture_verified_hash']
@@ -240,7 +246,7 @@ def evidence(identity: core.Identity, source: str, observed: int, expires: int,
     return core.Evidence(origin,source,observed,expires,asdict(identity) if scope is None else scope)
 
 
-def stamp(record: dict, identity: core.Identity, at: int) -> core.Attestation:
+def stamp(record: dict, identity: core.Identity, at: int, origin: str = 'synthetic') -> core.Attestation:
     """Map an already verified receipt without repairing its issuer/scope/expiry."""
     if not isinstance(record['reference'],str) or not record['reference'].strip():
         raise Gap('missing_receipt_reference')
@@ -248,7 +254,7 @@ def stamp(record: dict, identity: core.Identity, at: int) -> core.Attestation:
         raise Gap('unknown_owner_state')
     return core.Attestation(record['issuer'],False if record['revoked'] is True else record['approved'],
                             evidence(identity,'owner:'+record['reference'],record['issued_at'],
-                                     min(record['expires_at'],record['issued_at']+OWNER_AGE),record['operation']))
+                                     min(record['expires_at'],record['issued_at']+OWNER_AGE),record['operation'],origin))
 
 
 class ObservationAdapter:
@@ -257,6 +263,9 @@ class ObservationAdapter:
                  revision: int, previous: dict[str, Any]) -> None:
         self.config,self.at,self.revision,self.previous = config,at,revision,previous
         self.reads = Reads(transport,config,at)
+        self.policy = core.Policy(config.repository,config.reviewers,config.authorizers,transport.fixture_only is True)
+        self.public_origin = 'synthetic' if transport.fixture_only else 'public'
+        self.owner_origin = 'synthetic' if transport.fixture_only else 'owner_supplied'
         self.github = GitHubReadPort(self.reads,config.pr)
         self.board = BoardReadPort(self.reads,config.card_id)
         self.owner = VerifiedOwnerReadPort(self.reads,config.pr)
@@ -264,6 +273,10 @@ class ObservationAdapter:
         self.retry_after = 0
         self.fences: dict[str, Any] = {}
         self.identity = core.Identity(config.stage,shadow.REPO,config.pr,None,None,'','',[])
+
+    def evidence(self, identity: core.Identity, source: str, observed: int, expires: int,
+                 scope: dict | None = None, origin: str | None = None) -> core.Evidence:
+        return evidence(identity,source,observed,expires,scope,self.public_origin if origin is None else origin)
 
     def _fence(self, name: str, version: int, record: dict) -> None:
         """Ingress provenance floor, not an eligibility or quarantine engine."""
@@ -309,7 +322,7 @@ class ObservationAdapter:
             raise Gap('job_attempt_head_or_execution')
         return core.Check(row['repository'],row['workflow'],'required-gate',row['app'],row['event'],
                           row['head'],row['base'],run,attempt,job['conclusion'],
-                          evidence(identity,f'github:run/{run}/attempt/{attempt}/job/{job["id"]}/artifact/{tree["artifact_id"]}',
+                          self.evidence(identity,f'github:run/{run}/attempt/{attempt}/job/{job["id"]}/artifact/{tree["artifact_id"]}',
                                    job['completed_at'],job['completed_at']+CI_AGE))
 
     def capture(self) -> core.Snapshot:
@@ -356,6 +369,8 @@ class ObservationAdapter:
         if not all(card[name] is True for name in ['holds_complete','claims_complete','dependencies_complete']):
             raise Gap('incomplete_board_declarations')
         dependencies = []
+        dependency_fences = []
+        applicable_base = identity.group_base if queue else identity.base
         for dep in card['dependencies']:
             merged = g.one('dependency',str(dep['pr']))
             if (merged['pr'] != dep['pr'] or merged['repository_id'] != c.repository_id
@@ -365,8 +380,12 @@ class ObservationAdapter:
             if (commit['sha'] != merged['merge_commit'] or commit['parents'] != merged['parents']
                     or not core.SHA.fullmatch(commit['parents'][0])):
                 raise Gap('dependency_commit_binding')
+            ancestry = g.one('ancestry',merged['merge_commit']+':'+applicable_base)
+            if ancestry != dict(merge=merged['merge_commit'],base=applicable_base,ancestor=True):
+                raise Gap('dependency_not_in_candidate_base_ancestry')
+            dependency_fences.append((dep['pr'],merged,commit,ancestry))
             dependencies.append(core.Dependency(dep['pr'],dep['head'],merged['head'],
-                                                evidence(identity,'github:merged-pr/'+str(dep['pr']),
+                                                self.evidence(identity,'github:merged-pr/'+str(dep['pr']),
                                                          min(self.reads.times),min(self.reads.times)+MAX_AGE)))
         private = self.owner.receipts()
         self._fence('owner',private['sequence'],private)
@@ -390,16 +409,16 @@ class ObservationAdapter:
                       and r['head']==identity.head and r['pr']==c.pr
                       and r['repository_id']==c.repository_id and core.integer(r['submitted_at'])
                       and r['submitted_at'] <= self.at]
-        unknown = evidence(identity,'unknown:independent-review',self.at,self.at+MAX_AGE,origin='unknown')
+        unknown = self.evidence(identity,'unknown:independent-review',self.at,self.at+MAX_AGE,origin='unknown')
         review = core.Attestation(None,None,unknown)
         if candidates:
             r = max(candidates,key=lambda row:(row['submitted_at'],str(row['id'])))
-            review = core.Attestation(r['actor'],True,evidence(identity,'github:review/'+str(r['id']),
+            review = core.Attestation(r['actor'],True,self.evidence(identity,'github:review/'+str(r['id']),
                                       r['submitted_at'],r['submitted_at']+REVIEW_AGE))
         elif private['review_receipt'] is not None:
             if private['review_receipt']['action'] != 'review':
                 raise Gap('codex_receipt_action')
-            review = stamp(private['review_receipt'],identity,self.at)
+            review = stamp(private['review_receipt'],identity,self.at,self.owner_origin)
         link = None
         if queue:
             original = private['original_intent']
@@ -410,10 +429,15 @@ class ObservationAdapter:
                 raise Gap('missing_original_reference')
             if identity.group_base != identity.base and private['base_advance']['action'] != 'advance_base':
                 raise Gap('wrong_base_advance_action')
-            advance = stamp(private['base_advance'],identity,self.at)
+            advance = stamp(private['base_advance'],identity,self.at,self.owner_origin)
             link = core.IntentLink(original['key'],original['decided_at'],core.snapshot(original['snapshot']),
-                                   evidence(identity,'owner:original/'+original['reference'],
-                                            original['attested_at'],original['expires_at'],original['operation']),advance)
+                                   self.evidence(identity,'owner:original/'+original['reference'],
+                                            original['attested_at'],original['expires_at'],original['operation'],self.owner_origin),advance)
+        for dep_pr,merged,commit,ancestry in dependency_fences:
+            if (g.one('dependency',str(dep_pr)) != merged
+                    or g.one('commit',merged['merge_commit']) != commit
+                    or g.one('ancestry',merged['merge_commit']+':'+applicable_base) != ancestry):
+                raise Gap('dependency_fence_changed')
         for name,first in [('timeline',timeline),('reviews',reviews),('threads',threads),('ci',runs)]:
             if first != g.collection(name):
                 raise Gap('collection_fence_changed:'+name)
@@ -427,8 +451,8 @@ class ObservationAdapter:
             raise Gap('late_authority_capture')
         return core.Snapshot(identity,self.revision,pull['open'],pull['draft'],pull['conflicted'],
                              pull['author'],'integration-observer',card['holds']+private['holds'],blockers,
-                             evidence(identity,'adapter:capture',min(self.reads.times),min(self.reads.times)+MAX_AGE),
-                             review,stamp(approval,identity,self.at),checks,dependencies,link)
+                             self.evidence(identity,'adapter:capture',min(self.reads.times),min(self.reads.times)+MAX_AGE),
+                             review,stamp(approval,identity,self.at,self.owner_origin),checks,dependencies,link)
 
     def read(self) -> tuple[core.Policy,list[shadow.Observation]]:
         try:
@@ -442,7 +466,7 @@ class ObservationAdapter:
                                      None,self.gaps,e,core.Attestation(None,None,e),core.Attestation(None,None,e),[],None,None)
         ticket = core.digest(dict(repository=self.config.repository,pr=self.config.pr,stage=self.config.stage,capture_id=self.config.capture_id))
         observation = shadow.normalize(dict(id='capture:'+ticket,observed_at=self.at,snapshot=asdict(snapshot)))
-        return self.config.policy,[observation]
+        return self.policy,[observation]
 
 
 @contextmanager
@@ -483,11 +507,19 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
     config = core.record(Config,document['config']);config.validate()
     if not core.integer(at):
         raise Gap('explicit_time_required')
+    return _commit_once(config,db,at,core.digest(document),
+                        lambda revision,state:ObservationAdapter(config,FakeTransport(document['replies']),at,revision,state),
+                        True,crash)
+
+
+def _commit_once(config: Config, db: Path, at: int, document_hash: str,
+                 source_factory: Callable[[int,dict],ObservationAdapter],fixture_only: bool,
+                 crash: str | None = None) -> dict:
+    """One journal/commit/checkpoint path for fixture and injected service sources."""
     state_path = Path(str(db)+'.observer.json')
     scope = core.digest(dict(config={k:v for k,v in asdict(config).items() if k not in {'capture_id','stage'}},
-                             core_version=core.VERSION,shadow_version=shadow.VERSION,adapter_version=VERSION))
+                             core_version=core.VERSION,shadow_version=shadow.VERSION,adapter_version=VERSION,fixture_only=fixture_only))
     ticket = core.digest(dict(repository=config.repository,pr=config.pr,stage=config.stage,capture_id=config.capture_id))
-    document_hash = core.digest(document)
     with writer_lock(db):
         if db.exists() and db.stat().st_size and not state_path.exists():
             raise Gap('existing_ledger_requires_its_checkpoint')
@@ -510,8 +542,9 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
                 if len(state['frames']) >= 128 and cached is None:
                     raise Gap('checkpoint_retention_full')
                 revision = cached['revision'] if cached else state['revision']+1
-                source: shadow.ObservationSource = ObservationAdapter(config,FakeTransport(document['replies']),at,revision,state)
+                source: shadow.ObservationSource = source_factory(revision,state)
                 policy,observations = source.read()
+                at = getattr(source,'evaluated_at',at)
                 new_reads = len(source.reads.receipts)
                 gaps,receipts,fences,retry_after = source.gaps,source.reads.receipts,source.fences,source.retry_after
             state['pending'] = dict(observations=[asdict(o) for o in observations],ticket=ticket,
@@ -523,7 +556,7 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
         if not db.exists():
             descriptor = os.open(db,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
             os.close(descriptor)
-        ledger = shadow.ShadowLedger(db,config.policy)
+        ledger = shadow.ShadowLedger(db,core.Policy(config.repository,config.reviewers,config.authorizers,fixture_only))
         try:
             result = ledger.cycle(observations,[],at,crash)
         finally:
@@ -536,7 +569,7 @@ def once(path: Path, db: Path, at: int, crash: str | None = None) -> dict:
                      revision=revision,not_before=pending['at']+pending['retry_after'],pending=None)
         state.update(pending['fences'])
         save_state(state_path,state)
-        return dict(version=VERSION,fixture_only=True,activation='disabled',gaps=pending['gaps'],
+        return dict(version=VERSION,fixture_only=fixture_only,activation='disabled' if fixture_only else 'not_enabled_by_library',gaps=pending['gaps'],
                     processed_capture=pending['capture_id'],stage=pending['stage'],
                     delivery_mode='journal_recovery' if recovering else 'new_capture' if observations else 'cached_capture',
                     recovered_pending=recovering,new_reads=new_reads,

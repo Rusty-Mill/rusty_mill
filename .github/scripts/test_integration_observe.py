@@ -82,6 +82,8 @@ def negatives() -> list[tuple[str,dict,int]]:
     add('incomplete-board-holds',lambda d:[e['response']['record'].update(holds_complete=False) for e in entries(d,'board.card')])
     add('unknown-claims',lambda d:[e['response']['record'].update(claims=None) for e in entries(d,'board.card')])
     add('changed-dependency-head',lambda d:[e['response']['record']['dependencies'][0].update(head='7'*40) for e in entries(d,'board.card')])
+    add('dependency-merged-outside-base',lambda d:record(d,'github.ancestry').update(ancestor=False))
+    add('dependency-changed-at-fence',lambda d:record(d,'github.dependency',2).update(head='7'*40))
     add('unmerged-dependency',lambda d:record(d,'github.dependency').update(merged=False))
     add('wrong-merged-dependency-parent',lambda d:record(d,'github.dependency')['parents'].reverse())
     for field,value in [('repository','other/repo'),('repository_id',999),('app_id',999),('app','other-app'),
@@ -271,7 +273,7 @@ class ObserveTests(unittest.TestCase):
             with self.assertRaises(adapter.Gap):reader.page(operation,subject)
         self.assertEqual(transport.calls,[])
         transport.fixture_only=False
-        with self.assertRaisesRegex(adapter.Gap,'live_transport'):adapter.Reads(transport,config,200)
+        with self.assertRaisesRegex(adapter.Gap,'unconfigured_production_transport'):adapter.Reads(transport,config,200)
         data['config']['repository']='other/repo'
         self.assertIn('unsupported_scope',self.cli(data,code=2)['stderr'])
 
