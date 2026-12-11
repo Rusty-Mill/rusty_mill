@@ -709,7 +709,8 @@ impl Settings {
     }
 
     fn touch(&mut self, f: Field) {
-        if !self.touched.contains(&f) {
+        // A read-only row never becomes a change to save.
+        if !f.read_only() && !self.touched.contains(&f) {
             self.touched.push(f);
         }
     }
