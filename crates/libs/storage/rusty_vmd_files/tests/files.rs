@@ -192,7 +192,7 @@ fn the_reports_root_stays_reserved_even_as_a_file_on_disk() {
 fn a_b_a_then_stale_write(store: &mut impl DocStore) -> Result<(), Error> {
     let path = p("a.md");
     let t1 = store.write(&path, "A", None, 1)?;
-    store.write(&path, "B", Some(t1.id.clone()), 2)?;
+    store.write(&path, "B", Some(t1.id), 2)?;
     store.write(&path, "A", store.read(&path, None)?.rev.id.into(), 3)?;
     store.write(&path, "C", Some(t1.id), 4).map(drop)
 }
