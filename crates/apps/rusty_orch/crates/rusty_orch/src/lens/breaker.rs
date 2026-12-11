@@ -76,7 +76,7 @@ pub fn options(argv: impl IntoIterator<Item = String>) -> Result<Options, ArgsEr
     })
 }
 
-/// Read the config, the store (without changing it) and BBP's inbox, then
+/// Read the config, the store (writing no record) and BBP's inbox, then
 /// [`render`] the report.
 pub fn run(o: &Options) -> Result<String, String> {
     let text = std::fs::read_to_string(&o.config)

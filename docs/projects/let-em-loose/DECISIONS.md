@@ -560,6 +560,9 @@ Precise contracts used by this guide:
 | D402 | #1382 slice 5 PR C: `rusty_orch builder run|rerun` gets an optional `--call-log <dir>`; orch posts the witness after the result is saved, only after the token is revoked and teardown confirmed, best effort | [stated] 2026-12-08 (1382) |
 | D403 | #1635: a one-shot `rusty_orch builder reconcile` command and an additive mux idempotency-key field on `own.launch` are approved (reported) | [stated] 2026-12-08 (1635) |
 | D404 | #1635: the `builder_launch` record gains a `keyed` flag (new v2 tag); a keyed opened row with no block under its key may be aborted, an unkeyed one never (v2 tag was the historical proposal; shipped as a keyed sidecar table, #2257) | [stated] 2026-12-08 (1635) |
+| D1074 (global) | #1354 slice 3 switch approved (E3) | [stated] 2026-12-08 (1354) · remind-me global log, mem_74de22f30bc74ae0a4177c51486bf653 |
+| D1075 (global) | #1354 slice 3 implementation defaults | [default] 2026-12-08 (1354) · remind-me global log, mem_51a0ec40e9024bd4ade62dce11530260 |
+| D1076 (global) | #1354 slice 3 merge timing (D379 superseded for slice 3) | [stated] 2026-12-08 (1354) · remind-me global log, mem_a3f8144794c348d5b6fa5fae94563d32 |
 | Executed test | pass +4, fail -8; strength fixed at 1 |
 | Cited source | weight 2, through a `source` artifact |
 | Opinion | can never reach accept |
