@@ -1047,7 +1047,7 @@ pub(super) fn now_ms() -> Result<u64, String> {
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = StdCommand::new("git");
     cmd.arg("-C").arg(dir).args(args);
     git_out(cmd, args)
@@ -1253,7 +1253,7 @@ fn admin_dir(repo: &Repo, worktree: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn git_out(cmd: StdCommand, args: &[&str]) -> Result<String, String> {
+pub(super) fn git_out(cmd: StdCommand, args: &[&str]) -> Result<String, String> {
     let out = output_within(cmd, STEP_WAIT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if !out.status.success() {
         return Err(format!(
