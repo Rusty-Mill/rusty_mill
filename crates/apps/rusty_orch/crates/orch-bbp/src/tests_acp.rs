@@ -570,3 +570,71 @@ fn usage_counts_all_input_and_refuses_a_bad_count() {
         "overflow"
     );
 }
+
+/// A `Write` the test can read back after the client owns it.
+#[derive(Clone, Default)]
+struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for Shared {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("lock").extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Broken;
+
+impl Write for Broken {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("full"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn tool_turn(sink: Box<dyn Write + Send>) -> Result<Turn, TurnError> {
+    let (orch, agent) = UnixStream::pair().expect("pair");
+    let agent = fake_agent(agent, |method, _params, send| match method {
+        "initialize" => Some(json!({"protocolVersion": 1, "agentCapabilities": {}})),
+        "session/new" => Some(json!({"sessionId": "s1"})),
+        "session/prompt" => {
+            send(&update(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "t1",
+                "title": "mcp__gw__read\u{1b}[31m", "kind": "other", "status": "pending"
+            })));
+            send(&update(
+                json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed"}),
+            ));
+            Some(json!({"stopReason": "end_turn"}))
+        }
+        _ => None,
+    });
+    let mut c = client(&orch).with_tools(sink);
+    let turn = c.turn(Path::new("/w"), "go");
+    drop(c);
+    orch.shutdown(std::net::Shutdown::Both).expect("shutdown");
+    agent.join().expect("agent");
+    turn
+}
+
+#[test]
+fn tool_calls_are_captured_as_clean_json_lines() {
+    let sink = Shared::default();
+    tool_turn(Box::new(sink.clone())).expect("turn");
+    let got = String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8");
+    let lines: Vec<&str> = got.lines().collect();
+    assert_eq!(lines.len(), 1, "only tool_call, not its update: {got}");
+    let v = Value::parse(lines[0]).expect("json");
+    assert_eq!(v.get("id").and_then(Value::as_str), Some("t1"));
+    assert_eq!(v.get("kind").and_then(Value::as_str), Some("other"));
+    assert!(!got.contains('\u{1b}'), "control bytes are escaped");
+}
+
+#[test]
+fn a_failing_tools_sink_never_fails_the_turn() {
+    assert!(tool_turn(Box::new(Broken)).is_ok());
+}

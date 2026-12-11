@@ -260,6 +260,18 @@ pub struct Client<R, W, L> {
     log: L,
     render: Render,
     next_id: u64,
+    tools: Option<ToolSink>,
+}
+
+/// The most `tool_call` records the tools sidecar keeps, and the longest
+/// title or kind in one; past either it stops, never failing the turn.
+pub const MAX_TOOL_RECORDS: usize = 4096;
+const MAX_TOOL_FIELD: usize = 256;
+
+/// Where `tool_call` records go (`acp-tools.jsonl`) and how many went.
+struct ToolSink {
+    out: Box<dyn Write + Send>,
+    kept: usize,
 }
 
 impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
@@ -271,7 +283,18 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
             log,
             render: Render::default(),
             next_id: 1,
+            tools: None,
         }
+    }
+
+    /// Also record each `tool_call` (id, title, kind) as a JSON line in
+    /// `out`, so a later witness can compare titles with the gateway log.
+    /// Capture only: nothing here reads it, and a failing sink is dropped
+    /// without ending the turn (D188). `acp.log` text is unchanged.
+    #[must_use]
+    pub fn with_tools(mut self, out: Box<dyn Write + Send>) -> Self {
+        self.tools = Some(ToolSink { out, kept: 0 });
+        self
     }
 
     /// Run one whole turn in `cwd` with `prompt`.
@@ -351,8 +374,37 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
         let Some(update) = params.get("update") else {
             return Ok(());
         };
+        self.record_tool(update);
         let text = self.render.update(update);
         self.log(&text)
+    }
+
+    fn record_tool(&mut self, update: &Value) {
+        let Some(sink) = self.tools.as_mut() else {
+            return;
+        };
+        if update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
+            return;
+        }
+        if sink.kept >= MAX_TOOL_RECORDS {
+            self.tools = None;
+            return;
+        }
+        let field = |k: &str| {
+            let v = update.get(k).and_then(Value::as_str).unwrap_or("");
+            clean(v, false)
+                .chars()
+                .take(MAX_TOOL_FIELD)
+                .collect::<String>()
+        };
+        let line =
+            json!({"id": field("toolCallId"), "title": field("title"), "kind": field("kind")});
+        let wrote = writeln!(sink.out, "{}", line.to_json_string()).and_then(|()| sink.out.flush());
+        if wrote.is_err() {
+            self.tools = None;
+            return;
+        }
+        sink.kept += 1;
     }
 
     fn requested(&mut self, id: &Value, method: &str, params: &Value) -> Result<(), TurnError> {

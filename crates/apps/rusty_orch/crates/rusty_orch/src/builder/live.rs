@@ -487,12 +487,16 @@ impl<'a> Live<'a> {
         let reader = ours.try_clone().map_err(|e| format!("acp: {e}"))?;
         let writer = ours.try_clone().map_err(|e| format!("acp: {e}"))?;
         let log = File::create(self.acp_log()).map_err(|e| format!("acp.log: {e}"))?;
+        let tools_path = self.paths.run.join("acp-tools.jsonl");
         let cwd = self.paths.worktree.clone();
         let intent = cwd.join(super::INTENT).is_file();
         let text = builder_prompt(&self.card, &self.deps, intent, &cwd);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut client = Client::new(BufReader::new(reader), writer, log);
+            if let Ok(tools) = File::create(tools_path) {
+                client = client.with_tools(Box::new(tools));
+            }
             let _ = tx.send(client.turn(&cwd, &text));
         });
         Ok(rx)
