@@ -2,8 +2,8 @@
 //! blocks), paints the [`View`] and scrolls it. Read-only: no key is bound to
 //! an action, and nothing here writes to Portfolio Intelligence.
 
-use super::paint::{INSET, STRIP_H, paint, size};
-use super::rows::{Row, rows};
+use super::paint::{INSET, STRIP_H, paint, size, visible};
+use super::rows::{Row, detail, items, rows};
 use super::{CliSource, Config, Process, View};
 use rusty_term::gui::{Badge, Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
 use std::any::Any;
@@ -24,6 +24,10 @@ pub struct PortfolioHost {
     out: Option<u64>,
     seq: u64,
     skip: usize,
+    /// The finding the selection is on, counted in the order shown.
+    sel: usize,
+    /// Showing everything PI said about `sel` instead of the list.
+    detail: bool,
     scale: f32,
     painted: Option<(Look, Pixmap)>,
 }
@@ -52,6 +56,8 @@ impl PortfolioHost {
             out: None,
             seq: 0,
             skip: 0,
+            sel: 0,
+            detail: false,
             scale: 1.0,
             painted: None,
         })
@@ -76,8 +82,42 @@ impl PortfolioHost {
         });
     }
 
+    /// What is on screen: the detail of the selected finding, or the list with it marked.
     fn rows(&self) -> Vec<Row> {
-        rows(&self.view, now())
+        if self.detail {
+            return detail(&self.view, self.sel);
+        }
+        let mut out = rows(&self.view, now());
+        for r in out.iter_mut().filter(|r| r.item == Some(self.sel)) {
+            r.picked = true;
+        }
+        out
+    }
+
+    /// Up and Down select a finding (scroll in the detail); Enter opens or closes the detail.
+    /// Nothing here acts on Portfolio Intelligence's data.
+    fn step(&mut self, key: TabKey) {
+        let max = self.rows().len().saturating_sub(1);
+        let last = items(&self.view).saturating_sub(1);
+        match (key, self.detail) {
+            (TabKey::Up, true) => self.skip = self.skip.saturating_sub(1),
+            (TabKey::Down, true) => self.skip = (self.skip + 1).min(max),
+            (TabKey::Up, false) => self.sel = self.sel.saturating_sub(1),
+            (TabKey::Down, false) => self.sel = (self.sel + 1).min(last),
+            (TabKey::Approve, _) if items(&self.view) > 0 => {
+                self.detail = !self.detail;
+                self.skip = 0;
+            }
+            _ => return,
+        }
+        self.painted = None;
+    }
+
+    /// Back to the top of an empty selection; used when what was read is replaced or dropped.
+    fn reset(&mut self) {
+        self.skip = 0;
+        self.sel = 0;
+        self.detail = false;
     }
 }
 
@@ -113,20 +153,14 @@ impl ExternalTab for PortfolioHost {
         self.open = false;
         self.out = None;
         self.painted = None;
-        self.skip = 0;
+        self.reset();
         if self.config.is_ok() {
             self.view = View::Loading;
         }
     }
 
     fn key(&mut self, key: TabKey, _poster: &Poster) {
-        let max = self.rows().len().saturating_sub(1);
-        match key {
-            TabKey::Up => self.skip = self.skip.saturating_sub(1),
-            TabKey::Down => self.skip = (self.skip + 1).min(max),
-            TabKey::Approve | TabKey::Pick(_) => return,
-        }
-        self.painted = None;
+        self.step(key);
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, _poster: &Poster) {
@@ -138,7 +172,7 @@ impl ExternalTab for PortfolioHost {
         }
         self.out = None;
         self.view = done.1;
-        self.skip = 0;
+        self.reset();
         self.painted = None;
     }
 
@@ -148,7 +182,13 @@ impl ExternalTab for PortfolioHost {
         }
         let rows = self.rows();
         let (w, h) = size(view, scale);
-        let skip = self.skip.min(rows.len().saturating_sub(1));
+        let mut skip = self.skip.min(rows.len().saturating_sub(1));
+        // Keep the selected row on screen.
+        if let Some(at) = rows.iter().position(|r| r.picked) {
+            let n = visible(h, scale);
+            skip = skip.clamp((at + 1).saturating_sub(n), at);
+            self.skip = skip;
+        }
         let look = (chrome, scale, w, h, skip, rows);
         if matches!(&self.painted, Some((l, _)) if *l == look) {
             return;
@@ -194,6 +234,65 @@ mod tests {
         tab.open = true;
         tab.close();
         assert_eq!(tab.view, View::Loading);
+    }
+
+    fn with_findings(n: usize) -> PortfolioHost {
+        use super::super::{Finding, FindingKind, Snapshot};
+        let f = |i: usize| Finding {
+            kind: FindingKind::Duplicate,
+            subject: format!("s{i}"),
+            repositories: vec![],
+            evidence: vec!["e".into()],
+            basis: None,
+            hedged: true,
+            since: None,
+            window_days: None,
+        };
+        let mut tab = host(Err("cli".into()));
+        tab.view = View::Ready(Snapshot {
+            as_of: now(),
+            entities: vec![],
+            findings: (0..n).map(f).collect(),
+            hidden: 0,
+            partial: false,
+            truncated: false,
+            grant_size: None,
+        });
+        tab
+    }
+
+    #[test]
+    fn up_and_down_select_within_the_findings_and_enter_toggles_the_detail() {
+        let mut tab = with_findings(2);
+        tab.step(TabKey::Up);
+        assert_eq!(tab.sel, 0);
+        tab.step(TabKey::Down);
+        tab.step(TabKey::Down);
+        assert_eq!(tab.sel, 1, "stops at the last finding");
+        assert_eq!(tab.rows().iter().filter(|r| r.picked).count(), 1);
+        tab.step(TabKey::Approve);
+        assert!(tab.detail);
+        assert!(tab.rows()[0].title.contains("s1"));
+        tab.step(TabKey::Down);
+        assert_eq!(
+            tab.sel, 1,
+            "Down scrolls the detail, it does not move the selection"
+        );
+        tab.step(TabKey::Approve);
+        assert!(!tab.detail);
+    }
+
+    #[test]
+    fn enter_and_pick_do_nothing_without_findings_and_closing_forgets_the_selection() {
+        let mut tab = with_findings(0);
+        tab.step(TabKey::Approve);
+        tab.step(TabKey::Pick(1));
+        assert!(!tab.detail);
+        let mut tab = with_findings(2);
+        tab.step(TabKey::Down);
+        tab.step(TabKey::Approve);
+        tab.close();
+        assert_eq!((tab.sel, tab.detail), (0, false));
     }
 
     #[test]

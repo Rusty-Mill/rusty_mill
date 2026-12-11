@@ -61,6 +61,15 @@ pub(super) fn paint(
     let top = (MARGIN + HEAD_H) * s;
     for (i, row) in rows.iter().skip(skip).take(visible(h, s)).enumerate() {
         let y = top + i as f32 * ROW_H * s;
+        if row.picked {
+            let bar = Rect {
+                x: 6.0 * s,
+                y: y - 2.0 * s,
+                w: w as f32 - 12.0 * s,
+                h: ROW_H * s - 4.0 * s,
+            };
+            out.fill(bar, 6.0 * s, c.raised);
+        }
         let (name, rest) = match row.tone {
             Tone::Plain => (c.text, c.muted),
             Tone::Notice => (c.accent, c.muted),
