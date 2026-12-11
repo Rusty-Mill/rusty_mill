@@ -622,61 +622,58 @@ fn tool_turn(sink: Box<dyn Write + Send>) -> Result<Turn, TurnError> {
 }
 
 #[test]
-fn tool_calls_are_captured_as_clean_json_lines() {
+fn tool_calls_are_captured_as_ordinal_and_kind_only() {
     let sink = Shared::default();
     tool_turn(Box::new(sink.clone())).expect("turn");
     let got = String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8");
     let lines: Vec<&str> = got.lines().collect();
     assert_eq!(lines.len(), 1, "only tool_call, not its update: {got}");
-    let v = Value::parse(lines[0]).expect("json");
-    assert_eq!(v.get("id").and_then(Value::as_str), Some("t1"));
-    assert_eq!(v.get("kind").and_then(Value::as_str), Some("other"));
+    assert_eq!(
+        Value::parse(lines[0]).expect("json"),
+        json!({"n": 0, "kind": "other"})
+    );
 }
 
 #[test]
-fn only_identifier_shaped_values_persist() {
-    let mut seen = Vec::new();
-    for (title, kind, id) in [
-        ("mcp__gw__read", "read", "t-1"),
-        ("Read /home/u/.ssh/id_rsa", "weird", "x y"),
-        ("mcp__gw__read {\"token\":\"sk-1\"}", "execute", "ok"),
-        ("mcp__a__b__c", "other", "t2"),
-        ("mcp____x", "other", "t3"),
-    ] {
-        let sink = Shared::default();
-        let (orch, agent) = UnixStream::pair().expect("pair");
-        let (t, k, i) = (title.to_owned(), kind.to_owned(), id.to_owned());
-        let agent = fake_agent(agent, move |method, _p, send| match method {
-            "initialize" => Some(json!({"protocolVersion": 1, "agentCapabilities": {}})),
-            "session/new" => Some(json!({"sessionId": "s1"})),
-            "session/prompt" => {
-                send(&update(
-                    json!({"sessionUpdate": "tool_call", "toolCallId": i.clone(), "title": t.clone(), "kind": k.clone()}),
-                ));
-                Some(json!({"stopReason": "end_turn"}))
+fn no_agent_text_is_persisted() {
+    let sink = Shared::default();
+    let (orch, agent) = UnixStream::pair().expect("pair");
+    let agent = fake_agent(agent, |method, _p, send| match method {
+        "initialize" => Some(json!({"protocolVersion": 1, "agentCapabilities": {}})),
+        "session/new" => Some(json!({"sessionId": "s1"})),
+        "session/prompt" => {
+            for (title, kind, id) in [
+                ("mcp__gw__read", "read", "t-1"),
+                ("Read /home/u/.ssh/id_rsa", "weird", "sk-secret"),
+                ("mcp__gw__read {\"token\":\"sk-1\"}", "execute", "x y"),
+            ] {
+                send(&update(json!({
+                    "sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind
+                })));
             }
-            _ => None,
-        });
-        let mut c = client(&orch).with_tools(Box::new(sink.clone()));
-        c.turn(Path::new("/w"), "go").expect("turn");
-        drop(c);
-        orch.shutdown(std::net::Shutdown::Both).expect("shutdown");
-        agent.join().expect("agent");
-        seen.push(String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8"));
-    }
-    let v = |s: &str| Value::parse(s.trim()).expect("json");
+            Some(json!({"stopReason": "end_turn"}))
+        }
+        _ => None,
+    });
+    let mut c = client(&orch).with_tools(Box::new(sink.clone()));
+    c.turn(Path::new("/w"), "go").expect("turn");
+    drop(c);
+    orch.shutdown(std::net::Shutdown::Both).expect("shutdown");
+    agent.join().expect("agent");
+    let got = String::from_utf8(sink.0.lock().expect("lock").clone()).expect("utf8");
+    let rows: Vec<Value> = got
+        .lines()
+        .map(|l| Value::parse(l).expect("json"))
+        .collect();
     assert_eq!(
-        v(&seen[0]),
-        json!({"id": "t-1", "title": "mcp__gw__read", "kind": "read"})
+        rows,
+        [
+            json!({"n": 0, "kind": "read"}),
+            json!({"n": 1, "kind": "unrecognized"}),
+            json!({"n": 2, "kind": "execute"}),
+        ]
     );
-    assert_eq!(
-        v(&seen[1]),
-        json!({"id": null, "title": null, "kind": "unrecognized"})
-    );
-    assert_eq!(v(&seen[2])["title"], Value::Null);
-    assert_eq!(v(&seen[3])["title"], Value::Null);
-    assert_eq!(v(&seen[4])["title"], Value::Null);
-    assert!(!seen.iter().any(|s| s.contains("ssh") || s.contains("sk-1")));
+    assert!(!got.contains("ssh") && !got.contains("sk-") && !got.contains("mcp__"));
 }
 
 #[test]

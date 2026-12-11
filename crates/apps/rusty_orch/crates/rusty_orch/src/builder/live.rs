@@ -1443,9 +1443,17 @@ mod tests {
     fn the_tools_sidecar_is_new_private_and_never_followed() {
         use std::os::unix::fs::{symlink, PermissionsExt};
 
-        let root = std::env::temp_dir().join(format!("orch-tools-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("root");
+        // `session_dir` creates the dir new (it fails if it exists) and removes
+        // it on drop, so the test only ever cleans up what it made.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let guard = session_dir(
+            std::env::temp_dir().join(format!("orch-tools-{}-{nanos}", std::process::id())),
+        )
+        .expect("private dir");
+        let root = guard.path().to_owned();
         let fresh = root.join("fresh.jsonl");
         assert!(open_tools(&fresh).is_some());
         let mode = std::fs::metadata(&fresh)
@@ -1460,7 +1468,6 @@ mod tests {
         symlink(&target, &link).expect("symlink");
         assert!(open_tools(&link).is_none(), "symlink refused");
         assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The record says how the session ended and names a stored candidate,

@@ -266,7 +266,6 @@ pub struct Client<R, W, L> {
 /// The most `tool_call` records the tools sidecar keeps; past it the sink
 /// is dropped, never failing the turn.
 const MAX_TOOL_RECORDS: usize = 4096;
-const MAX_TOOL_FIELD: usize = 128;
 /// The ACP `ToolKind` values; any other `kind` is recorded as `unrecognized`.
 const TOOL_KINDS: [&str; 10] = [
     "read",
@@ -300,12 +299,10 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
         }
     }
 
-    /// Also record each `tool_call` as a JSON line in `out`, so a later
-    /// witness can compare tool names with the gateway log. Agent text is
-    /// untrusted and may hold arguments, paths or secrets, so only
-    /// identifier-shaped values persist: `id` if it is plain, `title` only if
-    /// it is exactly `mcp__<server>__<tool>`, `kind` only from the ACP
-    /// list (else `unrecognized`); anything else is `null`. Nothing here
+    /// Also record each `tool_call` as a JSON line in `out`: its ordinal
+    /// `n` in the turn and its `kind`, only from the ACP list (else
+    /// `unrecognized`). Agent text (ids, titles, arguments) is untrusted and
+    /// may hold paths or secrets, so none of it is copied. Nothing here
     /// reads the sink, a failing or full one is dropped without ending the
     /// turn (D188), and `acp.log` is unchanged. The caller owns where `out`
     /// lives and who can read it.
@@ -408,19 +405,11 @@ impl<R: BufRead, W: Write, L: Write> Client<R, W, L> {
             self.tools = None;
             return;
         }
-        let id = update
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .filter(|v| ident(v, "-.:"));
-        let title = update
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|v| mcp_name(v));
         let kind = update.get("kind").and_then(Value::as_str);
         let kind = kind
             .filter(|k| TOOL_KINDS.contains(k))
             .unwrap_or("unrecognized");
-        let line = json!({"id": id, "title": title, "kind": kind});
+        let line = json!({"n": sink.kept, "kind": kind});
         let wrote = writeln!(sink.out, "{}", line.to_json_string()).and_then(|()| sink.out.flush());
         if wrote.is_err() {
             self.tools = None;
@@ -491,23 +480,6 @@ pub fn read_line(from: &mut impl BufRead, max: usize) -> Result<Option<Vec<u8>>,
             return Ok(Some(line));
         }
     }
-}
-
-/// `v` is 1..=[`MAX_TOOL_FIELD`] ASCII letters, digits, `_` or one of `extra`.
-fn ident(v: &str, extra: &str) -> bool {
-    (1..=MAX_TOOL_FIELD).contains(&v.len())
-        && v.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || extra.contains(c))
-}
-
-/// `v` is exactly `mcp__<server>__<tool>` with plain identifiers.
-fn mcp_name(v: &str) -> bool {
-    let Some(rest) = v.strip_prefix("mcp__") else {
-        return false;
-    };
-    let mut parts = rest.splitn(2, "__");
-    matches!((parts.next(), parts.next()), (Some(s), Some(t))
-        if ident(s, "-") && ident(t, "-") && !t.contains("__"))
 }
 
 /// `text` with every control character but (when `keep_newlines`) `\n`,
