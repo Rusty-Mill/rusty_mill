@@ -19,6 +19,10 @@ pub struct Row {
     pub title: String,
     pub detail: String,
     pub tone: Tone,
+    /// Which finding this row is, counted in the order shown; `None` for notices and headings.
+    pub item: Option<usize>,
+    /// The row the selection is on (set by the tab, never by `rows`).
+    pub picked: bool,
 }
 
 fn row(title: impl Into<String>, detail: impl Into<String>, tone: Tone) -> Row {
@@ -26,6 +30,8 @@ fn row(title: impl Into<String>, detail: impl Into<String>, tone: Tone) -> Row {
         title: title.into(),
         detail: detail.into(),
         tone,
+        item: None,
+        picked: false,
     }
 }
 
@@ -100,14 +106,86 @@ fn snapshot(s: &Snapshot, now: u64, tone: Tone) -> Vec<Row> {
             Tone::Notice,
         ));
     }
+    let mut n = 0;
     for (kind, name, note) in SECTIONS {
         let group: Vec<_> = s.findings.iter().filter(|f| f.kind == kind).collect();
         if group.is_empty() {
             continue;
         }
         out.push(row(format!("{name} ({})", group.len()), note, tone));
-        out.extend(group.into_iter().map(|f| finding(f, tone)));
+        for f in group {
+            out.push(Row {
+                item: Some(n),
+                ..finding(f, tone)
+            });
+            n += 1;
+        }
     }
+    out
+}
+
+/// The findings in the order the list shows them: grouped by kind.
+fn ordered(s: &Snapshot) -> Vec<&Finding> {
+    SECTIONS
+        .iter()
+        .flat_map(|(kind, ..)| s.findings.iter().filter(move |f| f.kind == *kind))
+        .collect()
+}
+
+/// The snapshot a view shows, fresh or the last good one after a failure.
+fn shown(view: &View) -> Option<&Snapshot> {
+    match view {
+        View::Ready(s) => Some(s),
+        View::Failed { last, .. } => last.as_deref(),
+        _ => None,
+    }
+}
+
+/// How many findings the list holds (what Up and Down can select).
+pub fn items(view: &View) -> usize {
+    shown(view).map_or(0, |s| s.findings.len())
+}
+
+/// Everything Portfolio Intelligence said about finding `n`, as rows; empty if there is none.
+/// Evidence shows the entity's name when the registry listed it, else its id.
+pub fn detail(view: &View, n: usize) -> Vec<Row> {
+    let Some(s) = shown(view) else {
+        return vec![];
+    };
+    let tone = if matches!(view, View::Failed { .. }) {
+        Tone::Dimmed
+    } else {
+        Tone::Plain
+    };
+    let Some(f) = ordered(s).get(n).copied() else {
+        return vec![];
+    };
+    let entries = |out: &mut Vec<Row>, head: &str, ids: &[String]| {
+        out.push(row(format!("{head} ({})", ids.len()), "", tone));
+        for id in ids {
+            // One row each, so a long list scrolls instead of being cut off.
+            let label = s.entities.iter().find(|e| &e.id == id).map(|e| &e.label);
+            match label {
+                Some(l) => out.push(row(l.clone(), id.clone(), tone)),
+                None => out.push(row(id.clone(), "", tone)),
+            }
+        }
+    };
+    let mut out = vec![row(
+        headline(f),
+        "Press Enter to go back to the list.",
+        tone,
+    )];
+    entries(&mut out, "Repositories", &f.repositories);
+    entries(&mut out, "Evidence", &f.evidence);
+    if let (Some(since), Some(days)) = (&f.since, f.window_days) {
+        out.push(row(
+            "Last observed work",
+            format!("{since}, over a {days}-day window. Observed inactivity, not abandonment."),
+            tone,
+        ));
+    }
+    out.push(finding(f, tone));
     out
 }
 
@@ -278,6 +356,31 @@ mod tests {
         assert!(head.detail.contains("not abandonment"));
         let all: String = r.iter().map(|x| x.title.clone() + &x.detail).collect();
         assert!(!all.to_lowercase().contains("abandoned"));
+    }
+
+    #[test]
+    fn items_are_numbered_in_the_order_shown_and_detail_follows_that_order() {
+        let mut s = snap();
+        let mut d = finding(FindingKind::Dormancy);
+        (d.subject, d.since, d.window_days) = ("beta".into(), Some("2026-01-01".into()), Some(90));
+        d.repositories = vec!["p".into()];
+        s.findings = vec![finding(FindingKind::Duplicate), d];
+        let v = View::Ready(s);
+        let nums: Vec<_> = rows(&v, 100).iter().filter_map(|r| r.item).collect();
+        assert_eq!(nums, [0, 1]);
+        assert_eq!(items(&v), 2);
+        let first = detail(&v, 0);
+        assert!(first[0].title.starts_with("No activity since 2026-01-01"));
+        assert_eq!(first[1].title, "Repositories (1)");
+        assert_eq!(
+            first[2].title, "P",
+            "a known entity shows its name, then its id"
+        );
+        assert_eq!(first[2].detail, "p");
+        assert!(first.iter().any(|r| r.detail.contains("not abandonment")));
+        assert!(detail(&v, 1)[0].title.starts_with("Duplicate candidate"));
+        assert!(detail(&v, 2).is_empty());
+        assert!(detail(&View::Loading, 0).is_empty());
     }
 
     #[test]

@@ -17,7 +17,7 @@ mod wire;
 
 pub use cli::{CliSource, Config, Output, Process, Runner};
 pub use host::PortfolioHost;
-pub use rows::{Row, Tone, rows};
+pub use rows::{Row, Tone, detail, items, rows};
 pub use setup::from_settings;
 pub use view::{Snapshot, View, headline};
 pub use wire::Scope;
