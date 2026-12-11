@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::process::Command as StdCommand;
 
-use orch_bbp::workspace::Workspace;
+use orch_bbp::workspace::{SessionPaths, Workspace};
 
 use super::live::{git, git_out};
 
@@ -51,6 +51,8 @@ pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), St
     if !base.join("HEAD").exists() {
         create(&base, repo)?;
     }
+    // Before any repair, reuse or fetch.
+    bound_to(&base, repo)?;
     // Every call, so a creation cut short after `HEAD` still ends with them.
     retain(&base)?;
     let has = format!("{commit}^{{commit}}");
@@ -70,6 +72,40 @@ pub fn ensure_commit(ws: &Workspace, repo: &Path, commit: &str) -> Result<(), St
         .map_err(|e| format!("fetched {commit} but the base still lacks it: {e}"))
 }
 
+/// Make session `sp`'s clone and its sealed git dir from the base (§3). Both
+/// borrow base objects through alternates, so no object is copied. The agent
+/// owns `wt/.git`; `seal.git` is orch's and outside every jail root.
+///
+/// # Errors
+///
+/// When a directory or a git step fails.
+pub fn clone_session(ws: &Workspace, sp: &SessionPaths, commit: &str) -> Result<(), String> {
+    Workspace::check_commit(commit).map_err(|e| e.to_string())?;
+    let base = ws.base_objects();
+    for (what, path) in [("session", &sp.wt), ("seal", &sp.seal)] {
+        if path.exists() {
+            return Err(format!("{what} path {} already exists", path.display()));
+        }
+    }
+    fs::create_dir_all(&sp.dir).map_err(|e| format!("{}: {e}", sp.dir.display()))?;
+    clone_shared(&base, &sp.wt, false)?;
+    git(&sp.wt, &["checkout", "--detach", commit])?;
+    clone_shared(&base, &sp.seal, true)?;
+    // The seal's index starts at the base commit, so a tracked file that
+    // `.gitignore` matches stays tracked when the diff stages the worktree.
+    git(&sp.seal, &["read-tree", commit]).map(drop)
+}
+
+fn clone_shared(base: &Path, to: &Path, bare: bool) -> Result<(), String> {
+    let mut cmd = StdCommand::new("git");
+    cmd.args(["clone", "--shared", "--no-checkout"]);
+    if bare {
+        cmd.arg("--bare");
+    }
+    cmd.arg("--").arg(base).arg(to);
+    git_out(cmd, &["clone", "--shared"]).map(drop)
+}
+
 /// `git clone --bare --no-local` (nothing hardlinks back into `repo`), then
 /// [`retain`].
 fn create(base: &Path, repo: &Path) -> Result<(), String> {
@@ -81,6 +117,40 @@ fn create(base: &Path, repo: &Path) -> Result<(), String> {
         .arg(base);
     git_out(cmd, &["clone", "--bare", "--no-local"])?;
     retain(base)
+}
+
+/// The base is a mirror of one source: refuse a different `repo`, and a base
+/// with no recorded source (an interrupted or foreign init), before touching
+/// it. The binding is the `remote.origin.url` that `clone --bare` records;
+/// equivalent paths to the same source compare equal. Recovery is the
+/// operator's: remove the base to rebuild it.
+fn bound_to(base: &Path, repo: &Path) -> Result<(), String> {
+    bound_with(base, repo, &[])
+}
+
+/// [`bound_to`] with extra environment for the one `git config` child, so a
+/// test can inject inherited configuration without touching the process.
+fn bound_with(base: &Path, repo: &Path, env: &[(&str, &str)]) -> Result<(), String> {
+    let args = ["config", "--local", "--get", "remote.origin.url"];
+    let mut cmd = StdCommand::new("git");
+    cmd.arg("-C").arg(base).args(args).envs(env.iter().copied());
+    let url = git_out(cmd, &args).map_err(|_| {
+        format!(
+            "{} records no source repository; remove it to rebuild",
+            base.display()
+        )
+    })?;
+    let url = url.trim();
+    let bound = Path::new(url).canonicalize().unwrap_or_else(|_| url.into());
+    if bound == repo {
+        return Ok(());
+    }
+    Err(format!(
+        "{} mirrors {}, not {}",
+        base.display(),
+        bound.display(),
+        repo.display()
+    ))
 }
 
 /// The settings that keep every object a builder clone may borrow (§2).
@@ -151,14 +221,95 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    fn base_state(ws: &Workspace) -> String {
+        sh(
+            &ws.base_objects(),
+            "git config --list; git count-objects -v; git for-each-ref",
+        )
+    }
+
+    #[test]
+    fn a_base_refuses_a_different_source_and_stays_unchanged() {
+        let root = tmp("bound");
+        let (a, head_a) = repo(&root);
+        let b = root.join("other");
+        fs::create_dir_all(&b).unwrap();
+        sh(
+            &b,
+            "git init -q . && echo z > z && git add z && git commit -qm z",
+        );
+        let head_b = sh(&b, "git rev-parse HEAD");
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &a, &head_a).unwrap();
+        let before = base_state(&ws);
+        let err = ensure_commit(&ws, &b, &head_b).unwrap_err();
+        assert!(err.contains("mirrors"), "{err}");
+        assert_eq!(base_state(&ws), before);
+        // The refused commit is not fetched either.
+        assert!(git(&ws.base_objects(), &["cat-file", "-e", &head_b]).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn equivalent_paths_to_the_same_source_are_accepted() {
+        let root = tmp("equiv");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        ensure_commit(&ws, &r, &head).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&r, &link).unwrap();
+        ensure_commit(&ws, &link, &head).unwrap();
+        let dotted = r.join("..").join(r.file_name().unwrap());
+        ensure_commit(&ws, &dotted, &head).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_base_with_no_recorded_source_is_refused_unchanged() {
+        let root = tmp("nosrc");
+        let (r, head) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        // An init cut short or made by hand: a bare repo, no origin.
+        fs::create_dir_all(ws.base_objects()).unwrap();
+        sh(&ws.base_objects(), "git init -q --bare .");
+        let before = base_state(&ws);
+        let err = ensure_commit(&ws, &r, &head).unwrap_err();
+        assert!(err.contains("no source"), "{err}");
+        assert_eq!(base_state(&ws), before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_inherited_origin_url_is_not_a_binding() {
+        let root = tmp("inherit");
+        let (r, _) = repo(&root);
+        let ws = Workspace::new(&root.join("lel"), "p").unwrap();
+        fs::create_dir_all(ws.base_objects()).unwrap();
+        sh(&ws.base_objects(), "git init -q --bare .");
+        // A global or system `remote.origin.url` naming `r`, given to the one
+        // child only: it must not count as the base's own binding.
+        let r_str = r.to_str().unwrap();
+        let inherited = [
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "remote.origin.url"),
+            ("GIT_CONFIG_VALUE_0", r_str),
+        ];
+        let err = bound_with(&ws.base_objects(), &r.canonicalize().unwrap(), &inherited);
+        assert!(err.unwrap_err().contains("no source"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn an_existing_base_missing_its_retention_settings_gets_them() {
         let root = tmp("retain");
         let (r, head) = repo(&root);
         let ws = Workspace::new(&root.join("lel"), "p").unwrap();
-        // Creation cut short: a bare repo with a HEAD and no settings.
-        fs::create_dir_all(ws.base_objects()).unwrap();
-        sh(&ws.base_objects(), "git init -q --bare .");
+        // Creation cut short after the source was recorded: no settings.
+        ensure_commit(&ws, &r, &head).unwrap();
+        sh(
+            &ws.base_objects(),
+            "git config --unset gc.pruneExpire; git config --unset gc.auto",
+        );
         ensure_commit(&ws, &r, &head).unwrap();
         assert_eq!(sh(&ws.base_objects(), "git config gc.pruneExpire"), "never");
         assert_eq!(sh(&ws.base_objects(), "git config gc.auto"), "0");
