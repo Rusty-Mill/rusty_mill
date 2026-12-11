@@ -100,9 +100,45 @@ fn snapshot(s: &Snapshot, now: u64, tone: Tone) -> Vec<Row> {
             Tone::Notice,
         ));
     }
-    out.extend(s.findings.iter().map(|f| finding(f, tone)));
+    for (kind, name, note) in SECTIONS {
+        let group: Vec<_> = s.findings.iter().filter(|f| f.kind == kind).collect();
+        if group.is_empty() {
+            continue;
+        }
+        out.push(row(format!("{name} ({})", group.len()), note, tone));
+        out.extend(group.into_iter().map(|f| finding(f, tone)));
+    }
     out
 }
+
+/// The finding lists, in the order shown, with what each one does and does not say.
+const SECTIONS: [(FindingKind, &str, &str); 5] = [
+    (
+        FindingKind::Dormancy,
+        "Dormancy",
+        "Observed inactivity for a window, not abandonment.",
+    ),
+    (
+        FindingKind::Activity,
+        "Activity",
+        "What Portfolio Intelligence observed or inferred.",
+    ),
+    (
+        FindingKind::Duplicate,
+        "Duplicate candidates",
+        "Similar, not verified as duplicates. The owner decides.",
+    ),
+    (
+        FindingKind::Consolidation,
+        "Consolidation candidates",
+        "Suggestions only. The owner decides.",
+    ),
+    (
+        FindingKind::Link,
+        "Name matches",
+        "Unverified: the names match, nothing more is known.",
+    ),
+];
 
 fn finding(f: &Finding, tone: Tone) -> Row {
     let basis = match f.basis {
@@ -178,6 +214,7 @@ mod tests {
     fn a_finding_row_keeps_its_hedges_and_evidence_count() {
         let r = rows(&View::Ready(snap()), 120);
         let f = r.last().unwrap();
+        assert_eq!(r[r.len() - 2].title, "Duplicate candidates (1)");
         assert_eq!(f.title, "Duplicate candidate: alpha");
         assert_eq!(
             f.detail,
@@ -210,6 +247,37 @@ mod tests {
         assert_eq!((r[0].detail.as_str(), r[0].tone), ("down", Tone::Notice));
         assert!(r[1].title.starts_with("Last good read"));
         assert!(r[2..].iter().all(|x| x.tone == Tone::Dimmed));
+    }
+
+    #[test]
+    fn findings_group_by_kind_in_a_fixed_order_and_empty_groups_are_left_out() {
+        let mut s = snap();
+        s.findings = vec![
+            finding(FindingKind::Duplicate),
+            finding(FindingKind::Dormancy),
+            finding(FindingKind::Dormancy),
+            finding(FindingKind::Activity),
+        ];
+        let heads: Vec<_> = rows(&View::Ready(s), 100)
+            .into_iter()
+            .map(|r| r.title)
+            .filter(|t| t.ends_with(')') && !t.contains(':'))
+            .collect();
+        assert_eq!(
+            heads,
+            ["Dormancy (2)", "Activity (1)", "Duplicate candidates (1)"]
+        );
+    }
+
+    #[test]
+    fn dormancy_says_observed_inactivity_never_abandonment() {
+        let mut s = snap();
+        s.findings = vec![finding(FindingKind::Dormancy)];
+        let r = rows(&View::Ready(s), 100);
+        let head = r.iter().find(|x| x.title.starts_with("Dormancy")).unwrap();
+        assert!(head.detail.contains("not abandonment"));
+        let all: String = r.iter().map(|x| x.title.clone() + &x.detail).collect();
+        assert!(!all.to_lowercase().contains("abandoned"));
     }
 
     #[test]
