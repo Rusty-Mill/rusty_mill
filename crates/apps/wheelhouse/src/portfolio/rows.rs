@@ -160,21 +160,20 @@ pub fn detail(view: &View, n: usize) -> Vec<Row> {
     let Some(f) = ordered(s).get(n).copied() else {
         return vec![];
     };
-    let name = |id: &String| {
-        s.entities
-            .iter()
-            .find(|e| &e.id == id)
-            .map_or(id.clone(), |e| e.label.clone())
+    let entries = |out: &mut Vec<Row>, head: &str, ids: &[String]| {
+        out.push(row(format!("{head} ({})", ids.len()), "", tone));
+        for id in ids {
+            // One row each, so a long list scrolls instead of being cut off.
+            let label = s.entities.iter().find(|e| &e.id == id).map(|e| &e.label);
+            match label {
+                Some(l) => out.push(row(l.clone(), id.clone(), tone)),
+                None => out.push(row(id.clone(), "", tone)),
+            }
+        }
     };
-    let list = |ids: &[String]| match ids {
-        [] => "none".to_owned(),
-        _ => ids.iter().map(name).collect::<Vec<_>>().join(", "),
-    };
-    let mut out = vec![
-        row(headline(f), "Press Enter to go back to the list.", tone),
-        row("Repositories", list(&f.repositories), tone),
-        row("Evidence", list(&f.evidence), tone),
-    ];
+    let mut out = vec![row(headline(f), "Press A to go back to the list.", tone)];
+    entries(&mut out, "Repositories", &f.repositories);
+    entries(&mut out, "Evidence", &f.evidence);
     if let (Some(since), Some(days)) = (&f.since, f.window_days) {
         out.push(row(
             "Last observed work",
@@ -368,7 +367,12 @@ mod tests {
         assert_eq!(items(&v), 2);
         let first = detail(&v, 0);
         assert!(first[0].title.starts_with("No activity since 2026-01-01"));
-        assert_eq!(first[1].detail, "P", "a known entity shows its name");
+        assert_eq!(first[1].title, "Repositories (1)");
+        assert_eq!(
+            first[2].title, "P",
+            "a known entity shows its name, then its id"
+        );
+        assert_eq!(first[2].detail, "p");
         assert!(first.iter().any(|r| r.detail.contains("not abandonment")));
         assert!(detail(&v, 1)[0].title.starts_with("Duplicate candidate"));
         assert!(detail(&v, 2).is_empty());

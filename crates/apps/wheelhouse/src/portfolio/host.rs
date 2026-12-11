@@ -28,6 +28,8 @@ pub struct PortfolioHost {
     sel: usize,
     /// Showing everything PI said about `sel` instead of the list.
     detail: bool,
+    /// Scroll to keep the selected row on screen; off while the user scrolls up to the notices.
+    follow: bool,
     scale: f32,
     painted: Option<(Look, Pixmap)>,
 }
@@ -58,6 +60,7 @@ impl PortfolioHost {
             skip: 0,
             sel: 0,
             detail: false,
+            follow: true,
             scale: 1.0,
             painted: None,
         })
@@ -94,7 +97,7 @@ impl PortfolioHost {
         out
     }
 
-    /// Up and Down select a finding (scroll in the detail); Enter opens or closes the detail.
+    /// Up and Down select a finding (scroll in the detail); A (Approve) opens or closes the detail.
     /// Nothing here acts on Portfolio Intelligence's data.
     fn step(&mut self, key: TabKey) {
         let max = self.rows().len().saturating_sub(1);
@@ -102,11 +105,23 @@ impl PortfolioHost {
         match (key, self.detail) {
             (TabKey::Up, true) => self.skip = self.skip.saturating_sub(1),
             (TabKey::Down, true) => self.skip = (self.skip + 1).min(max),
-            (TabKey::Up, false) => self.sel = self.sel.saturating_sub(1),
-            (TabKey::Down, false) => self.sel = (self.sel + 1).min(last),
+            // On the first finding, Up scrolls to the notices above it.
+            (TabKey::Up, false) if self.sel == 0 => {
+                self.skip = self.skip.saturating_sub(1);
+                self.follow = false;
+            }
+            (TabKey::Up, false) => {
+                self.sel -= 1;
+                self.follow = true;
+            }
+            (TabKey::Down, false) => {
+                self.sel = (self.sel + 1).min(last);
+                self.follow = true;
+            }
             (TabKey::Approve, _) if items(&self.view) > 0 => {
                 self.detail = !self.detail;
                 self.skip = 0;
+                self.follow = true;
             }
             _ => return,
         }
@@ -118,6 +133,7 @@ impl PortfolioHost {
         self.skip = 0;
         self.sel = 0;
         self.detail = false;
+        self.follow = true;
     }
 }
 
@@ -184,7 +200,8 @@ impl ExternalTab for PortfolioHost {
         let (w, h) = size(view, scale);
         let mut skip = self.skip.min(rows.len().saturating_sub(1));
         // Keep the selected row on screen.
-        if let Some(at) = rows.iter().position(|r| r.picked) {
+        let at = rows.iter().position(|r| r.picked).filter(|_| self.follow);
+        if let Some(at) = at {
             let n = visible(h, scale);
             skip = skip.clamp((at + 1).saturating_sub(n), at);
             self.skip = skip;
@@ -280,6 +297,16 @@ mod tests {
         );
         tab.step(TabKey::Approve);
         assert!(!tab.detail);
+    }
+
+    #[test]
+    fn up_on_the_first_finding_scrolls_to_the_notices_and_moving_follows_again() {
+        let mut tab = with_findings(3);
+        tab.skip = 2;
+        tab.step(TabKey::Up);
+        assert_eq!((tab.skip, tab.sel, tab.follow), (1, 0, false));
+        tab.step(TabKey::Down);
+        assert_eq!((tab.sel, tab.follow), (1, true));
     }
 
     #[test]
