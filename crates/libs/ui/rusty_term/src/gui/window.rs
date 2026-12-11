@@ -8098,9 +8098,9 @@ impl WindowState<'_> {
                     }
                     ElementState::Released => {
                         if kind == MouseButtonKind::Left {
-                            if self.slider_drag.take().is_some() {
-                                return;
-                            }
+                            // The release pairs with the press like any other
+                            // click's: the drag ends, the rest runs as before.
+                            self.slider_drag = None;
                             if self.end_float_drag() {
                                 self.mouse_button_down = None;
                                 return;
