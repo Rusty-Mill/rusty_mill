@@ -342,6 +342,8 @@ impl ExternalTab for LelHost {
             // with no key to leave it: not wired yet.
             TabKey::Approve if self.ui.approve_confirms() => Key::Approve,
             TabKey::Approve => return,
+            // Enter opens things in other tabs; here it must never approve.
+            TabKey::Enter => return,
             TabKey::Pick(n) => match self.ui.pick(n) {
                 Some(key) => key,
                 None => return,

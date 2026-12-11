@@ -124,7 +124,7 @@ impl ExternalTab for PortfolioHost {
         match key {
             TabKey::Up => self.skip = self.skip.saturating_sub(1),
             TabKey::Down => self.skip = (self.skip + 1).min(max),
-            TabKey::Approve | TabKey::Pick(_) => return,
+            TabKey::Approve | TabKey::Enter | TabKey::Pick(_) => return,
         }
         self.painted = None;
     }

@@ -6905,25 +6905,14 @@ impl WindowState<'_> {
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection and A
-    /// approves (D58); the rest is dropped (the hosted tab, D105).
-    fn tab_key(&mut self, key: &Key) {
-        use winit::keyboard::NamedKey;
-        let mapped = match key {
-            Key::Named(NamedKey::ArrowUp) => TabKey::Up,
-            Key::Named(NamedKey::ArrowDown) => TabKey::Down,
-            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
-            Key::Character(c)
-                if c.eq_ignore_ascii_case("a")
-                    && !(self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()) =>
-            {
-                TabKey::Approve
-            }
-            _ => return,
-        };
-        self.tab_send(mapped);
+    /// A key while the hosted tab is open: arrows move its selection, A
+    /// approves (D58) and Enter opens; the rest is dropped (the hosted tab, D105).
+    fn tab_key(&mut self, key: &Key, repeat: bool) {
+        let m = self.mods;
+        let plain = !(m.control_key() || m.alt_key() || m.super_key());
+        if let Some(mapped) = tab_key_for(key, plain, repeat) {
+            self.tab_send(mapped);
+        }
     }
 
     /// Give the tab `key`, then show or drop its confirm.
@@ -7705,7 +7694,7 @@ impl WindowState<'_> {
                     && !self.armed
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
                 {
-                    self.tab_key(&event.logical_key);
+                    self.tab_key(&event.logical_key, event.repeat);
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
@@ -9466,8 +9455,53 @@ fn rerun_plan(class: Class, anchored: bool) -> Rerun {
     }
 }
 
+/// The tab key `key` stands for; `plain` is no Ctrl, Alt or Cmd (Shift allowed).
+/// A held Enter (`repeat`) is dropped: it toggles, so repeats must not
+/// alternate open and closed. Arrows keep repeating to scroll.
+fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
+    use winit::keyboard::NamedKey;
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(TabKey::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(TabKey::Down),
+        Key::Named(NamedKey::Enter) if plain && !repeat => Some(TabKey::Enter),
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("a") => Some(TabKey::Approve),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enter_is_its_own_tab_key_never_an_approval_and_a_held_enter_is_one_press() {
+        use super::{TabKey, tab_key_for};
+        use winit::keyboard::{Key, NamedKey};
+        let enter = Key::Named(NamedKey::Enter);
+        let a = Key::Character("a".into());
+        assert_eq!(tab_key_for(&enter, true, false), Some(TabKey::Enter));
+        assert_eq!(
+            tab_key_for(&enter, true, true),
+            None,
+            "a held Enter repeats nothing"
+        );
+        assert_eq!(
+            tab_key_for(&enter, false, false),
+            None,
+            "Ctrl, Alt or Cmd + Enter is another key"
+        );
+        // A fresh press after release is a new event (`repeat` false) and goes through.
+        assert_eq!(tab_key_for(&enter, true, false), Some(TabKey::Enter));
+        // Arrows keep repeating; A stays Approve; neither is ever Enter.
+        let up = Key::Named(NamedKey::ArrowUp);
+        assert_eq!(tab_key_for(&up, true, true), Some(TabKey::Up));
+        assert_eq!(tab_key_for(&a, true, false), Some(TabKey::Approve));
+        assert_ne!(tab_key_for(&enter, true, false), Some(TabKey::Approve));
+        assert_eq!(tab_key_for(&Key::Character("A".into()), false, false), None);
+        assert_eq!(
+            tab_key_for(&Key::Named(NamedKey::Escape), true, false),
+            None
+        );
+    }
+
     #[test]
     fn only_a_positively_plain_block_reruns_without_asking() {
         use super::{Class, Rerun, rerun_plan};
