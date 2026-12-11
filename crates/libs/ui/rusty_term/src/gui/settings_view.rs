@@ -118,7 +118,9 @@ pub(crate) fn visible_rows(height: f32, s: f32) -> usize {
 
 /// The key hints under the page and the save state at its right.
 fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
-    if st.picker.is_some() {
+    if st.fonts_open {
+        &[("Esc", "go back")]
+    } else if st.picker.is_some() {
         &[
             ("Up/Down", "preview"),
             ("Enter", "keep"),
@@ -469,6 +471,119 @@ fn paint_picker(
     }
 }
 
+/// `text` in the terminal's own glyphs on baseline `base`, from `x`, cut at
+/// `room` px. Colour glyphs (emoji) are skipped: this is a sample of the
+/// outline font and its weight, spacing and size.
+fn terminal_line(
+    out: &mut Pixmap,
+    fallback: &mut dyn GlyphSource,
+    text: &str,
+    (x, base, room): (f32, f32, f32),
+    color: u32,
+) {
+    let cell = fallback.cell_size().0 as f32;
+    let mut pen = x;
+    for ch in text.chars() {
+        if pen + cell > x + room {
+            break;
+        }
+        let g = fallback.glyph(ch, Style::new(false, false));
+        if g.color.is_none() {
+            let at = (pen as i32 + g.left, base as i32 + g.top);
+            blit(
+                out,
+                &g.coverage,
+                (g.width, g.height),
+                at,
+                (x, x + room),
+                color,
+            );
+        }
+        pen += cell;
+    }
+}
+
+/// The fallback-font list (D125): a live sample line in the terminal font as
+/// it is set now, then each configured font tagged Found or Not found, then
+/// what a missing one means. Read-only: the config file names the fonts.
+fn paint_fonts(
+    out: &mut Pixmap,
+    st: &Settings,
+    (c, s): (&Chrome, f32),
+    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
+    area: Rect,
+) {
+    const ITEM_H: f32 = 32.0;
+    let cell_h = fallback.cell_size().1 as f32;
+    let box_h = cell_h * 2.0 + 24.0 * s;
+    let sample = Rect { h: box_h, ..area };
+    out.fill(sample, RADIUS * s, c.sunk);
+    out.border(sample, RADIUS * s, s, c.line);
+    let base = fallback.baseline() as f32;
+    let (x, room) = (sample.x + 14.0 * s, sample.w - 28.0 * s);
+    let lines = [
+        "The quick brown fox 0O1lI {}[] -> => !=",
+        "R\u{e9}sum\u{e9} \u{3b1}\u{3b2}\u{3b3} \u{2713} \u{2192} \u{2588}",
+    ];
+    for (k, line) in lines.iter().enumerate() {
+        let y = sample.y + 12.0 * s + k as f32 * cell_h + base;
+        terminal_line(out, fallback, line, (x, y, room), c.text);
+    }
+    let fonts = st.fallback_fonts();
+    let mut y = area.y + box_h + 16.0 * s;
+    if fonts.is_empty() {
+        let words = "No fallback fonts set. Add paths to font_fallback under [window] in the config file; the built-in system fallbacks still apply.";
+        for (k, line) in wrap(font, words, SMALL_PX * s, area.w).iter().enumerate() {
+            let ly = y + 14.0 * s + k as f32 * 18.0 * s;
+            out.text(
+                font,
+                line,
+                Weight::Regular,
+                SMALL_PX * s,
+                area.x,
+                ly,
+                c.muted,
+            );
+        }
+        return;
+    }
+    let list_w = area.w.min(520.0 * s);
+    for (path, found) in fonts {
+        let r = Rect {
+            x: area.x,
+            y,
+            w: list_w,
+            h: (ITEM_H - 2.0) * s,
+        };
+        let tag = if *found { "Found" } else { "Not found" };
+        widgets::list_row(out, r, path, tag, (false, false, false), (c, s), font);
+        y += ITEM_H * s;
+    }
+    let missing = fonts.iter().filter(|f| !f.1).count();
+    let words = if missing == 0 {
+        "Characters the main font lacks are tried in this order, then the built-in system fallbacks."
+            .to_string()
+    } else {
+        format!(
+            "{missing} of {} not found on this machine: skipped, so their characters fall to the next font in the list, then the built-in system fallbacks.",
+            fonts.len()
+        )
+    };
+    let (note_color, y0) = (if missing == 0 { c.muted } else { c.text }, y + 14.0 * s);
+    for (k, line) in wrap(font, &words, SMALL_PX * s, area.w).iter().enumerate() {
+        let ly = y0 + k as f32 * 18.0 * s;
+        out.text(
+            font,
+            line,
+            Weight::Regular,
+            SMALL_PX * s,
+            area.x,
+            ly,
+            note_color,
+        );
+    }
+}
+
 /// Paints `st` into a `w` × `h` px page.
 pub(crate) fn paint(
     st: &Settings,
@@ -576,7 +691,9 @@ pub(crate) fn paint(
     let cx = side + margin;
     let cw = (wf - cx - margin).min(CARD_W_MAX * s).max(0.0);
     let widget_w = (WIDGET_W * s).min(cw * 0.5);
-    let title = if st.picker.is_some() {
+    let title = if st.fonts_open {
+        "Font fallback".to_string()
+    } else if st.picker.is_some() {
         "Color theme".to_string()
     } else if filtering {
         match st.len() {
@@ -657,7 +774,21 @@ pub(crate) fn paint(
             },
         );
     }
-    let list = if st.picker.is_some() {
+    if st.fonts_open {
+        paint_fonts(
+            &mut out,
+            st,
+            (c, s),
+            (font, fallback),
+            Rect {
+                x: cx,
+                y: (TOP + TITLE_H) * s + 8.0 * s,
+                w: cw,
+                h: foot_y - (TOP + TITLE_H) * s - 16.0 * s,
+            },
+        );
+    }
+    let list = if st.picker.is_some() || st.fonts_open {
         Vec::new()
     } else {
         st.rows()
@@ -1136,6 +1267,26 @@ mod tests {
         }
         let joined: String = lines.join(" ").split_whitespace().collect();
         assert_eq!(joined, text.split_whitespace().collect::<String>());
+    }
+
+    #[test]
+    fn the_fallback_list_replaces_the_cards_and_closes_back_to_them() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let cfg = Config {
+            font_fallback: vec!["/no/such/a.ttf".into(), "/no/such/b.ttf".into()],
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        let cards = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert!(!cards.rows.is_empty());
+        st.fonts_open = true;
+        let list = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert!(list.rows.is_empty() && list.widgets.is_empty());
+        assert_ne!(cards.pixmap.pixels(), list.pixmap.pixels());
+        st.fonts_open = false;
+        let back = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        assert_eq!(cards.pixmap.pixels(), back.pixmap.pixels());
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

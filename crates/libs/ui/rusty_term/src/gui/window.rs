@@ -3908,6 +3908,16 @@ impl WindowState<'_> {
         if s.picker.is_some() {
             return self.picker_key(event);
         }
+        if s.fonts_open {
+            // The fallback-font list is read-only: Esc or Enter closes it.
+            if matches!(
+                &event.logical_key,
+                Key::Named(NamedKey::Escape | NamedKey::Enter)
+            ) {
+                s.fonts_open = false;
+            }
+            return;
+        }
         let editing = s.editing.is_some();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
@@ -3930,8 +3940,8 @@ impl WindowState<'_> {
                 } else if s.is_setup() {
                     // Enter is setup's primary action: the next step.
                     s.cycle_category(true);
-                } else if s.open_picker(live) {
-                    // The Color theme row opens its picker.
+                } else if s.open_picker(live) || s.open_fonts() {
+                    // Color theme and Font fallback open their own views.
                 } else if !s.begin_edit(None) {
                     // Not an editable number: Enter cycles, mirroring →.
                     self.overlay_change(true);
@@ -4163,17 +4173,21 @@ impl WindowState<'_> {
             apply.extend(s.commit_edit());
             match hit {
                 Some(Hit::Category(i)) => {
+                    s.fonts_open = false;
                     s.picker_leave();
                     s.set_category(i);
                 }
                 Some(Hit::Search) => {
+                    s.fonts_open = false;
                     s.picker_leave();
                     s.start_filter();
                 }
                 Some(Hit::Row(i)) => s.select(i),
                 Some(Hit::Widget { row, back }) => {
                     s.select(row);
-                    apply.extend(s.change(!back));
+                    if !s.open_fonts() {
+                        apply.extend(s.change(!back));
+                    }
                 }
                 Some(Hit::PickerItem(i)) => apply.extend(s.picker_pick(i)),
                 Some(Hit::Slider { row, frac }) => {
@@ -4350,6 +4364,8 @@ impl WindowState<'_> {
                     }
                 }
             }
+            // Read-only: the list only reports what the config names.
+            Field::FontFallback => {}
             Field::Ligatures => {
                 if self.rebuild_fonts(self.font_px, ligatures) {
                     self.config.ligatures = Some(ligatures);
