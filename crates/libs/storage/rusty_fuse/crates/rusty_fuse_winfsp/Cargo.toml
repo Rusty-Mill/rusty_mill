@@ -19,4 +19,10 @@ workspace = true
 rusty_fuse = { path = "../rusty_fuse" }
 
 [target.'cfg(windows)'.dependencies]
-rusty_win32 = { workspace = true }
+rusty_win32 = { workspace = true, optional = true }
+
+[features]
+# ADR-0014: on by default, so the Windows build carries the adapter (D25). `--no-default-features`
+# turns the WinFsp binding off everywhere; `probe()` then says so instead of loading anything.
+default = ["winfsp"]
+winfsp = ["dep:rusty_win32"]

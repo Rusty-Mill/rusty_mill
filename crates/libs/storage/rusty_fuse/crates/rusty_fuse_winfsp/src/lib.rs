@@ -12,7 +12,7 @@
 
 mod driver;
 mod status;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "winfsp"))]
 mod sys;
 
 pub use driver::{dll_name, dll_path, ATTRIBUTION, WINFSP_URL};
@@ -31,6 +31,8 @@ pub enum MountError {
     },
     /// This build is not for Windows.
     UnsupportedOs,
+    /// Built without the `winfsp` feature (ADR-0014); nothing is loaded.
+    FeatureDisabled,
 }
 
 impl std::fmt::Display for MountError {
@@ -40,6 +42,7 @@ impl std::fmt::Display for MountError {
                 write!(f, "WinFsp driver missing: cannot load {dll} (Win32 error {code}); install it from {WINFSP_URL}")
             }
             Self::UnsupportedOs => f.write_str("the WinFsp adapter only works on Windows"),
+            Self::FeatureDisabled => f.write_str("built without the `winfsp` feature"),
         }
     }
 }
@@ -47,21 +50,26 @@ impl std::fmt::Display for MountError {
 impl std::error::Error for MountError {}
 
 /// A loaded WinFsp DLL. Dropping it unloads the library.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "winfsp"))]
 pub use sys::Driver;
 
 /// Checks that the WinFsp DLL loads, without mounting anything.
 ///
 /// # Errors
-/// [`MountError::DriverMissing`] when it does not, [`MountError::UnsupportedOs`] off Windows.
+/// [`MountError::DriverMissing`] when it does not, [`MountError::UnsupportedOs`] off Windows,
+/// [`MountError::FeatureDisabled`] when built without the `winfsp` feature.
 pub fn probe() -> Result<(), MountError> {
-    #[cfg(windows)]
-    {
-        sys::Driver::load().map(drop)
-    }
     #[cfg(not(windows))]
     {
         Err(MountError::UnsupportedOs)
+    }
+    #[cfg(all(windows, not(feature = "winfsp")))]
+    {
+        Err(MountError::FeatureDisabled)
+    }
+    #[cfg(all(windows, feature = "winfsp"))]
+    {
+        sys::Driver::load().map(drop)
     }
 }
 
@@ -79,9 +87,22 @@ mod tests {
         assert!(s.contains("winfsp-x64.dll") && s.contains("126") && s.contains(WINFSP_URL));
     }
 
+    #[test]
+    fn feature_disabled_error_names_the_feature() {
+        assert!(MountError::FeatureDisabled.to_string().contains("winfsp"));
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn probe_is_unsupported_off_windows() {
         assert_eq!(probe(), Err(MountError::UnsupportedOs));
+    }
+}
+
+#[cfg(all(test, windows, not(feature = "winfsp")))]
+mod feature_off_tests {
+    #[test]
+    fn probe_refuses_without_loading_when_the_feature_is_off() {
+        assert_eq!(super::probe(), Err(super::MountError::FeatureDisabled));
     }
 }
