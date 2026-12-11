@@ -14,11 +14,17 @@
 //! a directory between that check and the open is not stopped, but a
 //! symlink already in place (for example one planted by an earlier archive
 //! entry) is.
+//!
+//! Besides creating and opening, [`replace`] atomically publishes a file's
+//! whole contents and [`list`] reads one directory, both under the same
+//! no-symlink rule. The precise claim, and what it does not cover, is in
+//! `docs/projects/virtualized_markdown/file-adapter-design.md` (section 2).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::path::{Component, Path};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A file opened by [`open_for_write`].
 #[derive(Debug)]
@@ -61,11 +67,72 @@ pub fn open_for_read(root: &Path, rel: &Path) -> io::Result<File> {
     BACKEND.open_for_read(root, rel)
 }
 
+/// What a directory entry is, as the directory itself reports it (a
+/// symlink is [`Kind::Symlink`], never followed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// A symbolic link.
+    Symlink,
+    /// Anything else, or a type the filesystem did not report.
+    Other,
+}
+
+/// One entry of a directory read by [`list`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The bare name, never `.` or `..`.
+    pub name: OsString,
+    /// What it is.
+    pub kind: Kind,
+}
+
+/// Replaces the file `rel` beneath `root` with `bytes`, creating it if it
+/// does not exist. Parent directories must already exist
+/// ([`create_dir_all`]).
+///
+/// The bytes are written to a staging sibling named `.<name>.<pid>.<n>.tmp`
+/// in the same directory, synced, renamed over `rel`, and the directory is
+/// synced, so a reader sees the old file or the new one, never a mix. A
+/// failure before the rename leaves `rel` unchanged and removes the staging
+/// file; a failure syncing the directory comes after the replacement and
+/// cannot undo it. Whatever is at `rel` (including a symlink) is replaced,
+/// never followed. This is publication only: it does not serialize against
+/// other writers.
+///
+/// # Errors
+/// `InvalidInput` if `rel` is empty, absolute or contains `..`. An error if
+/// any parent component is a symlink or not a directory, or from the
+/// underlying I/O.
+pub fn replace(root: &Path, rel: &Path, bytes: &[u8]) -> io::Result<()> {
+    BACKEND.replace(root, rel, bytes)
+}
+
+/// Lists the entries of the directory `rel_dir` beneath `root` (empty for
+/// `root` itself), sorted by name, without following any symlink: a symlink
+/// is reported as [`Kind::Symlink`], and a symlink at any component of
+/// `rel_dir` is refused. One level only; recurse by calling again with the
+/// child's path. Each call re-walks from `root`, so a directory swapped for
+/// a symlink between calls is refused.
+///
+/// # Errors
+/// `InvalidInput` if `rel_dir` is absolute or contains `..`. An error if
+/// any component is a symlink or not a directory, or from the underlying
+/// I/O.
+pub fn list(root: &Path, rel_dir: &Path) -> io::Result<Vec<Entry>> {
+    BACKEND.list(root, rel_dir)
+}
+
 /// One implementation of the operations, over validated names.
 struct Backend {
     create_dir_all: fn(&Path, &[&OsStr]) -> io::Result<()>,
     open_for_write: fn(&Path, &[&OsStr], &OsStr) -> io::Result<Opened>,
     open_for_read: fn(&Path, &[&OsStr], &OsStr) -> io::Result<File>,
+    replace: fn(&Path, &[&OsStr], &OsStr, &[u8]) -> io::Result<()>,
+    list: fn(&Path, &[&OsStr]) -> io::Result<Vec<Entry>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -93,6 +160,33 @@ impl Backend {
         };
         (self.open_for_read)(root, parents, last)
     }
+
+    fn replace(&self, root: &Path, rel: &Path, bytes: &[u8]) -> io::Result<()> {
+        let names = normal_components(rel)?;
+        let Some((last, parents)) = names.split_last() else {
+            return Err(invalid("an empty path names no file"));
+        };
+        (self.replace)(root, parents, last, bytes)
+    }
+
+    fn list(&self, root: &Path, rel_dir: &Path) -> io::Result<Vec<Entry>> {
+        let mut entries = (self.list)(root, &normal_components(rel_dir)?)?;
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+}
+
+/// A staging name for `last`: `.<last>.<pid>.<n>.tmp`.
+fn staging_name(last: &OsStr) -> OsString {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut name = OsString::from(".");
+    name.push(last);
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    name
 }
 
 /// `rel`'s names, refusing anything that could leave `root`.
@@ -124,18 +218,20 @@ mod fd_walk {
     //! Descriptor walk: every component is opened relative to its parent's
     //! fd with `O_NOFOLLOW`, so there is no window between check and use.
 
-    use super::{Backend, Opened, not_a_regular_file};
+    use super::{Backend, Entry, Kind, Opened, not_a_regular_file, staging_name};
     use rusty_libc::Errno;
     use rusty_libc::fd::{
         AT_FDCWD, O_CLOEXEC, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY,
-        O_WRONLY, openat,
+        O_WRONLY, fsync, openat,
     };
-    use rusty_libc::fs::mkdirat;
-    use std::ffi::{CString, OsStr};
+    use rusty_libc::fs::{
+        DT_DIR, DT_LNK, DT_REG, dirents, getdents64, mkdirat, renameat2, unlinkat,
+    };
+    use std::ffi::{CString, OsStr, OsString};
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::path::Path;
 
     const DIR: i32 = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
@@ -144,6 +240,8 @@ mod fd_walk {
         create_dir_all,
         open_for_write,
         open_for_read,
+        replace,
+        list,
     };
 
     fn create_dir_all(root: &Path, names: &[&OsStr]) -> io::Result<()> {
@@ -190,6 +288,52 @@ mod fd_walk {
             return Err(not_a_regular_file());
         }
         Ok(file)
+    }
+
+    fn replace(root: &Path, parents: &[&OsStr], last: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        let dir = open_parent(root, parents)?;
+        let target = c_name(last)?;
+        let tmp = c_name(&staging_name(last))?;
+        let create = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC;
+        let mut file = File::from(owned(openat(dir.as_raw_fd(), &tmp, create, 0o666)?));
+        let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let published = staged.and_then(|()| {
+            renameat2(dir.as_raw_fd(), &tmp, dir.as_raw_fd(), &target, 0).map_err(io::Error::from)
+        });
+        if let Err(e) = published {
+            let _ = unlinkat(dir.as_raw_fd(), &tmp, 0); // best effort; `e` is the error to report
+            return Err(e);
+        }
+        fsync(dir.as_raw_fd())?;
+        Ok(())
+    }
+
+    fn list(root: &Path, names: &[&OsStr]) -> io::Result<Vec<Entry>> {
+        let dir = open_parent(root, names)?;
+        let mut entries = Vec::new();
+        let mut buf = vec![0_u8; 8192];
+        loop {
+            let n = getdents64(dir.as_raw_fd(), &mut buf)?;
+            if n == 0 {
+                return Ok(entries);
+            }
+            for d in dirents(&buf[..n]) {
+                if d.d_name == b"." || d.d_name == b".." {
+                    continue;
+                }
+                let kind = match d.d_type {
+                    DT_REG => Kind::File,
+                    DT_DIR => Kind::Dir,
+                    DT_LNK => Kind::Symlink,
+                    _ => Kind::Other,
+                };
+                entries.push(Entry {
+                    name: OsString::from_vec(d.d_name.to_vec()),
+                    kind,
+                });
+            }
+        }
     }
 
     /// The directory holding the last component, reached without following
@@ -244,20 +388,70 @@ mod checked {
     //! the open by a local process is not. Also built for Linux tests, so
     //! this fallback's behavior is checked there.
 
-    use super::{Backend, Opened, not_a_regular_file};
+    use super::{Backend, Entry, Kind, Opened, not_a_regular_file, staging_name};
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
-    use std::io;
+    use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
     pub(super) const BACKEND: Backend = Backend {
         create_dir_all,
         open_for_write,
         open_for_read,
+        replace,
+        list,
     };
 
     fn create_dir_all(root: &Path, names: &[&OsStr]) -> io::Result<()> {
         walk(root, names, true).map(drop)
+    }
+
+    fn replace(root: &Path, parents: &[&OsStr], last: &OsStr, bytes: &[u8]) -> io::Result<()> {
+        let dir = walk(root, parents, false)?;
+        let tmp = dir.join(staging_name(last));
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let staged = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let published = staged.and_then(|()| fs::rename(&tmp, dir.join(last)));
+        if let Err(e) = published {
+            let _ = fs::remove_file(&tmp); // best effort; `e` is the error to report
+            return Err(e);
+        }
+        sync_dir(&dir)
+    }
+
+    /// Flushes the directory entry on Unix; Windows has no directory sync.
+    #[cfg(unix)]
+    fn sync_dir(dir: &Path) -> io::Result<()> {
+        File::open(dir)?.sync_all()
+    }
+
+    #[cfg(not(unix))]
+    fn sync_dir(_dir: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn list(root: &Path, names: &[&OsStr]) -> io::Result<Vec<Entry>> {
+        let dir = walk(root, names, false)?;
+        let mut entries = Vec::new();
+        for item in fs::read_dir(&dir)? {
+            let item = item?;
+            let file_type = item.file_type()?; // does not follow a symlink
+            let kind = if file_type.is_symlink() {
+                Kind::Symlink
+            } else if file_type.is_dir() {
+                Kind::Dir
+            } else if file_type.is_file() {
+                Kind::File
+            } else {
+                Kind::Other
+            };
+            entries.push(Entry {
+                name: item.file_name(),
+                kind,
+            });
+        }
+        Ok(entries)
     }
 
     fn open_for_read(root: &Path, parents: &[&OsStr], last: &OsStr) -> io::Result<File> {
@@ -618,6 +812,159 @@ mod tests {
             assert_eq!(file.raw_os_error(), Some(40), "ELOOP");
             let read = open_for_read(&s.root, Path::new("f")).expect_err("read");
             assert_eq!(read.raw_os_error(), Some(40), "ELOOP");
+        }
+    }
+
+    #[test]
+    fn replace_creates_then_overwrites_and_leaves_no_staging_file() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            b.create_dir_all(&s.root, Path::new("a")).expect(name);
+            b.replace(&s.root, Path::new("a/f.md"), b"first")
+                .expect(name);
+            b.replace(&s.root, Path::new("a/f.md"), b"second, longer")
+                .expect(name);
+            let read = std::fs::read(s.root.join("a/f.md")).expect(name);
+            assert_eq!(read, b"second, longer", "{name}");
+            let names: Vec<_> = std::fs::read_dir(s.root.join("a"))
+                .expect(name)
+                .map(|e| e.expect(name).file_name())
+                .collect();
+            assert_eq!(names, vec![OsString::from("f.md")], "{name}");
+        }
+    }
+
+    #[test]
+    fn replace_refuses_a_missing_parent_and_bad_paths_and_changes_nothing() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            assert!(
+                b.replace(&s.root, Path::new("no/f"), b"x").is_err(),
+                "{name}"
+            );
+            assert!(b.replace(&s.root, Path::new(""), b"x").is_err(), "{name}");
+            assert!(
+                b.replace(&s.root, Path::new("../f"), b"x").is_err(),
+                "{name}"
+            );
+            assert!(b.replace(&s.root, Path::new("/f"), b"x").is_err(), "{name}");
+            assert_eq!(std::fs::read_dir(&s.root).expect(name).count(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn replace_onto_a_directory_fails_and_removes_its_staging_file() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            b.create_dir_all(&s.root, Path::new("d")).expect(name);
+            assert!(b.replace(&s.root, Path::new("d"), b"x").is_err(), "{name}");
+            let names: Vec<_> = std::fs::read_dir(&s.root)
+                .expect(name)
+                .map(|e| e.expect(name).file_name())
+                .collect();
+            assert_eq!(names, vec![OsString::from("d")], "{name}");
+        }
+    }
+
+    #[test]
+    fn list_reports_sorted_names_and_kinds_one_level_and_skips_dot_entries() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            b.create_dir_all(&s.root, Path::new("sub")).expect(name);
+            b.replace(&s.root, Path::new("b.md"), b"b").expect(name);
+            b.replace(&s.root, Path::new("a.md"), b"a").expect(name);
+            b.replace(&s.root, Path::new("sub/deep.md"), b"d")
+                .expect(name);
+            let got = b.list(&s.root, Path::new("")).expect(name);
+            let want = vec![
+                Entry {
+                    name: "a.md".into(),
+                    kind: Kind::File,
+                },
+                Entry {
+                    name: "b.md".into(),
+                    kind: Kind::File,
+                },
+                Entry {
+                    name: "sub".into(),
+                    kind: Kind::Dir,
+                },
+            ];
+            assert_eq!(got, want, "{name}");
+            let sub = b.list(&s.root, Path::new("sub")).expect(name);
+            assert_eq!(sub.len(), 1, "{name}");
+            assert_eq!(sub[0].name, OsString::from("deep.md"), "{name}");
+        }
+    }
+
+    #[test]
+    fn list_refuses_a_missing_directory_and_bad_paths() {
+        for (name, b) in backends() {
+            let s = Scratch::new(name);
+            assert!(b.list(&s.root, Path::new("nope")).is_err(), "{name}");
+            assert!(b.list(&s.root, Path::new("..")).is_err(), "{name}");
+            assert!(b.list(&s.root, Path::new("/")).is_err(), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    mod replace_and_list_symlinks {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn replace_and_list_refuse_a_symlinked_directory() {
+            for (name, b) in backends() {
+                let s = Scratch::new(name);
+                symlink(&s.outside, s.root.join("sub")).expect(name);
+                assert!(
+                    b.replace(&s.root, Path::new("sub/f"), b"x").is_err(),
+                    "{name}"
+                );
+                assert!(b.list(&s.root, Path::new("sub")).is_err(), "{name}");
+                assert_eq!(
+                    std::fs::read_dir(&s.outside).expect(name).count(),
+                    0,
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn list_reports_a_symlink_without_following_it() {
+            for (name, b) in backends() {
+                let s = Scratch::new(name);
+                symlink(&s.outside, s.root.join("link")).expect(name);
+                let got = b.list(&s.root, Path::new("")).expect(name);
+                assert_eq!(
+                    got,
+                    vec![Entry {
+                        name: "link".into(),
+                        kind: Kind::Symlink
+                    }],
+                    "{name}"
+                );
+            }
+        }
+
+        #[test]
+        fn replace_swaps_out_a_symlinked_leaf_without_writing_through_it() {
+            for (name, b) in backends() {
+                let s = Scratch::new(name);
+                std::fs::write(s.outside.join("secret"), b"keep").expect(name);
+                symlink(s.outside.join("secret"), s.root.join("f")).expect(name);
+                b.replace(&s.root, Path::new("f"), b"new").expect(name);
+                assert_eq!(
+                    std::fs::read(s.outside.join("secret")).expect(name),
+                    b"keep",
+                    "{name}"
+                );
+                assert_eq!(
+                    std::fs::read(s.root.join("f")).expect(name),
+                    b"new",
+                    "{name}"
+                );
+            }
         }
     }
 }
