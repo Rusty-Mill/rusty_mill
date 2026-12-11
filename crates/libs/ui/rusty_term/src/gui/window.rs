@@ -6905,25 +6905,14 @@ impl WindowState<'_> {
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection and A
-    /// approves (D58); the rest is dropped (the hosted tab, D105).
+    /// A key while the hosted tab is open: arrows move its selection, A
+    /// approves (D58) and Enter opens; the rest is dropped (the hosted tab, D105).
     fn tab_key(&mut self, key: &Key) {
-        use winit::keyboard::NamedKey;
-        let mapped = match key {
-            Key::Named(NamedKey::ArrowUp) => TabKey::Up,
-            Key::Named(NamedKey::ArrowDown) => TabKey::Down,
-            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
-            Key::Character(c)
-                if c.eq_ignore_ascii_case("a")
-                    && !(self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()) =>
-            {
-                TabKey::Approve
-            }
-            _ => return,
-        };
-        self.tab_send(mapped);
+        let m = self.mods;
+        let plain = !(m.control_key() || m.alt_key() || m.super_key());
+        if let Some(mapped) = tab_key_for(key, plain) {
+            self.tab_send(mapped);
+        }
     }
 
     /// Give the tab `key`, then show or drop its confirm.
@@ -9466,8 +9455,39 @@ fn rerun_plan(class: Class, anchored: bool) -> Rerun {
     }
 }
 
+/// The tab key `key` stands for; `plain` is no Ctrl, Alt or Cmd (Shift allowed).
+fn tab_key_for(key: &Key, plain: bool) -> Option<TabKey> {
+    use winit::keyboard::NamedKey;
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(TabKey::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(TabKey::Down),
+        Key::Named(NamedKey::Enter) if plain => Some(TabKey::Enter),
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("a") => Some(TabKey::Approve),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enter_is_its_own_tab_key_and_never_an_approval() {
+        use super::{TabKey, tab_key_for};
+        use winit::keyboard::{Key, NamedKey};
+        let enter = Key::Named(NamedKey::Enter);
+        assert_eq!(tab_key_for(&enter, true), Some(TabKey::Enter));
+        assert_eq!(
+            tab_key_for(&enter, false),
+            None,
+            "Ctrl, Alt or Cmd + Enter is another key"
+        );
+        assert_eq!(
+            tab_key_for(&Key::Character("a".into()), true),
+            Some(TabKey::Approve)
+        );
+        assert_eq!(tab_key_for(&Key::Character("A".into()), false), None);
+        assert_eq!(tab_key_for(&Key::Named(NamedKey::Escape), true), None);
+    }
+
     #[test]
     fn only_a_positively_plain_block_reruns_without_asking() {
         use super::{Class, Rerun, rerun_plan};
