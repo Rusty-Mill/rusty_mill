@@ -14,11 +14,14 @@
 //! This crate does no I/O: adapters implement the ports, and time is passed in.
 //! [`MemStore`] is the reference adapter and the test double. SQLite and
 //! file-tree adapters are separate.
+//! [`copy_documents`] moves documents between adapters, which with a file tree
+//! is export to and import from plain markdown files.
 
 mod error;
 mod mem;
 mod path;
 mod store;
+mod transfer;
 mod view;
 mod vmd;
 
@@ -26,6 +29,7 @@ pub use error::Error;
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use store::{DocStore, Document, ReportStore, Rev, RevId};
+pub use transfer::{copy_documents, Transfer};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
 
