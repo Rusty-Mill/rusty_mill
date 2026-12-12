@@ -163,6 +163,14 @@ pub fn already_said(card: &Card, found: &[Finding]) -> bool {
         .is_some_and(|c| c.text.ends_with(&tail))
 }
 
+/// Whether `current` (the card as the commit sees it) should get a comment for findings made
+/// while it was in `observed_project`: not if it has since moved to another project, whose
+/// readers the evidence was never checked for, and not if it already says exactly this.
+#[must_use]
+pub fn should_post(current: &Card, observed_project: &str, found: &[Finding]) -> bool {
+    current.project == observed_project && !already_said(current, found)
+}
+
 /// Findings grouped as a plain-words report for a person.
 #[must_use]
 pub fn report(found: &[Finding]) -> String {
@@ -311,6 +319,21 @@ mod tests {
             fp(&[gone.clone(), other.clone()]),
             fp(&[other, gone]),
             "order"
+        );
+    }
+
+    #[test]
+    fn a_card_moved_to_another_project_since_the_findings_gets_no_comment() {
+        let c = card();
+        let found = findings(
+            &c,
+            &[view("Q5", Relation::Log, Status::Unknown, None)],
+            None,
+        );
+        assert!(should_post(&c, "p", &found));
+        assert!(
+            !should_post(&c, "other", &found),
+            "moved: evidence not checked for its readers"
         );
     }
 

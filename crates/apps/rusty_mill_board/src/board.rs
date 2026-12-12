@@ -1724,7 +1724,7 @@ impl<S: Store> Board<S> {
         keep: impl Fn(&Card) -> bool,
         post_as: Option<&Actor>,
     ) -> Result<(Vec<crate::reconcile::Finding>, usize), BoardError> {
-        use crate::reconcile::{already_said, comment_text, findings};
+        use crate::reconcile::{comment_text, findings, should_post};
         if post_as.is_some_and(|a| !a.caps.contains(&Capability::Triage)) {
             return Err(BoardError::Forbidden(Capability::Triage));
         }
@@ -1759,7 +1759,7 @@ impl<S: Store> Board<S> {
                 };
                 self.apply(card.id, by, EventKind::Commented, |c, now| {
                     said.set(false);
-                    if already_said(c, &found) {
+                    if !should_post(c, &card.project, &found) {
                         return Ok(c.clone());
                     }
                     said.set(true);
