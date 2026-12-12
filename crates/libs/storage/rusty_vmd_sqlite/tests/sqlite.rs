@@ -180,3 +180,118 @@ fn works_behind_the_vmd_surface() {
     assert_eq!(v.open("a.md").unwrap(), "hi");
     assert_eq!(v.list().unwrap().len(), 1);
 }
+
+mod foreign_files {
+    use super::*;
+    use rusty_sqlite::rusqlite::Connection;
+    use std::fs;
+    use std::path::Path;
+
+    /// File names and bytes of every file in `dir`, to prove nothing changed.
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn foreign(db: &Path, setup: &str) {
+        let c = Connection::open(db).unwrap();
+        c.execute_batch(setup).unwrap();
+    }
+
+    fn refused(setup: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        foreign(&db, setup);
+        let before = snapshot(dir.path());
+        assert!(
+            matches!(SqliteStore::open(&db), Err(Error::Io(_))),
+            "{setup}"
+        );
+        assert_eq!(
+            snapshot(dir.path()),
+            before,
+            "unchanged, no sidecars: {setup}"
+        );
+    }
+
+    #[test]
+    fn unrelated_files_are_refused_untouched() {
+        refused("CREATE TABLE t (x);");
+        refused("PRAGMA journal_mode = WAL; CREATE TABLE t (x);");
+        refused("PRAGMA user_version = 1; CREATE TABLE t (x);");
+        refused("PRAGMA journal_mode = WAL; PRAGMA user_version = 1; CREATE TABLE t (x);");
+        refused("PRAGMA application_id = 7; CREATE TABLE t (x);");
+        refused("PRAGMA journal_mode = WAL;");
+    }
+
+    #[test]
+    fn a_non_sqlite_file_is_refused_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        fs::write(&db, "just some text ".repeat(20)).unwrap();
+        let before = snapshot(dir.path());
+        assert!(SqliteStore::open(&db).is_err());
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn our_application_id_with_another_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        foreign(&db, "PRAGMA application_id = 1447904339; PRAGMA user_version = 1; CREATE TABLE doc_rev (x);");
+        let before = snapshot(dir.path());
+        assert!(matches!(SqliteStore::open(&db), Err(Error::Io(_))));
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn new_and_empty_files_are_adopted() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.db");
+        let zero = dir.path().join("zero.db");
+        let empty = dir.path().join("empty.db");
+        fs::write(&zero, "").unwrap();
+        foreign(&empty, "PRAGMA user_version = 0;");
+        for db in [&absent, &zero, &empty] {
+            let mut s = SqliteStore::open(db).unwrap();
+            s.write(&p("a.md"), "x", None, 1).unwrap();
+        }
+        assert!(SqliteStore::open(&absent).is_ok(), "now ours, reopens");
+        assert!(!dir.path().join("absent.db-wal").exists());
+    }
+}
+
+#[test]
+fn a_settled_copy_is_a_consistent_snapshot_and_a_new_lineage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (db, copy) = (dir.path().join("a.db"), dir.path().join("copy.db"));
+    let mut s = SqliteStore::open(&db).unwrap();
+    let r1 = s.write(&p("a.md"), "one", None, 1).unwrap();
+    s.write(&p("a.md"), "two", Some(r1.id), 2).unwrap();
+    std::fs::copy(&db, &copy).unwrap(); // idle store: no write in flight
+    let r3 = s.write(&p("a.md"), "three", Some(RevId(2)), 3).unwrap();
+    let mut restored = SqliteStore::open(&copy).unwrap();
+    assert_eq!(
+        restored.history(&p("a.md")).unwrap().len(),
+        2,
+        "latest committed revision"
+    );
+    assert_eq!(restored.read(&p("a.md"), None).unwrap().body, "two");
+    // Same revision number, different lineage: a token from the original is not
+    // portable, which is why handles are reopened when switching lineage.
+    let fork = restored
+        .write(&p("a.md"), "fork", Some(RevId(2)), 3)
+        .unwrap();
+    assert_eq!(fork.id, r3.id);
+    assert_ne!(fork.hash, r3.hash);
+}
