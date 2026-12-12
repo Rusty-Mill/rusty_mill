@@ -1,0 +1,11 @@
+[
+ {
+  "files": [
+   "a.png",
+   "b.png"
+  ],
+  "keeper_in_group": true,
+  "kind": "image",
+  "reason_given": true
+ }
+]

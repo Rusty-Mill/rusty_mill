@@ -1,0 +1,5 @@
+cmd = "python3"
+args = ["-I", "{golden}/driver.py", "last_copy_kept"]
+
+[expect]
+json_file = "want.json"

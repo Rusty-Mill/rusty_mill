@@ -1,0 +1,5 @@
+cmd = "python3"
+args = ["-I", "{golden}/driver.py", "no_move_before_confirm"]
+
+[expect]
+json_file = "want.json"

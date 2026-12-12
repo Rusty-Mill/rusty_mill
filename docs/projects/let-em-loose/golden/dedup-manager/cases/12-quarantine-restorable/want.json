@@ -1,0 +1,8 @@
+{
+ "exactly_non_keepers_left_root": true,
+ "purge_emptied_quarantine": true,
+ "purge_left_outside_identical": true,
+ "purge_left_root_map_identical": true,
+ "quarantine_holds_their_bytes": true,
+ "root_otherwise_unchanged": true
+}

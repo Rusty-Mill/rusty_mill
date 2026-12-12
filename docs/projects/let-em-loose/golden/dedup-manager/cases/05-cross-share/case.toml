@@ -1,0 +1,5 @@
+cmd = "python3"
+args = ["-I", "{golden}/driver.py", "cross_share"]
+
+[expect]
+json_file = "want.json"
