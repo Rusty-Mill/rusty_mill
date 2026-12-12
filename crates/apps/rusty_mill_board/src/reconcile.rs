@@ -72,7 +72,7 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
             // The merge watch's own distinction: only a marker is a completion claim.
             let text = match p.why {
                 Why::Marker => format!(
-                    "{} merged with a `Closes card #N` marker but this card is still open in {}: it closes when the merge watch's auto-close is on, or close it by hand.",
+                    "{} merged with a `Closes card #N` marker and this card is still open in {}. It is a close candidate only: the merge watch closes it when auto-close is on and its holds, gates and child checks allow; a close by hand needs a person's own authorization.",
                     p.url, card.column
                 ),
                 Why::Evidence => format!(
@@ -251,7 +251,7 @@ mod tests {
         );
         assert!(
             got[0].text.contains(
-                "pull/9 merged with a `Closes card #N` marker but this card is still open"
+                "pull/9 merged with a `Closes card #N` marker and this card is still open"
             )
         );
         assert!(got[1].text.contains("D12") && got[1].text.contains("superseded"));
@@ -267,7 +267,8 @@ mod tests {
             findings(&c, &[], Some(&m))[0].text.clone()
         };
         let marker = say(Why::Marker);
-        assert!(marker.contains("marker") && marker.contains("close it by hand"));
+        assert!(marker.contains("marker") && marker.contains("candidate only"));
+        assert!(marker.contains("holds, gates") && marker.contains("person's own authorization"));
         for weak in [say(Why::Evidence), say(Why::Mention)] {
             assert!(
                 !weak.contains("close it") && !weak.contains("marker"),
@@ -311,6 +312,23 @@ mod tests {
             fp(&[other, gone]),
             "order"
         );
+    }
+
+    #[test]
+    fn evidence_that_was_not_looked_up_is_not_an_unresolved_ref() {
+        let mut c = card();
+        c.evidence = vec![
+            "https://github.com/o/r/pull/3".into(),
+            "https://example.com/proof".into(),
+        ];
+        let look = crate::refs::Lookup {
+            card: None,
+            logs: &[],
+            versions: None,
+        };
+        let refs = crate::refs::view(&c, &look);
+        assert_eq!(refs.len(), 2);
+        assert!(findings(&c, &refs, None).is_empty());
     }
 
     #[test]

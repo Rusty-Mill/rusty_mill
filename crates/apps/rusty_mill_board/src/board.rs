@@ -1749,10 +1749,23 @@ impl<S: Store> Board<S> {
             }
             if let Some(by) = post_as
                 && by.may_work_in(&card.project)
-                && !already_said(&card, &found)
             {
-                self.comment(card.id, by, &comment_text(&found))?;
-                posted += 1;
+                // Checked on the card as the commit sees it, so two overlapping runs post once.
+                let said = std::cell::Cell::new(false);
+                let text = comment_text(&found);
+                let new = crate::domain::NewComment {
+                    text: &text,
+                    ..crate::domain::NewComment::default()
+                };
+                self.apply(card.id, by, EventKind::Commented, |c, now| {
+                    said.set(false);
+                    if already_said(c, &found) {
+                        return Ok(c.clone());
+                    }
+                    said.set(true);
+                    c.comment_with(by, &new, now)
+                })?;
+                posted += usize::from(said.get());
             }
             all.extend(found);
         }
