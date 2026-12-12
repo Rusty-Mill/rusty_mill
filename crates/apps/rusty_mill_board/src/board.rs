@@ -1709,6 +1709,52 @@ impl<S: Store> Board<S> {
             .error = true;
     }
 
+    /// The disagreements on the open cards `keep` selects (see [`crate::reconcile`]). With
+    /// `post_as`, also one comment per card whose set changed since its last reconciler
+    /// comment; that is the only thing written, and only on cards `post_as` may work in.
+    ///
+    /// # Errors
+    /// A missing `Triage` when posting, or a store failure.
+    pub fn reconcile(
+        &self,
+        keep: impl Fn(&Card) -> bool,
+        post_as: Option<&Actor>,
+    ) -> Result<(Vec<crate::reconcile::Finding>, usize), BoardError> {
+        use crate::reconcile::{already_said, comment_text, findings};
+        if post_as.is_some_and(|a| !a.caps.contains(&Capability::Triage)) {
+            return Err(BoardError::Forbidden(Capability::Triage));
+        }
+        let merged = self.metrics(&keep)?.merged_open;
+        let mut all = Vec::new();
+        let mut posted = 0;
+        for card in self.cards()?.into_iter().filter(|c| keep(c)) {
+            let logs = self.resolve_logs(&card);
+            let seen = |id| self.get(id).ok().filter(|k| keep(k));
+            let look = crate::refs::Lookup {
+                card: &seen,
+                logs: &logs,
+                versions: self.versions.as_deref(),
+            };
+            let found = findings(
+                &card,
+                &crate::refs::view(&card, &look),
+                merged.iter().find(|m| m.id == card.id),
+            );
+            if found.is_empty() {
+                continue;
+            }
+            if let Some(by) = post_as
+                && by.may_work_in(&card.project)
+                && !already_said(&card, &found)
+            {
+                self.comment(card.id, by, &comment_text(&found))?;
+                posted += 1;
+            }
+            all.extend(found);
+        }
+        Ok((all, posted))
+    }
+
     /// One card.
     ///
     /// # Errors

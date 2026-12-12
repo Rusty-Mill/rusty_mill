@@ -1,0 +1,292 @@
+//! The reconciler (card #1783): where the board and its owners disagree, in plain words.
+//!
+//! Pure. It reads what [`crate::refs::view`] and the merge watch already found and lists, per
+//! open card: a merged pull request while the card is open, a superseded decision it cites, a
+//! document pinned at an old revision, a pointer that no longer resolves. It writes nothing; a
+//! caller may post [`Finding`]s as one comment per card, and [`comment_text`] carries a
+//! fingerprint so an unchanged set is never posted twice. It never closes a card: only a
+//! standalone `Closes card #N` marker or a person does (ADR-0008).
+
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::domain::{Card, Column, text_hash};
+use crate::mergewatch::MergedOpen;
+use crate::refs::{RefView, Relation, Status};
+
+/// Starts every comment this module writes; the fingerprint closes it.
+pub const PREFIX: &str = "Reconciler: ";
+
+/// What kind of disagreement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A merged pull request points at a card that is still open.
+    MergedOpen,
+    /// The card cites a decision that has since been replaced.
+    SupersededDecision,
+    /// The card pins a document at a revision that has since changed.
+    StalePin,
+    /// The card points at something that cannot be found or reached.
+    UnresolvedRef,
+}
+
+/// One disagreement on one open card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// The card.
+    pub card: Uuid,
+    /// Its number, if assigned.
+    pub number: Option<u64>,
+    /// Its project.
+    pub project: String,
+    /// Its title.
+    pub title: String,
+    /// What kind.
+    pub kind: Kind,
+    /// The ref or link involved.
+    pub subject: String,
+    /// The disagreement in plain words.
+    pub text: String,
+}
+
+/// The disagreements on `card`, which must be open. `merged` is the merge watch's match for it.
+#[must_use]
+pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> Vec<Finding> {
+    if card.column == Column::DONE || card.archived_ms.is_some() {
+        return Vec::new();
+    }
+    let at = |kind, subject: String, text: String| Finding {
+        card: card.id,
+        number: card.number,
+        project: card.project.clone(),
+        title: card.title.clone(),
+        kind,
+        subject,
+        text,
+    };
+    let mut out: Vec<Finding> = merged
+        .into_iter()
+        .flat_map(|m| m.prs.iter())
+        .map(|p| {
+            at(
+                Kind::MergedOpen,
+                p.url.clone(),
+                format!(
+                    "{} merged but this card is still open in {}. Close it with a `Closes card #N` marker or by hand.",
+                    p.url, card.column
+                ),
+            )
+        })
+        .collect();
+    for r in refs {
+        let subject = r.reference.clone();
+        if r.relation == Relation::Log && r.state.as_deref() == Some("superseded") {
+            out.push(at(
+                Kind::SupersededDecision,
+                subject.clone(),
+                format!("cites {subject}, which has been superseded: read what replaced it."),
+            ));
+        }
+        if r.stale {
+            let now = r.version.as_deref().unwrap_or("a newer version");
+            out.push(at(
+                Kind::StalePin,
+                subject.clone(),
+                format!("pins {subject}, but the document is now at {now}: check what changed."),
+            ));
+        }
+        if r.status != Status::Resolved && !r.stale {
+            let why = if r.status == Status::Unreachable {
+                "its owner could not be reached"
+            } else {
+                "it cannot be found, or you may not read it"
+            };
+            out.push(at(
+                Kind::UnresolvedRef,
+                subject.clone(),
+                format!("points at {subject}, but {why}."),
+            ));
+        }
+    }
+    out.sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));
+    out
+}
+
+/// A short code for a set of findings: the same set always gives the same code.
+#[must_use]
+pub fn fingerprint(found: &[Finding]) -> String {
+    let mut keys: Vec<String> = found
+        .iter()
+        .map(|f| format!("{:?}|{}", f.kind, f.subject))
+        .collect();
+    keys.sort();
+    format!("{:08x}", text_hash(&keys.join("\n"), "") & 0xffff_ffff)
+}
+
+/// The one comment for a card's findings, ending in their fingerprint. Lines that would pass
+/// the comment limit are replaced by a count.
+#[must_use]
+pub fn comment_text(found: &[Finding]) -> String {
+    let budget = crate::domain::MAX_COMMENT_BYTES - 40;
+    let mut text = format!("{PREFIX}{} disagreement(s) with the owners:", found.len());
+    for (i, f) in found.iter().enumerate() {
+        if text.len() + f.text.len() + 3 > budget {
+            text.push_str(&format!("\n- ...and {} more", found.len() - i));
+            break;
+        }
+        text.push_str("\n- ");
+        text.push_str(&f.text);
+    }
+    text.push_str(&format!("\n[fp:{}]", fingerprint(found)));
+    text
+}
+
+/// Whether the card's latest reconciler comment already says exactly these findings.
+#[must_use]
+pub fn already_said(card: &Card, found: &[Finding]) -> bool {
+    let tail = format!("[fp:{}]", fingerprint(found));
+    card.comments
+        .iter()
+        .rev()
+        .find(|c| c.text.starts_with(PREFIX))
+        .is_some_and(|c| c.text.ends_with(&tail))
+}
+
+/// Findings grouped as a plain-words report for a person.
+#[must_use]
+pub fn report(found: &[Finding]) -> String {
+    if found.is_empty() {
+        return "No disagreements found.".to_owned();
+    }
+    let mut out = String::new();
+    for f in found {
+        let n = f.number.map_or(String::new(), |n| format!("#{n} "));
+        out.push_str(&format!("- Card {n}{}: {}\n", f.title, f.text));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mergewatch::{PrLink, Why};
+
+    fn card() -> Card {
+        let mut c = Card::new("Fix it", "", vec![], 0).expect("valid");
+        c.number = Some(7);
+        c.project = "p".into();
+        c
+    }
+
+    fn view(reference: &str, relation: Relation, status: Status, state: Option<&str>) -> RefView {
+        RefView {
+            reference: reference.into(),
+            relation,
+            status,
+            state: state.map(str::to_owned),
+            url: None,
+            version: None,
+            stale: false,
+        }
+    }
+
+    fn merged(c: &Card) -> MergedOpen {
+        MergedOpen {
+            id: c.id,
+            number: c.number,
+            project: c.project.clone(),
+            title: c.title.clone(),
+            column: c.column.clone(),
+            why: Why::Marker,
+            prs: vec![PrLink {
+                repo: "o/r".into(),
+                url: "https://github.com/o/r/pull/9".into(),
+                why: Why::Marker,
+            }],
+        }
+    }
+
+    #[test]
+    fn each_kind_is_found_in_plain_words() {
+        let c = card();
+        let stale = RefView {
+            stale: true,
+            version: Some("abc".into()),
+            ..view(
+                "file:o/r/a.md@old",
+                Relation::Evidence,
+                Status::Resolved,
+                None,
+            )
+        };
+        let refs = [
+            view("D12", Relation::Log, Status::Resolved, Some("superseded")),
+            stale,
+            view("card:1", Relation::Related, Status::Unknown, None),
+            view("Q5", Relation::Log, Status::Unreachable, None),
+            view("D13", Relation::Log, Status::Resolved, Some("live")),
+        ];
+        let got = findings(&c, &refs, Some(&merged(&c)));
+        let kinds: Vec<_> = got.iter().map(|f| f.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::MergedOpen,
+                Kind::SupersededDecision,
+                Kind::StalePin,
+                Kind::UnresolvedRef,
+                Kind::UnresolvedRef
+            ]
+        );
+        assert!(
+            got[0]
+                .text
+                .contains("pull/9 merged but this card is still open")
+        );
+        assert!(got[1].text.contains("D12") && got[1].text.contains("superseded"));
+        assert!(got[2].text.contains("abc"));
+    }
+
+    #[test]
+    fn a_finished_or_clean_card_has_nothing() {
+        let mut c = card();
+        assert!(findings(&c, &[], None).is_empty());
+        c.column = Column::DONE;
+        assert!(
+            findings(
+                &c,
+                &[view("card:1", Relation::Related, Status::Unknown, None)],
+                Some(&merged(&c))
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_comment_is_not_repeated_while_unchanged() {
+        let mut c = card();
+        let refs = [view("card:1", Relation::Related, Status::Unknown, None)];
+        let found = findings(&c, &refs, None);
+        assert!(!already_said(&c, &found));
+        let by = crate::domain::Actor {
+            name: "r".into(),
+            caps: [crate::domain::Capability::Triage].into(),
+            projects: None,
+            provider: None,
+        };
+        let text = comment_text(&found);
+        c = c.comment_with_state(&by, &text, None, 1).expect("comment");
+        assert!(already_said(&c, &found));
+        let more = findings(
+            &c,
+            &[
+                refs[0].clone(),
+                view("Q5", Relation::Log, Status::Unreachable, None),
+            ],
+            None,
+        );
+        assert!(!already_said(&c, &more), "a changed set is said again");
+        assert!(text.len() < crate::domain::MAX_COMMENT_BYTES);
+    }
+}

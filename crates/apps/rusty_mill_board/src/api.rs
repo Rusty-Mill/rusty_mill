@@ -475,6 +475,15 @@ struct HomeSetArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ReconcileArgs {
+    #[serde(flatten)]
+    who: Who,
+    /// `true` also posts one comment on each card whose disagreements changed since the last
+    /// one (needs Triage). Default `false`: a read.
+    comment: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WhereArgs {
     /// A title (or part of one), a ref, or a copy's path.
     query: String,
@@ -1241,6 +1250,22 @@ pub fn ops() -> Vec<Op> {
                     a.copies.unwrap_or_default(),
                 )?;
                 to_json(json!({ "home": entry }))
+            },
+        ),
+        op(
+            "board_reconcile",
+            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], report} with the report in plain words. With `comment: true` (needs Triage) it also posts one comment per card whose findings changed since its last reconciler comment, never repeating an unchanged one; it writes nothing else and never closes a card (only a `Closes card #N` marker or a person does).",
+            |b, i, a: ReconcileArgs| {
+                let post = (a.comment == Some(true))
+                    .then(|| acting(b, i, &a.who))
+                    .transpose()?;
+                let (found, posted) =
+                    b.reconcile(|c| in_scope(scope(i), &c.project), post.as_ref())?;
+                to_json(json!({
+                    "findings": found,
+                    "report": crate::reconcile::report(&found),
+                    "commented": posted,
+                }))
             },
         ),
         op(
@@ -4340,6 +4365,115 @@ mod tests {
             seen.iter()
                 .any(|r| r["relation"] == "related" && r["status"] == "resolved")
         );
+    }
+
+    #[test]
+    fn board_reconcile_reports_posts_once_and_stays_in_scope() {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use crate::projects::Projects;
+        struct Old;
+        impl DecisionLog for Old {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                Ok(Some(LogEntry {
+                    text: "t".into(),
+                    live: false,
+                    superseded_by: Some("D2000".into()),
+                    answered_by: None,
+                    blocking: false,
+                    url: None,
+                }))
+            }
+        }
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects)
+        .with_log(std::sync::Arc::new(Old));
+        let human = ident("nano", "human");
+        let add = |project: &str| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": project}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let (mine, other) = (add("rl"), add("orch"));
+        call_as(
+            &board,
+            Some(&human),
+            "card_plan",
+            json!({"id": mine, "related": [other]}),
+        )
+        .expect("plan");
+        call_as(
+            &board,
+            Some(&human),
+            "card_update",
+            json!({"id": mine, "log_refs": ["D1004"]}),
+        )
+        .expect("log ref");
+        let run = |who: &Identity, comment: bool| {
+            call_as(
+                &board,
+                Some(who),
+                "board_reconcile",
+                json!({"comment": comment}),
+            )
+        };
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        let read = run(&scoped, false).expect("report");
+        let kinds: Vec<_> = read["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .map(|f| f["kind"].as_str().expect("kind"))
+            .collect();
+        assert_eq!(kinds, ["superseded_decision", "unresolved_ref"]);
+        assert_eq!(read["commented"], 0, "a read writes nothing");
+        assert!(
+            read["report"]
+                .as_str()
+                .expect("report")
+                .contains("superseded")
+        );
+        // Unscoped, the related card resolves: only the superseded decision is left.
+        assert_eq!(
+            run(&human, false).expect("all")["findings"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        assert_eq!(run(&scoped, true).expect("post")["commented"], 1);
+        assert_eq!(
+            run(&scoped, true).expect("again")["commented"],
+            0,
+            "unchanged: never repeated"
+        );
+        let card = call_as(&board, Some(&human), "card_get", json!({"id": mine})).expect("get");
+        let comments = card["card"]["comments"].as_array().expect("comments");
+        assert_eq!(comments.len(), 1);
+        assert!(
+            comments[0]["text"]
+                .as_str()
+                .expect("text")
+                .starts_with("Reconciler: ")
+        );
+        assert!(card["card"]["column"] != "done", "it never closes a card");
+
+        let reader = Identity {
+            role: "nobody".into(),
+            ..ident("r", "nobody")
+        };
+        assert!(run(&reader, true).is_err(), "posting needs Triage");
     }
 
     #[test]
