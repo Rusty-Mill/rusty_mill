@@ -1317,7 +1317,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "card_get",
-            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
+            "Fetch one card with its comments, its `log` (each `log_refs` pointer with the current text and status from remind-me's decision and question log: live, superseded, open, answered, unknown or unreachable), its `refs` (every pointer the card holds, as one list of typed refs: parent, deps, related, evidence, executions and log refs, each with its relation, status and the owner's state; linked cards are listed without a lookup, so a card read costs no extra reads; `board_reconcile` looks them up), and its `text_digest` (of the title and body), which `card_approve` needs. `history: \"recent\"` returns only the last 5 comments, the latest handoff and every open blocker or question, with `comments_omitted`; it is the default for a credential with the `agent` view profile, and `history: \"all\"` returns every comment.",
             |b, i, a: GetCardArgs| {
                 let c = b.get(card_ref(b, &a.id)?)?;
                 if !in_scope(scope(i), &c.project) {
@@ -1337,6 +1337,17 @@ pub fn ops() -> Vec<Op> {
                     }
                     _ => return Err(BoardError::Invalid("history is `all` or `recent`")),
                 };
+                let refs = crate::refs::view(
+                    &c,
+                    &crate::refs::Lookup {
+                        card: None,
+                        logs: &log,
+                        versions: None,
+                    },
+                );
+                if !refs.is_empty() {
+                    out["refs"] = json!(refs);
+                }
                 if !log.is_empty() {
                     out["log"] = json!(log);
                 }
