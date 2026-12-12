@@ -293,6 +293,22 @@ mod tests {
     }
 
     #[test]
+    fn reopening_a_removed_docs_visible_window_restores_it() {
+        let (store, spy) = (MemStore::default(), Spy::default());
+        let svc = service(&store, &spy).expect("new");
+        svc.open(LINK, 1).expect("open");
+        svc.set_open(&doc(), true).expect("window opened");
+        svc.remove(&doc())
+            .expect("removed while its window is visible");
+        assert!(svc.to_restore().is_empty(), "no row, nothing to restore");
+        // The same link is opened again: the window is focused and re-marked open.
+        svc.open(LINK, 2).expect("reopen");
+        svc.set_open(&doc(), true).expect("focus re-marks open");
+        assert_eq!(svc.to_restore(), vec![doc()]);
+        assert_eq!(svc.library().entries().len(), 1);
+    }
+
+    #[test]
     fn navigation_allows_claude_and_sends_other_https_to_the_browser() {
         let (store, spy) = (MemStore::default(), Spy::default());
         let svc = service(&store, &spy).expect("new");
