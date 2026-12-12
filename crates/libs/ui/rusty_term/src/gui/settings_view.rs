@@ -7,7 +7,7 @@
 use super::chrome::Chrome;
 use super::font::{GlyphSource, Style};
 use super::paint::{Pixmap, Rect, mix};
-use super::settings::{Field, Picker, Preview, Settings, Widget};
+use super::settings::{Field, FontStatus, Picker, Preview, Settings, Widget};
 use super::text::{UiText, Weight};
 use super::widgets::{self, CONTROL_H, Look};
 use crate::core::Theme;
@@ -71,6 +71,8 @@ pub(crate) struct Painted {
     picker_items: Vec<(Rect, usize)>,
     /// How many cards fit under the title, for scrolling.
     pub visible: usize,
+    /// Last useful `fonts_scroll` of the fallback page.
+    pub fonts_max: usize,
 }
 
 impl Painted {
@@ -118,7 +120,9 @@ pub(crate) fn visible_rows(height: f32, s: f32) -> usize {
 
 /// The key hints under the page and the save state at its right.
 fn hints(st: &Settings) -> &'static [(&'static str, &'static str)] {
-    if st.picker.is_some() {
+    if st.fonts_open {
+        &[("Esc", "go back")]
+    } else if st.picker.is_some() {
         &[
             ("Up/Down", "preview"),
             ("Enter", "keep"),
@@ -469,11 +473,172 @@ fn paint_picker(
     }
 }
 
+/// `text` in the terminal's own glyphs on baseline `base`, from `x`, cut at
+/// `room` px. Colour glyphs (emoji) are skipped: this is a sample of the
+/// outline font and its weight, spacing and size.
+fn terminal_line(
+    out: &mut Pixmap,
+    fallback: &mut dyn GlyphSource,
+    text: &str,
+    (x, base, room): (f32, f32, f32),
+    color: u32,
+) {
+    let cell = fallback.cell_size().0 as f32;
+    let mut pen = x;
+    for ch in text.chars() {
+        if pen + cell > x + room {
+            break;
+        }
+        let g = fallback.glyph(ch, Style::new(false, false));
+        if g.color.is_none() {
+            let at = (pen as i32 + g.left, base as i32 + g.top);
+            blit(
+                out,
+                &g.coverage,
+                (g.width, g.height),
+                at,
+                (x, x + room),
+                color,
+            );
+        }
+        pen += cell;
+    }
+}
+
+/// Height of the fallback page's sample box: it yields to the list so one
+/// row of the list (below a 16 px gap) always fits in `page_h`.
+fn sample_h(page_h: f32, cell_h: f32, s: f32) -> f32 {
+    let room = (page_h - (16.0 + 32.0) * s).max(0.0);
+    (cell_h * 2.0 + 24.0 * s).min(room)
+}
+
+/// The fallback-font list (D125): a live sample line in the terminal font as
+/// it is set now, each configured font with what the loader made of it
+/// (scrolling when they outrun the page), and what a skipped font means.
+/// Read-only: the config file names the fonts.
+fn paint_fonts(
+    out: &mut Pixmap,
+    st: &Settings,
+    (c, s): (&Chrome, f32),
+    (font, terminal): (&mut UiText, &mut dyn GlyphSource),
+    area: Rect,
+) -> usize {
+    const ITEM_H: f32 = 32.0;
+    let cell_h = terminal.cell_size().1 as f32;
+    let box_h = sample_h(area.h, cell_h, s);
+    let sample = Rect { h: box_h, ..area };
+    out.fill(sample, RADIUS * s, c.sunk);
+    out.border(sample, RADIUS * s, s, c.line);
+    let base = terminal.baseline() as f32;
+    let (x, room) = (sample.x + 14.0 * s, sample.w - 28.0 * s);
+    let lines = [
+        "The quick brown fox 0O1lI {}[] -> => !=",
+        "R\u{e9}sum\u{e9} \u{3b1}\u{3b2}\u{3b3} \u{2713} \u{2192} \u{2588}",
+    ];
+    for (k, line) in lines.iter().enumerate() {
+        let y = sample.y + 12.0 * s + k as f32 * cell_h + base;
+        if y + 6.0 * s > sample.y + box_h {
+            break;
+        }
+        terminal_line(out, terminal, line, (x, y, room), c.text);
+    }
+    let fonts = st.fallback_fonts();
+    let px = SMALL_PX * s;
+    let note = if fonts.is_empty() {
+        "No fallback fonts set. Add paths to font_fallback under [window] in the config file; the built-in system fallbacks still apply.".to_string()
+    } else {
+        let bad: Vec<String> = fonts
+            .iter()
+            .filter_map(|f| match &f.status {
+                FontStatus::Unusable(why) => Some(format!("{}: {why}", f.path)),
+                _ => None,
+            })
+            .collect();
+        let skipped = fonts
+            .iter()
+            .filter(|f| f.status != FontStatus::Found)
+            .count();
+        let mut words = if skipped == 0 {
+            "Characters the main font lacks are tried in this order, then the built-in system fallbacks.".to_string()
+        } else {
+            format!(
+                "{skipped} of {} skipped: their characters fall to the next font in the list, then the built-in system fallbacks.",
+                fonts.len()
+            )
+        };
+        for b in bad {
+            words.push(' ');
+            words.push_str(&b);
+        }
+        words
+    };
+    // One scrolling column: the fonts, then the note, a line per row, so
+    // every diagnostic stays reachable however many there are.
+    let mut rows: Vec<Option<usize>> = (0..fonts.len()).map(Some).collect();
+    let note_lines = wrap(font, &note, px, area.w);
+    rows.extend(note_lines.iter().map(|_| None));
+    let top = area.y + box_h + 16.0 * s;
+    let region = (area.y + area.h - top).max(0.0);
+    let shown = ((region / (ITEM_H * s)).floor() as usize).max(1);
+    let max = rows.len().saturating_sub(shown);
+    let first = st.fonts_scroll.min(max);
+    let list_w = area.w.min(520.0 * s);
+    let note_color = if fonts.iter().all(|f| f.status == FontStatus::Found) {
+        c.muted
+    } else {
+        c.text
+    };
+    for (k, row) in rows.iter().enumerate().skip(first).take(shown) {
+        let y = top + (k - first) as f32 * ITEM_H * s;
+        let Some(i) = *row else {
+            let line = &note_lines[k - fonts.len()];
+            out.text(
+                font,
+                line,
+                Weight::Regular,
+                px,
+                area.x,
+                y + 18.0 * s,
+                note_color,
+            );
+            continue;
+        };
+        let f = &fonts[i];
+        let r = Rect {
+            x: area.x,
+            y,
+            w: list_w,
+            h: (ITEM_H - 2.0) * s,
+        };
+        let tag = match f.status {
+            FontStatus::Found => "Found",
+            FontStatus::Missing => "Not found",
+            FontStatus::Unusable(_) => "Not usable",
+            FontStatus::Unchecked => "",
+        };
+        widgets::list_row(out, r, &f.path, tag, (false, false, false), (c, s), font);
+    }
+    if max > 0 {
+        let more = format!("{}-{} of {}", first + 1, first + shown, rows.len());
+        let w = font.width(&more, Weight::Regular, px);
+        out.text(
+            font,
+            &more,
+            Weight::Regular,
+            px,
+            area.x + area.w - w,
+            top - 4.0 * s,
+            c.muted,
+        );
+    }
+    max
+}
+
 /// Paints `st` into a `w` × `h` px page.
 pub(crate) fn paint(
     st: &Settings,
     (c, s): (&Chrome, f32),
-    (font, fallback): (&mut UiText, &mut dyn GlyphSource),
+    (font, fallback, terminal): (&mut UiText, &mut dyn GlyphSource, &mut dyn GlyphSource),
     (w, h): (usize, usize),
 ) -> Painted {
     let mut out = Pixmap::new(w, h, c.base);
@@ -496,6 +661,7 @@ pub(crate) fn paint(
         sliders: Vec::new(),
         picker_items: Vec::new(),
         visible: visible_rows(hf, s),
+        fonts_max: 0,
     };
     let foot_y = hf - FOOT_H * s;
 
@@ -576,7 +742,9 @@ pub(crate) fn paint(
     let cx = side + margin;
     let cw = (wf - cx - margin).min(CARD_W_MAX * s).max(0.0);
     let widget_w = (WIDGET_W * s).min(cw * 0.5);
-    let title = if st.picker.is_some() {
+    let title = if st.fonts_open {
+        "Font fallback".to_string()
+    } else if st.picker.is_some() {
         "Color theme".to_string()
     } else if filtering {
         match st.len() {
@@ -657,7 +825,21 @@ pub(crate) fn paint(
             },
         );
     }
-    let list = if st.picker.is_some() {
+    if st.fonts_open {
+        painted.fonts_max = paint_fonts(
+            &mut out,
+            st,
+            (c, s),
+            (font, terminal),
+            Rect {
+                x: cx,
+                y: (TOP + TITLE_H) * s + 8.0 * s,
+                w: cw,
+                h: foot_y - (TOP + TITLE_H) * s - 16.0 * s,
+            },
+        );
+    }
+    let list = if st.picker.is_some() || st.fonts_open {
         Vec::new()
     } else {
         st.rows()
@@ -1004,7 +1186,12 @@ mod tests {
         let c = Chrome::from_theme(&Theme::default());
         let mut font = UiText::embedded().expect("embedded font");
         let size = ((logical as f32 * s) as usize, (600.0 * s) as usize);
-        paint(&settings(), (&c, s), (&mut font, &mut Solid(6)), size)
+        paint(
+            &settings(),
+            (&c, s),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            size,
+        )
     }
 
     fn page() -> (Painted, f32) {
@@ -1017,12 +1204,22 @@ mod tests {
         let mut font = UiText::embedded().expect("embedded font");
         let mut st = settings();
         let size = (900, 600);
-        let clean = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), size);
+        let clean = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            size,
+        );
         assert!(clean.resets.is_empty(), "defaults offer no reset");
         st.set_category(0);
         st.select(4); // Font weight
         st.change(true);
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), size);
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            size,
+        );
         let &(r, row) = p.resets.first().expect("a reset box");
         assert_eq!(row, 4);
         assert_eq!(p.hit(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(Hit::Reset(4)));
@@ -1035,9 +1232,19 @@ mod tests {
         let mut st = settings();
         st.select(6); // Letter spacing
         st.change(true);
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (360, 600));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (360, 600),
+        );
         assert!(p.resets.is_empty(), "no room left of the label");
-        let wide = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        let wide = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
         assert_eq!(wide.resets.len(), 1);
     }
 
@@ -1054,7 +1261,12 @@ mod tests {
         let mut st = st;
         st.select(vi);
         st.scroll = vi;
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 900),
+        );
         assert_eq!(p.segments.len(), 4);
         let &(r, row, i) = &p.segments[2];
         assert_eq!((row, i), (vi, 2));
@@ -1075,7 +1287,12 @@ mod tests {
             .iter()
             .position(|r| r.field == Field::Opacity)
             .expect("window page has opacity");
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 900),
+        );
         let &(r, row) = p.sliders.first().expect("a slider");
         assert_eq!(row, vi);
         match p.hit(r.x + r.w - 0.5, r.y + r.h / 2.0) {
@@ -1091,7 +1308,12 @@ mod tests {
         let mut st = settings();
         st.sel = 0; // Color theme
         assert!(st.open_picker(Theme::default()));
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 600));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
         assert!(p.picker_items.len() >= 3, "several entries fit");
         assert!(
             p.rows.is_empty() && p.widgets.is_empty(),
@@ -1102,7 +1324,7 @@ mod tests {
         let plain = paint(
             &settings(),
             (&c, 1.0),
-            (&mut font, &mut Solid(6)),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
             (900, 600),
         );
         assert_ne!(p.pixmap.pixels(), plain.pixmap.pixels());
@@ -1117,7 +1339,12 @@ mod tests {
         st.open_picker(Theme::default());
         let last = st.picker_entries().len() - 1;
         st.picker_pick(last);
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 300));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 300),
+        );
         assert!(
             p.picker_items.iter().any(|&(_, i)| i == last),
             "the cursor entry is drawn"
@@ -1136,6 +1363,121 @@ mod tests {
         }
         let joined: String = lines.join(" ").split_whitespace().collect();
         assert_eq!(joined, text.split_whitespace().collect::<String>());
+    }
+
+    #[test]
+    fn the_fallback_list_replaces_the_cards_and_closes_back_to_them() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let cfg = Config {
+            font_fallback: vec!["/no/such/a.ttf".into(), "/no/such/b.ttf".into()],
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        let cards = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
+        assert!(!cards.rows.is_empty());
+        st.fonts_open = true;
+        let list = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
+        assert!(list.rows.is_empty() && list.widgets.is_empty());
+        assert_ne!(cards.pixmap.pixels(), list.pixmap.pixels());
+        st.fonts_open = false;
+        let back = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 600),
+        );
+        assert_eq!(cards.pixmap.pixels(), back.pixmap.pixels());
+    }
+
+    #[test]
+    fn a_long_fallback_list_scrolls_inside_a_short_page() {
+        let c = Chrome::from_theme(&Theme::default());
+        let mut font = UiText::embedded().expect("embedded font");
+        let cfg = Config {
+            font_fallback: (0..8).map(|i| format!("/no/such/{i}.ttf").into()).collect(),
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        st.fonts_open = true;
+        let at = |st: &Settings, font: &mut UiText| {
+            paint(
+                st,
+                (&c, 1.0),
+                (font, &mut Solid(6), &mut Solid(6)),
+                (900, 400),
+            )
+        };
+        let top = at(&st, &mut font);
+        st.fonts_scroll_by(7);
+        let end = at(&st, &mut font);
+        assert_ne!(
+            top.pixmap.pixels(),
+            end.pixmap.pixels(),
+            "scrolling moves the list"
+        );
+        // Nothing is painted over the footer rule.
+        let foot = (400 - 36) * 900;
+        let strip = &end.pixmap.pixels()[foot + 1000..foot + 1100];
+        assert!(
+            strip.iter().all(|&p| p == strip[0]),
+            "list stays above the footer"
+        );
+    }
+
+    #[test]
+    fn a_long_note_scrolls_with_the_list() {
+        let mut font = UiText::embedded().expect("embedded font");
+        let c = Chrome::from_theme(&Theme::default());
+        let cfg = Config {
+            font_fallback: vec!["/no/such/font.ttf".into()],
+            ..Config::default()
+        };
+        let mut st = Settings::new(&cfg, &Theme::default(), 18.0, &[], true);
+        st.fonts_open = true;
+        let at = |st: &Settings, font: &mut UiText, h| {
+            paint(
+                st,
+                (&c, 1.0),
+                (font, &mut Solid(6), &mut Solid(6)),
+                (500, h),
+            )
+        };
+        let tall = at(&st, &mut font, 900);
+        assert_eq!(tall.fonts_max, 0, "everything fits a tall page");
+        let short = at(&st, &mut font, 270);
+        assert!(short.fonts_max > 0, "the note needs scrolling here");
+        st.fonts_scroll_by(isize::MAX);
+        let end = at(&st, &mut font, 270);
+        assert_ne!(short.pixmap.pixels(), end.pixmap.pixels());
+    }
+
+    #[test]
+    fn the_sample_always_leaves_a_list_row() {
+        for (page, cell) in [(300.0, 16.0), (120.0, 24.0), (70.0, 40.0), (50.0, 24.0)] {
+            let box_h = sample_h(page, cell, 1.0);
+            assert!(
+                box_h + 16.0 + 32.0 <= page.max(48.0),
+                "page {page}: sample {box_h} leaves no row"
+            );
+        }
+        assert_eq!(
+            sample_h(500.0, 16.0, 1.0),
+            56.0,
+            "roomy pages keep it whole"
+        );
+        assert_eq!(sample_h(60.0, 16.0, 1.0), 12.0, "short pages shrink it");
+        assert_eq!(sample_h(10.0, 16.0, 1.0), 0.0, "never negative");
     }
 
     fn overlap(a: Rect, b: Rect) -> bool {

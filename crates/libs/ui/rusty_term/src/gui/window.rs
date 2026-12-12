@@ -240,16 +240,21 @@ pub(crate) enum UserEvent {
     RerunRefused(String),
     /// What a hosted tab's worker thread posted ([`Poster::post`]): the
     /// window that asked and the payload for [`ExternalTab::event`].
-    Tab(WindowId, Box<dyn std::any::Any + Send>),
+    Tab(WindowId, usize, Box<dyn std::any::Any + Send>),
 }
 
 /// A painted page and its window px.
 type Page<'a> = Option<(&'a Pixmap, (usize, usize))>;
 
-/// The hosted tab's body to show: not while a settings page or shell
+/// The open hosted tab, if any: at most one page shows.
+fn shown_tab(hosted: &[Box<dyn ExternalTab>]) -> Option<&dyn ExternalTab> {
+    hosted.iter().find(|t| t.is_open()).map(|t| &**t)
+}
+
+/// The open hosted tab's body to show: not while a settings page or shell
 /// menu is up (`no_overlay` false), which take the window.
-fn tab_page(tab: Option<&dyn ExternalTab>, no_overlay: bool) -> Page<'_> {
-    tab?.painted().filter(|_| no_overlay)
+fn tab_page(hosted: &[Box<dyn ExternalTab>], no_overlay: bool) -> Page<'_> {
+    shown_tab(hosted)?.painted().filter(|_| no_overlay)
 }
 
 /// What an attached window draws besides its panes: the strip, the
@@ -309,7 +314,7 @@ enum Hit {
     /// Ask the source for a new window (the strip's "+").
     NewWindow,
     /// The hosted tab beside the session tabs (gui-design D103).
-    Hosted,
+    Hosted(usize),
     /// The detached-blocks chip: its popover (gui-design D61).
     Detached,
     /// The hosted tab's inbox chip: selects the tab until the D53 popover
@@ -327,7 +332,7 @@ impl Hit {
             Hit::Session => Spot::Session,
             Hit::Window(key) => Spot::Tab(key),
             Hit::NewWindow => Spot::NewWindow,
-            Hit::Hosted => Spot::Hosted,
+            Hit::Hosted(n) => Spot::Hosted(n),
             Hit::Detached => Spot::Detached,
             Hit::Inbox => Spot::Inbox,
             Hit::Minimize => Spot::Minimize,
@@ -352,7 +357,7 @@ impl From<Spot> for Hit {
             Spot::Session => Hit::Session,
             Spot::Tab(key) => Hit::Window(key),
             Spot::NewWindow => Hit::NewWindow,
-            Spot::Hosted => Hit::Hosted,
+            Spot::Hosted(n) => Hit::Hosted(n),
             Spot::Detached => Hit::Detached,
             Spot::Inbox => Hit::Inbox,
             Spot::Minimize => Hit::Minimize,
@@ -558,7 +563,27 @@ pub fn run_attached<'a>(
     config: &Config,
     on_start: impl FnOnce(Remote),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    launch(source, tab, config, |window, args| {
+    run_attached_tabs(
+        source,
+        &|| tab().into_iter().collect(),
+        first,
+        focus,
+        config,
+        on_start,
+    )
+}
+
+/// [`run_attached`] with any number of hosted tabs: `hosted` makes each
+/// window's, in strip order. The first tab owns the strip's inbox chip.
+pub fn run_attached_tabs<'a>(
+    source: &'a dyn Source,
+    hosted: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
+    first: Tree,
+    focus: u64,
+    config: &Config,
+    on_start: impl FnOnce(Remote),
+) -> Result<(), Box<dyn std::error::Error>> {
+    launch(source, hosted, config, |window, args| {
         on_start(Remote(window.proxy.clone()));
         window.told = Some(focus);
         window.show_tree(Some(first));
@@ -573,7 +598,7 @@ pub fn run_attached<'a>(
 /// `seed` fills the first window, given the launch arguments.
 fn launch<'a>(
     source: &'a dyn Source,
-    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
+    hosted: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
     config: &Config,
     seed: impl FnOnce(&mut WindowState<'a>, &[String]) -> Result<(), std::io::Error>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -605,7 +630,7 @@ fn launch<'a>(
     let profile_override = crate::config::flag_value(args, "--profile").map(str::to_string);
     let mut app = App {
         source,
-        tab,
+        hosted,
         config: config.clone(),
         config_path,
         profile_override,
@@ -857,9 +882,9 @@ struct WindowState<'a> {
     /// The settings page's text, and its last painting for hit testing.
     settings_font: super::text::UiText,
     settings_page: Option<settings_view::Painted>,
-    /// The hosted tab beside the session tabs (gui-design D103).
-    tab: Option<Box<dyn ExternalTab>>,
-    /// The hosted tab's chip as last seen by [`Self::tick_tab`]: another
+    /// The hosted tabs beside the session tabs, in strip order (gui-design D103).
+    hosted: Vec<Box<dyn ExternalTab>>,
+    /// The first hosted tab's chip as last seen by [`Self::tick_tab`]: another
     /// window's read can change it, so a change repaints this one.
     tab_badge: Option<Badge>,
     /// The trusted link origins (C63, D69-D72).
@@ -1495,7 +1520,7 @@ impl WindowState<'_> {
             view.1 - ribbon::height(scale) as f32,
         );
         self.explorer.repaint(tokens, scale, view, band);
-        if let Some(tab) = &mut self.tab {
+        for tab in &mut self.hosted {
             tab.repaint(tokens, scale, view);
         }
         let oy = self.grid_oy();
@@ -1532,7 +1557,7 @@ impl WindowState<'_> {
                 &self.overview,
                 (
                     &self.explorer,
-                    tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                    tab_page(&self.hosted, self.overlay.is_none()),
                 ),
             );
             renderer.render(
@@ -1718,7 +1743,7 @@ impl WindowState<'_> {
             &self.overview,
             (
                 &self.explorer,
-                tab_page(self.tab.as_deref(), self.overlay.is_none()),
+                tab_page(&self.hosted, self.overlay.is_none()),
             ),
         );
         // Each float's frame, pane and veil, back to front (gui-design D89).
@@ -1934,8 +1959,12 @@ impl WindowState<'_> {
             hover: self.hover.and_then(Hit::spot),
             pressed: self.pressed.and_then(Hit::spot),
             detached_open: self.popover_kind() == Some(Kind::Detached),
-            tab: self.tab.as_deref().map(|t| (t.title(), t.is_open())),
-            badge: self.tab.as_deref().and_then(|t| t.badge()),
+            tabs: self
+                .hosted
+                .iter()
+                .map(|t| (t.title(), t.is_open()))
+                .collect(),
+            badge: self.hosted.first().and_then(|t| t.badge()),
             // An ended session takes no new window either.
             offline: self.offline() || self.body.ended().is_some(),
         };
@@ -2527,12 +2556,14 @@ impl WindowState<'_> {
                 self.tab_close();
                 self.source.new_window();
             }
-            Hit::Hosted | Hit::Inbox => {
+            Hit::Hosted(_) | Hit::Inbox => {
+                // The chip belongs to the first hosted tab.
+                let n = if let Hit::Hosted(n) = hit { n } else { 0 };
                 self.close_overlay();
                 self.close_explorer();
                 self.overview.close();
                 self.end_terminal_modes();
-                self.tab_open_page();
+                self.tab_open_page(n);
             }
             Hit::Session => {
                 self.close_overlay();
@@ -3908,6 +3939,18 @@ impl WindowState<'_> {
         if s.picker.is_some() {
             return self.picker_key(event);
         }
+        if s.fonts_open {
+            // The fallback-font list is read-only: Esc or Enter closes it.
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape | NamedKey::Enter) => s.fonts_open = false,
+                Key::Named(NamedKey::ArrowUp) => s.fonts_scroll_by(-1),
+                Key::Named(NamedKey::ArrowDown) => s.fonts_scroll_by(1),
+                Key::Named(NamedKey::Home) => s.fonts_scroll_by(isize::MIN),
+                Key::Named(NamedKey::End) => s.fonts_scroll_by(isize::MAX),
+                _ => {}
+            }
+            return;
+        }
         let editing = s.editing.is_some();
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
@@ -3930,8 +3973,8 @@ impl WindowState<'_> {
                 } else if s.is_setup() {
                     // Enter is setup's primary action: the next step.
                     s.cycle_category(true);
-                } else if s.open_picker(live) {
-                    // The Color theme row opens its picker.
+                } else if s.open_picker(live) || s.open_fonts() {
+                    // Color theme and Font fallback open their own views.
                 } else if !s.begin_edit(None) {
                     // Not an editable number: Enter cycles, mirroring →.
                     self.overlay_change(true);
@@ -4138,12 +4181,16 @@ impl WindowState<'_> {
             size.width as usize,
             (size.height as usize).saturating_sub(self.chrome_h()),
         );
-        self.settings_page = Some(settings_view::paint(
+        let painted = settings_view::paint(
             s,
             (tokens, self.scale_factor as f32),
-            (&mut self.settings_font, &mut self.ui_font),
+            (&mut self.settings_font, &mut self.ui_font, &mut self.font),
             (w, h),
-        ));
+        );
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            s.fonts_scroll = s.fonts_scroll.min(painted.fonts_max);
+        }
+        self.settings_page = Some(painted);
     }
 
     /// What the settings page has under window pixel `(x, y)`.
@@ -4163,17 +4210,21 @@ impl WindowState<'_> {
             apply.extend(s.commit_edit());
             match hit {
                 Some(Hit::Category(i)) => {
+                    s.fonts_open = false;
                     s.picker_leave();
                     s.set_category(i);
                 }
                 Some(Hit::Search) => {
+                    s.fonts_open = false;
                     s.picker_leave();
                     s.start_filter();
                 }
                 Some(Hit::Row(i)) => s.select(i),
                 Some(Hit::Widget { row, back }) => {
                     s.select(row);
-                    apply.extend(s.change(!back));
+                    if !s.open_fonts() {
+                        apply.extend(s.change(!back));
+                    }
                 }
                 Some(Hit::PickerItem(i)) => apply.extend(s.picker_pick(i)),
                 Some(Hit::Slider { row, frac }) => {
@@ -4350,6 +4401,8 @@ impl WindowState<'_> {
                     }
                 }
             }
+            // Read-only: the list only reports what the config names.
+            Field::FontFallback => {}
             Field::Ligatures => {
                 if self.rebuild_fonts(self.font_px, ligatures) {
                     self.config.ligatures = Some(ligatures);
@@ -4949,13 +5002,16 @@ impl WindowState<'_> {
             .min()
     }
 
-    /// The hosted tab's timers (the chip's read every 60 s), and a repaint
-    /// when its chip changed, wherever the read ran.
+    /// The hosted tabs' timers (the first one's chip read every 60 s), and a
+    /// repaint when that chip changed, wherever the read ran.
     fn tick_tab(&mut self, now: Instant) -> Option<Instant> {
-        let poster = self.poster()?;
-        let tab = self.tab.as_mut()?;
-        let next = tab.tick(now, &poster);
-        let badge = tab.badge();
+        let mut next = None;
+        for n in 0..self.hosted.len() {
+            let poster = self.poster(n)?;
+            let due = self.hosted[n].tick(now, &poster);
+            next = next.into_iter().chain(due).min();
+        }
+        let badge = self.hosted.first().and_then(|t| t.badge());
         if badge != self.tab_badge {
             self.tab_badge = badge;
             self.redraw_window();
@@ -6797,9 +6853,14 @@ impl WindowState<'_> {
         }
     }
 
-    /// Whether the hosted tab's page is shown at all.
+    /// Whether a hosted tab's page is shown at all.
     fn tab_open(&self) -> bool {
-        self.tab.as_ref().is_some_and(|t| t.is_open())
+        shown_tab(&self.hosted).is_some()
+    }
+
+    /// The place of the open hosted tab.
+    fn open_tab(&self) -> Option<usize> {
+        self.hosted.iter().position(|t| t.is_open())
     }
 
     /// Whether the hosted tab's page is what the window shows: open and
@@ -6809,66 +6870,60 @@ impl WindowState<'_> {
     }
 
     fn tab_close(&mut self) {
-        if let Some(tab) = &mut self.tab {
+        for tab in &mut self.hosted {
             tab.close();
         }
     }
 
-    /// Where the hosted tab's worker threads post to.
-    fn poster(&self) -> Option<Poster> {
-        Some(Poster::new(self.proxy.clone(), self.window_id()?))
+    /// Where hosted tab `n`'s worker threads post to.
+    fn poster(&self, n: usize) -> Option<Poster> {
+        Some(Poster::new(self.proxy.clone(), self.window_id()?, n))
     }
 
     /// The window is up: the hosted tab starts what its chip needs, so
     /// every window shows it from startup (gui-design D53, D129).
     fn tab_start(&mut self) {
-        let Some(poster) = self.poster() else {
-            return;
-        };
-        if let Some(tab) = &mut self.tab {
-            tab.start(&poster);
+        for n in 0..self.hosted.len() {
+            if let Some(poster) = self.poster(n) {
+                self.hosted[n].start(&poster);
+            }
         }
     }
 
-    /// Show the hosted tab's page.
-    fn tab_open_page(&mut self) {
-        let Some(poster) = self.poster() else {
+    /// Show hosted tab `n`'s page; the others close, one page shows.
+    fn tab_open_page(&mut self, n: usize) {
+        let Some(poster) = self.poster(n) else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
+        for (i, tab) in self.hosted.iter_mut().enumerate() {
+            if i != n {
+                tab.close();
+            }
+        }
+        if let Some(tab) = self.hosted.get_mut(n) {
             tab.open(&poster);
         }
     }
 
-    /// A key while the hosted tab is open: arrows move its selection and A
-    /// approves (D58); the rest is dropped (the hosted tab, D105).
-    fn tab_key(&mut self, key: &Key) {
-        use winit::keyboard::NamedKey;
-        let mapped = match key {
-            Key::Named(NamedKey::ArrowUp) => TabKey::Up,
-            Key::Named(NamedKey::ArrowDown) => TabKey::Down,
-            // A plain A (Shift allowed); Ctrl, Alt or Cmd with it is another key.
-            Key::Character(c)
-                if c.eq_ignore_ascii_case("a")
-                    && !(self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()) =>
-            {
-                TabKey::Approve
-            }
-            _ => return,
-        };
-        self.tab_send(mapped);
+    /// A key while the hosted tab is open: arrows move its selection, A
+    /// approves (D58) and Enter opens; the rest is dropped (the hosted tab, D105).
+    fn tab_key(&mut self, key: &Key, repeat: bool) {
+        let m = self.mods;
+        let plain = !(m.control_key() || m.alt_key() || m.super_key());
+        if let Some(mapped) = tab_key_for(key, plain, repeat) {
+            self.tab_send(mapped);
+        }
     }
 
     /// Give the tab `key`, then show or drop its confirm.
     fn tab_send(&mut self, key: TabKey) {
-        let Some(poster) = self.poster() else {
+        let Some(n) = self.open_tab() else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
-            tab.key(key, &poster);
-        }
+        let Some(poster) = self.poster(n) else {
+            return;
+        };
+        self.hosted[n].key(key, &poster);
         self.tab_sync_confirm();
         if let Some(window) = &self.window {
             window.request_redraw();
@@ -6878,7 +6933,7 @@ impl WindowState<'_> {
     /// Show the confirm the tab wants (D58), under the strip at the right;
     /// drop ours when it wants none. A confirm that is not the tab's is left.
     fn tab_sync_confirm(&mut self) {
-        let want = self.tab.as_ref().and_then(|t| t.confirm());
+        let want = shown_tab(&self.hosted).and_then(|t| t.confirm());
         let ours = self
             .confirm
             .as_ref()
@@ -6906,12 +6961,12 @@ impl WindowState<'_> {
         }
     }
 
-    /// A hosted tab's worker posted `payload`.
-    fn tab_event(&mut self, payload: Box<dyn std::any::Any + Send>) {
-        let Some(poster) = self.poster() else {
+    /// Hosted tab `n`'s worker posted `payload`.
+    fn tab_event(&mut self, n: usize, payload: Box<dyn std::any::Any + Send>) {
+        let Some(poster) = self.poster(n) else {
             return;
         };
-        if let Some(tab) = &mut self.tab {
+        if let Some(tab) = self.hosted.get_mut(n) {
             tab.event(payload, &poster);
         }
         self.tab_sync_confirm();
@@ -7639,7 +7694,7 @@ impl WindowState<'_> {
                     && !self.armed
                     && !prefix::is_prefix(&event.logical_key, event.physical_key, self.mods)
                 {
-                    self.tab_key(&event.logical_key);
+                    self.tab_key(&event.logical_key, event.repeat);
                     self.consumed_keys.consume(event.physical_key);
                     return;
                 }
@@ -8249,8 +8304,8 @@ impl WindowState<'_> {
 /// (reader-thread wakeups); the loop exits when the last window closes.
 struct App<'a> {
     source: &'a dyn Source,
-    /// Makes each window's hosted tab (`None`: the window has none).
-    tab: &'a dyn Fn() -> Option<Box<dyn ExternalTab>>,
+    /// Makes each window's hosted tabs, in strip order (empty: none).
+    hosted: &'a dyn Fn() -> Vec<Box<dyn ExternalTab>>,
     /// The launch config, template for every new window.
     config: Config,
     config_path: Option<std::path::PathBuf>,
@@ -8301,7 +8356,7 @@ impl<'a> App<'a> {
             settings_font: super::text::UiText::embedded()
                 .ok_or("the interface font failed to parse")?,
             settings_page: None,
-            tab: (self.tab)(),
+            hosted: (self.hosted)(),
             tab_badge: None,
             links: load_trust(),
             forward_trust: load_forward_trust(),
@@ -8523,9 +8578,9 @@ impl ApplicationHandler<UserEvent> for App<'_> {
                     w.show_notice(Some(notice));
                 }
             }
-            UserEvent::Tab(id, payload) => {
+            UserEvent::Tab(id, n, payload) => {
                 if let Some(w) = self.windows.iter_mut().find(|w| w.window_id() == Some(id)) {
-                    w.tab_event(payload);
+                    w.tab_event(n, payload);
                 }
             }
             UserEvent::Listed(ask, listed) => {
@@ -9400,8 +9455,53 @@ fn rerun_plan(class: Class, anchored: bool) -> Rerun {
     }
 }
 
+/// The tab key `key` stands for; `plain` is no Ctrl, Alt or Cmd (Shift allowed).
+/// A held Enter (`repeat`) is dropped: it toggles, so repeats must not
+/// alternate open and closed. Arrows keep repeating to scroll.
+fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
+    use winit::keyboard::NamedKey;
+    match key {
+        Key::Named(NamedKey::ArrowUp) => Some(TabKey::Up),
+        Key::Named(NamedKey::ArrowDown) => Some(TabKey::Down),
+        Key::Named(NamedKey::Enter) if plain && !repeat => Some(TabKey::Enter),
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("a") => Some(TabKey::Approve),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enter_is_its_own_tab_key_never_an_approval_and_a_held_enter_is_one_press() {
+        use super::{TabKey, tab_key_for};
+        use winit::keyboard::{Key, NamedKey};
+        let enter = Key::Named(NamedKey::Enter);
+        let a = Key::Character("a".into());
+        assert_eq!(tab_key_for(&enter, true, false), Some(TabKey::Enter));
+        assert_eq!(
+            tab_key_for(&enter, true, true),
+            None,
+            "a held Enter repeats nothing"
+        );
+        assert_eq!(
+            tab_key_for(&enter, false, false),
+            None,
+            "Ctrl, Alt or Cmd + Enter is another key"
+        );
+        // A fresh press after release is a new event (`repeat` false) and goes through.
+        assert_eq!(tab_key_for(&enter, true, false), Some(TabKey::Enter));
+        // Arrows keep repeating; A stays Approve; neither is ever Enter.
+        let up = Key::Named(NamedKey::ArrowUp);
+        assert_eq!(tab_key_for(&up, true, true), Some(TabKey::Up));
+        assert_eq!(tab_key_for(&a, true, false), Some(TabKey::Approve));
+        assert_ne!(tab_key_for(&enter, true, false), Some(TabKey::Approve));
+        assert_eq!(tab_key_for(&Key::Character("A".into()), false, false), None);
+        assert_eq!(
+            tab_key_for(&Key::Named(NamedKey::Escape), true, false),
+            None
+        );
+    }
+
     #[test]
     fn only_a_positively_plain_block_reruns_without_asking() {
         use super::{Class, Rerun, rerun_plan};
