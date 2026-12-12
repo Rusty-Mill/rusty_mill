@@ -169,10 +169,11 @@ impl Ref {
 }
 
 fn parse_card(rest: &str) -> Result<Ref, String> {
-    if let Ok(n) = rest.parse::<u64>() {
-        if n > 0 && !rest.starts_with('0') {
-            return Ok(Ref::Card(CardId::Number(n)));
-        }
+    if let Ok(n) = rest.parse::<u64>()
+        && n > 0
+        && !rest.starts_with('0')
+    {
+        return Ok(Ref::Card(CardId::Number(n)));
     }
     Uuid::parse_str(rest)
         .map(|u| Ref::Card(CardId::Id(u)))
@@ -301,6 +302,9 @@ pub trait Versions: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// Listed from what the card stores; the target was not looked up (a card read stays within
+    /// its read ceilings: one store read per linked card is not allowed).
+    Listed,
     /// Found, and visible to the caller.
     Resolved,
     /// Not known, or not readable by the caller: the two look the same.
@@ -367,8 +371,9 @@ impl RefView {
 
 /// What [`view`] needs from the board, already limited to what the caller may read.
 pub struct Lookup<'a> {
-    /// A card by id: `None` when missing or out of the caller's scope.
-    pub card: &'a dyn Fn(Uuid) -> Option<Card>,
+    /// A card by id: the inner `None` when missing or out of the caller's scope. The outer
+    /// `None` lists linked cards without looking them up ([`Status::Listed`]).
+    pub card: Option<&'a dyn Fn(Uuid) -> Option<Card>>,
     /// A card's log refs as `card_get` shows them (`ref`, `status`, `url`).
     pub logs: &'a [Value],
     /// Document versions, if a source is configured.
@@ -395,7 +400,13 @@ pub fn view(card: &Card, look: &Lookup<'_>) -> Vec<RefView> {
 }
 
 fn card_view(id: Uuid, rel: Relation, look: &Lookup<'_>) -> RefView {
-    let Some(target) = (look.card)(id) else {
+    let Some(lookup) = look.card else {
+        return RefView {
+            status: Status::Listed,
+            ..RefView::new(&Ref::Card(CardId::Id(id)), rel)
+        };
+    };
+    let Some(target) = lookup(id) else {
         return RefView::new(&Ref::Card(CardId::Id(id)), rel);
     };
     let r = Ref::Card(target.number.map_or(CardId::Id(id), CardId::Number));
@@ -619,7 +630,7 @@ mod view_tests {
         let got = view(
             &c,
             &Lookup {
-                card: &look,
+                card: Some(&look),
                 logs: &logs,
                 versions: None,
             },
@@ -648,7 +659,7 @@ mod view_tests {
         let got = view(
             &c,
             &Lookup {
-                card: &look,
+                card: Some(&look),
                 logs: &[],
                 versions: None,
             },
@@ -668,7 +679,7 @@ mod view_tests {
         let v = &view(
             &c,
             &Lookup {
-                card: &look,
+                card: Some(&look),
                 logs: &logs,
                 versions: None,
             },
