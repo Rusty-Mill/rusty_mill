@@ -11,7 +11,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::domain::{Card, Column, text_hash};
-use crate::mergewatch::MergedOpen;
+use crate::mergewatch::{MergedOpen, Why};
 use crate::refs::{RefView, Relation, Status};
 
 /// Starts every comment this module writes; the fingerprint closes it.
@@ -69,14 +69,22 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
         .into_iter()
         .flat_map(|m| m.prs.iter())
         .map(|p| {
-            at(
-                Kind::MergedOpen,
-                p.url.clone(),
-                format!(
-                    "{} merged but this card is still open in {}. Close it with a `Closes card #N` marker or by hand.",
+            // The merge watch's own distinction: only a marker is a completion claim.
+            let text = match p.why {
+                Why::Marker => format!(
+                    "{} merged with a `Closes card #N` marker but this card is still open in {}: it closes when the merge watch's auto-close is on, or close it by hand.",
                     p.url, card.column
                 ),
-            )
+                Why::Evidence => format!(
+                    "{} merged and is listed as evidence on this card, still open in {}. Evidence alone does not close a card: check whether the work is finished.",
+                    p.url, card.column
+                ),
+                Why::Mention => format!(
+                    "{} merged and mentions this card, still open in {}. A mention is not a completion claim: it may only be related.",
+                    p.url, card.column
+                ),
+            };
+            at(Kind::MergedOpen, p.url.clone(), text)
         })
         .collect();
     for r in refs {
@@ -116,9 +124,11 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
 /// A short code for a set of findings: the same set always gives the same code.
 #[must_use]
 pub fn fingerprint(found: &[Finding]) -> String {
+    // Kind, subject and the finding's own words: they carry the observed version, state and
+    // status category, so a changed observation is a changed set. Sorted, so order is moot.
     let mut keys: Vec<String> = found
         .iter()
-        .map(|f| format!("{:?}|{}", f.kind, f.subject))
+        .map(|f| format!("{:?}|{}|{}", f.kind, f.subject, f.text))
         .collect();
     keys.sort();
     format!("{:08x}", text_hash(&keys.join("\n"), "") & 0xffff_ffff)
@@ -240,12 +250,67 @@ mod tests {
             ]
         );
         assert!(
-            got[0]
-                .text
-                .contains("pull/9 merged but this card is still open")
+            got[0].text.contains(
+                "pull/9 merged with a `Closes card #N` marker but this card is still open"
+            )
         );
         assert!(got[1].text.contains("D12") && got[1].text.contains("superseded"));
         assert!(got[2].text.contains("abc"));
+    }
+
+    #[test]
+    fn only_a_marker_reads_as_a_completion_claim() {
+        let c = card();
+        let say = |why| {
+            let mut m = merged(&c);
+            m.prs[0].why = why;
+            findings(&c, &[], Some(&m))[0].text.clone()
+        };
+        let marker = say(Why::Marker);
+        assert!(marker.contains("marker") && marker.contains("close it by hand"));
+        for weak in [say(Why::Evidence), say(Why::Mention)] {
+            assert!(
+                !weak.contains("close it") && !weak.contains("marker"),
+                "{weak}"
+            );
+            assert!(weak.contains("not"), "{weak}");
+        }
+        assert!(say(Why::Evidence).contains("Evidence alone does not close"));
+    }
+
+    #[test]
+    fn a_changed_observation_is_a_changed_set_and_order_is_moot() {
+        let c = card();
+        let pinned = |now: &str| RefView {
+            stale: true,
+            version: Some(now.into()),
+            ..view(
+                "file:o/r/a.md@A",
+                Relation::Evidence,
+                Status::Resolved,
+                None,
+            )
+        };
+        let fp = |refs: &[RefView]| fingerprint(&findings(&c, refs, None));
+        assert_ne!(
+            fp(&[pinned("B")]),
+            fp(&[pinned("C")]),
+            "pin A now at B vs C"
+        );
+        assert_eq!(fp(&[pinned("B")]), fp(&[pinned("B")]), "unchanged");
+        let gone = view("Q5", Relation::Log, Status::Unknown, None);
+        let down = view("Q5", Relation::Log, Status::Unreachable, None);
+        assert_ne!(
+            fp(std::slice::from_ref(&gone)),
+            fp(std::slice::from_ref(&down)),
+            "status category"
+        );
+        let other = view("D9", Relation::Log, Status::Unknown, None);
+        assert_eq!(
+            fp(&[gone.clone(), other.clone()]),
+            fp(&[other, gone]),
+            "order"
+        );
     }
 
     #[test]
