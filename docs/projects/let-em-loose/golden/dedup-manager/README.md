@@ -35,7 +35,7 @@ extra `tEXt` chunks.
 | Case | Intent line |
 |---|---|
 | 05 cross-share | the same file under a local root and a share root: one `bytes` group across both |
-| 16 unc-vs-mapped | one share folder scanned as `\\host\share\...` and as its mapped drive: same groups; both names in one run still give one group of two files, not four |
+| 16 unc-vs-mapped | one share folder scanned as `\\host\share\...` and as its mapped drive: same groups; both names in one run still give one group of exactly the two distinct files (`a.bin`, `sub/a.bin`, counted by path inside the folder, not by names), not two aliases of one file and not four |
 | 19 junction-outside-root-not-followed | a junction (symlink off Windows) leaving the root is not followed |
 
 All fixtures are built at run time; nothing private is committed. **On Windows** set

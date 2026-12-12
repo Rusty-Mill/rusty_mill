@@ -317,6 +317,20 @@ def cross_share(e: Env):
     return e.shape_roots(e.scan_roots(roots), roots)
 
 
+COPIES = ["a.bin", "sub/a.bin"]  # the two distinct files unc_vs_mapped creates
+
+
+def copies(e: Env, group: dict, roots: dict[str, Path] | None = None) -> list[str]:
+    """Distinct files in a group by path inside the share folder, whichever name (UNC or drive) the seam printed.
+
+    A group of two aliases of ONE file gives ["a.bin", "a.bin"] (or fewer after dedup), never COPIES;
+    four paths (both names of both files) give duplicates, so they fail too.
+    """
+    if roots is None:  # already shaped: labels are "root/<path>"
+        return sorted(f.split("/", 1)[1] for f in group["files"])
+    return sorted(e.label(roots, f["path"]).split("/", 1)[1] for f in group["files"])
+
+
 def unc_vs_mapped(e: Env):
     unc, mapped = share_dirs(e)
     v = blob(16)
@@ -325,10 +339,11 @@ def unc_vs_mapped(e: Env):
     ru, rm = {"root": unc}, {"root": mapped}
     by_unc = e.shape_roots(e.scan_roots(ru), ru)
     by_map = e.shape_roots(e.scan_roots(rm), rm)
-    both = e.scan_roots({"unc": unc, "mapped": mapped})
-    return {"unc_one_group_of_two": len(by_unc) == 1 and len(by_unc[0]["files"]) == 2,
+    rb = {"unc": unc, "mapped": mapped}
+    both = e.scan_roots(rb)
+    return {"unc_one_group_of_two": len(by_unc) == 1 and copies(e, by_unc[0]) == COPIES,
             "same_groups_by_either_name": by_unc == by_map,
-            "both_names_one_group_of_two_files": len(both) == 1 and len(both[0]["files"]) == 2}
+            "both_names_one_group_of_two_files": len(both) == 1 and copies(e, both[0], rb) == COPIES}
 
 
 def junction_outside_root(e: Env):
