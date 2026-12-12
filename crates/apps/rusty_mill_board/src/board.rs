@@ -1713,6 +1713,65 @@ impl<S: Store> Board<S> {
             .error = true;
     }
 
+    /// The disagreements on the open cards `keep` selects (see [`crate::reconcile`]). With
+    /// `post_as`, also one comment per card whose set changed since its last reconciler
+    /// comment; that is the only thing written, and only on cards `post_as` may work in.
+    ///
+    /// # Errors
+    /// A missing `Triage` when posting, or a store failure.
+    pub fn reconcile(
+        &self,
+        keep: impl Fn(&Card) -> bool,
+        post_as: Option<&Actor>,
+    ) -> Result<(Vec<crate::reconcile::Finding>, usize), BoardError> {
+        use crate::reconcile::{comment_text, findings, should_post};
+        if post_as.is_some_and(|a| !a.caps.contains(&Capability::Triage)) {
+            return Err(BoardError::Forbidden(Capability::Triage));
+        }
+        let merged = self.metrics(&keep)?.merged_open;
+        let mut all = Vec::new();
+        let mut posted = 0;
+        for card in self.cards()?.into_iter().filter(|c| keep(c)) {
+            let logs = self.resolve_logs(&card);
+            let seen = |id| self.get(id).ok().filter(|k| keep(k));
+            let look = crate::refs::Lookup {
+                card: Some(&seen),
+                logs: &logs,
+                versions: self.versions.as_deref(),
+            };
+            let found = findings(
+                &card,
+                &crate::refs::view(&card, &look),
+                merged.iter().find(|m| m.id == card.id),
+            );
+            if found.is_empty() {
+                continue;
+            }
+            if let Some(by) = post_as
+                && by.may_work_in(&card.project)
+            {
+                // Checked on the card as the commit sees it, so two overlapping runs post once.
+                let said = std::cell::Cell::new(false);
+                let text = comment_text(&found);
+                let new = crate::domain::NewComment {
+                    text: &text,
+                    ..crate::domain::NewComment::default()
+                };
+                self.apply(card.id, by, EventKind::Commented, |c, now| {
+                    said.set(false);
+                    if !should_post(c, &card.project, &found) {
+                        return Ok(c.clone());
+                    }
+                    said.set(true);
+                    c.comment_with(by, &new, now)
+                })?;
+                posted += usize::from(said.get());
+            }
+            all.extend(found);
+        }
+        Ok((all, posted))
+    }
+
     /// One card.
     ///
     /// # Errors
