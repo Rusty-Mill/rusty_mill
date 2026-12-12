@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ts_control::ControlClient;
@@ -573,68 +574,88 @@ async fn a_node_will_not_follow_a_hub_with_a_different_key() {
     );
 }
 
-/// Rebind a dead hub's address even when its accepted connections are in
-/// TIME_WAIT. The hub also sets SO_REUSEADDR; no live listener is shared.
-fn retry_probe(addr: &str) -> std::net::TcpListener {
-    let socket = rusty_tokio::io::TcpSocket::new_v4().expect("probe socket");
-    socket
-        .set_reuseaddr(true)
-        .expect("reuse the dead hub's address");
-    socket
-        .bind(addr.parse().expect("hub address"))
-        .expect("bind probe");
-    let probe = socket
-        .listen(128)
-        .expect("listen")
-        .into_std()
-        .expect("probe listener");
-    probe.set_nonblocking(true).expect("nonblocking probe");
-    probe
+/// A test-owned TCP relay in front of a hub. It owns its listening port for the whole test,
+/// so nothing can race a rebind of the hub's own (dead) address. Once [`Tripwire::cut`] is
+/// called, every connection made to it is counted and dropped: whatever still dials the hub
+/// shows up in [`Tripwire::hits`].
+struct Tripwire {
+    url: String,
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
-#[rusty_tokio::test]
-async fn retry_probe_rebinds_after_the_server_closes_an_accepted_connection() {
-    use std::io::Read;
+impl Tripwire {
+    fn new(hub: &str) -> Self {
+        use std::sync::{Arc, atomic::AtomicBool, atomic::AtomicUsize};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("relay listener");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (cut, hits) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let (c, h, hub) = (cut.clone(), hits.clone(), hub.to_owned());
+        std::thread::spawn(move || {
+            for client in listener.incoming().map_while(Result::ok) {
+                if c.load(Ordering::SeqCst) {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    continue; // dropped: the dialer sees a closed connection
+                }
+                let Ok(server) = std::net::TcpStream::connect(&hub) else {
+                    continue;
+                };
+                pipe(&client, &server);
+                pipe(&server, &client);
+            }
+        });
+        Self { url, cut, hits }
+    }
 
-    let listener = rusty_tokio::io::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("listener")
-        .into_std()
-        .expect("std listener");
-    let addr = listener.local_addr().unwrap();
-    let mut client = std::net::TcpStream::connect(addr).expect("connect");
-    let (mut server, _) = listener.accept().expect("accept");
-    // Complete both halves of a server-first close before rebinding, so
-    // the server's local address is in TIME_WAIT rather than racing FIN.
-    server
-        .shutdown(std::net::Shutdown::Write)
-        .expect("server FIN");
-    assert_eq!(client.read(&mut [0]).expect("server EOF"), 0);
-    client
-        .shutdown(std::net::Shutdown::Write)
-        .expect("client FIN");
-    assert_eq!(server.read(&mut [0]).expect("client EOF"), 0);
-    drop(server);
-    drop(client);
-    drop(listener);
-    let probe = retry_probe(&addr.to_string());
-    assert_eq!(probe.local_addr().unwrap(), addr);
-    assert_eq!(
-        probe.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+    /// From now on connections are counted, not forwarded.
+    fn cut(&self) {
+        self.cut.store(true, Ordering::SeqCst);
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
 }
 
-/// A dropped node must not leave retry loops behind when its hub dies.
-#[rusty_tokio::test]
-async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
-    let mut hub = start(temp_dir("dropped"), "ka alice reusable\n");
-    let addr = hub.url.trim_start_matches("http://").to_owned();
+/// Copies `from` to `to` on a thread, closing both ends when either side ends.
+fn pipe(from: &std::net::TcpStream, to: &std::net::TcpStream) {
+    let (mut from, mut to) = (from.try_clone().unwrap(), to.try_clone().unwrap());
+    std::thread::spawn(move || {
+        std::io::copy(&mut from, &mut to).ok();
+        from.shutdown(std::net::Shutdown::Both).ok();
+        to.shutdown(std::net::Shutdown::Both).ok();
+    });
+}
+
+/// The observer must see a deliberately issued connection, or the "nothing retries" asserts
+/// below would pass without proving anything.
+#[test]
+fn the_tripwire_counts_a_connection_made_after_the_cut() {
+    let backend = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = Tripwire::new(&backend.local_addr().unwrap().to_string());
+    let addr = relay.url.trim_start_matches("http://");
+    let _before = std::net::TcpStream::connect(addr).expect("before the cut");
+    backend.accept().expect("the relay forwards before the cut");
+    assert_eq!(relay.hits(), 0, "forwarded traffic is not a hit");
+    relay.cut();
+    drop(std::net::TcpStream::connect(addr).expect("after the cut"));
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while relay.hits() == 0 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(relay.hits(), 1);
+}
+
+/// A node joined to `hub` through `relay`.
+async fn join_via(relay: &Tripwire, hub: &Running, host: &str) -> ts_net::Node {
     let node = ts_net::Node::new(ts_net::NodeConfig {
-        control_url: hub.url.clone(),
+        control_url: relay.url.clone(),
         derp_url: None,
         authkey: "ka".into(),
-        hostname: "leaver".into(),
+        hostname: host.into(),
         state_dir: hub.dir.join("node"),
         enable_direct: false,
         stun_server: None,
@@ -643,17 +664,25 @@ async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
     .await
     .expect("node joins");
     node.wait_ip().await.expect("address");
-    drop(node);
+    node
+}
+
+fn kill(hub: &mut Running) {
     hub.child.kill().unwrap();
     hub.child.wait().unwrap();
+}
 
-    // Whatever still dials the old address shows up here.
-    let probe = retry_probe(&addr);
+/// A dropped node must not leave retry loops behind when its hub dies.
+#[rusty_tokio::test]
+async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
+    let mut hub = start(temp_dir("dropped"), "ka alice reusable\n");
+    let relay = Tripwire::new(hub.url.trim_start_matches("http://"));
+    drop(join_via(&relay, &hub, "leaver").await);
+    relay.cut();
+    kill(&mut hub);
+
     rusty_tokio::time::sleep(Duration::from_secs(8)).await;
-    assert!(
-        probe.accept().is_err(),
-        "something still retries the dead hub"
-    );
+    assert_eq!(relay.hits(), 0, "something still retries the dead hub");
 }
 
 /// The same, when the hub dies first and the last handle goes while the node
@@ -661,30 +690,19 @@ async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
 #[rusty_tokio::test]
 async fn a_node_dropped_while_retrying_stops_retrying() {
     let mut hub = start(temp_dir("dropped-late"), "ka alice reusable\n");
-    let addr = hub.url.trim_start_matches("http://").to_owned();
-    let node = ts_net::Node::new(ts_net::NodeConfig {
-        control_url: hub.url.clone(),
-        derp_url: None,
-        authkey: "ka".into(),
-        hostname: "latecomer".into(),
-        state_dir: hub.dir.join("node"),
-        enable_direct: false,
-        stun_server: None,
-        trust: ts_net::Trust::System,
-    })
-    .await
-    .expect("node joins");
-    node.wait_ip().await.expect("address");
-    hub.child.kill().unwrap();
-    hub.child.wait().unwrap();
+    let relay = Tripwire::new(hub.url.trim_start_matches("http://"));
+    let node = join_via(&relay, &hub, "latecomer").await;
+    relay.cut();
+    kill(&mut hub);
     // Let it notice and start retrying against the dead address.
     rusty_tokio::time::sleep(Duration::from_secs(2)).await;
     drop(node);
 
-    let probe = retry_probe(&addr);
+    let after_drop = relay.hits();
     rusty_tokio::time::sleep(Duration::from_secs(8)).await;
-    assert!(
-        probe.accept().is_err(),
+    assert_eq!(
+        relay.hits(),
+        after_drop,
         "something still retries the dead hub"
     );
 }
