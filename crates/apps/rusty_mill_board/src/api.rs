@@ -1270,7 +1270,7 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_where",
-            "Where the current version of a document lives: pass a title (or part of one), a ref or a copy's path. Returns {documents: [{title, project, home, kind, unhomed, version, url, copies_seen}]}: one home each, and the copies seen so they can be retired, never trusted. `unhomed: true` means no home is named yet. Documents of projects you cannot read are left out.",
+            "Where the current version of a document lives: pass a title (or part of one), a ref or a copy's path. Returns {documents: [{title, project, home, kind, unhomed, version, copies_seen}]}: one home each, with no link (the board does not know a repo's default branch), and the copies seen so they can be retired, never trusted. `unhomed: true` means no home is named yet. Documents of projects you cannot read are left out.",
             |b, i, a: WhereArgs| {
                 let found = b.where_is(&a.query, |p| in_scope(scope(i), p))?;
                 to_json(json!({ "documents": found }))
