@@ -76,6 +76,19 @@ impl<S: LibraryStore, O: Opener> Service<S, O> {
         }
     }
 
+    /// Records that a doc window opened or closed, for restore on next start.
+    pub fn set_open(&self, doc: &DocRef, open: bool) -> Result<(), ServiceError> {
+        match self.update(|lib| Ok(lib.set_open(doc, open)?)) {
+            Err(ServiceError::Library(_)) => Ok(()),
+            other => other,
+        }
+    }
+
+    /// The docs whose windows were open at the last quit.
+    pub fn to_restore(&self) -> Vec<DocRef> {
+        self.lock().open_docs()
+    }
+
     pub fn pin(&self, doc: &DocRef, pinned: bool) -> Result<(), ServiceError> {
         self.update(|lib| Ok(lib.pin(doc, pinned)?))
     }
@@ -261,6 +274,38 @@ mod tests {
             svc.pin(&doc(), true),
             Err(ServiceError::Library(_))
         ));
+    }
+
+    #[test]
+    fn open_flags_drive_restore_and_removed_docs_are_ignored() {
+        let (store, spy) = (MemStore::default(), Spy::default());
+        let svc = service(&store, &spy).expect("new");
+        svc.open(LINK, 1).expect("open");
+        assert!(svc.to_restore().is_empty());
+        svc.set_open(&doc(), true).expect("set");
+        assert_eq!(svc.to_restore(), vec![doc()]);
+        svc.set_open(&doc(), false).expect("clear");
+        assert!(svc.to_restore().is_empty());
+        svc.remove(&doc()).expect("remove");
+        svc.set_open(&doc(), true)
+            .expect("removed doc: ignored, not an error");
+        assert!(svc.library().entries().is_empty());
+    }
+
+    #[test]
+    fn reopening_a_removed_docs_visible_window_restores_it() {
+        let (store, spy) = (MemStore::default(), Spy::default());
+        let svc = service(&store, &spy).expect("new");
+        svc.open(LINK, 1).expect("open");
+        svc.set_open(&doc(), true).expect("window opened");
+        svc.remove(&doc())
+            .expect("removed while its window is visible");
+        assert!(svc.to_restore().is_empty(), "no row, nothing to restore");
+        // The same link is opened again: the window is focused and re-marked open.
+        svc.open(LINK, 2).expect("reopen");
+        svc.set_open(&doc(), true).expect("focus re-marks open");
+        assert_eq!(svc.to_restore(), vec![doc()]);
+        assert_eq!(svc.library().entries().len(), 1);
     }
 
     #[test]

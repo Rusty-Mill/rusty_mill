@@ -1,11 +1,12 @@
 //! Tauri wiring: windows and commands over [`Service`]. No rules live here.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use doc_view_app::{parse_link, ArtifactId, DocRef};
 use serde::Serialize;
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::config::load_policy;
 use crate::opener::SystemOpener;
@@ -13,6 +14,12 @@ use crate::service::Service;
 use crate::store::JsonStore;
 
 type Svc = Service<JsonStore, SystemOpener>;
+
+/// Set once the library window closes (the app is quitting): doc windows
+/// destroyed after that keep their "open" mark, so they reopen next start.
+/// A doc window the user closes while the app runs is forgotten instead.
+#[derive(Default)]
+struct Quitting(AtomicBool);
 
 /// What the library window shows per doc: ids and titles only.
 #[derive(Serialize)]
@@ -85,7 +92,13 @@ fn remove(svc: State<'_, Svc>, id: String) -> Result<(), String> {
 fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
     let label = format!("doc-{}", doc_id(doc));
     if let Some(w) = app.get_webview_window(&label) {
-        return w.set_focus().map_err(|e| e.to_string());
+        w.set_focus().map_err(|e| e.to_string())?;
+        // The row may have been removed and re-added while this window stayed
+        // open, which resets its mark; the close listener is already attached.
+        if let Err(e) = app.state::<Svc>().set_open(doc, true) {
+            eprintln!("doc-view-gui: save open mark: {e}");
+        }
+        return Ok(());
     }
     let url = doc.url().map_err(|e| e.to_string())?;
     let (nav_app, win_app, title_app) = (app.clone(), app.clone(), app.clone());
@@ -127,8 +140,27 @@ fn open_doc_window(app: &AppHandle, doc: &DocRef) -> Result<(), String> {
             }
         })
         .build()
-        .map(|_| ())
         .map_err(|e| e.to_string())
+        .map(|window| mark_open_until_closed(app, window, doc))
+}
+
+/// Marks the doc open now, and closed when the user closes its window (not
+/// when the app is quitting).
+fn mark_open_until_closed(app: &AppHandle, window: tauri::WebviewWindow, doc: &DocRef) {
+    let svc = app.state::<Svc>();
+    if let Err(e) = svc.set_open(doc, true) {
+        eprintln!("doc-view-gui: save open mark: {e}");
+    }
+    let (app, doc) = (app.clone(), doc.clone());
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed)
+            && !app.state::<Quitting>().0.load(Ordering::SeqCst)
+        {
+            if let Err(e) = app.state::<Svc>().set_open(&doc, false) {
+                eprintln!("doc-view-gui: save open mark: {e}");
+            }
+        }
+    });
 }
 
 /// Opens an allowed doc link in its own doc window. Built on another thread:
@@ -148,6 +180,14 @@ fn open_link_window(app: &AppHandle, url: url::Url) {
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
+        // First plugin, as the plugin requires: a second launch focuses the
+        // running app's library window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("library") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .invoke_handler(tauri::generate_handler![
             library_list,
             open_link,
@@ -159,12 +199,29 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let policy = load_policy(&app.path().app_config_dir()?.join("config.json"))?;
             let store = JsonStore::new(app.path().app_data_dir()?.join("library.json"));
             app.manage(Service::new(store, SystemOpener, policy)?);
+            app.manage(Quitting::default());
             // Created after the state exists, so no command can run before it.
-            WebviewWindowBuilder::new(app, "library", WebviewUrl::App("index.html".into()))
-                .title("Claude Docs")
-                .inner_size(560.0, 640.0)
-                .min_inner_size(420.0, 360.0)
-                .build()?;
+            let library =
+                WebviewWindowBuilder::new(app, "library", WebviewUrl::App("index.html".into()))
+                    .title("Claude Docs")
+                    .inner_size(560.0, 640.0)
+                    .min_inner_size(420.0, 360.0)
+                    .build()?;
+            // Closing the library window quits the app; open docs reopen next start.
+            library.on_window_event({
+                let app = app.handle().clone();
+                move |event| {
+                    if matches!(event, WindowEvent::Destroyed) {
+                        app.state::<Quitting>().0.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                }
+            });
+            for doc in app.state::<Svc>().to_restore() {
+                if let Err(e) = open_doc_window(app.handle(), &doc) {
+                    eprintln!("doc-view-gui: restore window: {e}");
+                }
+            }
             Ok(())
         })
         .run(tauri::generate_context!())?;
