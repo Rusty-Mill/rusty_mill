@@ -1,6 +1,7 @@
 //! Document homes (card #1782): each document names one home, which owns its latest version.
 //!
-//! The home is a repo path on the default branch, else an artifact or Doc id. `/mnt/project-files`
+//! The home is a repo path on the repo's default branch (never assumed to be `main`; no link is built
+//! for it, since the board holds no verified default branch), else an artifact or Doc id. `/mnt/project-files`
 //! is scratch: it can be listed as a copy seen, never as a home. A document with no home is
 //! reported as `unhomed`. The registry holds only the pointer; the version is looked up through
 //! [`Versions`], so it cannot drift from the owner.
@@ -80,17 +81,6 @@ impl Home {
             home,
             copies,
         })
-    }
-
-    /// Where the home can be opened, when it is a repo file.
-    #[must_use]
-    pub fn url(&self) -> Option<String> {
-        match &self.home {
-            Some(Ref::File { repo, path, .. }) => {
-                Some(format!("https://github.com/{repo}/blob/main/{path}"))
-            }
-            _ => None,
-        }
     }
 
     /// Whether `query` names this document: its title (any case, a part of it), its home, or
@@ -178,9 +168,6 @@ pub struct Where {
     /// The home's current version, if its owner could say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// A link to the home, when it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
     /// Other places it was seen.
     pub copies_seen: Vec<String>,
 }
@@ -196,7 +183,6 @@ pub fn answer(
     all.into_iter()
         .filter(|h| visible(&h.project) && h.matches(query))
         .map(|h| Where {
-            url: h.url(),
             kind: h.home.as_ref().map(|r| match r {
                 Ref::File { .. } => "repo_file",
                 Ref::Artifact { .. } => "artifact",
@@ -252,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn found_by_title_ref_or_copy_with_version_url_and_copies() {
+    fn found_by_title_ref_or_copy_with_version_and_copies() {
         let v = At("c0ffee");
         for q in [
             "cross-linking",
@@ -265,12 +251,15 @@ mod tests {
             assert_eq!(w.version.as_deref(), Some("c0ffee"));
             assert_eq!(w.kind, Some("repo_file"));
             assert_eq!(w.copies_seen, ["/mnt/project-files/d.md"]);
-            assert_eq!(
-                w.url.as_deref(),
-                Some("https://github.com/Rusty-Mill/rusty_mill/blob/main/docs/d.md")
-            );
             assert!(!w.unhomed);
         }
+    }
+
+    #[test]
+    fn no_link_is_built_for_a_repo_whose_default_branch_is_unknown() {
+        let json =
+            serde_json::to_value(&answer(all(), "cross-linking", |_| true, None)[0]).expect("json");
+        assert!(json.get("url").is_none(), "no unverified /blob/main/ link");
     }
 
     #[test]
