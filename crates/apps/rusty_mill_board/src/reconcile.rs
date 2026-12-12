@@ -12,7 +12,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::domain::{Card, Column};
-use crate::mergewatch::{MergedOpen, Why};
+use crate::mergewatch::{MergedOpen, WatchStatus, Why};
 use crate::refs::{RefView, Relation, Status};
 
 /// What kind of disagreement.
@@ -46,6 +46,98 @@ pub struct Finding {
     pub subject: String,
     /// The disagreement in plain words, for the caller who asked: scoped to what they may read.
     pub text: String,
+}
+
+/// Bounds on one run: findings returned and wall-clock milliseconds spent. A run that hits
+/// either says so in its [`Coverage`].
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Most findings returned.
+    pub findings: usize,
+    /// Most milliseconds spent resolving cards, by the board's clock.
+    pub budget_ms: i64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            findings: 100,
+            budget_ms: 10_000,
+        }
+    }
+}
+
+/// What a run could and could not check, so a partial run never reads as clean.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    /// Every source answered and every open card was examined.
+    pub complete: bool,
+    /// What was not checked, in plain words (a fixed set of phrases: no repository or log
+    /// detail, which may be out of the caller's scope).
+    pub gaps: Vec<String>,
+}
+
+impl Coverage {
+    /// Gaps known before any card is read: the merge watch and the unconfigured sources.
+    #[must_use]
+    pub fn new(watch: &WatchStatus, log: bool, versions: bool) -> Self {
+        let mut gaps = Vec::new();
+        if watch.checked_ms.is_none() {
+            gaps.push(
+                "merged pull requests were not checked: the merge watch has not run".to_owned(),
+            );
+        } else if watch.error {
+            gaps.push(
+                "merged pull requests may be out of date: the last merge watch run failed"
+                    .to_owned(),
+            );
+        } else if watch.truncated {
+            gaps.push("merged pull requests: only the newest closed ones were read".to_owned());
+        }
+        if !log {
+            gaps.push("decisions were not checked: no decision log is configured".to_owned());
+        }
+        if !versions {
+            gaps.push(
+                "pinned document versions were not checked: no version source is configured"
+                    .to_owned(),
+            );
+        }
+        Self {
+            complete: gaps.is_empty(),
+            gaps,
+        }
+    }
+
+    /// Note a source that was configured but did not answer for some card.
+    pub fn note(&mut self, refs: &[RefView]) {
+        const DOWN: &str = "some referenced sources could not be reached";
+        if refs.iter().any(|r| r.status == Status::Unreachable)
+            && !self.gaps.iter().any(|g| g == DOWN)
+        {
+            self.gaps.push(DOWN.to_owned());
+            self.complete = false;
+        }
+    }
+
+    /// Note open cards not examined because a limit was reached.
+    pub fn skipped(&mut self, n: usize) {
+        if n > 0 {
+            self.gaps.push(format!(
+                "{n} open card(s) were not examined: the run reached its limit; run again"
+            ));
+            self.complete = false;
+        }
+    }
+}
+
+/// One run: the findings and what was checked.
+#[derive(Debug, Clone, Serialize)]
+pub struct Reconciled {
+    /// The disagreements found, at most [`Limits::findings`].
+    pub findings: Vec<Finding>,
+    /// What was and was not checked.
+    pub coverage: Coverage,
 }
 
 /// The disagreements on `card`, which must be open. `merged` is the merge watch's match for it.
@@ -119,16 +211,24 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
     out
 }
 
-/// Findings grouped as a plain-words report for a person.
+/// Findings grouped as a plain-words report for a person, ending in what was not checked: an
+/// incomplete run never reads as clean.
 #[must_use]
-pub fn report(found: &[Finding]) -> String {
-    if found.is_empty() {
-        return "No disagreements found.".to_owned();
-    }
+pub fn report(run: &Reconciled) -> String {
     let mut out = String::new();
-    for f in found {
+    if run.findings.is_empty() {
+        out.push_str(if run.coverage.complete {
+            "No disagreements found.\n"
+        } else {
+            "No disagreements found in what could be checked.\n"
+        });
+    }
+    for f in &run.findings {
         let n = f.number.map_or(String::new(), |n| format!("#{n} "));
         out.push_str(&format!("- Card {n}{}: {}\n", f.title, f.text));
+    }
+    for g in &run.coverage.gaps {
+        out.push_str(&format!("Not checked: {g}.\n"));
     }
     out
 }
@@ -265,5 +365,47 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_source_that_is_down_or_never_ran_is_never_reported_as_clean() {
+        let watch = WatchStatus {
+            checked_ms: Some(1),
+            ..WatchStatus::default()
+        };
+        let mut cov = Coverage::new(&watch, true, true);
+        assert!(cov.complete && cov.gaps.is_empty());
+        let down = view("D1", Relation::Log, Status::Unreachable, None);
+        cov.note(std::slice::from_ref(&down));
+        cov.note(std::slice::from_ref(&down));
+        assert!(!cov.complete);
+        assert_eq!(cov.gaps.len(), 1, "one line however many refs are down");
+        let run = Reconciled {
+            findings: Vec::new(),
+            coverage: cov,
+        };
+        let said = report(&run);
+        assert!(said.contains("in what could be checked") && said.contains("Not checked:"));
+        for (watch, gap) in [
+            (WatchStatus::default(), "has not run"),
+            (
+                WatchStatus {
+                    checked_ms: Some(1),
+                    error: true,
+                    truncated: false,
+                },
+                "failed",
+            ),
+            (
+                WatchStatus {
+                    checked_ms: Some(1),
+                    error: false,
+                    truncated: true,
+                },
+                "newest closed",
+            ),
+        ] {
+            assert!(Coverage::new(&watch, true, true).gaps[0].contains(gap));
+        }
     }
 }

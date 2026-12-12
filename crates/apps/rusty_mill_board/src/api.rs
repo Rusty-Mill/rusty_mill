@@ -1248,12 +1248,16 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_reconcile",
-            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], report} with the report in plain words. A read: it writes nothing, because each finding rests on a fact resolved outside the card (a merge, a log state, a document version) and must not be stored where a later reader may not see it. It never closes a card (only a `Closes card #N` marker or a person does).",
+            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], coverage: {complete, gaps}, report}: at most 100 findings, and `coverage` says what was not checked (a source not configured, the merge watch not run or failed, cards not examined at the run's limit), so an incomplete run never reads as clean. A read: it writes nothing, because each finding rests on a fact resolved outside the card (a merge, a log state, a document version) and must not be stored where a later reader may not see it. It never closes a card (only a `Closes card #N` marker or a person does).",
             |b, i, _: ReconcileArgs| {
-                let found = b.reconcile(|c| in_scope(scope(i), &c.project))?;
+                let run = b.reconcile(
+                    |c| in_scope(scope(i), &c.project),
+                    crate::reconcile::Limits::default(),
+                )?;
                 to_json(json!({
-                    "findings": found,
-                    "report": crate::reconcile::report(&found),
+                    "findings": run.findings,
+                    "coverage": run.coverage,
+                    "report": crate::reconcile::report(&run),
                 }))
             },
         ),
@@ -4477,6 +4481,174 @@ mod tests {
         assert_eq!(before, (card_json(&mine), card_json(&other)));
         assert!(before.0["comments"].as_array().is_none_or(Vec::is_empty));
         assert!(before.0["column"] != "done", "it never closes a card");
+    }
+
+    /// Two repositories, one project each; one decision log that counts its lookups.
+    fn reconcile_board() -> (Shared, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use std::sync::{Arc, atomic::AtomicUsize, atomic::Ordering};
+        struct Counted(Arc<AtomicUsize>);
+        impl DecisionLog for Counted {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            }
+        }
+        let projects = crate::projects::Projects::parse(
+            r#"{"version": 2, "repos": {"r": {"github": "o/r"}, "s": {"github": "o/s"}},
+                "projects": {"rl": {"repos": {"r": ["a"]}}, "orch": {"repos": {"s": ["b"]}}}}"#,
+        )
+        .expect("projects");
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects)
+        .with_log(Arc::new(Counted(lookups.clone())));
+        (board, lookups)
+    }
+
+    fn reconcile_run(
+        board: &Shared,
+        limits: crate::reconcile::Limits,
+    ) -> crate::reconcile::Reconciled {
+        board.reconcile(|_| true, limits).expect("reconcile")
+    }
+
+    #[test]
+    fn a_merge_match_follows_the_card_snapshot_not_the_project_it_was_found_in() {
+        use crate::mergewatch::{MergedOpen, PrLink, Why};
+        let (board, _) = reconcile_board();
+        let human = ident("nano", "human");
+        let card = |b: &Shared| {
+            call_as(
+                b,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": "rl"}),
+            )
+            .expect("add")["card"]["id"]
+                .as_str()
+                .expect("id")
+                .parse::<uuid::Uuid>()
+                .expect("uuid")
+        };
+        let id = card(&board);
+        let found = |project: &str| MergedOpen {
+            id,
+            number: None,
+            project: project.into(),
+            title: "t".into(),
+            column: board.get(id).expect("card").column,
+            why: Why::Marker,
+            prs: vec![PrLink {
+                repo: "o/r".into(),
+                url: "https://github.com/o/r/pull/9".into(),
+                why: Why::Marker,
+            }],
+        };
+        board.set_merged_open(vec![found("rl")], false, false);
+        let kinds = |b: &Shared| -> Vec<_> {
+            reconcile_run(b, crate::reconcile::Limits::default())
+                .findings
+                .iter()
+                .map(|f| (f.kind, f.project.clone()))
+                .collect()
+        };
+        assert_eq!(
+            kinds(&board),
+            [(crate::reconcile::Kind::MergedOpen, "rl".to_owned())]
+        );
+        // Moved to the project of another repository: the link was checked for `rl`, so it
+        // is dropped, never reported under `orch`.
+        call_as(
+            &board,
+            Some(&human),
+            "card_assign",
+            json!({"id": id, "project": "orch"}),
+        )
+        .expect("move");
+        assert!(kinds(&board).is_empty());
+        assert!(board.get(id).expect("card").project == "orch");
+    }
+
+    #[test]
+    fn a_run_looks_each_decision_up_once_skips_closed_cards_and_says_what_it_missed() {
+        use crate::reconcile::Limits;
+        use std::sync::atomic::Ordering;
+        let (board, lookups) = reconcile_board();
+        let human = ident("nano", "human");
+        let add = |done: bool| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": "rl", "done": done}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let ids = [add(false), add(false), add(false), add(true)];
+        for id in &ids {
+            call_as(
+                &board,
+                Some(&human),
+                "card_update",
+                json!({"id": id, "log_refs": ["D1004"]}),
+            )
+            .expect("log ref");
+        }
+        // The same decision on four cards, one lookup; the done card's refs are not read.
+        let run = reconcile_run(&board, Limits::default());
+        let open = ids
+            .iter()
+            .filter(|id| {
+                let id = id.as_str().expect("id").parse().expect("uuid");
+                board.get(id).expect("card").column != crate::domain::Column::DONE
+            })
+            .count();
+        assert_eq!(open, 3, "one card was closed");
+        assert_eq!(lookups.load(Ordering::SeqCst), 1);
+        assert_eq!(run.findings.len(), open, "one unresolved ref per open card");
+
+        // Not run, no sources configured: an empty-looking report is not a clean one.
+        assert!(!run.coverage.complete);
+        assert!(
+            run.coverage
+                .gaps
+                .iter()
+                .any(|g| g.contains("merge watch has not run"))
+        );
+        assert!(crate::reconcile::report(&run).contains("Not checked:"));
+
+        // A findings limit stops the run and says how many cards were left.
+        let capped = reconcile_run(
+            &board,
+            Limits {
+                findings: 1,
+                budget_ms: i64::MAX,
+            },
+        );
+        assert_eq!(capped.findings.len(), 1);
+        assert!(
+            capped
+                .coverage
+                .gaps
+                .iter()
+                .any(|g| g.contains("not examined"))
+        );
+
+        // A source that is down is a gap, not silence.
+        board.set_merged_open(Vec::new(), false, false);
+        let lone = reconcile_run(
+            &board,
+            Limits {
+                findings: 1000,
+                budget_ms: i64::MAX,
+            },
+        );
+        assert!(!lone.coverage.gaps.iter().any(|g| g.contains("merge watch")));
     }
 
     #[test]
