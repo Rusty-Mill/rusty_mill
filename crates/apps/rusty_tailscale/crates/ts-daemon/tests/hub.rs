@@ -4,9 +4,11 @@
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ts_control::ControlClient;
@@ -573,69 +575,119 @@ async fn a_node_will_not_follow_a_hub_with_a_different_key() {
     );
 }
 
-/// Rebind a dead hub's address even when its accepted connections are in
-/// TIME_WAIT. The hub also sets SO_REUSEADDR; no live listener is shared.
-fn retry_probe(addr: &str) -> std::net::TcpListener {
-    let socket = rusty_tokio::io::TcpSocket::new_v4().expect("probe socket");
-    socket
-        .set_reuseaddr(true)
-        .expect("reuse the dead hub's address");
-    socket
-        .bind(addr.parse().expect("hub address"))
-        .expect("bind probe");
-    let probe = socket
-        .listen(128)
-        .expect("listen")
-        .into_std()
-        .expect("probe listener");
-    probe.set_nonblocking(true).expect("nonblocking probe");
-    probe
+/// A loopback endpoint the test owns from start to end. It forwards to the
+/// real hub until [`cut`](Observer::cut), then closes every connection and
+/// only counts the new ones. The test never rebinds an address, so it cannot
+/// lose the hub's port to the OS.
+struct Observer {
+    url: String,
+    state: Arc<Mutex<ObserverState>>,
 }
 
-#[rusty_tokio::test]
-async fn retry_probe_rebinds_after_the_server_closes_an_accepted_connection() {
-    use std::io::Read;
+#[derive(Default)]
+struct ObserverState {
+    cut: bool,
+    attempts: usize,
+    /// Both ends of every forwarded connection, to close on the cut.
+    streams: Vec<TcpStream>,
+    /// Why the observer stopped seeing connections, if it did.
+    error: Option<String>,
+}
 
-    let listener = rusty_tokio::io::TcpListener::bind("127.0.0.1:0")
+impl Observer {
+    fn start(hub_url: &str) -> Observer {
+        let hub_addr = hub_url.trim_start_matches("http://").to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("observer listener");
+        let url = format!(
+            "http://{}",
+            listener.local_addr().expect("observer address")
+        );
+        let state = Arc::new(Mutex::new(ObserverState::default()));
+        let shared = Arc::clone(&state);
+        std::thread::spawn(move || {
+            loop {
+                let accepted = listener.accept();
+                let mut state = shared.lock().expect("observer state");
+                let outcome = accepted.and_then(|(client, _)| {
+                    if state.cut {
+                        state.attempts += 1;
+                        return Ok(());
+                    }
+                    state.streams.extend(forward(client, &hub_addr)?);
+                    Ok(())
+                });
+                if let Err(e) = outcome {
+                    state.error = Some(e.to_string());
+                    return;
+                }
+            }
+        });
+        Observer { url, state }
+    }
+
+    fn cut(&self) {
+        let mut state = self.state.lock().expect("observer state");
+        state.cut = true;
+        for stream in state.streams.drain(..) {
+            // Either end may already be closed.
+            stream.shutdown(Shutdown::Both).ok();
+        }
+    }
+
+    /// Connections made since the cut.
+    fn attempts(&self) -> usize {
+        let state = self.state.lock().expect("observer state");
+        assert_eq!(state.error, None, "the observer failed");
+        state.attempts
+    }
+
+    /// Waits for more than `seen` connections since the cut.
+    async fn wait_past(&self, seen: usize) {
+        rusty_tokio::time::timeout(Duration::from_secs(30), async {
+            while self.attempts() <= seen {
+                rusty_tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
         .await
-        .expect("listener")
-        .into_std()
-        .expect("std listener");
-    let addr = listener.local_addr().unwrap();
-    let mut client = std::net::TcpStream::connect(addr).expect("connect");
-    let (mut server, _) = listener.accept().expect("accept");
-    // Complete both halves of a server-first close before rebinding, so
-    // the server's local address is in TIME_WAIT rather than racing FIN.
-    server
-        .shutdown(std::net::Shutdown::Write)
-        .expect("server FIN");
-    assert_eq!(client.read(&mut [0]).expect("server EOF"), 0);
-    client
-        .shutdown(std::net::Shutdown::Write)
-        .expect("client FIN");
-    assert_eq!(server.read(&mut [0]).expect("client EOF"), 0);
-    drop(server);
-    drop(client);
-    drop(listener);
-    let probe = retry_probe(&addr.to_string());
-    assert_eq!(probe.local_addr().unwrap(), addr);
-    assert_eq!(
-        probe.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+        .expect("a connection to the observer");
+    }
+
+    /// Asserts nothing dials for 8 s, then proves a dial would have been seen.
+    async fn assert_quiet(&self) {
+        let before = self.attempts();
+        rusty_tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(
+            self.attempts(),
+            before,
+            "something still retries the dead hub"
+        );
+        let addr = self.url.trim_start_matches("http://");
+        let _control = TcpStream::connect(addr).expect("control connection");
+        self.wait_past(before).await;
+    }
 }
 
-/// A dropped node must not leave retry loops behind when its hub dies.
-#[rusty_tokio::test]
-async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
-    let mut hub = start(temp_dir("dropped"), "ka alice reusable\n");
-    let addr = hub.url.trim_start_matches("http://").to_owned();
+/// Copies both directions between `client` and the hub on their own threads.
+fn forward(client: TcpStream, hub_addr: &str) -> std::io::Result<[TcpStream; 2]> {
+    let server = TcpStream::connect(hub_addr)?;
+    for (from, to) in [(&client, &server), (&server, &client)] {
+        let (mut from, mut to) = (from.try_clone()?, to.try_clone()?);
+        std::thread::spawn(move || {
+            // An error here is one side going away, which ends the pipe.
+            std::io::copy(&mut from, &mut to).ok();
+            to.shutdown(Shutdown::Write).ok();
+        });
+    }
+    Ok([client, server])
+}
+
+async fn observed_node(url: &str, dir: &Path, hostname: &str) -> ts_net::Node {
     let node = ts_net::Node::new(ts_net::NodeConfig {
-        control_url: hub.url.clone(),
+        control_url: url.to_owned(),
         derp_url: None,
         authkey: "ka".into(),
-        hostname: "leaver".into(),
-        state_dir: hub.dir.join("node"),
+        hostname: hostname.into(),
+        state_dir: dir.join("node"),
         enable_direct: false,
         stun_server: None,
         trust: ts_net::Trust::System,
@@ -643,17 +695,21 @@ async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
     .await
     .expect("node joins");
     node.wait_ip().await.expect("address");
+    node
+}
+
+/// A dropped node must not leave retry loops behind when its hub dies.
+#[rusty_tokio::test]
+async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
+    let mut hub = start(temp_dir("dropped"), "ka alice reusable\n");
+    let observer = Observer::start(&hub.url);
+    let node = observed_node(&observer.url, &hub.dir, "leaver").await;
     drop(node);
+    observer.cut();
     hub.child.kill().unwrap();
     hub.child.wait().unwrap();
 
-    // Whatever still dials the old address shows up here.
-    let probe = retry_probe(&addr);
-    rusty_tokio::time::sleep(Duration::from_secs(8)).await;
-    assert!(
-        probe.accept().is_err(),
-        "something still retries the dead hub"
-    );
+    observer.assert_quiet().await;
 }
 
 /// The same, when the hub dies first and the last handle goes while the node
@@ -661,30 +717,15 @@ async fn a_dropped_node_stops_retrying_when_its_hub_dies() {
 #[rusty_tokio::test]
 async fn a_node_dropped_while_retrying_stops_retrying() {
     let mut hub = start(temp_dir("dropped-late"), "ka alice reusable\n");
-    let addr = hub.url.trim_start_matches("http://").to_owned();
-    let node = ts_net::Node::new(ts_net::NodeConfig {
-        control_url: hub.url.clone(),
-        derp_url: None,
-        authkey: "ka".into(),
-        hostname: "latecomer".into(),
-        state_dir: hub.dir.join("node"),
-        enable_direct: false,
-        stun_server: None,
-        trust: ts_net::Trust::System,
-    })
-    .await
-    .expect("node joins");
-    node.wait_ip().await.expect("address");
+    let observer = Observer::start(&hub.url);
+    let node = observed_node(&observer.url, &hub.dir, "latecomer").await;
+    observer.cut();
     hub.child.kill().unwrap();
     hub.child.wait().unwrap();
-    // Let it notice and start retrying against the dead address.
-    rusty_tokio::time::sleep(Duration::from_secs(2)).await;
+    observer.wait_past(0).await;
     drop(node);
+    // A dial already in flight at the drop may still land.
+    rusty_tokio::time::sleep(Duration::from_millis(500)).await;
 
-    let probe = retry_probe(&addr);
-    rusty_tokio::time::sleep(Duration::from_secs(8)).await;
-    assert!(
-        probe.accept().is_err(),
-        "something still retries the dead hub"
-    );
+    observer.assert_quiet().await;
 }
