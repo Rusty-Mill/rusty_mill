@@ -16,14 +16,19 @@
 //!   the `path/` range), the same rule as [`rusty_vmd::conflicts`].
 //!
 //! - **Owns its database file.** [`SqliteStore::open`] never writes to a file it
-//!   does not own. The header (`application_id`, `user_version`) is read first;
-//!   a missing or zero-length file, or an initialised SQLite file with no
-//!   tables, is a new store, and anything else must carry this crate's
-//!   `application_id` and the expected schema or it is refused. A refused file
-//!   is left byte-for-byte unchanged, with no `-wal` or `-shm` sidecar.
+//!   does not own. Ownership is verified on the opened connection inside the
+//!   same `IMMEDIATE` transaction that creates the schema (so initialisation is
+//!   serialized and cannot be raced), and `doc_rev` must match exactly: columns,
+//!   types, constraints, the `(path, rev)` key and `WITHOUT ROWID`. Before
+//!   that, a cheap look at the file header (`application_id`, `user_version`)
+//!   refuses most foreign files early, without opening them. A missing or
+//!   zero-length file, or an initialised SQLite file with no tables, is a new
+//!   store; anything else must carry this crate's `application_id` and exact
+//!   schema or it is refused. A refused file is left byte-for-byte unchanged,
+//!   with no `-wal` or `-shm` sidecar.
 //! - **Rollback journal, not WAL.** The journal mode stays `DELETE`, so after
 //!   every commit the main file alone is the whole database and its header
-//!   stays authoritative for the ownership check.
+//!   stays authoritative for the early check.
 //! - **Portable copy.** While no write is in flight (the store is idle or
 //!   closed), copying the database file is a consistent snapshot; there is no
 //!   sidecar to carry along. Otherwise use SQLite's online backup or
@@ -36,7 +41,7 @@
 
 use rusty_sqlite::rusqlite::OpenFlags;
 use rusty_sqlite::rusqlite::{self, params, OptionalExtension, Row, TransactionBehavior};
-use rusty_sqlite::{Connection, Migrations, OpenOptions};
+use rusty_sqlite::{Connection, OpenOptions};
 use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -50,14 +55,21 @@ const SCHEMA: &str = "CREATE TABLE doc_rev (
     at     INTEGER NOT NULL,
     body   TEXT    NOT NULL,
     PRIMARY KEY (path, rev)
-) WITHOUT ROWID;
-PRAGMA application_id = 1447904339;";
+) WITHOUT ROWID;";
 
 /// `application_id` stamped on every database this crate creates ("VMDS").
 const APP_ID: u32 = 0x564D_4453;
 
-/// Columns of `doc_rev`, in order; checked when an existing file is opened.
-const COLUMNS: [&str; 6] = ["path", "rev", "parent", "hash", "at", "body"];
+/// `(name, type, not null, primary-key position)` of each `doc_rev` column, in
+/// order: what `PRAGMA table_info` must report for a database this crate owns.
+const COLUMNS: [(&str, &str, bool, i64); 6] = [
+    ("path", "TEXT", true, 1),
+    ("rev", "INTEGER", true, 2),
+    ("parent", "INTEGER", false, 0),
+    ("hash", "TEXT", true, 0),
+    ("at", "INTEGER", true, 0),
+    ("body", "TEXT", true, 0),
+];
 
 const COLS: &str = "rev, parent, hash, at, body";
 
@@ -144,8 +156,8 @@ fn be32(h: &[u8; 100], at: usize) -> u32 {
 }
 
 /// Decides whether `path` may be opened for writing, touching nothing on disk.
-/// Returns `true` for a store this crate created, `false` for a new one.
-fn vet(path: &Path) -> Result<bool, Error> {
+/// An early, cheap refusal; [`SqliteStore::init`] is the authoritative check.
+fn vet(path: &Path) -> Result<(), Error> {
     let refuse = |why: &str| Error::Io(format!("{}: not a vmd database: {why}", path.display()));
     let mut header = [0u8; 100];
     let len = match File::open(path) {
@@ -157,18 +169,18 @@ fn vet(path: &Path) -> Result<bool, Error> {
             }
             len
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(io(e)),
     };
     if len == 0 {
-        return Ok(false);
+        return Ok(());
     }
     if &header[..16] != b"SQLite format 3\0" {
         return Err(refuse("not a SQLite file"));
     }
     let (app_id, version) = (be32(&header, 68), be32(&header, 60));
     if app_id == APP_ID && version == 1 {
-        return Ok(true);
+        return Ok(());
     }
     // Only a SQLite file with no tables at all may be adopted. A WAL-mode file
     // is refused: opening it, even read-only, can create sidecars.
@@ -184,7 +196,7 @@ fn vet(path: &Path) -> Result<bool, Error> {
     if tables > 0 {
         return Err(refuse("has tables of its own"));
     }
-    Ok(false)
+    Ok(())
 }
 
 impl SqliteStore {
@@ -194,16 +206,12 @@ impl SqliteStore {
     /// to it (see the module docs).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref();
-        let owned = vet(path)?;
+        vet(path)?;
         let opts = OpenOptions {
             wal: false,
             ..OpenOptions::default()
         };
-        let store = Self::init(Connection::open_with(path, opts).map_err(io)?)?;
-        if owned {
-            store.check_schema()?;
-        }
-        Ok(store)
+        Self::init(Connection::open_with(path, opts).map_err(io)?)
     }
 
     /// A private in-memory database; nothing persists.
@@ -211,25 +219,82 @@ impl SqliteStore {
         Self::init(Connection::open_in_memory().map_err(io)?)
     }
 
-    /// An existing store must have exactly the columns this crate expects.
-    fn check_schema(&self) -> Result<(), Error> {
-        let sql = "SELECT name FROM pragma_table_info('doc_rev') ORDER BY cid";
-        let mut stmt = self.conn.as_raw().prepare(sql).map_err(io)?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(io)?;
-        let cols = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(io)?;
-        if cols != COLUMNS {
+    /// Verifies ownership on `conn` itself and creates the schema if the
+    /// database is new, in one `IMMEDIATE` transaction: initialisation is
+    /// serialized across processes, nothing is written unless the database is
+    /// verified empty or already ours, and a mismatch fails closed. This binds
+    /// the check to the database actually opened, so [`vet`]'s earlier look at
+    /// the path cannot be raced.
+    fn init(mut conn: Connection) -> Result<Self, Error> {
+        let raw = conn.as_raw_mut();
+        let tx = raw
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(io)?;
+        let pragma = |name: &str| {
+            tx.pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+                .map_err(io)
+        };
+        let (app_id, version) = (pragma("application_id")?, pragma("user_version")?);
+        if app_id == i64::from(APP_ID) && version == 1 {
+            check_schema(&tx)?;
+        } else if app_id == 0 && version == 0 && is_empty(&tx)? {
+            tx.execute_batch(SCHEMA).map_err(io)?;
+            tx.pragma_update(None, "application_id", APP_ID)
+                .map_err(io)?;
+            tx.pragma_update(None, "user_version", 1).map_err(io)?;
+        } else {
             return Err(Error::Io(
-                "not a vmd database: unexpected doc_rev schema".into(),
+                "not a vmd database: belongs to another application".into(),
             ));
         }
-        Ok(())
-    }
-
-    fn init(mut conn: Connection) -> Result<Self, Error> {
-        conn.migrate(&Migrations::new().add(1, "create doc_rev", SCHEMA))
-            .map_err(io)?;
+        tx.commit().map_err(io)?;
         Ok(Self { conn })
     }
+}
+
+/// No tables, views, indexes or triggers.
+fn is_empty(conn: &rusqlite::Connection) -> Result<bool, Error> {
+    let n: i64 = conn
+        .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+        .map_err(io)?;
+    Ok(n == 0)
+}
+
+/// `doc_rev` must be exactly the table this crate creates: columns, types,
+/// constraints, the `(path, rev)` primary key, and `WITHOUT ROWID`.
+fn check_schema(conn: &rusqlite::Connection) -> Result<(), Error> {
+    let bad = || Error::Io("not a vmd database: unexpected doc_rev schema".into());
+    let sql = "SELECT name, type, \"notnull\", pk FROM pragma_table_info('doc_rev') ORDER BY cid";
+    let mut stmt = conn.prepare(sql).map_err(io)?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, bool>(2)?,
+            r.get::<_, i64>(3)?,
+        ))
+    });
+    let cols = rows
+        .map_err(io)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(io)?;
+    let want = COLUMNS
+        .iter()
+        .map(|&(n, t, nn, pk)| (n.to_owned(), t.to_owned(), nn, pk))
+        .collect::<Vec<_>>();
+    if cols != want {
+        return Err(bad());
+    }
+    let sql =
+        "SELECT type = 'table' AND wr = 1 FROM pragma_table_list('doc_rev') WHERE schema = 'main'";
+    let ok: Option<bool> = conn
+        .query_row(sql, [], |r| r.get(0))
+        .optional()
+        .map_err(io)?;
+    if ok != Some(true) {
+        return Err(bad());
+    }
+    Ok(())
 }
 
 impl DocStore for SqliteStore {
@@ -313,5 +378,86 @@ impl DocStore for SqliteStore {
         raws.into_iter()
             .map(|r| document(path, r).map(|d| d.rev))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boundary regression: `init` alone (as if `vet` had been raced or skipped)
+    /// must refuse a foreign database and leave it unchanged.
+    #[test]
+    fn init_refuses_foreign_databases_without_writing() {
+        let foreign = [
+            "CREATE TABLE t (x);",
+            "PRAGMA user_version = 1; CREATE TABLE t (x);",
+            "PRAGMA application_id = 7;",
+        ];
+        for setup in foreign {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("x.db");
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(setup)
+                .unwrap();
+            let before = std::fs::read(&db).unwrap();
+            let opts = OpenOptions {
+                wal: false,
+                ..OpenOptions::default()
+            };
+            let conn = Connection::open_with(&db, opts).unwrap();
+            assert!(SqliteStore::init(conn).is_err(), "{setup}");
+            assert_eq!(std::fs::read(&db).unwrap(), before, "{setup}");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{setup}");
+        }
+    }
+
+    /// Right application id, right version, right column names, but the key,
+    /// types or row layout differ: not ours.
+    #[test]
+    fn init_refuses_owned_looking_schemas() {
+        let head = "PRAGMA application_id = 1447904339; PRAGMA user_version = 1;";
+        let cols = "path TEXT NOT NULL, rev INTEGER NOT NULL, parent INTEGER, hash TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL";
+        let tables = [
+            format!("CREATE TABLE doc_rev ({cols});"),
+            format!("CREATE TABLE doc_rev ({cols}, PRIMARY KEY (path, rev));"),
+            format!("CREATE TABLE doc_rev ({cols}, PRIMARY KEY (rev, path)) WITHOUT ROWID;"),
+            format!(
+                "CREATE TABLE doc_rev ({}, PRIMARY KEY (path, rev)) WITHOUT ROWID;",
+                cols.replace("body TEXT NOT NULL", "body BLOB NOT NULL")
+            ),
+            format!(
+                "CREATE TABLE doc_rev ({}, PRIMARY KEY (path, rev)) WITHOUT ROWID;",
+                cols.replace("hash TEXT NOT NULL", "hash TEXT")
+            ),
+        ];
+        for table in tables {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("x.db");
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute_batch(&format!("{head} {table}"))
+                .unwrap();
+            let before = std::fs::read(&db).unwrap();
+            let conn = Connection::open_with(
+                &db,
+                OpenOptions {
+                    wal: false,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap();
+            assert!(SqliteStore::init(conn).is_err(), "{table}");
+            assert_eq!(std::fs::read(&db).unwrap(), before, "{table}");
+        }
+    }
+
+    #[test]
+    fn init_accepts_the_schema_it_creates() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("x.db");
+        drop(SqliteStore::open(&db).unwrap());
+        assert!(SqliteStore::open(&db).is_ok());
     }
 }
