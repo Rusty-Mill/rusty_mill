@@ -4323,7 +4323,7 @@ mod tests {
     }
 
     #[test]
-    fn card_get_lists_refs_and_hides_cards_out_of_scope() {
+    fn card_get_lists_refs_without_looking_linked_cards_up() {
         use crate::projects::Projects;
         let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
         let board: Shared = Board::new(
@@ -4343,26 +4343,35 @@ mod tests {
                 .clone()
         };
         let (mine, other) = (add("rl"), add("orch"));
-        let mut edit = json!({"id": mine, "related": [other]});
-        edit["evidence"] = json!(["https://github.com/Rusty-Mill/rusty_mill/pull/9"]);
-        call_as(&board, Some(&human), "card_plan", edit).expect("plan");
+        call_as(
+            &board,
+            Some(&human),
+            "card_plan",
+            json!({"id": mine, "related": [other]}),
+        )
+        .expect("plan");
+        call_as(
+            &board,
+            Some(&human),
+            "card_evidence",
+            json!({"id": mine, "links": ["https://github.com/Rusty-Mill/rusty_mill/pull/9"]}),
+        )
+        .expect("evidence");
         let scoped = Identity {
             projects: Some(vec!["rl".into()]),
             ..ident("dev", "human")
         };
         let got = call_as(&board, Some(&scoped), "card_get", json!({"id": mine})).expect("get");
         let refs = got["refs"].as_array().expect("refs");
-        let hidden = refs
+        let related = refs
             .iter()
             .find(|r| r["relation"] == "related")
             .expect("related");
-        assert_eq!(hidden["status"], "unknown");
-        assert!(hidden.get("state").is_none() && hidden.get("url").is_none());
-        let all = call_as(&board, Some(&human), "card_get", json!({"id": mine})).expect("get");
-        let seen = all["refs"].as_array().expect("refs");
+        assert_eq!(related["status"], "listed");
+        assert!(related.get("state").is_none() && related.get("url").is_none());
         assert!(
-            seen.iter()
-                .any(|r| r["relation"] == "related" && r["status"] == "resolved")
+            refs.iter()
+                .any(|r| r["relation"] == "evidence" && r["ref"] == "pr:Rusty-Mill/rusty_mill#9")
         );
     }
 
