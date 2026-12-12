@@ -577,7 +577,7 @@ pub const MAX_EVIDENCE_BYTES: usize = 512;
 /// Whether `link` is a plausible evidence link: `http://` or `https://` (any case) and a host,
 /// printable ASCII only (no spaces, control or invisible format characters; a non-ASCII
 /// address is given percent-encoded), at most [`MAX_EVIDENCE_BYTES`].
-fn evidence_link_ok(link: &str) -> bool {
+pub(crate) fn evidence_link_ok(link: &str) -> bool {
     if link.len() > MAX_EVIDENCE_BYTES || !link.bytes().all(|b| b.is_ascii_graphic()) {
         return false;
     }
