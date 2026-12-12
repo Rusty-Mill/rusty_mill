@@ -513,6 +513,10 @@ impl<S: Store> Board<S> {
         if !by.caps.contains(&Capability::Project) {
             return Err(BoardError::Forbidden(Capability::Project));
         }
+        // The acting agent's own grant, which may be narrower than its connector's.
+        if !by.may_work_in(project) {
+            return Err(BoardError::OutOfScope(project.to_owned()));
+        }
         if !self.projects().contains(project) {
             return Err(BoardError::Invalid("unknown project"));
         }
