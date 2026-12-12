@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"The library window only. Doc windows (labels doc-*) are not listed, so the remote claude.ai page can call no command, plugin or file API.","local":true,"windows":["library"],"permissions":["core:default"]}}

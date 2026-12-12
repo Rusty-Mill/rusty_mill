@@ -97,6 +97,21 @@ impl Library {
         Self::from_entries(entries)
     }
 
+    /// Sets the title of a doc already in the library, leaving its place and
+    /// time alone. A doc that was removed is an error, not re-added: a doc
+    /// window still open must not resurrect its row when its page title changes.
+    pub fn retitled(&self, doc: &DocRef, title: &str) -> Result<Self, LibraryError> {
+        let mut entries = self.entries.clone();
+        let entry = entries
+            .iter_mut()
+            .find(|e| &e.doc == doc)
+            .ok_or(LibraryError)?;
+        if !title.trim().is_empty() {
+            entry.title = clean_title(title, doc);
+        }
+        Ok(Self::from_entries(entries))
+    }
+
     /// Pins or unpins `doc`.
     pub fn pin(&self, doc: &DocRef, pinned: bool) -> Result<Self, LibraryError> {
         let mut entries = self.entries.clone();
