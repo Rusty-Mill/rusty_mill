@@ -4323,6 +4323,30 @@ mod tests {
     }
 
     #[test]
+    fn a_home_is_written_only_within_the_acting_agents_own_projects() {
+        use crate::domain::{Actor, Capability};
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let agent = Actor {
+            name: "agent".into(),
+            caps: [Capability::Project].into(),
+            projects: Some(["rl".to_owned()].into()),
+            provider: None,
+        };
+        assert!(board.set_home(&agent, "rl", "Doc", None, vec![]).is_ok());
+        assert!(matches!(
+            board.set_home(&agent, "orch", "Doc", None, vec![]),
+            Err(BoardError::OutOfScope(_))
+        ));
+        assert_eq!(board.where_is("Doc", |_| true).expect("where").len(), 1);
+    }
+
+    #[test]
     fn card_get_lists_refs_without_looking_linked_cards_up() {
         use crate::projects::Projects;
         let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
