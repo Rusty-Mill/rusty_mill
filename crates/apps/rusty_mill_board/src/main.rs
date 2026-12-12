@@ -33,6 +33,7 @@ use rusty_mill_board::board::{Board, Roles, system_ms};
 use rusty_mill_board::client;
 use rusty_mill_board::drain::{InFlight, begin_stop, serve_until_drained};
 use rusty_mill_board::github::{GITHUB_COM_API, GithubMerged};
+use rusty_mill_board::homes::{HomeStore, MemHomes};
 use rusty_mill_board::lift;
 use rusty_mill_board::logref::{Cached, DecisionLog, RemindMeLog};
 use rusty_mill_board::mcp;
@@ -576,7 +577,7 @@ fn json<T: serde::Serialize>(value: &T) -> Result<String, String> {
 }
 
 /// The card store and the milestone store the board runs on.
-type Stores = (Box<dyn Store>, Box<dyn MilestoneStore>);
+type Stores = (Box<dyn Store>, Box<dyn MilestoneStore>, Box<dyn HomeStore>);
 
 /// rusty_tick over HTTP, with its token from the environment.
 fn open_tick(url: &str) -> Result<TickStore<TickHttp>, String> {
@@ -595,12 +596,17 @@ fn open_stores(cli: &Cli) -> Result<Stores, String> {
         (Some(path), None) => {
             let open =
                 || SqliteStore::open(path).map_err(|e| format!("--db {}: {e}", path.display()));
-            Ok((Box::new(open()?), Box::new(open()?)))
+            Ok((Box::new(open()?), Box::new(open()?), Box::new(open()?)))
         }
-        (None, Some(url)) => Ok((Box::new(open_tick(url)?), Box::new(open_tick(url)?))),
+        (None, Some(url)) => Ok((
+            Box::new(open_tick(url)?),
+            Box::new(open_tick(url)?),
+            Box::new(MemHomes::default()),
+        )),
         (None, None) => Ok((
             Box::new(MemStore::default()),
             Box::new(MemMilestones::default()),
+            Box::new(MemHomes::default()),
         )),
     }
 }
@@ -671,7 +677,7 @@ fn run(cli: Cli) -> Result<(), String> {
             .map_err(|e| format!("--db {}: {e}", path.display()))?;
         return show_lift_plan(&lift::plan(&cards));
     }
-    let (store, milestones) = open_stores(&cli)?;
+    let (store, milestones, homes) = open_stores(&cli)?;
     if cli.retag_columns.is_some() || cli.undo_retag.is_some() {
         return run_retag(&cli, store.as_ref());
     }
@@ -720,7 +726,8 @@ fn run(cli: Cli) -> Result<(), String> {
         .with_statuses(statuses)
         .with_move_rules(rules)
         .with_workflow(workflow)
-        .with_milestones(milestones);
+        .with_milestones(milestones)
+        .with_homes(homes);
     if let Some(path) = &files.projects {
         board = board.with_projects_sink(projects_sink(path.clone()));
     }

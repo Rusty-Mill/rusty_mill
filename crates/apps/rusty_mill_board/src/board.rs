@@ -17,6 +17,7 @@ use crate::domain::{
     import_id, is_pull_link, text_hash,
 };
 use crate::external::Observation;
+use crate::homes::{Home, HomeStore, MemHomes, Where};
 use crate::inbox::{
     Acted, Action, Diffstat, DryRun, Escalation, Escalations, InboxError, Outcome, plan,
 };
@@ -146,6 +147,10 @@ pub struct Board<S> {
     log: Option<Arc<dyn DecisionLog>>,
     /// The projects' milestones, drawn on the roadmap.
     milestones: Box<dyn MilestoneStore>,
+    /// Each document's home (#1782).
+    homes: Box<dyn HomeStore>,
+    /// Current versions of documents; `None` when no source is configured.
+    versions: Option<Arc<dyn crate::refs::Versions>>,
     /// Agents registered on shared connectors.
     agents: Mutex<crate::agents::Registry>,
     /// Held by every writer of a parent link or of dependencies (`add_card`, `plan`), by the
@@ -256,6 +261,8 @@ impl<S: Store> Board<S> {
             escalations: None,
             log: None,
             milestones: Box::new(MemMilestones::default()),
+            homes: Box::new(MemHomes::default()),
+            versions: None,
             agents: Mutex::default(),
             links: Mutex::new(()),
             merged_open: Mutex::default(),
@@ -475,6 +482,65 @@ impl<S: Store> Board<S> {
     pub fn with_milestones(mut self, store: Box<dyn MilestoneStore>) -> Self {
         self.milestones = store;
         self
+    }
+
+    /// Keep document homes in `store` instead of in memory.
+    #[must_use]
+    pub fn with_homes(mut self, store: Box<dyn HomeStore>) -> Self {
+        self.homes = store;
+        self
+    }
+
+    /// Look document versions up in `versions`.
+    #[must_use]
+    pub fn with_versions(mut self, versions: Arc<dyn crate::refs::Versions>) -> Self {
+        self.versions = Some(versions);
+        self
+    }
+
+    /// Name a document's home, or replace what the same project and title had. Needs `Project`.
+    ///
+    /// # Errors
+    /// A missing capability, an unknown project, or see [`Home::new`].
+    pub fn set_home(
+        &self,
+        by: &Actor,
+        project: &str,
+        title: &str,
+        home: Option<crate::refs::Ref>,
+        copies: Vec<String>,
+    ) -> Result<Home, BoardError> {
+        if !by.caps.contains(&Capability::Project) {
+            return Err(BoardError::Forbidden(Capability::Project));
+        }
+        // The acting agent's own grant, which may be narrower than its connector's.
+        if !by.may_work_in(project) {
+            return Err(BoardError::OutOfScope(project.to_owned()));
+        }
+        if !self.projects().contains(project) {
+            return Err(BoardError::Invalid("unknown project"));
+        }
+        let entry = Home::new(project, title, home, copies)?;
+        self.homes.put(&entry)?;
+        Ok(entry)
+    }
+
+    /// Where the documents `query` names live now; `visible` says which projects the caller
+    /// may read, and the rest are left out as if they did not exist.
+    ///
+    /// # Errors
+    /// If the store fails.
+    pub fn where_is(
+        &self,
+        query: &str,
+        visible: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Where>, BoardError> {
+        Ok(crate::homes::answer(
+            self.homes.homes()?,
+            query,
+            visible,
+            self.versions.as_deref(),
+        ))
     }
 
     /// Keep registered agents in `registry`.
