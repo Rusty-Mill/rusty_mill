@@ -596,7 +596,7 @@ impl Tripwire {
         let (cut, hits, stop) = (Arc::default(), Arc::default(), Arc::default());
         let args = (
             listener,
-            hub.to_owned(),
+            hub.parse().expect("hub address"),
             Arc::clone(&cut),
             Arc::clone(&hits),
         );
@@ -649,7 +649,7 @@ impl Drop for Tripwire {
 fn relay(
     (listener, hub, cut, hits): (
         std::net::TcpListener,
-        String,
+        std::net::SocketAddr,
         Arc<AtomicBool>,
         Arc<AtomicUsize>,
     ),
@@ -670,7 +670,7 @@ fn relay(
             continue; // dropped: the dialer sees a closed connection
         }
         client.set_nonblocking(false).map_err(|e| e.to_string())?;
-        let server = std::net::TcpStream::connect(&hub)
+        let server = std::net::TcpStream::connect_timeout(&hub, Duration::from_secs(5))
             .map_err(|e| format!("relay cannot reach the hub before the cut: {e}"))?;
         copies.push(copy_thread(&client, &server)?);
         copies.push(copy_thread(&server, &client)?);
@@ -809,8 +809,11 @@ async fn a_node_dropped_while_retrying_stops_retrying() {
     let node = join_via(&relay, &hub, "latecomer").await;
     relay.cut();
     kill(&mut hub);
+    // `kill` waits for the hub to exit, so anything counted from here on is a retry made
+    // against a dead hub, not a connection that raced the cut.
+    let dead = relay.hits();
     wait_until(Duration::from_secs(30), "the live node to retry", || {
-        relay.hits() > 0
+        relay.hits() > dead
     })
     .await;
     drop(node);
