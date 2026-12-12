@@ -105,6 +105,11 @@ fn repo_ok(s: &str) -> Result<(), String> {
 }
 
 fn split_pin(s: &str) -> Result<(&str, Pin), String> {
+    // `@` only ever starts the pin: one inside the id or path would change the target when
+    // the canonical form (which drops `@latest`) is read back.
+    if s.matches('@').count() > 1 {
+        return Err("`@` may appear once, before the pin".to_owned());
+    }
     match s.rsplit_once('@') {
         None => Ok((s, Pin::Latest)),
         Some((_, "")) => Err("an empty pin after `@`".to_owned()),
@@ -123,8 +128,14 @@ impl Ref {
     /// Why the text is not a ref, in plain words.
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
-        if text.len() > MAX_LEN {
-            return Err("a ref is at most 300 bytes".to_owned());
+        // A `url:` ref carries an evidence link, which may be up to MAX_EVIDENCE_BYTES.
+        let max = if text.starts_with("url:") {
+            crate::domain::MAX_EVIDENCE_BYTES + 4
+        } else {
+            MAX_LEN
+        };
+        if text.len() > max {
+            return Err(format!("a ref is at most {max} bytes"));
         }
         let Some((kind, rest)) = text.split_once(':') else {
             return LogRef::parse(text).map(Self::Log);
@@ -380,7 +391,7 @@ pub fn view(card: &Card, look: &Lookup<'_>) -> Vec<RefView> {
     cards(&mut card.deps.iter().copied(), Relation::Dep);
     cards(&mut card.related.iter().copied(), Relation::Related);
     out.extend(card.evidence.iter().map(|l| evidence_view(l, look)));
-    out.extend(card.external_refs.iter().filter_map(execution_view));
+    out.extend(card.external_refs.iter().map(execution_view));
     out.extend(card.log_refs.iter().map(|r| log_view(r, look.logs)));
     out
 }
@@ -428,22 +439,25 @@ fn pr_from_url(link: &str) -> Option<Ref> {
     })
 }
 
-fn execution_view(e: &ExternalRef) -> Option<RefView> {
-    let r = match e.provider {
-        Provider::GithubPr => {
-            let (repo, n) = e.reference.split_once('#')?;
-            parse_pr(&format!("{repo}#{n}")).ok()?
-        }
-        Provider::CodexCloud => Ref::Codex(e.reference.clone()),
-        Provider::GithubActions => Ref::Run(e.reference.clone()),
+fn execution_view(e: &ExternalRef) -> RefView {
+    let (kind, parsed) = match e.provider {
+        Provider::GithubPr => ("pr", parse_pr(&e.reference)),
+        Provider::CodexCloud => ("codex", Ok(Ref::Codex(e.reference.clone()))),
+        Provider::GithubActions => ("run", Ok(Ref::Run(e.reference.clone()))),
+    };
+    // An observation stored before the grammar that does not fit it is kept as recorded.
+    let mut view = match parsed {
+        Ok(r) => RefView::new(&r, Relation::Execution),
+        Err(_) => RefView {
+            reference: format!("{kind}:{}", e.reference),
+            ..RefView::new(&Ref::Codex(String::new()), Relation::Execution)
+        },
     };
     // What the board recorded on this very card; no outside lookup.
-    Some(RefView {
-        status: Status::Resolved,
-        state: Some(format!("{:?}", e.state).to_lowercase()),
-        url: e.url.clone(),
-        ..RefView::new(&r, Relation::Execution)
-    })
+    view.status = Status::Resolved;
+    view.state = Some(format!("{:?}", e.state).to_lowercase());
+    view.url.clone_from(&e.url);
+    view
 }
 
 fn log_view(r: &LogRef, logs: &[Value]) -> RefView {
@@ -546,6 +560,16 @@ mod tests {
             assert!(Ref::parse(s).is_err(), "{s} should be refused");
         }
         assert!(Ref::parse(&format!("doc:{}", "x".repeat(400))).is_err());
+        for ambiguous in [
+            "file:a/b/foo@bar@latest",
+            "file:a/b/foo@bar@v1",
+            "doc:x@y@latest",
+        ] {
+            assert!(
+                Ref::parse(ambiguous).is_err(),
+                "{ambiguous} changes target on re-read"
+            );
+        }
     }
 
     #[test]
@@ -588,6 +612,39 @@ mod tests {
 
 #[cfg(test)]
 mod view_tests {
+    #[test]
+    fn evidence_urls_round_trip_up_to_their_own_limit() {
+        let link = format!("https://example.com/{}", "a".repeat(512 - 20));
+        assert_eq!(link.len(), 512);
+        let r = Ref::parse(&format!("url:{link}")).expect("a full-length evidence link");
+        assert_eq!(r.to_string(), format!("url:{link}"));
+        assert!(Ref::parse(&format!("url:{link}a")).is_err());
+    }
+
+    #[test]
+    fn an_old_execution_observation_that_does_not_fit_the_grammar_is_kept() {
+        use crate::external::{ExternalRef, RefState};
+        let e = ExternalRef {
+            provider: Provider::GithubPr,
+            reference: "1".into(),
+            url: None,
+            state: RefState::Running,
+            observed_at_ms: 1,
+            by: "x".into(),
+        };
+        let mut c = card();
+        c.external_refs = vec![e];
+        let look = Lookup {
+            card: None,
+            logs: &[],
+            versions: None,
+        };
+        let got = view(&c, &look);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].reference, "pr:1");
+        assert_eq!(got[0].relation, Relation::Execution);
+    }
+
     use super::*;
     use crate::domain::Card;
     use serde_json::json;
