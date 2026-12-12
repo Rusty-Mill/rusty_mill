@@ -4574,6 +4574,59 @@ mod tests {
     }
 
     #[test]
+    fn the_budget_is_checked_before_each_uncached_lookup_not_once_per_card() {
+        use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
+        use crate::reconcile::Limits;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicI64, AtomicUsize, Ordering},
+        };
+        static NOW: AtomicI64 = AtomicI64::new(0);
+        struct Slow(Arc<AtomicUsize>);
+        impl DecisionLog for Slow {
+            fn lookup(&self, _: &LogRef) -> Result<Option<LogEntry>, Unreachable> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                NOW.fetch_add(1_000, Ordering::SeqCst); // each lookup takes a second
+                Ok(None)
+            }
+        }
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let board: Shared = Board::with_clock(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+            || NOW.load(Ordering::SeqCst),
+        )
+        .with_log(Arc::new(Slow(lookups.clone())));
+        let human = ident("nano", "human");
+        let card =
+            call_as(&board, Some(&human), "card_add", json!({"title": "t"})).expect("add")["card"]
+                ["id"]
+                .clone();
+        let refs: Vec<_> = (1..=8).map(|n| format!("D{}", 1000 + n)).collect();
+        call_as(
+            &board,
+            Some(&human),
+            "card_update",
+            json!({"id": card, "log_refs": refs}),
+        )
+        .expect("refs");
+        let run = reconcile_run(
+            &board,
+            Limits {
+                findings: 100,
+                budget_ms: 2_500,
+            },
+        );
+        assert!(
+            lookups.load(Ordering::SeqCst) <= 4,
+            "stopped at the deadline, not after all eight: {}",
+            lookups.load(Ordering::SeqCst)
+        );
+        assert!(run.findings.is_empty(), "a cut card is left unexamined");
+        assert!(run.coverage.gaps.iter().any(|g| g.contains("not examined")));
+    }
+
+    #[test]
     fn a_run_looks_each_decision_up_once_skips_closed_cards_and_says_what_it_missed() {
         use crate::reconcile::Limits;
         use std::sync::atomic::Ordering;

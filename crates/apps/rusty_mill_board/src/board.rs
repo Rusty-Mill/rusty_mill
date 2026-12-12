@@ -1755,15 +1755,23 @@ impl<S: Store> Board<S> {
                 skipped += 1;
                 continue;
             }
-            let card_logs: Vec<_> = card
-                .log_refs
-                .iter()
-                .map(|r| {
-                    logs.entry(r.to_string())
-                        .or_insert_with(|| self.resolve_log(r))
-                        .clone()
-                })
-                .collect();
+            // Checked before every uncached lookup, not once per card: a slow log must not
+            // carry a card past the deadline. A card cut short is left unexamined and counted.
+            let mut card_logs = Vec::with_capacity(card.log_refs.len());
+            for r in &card.log_refs {
+                let key = r.to_string();
+                if !logs.contains_key(&key) {
+                    if (self.clock)() - started > limits.budget_ms {
+                        break;
+                    }
+                    logs.insert(key.clone(), self.resolve_log(r));
+                }
+                card_logs.push(logs[&key].clone());
+            }
+            if card_logs.len() < card.log_refs.len() {
+                skipped += 1;
+                continue;
+            }
             let look = crate::refs::Lookup {
                 card: Some(&seen),
                 logs: &card_logs,
