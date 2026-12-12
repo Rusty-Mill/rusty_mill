@@ -96,7 +96,7 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
                 format!("pins {subject}, but the document is now at {now}: check what changed."),
             ));
         }
-        if r.status != Status::Resolved && !r.stale {
+        if !matches!(r.status, Status::Resolved | Status::Listed) && !r.stale {
             let why = if r.status == Status::Unreachable {
                 "its owner could not be reached"
             } else {

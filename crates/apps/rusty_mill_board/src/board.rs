@@ -1731,7 +1731,7 @@ impl<S: Store> Board<S> {
             let logs = self.resolve_logs(&card);
             let seen = |id| self.get(id).ok().filter(|k| keep(k));
             let look = crate::refs::Lookup {
-                card: &seen,
+                card: Some(&seen),
                 logs: &logs,
                 versions: self.versions.as_deref(),
             };
