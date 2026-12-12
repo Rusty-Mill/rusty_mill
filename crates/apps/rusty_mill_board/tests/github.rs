@@ -1,8 +1,10 @@
 //! The GitHub adapter against a recording mock server: the exact requests
 //! sent, pagination, PR filtering and error mapping.
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +28,14 @@ struct Seen {
 /// Serve `(status, body)` pairs in order, one connection each; returns the
 /// base URL and the shared request log.
 fn mock(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    mock_with(replies, |_| {})
+}
+
+/// [`mock`], running `before_reply` on each request line once it is logged.
+fn mock_with(
+    replies: Vec<(u16, String)>,
+    before_reply: impl Fn(&str) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("addr"));
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -61,6 +71,7 @@ fn mock(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Seen>>>) {
                 headers: headers.to_lowercase(),
                 body: String::from_utf8_lossy(&buf[head_end..]).into_owned(),
             });
+            before_reply(line);
             let reason = if status == 200 { "OK" } else { "Error" };
             let reply = format!(
                 "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -186,10 +197,8 @@ fn api_errors_name_the_status_and_never_the_token() {
     assert!(!msg.contains("s3cret"));
 }
 
-/// Start a [`Syncer`] on a board holding one card with no issue, against a server that answers
-/// every request with an empty list; returns the request lines of its first run.
-fn first_run(issue_sync: bool) -> Vec<String> {
-    let (base, log) = mock(vec![(200, "[]".into()); 4]);
+/// A syncer for a board holding one card with no issue, its repository registered as `o/r`.
+fn mirror_rig() -> Syncer {
     let projects = Projects::parse(r#"{"version":2,"repos":{"r":{"github":"o/r"}},"projects":{}}"#)
         .expect("projects");
     let board: Arc<Shared> = Arc::new(
@@ -201,35 +210,111 @@ fn first_run(issue_sync: bool) -> Vec<String> {
     );
     let human = board.roles().actor("nano", "human").expect("role");
     board.add(&human, "Ship", "details", vec![]).expect("add");
-    let syncer = Syncer::new(board);
-    let config = GithubConfig::new(&base, "o/r", "s3cret").expect("config");
+    Syncer::new(board)
+}
+
+fn start(syncer: &Syncer, base: &str, issue_sync: bool) {
+    let config = GithubConfig::new(base, "o/r", "s3cret").expect("config");
     syncer
         .start(config, "o/r", Duration::from_secs(3600), false, issue_sync)
         .expect("start");
-    // The merge watch runs first, then the mirror, if any, straight after it.
+}
+
+fn lines(log: &Mutex<Vec<Seen>>) -> Vec<String> {
+    log.lock()
+        .expect("log")
+        .iter()
+        .map(|s| s.line.clone())
+        .collect()
+}
+
+/// Wait for `count` requests, then long enough for any that would follow them.
+fn settled(log: &Mutex<Vec<Seen>>, count: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while log.lock().expect("log").is_empty() && Instant::now() < deadline {
+    while log.lock().expect("log").len() < count && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     thread::sleep(Duration::from_millis(500));
-    let seen = log.lock().expect("log");
-    seen.iter().map(|s| s.line.clone()).collect()
+    lines(log)
+}
+
+/// A mock that answers empty lists but holds the first request starting with `prefix` until
+/// the returned sender is used.
+fn held_mock(prefix: &'static str) -> (String, Arc<Mutex<Vec<Seen>>>, Sender<()>) {
+    let (release, gate) = channel::<()>();
+    let held = Cell::new(false);
+    let (base, log) = mock_with(vec![(200, "[]".into()); 6], move |line| {
+        if line.starts_with(prefix) && !held.replace(true) {
+            // A dropped sender (the test failed) releases it too.
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+    });
+    (base, log, release)
+}
+
+fn issue_writes(lines: &[String]) -> usize {
+    lines
+        .iter()
+        .filter(|l| !l.starts_with("GET ") && l.contains("/issues"))
+        .count()
 }
 
 #[test]
 fn without_issue_sync_only_merged_pull_requests_are_read() {
-    let lines = first_run(false);
+    let (base, log) = mock(vec![(200, "[]".into()); 4]);
+    let syncer = mirror_rig();
+    start(&syncer, &base, false);
+    let lines = settled(&log, 1);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("GET /repos/o/r/pulls?"), "{lines:?}");
 }
 
 #[test]
 fn with_issue_sync_an_unlinked_card_is_sent_as_an_issue() {
-    let lines = first_run(true);
+    let (base, log) = mock(vec![(200, "[]".into()); 4]);
+    let syncer = mirror_rig();
+    start(&syncer, &base, true);
+    let lines = settled(&log, 3);
     assert!(
         lines
             .iter()
             .any(|l| l.starts_with("POST /repos/o/r/issues")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_run_replaced_during_its_merge_watch_never_mirrors() {
+    let (base, log, release) = held_mock("GET /repos/o/r/pulls?");
+    let syncer = mirror_rig();
+    start(&syncer, &base, true);
+    assert_eq!(settled(&log, 1).len(), 1);
+    // Returns while the old run still waits on its pull requests.
+    start(&syncer, &base, false);
+    release.send(()).expect("release");
+    let lines = settled(&log, 2);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|l| l.contains("/pulls?")), "{lines:?}");
+}
+
+#[test]
+fn turning_the_mirror_off_waits_for_a_run_that_is_mirroring() {
+    let (base, log, release) = held_mock("GET /repos/o/r/issues?");
+    let syncer = Arc::new(mirror_rig());
+    start(&syncer, &base, true);
+    assert_eq!(settled(&log, 2).len(), 2);
+    let replacing = {
+        let (syncer, base) = (Arc::clone(&syncer), base.clone());
+        thread::spawn(move || start(&syncer, &base, false))
+    };
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !replacing.is_finished(),
+        "returned while a run was mirroring"
+    );
+    release.send(()).expect("release");
+    replacing.join().expect("replaced");
+    let lines = settled(&log, 3);
+    assert_eq!(issue_writes(&lines), 0, "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
 }
