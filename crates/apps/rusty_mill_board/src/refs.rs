@@ -431,7 +431,9 @@ fn card_view(id: Uuid, rel: Relation, look: &Lookup<'_>) -> RefView {
 fn evidence_view(link: &str, look: &Lookup<'_>) -> RefView {
     let _ = look;
     let r = pr_from_url(link).unwrap_or_else(|| Ref::Url(link.to_owned()));
+    // Listed from what the card stores, not looked up: never read as an unresolved ref.
     RefView {
+        status: Status::Listed,
         url: Some(link.to_owned()),
         ..RefView::new(&r, Relation::Evidence)
     }
