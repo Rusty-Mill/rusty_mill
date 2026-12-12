@@ -561,3 +561,22 @@ fn read_cards_resolves_a_relative_path_once_and_refuses_a_rollback_journal() {
             .contains("-journal")
     );
 }
+
+#[test]
+fn document_homes_survive_a_reopen_and_replace_by_title() {
+    use rusty_mill_board::homes::{Home, HomeStore};
+    use rusty_mill_board::refs::Ref;
+    let path = file("homes");
+    let entry = |home: Option<&str>| {
+        let home = home.map(|h| Ref::parse(h).expect("ref"));
+        Home::new("p", "Design", home, vec!["/mnt/project-files/d.md".into()]).expect("home")
+    };
+    {
+        let store = SqliteStore::open(&path).expect("open");
+        store.put(&entry(None)).expect("put");
+        store.put(&entry(Some("doc:abc"))).expect("replace");
+    }
+    let store = SqliteStore::open(&path).expect("reopen");
+    assert_eq!(store.homes(), Ok(vec![entry(Some("doc:abc"))]));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}

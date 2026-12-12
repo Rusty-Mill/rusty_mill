@@ -9,6 +9,7 @@
 //! - [`workflow`]: the admin-edited columns and the moves between them.
 //! - [`roadmap`]: a project's roadmap lanes, derived from its cards.
 //! - [`refs`]: one typed reference grammar and a read-only view of every pointer a card holds (card #1781).
+//! - [`homes`]: each document's one home and `board_where` (card #1782).
 //! - [`trace`]: parent/child decomposition and milestone links, rolled up from cards.
 //! - [`mergewatch`]: open cards whose pull request already merged, found from the forge (card #1620).
 //! - [`metrics`]: work in progress, flow and lead time, derived from cards.
@@ -37,6 +38,7 @@ pub mod duties;
 pub mod external;
 pub mod github;
 pub mod history;
+pub mod homes;
 pub mod http;
 pub mod identities;
 pub mod inbox;

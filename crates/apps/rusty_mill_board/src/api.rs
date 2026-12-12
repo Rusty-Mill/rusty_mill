@@ -460,6 +460,27 @@ struct MilestoneAddArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct HomeSetArgs {
+    #[serde(flatten)]
+    who: Who,
+    /// The project it belongs to (see `board_projects`).
+    project: String,
+    /// What people call the document, 1 to 200 characters; with the project it names the entry.
+    title: String,
+    /// Its home, with no pin: `file:owner/repo/path` (on the default branch), `artifact:<slug>` or
+    /// `doc:<id>`. Leave out to record it as unhomed.
+    home: Option<String>,
+    /// Other places it was seen, at most 8 (`/mnt/project-files/...` is scratch: a copy, never a home).
+    copies: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WhereArgs {
+    /// A title (or part of one), a ref, or a copy's path.
+    query: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct MilestoneUpdateArgs {
     #[serde(flatten)]
     who: Who,
@@ -1198,6 +1219,36 @@ pub fn ops() -> Vec<Op> {
                 to_json(
                     json!({ "milestone": b.add_milestone(&who, &a.project, &a.title, a.target_ms)? }),
                 )
+            },
+        ),
+        op(
+            "doc_home_set",
+            "Name where a document's latest version lives (needs Project): its `title`, `project` and `home` (`file:owner/repo/path`, `artifact:<slug>` or `doc:<id>`, no pin), plus `copies` seen elsewhere. The same project and title replaces the entry; without `home` it is recorded as unhomed. `/mnt/project-files` is scratch and cannot be a home. {home}.",
+            |b, i, a: HomeSetArgs| {
+                let who = acting(b, i, &a.who)?;
+                checked_project(b, scope(i), Some(&a.project))?;
+                let home = a
+                    .home
+                    .as_deref()
+                    .map(crate::refs::Ref::parse)
+                    .transpose()
+                    .map_err(BoardError::InvalidOwned)?;
+                let entry = b.set_home(
+                    &who,
+                    &a.project,
+                    &a.title,
+                    home,
+                    a.copies.unwrap_or_default(),
+                )?;
+                to_json(json!({ "home": entry }))
+            },
+        ),
+        op(
+            "board_where",
+            "Where the current version of a document lives: pass a title (or part of one), a ref or a copy's path. Returns {documents: [{title, project, home, kind, unhomed, version, url, copies_seen}]}: one home each, and the copies seen so they can be retired, never trusted. `unhomed: true` means no home is named yet. Documents of projects you cannot read are left out.",
+            |b, i, a: WhereArgs| {
+                let found = b.where_is(&a.query, |p| in_scope(scope(i), p))?;
+                to_json(json!({ "documents": found }))
             },
         ),
         op(
@@ -4192,6 +4243,103 @@ mod tests {
         );
         call("card_plan", json!({"id": "#2", "milestone": null})).expect("unlink");
         assert_eq!(progress(0)["ready_to_close"], true);
+    }
+
+    #[test]
+    fn board_where_finds_homes_flags_unhomed_and_hides_unreadable_projects() {
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let human = ident("nano", "human");
+        let set = |project: &str, title: &str, home: Value| {
+            call_as(
+                &board,
+                Some(&human),
+                "doc_home_set",
+                json!({"project": project, "title": title, "home": home,
+                       "copies": ["/mnt/project-files/x.md"]}),
+            )
+        };
+        set(
+            "rl",
+            "Design",
+            json!("file:Rusty-Mill/rusty_mill/docs/x.md"),
+        )
+        .expect("set");
+        set("rl", "Draft", Value::Null).expect("unhomed");
+        set("orch", "Orch plan", json!("doc:abc")).expect("set");
+        assert!(
+            set("rl", "Bad", json!("doc:abc@v2")).is_err(),
+            "a pinned home"
+        );
+        assert!(set("nope", "X", Value::Null).is_err(), "unknown project");
+
+        let ask = |who: &Identity, q: &str| {
+            call_as(&board, Some(who), "board_where", json!({"query": q})).expect("where")
+                ["documents"]
+                .clone()
+        };
+        let found = ask(&human, "design");
+        assert_eq!(found[0]["home"], "file:Rusty-Mill/rusty_mill/docs/x.md");
+        assert_eq!(found[0]["unhomed"], false);
+        assert_eq!(found[0]["copies_seen"], json!(["/mnt/project-files/x.md"]));
+        assert_eq!(ask(&human, "draft")[0]["unhomed"], true);
+
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        assert_eq!(ask(&human, "orch plan").as_array().map(Vec::len), Some(1));
+        assert_eq!(ask(&scoped, "orch plan").as_array().map(Vec::len), Some(0));
+        assert_eq!(ask(&scoped, "doc:abc").as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn card_get_lists_refs_and_hides_cards_out_of_scope() {
+        use crate::projects::Projects;
+        let projects = Projects::parse(r#"{"rl": ["a"], "orch": ["b"]}"#).expect("projects");
+        let board: Shared = Board::new(
+            Box::new(MemStore::default()) as Box<dyn Store>,
+            Roles::default(),
+        )
+        .with_projects(projects);
+        let human = ident("nano", "human");
+        let add = |project: &str| {
+            call_as(
+                &board,
+                Some(&human),
+                "card_add",
+                json!({"title": "t", "project": project}),
+            )
+            .expect("add")["card"]["id"]
+                .clone()
+        };
+        let (mine, other) = (add("rl"), add("orch"));
+        let mut edit = json!({"id": mine, "related": [other]});
+        edit["evidence"] = json!(["https://github.com/Rusty-Mill/rusty_mill/pull/9"]);
+        call_as(&board, Some(&human), "card_plan", edit).expect("plan");
+        let scoped = Identity {
+            projects: Some(vec!["rl".into()]),
+            ..ident("dev", "human")
+        };
+        let got = call_as(&board, Some(&scoped), "card_get", json!({"id": mine})).expect("get");
+        let refs = got["refs"].as_array().expect("refs");
+        let hidden = refs
+            .iter()
+            .find(|r| r["relation"] == "related")
+            .expect("related");
+        assert_eq!(hidden["status"], "unknown");
+        assert!(hidden.get("state").is_none() && hidden.get("url").is_none());
+        let all = call_as(&board, Some(&human), "card_get", json!({"id": mine})).expect("get");
+        let seen = all["refs"].as_array().expect("refs");
+        assert!(
+            seen.iter()
+                .any(|r| r["relation"] == "related" && r["status"] == "resolved")
+        );
     }
 
     #[test]

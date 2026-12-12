@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -38,8 +38,9 @@ pub enum CardId {
     Id(Uuid),
 }
 
-/// A typed pointer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A typed pointer. Stored and sent as its canonical string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Ref {
     /// `card:1716`.
     Card(CardId),
@@ -246,6 +247,19 @@ impl fmt::Display for Ref {
             Self::Codex(id) => write!(f, "codex:{id}"),
             Self::Run(id) => write!(f, "run:{id}"),
         }
+    }
+}
+
+impl From<Ref> for String {
+    fn from(r: Ref) -> Self {
+        r.to_string()
+    }
+}
+
+impl TryFrom<String> for Ref {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::parse(&s)
     }
 }
 
