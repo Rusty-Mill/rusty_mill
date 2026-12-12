@@ -1,0 +1,28 @@
+[package]
+name = "rusty_fuse_winfsp"
+description = "rusty_fuse Windows adapter skeleton for the WinFsp driver (Tier A, ADR-0014). Binds winfsp-x64.dll at run time; no external crates."
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[package.metadata.rusty_mill]
+layer = "libs"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusty_fuse = { path = "../rusty_fuse" }
+
+[target.'cfg(windows)'.dependencies]
+rusty_win32 = { workspace = true, optional = true }
+
+[features]
+# ADR-0014: on by default, so the Windows build carries the adapter (D25). `--no-default-features`
+# turns the WinFsp binding off everywhere; `probe()` then says so instead of loading anything.
+default = ["winfsp"]
+winfsp = ["dep:rusty_win32"]
