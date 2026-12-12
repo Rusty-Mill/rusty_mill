@@ -25,7 +25,10 @@
 //!   zero-length file, or an initialised SQLite file with no tables, is a new
 //!   store; anything else must carry this crate's `application_id` and exact
 //!   schema or it is refused. A refused file is left byte-for-byte unchanged,
-//!   with no `-wal` or `-shm` sidecar.
+//!   with no `-wal` or `-shm` sidecar. If the path is swapped for a foreign WAL
+//!   database after the early check, the opened connection is set not to
+//!   checkpoint on close, so the refusal rewrites neither the main file nor its
+//!   WAL (the sidecar files may be left as they were found).
 //! - **Rollback journal, not WAL.** The journal mode stays `DELETE`, so after
 //!   every commit the main file alone is the whole database and its header
 //!   stays authoritative for the early check.
@@ -39,6 +42,7 @@
 //! Timestamps are stored as `i64`; a `Ts` above `i64::MAX` is refused on write.
 //! Documents only: reports stay behind `ReportStore`.
 
+use rusty_sqlite::rusqlite::config::DbConfig;
 use rusty_sqlite::rusqlite::OpenFlags;
 use rusty_sqlite::rusqlite::{self, params, OptionalExtension, Row, TransactionBehavior};
 use rusty_sqlite::{Connection, OpenOptions};
@@ -59,17 +63,6 @@ const SCHEMA: &str = "CREATE TABLE doc_rev (
 
 /// `application_id` stamped on every database this crate creates ("VMDS").
 const APP_ID: u32 = 0x564D_4453;
-
-/// `(name, type, not null, primary-key position)` of each `doc_rev` column, in
-/// order: what `PRAGMA table_info` must report for a database this crate owns.
-const COLUMNS: [(&str, &str, bool, i64); 6] = [
-    ("path", "TEXT", true, 1),
-    ("rev", "INTEGER", true, 2),
-    ("parent", "INTEGER", false, 0),
-    ("hash", "TEXT", true, 0),
-    ("at", "INTEGER", true, 0),
-    ("body", "TEXT", true, 0),
-];
 
 const COLS: &str = "rev, parent, hash, at, body";
 
@@ -227,6 +220,10 @@ impl SqliteStore {
     /// the path cannot be raced.
     fn init(mut conn: Connection) -> Result<Self, Error> {
         let raw = conn.as_raw_mut();
+        // A foreign WAL database must not be checkpointed (and so rewritten) by
+        // closing this connection if it is refused.
+        raw.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .map_err(io)?;
         let tx = raw
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
@@ -260,39 +257,26 @@ fn is_empty(conn: &rusqlite::Connection) -> Result<bool, Error> {
     Ok(n == 0)
 }
 
-/// `doc_rev` must be exactly the table this crate creates: columns, types,
-/// constraints, the `(path, rev)` primary key, and `WITHOUT ROWID`.
+/// `doc_rev` must be exactly the table this crate creates: its stored
+/// `CREATE TABLE` text equals [`SCHEMA`], so columns, types, constraints,
+/// collations, the `(path, rev)` key and `WITHOUT ROWID` all match, and nothing
+/// else (other tables, triggers, views) is in the database.
 fn check_schema(conn: &rusqlite::Connection) -> Result<(), Error> {
-    let bad = || Error::Io("not a vmd database: unexpected doc_rev schema".into());
-    let sql = "SELECT name, type, \"notnull\", pk FROM pragma_table_info('doc_rev') ORDER BY cid";
+    let sql = "SELECT name, sql FROM sqlite_master";
     let mut stmt = conn.prepare(sql).map_err(io)?;
     let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, bool>(2)?,
-            r.get::<_, i64>(3)?,
-        ))
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
     });
-    let cols = rows
+    let objects = rows
         .map_err(io)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(io)?;
-    let want = COLUMNS
-        .iter()
-        .map(|&(n, t, nn, pk)| (n.to_owned(), t.to_owned(), nn, pk))
-        .collect::<Vec<_>>();
-    if cols != want {
-        return Err(bad());
-    }
-    let sql =
-        "SELECT type = 'table' AND wr = 1 FROM pragma_table_list('doc_rev') WHERE schema = 'main'";
-    let ok: Option<bool> = conn
-        .query_row(sql, [], |r| r.get(0))
-        .optional()
-        .map_err(io)?;
-    if ok != Some(true) {
-        return Err(bad());
+    let ours = |(name, sql): &(String, Option<String>)| match name.as_str() {
+        "doc_rev" => sql.as_deref() == Some(SCHEMA.trim_end_matches(';')),
+        n => n.starts_with("sqlite_autoindex_doc_rev_") && sql.is_none(),
+    };
+    if !objects.iter().any(|o| o.0 == "doc_rev") || !objects.iter().all(ours) {
+        return Err(Error::Io("not a vmd database: unexpected schema".into()));
     }
     Ok(())
 }
@@ -459,5 +443,40 @@ mod tests {
         let db = dir.path().join("x.db");
         drop(SqliteStore::open(&db).unwrap());
         assert!(SqliteStore::open(&db).is_ok());
+    }
+
+    /// A foreign WAL database swapped in after the early check, with committed
+    /// but uncheckpointed data: refusing it must not rewrite the main file or
+    /// the WAL.
+    #[test]
+    fn init_refusing_a_foreign_wal_database_rewrites_nothing() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let db = src.path().join("x.db");
+        let live = rusqlite::Connection::open(&db).unwrap();
+        live.pragma_update(None, "journal_mode", "WAL").unwrap();
+        live.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        live.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        live.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+            .unwrap();
+        // Copy while the writer is open: main file plus its uncheckpointed WAL.
+        let (db2, wal2) = (dst.path().join("x.db"), dst.path().join("x.db-wal"));
+        std::fs::copy(&db, &db2).unwrap();
+        std::fs::copy(src.path().join("x.db-wal"), &wal2).unwrap();
+        drop(live);
+        let (main_before, wal_before) =
+            (std::fs::read(&db2).unwrap(), std::fs::read(&wal2).unwrap());
+        assert!(!wal_before.is_empty());
+        let conn = Connection::open_with(
+            &db2,
+            OpenOptions {
+                wal: false,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(SqliteStore::init(conn).is_err());
+        assert_eq!(std::fs::read(&db2).unwrap(), main_before, "main file");
+        assert_eq!(std::fs::read(&wal2).unwrap(), wal_before, "wal");
     }
 }
