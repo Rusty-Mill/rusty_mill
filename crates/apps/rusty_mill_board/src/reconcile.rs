@@ -46,8 +46,13 @@ pub struct Finding {
     pub kind: Kind,
     /// The ref or link involved.
     pub subject: String,
-    /// The disagreement in plain words.
+    /// The disagreement in plain words, for the caller who asked: scoped to what they may read.
     pub text: String,
+    /// What a persistent comment says instead, when `text` holds facts the card does not already
+    /// carry (a merged pull request found by marker or mention): a comment outlives the card's
+    /// project and repository links, so it must hold nothing a later reader was not cleared for.
+    #[serde(skip)]
+    pub stored: Option<String>,
 }
 
 /// The disagreements on `card`, which must be open. `merged` is the merge watch's match for it.
@@ -64,6 +69,7 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
         kind,
         subject,
         text,
+        stored: None,
     };
     let mut out: Vec<Finding> = merged
         .into_iter()
@@ -84,7 +90,16 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
                     p.url, card.column
                 ),
             };
-            at(Kind::MergedOpen, p.url.clone(), text)
+            let mut f = at(Kind::MergedOpen, p.url.clone(), text);
+            if p.why != Why::Evidence {
+                // Evidence is already on the card; a marker or mention was found in the
+                // repository, so the comment names no URL or merge fact.
+                f.stored = Some(
+                    "a merged pull request points at this card but is not listed on it: ask board_reconcile which, and whether it finishes the work."
+                        .to_owned(),
+                );
+            }
+            f
         })
         .collect();
     for r in refs {
@@ -141,12 +156,13 @@ pub fn comment_text(found: &[Finding]) -> String {
     let budget = crate::domain::MAX_COMMENT_BYTES - 40;
     let mut text = format!("{PREFIX}{} disagreement(s) with the owners:", found.len());
     for (i, f) in found.iter().enumerate() {
-        if text.len() + f.text.len() + 3 > budget {
+        let said = f.stored.as_deref().unwrap_or(&f.text);
+        if text.len() + said.len() + 3 > budget {
             text.push_str(&format!("\n- ...and {} more", found.len() - i));
             break;
         }
         text.push_str("\n- ");
-        text.push_str(&f.text);
+        text.push_str(said);
     }
     text.push_str(&format!("\n[fp:{}]", fingerprint(found)));
     text
@@ -319,6 +335,32 @@ mod tests {
             fp(&[gone.clone(), other.clone()]),
             fp(&[other, gone]),
             "order"
+        );
+    }
+
+    #[test]
+    fn a_stored_comment_carries_no_repository_fact_the_card_does_not_already_hold() {
+        let c = card();
+        for why in [Why::Marker, Why::Mention] {
+            let mut m = merged(&c);
+            m.prs[0].why = why;
+            let found = findings(&c, &[], Some(&m));
+            let comment = comment_text(&found);
+            assert!(
+                !comment.contains("github.com") && !comment.contains("merged with"),
+                "{comment}"
+            );
+            assert!(
+                found[0].text.contains("pull/9"),
+                "the report to the caller keeps it"
+            );
+        }
+        let mut m = merged(&c);
+        m.prs[0].why = Why::Evidence;
+        let comment = comment_text(&findings(&c, &[], Some(&m)));
+        assert!(
+            comment.contains("pull/9"),
+            "already listed on the card as evidence"
         );
     }
 
