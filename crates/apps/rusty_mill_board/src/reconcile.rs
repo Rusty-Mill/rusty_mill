@@ -2,20 +2,18 @@
 //!
 //! Pure. It reads what [`crate::refs::view`] and the merge watch already found and lists, per
 //! open card: a merged pull request while the card is open, a superseded decision it cites, a
-//! document pinned at an old revision, a pointer that no longer resolves. It writes nothing; a
-//! caller may post [`Finding`]s as one comment per card, and [`comment_text`] carries a
-//! fingerprint so an unchanged set is never posted twice. It never closes a card: only a
+//! document pinned at an old revision, a pointer that no longer resolves. It writes nothing,
+//! and persists nothing: every finding rests on a fact resolved outside the card (a merge, a
+//! log state, a document version), so it is shown only to a caller who may read it, never
+//! stored on the card where a later reader might not. It never closes a card: only a
 //! standalone `Closes card #N` marker or a person does (ADR-0008).
 
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::domain::{Card, Column, text_hash};
+use crate::domain::{Card, Column};
 use crate::mergewatch::{MergedOpen, Why};
 use crate::refs::{RefView, Relation, Status};
-
-/// Starts every comment this module writes; the fingerprint closes it.
-pub const PREFIX: &str = "Reconciler: ";
 
 /// What kind of disagreement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -48,11 +46,6 @@ pub struct Finding {
     pub subject: String,
     /// The disagreement in plain words, for the caller who asked: scoped to what they may read.
     pub text: String,
-    /// What a persistent comment says instead, when `text` holds facts the card does not already
-    /// carry (a merged pull request found by marker or mention): a comment outlives the card's
-    /// project and repository links, so it must hold nothing a later reader was not cleared for.
-    #[serde(skip)]
-    pub stored: Option<String>,
 }
 
 /// The disagreements on `card`, which must be open. `merged` is the merge watch's match for it.
@@ -69,7 +62,6 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
         kind,
         subject,
         text,
-        stored: None,
     };
     let mut out: Vec<Finding> = merged
         .into_iter()
@@ -90,16 +82,7 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
                     p.url, card.column
                 ),
             };
-            let mut f = at(Kind::MergedOpen, p.url.clone(), text);
-            if p.why != Why::Evidence {
-                // Evidence is already on the card; a marker or mention was found in the
-                // repository, so the comment names no URL or merge fact.
-                f.stored = Some(
-                    "a merged pull request points at this card but is not listed on it: ask board_reconcile which, and whether it finishes the work."
-                        .to_owned(),
-                );
-            }
-            f
+            at(Kind::MergedOpen, p.url.clone(), text)
         })
         .collect();
     for r in refs {
@@ -134,57 +117,6 @@ pub fn findings(card: &Card, refs: &[RefView], merged: Option<&MergedOpen>) -> V
     }
     out.sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));
     out
-}
-
-/// A short code for a set of findings: the same set always gives the same code.
-#[must_use]
-pub fn fingerprint(found: &[Finding]) -> String {
-    // Kind, subject and the finding's own words: they carry the observed version, state and
-    // status category, so a changed observation is a changed set. Sorted, so order is moot.
-    let mut keys: Vec<String> = found
-        .iter()
-        .map(|f| format!("{:?}|{}|{}", f.kind, f.subject, f.text))
-        .collect();
-    keys.sort();
-    format!("{:08x}", text_hash(&keys.join("\n"), "") & 0xffff_ffff)
-}
-
-/// The one comment for a card's findings, ending in their fingerprint. Lines that would pass
-/// the comment limit are replaced by a count.
-#[must_use]
-pub fn comment_text(found: &[Finding]) -> String {
-    let budget = crate::domain::MAX_COMMENT_BYTES - 40;
-    let mut text = format!("{PREFIX}{} disagreement(s) with the owners:", found.len());
-    for (i, f) in found.iter().enumerate() {
-        let said = f.stored.as_deref().unwrap_or(&f.text);
-        if text.len() + said.len() + 3 > budget {
-            text.push_str(&format!("\n- ...and {} more", found.len() - i));
-            break;
-        }
-        text.push_str("\n- ");
-        text.push_str(said);
-    }
-    text.push_str(&format!("\n[fp:{}]", fingerprint(found)));
-    text
-}
-
-/// Whether the card's latest reconciler comment already says exactly these findings.
-#[must_use]
-pub fn already_said(card: &Card, found: &[Finding]) -> bool {
-    let tail = format!("[fp:{}]", fingerprint(found));
-    card.comments
-        .iter()
-        .rev()
-        .find(|c| c.text.starts_with(PREFIX))
-        .is_some_and(|c| c.text.ends_with(&tail))
-}
-
-/// Whether `current` (the card as the commit sees it) should get a comment for findings made
-/// while it was in `observed_project`: not if it has since moved to another project, whose
-/// readers the evidence was never checked for, and not if it already says exactly this.
-#[must_use]
-pub fn should_post(current: &Card, observed_project: &str, found: &[Finding]) -> bool {
-    current.project == observed_project && !already_said(current, found)
 }
 
 /// Findings grouped as a plain-words report for a person.
@@ -304,82 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_observation_is_a_changed_set_and_order_is_moot() {
-        let c = card();
-        let pinned = |now: &str| RefView {
-            stale: true,
-            version: Some(now.into()),
-            ..view(
-                "file:o/r/a.md@A",
-                Relation::Evidence,
-                Status::Resolved,
-                None,
-            )
-        };
-        let fp = |refs: &[RefView]| fingerprint(&findings(&c, refs, None));
-        assert_ne!(
-            fp(&[pinned("B")]),
-            fp(&[pinned("C")]),
-            "pin A now at B vs C"
-        );
-        assert_eq!(fp(&[pinned("B")]), fp(&[pinned("B")]), "unchanged");
-        let gone = view("Q5", Relation::Log, Status::Unknown, None);
-        let down = view("Q5", Relation::Log, Status::Unreachable, None);
-        assert_ne!(
-            fp(std::slice::from_ref(&gone)),
-            fp(std::slice::from_ref(&down)),
-            "status category"
-        );
-        let other = view("D9", Relation::Log, Status::Unknown, None);
-        assert_eq!(
-            fp(&[gone.clone(), other.clone()]),
-            fp(&[other, gone]),
-            "order"
-        );
-    }
-
-    #[test]
-    fn a_stored_comment_carries_no_repository_fact_the_card_does_not_already_hold() {
-        let c = card();
-        for why in [Why::Marker, Why::Mention] {
-            let mut m = merged(&c);
-            m.prs[0].why = why;
-            let found = findings(&c, &[], Some(&m));
-            let comment = comment_text(&found);
-            assert!(
-                !comment.contains("github.com") && !comment.contains("merged with"),
-                "{comment}"
-            );
-            assert!(
-                found[0].text.contains("pull/9"),
-                "the report to the caller keeps it"
-            );
-        }
-        let mut m = merged(&c);
-        m.prs[0].why = Why::Evidence;
-        let comment = comment_text(&findings(&c, &[], Some(&m)));
-        assert!(
-            comment.contains("pull/9"),
-            "already listed on the card as evidence"
-        );
-    }
-
-    #[test]
-    fn a_card_moved_to_another_project_since_the_findings_gets_no_comment() {
-        let c = card();
-        let found = findings(
-            &c,
-            &[view("Q5", Relation::Log, Status::Unknown, None)],
-            None,
-        );
-        assert!(should_post(&c, "p", &found));
-        assert!(
-            !should_post(&c, "other", &found),
-            "moved: evidence not checked for its readers"
-        );
-    }
-
-    #[test]
     fn evidence_that_was_not_looked_up_is_not_an_unresolved_ref() {
         let mut c = card();
         c.evidence = vec![
@@ -409,32 +265,5 @@ mod tests {
             )
             .is_empty()
         );
-    }
-
-    #[test]
-    fn the_comment_is_not_repeated_while_unchanged() {
-        let mut c = card();
-        let refs = [view("card:1", Relation::Related, Status::Unknown, None)];
-        let found = findings(&c, &refs, None);
-        assert!(!already_said(&c, &found));
-        let by = crate::domain::Actor {
-            name: "r".into(),
-            caps: [crate::domain::Capability::Triage].into(),
-            projects: None,
-            provider: None,
-        };
-        let text = comment_text(&found);
-        c = c.comment_with_state(&by, &text, None, 1).expect("comment");
-        assert!(already_said(&c, &found));
-        let more = findings(
-            &c,
-            &[
-                refs[0].clone(),
-                view("Q5", Relation::Log, Status::Unreachable, None),
-            ],
-            None,
-        );
-        assert!(!already_said(&c, &more), "a changed set is said again");
-        assert!(text.len() < crate::domain::MAX_COMMENT_BYTES);
     }
 }

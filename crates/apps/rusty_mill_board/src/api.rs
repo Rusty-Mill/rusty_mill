@@ -475,13 +475,7 @@ struct HomeSetArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ReconcileArgs {
-    #[serde(flatten)]
-    who: Who,
-    /// `true` also posts one comment on each card whose disagreements changed since the last
-    /// one (needs Triage). Default `false`: a read.
-    comment: Option<bool>,
-}
+struct ReconcileArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 struct WhereArgs {
@@ -1254,17 +1248,12 @@ pub fn ops() -> Vec<Op> {
         ),
         op(
             "board_reconcile",
-            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], report} with the report in plain words. With `comment: true` (needs Triage) it also posts one comment per card whose findings changed since its last reconciler comment, never repeating an unchanged one; it writes nothing else and never closes a card (only a `Closes card #N` marker or a person does).",
-            |b, i, a: ReconcileArgs| {
-                let post = (a.comment == Some(true))
-                    .then(|| acting(b, i, &a.who))
-                    .transpose()?;
-                let (found, posted) =
-                    b.reconcile(|c| in_scope(scope(i), &c.project), post.as_ref())?;
+            "Where the board disagrees with its owners, over the open cards you may read: a merged pull request while the card is open, a superseded decision a card cites, a document pinned at an old revision, a pointer that cannot be found. Returns {findings: [{card, number, project, title, kind, subject, text}], report} with the report in plain words. A read: it writes nothing, because each finding rests on a fact resolved outside the card (a merge, a log state, a document version) and must not be stored where a later reader may not see it. It never closes a card (only a `Closes card #N` marker or a person does).",
+            |b, i, _: ReconcileArgs| {
+                let found = b.reconcile(|c| in_scope(scope(i), &c.project))?;
                 to_json(json!({
                     "findings": found,
                     "report": crate::reconcile::report(&found),
-                    "commented": posted,
                 }))
             },
         ),
@@ -4400,7 +4389,7 @@ mod tests {
     }
 
     #[test]
-    fn board_reconcile_reports_posts_once_and_stays_in_scope() {
+    fn board_reconcile_is_a_scoped_read_that_stores_nothing_on_any_card() {
         use crate::logref::{DecisionLog, LogEntry, LogRef, Unreachable};
         use crate::projects::Projects;
         struct Old;
@@ -4449,19 +4438,17 @@ mod tests {
             json!({"id": mine, "log_refs": ["D1004"]}),
         )
         .expect("log ref");
-        let run = |who: &Identity, comment: bool| {
-            call_as(
-                &board,
-                Some(who),
-                "board_reconcile",
-                json!({"comment": comment}),
-            )
+        let run = |who: &Identity| call_as(&board, Some(who), "board_reconcile", json!({}));
+        let card_json = |id: &Value| {
+            call_as(&board, Some(&human), "card_get", json!({"id": id})).expect("get")["card"]
+                .clone()
         };
+        let before = (card_json(&mine), card_json(&other));
         let scoped = Identity {
             projects: Some(vec!["rl".into()]),
             ..ident("dev", "human")
         };
-        let read = run(&scoped, false).expect("report");
+        let read = run(&scoped).expect("report");
         let kinds: Vec<_> = read["findings"]
             .as_array()
             .expect("findings")
@@ -4469,7 +4456,6 @@ mod tests {
             .map(|f| f["kind"].as_str().expect("kind"))
             .collect();
         assert_eq!(kinds, ["superseded_decision", "unresolved_ref"]);
-        assert_eq!(read["commented"], 0, "a read writes nothing");
         assert!(
             read["report"]
                 .as_str()
@@ -4478,34 +4464,19 @@ mod tests {
         );
         // Unscoped, the related card resolves: only the superseded decision is left.
         assert_eq!(
-            run(&human, false).expect("all")["findings"]
+            run(&human).expect("all")["findings"]
                 .as_array()
                 .map(Vec::len),
             Some(1)
         );
 
-        assert_eq!(run(&scoped, true).expect("post")["commented"], 1);
-        assert_eq!(
-            run(&scoped, true).expect("again")["commented"],
-            0,
-            "unchanged: never repeated"
-        );
-        let card = call_as(&board, Some(&human), "card_get", json!({"id": mine})).expect("get");
-        let comments = card["card"]["comments"].as_array().expect("comments");
-        assert_eq!(comments.len(), 1);
-        assert!(
-            comments[0]["text"]
-                .as_str()
-                .expect("text")
-                .starts_with("Reconciler: ")
-        );
-        assert!(card["card"]["column"] != "done", "it never closes a card");
-
-        let reader = Identity {
-            role: "nobody".into(),
-            ..ident("r", "nobody")
-        };
-        assert!(run(&reader, true).is_err(), "posting needs Triage");
+        // Whatever hidden evidence or scope a run saw, no card holds a trace of it: the
+        // findings are for the caller alone, so a project move or an association change
+        // cannot expose them later.
+        run(&human).expect("again");
+        assert_eq!(before, (card_json(&mine), card_json(&other)));
+        assert!(before.0["comments"].as_array().is_none_or(Vec::is_empty));
+        assert!(before.0["column"] != "done", "it never closes a card");
     }
 
     #[test]
