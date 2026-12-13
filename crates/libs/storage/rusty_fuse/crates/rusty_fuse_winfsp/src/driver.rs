@@ -105,4 +105,13 @@ mod tests {
             .contains("WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos"));
         assert!(ATTRIBUTION.contains(WINFSP_URL));
     }
+
+    #[test]
+    fn readme_carries_the_required_notice() {
+        let readme = include_str!("../README.md");
+        assert!(
+            readme.contains("WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos")
+        );
+        assert!(readme.contains(WINFSP_URL));
+    }
 }
