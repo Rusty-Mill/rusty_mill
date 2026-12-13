@@ -266,6 +266,9 @@ pub(crate) struct PaneFrame<'a> {
 /// `bg` fills everything else — the `pad`-pixel band inset around the pane
 /// area (`[window] padding`) and any right/bottom slack, so content reads as
 /// floating on the terminal background. Both bars stay flush.
+/// The longest user shader source accepted (`[window] shader`), in bytes.
+pub(crate) const SHADER_MAX: usize = 64 * 1024;
+
 pub(crate) trait Renderer {
     #[allow(clippy::too_many_arguments)]
     fn render(
@@ -295,6 +298,16 @@ pub(crate) trait Renderer {
     /// (instead of silently inert) when the CPU renderer is presenting.
     fn supports_opacity(&self) -> bool {
         false
+    }
+
+    /// Run `source` (a user WGSL `post` function, `[window] shader`) over every
+    /// frame, or stop shading on `None`. `Err` says why it could not; the
+    /// renderer then draws unshaded. Only the GPU renderer shades.
+    fn set_shader(&mut self, source: Option<&str>) -> Result<(), String> {
+        match source {
+            None => Ok(()),
+            Some(_) => Err("shaders need the GPU renderer".to_owned()),
+        }
     }
 
     /// Whether presenting already waits for the display refresh (vsync), so

@@ -59,7 +59,9 @@ use super::palette::{self, Cmd, Entry, Id, Out};
 use super::palette_view::PaletteUi;
 use super::popover::{self, DetachedRow, Kind, Menu, Pick, Popover, Row};
 use super::prefix::{self, Command};
-use super::render::{CpuRenderer, FloatLayer, PaneFrame, Renderer, Scene, SearchColors};
+use super::render::{
+    CpuRenderer, FloatLayer, PaneFrame, Renderer, SHADER_MAX, Scene, SearchColors,
+};
 use super::ribbon;
 use super::settings::{Field, Settings, SetupBaseline};
 use super::settings_view;
@@ -903,6 +905,10 @@ struct WindowState<'a> {
     config: Config,
     /// The config file in effect, for the open shortcut + reload re-reads.
     config_path: Option<std::path::PathBuf>,
+    /// Why the `[window] shader` is not applied, shown in the banner. Kept
+    /// apart from the banner so a source's own notice (which a mux client
+    /// sends, or clears, at startup) cannot wipe it.
+    shader_notice: Option<super::source::Notice>,
     /// The `--profile <name>` this instance was launched with, if any —
     /// reapplied after every `reload_config()` re-read (see its doc comment)
     /// so the launch-time profile override survives a config-file save.
@@ -3674,6 +3680,7 @@ impl WindowState<'_> {
             new.status_bar.unwrap_or(true) != self.config.status_bar.unwrap_or(true);
         self.config = new;
         self.apply_blur();
+        self.apply_shader();
         let new_pad = self.config.padding.unwrap_or(DEFAULT_PAD) as usize;
         let pad_changed = new_pad != self.pad;
         self.pad = new_pad;
@@ -4549,6 +4556,44 @@ impl WindowState<'_> {
         }
     }
 
+    /// Load the `[window] shader` file into the renderer, or clear the shader
+    /// when none is set. A file that can't be read or compiled leaves the
+    /// window unshaded and says why in a notice.
+    fn apply_shader(&mut self) {
+        let path = self.config.shader.clone();
+        let result = path
+            .as_deref()
+            .map(read_shader)
+            .transpose()
+            .and_then(|src| match &mut self.renderer {
+                Some(r) => r.set_shader(src.as_deref()),
+                None => Ok(()),
+            });
+        let Err(why) = result else {
+            if self.shader_notice.take().is_some() {
+                self.show_notice(None);
+            }
+            return;
+        };
+        // A failed compile already dropped the old shader; make sure none stays.
+        if let Some(r) = &mut self.renderer {
+            let _ = r.set_shader(None);
+        }
+        eprintln!("rusty_term: shader: {why}");
+        let notice = super::source::Notice {
+            title: "Shader not applied".to_owned(),
+            detail: why,
+        };
+        self.shader_notice = Some(notice.clone());
+        self.show_notice(Some(notice));
+    }
+
+    /// A notice from the session source. `None` clears the source's own, but
+    /// the shader's stays until dismissed or the shader applies.
+    fn source_notice(&mut self, notice: Option<super::source::Notice>) {
+        self.show_notice(notice.or_else(|| self.shader_notice.clone()));
+    }
+
     /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
     /// the windowing system can't (winit: macOS and KDE Wayland only).
     fn apply_blur(&self) {
@@ -4634,6 +4679,7 @@ impl WindowState<'_> {
                 self.renderer = Some(r);
             }
             self.apply_opacity();
+            self.apply_shader();
             let size = window.inner_size();
             self.apply_size(size.width, size.height);
             // A keymap zoom (Ctrl+=/Ctrl+-) returns without any other
@@ -5214,6 +5260,7 @@ impl WindowState<'_> {
         }
         self.apply_opacity();
         self.apply_blur();
+        self.apply_shader();
         // An attached window's blocks are laid out in the window's pixels,
         // which it has only now.
         for ti in 0..self.tabs.len() {
@@ -5438,7 +5485,10 @@ impl WindowState<'_> {
             Action::Retry => self.source.retry(),
             Action::Stop => self.source.stop(),
             Action::Dismiss => self.show_link(super::source::Link::Up),
-            Action::DismissInfo => self.show_notice(None),
+            Action::DismissInfo => {
+                self.shader_notice = None;
+                self.show_notice(None);
+            }
         }
     }
 
@@ -8364,6 +8414,7 @@ impl<'a> App<'a> {
             uploads: UploadQueue::default(),
             config: self.config.clone(),
             config_path: self.config_path.clone(),
+            shader_notice: None,
             profile_override: self.profile_override.clone(),
             tabs: Vec::new(),
             active: 0,
@@ -8620,7 +8671,7 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             }
             UserEvent::Notice(notice) => {
                 if let Some(w) = self.windows.first_mut() {
-                    w.show_notice(notice);
+                    w.source_notice(notice);
                 }
             }
             UserEvent::ConfigChanged => {
@@ -9222,6 +9273,22 @@ fn load_forward_trust() -> std::collections::HashSet<String> {
         .collect()
 }
 
+/// The shader file at `path`; the error names the file. Reads at most one
+/// byte past the source limit, so a wrong path to a huge file stays cheap.
+fn read_shader(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mut src = String::new();
+    file.take(SHADER_MAX as u64 + 1)
+        .read_to_string(&mut src)
+        .map_err(|e| err(&e))?;
+    if src.len() > SHADER_MAX {
+        return Err(err(&format!("over {} KiB", SHADER_MAX / 1024)));
+    }
+    Ok(src)
+}
+
 /// Remember forward `entry` on disk (see [`link_trust::add_forward`]).
 fn save_forward_trust(entry: &str) -> std::io::Result<()> {
     let dir =
@@ -9471,6 +9538,23 @@ fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_shader_reads_small_files_and_bounds_big_ones() {
+        let dir = std::env::temp_dir().join(format!("rt-shader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.wgsl");
+        std::fs::write(&ok, "fn post() {}").unwrap();
+        assert_eq!(super::read_shader(&ok).unwrap(), "fn post() {}");
+        let at_limit = dir.join("limit.wgsl");
+        std::fs::write(&at_limit, " ".repeat(super::SHADER_MAX)).unwrap();
+        assert!(super::read_shader(&at_limit).is_ok());
+        let big = dir.join("big.wgsl");
+        std::fs::write(&big, " ".repeat(super::SHADER_MAX + 1)).unwrap();
+        assert!(super::read_shader(&big).unwrap_err().contains("64 KiB"));
+        assert!(super::read_shader(&dir.join("none.wgsl")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn enter_is_its_own_tab_key_never_an_approval_and_a_held_enter_is_one_press() {
         use super::{TabKey, tab_key_for};

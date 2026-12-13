@@ -146,6 +146,10 @@ pub struct Config {
     /// is enabled on macOS only; setting the key requests blur on any system,
     /// which only macOS and KDE Wayland honor (elsewhere it does nothing).
     pub blur: Option<bool>,
+    /// A WGSL post-process shader run over every frame (`[window] shader`,
+    /// C61 T7). GPU renderer only; a file that is missing or fails to compile
+    /// leaves the window unshaded with a notice. See `gui::postfx`.
+    pub shader: Option<PathBuf>,
     /// Inner margin in pixels around the terminal content, below the chrome
     /// bar (`[window] padding`; default 8, 0 restores the flush layout). The
     /// band paints in the theme background so content reads as inset.
@@ -363,6 +367,7 @@ impl Config {
 # launch_mode = "maximized" # or "fullscreen"
 # opacity = 0.9            # 0.0-1.0; GPU renderer (--features gui-gpu) only
 # blur = true              # blur behind a translucent window (macOS; KDE Wayland via config only)
+# shader = "crt.wgsl"      # WGSL post-process: fn post(color, uv) -> vec4; GPU renderer only
 # padding = 8               # pixels of inner margin around the terminal (0 = flush)
 # status_bar = false        # hide the bottom status ribbon (default on)
 # reduce_motion = "on"      # "system" (default, follow the OS), "on" or "off"
@@ -1063,6 +1068,7 @@ fn apply(cfg: &mut Config, section: &str, key: &str, value: Value) -> Result<(),
             }
             cfg.opacity = Some(v as f32);
         }
+        ("window", "shader") => cfg.shader = Some(PathBuf::from(expect_str(key, value)?)),
         ("window", "blur") => match value {
             Value::Bool(b) => cfg.blur = Some(b),
             _ => return Err(format!("{key}: expected true or false")),
@@ -1796,6 +1802,16 @@ color15 = "ffffff"
         assert_eq!(cfg.reduce_motion, None);
         let (cfg, warns) = parse("[window]\nreduce_motion = \"sometimes\"\n");
         assert_eq!(cfg.reduce_motion, None);
+        assert_eq!(warns.len(), 1);
+    }
+
+    #[test]
+    fn shader_key_takes_a_path_and_rejects_other_types() {
+        let (cfg, warns) = parse("[window]\nshader = \"crt.wgsl\"\n");
+        assert!(warns.is_empty());
+        assert_eq!(cfg.shader, Some(PathBuf::from("crt.wgsl")));
+        let (cfg, warns) = parse("[window]\nshader = 3\n");
+        assert_eq!(cfg.shader, None);
         assert_eq!(warns.len(), 1);
     }
 
