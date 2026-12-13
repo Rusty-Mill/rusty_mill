@@ -16,7 +16,9 @@ mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::wss::{self, TOKEN};
@@ -25,11 +27,16 @@ use rusty_mux_core::{BlockId, ClientId, SessionId};
 use rusty_mux_proto::{Features, Message};
 use serde_json::Value;
 
+/// The longest the page may take to answer one command. The script's own
+/// waits are shorter (20 s); this bounds a page that hangs outright.
+const ANSWER: Duration = Duration::from_secs(60);
+
 /// The browser script, driven line by line.
 struct Page {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// The script's output lines, read on a thread so a wait can time out.
+    lines: Receiver<String>,
 }
 
 impl Page {
@@ -51,21 +58,36 @@ impl Page {
             .expect("node (run `npm ci` in crates/web/tests first)");
         let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let (send, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             child,
             stdin,
-            stdout,
+            lines,
         }
     }
 
     /// Sends a command; the answer's field `key`, or the script's error.
     fn ask(&mut self, command: &str, key: &str) -> String {
         writeln!(self.stdin, "{command}").expect("send");
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).expect("answer");
-        let answer: Value = serde_json::from_str(&line).unwrap_or_else(|_| {
-            panic!("the page script ended without answering {command:?}: {line:?}")
-        });
+        let line = match self.lines.recv_timeout(ANSWER) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill(); // Drop reaps it
+                panic!("the page gave no answer to {command:?} in {ANSWER:?}");
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("the page script ended without answering {command:?}")
+            }
+        };
+        let answer: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|_| panic!("{command:?}: not an answer: {line:?}"));
         if let Some(error) = answer.get("error") {
             panic!("{command}: {error}");
         }

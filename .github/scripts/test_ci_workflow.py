@@ -1097,6 +1097,12 @@ class CiWorkflowSchedulingTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self._planner_map("--packages", "", input=f"{path}\n")["tls_engine"], "false")
 
+    def test_web_job_is_selected_by_the_web_core_and_the_server_it_runs_against(self) -> None:
+        for package in ("rusty_mux_web", "rusty_mux_server"):
+            with self.subTest(package=package):
+                self.assertTrue(specialized_job_flags([], [package])["mux_web"])
+        self.assertFalse(specialized_job_flags([], ["rusty_config"])["mux_web"])
+
     def test_two_nat_job_is_selected_by_the_hub_crates_and_its_own_ci(self) -> None:
         for packages in ("ts-hub", "ts-net", "ts-daemon"):
             with self.subTest(packages=packages):
