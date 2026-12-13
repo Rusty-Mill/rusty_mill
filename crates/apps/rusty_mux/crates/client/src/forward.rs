@@ -379,11 +379,25 @@ where
     ended.unwrap_or(Ended::Stopped)
 }
 
-/// Binds `local`, or any free port. Never the remote's number by default:
-/// with client and server on one host the server's dial would reach this
-/// listener again (D1090).
-fn listen(local: Option<u16>, _remote: u16) -> io::Result<TcpListener> {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, local.unwrap_or(0))))
+/// Binds `local`, or any free port other than `remote`: with client and
+/// server on one host the server's dial would reach a listener on the
+/// remote's number again (D1090).
+fn listen(local: Option<u16>, remote: u16) -> io::Result<TcpListener> {
+    let on = |port| TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    if let Some(port) = local {
+        return on(port);
+    }
+    // The allocator may hand back `remote`; a few draws find another.
+    for _ in 0..16 {
+        let listener = on(0)?;
+        if listener.local_addr()?.port() != remote {
+            return Ok(listener);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no free local port other than the remote's",
+    ))
 }
 
 /// Decodes what the server sends and hands each frame to whom it is for.
