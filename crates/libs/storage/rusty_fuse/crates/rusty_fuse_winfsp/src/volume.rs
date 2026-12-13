@@ -104,12 +104,12 @@ fn order_key(name: &[u16]) -> (u8, &[u16]) {
 }
 
 struct OpenNode {
-    id: NodeId,
-    /// The parent's id for `..`; `None` for the root.
-    parent: Option<NodeId>,
-    kind: NodeKind,
+    found: Found,
+    /// A directory's parent, for `..`; `None` for the root and for files. Its lookup
+    /// reference is held as long as this open, or a backend that reclaims nodes would
+    /// drop it.
+    parent: Option<Found>,
     fh: Handle,
-    counted: bool,
     /// The snapshot a paged listing walks, taken when the listing starts.
     listing: Mutex<Option<Arc<Vec<Listed>>>>,
 }
@@ -172,6 +172,14 @@ impl Volume {
         })
     }
 
+    /// Gives back the references of a node and its parent.
+    fn forget_both(&self, found: &Found, parent: Option<&Found>) {
+        self.forget(found);
+        if let Some(parent) = parent {
+            self.forget(parent);
+        }
+    }
+
     /// Looks `name` up in `parent`. A symlink is reported as absent: the mount has no
     /// reparse points, so there is nothing correct to open.
     fn step(&self, parent: NodeId, name: Name<'_>) -> Result<Found, Errno> {
@@ -188,15 +196,16 @@ impl Volume {
         Ok(found)
     }
 
-    /// Walks `path`, returning the node and its parent's id.
-    fn resolve(&self, path: &[u16]) -> Result<(Found, Option<NodeId>), Ntstatus> {
+    /// Walks `path`, returning the node and its parent. Both may hold a lookup reference,
+    /// which the caller gives back; an error leaves none held.
+    fn resolve(&self, path: &[u16]) -> Result<(Found, Option<Found>), Ntstatus> {
         let mut at = self.root()?;
-        let mut parent = None;
+        let mut parent: Option<Found> = None;
         let mut parts = components(path).peekable();
         while let Some(part) = parts.next() {
             let last = parts.peek().is_none();
             if at.attr.kind != NodeKind::Dir {
-                self.forget(&at);
+                self.forget_both(&at, parent.as_ref());
                 return Err(STATUS_OBJECT_PATH_NOT_FOUND);
             }
             let bytes = wtf8::encode(part);
@@ -211,17 +220,24 @@ impl Volume {
                         other => ntstatus(other),
                     })
                 });
-            parent = Some(at.id);
-            self.forget(&at);
-            at = next?;
+            if let Some(grandparent) = parent.take() {
+                self.forget(&grandparent);
+            }
+            match next {
+                Ok(child) => parent = Some(std::mem::replace(&mut at, child)),
+                Err(status) => {
+                    self.forget(&at);
+                    return Err(status);
+                }
+            }
         }
         Ok((at, parent))
     }
 
     /// The information for `path`, holding nothing open.
     pub(crate) fn stat(&self, path: &[u16]) -> Result<FileInfo, Ntstatus> {
-        let (found, _) = self.resolve(path)?;
-        self.forget(&found);
+        let (found, parent) = self.resolve(path)?;
+        self.forget_both(&found, parent.as_ref());
         Ok(file_info(found.id, &found.attr))
     }
 
@@ -231,29 +247,34 @@ impl Volume {
         if options & FILE_DELETE_ON_CLOSE != 0 {
             return Err(ntstatus(Errno::ReadOnly));
         }
-        let (found, parent) = self.resolve(path)?;
-        let fh = match found.attr.kind {
-            NodeKind::Dir => Ok(Handle::NONE),
-            _ => self.fs.open(found.id, OpenFlags::READ),
+        let (found, mut parent) = self.resolve(path)?;
+        let fh = if found.attr.kind == NodeKind::Dir {
+            Ok(Handle::NONE)
+        } else {
+            // Only a directory lists `..`.
+            if let Some(parent) = parent.take() {
+                self.forget(&parent);
+            }
+            self.fs.open(found.id, OpenFlags::READ)
         };
         let fh = fh.map_err(|e| {
-            self.forget(&found);
+            self.forget_both(&found, parent.as_ref());
             ntstatus(e)
         })?;
+        let info = file_info(found.id, &found.attr);
         let node = OpenNode {
-            id: found.id,
+            found,
             parent,
-            kind: found.attr.kind,
             fh,
-            counted: found.counted,
             listing: Mutex::new(None),
         };
         let context = self.next.fetch_add(1, Ordering::Relaxed);
-        self.open
-            .write()
-            .map_err(|_| ntstatus(Errno::Io))?
-            .insert(context, Arc::new(node));
-        Ok((context, file_info(found.id, &found.attr)))
+        let Ok(mut open) = self.open.write() else {
+            self.release(&node);
+            return Err(ntstatus(Errno::Io));
+        };
+        open.insert(context, Arc::new(node));
+        Ok((context, info))
     }
 
     fn node(&self, context: u64) -> Result<Arc<OpenNode>, Ntstatus> {
@@ -264,12 +285,10 @@ impl Volume {
     }
 
     fn release(&self, node: &OpenNode) {
-        if node.kind != NodeKind::Dir {
-            self.fs.release(node.id, node.fh);
+        if node.found.attr.kind != NodeKind::Dir {
+            self.fs.release(node.found.id, node.fh);
         }
-        if node.counted {
-            self.fs.forget(node.id, 1);
-        }
+        self.forget_both(&node.found, node.parent.as_ref());
     }
 
     /// Releases one open. An unknown context is ignored: `Close` cannot report an error.
@@ -297,8 +316,9 @@ impl Volume {
 
     pub(crate) fn info(&self, context: u64) -> Result<FileInfo, Ntstatus> {
         let node = self.node(context)?;
-        let attr = self.fs.getattr(node.id).map_err(ntstatus)?;
-        Ok(file_info(node.id, &attr))
+        let id = node.found.id;
+        let attr = self.fs.getattr(id).map_err(ntstatus)?;
+        Ok(file_info(id, &attr))
     }
 
     /// Reads from `offset`; [`STATUS_END_OF_FILE`] when there is nothing there.
@@ -311,7 +331,7 @@ impl Volume {
         let node = self.node(context)?;
         let read = self
             .fs
-            .read(node.id, node.fh, offset, buf)
+            .read(node.found.id, node.fh, offset, buf)
             .map_err(ntstatus)?;
         if read == 0 && !buf.is_empty() {
             return Err(STATUS_END_OF_FILE);
@@ -322,11 +342,11 @@ impl Volume {
     fn snapshot(&self, node: &OpenNode) -> Result<Vec<Listed>, Ntstatus> {
         let mut sink = Collect(Vec::new());
         self.fs
-            .readdir(node.id, Cookie::START, Verifier::NONE, &mut sink)
+            .readdir(node.found.id, Cookie::START, Verifier::NONE, &mut sink)
             .map_err(ntstatus)?;
         let mut entries = Vec::with_capacity(sink.0.len() + 2);
-        if let Some(parent) = node.parent {
-            for (name, id) in [(".", node.id), ("..", parent)] {
+        if let Some(parent) = &node.parent {
+            for (name, id) in [(".", node.found.id), ("..", parent.id)] {
                 let attr = self.fs.getattr(id).map_err(ntstatus)?;
                 entries.push(Listed {
                     name: name.encode_utf16().collect(),
@@ -339,14 +359,17 @@ impl Volume {
             let spelled = wtf8::decode(&bytes).filter(|n| representable(n));
             let Some(name) = spelled.filter(|_| kind != NodeKind::Symlink) else {
                 self.skip(Skipped {
-                    directory: node.id,
+                    directory: node.found.id,
                     name: bytes,
                 });
                 continue;
             };
-            // An entry that vanished since `readdir` is not a divergence.
-            let Ok(found) = Name::new(&bytes).and_then(|n| self.step(node.id, n)) else {
-                continue;
+            // An entry that vanished since `readdir` is left out; any other failure fails
+            // the listing rather than making a file look absent.
+            let found = match Name::new(&bytes).and_then(|n| self.step(node.found.id, n)) {
+                Ok(found) => found,
+                Err(Errno::NoEnt) => continue,
+                Err(e) => return Err(ntstatus(e)),
             };
             self.forget(&found);
             entries.push(Listed {
@@ -367,7 +390,7 @@ impl Volume {
         add: &mut dyn FnMut(&DirInfo) -> bool,
     ) -> Result<bool, Ntstatus> {
         let node = self.node(context)?;
-        if node.kind != NodeKind::Dir {
+        if node.found.attr.kind != NodeKind::Dir {
             return Err(ntstatus(Errno::NotDir));
         }
         // No lock is held while the backend is asked (design.md: adapters never do).

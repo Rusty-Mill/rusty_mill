@@ -271,3 +271,145 @@ fn an_open_that_would_delete_on_close_is_read_only() {
     assert_eq!(opened.map(|_| ()), Err(ntstatus(Errno::ReadOnly)));
     assert!(volume.open(&wide("\\hello.txt"), 0).is_ok());
 }
+
+/// Reclaims a node at its last `forget`, as `rusty_fuse_passthrough` does: its id then
+/// answers `Stale`. A `forget` of more than is held panics. `fails` makes `lookup` of
+/// one name return an error that `readdir` does not know about.
+struct Reclaiming {
+    inner: MemFs,
+    held: Mutex<HashMap<NodeId, u64>>,
+    fails: Mutex<Option<(&'static str, Errno)>>,
+}
+
+impl Reclaiming {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: MemFs::with_fixture().expect("fixture loads"),
+            held: Mutex::default(),
+            fails: Mutex::default(),
+        })
+    }
+
+    fn fail(&self, name: &'static str, errno: Errno) {
+        *self.fails.lock().expect("lock") = Some((name, errno));
+    }
+
+    fn held(&self) -> u64 {
+        self.held.lock().expect("lock").values().sum()
+    }
+
+    fn live(&self, id: NodeId) -> Result<(), Errno> {
+        let known = id == NodeId::ROOT || self.held.lock().expect("lock").contains_key(&id);
+        known.then_some(()).ok_or(Errno::Stale)
+    }
+}
+
+impl Filesystem for Reclaiming {
+    fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<rusty_fuse::Entry, Errno> {
+        self.live(parent)?;
+        if let Some((failing, errno)) = *self.fails.lock().expect("lock") {
+            if name.as_bytes() == failing.as_bytes() {
+                return Err(errno);
+            }
+        }
+        let entry = self.inner.lookup(parent, name)?;
+        *self.held.lock().expect("lock").entry(entry.id).or_insert(0) += 1;
+        Ok(entry)
+    }
+
+    fn getattr(&self, id: NodeId) -> Result<Attr, Errno> {
+        self.live(id)?;
+        self.inner.getattr(id)
+    }
+
+    fn readdir(
+        &self,
+        dir: NodeId,
+        cookie: Cookie,
+        verifier: Verifier,
+        sink: &mut dyn DirSink,
+    ) -> Result<Verifier, Errno> {
+        self.live(dir)?;
+        self.inner.readdir(dir, cookie, verifier, sink)
+    }
+
+    fn read(&self, id: NodeId, fh: Handle, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.live(id)?;
+        self.inner.read(id, fh, offset, buf)
+    }
+
+    fn forget(&self, id: NodeId, nlookup: u64) {
+        let mut held = self.held.lock().expect("lock");
+        let count = held.get_mut(&id).expect("forget of a node not held");
+        *count = count.checked_sub(nlookup).expect("forgot more than held");
+        if *count == 0 {
+            held.remove(&id);
+        }
+    }
+}
+
+#[test]
+fn an_open_directory_keeps_its_parent_until_it_is_closed() {
+    let fs = Reclaiming::new();
+    let volume = Volume::new(fs.clone());
+    let (empty, _) = volume.open(&wide("\\dir\\empty"), 0).expect("open");
+    assert_eq!(fs.held(), 2, "the directory and its parent");
+    assert_eq!(list(&volume, empty, 1), [".", ".."]);
+    volume.close(empty);
+    volume.close(empty);
+    assert_eq!(fs.held(), 0);
+}
+
+#[test]
+fn every_path_through_a_reclaiming_backend_balances() {
+    let fs = Reclaiming::new();
+    let volume = Volume::new(fs.clone());
+    for path in [
+        "\\",
+        "\\dir",
+        "\\dir\\empty",
+        "\\dir\\a.txt",
+        "\\dir\\nope",
+        "\\dir\\nope\\x",
+        "\\dir\\a.txt\\x",
+        "\\dir\\.",
+    ] {
+        let _ = volume.stat(&wide(path));
+        assert_eq!(fs.held(), 0, "stat {path}");
+    }
+    let (file, _) = volume.open(&wide("\\dir\\a.txt"), 0).expect("open file");
+    assert_eq!(fs.held(), 1, "a file keeps no parent");
+    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let _left_open = volume.open(&wide("\\dir\\empty"), 0).expect("open empty");
+    list(&volume, dir, 1);
+    volume.close(file);
+    volume.close(dir);
+    volume.close_all();
+    assert_eq!(fs.held(), 0);
+}
+
+#[test]
+fn an_entry_that_vanished_is_left_out_of_a_listing() {
+    let fs = Reclaiming::new();
+    let volume = Volume::new(fs.clone());
+    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    fs.fail("a.txt", Errno::NoEnt);
+    assert_eq!(list(&volume, dir, 8), [".", "..", "big.bin", "empty"]);
+    volume.close(dir);
+    assert_eq!(fs.held(), 0);
+}
+
+#[test]
+fn any_other_lookup_failure_fails_the_listing() {
+    for errno in [Errno::Access, Errno::Io, Errno::Stale, Errno::NotDir] {
+        let fs = Reclaiming::new();
+        let volume = Volume::new(fs.clone());
+        let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+        // `empty` is listed last, so earlier entries were already looked up.
+        fs.fail("empty", errno);
+        let listed = volume.read_directory(dir, None, &mut |_| true);
+        assert_eq!(listed, Err(ntstatus(errno)), "{errno:?}");
+        volume.close(dir);
+        assert_eq!(fs.held(), 0, "{errno:?}");
+    }
+}

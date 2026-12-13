@@ -2,7 +2,8 @@
 //!
 //! `mount_ro` serves a read-only [`rusty_fuse::Filesystem`] on a drive letter or
 //! directory. The volume is flagged read-only and no callback that could change
-//! anything is provided. Paths are case-sensitive, as the port's names are. Symlinks
+//! anything is provided. Paths are case-sensitive, as the port's names are (the
+//! owner's decision, 2026-12-13). Symlinks
 //! and names Windows cannot spell are not shown; `Mount::skipped` lists what a listing
 //! left out. Where the mount differs from NTFS or the port is recorded in
 //! `docs/projects/rusty_fuse/divergences.md`. There is no read-write mount yet.

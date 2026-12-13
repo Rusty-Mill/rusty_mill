@@ -16,6 +16,8 @@ redistributes it. Without it, `mount_ro` returns `MountError::DriverMissing`.
 `mount_ro(backend, "X:")` mounts on a free drive letter, or on a directory path that does
 not exist yet. Dropping the returned `Mount` unmounts.
 
+Names are case-sensitive, unlike NTFS: the owner's decision (2026-12-13).
+
 Differences from NTFS and from the port are listed in
 [divergences.md](../../../../../../docs/projects/rusty_fuse/divergences.md).
 
