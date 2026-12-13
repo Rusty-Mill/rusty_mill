@@ -9196,8 +9196,6 @@ name = "rp-providers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "eventsource-stream",
- "futures-util",
  "percent-encoding",
  "rp-core",
  "rusty_request",

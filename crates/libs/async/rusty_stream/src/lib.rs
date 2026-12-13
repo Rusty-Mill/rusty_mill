@@ -23,6 +23,7 @@ pub mod channel;
 mod compat;
 mod ext;
 pub mod future;
+pub mod sse;
 pub mod stream;
 mod try_ext;
 

@@ -7,14 +7,13 @@
 //! chunks.
 
 use async_trait::async_trait;
-use eventsource_stream::Eventsource;
-use futures_util::StreamExt;
 use rp_core::{
     CacheControl, ChatChunk, ChatMessage, ChatMessageDelta, ChatRequest, ChatResponse, ChatStream,
     Choice, ChunkChoice, ContentPart, EmbeddingsRequest, EmbeddingsResponse, FunctionCallDelta,
     MessageContent, Provider, ProviderError, ReasoningConfig, ResponseFormat, Role, Tool, ToolCall,
     ToolCallDelta, Usage,
 };
+use rusty_stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -639,12 +638,12 @@ impl Provider for AnthropicProvider {
         let mut cache_creation_tokens: u32 = 0;
         let mut cached_tokens: u32 = 0;
 
-        let stream = resp.into_byte_stream().eventsource().filter_map(move |ev| {
+        let stream = resp.into_events().filter_map(move |ev| {
             let full_model = full_model.clone();
             let result = (|| -> Option<Result<ChatChunk, ProviderError>> {
                 let ev = match ev {
                     Ok(ev) => ev,
-                    Err(e) => return Some(Err(ProviderError::Decode(e.to_string()))),
+                    Err(e) => return Some(Err(e)),
                 };
                 let value: Value = match serde_json::from_str(&ev.data) {
                     Ok(v) => v,
