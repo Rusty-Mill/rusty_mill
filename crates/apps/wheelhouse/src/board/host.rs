@@ -4,12 +4,41 @@
 //! and the closed [`Read`] enum could not ask it to.
 
 use std::any::Any;
+use std::time::{Duration, Instant};
 
 use super::Read;
 use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
 use crate::lel::{Board, NO_BOARD, Reply};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+
+/// How often a shown tab asks the board what changed.
+const POLL: Duration = Duration::from_secs(20);
+
+/// Whether a settings page or menu covers the tab, and the read that came
+/// due meanwhile: it waits there so nothing is read for a page nobody sees.
+#[derive(Debug, Default)]
+struct Cover {
+    on: bool,
+    held: Option<Read>,
+}
+
+impl Cover {
+    /// The read to send now: `next`, or nothing if the tab is covered, when
+    /// it is kept for [`release`](Self::release).
+    fn route(&mut self, next: Option<Read>) -> Option<Read> {
+        if !self.on {
+            return next;
+        }
+        self.held = next.or(self.held.take());
+        None
+    }
+
+    /// The kept read, once the tab is uncovered.
+    fn release(&mut self) -> Option<Read> {
+        if self.on { None } else { self.held.take() }
+    }
+}
 
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
@@ -25,6 +54,10 @@ pub struct BoardHost {
     skip: usize,
     scale: f32,
     painted: Option<(Look, Pixmap)>,
+    /// When the next change check is due; only while the tab is shown.
+    due: Option<Instant>,
+    /// A settings page or menu hides the tab: nothing is read for it.
+    cover: Cover,
 }
 
 impl BoardHost {
@@ -41,6 +74,8 @@ impl BoardHost {
             skip: 0,
             scale: 1.0,
             painted: None,
+            due: None,
+            cover: Cover::default(),
         })
     }
 
@@ -80,6 +115,28 @@ impl ExternalTab for BoardHost {
         "mill board"
     }
 
+    fn covered(&mut self, covered: bool) {
+        self.cover.on = covered;
+    }
+
+    /// While shown, check the board's event log every [`POLL`]; hidden, never.
+    fn tick(&mut self, now: Instant, poster: &Poster) -> Option<Instant> {
+        let due = self.due?;
+        if let Some(held) = self.cover.release() {
+            self.send(Some(held), poster);
+        }
+        if now < due {
+            return Some(due);
+        }
+        let next = now + POLL;
+        self.due = Some(next);
+        if self.out.is_none() && !self.cover.on {
+            let read = self.tab.poll();
+            self.send(read, poster);
+        }
+        Some(next)
+    }
+
     fn is_open(&self) -> bool {
         self.open
     }
@@ -91,6 +148,7 @@ impl ExternalTab for BoardHost {
         }
         self.open = true;
         self.painted = None;
+        self.due = Some(Instant::now() + POLL);
         let read = self.tab.start();
         self.send(read, poster);
     }
@@ -99,6 +157,8 @@ impl ExternalTab for BoardHost {
     /// is made while it is hidden.
     fn close(&mut self) {
         self.open = false;
+        self.due = None;
+        self.cover = Cover::default();
         self.out = None;
         self.painted = None;
         self.tab.cancel();
@@ -128,6 +188,7 @@ impl ExternalTab for BoardHost {
         } else {
             Err(&reply.body)
         });
+        let next = self.cover.route(next);
         self.send(next, poster);
     }
 
@@ -161,6 +222,21 @@ impl ExternalTab for BoardHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_that_comes_due_under_a_cover_waits_for_it_to_lift() {
+        let mut c = Cover::default();
+        let read = Read::Projects;
+        assert_eq!(c.route(Some(read.clone())), Some(read.clone()), "uncovered");
+        c.on = true;
+        assert_eq!(c.route(Some(read.clone())), None, "covered: held");
+        assert_eq!(c.release(), None, "still covered");
+        c.on = false;
+        assert_eq!(c.release(), Some(read), "uncovered: sent once");
+        assert_eq!(c.release(), None);
+        c.on = true;
+        assert_eq!(c.route(None), None, "the chain ended: nothing to hold");
+    }
 
     #[test]
     fn only_the_boards_keys_are_mapped() {

@@ -98,6 +98,9 @@ pub trait ExternalTab {
     fn tick(&mut self, _now: Instant, _poster: &Poster) -> Option<Instant> {
         None
     }
+    /// Whether a settings page or menu covers the window; told before each
+    /// [`tick`](Self::tick). A covered page is not seen: poll nothing for it.
+    fn covered(&mut self, _covered: bool) {}
     /// Whether the tab's page is the one shown.
     fn is_open(&self) -> bool;
     /// Show the page.

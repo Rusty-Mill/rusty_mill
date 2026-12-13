@@ -7,7 +7,6 @@
 //! the matching `view` parser.
 
 // Milestones and events are read from S3 and S4 (#1706).
-#![cfg_attr(not(test), expect(dead_code))]
 
 use rusty_json::{Map, Value};
 

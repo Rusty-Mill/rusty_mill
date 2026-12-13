@@ -5085,6 +5085,7 @@ impl WindowState<'_> {
         let mut next = None;
         for n in 0..self.hosted.len() {
             let poster = self.poster(n)?;
+            self.hosted[n].covered(self.overlay.is_some());
             let due = self.hosted[n].tick(now, &poster);
             next = next.into_iter().chain(due).min();
         }
