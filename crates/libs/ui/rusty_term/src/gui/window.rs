@@ -880,6 +880,10 @@ struct WindowState<'a> {
     config: Config,
     /// The config file in effect, for the open shortcut + reload re-reads.
     config_path: Option<std::path::PathBuf>,
+    /// Why the `[window] shader` is not applied, shown in the banner. Kept
+    /// apart from the banner so a source's own notice (which a mux client
+    /// sends, or clears, at startup) cannot wipe it.
+    shader_notice: Option<super::source::Notice>,
     /// The `--profile <name>` this instance was launched with, if any —
     /// reapplied after every `reload_config()` re-read (see its doc comment)
     /// so the launch-time profile override survives a config-file save.
@@ -4434,6 +4438,9 @@ impl WindowState<'_> {
                 None => Ok(()),
             });
         let Err(why) = result else {
+            if self.shader_notice.take().is_some() {
+                self.show_notice(None);
+            }
             return;
         };
         // A failed compile already dropped the old shader; make sure none stays.
@@ -4441,10 +4448,18 @@ impl WindowState<'_> {
             let _ = r.set_shader(None);
         }
         eprintln!("rusty_term: shader: {why}");
-        self.show_notice(Some(super::source::Notice {
+        let notice = super::source::Notice {
             title: "Shader not applied".to_owned(),
             detail: why,
-        }));
+        };
+        self.shader_notice = Some(notice.clone());
+        self.show_notice(Some(notice));
+    }
+
+    /// A notice from the session source. `None` clears the source's own, but
+    /// the shader's stays until dismissed or the shader applies.
+    fn source_notice(&mut self, notice: Option<super::source::Notice>) {
+        self.show_notice(notice.or_else(|| self.shader_notice.clone()));
     }
 
     /// Ask the OS to blur behind the window (`[window] blur`). A no-op where
@@ -5335,7 +5350,10 @@ impl WindowState<'_> {
             Action::Retry => self.source.retry(),
             Action::Stop => self.source.stop(),
             Action::Dismiss => self.show_link(super::source::Link::Up),
-            Action::DismissInfo => self.show_notice(None),
+            Action::DismissInfo => {
+                self.shader_notice = None;
+                self.show_notice(None);
+            }
         }
     }
 
@@ -8224,6 +8242,7 @@ impl<'a> App<'a> {
             uploads: UploadQueue::default(),
             config: self.config.clone(),
             config_path: self.config_path.clone(),
+            shader_notice: None,
             profile_override: self.profile_override.clone(),
             tabs: Vec::new(),
             active: 0,
@@ -8480,7 +8499,7 @@ impl ApplicationHandler<UserEvent> for App<'_> {
             }
             UserEvent::Notice(notice) => {
                 if let Some(w) = self.windows.first_mut() {
-                    w.show_notice(notice);
+                    w.source_notice(notice);
                 }
             }
             UserEvent::ConfigChanged => {

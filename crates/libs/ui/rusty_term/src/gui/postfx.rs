@@ -141,7 +141,7 @@ impl PostFx {
             cache: None,
         });
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
-            return Err(first_line(&err.to_string()));
+            return Err(cause(&err.to_string()));
         }
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -264,13 +264,42 @@ fn entry(
     }
 }
 
-/// The compiler's headline: wgpu's validation text runs to many lines.
-fn first_line(msg: &str) -> String {
-    msg.lines()
+/// The longest cause shown in the notice, in characters.
+const CAUSE_MAX: usize = 240;
+
+/// The cause out of wgpu's validation text: the headline ("Validation
+/// Error", "Caused by:") and the quoted source lines go; the location
+/// (`┌─ :12:3`), the labels under the source (`│ ^^^ why`) and the plain
+/// lines stay, joined and cut to [`CAUSE_MAX`].
+fn cause(msg: &str) -> String {
+    let parts: Vec<String> = msg
+        .lines()
         .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("invalid shader")
-        .to_owned()
+        .filter_map(|l| {
+            if l.is_empty() || l == "Validation Error" || l == "Caused by:" {
+                return None;
+            }
+            if let Some(at) = l.strip_prefix('┌') {
+                return Some(format!(
+                    "at {}",
+                    at.trim_start_matches(['─', ' ']).trim_start_matches(':')
+                ));
+            }
+            if let Some((_, rest)) = l.split_once('│') {
+                let label = rest.trim();
+                return label
+                    .starts_with(['^', '-'])
+                    .then(|| label.trim_start_matches(['^', '-', ' ']).to_owned())
+                    .filter(|t| !t.is_empty());
+            }
+            (!l.contains('└')).then(|| l.to_owned())
+        })
+        .collect();
+    let joined = parts.join("; ");
+    if joined.is_empty() {
+        return "invalid shader".to_owned();
+    }
+    joined.chars().take(CAUSE_MAX).collect()
 }
 
 #[cfg(test)]
@@ -302,9 +331,21 @@ mod tests {
     }
 
     #[test]
-    fn first_line_takes_the_headline() {
-        assert_eq!(first_line("\n  Shader error\n  more\n"), "Shader error");
-        assert_eq!(first_line(""), "invalid shader");
+    fn cause_keeps_the_location_and_the_label_not_the_boilerplate() {
+        let msg = "Validation Error\n\nCaused by:\n  In Device::create_shader_module, label = 'user shader'\n    Shader validation error:\n   ┌─ :12:3\n   │\n12 │ return nope;\n   │        ^^^^ unknown identifier: `nope`\n";
+        let c = cause(msg);
+        assert!(c.contains("at 12:3"), "{c}");
+        assert!(c.contains("unknown identifier: `nope`"), "{c}");
+        assert!(
+            !c.contains("return nope") && !c.contains("Caused by"),
+            "{c}"
+        );
+    }
+
+    #[test]
+    fn cause_is_never_empty_and_is_bounded() {
+        assert_eq!(cause("Validation Error\n\nCaused by:\n"), "invalid shader");
+        assert_eq!(cause(&"x".repeat(1000)).chars().count(), CAUSE_MAX);
     }
 
     #[test]
