@@ -1,4 +1,4 @@
-//! The Mill Board tab (card #1706, slice S1): what it may ask the board and
+//! The Mill Board tab (card #1706, slices S1 and S2): what it may ask the board, how it reads the answers, the controller and the hosted tab. The model is pure: no pixels, no I/O, no store.
 //! how it reads the answers. Pure: no pixels, no I/O, no store.
 //!
 //! [`Read`] is a closed enum of the board's read operations, so a write cannot
@@ -6,10 +6,16 @@
 //! (`rusty_mill_board --call OP`, no token in the GUI) and hands the reply to
 //! the matching `view` parser.
 
-#![cfg_attr(not(test), expect(dead_code))] // wired by the tab shell in S2 (#1706)
+// Milestones and events are read from S3 and S4 (#1706).
+#![cfg_attr(not(test), expect(dead_code))]
 
 use rusty_json::{Map, Value};
 
+pub use host::BoardHost;
+
+mod host;
+mod paint;
+pub(crate) mod tab;
 pub(crate) mod view;
 
 /// A read the tab may make. Nothing here changes the board.

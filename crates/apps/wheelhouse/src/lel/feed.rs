@@ -109,7 +109,6 @@ impl Board {
     /// Runs a Mill Board tab read, at most [`LIMIT`]. Same client, limits and
     /// token handling as [`Board::run`]; the closed [`Read`] enum is what
     /// keeps this to reads.
-    #[expect(dead_code)] // wired by the tab shell in S2 (#1706)
     pub(crate) fn run_read(&self, read: &crate::board::Read) -> Reply {
         self.exec(self.argv(read.op(), read.args().as_deref()), LIMIT)
     }

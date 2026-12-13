@@ -1,0 +1,185 @@
+//! The Mill Board tab as the window hosts it: runs each read the controller
+//! asks for on a worker thread (the board client blocks), paints the result,
+//! and drops it all on close. Read-only: nothing here writes to the board,
+//! and the closed [`Read`] enum could not ask it to.
+
+use std::any::Any;
+
+use super::Read;
+use super::paint::{INSET, STRIP_H, paint, scroll, size, visible};
+use super::tab::{Key, Shown, Tab};
+use crate::lel::{Board, NO_BOARD, Reply};
+use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+
+/// What a painting was made for: colours, DPI scale, window size, scroll and content.
+type Look = (Chrome, f32, usize, usize, usize, Shown);
+
+pub struct BoardHost {
+    tab: Tab,
+    board: Option<Board>,
+    text: UiText,
+    open: bool,
+    /// The number of the read out, if any: a reply to another is dropped.
+    out: Option<u64>,
+    seq: u64,
+    skip: usize,
+    scale: f32,
+    painted: Option<(Look, Pixmap)>,
+}
+
+impl BoardHost {
+    /// A closed tab for `board` (`None`: every read fails with the note that
+    /// none is set); `None` if the interface font is broken.
+    pub fn new(board: Option<Board>) -> Option<Self> {
+        Some(Self {
+            tab: Tab::default(),
+            board,
+            text: UiText::embedded()?,
+            open: false,
+            out: None,
+            seq: 0,
+            skip: 0,
+            scale: 1.0,
+            painted: None,
+        })
+    }
+
+    /// Run `read` on a worker thread. With no board set the reply is that,
+    /// at once, and whatever it asks next is handled the same way.
+    fn send(&mut self, mut read: Option<Read>, poster: &Poster) {
+        while let Some(r) = read {
+            self.seq += 1;
+            let seq = self.seq;
+            let Some(board) = self.board.clone() else {
+                self.out = None;
+                read = self.tab.reply(Err(NO_BOARD));
+                continue;
+            };
+            self.out = Some(seq);
+            let poster = poster.clone();
+            std::thread::spawn(move || poster.post(Box::new((seq, board.run_read(&r)))));
+            return;
+        }
+    }
+}
+
+fn mapped(key: TabKey) -> Option<Key> {
+    Some(match key {
+        TabKey::Up => Key::Up,
+        TabKey::Down => Key::Down,
+        TabKey::Left => Key::Left,
+        TabKey::Right => Key::Right,
+        TabKey::Refresh => Key::Refresh,
+        TabKey::Cycle => Key::Cycle,
+        _ => return None,
+    })
+}
+
+impl ExternalTab for BoardHost {
+    fn title(&self) -> &'static str {
+        "mill board"
+    }
+
+    fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Show the tab and read afresh; what was last read stays up meanwhile.
+    fn open(&mut self, poster: &Poster) {
+        if self.open {
+            return;
+        }
+        self.open = true;
+        self.painted = None;
+        let read = self.tab.start();
+        self.send(read, poster);
+    }
+
+    /// Hide the tab: a read still out is dropped when it lands, and no call
+    /// is made while it is hidden.
+    fn close(&mut self) {
+        self.open = false;
+        self.out = None;
+        self.painted = None;
+        self.tab.cancel();
+    }
+
+    fn key(&mut self, key: TabKey, poster: &Poster) {
+        let Some(key) = mapped(key) else {
+            return;
+        };
+        self.painted = None;
+        let read = self.tab.key(key);
+        self.send(read, poster);
+    }
+
+    fn event(&mut self, payload: Box<dyn Any + Send>, poster: &Poster) {
+        let Ok(reply) = payload.downcast::<(u64, Reply)>() else {
+            return;
+        };
+        let (seq, reply) = *reply;
+        if self.out != Some(seq) {
+            return;
+        }
+        self.out = None;
+        self.painted = None;
+        let next = self.tab.reply(if reply.ok {
+            Ok(&reply.body)
+        } else {
+            Err(&reply.body)
+        });
+        self.send(next, poster);
+    }
+
+    fn repaint(&mut self, chrome: Chrome, scale: f32, view: (f32, f32)) {
+        if !self.open {
+            return;
+        }
+        let what = self.tab.shown();
+        let (w, h) = size(view, scale);
+        let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
+        self.skip = scroll(self.skip, picked, visible(h, scale));
+        let look = (chrome, scale, w, h, self.skip, what);
+        if matches!(&self.painted, Some((l, _)) if *l == look) {
+            return;
+        }
+        self.scale = scale;
+        let pixmap = paint(&look.5, look.4, (&chrome, scale), &mut self.text, view);
+        self.painted = Some((look, pixmap));
+    }
+
+    fn painted(&self) -> Option<(&Pixmap, (usize, usize))> {
+        let (_, pixmap) = self.painted.as_ref()?;
+        let at = (
+            (INSET * self.scale).round() as usize,
+            ((STRIP_H + INSET) * self.scale).round() as usize,
+        );
+        Some((pixmap, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_boards_keys_are_mapped() {
+        assert_eq!(mapped(TabKey::Left), Some(Key::Left));
+        assert_eq!(mapped(TabKey::Cycle), Some(Key::Cycle));
+        assert_eq!(mapped(TabKey::Approve), None);
+        assert_eq!(mapped(TabKey::Enter), None);
+        assert_eq!(mapped(TabKey::Pick(1)), None);
+    }
+
+    #[test]
+    fn closed_paints_nothing_and_open_paints_under_the_strip() {
+        let mut tab = BoardHost::new(None).expect("font");
+        let chrome = Chrome::from_theme(&rusty_term::core::Theme::default());
+        tab.repaint(chrome, 1.0, (1200.0, 800.0));
+        assert!(tab.painted().is_none());
+        tab.open = true;
+        tab.repaint(chrome, 2.0, (1200.0, 800.0));
+        let (_, at) = tab.painted().expect("painted");
+        assert_eq!(at, (16, 120));
+    }
+}
