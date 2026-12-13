@@ -90,6 +90,34 @@ fn archive(client: &mut Client, block: BlockId, card: &str) -> Vec<Message> {
     })
 }
 
+/// [`archive`] a block that has exited. A held block is listed as exited
+/// while its program is still being reaped, and is refused as running until
+/// then, so ask again.
+fn archive_exited(client: &mut Client, block: BlockId, card: &str) -> Vec<Message> {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let answer = archive(client, block, card);
+        let reaping = matches!(
+            answer.as_slice(),
+            [Message::Failed { reason, .. }] if reason.contains("still running")
+        );
+        if !reaping {
+            return answer;
+        }
+        assert!(std::time::Instant::now() < deadline, "never reaped");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// [`archive_exited`], which must succeed.
+fn archived(client: &mut Client, block: BlockId, card: &str) {
+    let answer = archive_exited(client, block, card);
+    assert!(
+        matches!(answer.as_slice(), [Message::Done { .. }]),
+        "not archived: {answer:?}"
+    );
+}
+
 fn text(answer: &[Message]) -> String {
     match answer {
         [Message::Text { text, .. }] => text.clone(),
@@ -115,7 +143,7 @@ fn a_held_block_is_archived_listed_shown_and_closed() {
     let block = held(&mut client, "echo ARCHIVED-OUT; exit 3");
     wait_exited(&mut client, block);
 
-    let done = archive(&mut client, block, "card-7");
+    let done = archive_exited(&mut client, block, "card-7");
     assert!(
         matches!(done.as_slice(), [Message::Done { .. }]),
         "{done:?}"
@@ -153,7 +181,7 @@ fn a_transcript_with_a_secret_marks_its_record_sensitive() {
     let mut client = Client::connect_with(&socket, ARCHIVING, None);
     let block = held(&mut client, "echo password=hunter2hunter2");
     wait_exited(&mut client, block);
-    archive(&mut client, block, "c");
+    archived(&mut client, block, "c");
     let all = text(&client.answer(|req| Message::ArchiveList {
         req,
         card: None,
@@ -184,7 +212,7 @@ fn a_server_without_state_refuses_and_the_feature_is_needed() {
     let mut client = Client::connect_with(&socket, ARCHIVING, None);
     let block = held(&mut client, "exit 0");
     wait_exited(&mut client, block);
-    let reason = failed(&archive(&mut client, block, "c"));
+    let reason = failed(&archive_exited(&mut client, block, "c"));
     assert!(reason.contains("no state directory"), "{reason}");
 
     let plain = Features::CHECKPOINT_V6.union(Features::INSPECT);
@@ -228,7 +256,7 @@ fn a_transcript_too_long_for_one_reply_is_refused_and_the_block_stays() {
         "yes 0123456789012345678901234567890123456789012345678901234567890123456789012345678 | head -c 4400000",
     );
     wait_exited(&mut client, block);
-    let reason = failed(&archive(&mut client, block, "c"));
+    let reason = failed(&archive_exited(&mut client, block, "c"));
     assert!(
         reason.contains("too long") || reason.contains("lines"),
         "{reason}"
@@ -239,10 +267,7 @@ fn a_transcript_too_long_for_one_reply_is_refused_and_the_block_stays() {
 
 const REPLAYING: Features = ARCHIVING.union(Features::ARCHIVE_REPLAY);
 
-/// The first record's id. `stage` names the call in the failure, and `archived` is the reply
-/// to the `ArchiveBlock` that should have made the record, so a missing record says whether
-/// the archive was refused or succeeded and the list came back empty.
-fn record_id(client: &mut Client, stage: &str, archived: &[Message]) -> String {
+fn record_id(client: &mut Client) -> String {
     let all = text(&client.answer(|req| Message::ArchiveList {
         req,
         card: None,
@@ -251,7 +276,7 @@ fn record_id(client: &mut Client, stage: &str, archived: &[Message]) -> String {
     all.lines()
         .next()
         .and_then(|row| row.split('\t').next())
-        .unwrap_or_else(|| panic!("no record {stage}; archive reply {archived:?}, list {all:?}"))
+        .expect("a record")
         .to_owned()
 }
 
@@ -290,8 +315,8 @@ fn an_archived_block_replays_read_only_and_is_not_archived_again() {
     let mut client = Client::connect_with(&socket, REPLAYING, None);
     let block = held(&mut client, "echo REPLAY-ONE; echo REPLAY-TWO");
     wait_exited(&mut client, block);
-    let archived = archive(&mut client, block, "card-9");
-    let id = record_id(&mut client, "after archiving", &archived);
+    archived(&mut client, block, "card-9");
+    let id = record_id(&mut client);
 
     let answer = replay(&mut client, &id);
     let replayed = match answer.as_slice() {
@@ -339,10 +364,7 @@ fn an_archived_block_replays_read_only_and_is_not_archived_again() {
         matches!(closed.as_slice(), [Message::Done { .. }]),
         "{closed:?}"
     );
-    assert_eq!(
-        record_id(&mut client, "after closing the replay", &archived),
-        id
-    );
+    assert_eq!(record_id(&mut client), id);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -387,8 +409,8 @@ fn a_record_is_rated_beside_itself_and_the_record_never_changes() {
     let mut client = Client::connect_with(&socket, RATING, None);
     let block = held(&mut client, "echo RATED-OUT");
     wait_exited(&mut client, block);
-    let archived = archive(&mut client, block, "card-9");
-    let id = record_id(&mut client, "after archiving", &archived);
+    archived(&mut client, block, "card-9");
+    let id = record_id(&mut client);
     let file = dir.join("archive").join(format!("{id}.txt"));
     let before = std::fs::read(&file).expect("record");
 
@@ -431,8 +453,8 @@ fn a_bad_rating_a_missing_record_and_the_feature_are_refused() {
     let mut client = Client::connect_with(&socket, RATING, None);
     let block = held(&mut client, "echo X");
     wait_exited(&mut client, block);
-    let archived = archive(&mut client, block, "card-1");
-    let id = record_id(&mut client, "after archiving", &archived);
+    archived(&mut client, block, "card-1");
+    let id = record_id(&mut client);
     let reason = failed(&rate(&mut client, &id, Some("great")));
     assert!(reason.contains("good, bad or none"), "{reason}");
     let reason = failed(&rate(&mut client, "000000000001-abcdef12", Some("good")));
