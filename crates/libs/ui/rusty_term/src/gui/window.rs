@@ -7575,6 +7575,13 @@ impl WindowState<'_> {
                 );
                 self.float_drag = held.float_drag;
                 self.mouse_button_down = held.button;
+                // The release of a slider drag can land in another window too.
+                if slider_drag_lost(self.slider_drag, focused) {
+                    self.slider_drag = None;
+                    if self.mouse_button_down == Some(MouseButtonKind::Left) {
+                        self.mouse_button_down = None;
+                    }
+                }
                 if let Some(p) = self.pane_mut()
                     && p.grid.lock().focus_reporting
                 {
@@ -9027,6 +9034,12 @@ struct Held {
     button: Option<MouseButtonKind>,
 }
 
+/// Whether losing focus ends a slider drag in progress: its release can
+/// land in another window, so the drag (and the button it held) is dropped.
+fn slider_drag_lost(drag: Option<usize>, focused: bool) -> bool {
+    drag.is_some() && !focused
+}
+
 /// A float held when focus goes is let go where it was, and its button with
 /// it: the release that would end them may land in another window, and
 /// neither may follow the pointer back (the float into the next press, the
@@ -9512,6 +9525,15 @@ mod tests {
         };
         // Back from Alt-Tab: no float follows, no button is down, so hover
         // focus is open again and a program sees no phantom drag.
+        assert!(
+            super::slider_drag_lost(Some(3), false),
+            "focus lost mid-drag"
+        );
+        assert!(!super::slider_drag_lost(Some(3), true), "focus gained");
+        assert!(
+            !super::slider_drag_lost(None, false),
+            "no drag, nothing lost"
+        );
         let after = held_after_focus(held(true), false);
         assert_eq!(after.float_drag, None);
         assert_eq!(after.button, None);
