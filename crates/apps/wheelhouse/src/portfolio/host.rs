@@ -66,9 +66,14 @@ impl PortfolioHost {
         })
     }
 
+    /// Whether a read may start: configured and none already out.
+    fn can_read(&self) -> bool {
+        self.config.is_ok() && self.out.is_none()
+    }
+
     /// Read now on a worker thread, unless one is out or the tab is unconfigured.
     fn read(&mut self, poster: &Poster) {
-        let (Ok(config), None) = (&self.config, self.out) else {
+        let (Ok(config), true) = (&self.config, self.can_read()) else {
             return;
         };
         self.seq += 1;
@@ -175,8 +180,12 @@ impl ExternalTab for PortfolioHost {
         }
     }
 
-    fn key(&mut self, key: TabKey, _poster: &Poster) {
-        self.step(key);
+    /// Refresh re-reads PI's committed registry only; it never syncs or derives (PT4).
+    fn key(&mut self, key: TabKey, poster: &Poster) {
+        match key {
+            TabKey::Refresh if self.open => self.read(poster),
+            _ => self.step(key),
+        }
     }
 
     fn event(&mut self, payload: Box<dyn Any + Send>, _poster: &Poster) {
@@ -331,6 +340,30 @@ mod tests {
         tab.step(TabKey::Enter);
         tab.close();
         assert_eq!((tab.sel, tab.detail), (0, false));
+    }
+
+    #[test]
+    fn refresh_is_not_a_step_and_reads_only_when_configured_and_idle() {
+        let mut tab = with_findings(2);
+        tab.step(TabKey::Down);
+        tab.step(TabKey::Refresh);
+        assert_eq!(tab.sel, 1, "Refresh moves nothing");
+        assert!(!tab.can_read(), "unconfigured: nothing to read");
+        let mut ok = host(Ok(Config {
+            cli: "c".into(),
+            database: "d".into(),
+            registry_id: "r".into(),
+            policy: "p".into(),
+            activity: None,
+            scope: super::super::Scope {
+                knowledge: "K".into(),
+                effective: "E".into(),
+                stale_before: "S".into(),
+            },
+        }));
+        assert!(ok.can_read());
+        ok.out = Some(1);
+        assert!(!ok.can_read(), "one read in flight at a time");
     }
 
     #[test]
