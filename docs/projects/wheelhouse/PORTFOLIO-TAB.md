@@ -195,8 +195,9 @@ a recommendation stays in PI or the board. The paused city view is out of scope.
 | 0 | Re-check the contracts with `portfolio-intelligence-expert` and confirm that a Wheelhouse subprocess call to `portfolio-cli` counts as a published read contract or CLI (acceptance 2). Link #1014. | Expert confirms |
 | 1 | `View` model and `PortfolioSource` fake, with tests: happy, empty, error, partial (exit 2), stale, unconfigured, wrong schema version, hidden item, missing evidence, fixed wording. First code slice (acceptance 4). | Nano lifts the #1707 implementation hold |
 | 2 | CLI adapter: fixed argv, timeout, size cap; parse failures surface as `Failed`. Fixture outputs copied from PI's `contracts/v2/examples`. | After 1 |
-| 3 | Draw pass and tab registration through the #1705 seam; refresh key; `[portfolio]` config. | After #1705 merges |
-| 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail, dormancy chip as the tab badge. | After 3 |
+| 3 | Draw pass and tab registration through the #1705 seam; `[portfolio]` config. Merged: #2312 (host), #2314 (multi-tab hosting), #2316 (registration). Pixel-drawn (Nano, 2026-12-07). | After #1705 merges |
+| 3b | Refresh key: `TabKey::Refresh` on plain R (D1089, D1059). PR #2344. | After 3 |
+| 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail. Merged: #2319 (findings grouped by kind), #2325 (`TabKey::Enter`), #2322 (select, Enter opens detail). No dormancy chip: `badge()` stays `None` (D1091, answers Q1007). | | After 3 |
 | 5 | Further PI views one reader at a time (resume, evidence, what-if, knowledge, proposals). A bundle adapter (B) only if PI approves a standalone JSON contract. | Slice 0 check per reader; PI approves its side |
 
 One card, one PR; docs and code never share a PR.
