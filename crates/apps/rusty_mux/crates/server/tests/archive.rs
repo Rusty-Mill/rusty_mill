@@ -239,7 +239,10 @@ fn a_transcript_too_long_for_one_reply_is_refused_and_the_block_stays() {
 
 const REPLAYING: Features = ARCHIVING.union(Features::ARCHIVE_REPLAY);
 
-fn record_id(client: &mut Client) -> String {
+/// The first record's id. `stage` names the call in the failure, and `archived` is the reply
+/// to the `ArchiveBlock` that should have made the record, so a missing record says whether
+/// the archive was refused or succeeded and the list came back empty.
+fn record_id(client: &mut Client, stage: &str, archived: &[Message]) -> String {
     let all = text(&client.answer(|req| Message::ArchiveList {
         req,
         card: None,
@@ -248,7 +251,7 @@ fn record_id(client: &mut Client) -> String {
     all.lines()
         .next()
         .and_then(|row| row.split('\t').next())
-        .expect("a record")
+        .unwrap_or_else(|| panic!("no record {stage}; archive reply {archived:?}, list {all:?}"))
         .to_owned()
 }
 
@@ -287,8 +290,8 @@ fn an_archived_block_replays_read_only_and_is_not_archived_again() {
     let mut client = Client::connect_with(&socket, REPLAYING, None);
     let block = held(&mut client, "echo REPLAY-ONE; echo REPLAY-TWO");
     wait_exited(&mut client, block);
-    archive(&mut client, block, "card-9");
-    let id = record_id(&mut client);
+    let archived = archive(&mut client, block, "card-9");
+    let id = record_id(&mut client, "after archiving", &archived);
 
     let answer = replay(&mut client, &id);
     let replayed = match answer.as_slice() {
@@ -336,7 +339,10 @@ fn an_archived_block_replays_read_only_and_is_not_archived_again() {
         matches!(closed.as_slice(), [Message::Done { .. }]),
         "{closed:?}"
     );
-    assert_eq!(record_id(&mut client), id);
+    assert_eq!(
+        record_id(&mut client, "after closing the replay", &archived),
+        id
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -381,8 +387,8 @@ fn a_record_is_rated_beside_itself_and_the_record_never_changes() {
     let mut client = Client::connect_with(&socket, RATING, None);
     let block = held(&mut client, "echo RATED-OUT");
     wait_exited(&mut client, block);
-    archive(&mut client, block, "card-9");
-    let id = record_id(&mut client);
+    let archived = archive(&mut client, block, "card-9");
+    let id = record_id(&mut client, "after archiving", &archived);
     let file = dir.join("archive").join(format!("{id}.txt"));
     let before = std::fs::read(&file).expect("record");
 
@@ -425,8 +431,8 @@ fn a_bad_rating_a_missing_record_and_the_feature_are_refused() {
     let mut client = Client::connect_with(&socket, RATING, None);
     let block = held(&mut client, "echo X");
     wait_exited(&mut client, block);
-    archive(&mut client, block, "card-1");
-    let id = record_id(&mut client);
+    let archived = archive(&mut client, block, "card-1");
+    let id = record_id(&mut client, "after archiving", &archived);
     let reason = failed(&rate(&mut client, &id, Some("great")));
     assert!(reason.contains("good, bad or none"), "{reason}");
     let reason = failed(&rate(&mut client, "000000000001-abcdef12", Some("good")));
