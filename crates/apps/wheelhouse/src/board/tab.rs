@@ -92,6 +92,8 @@ pub(crate) struct Tab {
     /// the whole read ends, so a failure keeps one consistent snapshot.
     fresh: Vec<Card>,
     fresh_needs: Vec<Card>,
+    /// Columns of a read in progress; swapped in with `fresh`, never alone.
+    fresh_cols: Vec<Column>,
     col: usize,
     row: usize,
     step: Option<Step>,
@@ -120,6 +122,7 @@ impl Tab {
     fn drop_fresh(&mut self) {
         self.fresh.clear();
         self.fresh_needs.clear();
+        self.fresh_cols.clear();
     }
 
     /// Start reading everything again, keeping what is shown until it ends.
@@ -230,7 +233,7 @@ impl Tab {
 
     fn got_columns(&mut self, body: &str) -> Option<Read> {
         match view::columns(body) {
-            Ok(c) => self.columns = c,
+            Ok(c) => self.fresh_cols = c,
             Err(e) => return self.fail(e.to_string()),
         }
         self.fresh.clear();
@@ -301,6 +304,7 @@ impl Tab {
         };
         self.stones = stones.into_iter().filter(|m| !m.closed).collect();
         self.cards = std::mem::take(&mut self.fresh);
+        self.columns = std::mem::take(&mut self.fresh_cols);
         let found = std::mem::take(&mut self.fresh_needs);
         self.needs = self.waiting(found);
         self.step = None;
@@ -625,6 +629,38 @@ mod tests {
         assert_eq!(t.reply(Ok(r#"{"milestones":[]}"#)), None);
         assert_eq!(t.shown().project, "wheelhouse");
         assert!(t.key(Key::Cycle).is_some());
+    }
+
+    #[test]
+    fn a_changed_layout_with_a_failed_page_keeps_the_old_view_until_a_retry_succeeds() {
+        let mut t = loaded();
+        let old = t.shown();
+        let layout = r#"{"columns":[{"id":"later","label":"Later","kind":"queue"}]}"#;
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(layout));
+        assert!(t.reply(Ok(PAGE1)).is_some());
+        assert_eq!(t.reply(Err("boom")), None);
+        let s = t.shown();
+        assert!(matches!(s.status, Status::Failed(_)));
+        let labels = |s: &Shown| {
+            s.heads
+                .iter()
+                .map(|h| (h.label.clone(), h.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&s), labels(&old), "old labels and counts");
+        assert_eq!(s.lines.len(), old.lines.len(), "old rows");
+        // A retry that succeeds swaps columns and cards together.
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(layout));
+        let page = r#"{"cards":[{"number":9,"title":"Nine","project":"mill_board","column":"later","tags":[]}]}"#;
+        assert!(t.reply(Ok(page)).is_some());
+        tail(&mut t);
+        let s = t.shown();
+        assert_eq!(labels(&s), [("Later".to_string(), 1)]);
+        assert_eq!(s.lines[0].title, "#9  Nine");
     }
 
     #[test]
