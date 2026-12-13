@@ -232,7 +232,7 @@ fn a_symlinked_directory_is_refused_by_write_and_listing_without_touching_outsid
 #[test]
 fn differ_sees_a_second_writer_and_a_deleted_file() {
     let dir = Dir::new();
-    let mut a = FileStore::new(&dir.0).unwrap();
+    let a = FileStore::new(&dir.0).unwrap();
     let mut b = FileStore::new(&dir.0).unwrap();
     let mut d = Differ::primed(&a).unwrap();
     b.write(&p("n.md"), "one", None, 1).unwrap();
