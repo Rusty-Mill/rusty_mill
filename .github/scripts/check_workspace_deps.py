@@ -40,6 +40,58 @@ PINNED_EXTERNAL_DEPENDENCIES: dict[str, dict[str, str]] = {
     "rusty_mcp_middleware": {},
 }
 
+# The tokio family (#686). A workspace crate may depend on these, in any
+# dependency kind, only while it has an entry below. Same two-way rule as the
+# pinned list: a new edge is a violation, and so is an entry whose edge is
+# gone. Each value is the reason, then the card that removes it. Removing the
+# edge means deleting its line here in the same PR (docs/research/ASYNC-RUNTIME-INVENTORY.md).
+TOKIO_FAMILY = frozenset(
+    "tokio futures futures-util futures-core async-stream tokio-util tokio-stream "
+    "tokio-test reqwest axum eventsource-stream wiremock".split()
+)
+TOKIO_FAMILY_ALLOWLIST: dict[str, dict[str, str]] = {
+    "a2a-agent-server": {"tokio": "server runtime; #1325"},
+    "adk-a2a": {"tokio": "dev: test runtime; #1325"},
+    "adk-agui": {"tokio": "adapter runtime and tests; #412"},
+    "adk-models": {"futures": "live model streams; #1282", "reqwest": "optional live HTTP clients; #1282", "tokio": "runtime and tests; #1282", "tokio-test": "dev: test helper; #1282"},
+    "agentgateway-llm": {"async-stream": "stream! macro; #1250"},
+    "agui-agent-server": {"tokio": "server runtime; #412"},
+    "rk-agui": {"tokio": "aisdk bridge runtime and tests; #1312"},
+    "rk-app": {"futures": "optional gateway bridge; #1328", "tokio": "TokioBridge layer; #1328"},
+    "rk-compose": {"tokio": "tier C runtime boundary; #1314"},
+    "rk-feed": {"reqwest": "feed fetch client; #1312", "tokio": "runtime and tests; #1312"},
+    "rk-kernel": {"futures": "aisdk streams; #1312", "tokio": "aisdk runtime and tests; #1312"},
+    "rp-providers": {"eventsource-stream": "SSE decoder; #1254", "futures-util": "stream combinators; #1254", "tokio": "dev: test runtime; #1372", "wiremock": "dev: mock server; #1372"},
+    "rp-router": {"tokio": "tokio-postgres connection task and tests; #1305", "wiremock": "dev: mock server; #1372"},
+    "rp-server": {"futures-util": "stream combinators; #1257", "reqwest": "JWKS fetch; #1284", "tokio": "TokioBridge layer; #1326", "wiremock": "dev: mock server; #1372"},
+    "rusty-db": {"tokio": "dev: sqlx tests need tokio; #413"},
+    "rusty-db-core": {"tokio": "sqlx runtime boundary; #413"},
+    "rusty-hister-model": {"tokio": "dev: sqlx tests; #1307"},
+    "rusty-mcp-demo": {"tokio": "dev: test oracle; #1369"},
+    "rusty-search-algolia": {"wiremock": "dev: mock server; #1372"},
+    "rusty-search-azure-search": {"wiremock": "dev: mock server; #1372"},
+    "rusty-search-elasticsearch": {"wiremock": "dev: mock server; #1372"},
+    "rusty-search-meilisearch": {"tokio": "meilisearch-sdk runtime; #1309", "wiremock": "dev: mock server; #1372"},
+    "rusty-search-opensearch": {"wiremock": "dev: mock server; #1372"},
+    "rusty-search-solr": {"wiremock": "dev: mock server; #1372"},
+    "rusty_a2a": {"async-stream": "optional client and server features; #1285 and #1323", "eventsource-stream": "optional client and server features; #1285 and #1323", "futures-core": "optional client and server features; #1285 and #1323", "futures-util": "optional client and server features; #1285 and #1323", "reqwest": "optional client and server features; #1285 and #1323", "tokio": "optional client and server features; #1285 and #1323", "tokio-stream": "optional client and server features; #1285 and #1323", "tokio-util": "optional client and server features; #1285 and #1323"},
+    "rusty_axum": {"futures-core": "streamed bodies and Sse; #1253"},
+    "rusty_axum_tokio": {"futures-core": "bridge crate; #1330", "tokio": "bridge crate; #1330"},
+    "rusty_h2": {"tokio": "dev: h2 oracle; #1370"},
+    "rusty_http": {"tokio": "optional foreign-executor feature and tests; #1371"},
+    "rusty_hyper": {"tokio": "dev: hyper oracle; #1370"},
+    "rusty_mcp_client_native": {"tokio": "dev: test oracle; #1369"},
+    "rusty_mcp_server": {"tokio": "dev: test oracle; #1369"},
+    "rusty_request": {"tokio": "dev: foreign-executor test; #1371"},
+    "rusty_sqlite": {"tokio": "dev: tests; #1307"},
+    "rusty_stream": {"futures-core": "optional interop feature; #1201"},
+    "rusty_tokio": {"tokio": "dev: parity oracle; #1239"},
+    "rusty_tonic": {"futures-core": "dev: oracle; #1370", "tokio": "dev: oracle; #1370"},
+    "skillopt-cli": {"tokio": "main runtime; #1283"},
+    "skillopt-model": {"reqwest": "model HTTP client; #1283", "tokio": "runtime and tests; #1283"},
+    "weather-agent": {"tokio": "reqwest needs tokio; #412"},
+}
+
 # The facade itself is the one crate allowed to depend on `tracing` for good.
 TRACING_FACADE = "rusty_log"
 
@@ -105,6 +157,36 @@ def pinned_dependency_violations(
     return sorted(violations)
 
 
+def tokio_family_violations(
+    metadata: dict,
+    allowlist: dict[str, dict[str, str]] = TOKIO_FAMILY_ALLOWLIST,
+    family: frozenset[str] = TOKIO_FAMILY,
+) -> list[str]:
+    """Return sorted descriptions of workspace crates whose tokio-family
+    dependencies (any kind, optional or not) differ from `allowlist`, in both
+    directions. Allowlist entries naming no workspace crate are stale too.
+    """
+    workspace_ids = set(metadata["workspace_members"])
+    members = {pkg["name"]: pkg for pkg in metadata["packages"] if pkg["id"] in workspace_ids}
+    violations = []
+    for name, pkg in members.items():
+        allowed = allowlist.get(name, {})
+        actual = {d["name"] for d in pkg.get("dependencies", []) if d["name"] in family}
+        for dep in sorted(actual - allowed.keys()):
+            violations.append(
+                f"{name}: new dependency on `{dep}`; use rusty_tokio, rusty_stream or rusty_request, "
+                "or add it to TOKIO_FAMILY_ALLOWLIST with the reason and the card that removes it"
+            )
+        for dep in sorted(allowed.keys() - actual):
+            violations.append(
+                f"{name}: `{dep}` is on TOKIO_FAMILY_ALLOWLIST but is no longer a dependency; "
+                "delete its entry"
+            )
+    for name in sorted(allowlist.keys() - members.keys()):
+        violations.append(f"{name}: on TOKIO_FAMILY_ALLOWLIST but is not a workspace crate; delete its entry")
+    return sorted(violations)
+
+
 def git_shadowed_workspace_members(metadata: dict) -> list[str]:
     """Return sorted descriptions of packages that shadow a workspace member.
 
@@ -167,6 +249,16 @@ def main() -> None:
             file=sys.stderr,
         )
         for violation in facade:
+            print(f"  - {violation}", file=sys.stderr)
+
+    tokio = tokio_family_violations(metadata)
+    if tokio:
+        failed = True
+        print(
+            "Tokio-family dependencies (#686) differ from TOKIO_FAMILY_ALLOWLIST:",
+            file=sys.stderr,
+        )
+        for violation in tokio:
             print(f"  - {violation}", file=sys.stderr)
 
     if failed:

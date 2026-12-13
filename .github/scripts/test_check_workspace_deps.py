@@ -10,6 +10,7 @@ from check_workspace_deps import (
     TRACING_FACADE,
     git_shadowed_workspace_members,
     pinned_dependency_violations,
+    tokio_family_violations,
     tracing_facade_violations,
 )
 
@@ -194,6 +195,42 @@ class TracingFacadeTests(unittest.TestCase):
         self.assertEqual(TRACING_FACADE, "rusty_log")
         meta = crate_metadata("rusty_log", [dep("tracing")])
         self.assertEqual(tracing_facade_violations(meta), [])
+
+
+def family_metadata(deps: dict[str, list[str]]) -> dict:
+    """Workspace members (id == name) with the given direct dependency names."""
+    return {
+        "workspace_members": list(deps),
+        "packages": [
+            {"id": n, "name": n, "dependencies": [{"name": d} for d in ds]}
+            for n, ds in deps.items()
+        ],
+    }
+
+
+class TokioFamilyTests(unittest.TestCase):
+    def test_clean_when_edges_match_allowlist(self) -> None:
+        md = family_metadata({"a": ["tokio", "serde"], "b": []})
+        self.assertEqual(tokio_family_violations(md, {"a": {"tokio": "why; #1"}}), [])
+
+    def test_new_edge_is_flagged(self) -> None:
+        md = family_metadata({"a": ["reqwest"]})
+        violations = tokio_family_violations(md, {})
+        self.assertEqual(len(violations), 1)
+        self.assertIn("a: new dependency on `reqwest`", violations[0])
+
+    def test_stale_entry_is_flagged(self) -> None:
+        md = family_metadata({"a": []})
+        violations = tokio_family_violations(md, {"a": {"tokio": "why; #1"}})
+        self.assertEqual(len(violations), 1)
+        self.assertIn("no longer a dependency", violations[0])
+
+    def test_entry_for_unknown_crate_is_flagged(self) -> None:
+        violations = tokio_family_violations(family_metadata({"a": []}), {"gone": {"tokio": "x"}})
+        self.assertIn("not a workspace crate", violations[0])
+
+    def test_non_family_dependency_is_ignored(self) -> None:
+        self.assertEqual(tokio_family_violations(family_metadata({"a": ["serde"]}), {}), [])
 
 
 if __name__ == "__main__":
