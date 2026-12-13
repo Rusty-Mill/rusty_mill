@@ -52,6 +52,8 @@ pub(crate) enum Subject {
     Forward(u64, Loopback),
     /// A confirm the hosted tab asked for (D58); its buttons answer the tab.
     Hosted,
+    /// Start block `key`'s agent again (D101, rusty_term D690).
+    Rerun(u64),
 }
 
 /// What a key or click on an open confirm did.
@@ -86,6 +88,22 @@ pub(crate) fn copy(program: &str, owner: &str) -> (String, String) {
         format!(
             "{owner} started {program} and decides who types here. It sees everything you type."
         ),
+    )
+}
+
+/// The copy for starting `agent` ({role}) again for `card`: a paid, clean run.
+pub(crate) fn rerun_copy(agent: &str, role: &str, card: &str) -> (String, String) {
+    (
+        format!("Start {agent} again?"),
+        format!("This starts a paid, clean run of {agent} ({role}) for card {card}."),
+    )
+}
+
+/// The copy when the block may be an agent's but the source can't say which.
+pub(crate) fn rerun_unknown_copy() -> (String, String) {
+    (
+        "Start this block again?".to_owned(),
+        "This may start a paid, clean run. Details are not available.".to_owned(),
     )
 }
 
@@ -228,6 +246,27 @@ impl Confirm {
             copy,
             buttons,
             (1, 1, WIDTH),
+            right,
+            top,
+            s,
+        )
+    }
+
+    /// The re-run confirm for block `key`: "Cancel" has the focus, since the
+    /// run is paid, and "Re-run" leads.
+    pub(crate) fn rerun(
+        key: u64,
+        copy: (String, String),
+        right: f32,
+        top: f32,
+        s: f32,
+    ) -> Option<Self> {
+        let buttons = vec!["Cancel".to_owned(), "Re-run".to_owned()];
+        Self::new(
+            Subject::Rerun(key),
+            copy,
+            buttons,
+            (1, 0, WIDTH),
             right,
             top,
             s,
@@ -582,6 +621,27 @@ mod tests {
         );
         assert_eq!(c.key(ConfirmKey::BackTab), Answer::Stay);
         assert_eq!(c.key(ConfirmKey::Enter), Answer::Pick(1));
+        assert_eq!(c.key(ConfirmKey::Escape), Answer::Cancel);
+    }
+
+    #[test]
+    fn a_rerun_names_the_paid_run_and_focuses_cancel() {
+        let (title, body) = rerun_copy("claude", "builder", "#1635");
+        assert_eq!(title, "Start claude again?");
+        assert_eq!(
+            body,
+            "This starts a paid, clean run of claude (builder) for card #1635."
+        );
+        let mut c =
+            Confirm::rerun(7, (title, body), 600.0, 100.0, 1.0).expect("the embedded faces parse");
+        assert_eq!(c.subject, Subject::Rerun(7));
+        assert_eq!(
+            c.key(ConfirmKey::Enter),
+            Answer::Cancel,
+            "Cancel is focused"
+        );
+        c.key(ConfirmKey::Tab);
+        assert_eq!(c.key(ConfirmKey::Enter), Answer::Pick(1), "Re-run");
         assert_eq!(c.key(ConfirmKey::Escape), Answer::Cancel);
     }
 

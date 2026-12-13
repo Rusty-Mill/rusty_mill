@@ -73,6 +73,15 @@ this repository's crates pinned to a `libs-*` tag (ADR-0013). This root's
 repository, and `.claude/hooks/remind-me-capture.py` stays here as this
 repository's cloud session capture hook.
 
+## Capabilities
+
+- `monorepo`: Cargo workspace of the Rusty Mill crates with one build and CI pipeline
+- `terminal`: Terminal emulator, shell and readline crates
+- `async-runtime`: Hand-rolled async runtime and I/O primitives
+- `agent-protocols`: MCP, A2A, AG-UI and LSP protocol crates
+- `networking`: HTTP, TLS, URL and OAuth crates
+- `homelab-control`: Clients and an MCP server for Proxmox, OPNsense and Fedora
+
 ## Crates
 
 | Crate | Path | Purpose |

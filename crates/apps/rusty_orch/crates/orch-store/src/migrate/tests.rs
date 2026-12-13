@@ -5,14 +5,14 @@ use std::cell::Cell;
 use std::io;
 
 use super::*;
+use crate::fold::map_factory;
 use crate::Store;
 use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
 #[test]
 fn a_failed_marker_sync_stops_before_any_table_file() {
     let root = fresh_temp_dir("orch_store_migrate_marker_sync").expect("temp dir");
-    let (src, dst) = (root.join("map"), root.join("seg"));
-    drop(Store::open(&src).expect("open"));
+    let (src, dst) = (map_dir(&root, |_| {}), root.join("seg"));
     let calls = Cell::new(0);
     let failing = |_: &Path| -> io::Result<()> {
         calls.set(calls.get() + 1);
@@ -45,9 +45,8 @@ fn migrate_folds_the_legacy_table_and_rollback_reads_the_same() {
     use rusty_multimodal_db_engine::generic::GenericMmapStore;
 
     let root = fresh_temp_dir("orch_store_migrate_fold").expect("temp dir");
-    let (src, seg, back) = (root.join("map"), root.join("seg"), root.join("back"));
+    let (src, seg, back) = (map_dir(&root, |_| {}), root.join("seg"), root.join("back"));
     let goal = GoalId::from_raw(1);
-    fs::create_dir_all(&src).expect("src");
     drop(
         GenericMmapStore::<_, ById, Revision>::create(
             vec![legacy_record(goal, 3, 2)],
@@ -55,10 +54,7 @@ fn migrate_folds_the_legacy_table_and_rollback_reads_the_same() {
         )
         .expect("v1"),
     );
-    let before = Store::open(&src)
-        .expect("open")
-        .load_factory(goal)
-        .expect("v1");
+    let before = map_factory(&src, goal);
 
     let report = to_segments(&src, &seg).expect("migrate");
     let folded = report.folded.expect("folded");
@@ -74,18 +70,19 @@ fn migrate_folds_the_legacy_table_and_rollback_reads_the_same() {
         .find(|t| t.file == crate::ASSIGNMENTS_FILE);
     assert_eq!(assignments.and_then(|t| t.records), Some(1));
 
-    to_map(&seg, &back).expect("rollback");
-    let after = Store::open(&back)
-        .expect("open")
-        .load_factory(goal)
-        .expect("v2");
-    assert_eq!(after, before);
     assert_eq!(
-        Store::open(&src)
-            .expect("source")
+        Store::open(&seg)
+            .expect("open")
             .load_factory(goal)
-            .expect("v2"),
+            .expect("seg"),
         before
+    );
+    to_map(&seg, &back).expect("rollback");
+    assert_eq!(map_factory(&back, goal), before);
+    assert_eq!(
+        map_factory(&src, goal),
+        before,
+        "the folded source reads the same"
     );
 }
 
@@ -97,8 +94,7 @@ fn a_refused_source_is_left_unfolded() {
     use rusty_multimodal_db_engine::generic::GenericMmapStore;
 
     let root = fresh_temp_dir("orch_store_migrate_refuse_unfolded").expect("temp dir");
-    let (src, dst) = (root.join("map"), root.join("seg"));
-    fs::create_dir_all(&src).expect("src");
+    let (src, dst) = (map_dir(&root, |_| {}), root.join("seg"));
     let v1 = src.join(LEGACY_ASSIGNMENTS_FILE);
     drop(
         GenericMmapStore::<_, ById, Revision>::create(
@@ -107,7 +103,6 @@ fn a_refused_source_is_left_unfolded() {
         )
         .expect("v1"),
     );
-    drop(Store::open(&src).expect("open"));
     fs::write(src.join("future.mmap"), b"?").expect("unknown");
     let v1_bytes = fs::read(&v1).expect("v1 bytes");
     let v2_bytes = fs::read(src.join(crate::ASSIGNMENTS_FILE)).expect("v2 bytes");
@@ -185,10 +180,7 @@ fn a_v1_only_source_keeps_its_assignments_through_both_directions() {
     assert!(seg.join(crate::ASSIGNMENTS_FILE).exists());
 
     to_map(&seg, &back).expect("rollback");
-    let factory = Store::open(&back)
-        .expect("open")
-        .load_factory(goal)
-        .expect("load");
+    let factory = map_factory(&back, goal);
     let root_assignment = factory.assignment("root").expect("root survives");
     assert_eq!(root_assignment.generation, 2);
 }

@@ -15,8 +15,9 @@ usage: rusty_orch store migrate --state <dir> --to <dir>
        rusty_orch store rollback --state <dir> --to <dir>
 
 migrate copies the map-layout store in --state into a new segment-layout
-store in --to; rollback copies a segment-layout store back into the map
-layout. --to must not exist or must be empty. Both hold the lock of each
+store in --to, which this orch opens; rollback copies a segment-layout
+store back into the map layout, which only an orch built before the switch
+opens. --to must not exist or must be empty. Both hold the lock of each
 directory for the whole run, so orch must be stopped; every table is
 verified record for record, and --state's records are never changed. If
 --state still holds the v1 assignments.mmap, migrate first copies its goals

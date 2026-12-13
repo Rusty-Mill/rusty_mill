@@ -99,11 +99,18 @@ pub(crate) fn fold_legacy(dir: &Path, retired: &str) -> Result<Option<Folded>, S
 fn factories(v2: &V2, v1: Option<&V1>, ids: &[i64]) -> Result<Vec<Option<Factory>>, StoreError> {
     ids.iter()
         .map(|&id| {
-            crate::assignment_record_in(v2, v1, id)
+            assignment_record_in(v2, v1, id)
                 .map(AssignmentRecord::into_factory)
                 .transpose()
         })
         .collect()
+}
+
+/// The v2 record under `key`, or its v1 record read as unleased: the map
+/// layout's read-through rule, which `Store` dropped in slice 3.
+fn assignment_record_in(v2: &V2, v1: Option<&V1>, key: i64) -> Option<AssignmentRecord> {
+    v2.get(key)
+        .or_else(|| v1.and_then(|v1| v1.get(key)).map(AssignmentRecord::from))
 }
 
 /// Rename `assignments.mmap` to `retired_as`, then each companion
@@ -153,3 +160,17 @@ pub(crate) fn utc_date(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// `goal`'s factory in the map-layout store in `dir`, read through v1 the
+/// way the map layout did.
+#[cfg(test)]
+pub(crate) fn map_factory(dir: &Path, goal: orch_core::GoalId) -> Factory {
+    let v2 = V2::open_portable(&dir.join(ASSIGNMENTS_FILE)).expect("v2");
+    let v1_path = dir.join(LEGACY_ASSIGNMENTS_FILE);
+    let v1 = v1_path
+        .is_file()
+        .then(|| V1::open_portable(&v1_path).expect("v1"));
+    assignment_record_in(&v2, v1.as_ref(), crate::record::key(goal))
+        .map_or_else(|| Ok(Factory::default()), AssignmentRecord::into_factory)
+        .expect("factory")
+}

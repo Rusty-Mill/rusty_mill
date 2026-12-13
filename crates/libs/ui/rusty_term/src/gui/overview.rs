@@ -193,6 +193,7 @@ mod tests {
                 window,
                 name: format!("agent{key}"),
                 role: "builder".into(),
+                agent: false,
                 exited: false,
                 detached: false,
                 holder: None,

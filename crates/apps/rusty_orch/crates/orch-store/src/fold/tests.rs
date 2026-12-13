@@ -18,33 +18,31 @@ fn goal(n: u64) -> GoalId {
 
 /// Goal 1 only in v1, goal 2 in v1 and (newer) v2, goal 3 only in v2.
 fn mixed(label: &str) -> PathBuf {
-    let dir = fresh_temp_dir(&format!("orch_store_fold_{label}")).expect("temp dir");
+    let root = fresh_temp_dir(&format!("orch_store_fold_{label}")).expect("temp dir");
+    let dir = crate::migrate::map_dir(&root, |store: &mut Store| {
+        for g in [goal(2), goal(3)] {
+            let mut f = store.load_factory(g).expect("load");
+            let grant = Grant {
+                projects: vec!["orch".into()],
+                delegation_budget: 0,
+                call_budget: 9,
+                lease: None,
+            };
+            let identity = Identity {
+                id: "orch".into(),
+                target: "rusty_orch run".into(),
+            };
+            f.take_over("root", identity, grant).expect("take over");
+            store.save_factory(g, &f).expect("save v2");
+        }
+    });
     let v1 = vec![legacy_record(goal(1), 3, 2), legacy_record(goal(2), 1, 1)];
     drop(V1::create(v1, &dir.join(LEGACY_ASSIGNMENTS_FILE)).expect("v1"));
-    let mut store = Store::open(&dir).expect("open");
-    for g in [goal(2), goal(3)] {
-        let mut f = store.load_factory(g).expect("load");
-        let grant = Grant {
-            projects: vec!["orch".into()],
-            delegation_budget: 0,
-            call_budget: 9,
-            lease: None,
-        };
-        let identity = Identity {
-            id: "orch".into(),
-            target: "rusty_orch run".into(),
-        };
-        f.take_over("root", identity, grant).expect("take over");
-        store.save_factory(g, &f).expect("save v2");
-    }
     dir
 }
 
 fn read_all(dir: &Path) -> Vec<Factory> {
-    let store = Store::open(dir).expect("open");
-    (1..=3)
-        .map(|n| store.load_factory(goal(n)).expect("load"))
-        .collect()
+    (1..=3).map(|n| map_factory(dir, goal(n))).collect()
 }
 
 fn names(dir: &Path) -> Vec<String> {

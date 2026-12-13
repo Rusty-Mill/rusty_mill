@@ -424,6 +424,7 @@ mod tests {
             window: 1,
             name: String::new(),
             role: String::new(),
+            agent: false,
             exited: false,
             detached,
             holder: None,

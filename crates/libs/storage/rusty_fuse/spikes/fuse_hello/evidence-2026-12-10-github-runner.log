@@ -1,0 +1,13 @@
+# Spike B, Q7: GitHub-hosted ubuntu-latest runner (one-off probe workflow, run 48669272731, not committed)
+env: Ubuntu 26.04.1, kernel 7.0.0-1020-azure, uid=1001(runner), Seccomp 0
+/dev/fuse crw-rw-rw- root; /usr/bin/fusermount3 present; passwordless sudo: yes
+kernel.unprivileged_userns_clone=1, kernel.apparmor_restrict_unprivileged_userns=1, user.max_user_namespaces=58121
+
+== A: sudo, `run` (mount + self-test + umount2)
+all ok: mount(2), ls, cat, ENOENT, statfs == FUSE_SUPER_MAGIC, umount2; protocol 7.45 negotiated 7.31; GO: yes, exit=0
+
+== B: non-root (runner)
+run (plain mount(2)): open /dev/fuse ok; mount(2) EPERM (expected, no CAP_SYS_ADMIN)
+userns: unshare(CLONE_NEWUSER|CLONE_NEWNS) ok; uid/gid map write: Permission denied (EACCES), consistent with apparmor_restrict_unprivileged_userns=1. Mount in the userns not reached.
+
+Not exercised: fusermount3 fd-passing path; Windows runner ProjFS.

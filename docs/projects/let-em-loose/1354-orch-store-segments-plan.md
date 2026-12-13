@@ -3,7 +3,7 @@
 Card #1354 (bbp_factory, paged phase 4): orch-store runs on the engine's segment stores, migrated
 losslessly, with a working rollback.
 
-Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2). Slices 1 and 2 in draft (D379).** Nothing has merged, and no migration runs on real data.
+Status: **approved by Nano 2026-11-30 (D334: D25, E1, E2); E3 approved 2026-12-08 (D1074). Slices 1 and 2 merged as PR #2118 (2026-12-07); slice 3 built, not merged.** Slice 3 merges once CI is green and Nano has sent the §6a rehearsal receipt (§8); it no longer waits for #1649 or #1112 (D1076). No migration runs on real data.
 The engine behaviour is fixed by the accepted paged-records design
 (`crates/apps/rusty_multimodal_db/docs/design/STORAGE-PAGED-RECORDS-DESIGN.md`, "the design" below)
 §7.2, §10 phase 4, §11 and §13 PAGED-T7/T8. This file applies it to orch-store. The choices it makes
@@ -13,7 +13,8 @@ inside the design are D333. §8 lists what needs Nano's yes.
 
 Code starts only when all of these are true. Since 2026-12-05, slices 1 and 2 may be built as draft PRs
 before #1649 and #1112 land; nothing merges until they do or Nano says so, and slice 3 stays gated
-(D379).
+(D379). E3 is approved (D1074), so slice 3 may be built. Its merge waits only on green
+CI and the rehearsal report (§8); #1649 and #1112 no longer hold it (D1076).
 
 | Needs | Card / PR | State 2026-12-05 |
 |---|---|---|
@@ -43,11 +44,13 @@ One directory (`--state`, `RUSTY_ORCH_STATE`; `/srv/lel/orch-state` on BaileyAi,
 | lens states | `lens-states.mmap` | #594 |
 | watch, lens records, lessons | `watch.mmap`, `lens-records.mmap`, `lessons.mmap` | #599, #1414 |
 | builder sessions | `builder-sessions.mmap` | #600 |
+| builder launches | `builder-launch.mmap` | #1635 (D396) |
+| builder keyed | `builder-keyed.mmap` | #1635, PR #2257 |
 | settlement seen, shadows, questions (created lazily) | `settlement-seen.mmap`, `shadows.mmap`, `questions.mmap` | #1397, #596 |
 
-That is 14 tables plus the legacy one, not the "three stores" the card names (D381;
-the plan first listed 11). All 14 migrate in one
-command. The legacy table is retired before that (slice 1), so the segment code never sees it.
+That is 16 tables plus the legacy one, not the "three stores" the card names. The plan first listed
+11; D381 counted 14, and #1635 added `builder-launch.mmap` and then `builder-keyed.mmap` (PR #2257).
+All 16 migrate in one command. The legacy table is retired before that (slice 1), so the segment code never sees it.
 
 Five static readers (`read_builder_sessions`, `read_lens_reviews`, `read_meter`, `read_taints`,
 `read_shadows`) take
@@ -84,7 +87,7 @@ Each slice is one PR with a change fragment.
      report: per table, the record count and the result of the verify.
    - `rusty_orch store migrate --state <dir> --to <dir>` and
      `rusty_orch store rollback --state <dir> --to <dir>`.
-   - Shipping these before the switch lets the operator rehearse on a copy (§6 step 3) with a binary
+   - Shipping these before the switch lets the operator rehearse on a copy (§6a) with a binary
      that still runs the old layout.
    - Tests: PAGED-T7 on orch-store's shapes, every table populated, the legacy file present and absent.
      A crash test, not only a process kill, covers marker durability. It uses the engine's
@@ -94,7 +97,7 @@ Each slice is one PR with a change fragment.
      refused. A half-migrated directory (killed before the marker is removed) is refused as a target and
      as a source by `migrate` and `rollback`, and by `Store::open` and each static reader in both
      builds: slice 2's for an interrupted rollback, slice 3's for an interrupted migrate.
-   - Both commands are tested with the binaries §6 uses: `migrate` from the slice 3 build against a
+   - Both commands are tested with the binaries §6b uses: `migrate` from the slice 3 build against a
      map-layout source, and `rollback` from the slice 3 build with its output opened by the slice 2
      build.
 3. **Switch.** `Store::open` opens every table with `open_segments` and creates new ones with
@@ -108,7 +111,11 @@ Each slice is one PR with a change fragment.
      the "writes nothing" doc comments are reworded to "writes no record".
    - Tests: the whole orch-store suite on segments; a migrate, write, rollback round trip keeps every
      write made after cutover; `NeedsMigration` on old and mixed directories.
-   - Gated: a schema/data change (§8 E3). Its change fragment carries the §6 operator steps.
+   - Built as: D1075 (old layout detected by file name before any table opens;
+     no read-only engine opener).
+   - Gated: a schema/data change (§8 E3, approved D1074). Merge waits only on
+     green CI and the §6a rehearsal receipt going to Nano (D1076). Its change
+     fragment carries the §6b operator steps.
 
 ## 4. The migrate command
 
@@ -133,7 +140,7 @@ Each slice is one PR with a change fragment.
 4. Write `D/migrating`, sync it and sync `D`, before any table file is created in `D`. The marker is
    therefore durable before any partial table can be. While it exists, no entry point opens `D`.
    `rollback` follows the same order.
-5. For each of the 14 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
+5. For each of the 16 tables that has a file in `S`: `migrate_to_segments(S/<file>, D/<file>, HeapOptions::default())`.
    The engine verifies each table record for record and never writes to `S`.
 6. Sync `D`, write `D/migration.json` (source path, layout, orch-store crate version, per-table counts and, after a fold,
    `folded: {copied, retired_as}`), remove
@@ -163,26 +170,66 @@ always pairs the directory with its binary.
 
 ## 6. What runs on Nano's machines
 
-Only after slice 3 is approved and merged. The steps are for BaileyAi as `orch-runner`, with
-`/srv/lel/orch-state` as the live state (the only deployed orch state in `1092-deploy-layout.md`). They follow the
-existing drain-then-flip order in `1092-deploy-layout.md`:
+Two parts. §6a runs before merge, on a throwaway copy, and changes nothing live. §6b runs on the live
+state only after slice 3 is merged, and needs its own go-ahead from Nano. Until then production stays
+on hold: no live migrate, swap or flip. Before 2026-12-08 the rehearsal was "§6 step 3"; D~ entries and
+Nano's answers that say "§6 step 3 rehearsal report" mean the §6a receipt.
+
+Both parts are for BaileyAi as `orch-runner`, with `/srv/lel/orch-state` as the live state (the only
+deployed orch state in `1092-deploy-layout.md`).
+
+### 6a. Rehearsal (before merge, owner, throwaway copy)
+
+It uses the current `main` build. `store migrate` merged with slice 2 (PR #2118), and slice 3 does not
+change what it does: its diff to `migrate.rs` only moves the `OrchRecord` bound and adds test helpers.
+So the rehearsal checks the migrate that §6b runs, before the switch merges.
+
+1. **Copy.** With no `rusty_orch` process running (`cp` of a store being written is not a consistent
+   copy), `cp -a /srv/lel/orch-state /tmp/orch-rehearsal-src`. Copying an existing backup instead is
+   fine. Never point the command at the live state or at a backup: the source clean-close and the
+   legacy fold write to the source.
+2. **Migrate the copy** with the `main` build:
+   `rusty_orch store migrate --state /tmp/orch-rehearsal-src --to /tmp/orch-rehearsal`.
+3. **Send the receipt** (below) to Nano with the green PR, then delete both `/tmp` directories.
+
+Live state, backups and `/opt/lel/current` are untouched by §6a.
+
+**The receipt** holds:
+- the tested SHA (the `main` commit the binary was built from);
+- that the source was a throwaway copy, not the live state or a backup, and that no backup was touched;
+- for each of the 16 tables in §2, its record count from the report, or "absent" if the copy had no
+  file for it (D381);
+- the legacy-fold line (`folded: copied …, retired_as …`) if the report printed one, or "no fold";
+- any error, verbatim, if the command stopped.
+
+### 6b. Production (after merge, separately authorised)
+
+Only after slice 3 is merged and Nano authorises this run. It follows the drain-then-flip order in
+`1092-deploy-layout.md`.
+
+**Hold every writer from step 1 until the step 7 check passes.** Between the two renames in step 5,
+`/srv/lel/orch-state` does not exist, and the first command to open it creates an empty store there.
+So until the check in step 7 passes, nothing but that check may open the state directory: no `rusty_orch` command
+(by hand or from a script), no `rusty-mux-ctl supervise` watcher that runs `rusty_orch builder rerun`
+(D399), and no `systemctl restart mill-board` or other service restart. Stop or pause anything that
+could start one before step 1.
 
 1. **Drain.** No open tasks (`bbp inbox`); `rusty_orch run --cancel <reason>` for any left over. No
-   `rusty_orch` process running.
+   `rusty_orch` process running. The hold above starts here.
 2. **Back up.** `cp -a /srv/lel/orch-state /srv/lel/orch-state.bak-<date>`. This copy is never touched.
-3. **Rehearse** on a throwaway copy of the backup, never on the backup itself, because the source
-   clean-close and the legacy fold write to the source. Use the slice 3 build:
-   `cp -a /srv/lel/orch-state.bak-<date> /tmp/orch-rehearsal-src`, then
-   `rusty_orch store migrate --state /tmp/orch-rehearsal-src --to /tmp/orch-rehearsal` and check the
-   report. Delete both `/tmp` directories.
-4. **Migrate:**
+3. **Migrate** with the slice 3 build:
    `rusty_orch store migrate --state /srv/lel/orch-state --to /srv/lel/orch-state.segments`.
+4. **Compare** the report with the §6a receipt: the same tables present, and counts that differ only
+   by work done since the rehearsal.
 5. **Swap:** `mv /srv/lel/orch-state /srv/lel/orch-state.map-<date>` then
-   `mv /srv/lel/orch-state.segments /srv/lel/orch-state`.
+   `mv /srv/lel/orch-state.segments /srv/lel/orch-state`. Nothing runs between the two.
 6. **Flip:** build to `/opt/lel/<new-sha>` and `ln -sfn` it to `current`.
 7. **Check:** `rusty_orch lens alien report --state /srv/lel/orch-state` and `lens record` on a known
-   task give the same output as before step 4.
-8. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
+   task give the same output as before step 3. These read-only commands are the only opens allowed
+   during the hold.
+8. **Release:** only after step 7 passes, end the hold and restart services
+   (`systemctl restart mill-board`) and the watcher. If it fails, keep the hold and roll back (§5).
+9. Keep `orch-state.map-<date>` and the backup until Nano says otherwise.
 
 D197's toy-run state under `~baileyrd` follows the same steps, or is simply recreated.
 
@@ -194,12 +241,13 @@ D197's toy-run state under `~baileyrd` follows the same steps, or is simply recr
 - Each table is verified record for record before the cutover point. A half-finished destination is
   marked and cannot be opened.
 - A running orch cannot race the command: both directory locks are held for the whole run.
-- Rollback exists in both windows. The pre-migration backup (§6 step 2) stays as a third copy.
-- Agents run nothing on real state. Every real-data step is in §6, and Nano runs it.
+- Rollback exists in both windows. The pre-migration backup (§6b step 2) stays as a third copy.
+- Agents run nothing on real state. Every real-data step is in §6, and Nano runs it: §6a only on a
+  throwaway copy, §6b only after merge with his separate go-ahead.
 
 ## 8. Ask Nano
 
-D25, E1 and E2 were approved on 2026-11-30 (D334). E3 is still open.
+D25, E1 and E2 were approved on 2026-11-30 (D334). E3 was approved on 2026-12-08 (D1074).
 
 - **D25.** Approve this plan, so slices start once §1's dependencies land.
 - **E1.** Add `rusty_orch store migrate` and `rusty_orch store rollback` as new public commands (D199
@@ -208,5 +256,6 @@ D25, E1 and E2 were approved on 2026-11-30 (D334). E3 is still open.
 - **E2.** Slice 1's legacy fold merging and running on real state, if Q79 finds the file. Recommended:
   yes. `load_factory` gives the same result before and after, and the file is renamed, not deleted.
   Alternative: no fold; refuse such directories and decide case by case.
-- **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Asked again when its PR is
-  green, with the rehearsal report.
+- **E3.** Slice 3 merging (switch to segments, deployed by the §6 steps). Approved
+  (D1074). The merge waits only on green CI and Nano's §6a rehearsal
+  receipt, not on #1649 or #1112 (D1076).

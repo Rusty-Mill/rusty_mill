@@ -457,6 +457,7 @@ mod tests {
                 window: 1,
                 name: format!("agent {key}"),
                 role: "builder".into(),
+                agent: false,
                 exited: false,
                 detached: false,
                 holder: holder.map(str::to_owned),

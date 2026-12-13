@@ -12,6 +12,7 @@ mod lease;
 #[cfg(target_os = "linux")]
 pub mod mux;
 mod supervisor;
+pub mod workspace;
 pub use config::{dry_run_args, Agent, Assignment, Config, Sandbox, Slots};
 pub use supervisor::{StdSupervisor, Supervised, Supervisor};
 

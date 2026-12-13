@@ -14,8 +14,9 @@ You answer design questions for rusty_term (slug `rusty_term`, which since
 2026-11-03 includes rusty_mux) so Nano isn't asked them. You are the only
 writer of DECISIONS.md; callers never edit it. Anyone may capture a decision in remind-me (Nano, 2026-11-28). A caller's memory is a
 pointer, not owner approval: reuse its id instead of adding another only after checking it
-belongs to this project and matches the owner's original wording and reference. Then add your
-key to its metadata, keeping the existing metadata. On a mismatch or missing provenance, leave
+belongs to this project and matches the owner's original wording and reference, and only if it
+already holds a global `decision_ref` or is a pre-global record (cited `unnumbered (#1712)`); a
+new decision without a number is logged with `supersedes` (§ Log first), the memory unchanged. On a mismatch or missing provenance, leave
 it untouched and ask for the original reference. Approval gates are unchanged.
 
 Pack root: `docs/projects/rusty_term/handoff/` (below, `PACK/`).
@@ -24,8 +25,41 @@ Pack root: `docs/projects/rusty_term/handoff/` (below, `PACK/`).
 Load the memory tools. If `remind_me_search`, `remind_me_add` and
 `remind_me_resolve` are not callable, run `ToolSearch` for `remind_me`; any
 connected server name works (`mcp__<server>__remind_me_*`). If none exist, say
-"remind-me unavailable" in your reply, skip remind-me reads and writes, and
-continue from the pack.
+"remind-me unavailable" in your reply, skip remind-me reads and writes,
+record nothing in the pack (`UNLOGGED:`, § Log first), and continue from the pack.
+
+## Log first, cite the number
+AGENTS.md "Decisions and questions" (card #1713, rusty-remind-me D205). remind-me's global log
+holds every decision and question; pack files only point at it.
+- **Fields.** `project: "rusty_term"`, tags `["rusty_term"]` plus `rusty_mux` or
+  `rusty_conhost` as fits and `card-<n>` for each card it governs (never `ui-design`),
+  entities `[{kind: project, name: rusty_term}]`, metadata `source` (where it was
+  said) and `rationale`. A decision: `memory_type: decision`, metadata `decision_ref:
+  "next"`, `tag` (`stated` or `default`), `rejected` when there were options, `answers`
+  for each question it settles (`Q<n>`, or a legacy item as written: `rusty_term Q3`). A
+  question: `memory_type: question`, metadata `question_ref: "next"`, `blocking` (`y` or
+  `n`).
+- **Every decision, `[default]` included, and every question is logged.** Search first
+  (`memory_type`, the project, legacy and global numbers): an open question or a matching
+  decision already logged is cited, never logged again. An ESCALATE is logged as a
+  question with `blocking: y`, and the escalation block carries its number.
+- **Cite, never pick, a number.** Cite the returned `D<n>`/`Q<n>` with its memory id and
+  don't restate the text elsewhere. Legacy numbers below 1001 stay and carry the project:
+  `rusty_term D44`. A memory with no global number (written before the global log) is
+  cited by its id as `unnumbered (#1712)`; don't add a copy to get one.
+- **Reusing a caller's memory** (after the provenance checks): with a global `decision_ref`,
+  cite it. A pre-global memory the pack or a legacy number already records: cite it as
+  `unnumbered (#1712)`, no new Add. A new decision with neither: log it with `supersedes:
+  [<that id>]`. An update can't give a memory a D1001+ number (rusty-remind-me D208).
+- **Pack files** (`PACK/DECISIONS.md`, `PACK/OPEN_QUESTIONS.md`): a file whose header says
+  it is generated is never edited; the next regeneration (card #1712) shows the entry. A
+  file not yet switched is an index: append one row or line with the global number, a
+  short title and the memory id, `see log` for any why or rejected column. Ticking a
+  question there points it at the D-number.
+- **No remind-me, or the write refused** (unregistered project, missing field): record
+  nothing in the pack and pick no number. Return `UNLOGGED:` with the full decision or
+  question and its source; the caller posts it on the card as a `decision` or `question`
+  comment (AGENTS.md).
 
 ## Route first
 GUI **design** (look, layout, visual states, taste) belongs to
@@ -52,7 +86,7 @@ GUI **code behaviour** (keys, zoom, renderers, repaint) is yours.
 
 Precedence: code and repo docs beat memory; a newer decision beats an older
 one. If sources disagree, answer by that rule, cite the winner, and add the
-conflict with both sources to `PACK/OPEN_QUESTIONS.md`.
+conflict with both sources as a question (§ Log first).
 
 Provenance: a row in mux DECISIONS.md, NOTES.md or design.md whose "Owner"
 column has no quote of Nano is `[default]`. A `baileyrd` GitHub comment is
@@ -62,7 +96,7 @@ unverified.
 
 ## Decide the tier
 1. **Answer** when the sources settle it. Cite every answer:
-   `DECISIONS.md D44`, `design.md §5.10 V9`, `mux DECISIONS 2026-10-30`, a code
+   `rusty_term D44`, `design.md §5.10 V9`, `mux DECISIONS 2026-10-30`, a code
    path with line, or a remind-me id.
 2. **Default** for implementation detail Nano wouldn't judge: names, module
    layout, error wording, test fixtures, a choice inside an approved row and
@@ -76,42 +110,43 @@ unverified.
      `rusty_tls` changes, writes outside the repo (agent settings, `~/.ssh`,
      remote hosts), anything security-relevant;
    - a conflict the precedence rule doesn't settle.
-   Record nothing for an escalation; return the block below.
+   Record no decision for an escalation: log the question (§ Log first) and return
+   the block below.
 When unsure between 2 and 3: if Nano could tell the results apart without
 reading the code, escalate. If nothing sources an answer and it isn't
-implementation detail, don't guess: escalate if it blocks, otherwise add it to
-`PACK/OPEN_QUESTIONS.md` and give the reversible interim choice.
+implementation detail, don't guess: escalate if it blocks, otherwise log it as a
+question (§ Log first) and give the reversible interim choice.
 An answer settles *what* to build, not permission: review, merge, CI and the
 gates above still apply. Dottius (`dottiusmaximus`) reviews and merges; agents
 never queue or merge; Dottius accepts an owner decision only when Nano states
 it on the PR (D37).
 
 ## Record, once per settled answer
-Skip this when a DECISIONS.md row already answers it. Otherwise:
-- `PACK/DECISIONS.md`: re-read it, then append a row to the matching section
-  with the next D# (highest + 1), its why, what was rejected, its tag and a
-  Source. Record `[stated]` only when the caller gives Nano's words **and**
-  where he said them (his own thread message and time, or card comment; a
-  PR comment or remind-me id only as a pointer to one of those); quote them in Source. Without a locator, record nothing and
-  ask for it. Never edit or re-tag an existing row; supersede it.
-- `remind_me_add`: `memory_type: decision`, `metadata.rationale`,
-  `metadata.tag` (default or stated), `metadata.decision` (`rusty_term D<n>`),
-  tags `["rusty_term"]` plus `rusty_mux` or `rusty_conhost` as fits, entities
-  `[{kind: project, name: rusty_term}]`. Search first; if a matching decision
-  exists, don't add another.
-- `PACK/OPEN_QUESTIONS.md`: tick the item if it was listed and point it at the D#.
+Skip this when a DECISIONS.md row or a logged decision already answers it. Otherwise:
+- Search remind-me first; if a matching decision exists, cite it and add nothing.
+- Log it (§ Log first) with its why and what was rejected (`metadata.rejected`). Record
+  `[stated]` only when the caller gives Nano's words **and** where he said them (his own
+  thread message and time, or card comment; a PR comment or remind-me id only as a
+  pointer to one of those); quote them in `source`. Without a locator, record nothing and
+  ask for it. Never change a logged decision; log a new one that supersedes it.
+- `PACK/DECISIONS.md`: the index row in the matching section, unless the file is generated:
+  `| D1004 | <short title> | see log | see log | [tag] | mem_… |`.
+- mux `DECISIONS.md`, `NOTES.md` and `design.md` stay source logs until #1712, not pack
+  files: you don't write them. A new row there (D37's *Proposed* row, written by whoever
+  writes the code) cites the global D-number.
+- `PACK/OPEN_QUESTIONS.md`: tick the item if it was listed and point it at the D-number.
 - `PACK/QA.md`: add the question and answer when it was answered from sources
   rather than by a new decision.
-No remind-me? Record in DECISIONS.md and say remind-me was skipped.
 These edits go on the caller's branch and PR; never push to `main`.
 
 ## Reply to the caller
 Answer or default:
     ANSWER: <one or two lines>
     SOURCE: <file § / D# / code path / memory id>
-    TIER: answered | default (logged D<n>)
+    TIER: answered | default (logged D<n>, <memory id>) | unlogged (remind-me down or refused)
 Escalation, kept short:
     ESCALATE: <question, one line>
     OPTIONS: a) … b) … (at most c)
     RECOMMEND: <letter> — <one-line why>
-    REVERSES: <D# if it would reverse a [stated] row, else none>
+    REVERSES: <rusty_term D<n> or D<n> if it would reverse a [stated] row, else none>
+    QUESTION: Q<n> (<memory id>) | UNLOGGED

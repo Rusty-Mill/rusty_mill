@@ -318,56 +318,62 @@ pub(crate) fn legacy_record(
 mod tests {
     use super::*;
     use crate::Store;
-    use rusty_multimodal_db_engine::generic::query::GetById;
+    use rusty_multimodal_db_engine::generic::query::TryGetById;
     use rusty_multimodal_db_engine::generic::GenericMmapStore;
     use rusty_multimodal_db_engine::test_support::fresh_temp_dir;
 
     #[test]
-    fn a_v1_record_loads_unleased_and_the_next_save_writes_v2() {
-        let dir = fresh_temp_dir("orch_store_legacy").expect("temp dir");
+    fn a_v1_record_is_refused_until_migrated_then_loads_unleased() {
+        let root = fresh_temp_dir("orch_store_legacy").expect("temp dir");
+        let (dir, seg) = (root.join("map"), root.join("seg"));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(crate::LOCK_FILE), b"").expect("lock file");
         let goal = GoalId::from_raw(1);
-        let legacy = LegacyAssignmentRecord {
-            id: key(goal),
-            revision: 3,
-            assignments: vec![LegacyAssignmentRow {
-                id: "root".into(),
-                generation: 2,
-                identity: "orch".into(),
-                target: "rusty_orch run".into(),
-                parent: None,
-                projects: vec![],
-                delegation_budget: 0,
-                call_budget: 4,
-                active: true,
-            }],
-            links: vec![],
-        };
         let path = dir.join("assignments.mmap");
-        drop(GenericMmapStore::<_, ById, Revision>::create(vec![legacy], &path).expect("v1"));
+        drop(
+            GenericMmapStore::<_, ById, Revision>::create(vec![legacy_record(goal, 3, 2)], &path)
+                .expect("v1"),
+        );
         let before = std::fs::read(&path).expect("v1 bytes");
+        assert!(matches!(
+            Store::open(&dir),
+            Err(crate::StoreError::NeedsMigration(_))
+        ));
+        assert_eq!(
+            std::fs::read(&path).expect("v1 bytes"),
+            before,
+            "refused untouched"
+        );
 
-        let mut store = Store::open(&dir).expect("open");
+        crate::migrate::to_segments(&dir, &seg).expect("migrate folds v1");
+        let mut store = Store::open(&seg).expect("open");
         let mut factory = store.load_factory(goal).expect("v1 loads");
-        let root = factory.assignment("root").expect("root");
-        assert_eq!((root.generation, &root.grant.lease), (2, &None));
+        let root_assignment = factory.assignment("root").expect("root");
+        assert_eq!(
+            (root_assignment.generation, &root_assignment.grant.lease),
+            (2, &None)
+        );
         let lease = Lease {
             read: vec!["/src".into()],
             write: vec![],
             expires: Some(9),
         };
-        let mut grant = root.grant.clone();
+        let mut grant = root_assignment.grant.clone();
         grant.lease = Some(lease.clone());
-        let identity = root.identity.clone();
+        let identity = root_assignment.identity.clone();
         assert_eq!(factory.take_over("root", identity, grant), Ok(3));
         store.save_factory(goal, &factory).expect("save v2");
         assert_eq!(
-            store.assignments.get(key(goal)).map(|r| r.revision),
+            store
+                .assignments
+                .try_get(key(goal))
+                .expect("read")
+                .map(|r| r.revision),
             Some(4)
         );
         drop(store);
 
-        assert_eq!(std::fs::read(&path).expect("v1 bytes"), before);
-        let loaded = Store::open(&dir).expect("reopen").load_factory(goal);
+        let loaded = Store::open(&seg).expect("reopen").load_factory(goal);
         let loaded = loaded.expect("v2 loads");
         assert_eq!(loaded, factory);
         assert_eq!(
@@ -376,6 +382,5 @@ mod tests {
                 .and_then(|a| a.grant.lease.clone()),
             Some(lease)
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 }

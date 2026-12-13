@@ -85,7 +85,7 @@ needed).
 |---|---|---|
 | **Content ETag** | Hash of the bytes. Equal bytes, equal token. Cannot tell A -> B -> A from "no change". | `FileStore` (proposed, explicit) |
 | **Non-reusing revision** | An identity never reused for a path *within a process lifetime*. A token from the first A is stale after B. | `MemStore`: an in-process per-path counter |
-| **Restart-durable revision** | Non-reusing and survives restart and crash. | None yet; the planned SQLite adapter, which can commit data and revision in one transaction |
+| **Restart-durable revision** | Non-reusing and survives restart and crash. | `rusty_vmd_sqlite` (commits data and revision in one transaction) |
 
 `MemStore`'s counter restarts at its initial value with the process, so it is
 **not durable**: a token from before a restart can collide with a new

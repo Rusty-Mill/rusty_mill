@@ -1,0 +1,831 @@
+{
+  "labels": [
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "100101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "24bc936c93950fc3700652951ccdf5b1f7e93ec062be7423bc1321b2e37b7c53",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "14192c8f8ea2379f89f72e7a235309077616444cb68e144e493c84e62ecdfe76"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "47c6690e897b6b9c9769a297ef627bff0bb45b359bd7b540b3c9419591caed9f",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "beb7b582c26a3e3ca793673ddca0651cc1194540442a210f73bf231c2a4a8ddd"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "67d2a91d978a7f4137c9b0feb255568cad3cfb596371f0e85c805fc9f65aba44",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "b8b2b722ecf77c9fe7201f0bf45e86a2f735d44cc24663e7294b07564f0a846d"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "db32567e26fa4486a81db68f001497a0df4027f64d50ccaa53f614cb677d921a",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "a4277a3695441735f5d22bba88c021ae2a2e0477ca922154ca72a8453a29c681"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "500101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "db7d7faca56bdf67ec90e238b6ca17ef8c7ee16ba636d96e48b773fd3c672b7a",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "71832fcce2c8bb1ab4c76c0b106e0e2eff835806ccc05470cface4a1f6332919"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "600101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "213fe5e6a78f1efe888dc266df7565bd13c3c222716ed79b22fe3ec626c03197",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "ce1b593e85f8830b3189aa5b4cf5284e043f1d97279fb534774f525cd3ad8de2"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "9aca3eef97e784208d29927b346b99c06928c56bc6d96160814309eeea90f027",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "7e0372107d787663d116cb8a224e1e85e662e9cb3a8f166e94326c8ee1e92314"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "d2100cf2056dac18b01f249e6937f19490fac6e16c4e78dbdb76421c33dd8d7a",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "efbaa3fa16e63f2149ec53121c41200e33a7f703b78025eb93c470661dd1ea58"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "1d3892e8412738145637c8e135f3f52755ca61578fede57bb5a5cd05664b392a",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "d809650871c189d5c3ad356f1a1f7ef68bffbdcd9d01f87a5a8f80cea74c7126"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1000101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "818b243977849ad7d4eddaf77bc3730be541ed8a715c5579dd913da670c90272",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "a98abb50be74d0e323ccf6a49244794ee82d0993c91d9ba1bcd797725116e780"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1100101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "376a5516dec560d69e24538ddd54485268a6146111892a1b7017eef4d993fd3d",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "2e1aed72c747dbd04773e239a77cf7253dfd8bb0aaa383099c8a9f337ea925fe"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "12fd5be4b4d8793e0c678241ec3bb96db5483c6a95a2d7456c9c201978dfa72d",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic pre-enqueue gates",
+      "snapshot_hash": "2d6ab8ab45782fccf8276c7f6507c9c62ea149ca05dcf6acc2329e12831d41d4"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1300102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "75b5aba08bfe10965455cc69417ee4d31953d8494e4bbc91a568ece734ecdc4b",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic protected group gates",
+      "snapshot_hash": "d43156cb392fc748455e7dec0111dd62268cde78f166afb7e4a5a010b770a3e6"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1400102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "546373cb709a5216a586b23735a807e0fba6f02db02e0cc64b779d457a2322c4",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "complete synthetic protected group gates",
+      "snapshot_hash": "caf8c155f12dca59c026556b35c631a11f244de25dbc9cc8e7331b2dd382290e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1500101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1500102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "942f5a515f1c9f66eb3ff713ca93eb37e02bf3a9e51aeb9f0fcc2330eee6f068",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "explicit newer-base authorization",
+      "snapshot_hash": "74f29ada3066df3c7cb28b3bb947d1f0823f94ce72b2a8ae566f46049a389d2e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1600101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "1600102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": true,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "2ff768447829f42fc78521235ebe3ffb62a64051dae577f7f771d571d8325af9",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "explicit newer-base authorization",
+      "snapshot_hash": "079dd4e09136d115f4959a84030aef9095ba17eb6cd3a8904262873951f35e8a"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "73b57e04522078b247b12e3bb60dbc72e6fb9a245869557cda6d0db1ad30994e",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "review_revoked",
+      "snapshot_hash": "7520ec1d7661654272afcb3468473ee13dd9c581703ba5e9e46e47a12b82802f"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "b54fa770fa35c05b6dbcaf9403ba24449d0c15d1238f5e1540c42dafa07df804",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "authorization_revoked",
+      "snapshot_hash": "ccdb39b287dcbfe15e4cac168c9031e9283e51ce2e74bcf5e61d1098876fb2ba"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "1900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "afc12766d7568a08e080d0d53bb7e17572231f3651998f71d647601addb2cbf8",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "stale_review_head",
+      "snapshot_hash": "48d69b0dac03658187a138534d8d46ea5cd7204187765381a89c8063c92ff810"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2000101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "2afc9dd22f8662596c2927f0486a2d7a755fa3c4778cbf3743a8be2ddc88b63d",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "expired_authorization",
+      "snapshot_hash": "cc49ed0b6620253346dde23282054deb8efe9b220d306d697b80d86f499c026e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "7545d65fbe90abdc37808431ea874d174b28eae01549e82b196cf5521afb5447",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_repo",
+      "snapshot_hash": "4cdaf7205ecb204963dbdb8b72df91728b07079cdb4e700634dca0c57cc01e56"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "68dd6d9909f7935ab15ccafe959efad25f2c882e85d5e9ed0a11752eb3d42c29",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_workflow",
+      "snapshot_hash": "732b6b7c898bcd96d00969140e8942f999c3291d3371b92de88a19226d2d27c5"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "463d9eaa5fd0b39a337fe51cafd227a8d24fd1c05b6118a3dccdea664f0750ab",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_check",
+      "snapshot_hash": "3abf02e4966ddf13be3e91627301bb073c6fd48ad17ce68d293b47b895ff7073"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "14b97ee5bbb0eeb7a8f82fb77784d76f2b2d41c3278b04d758f46872840ed0d1",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_event",
+      "snapshot_hash": "586b031dbaf09c335a02018bc31a0a7efafc91cf9c3f406553b777ea6f9cfca1"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "7f661d4592d5cc68d4cafb5a9ed216e171b519341a19deaf1f8e64eb2028a80b",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_head",
+      "snapshot_hash": "5d8e067e1a97e2db423b7fab4b7fb61727311161ce42730ca13f311dc925055c"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "d6f99bc86a416d76f95fab4d87093cbe4cb9814e1b3891af0f0895496b11d5cb",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "wrong_ci_base",
+      "snapshot_hash": "18c6ad406e8b12d54d4709b416e0a876095c2f0d0c4bd5851f151ff811af4ac8"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2700101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "6de9fc8d12c7292046d22e0f5737c7b980ed1692304c5b0dcf85607bc511f71c",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "unknown_holds",
+      "snapshot_hash": "327c950f5dfe61a35ec00ea9d97cc6d9bff69e6cc1a1806ed0947908bd1fa75a"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2800101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "85e50f5c8c8546469a291858b1c99e2941f89b41a065311bb42be8aeed1a0bec",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "owner_hold",
+      "snapshot_hash": "44028a9e3845f0490d2efa83ec2b3fc37dce38e7291f78fb8077109cfc7dab55"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "2900101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "cbdbca10aa0f19210dee15fb86eceb74900ec0c976273eced5cebf2fa02091df",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "changed_dependency",
+      "snapshot_hash": "5628383084da15902e82cd8ead83f2289b99479ada940b8724947cacb550153e"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "946e72547ac751f3c7b6ad5889c72d3b1cafa08547132659342c9525833ae5cf",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_ci",
+      "snapshot_hash": "abb55fc0382e1c9a1f0f9018b66ca829af5c4e0a7f05c152092450587e1859ee"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {}
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "8fe5ef0089bbdbd5c849c9c8d9db87f4b6f143e3ce76da7ea197d2f2c2be8eb9",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "unknown_head",
+      "snapshot_hash": "45f6eddeabef68bd529b6e8d5e3f5386413d45bc2dbe498dd9aea1ad49e71598"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3200101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "6dc5de7e527241ac148920617c72423e40e96cda9f2df5c2c97eed99c358ee5f",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "conflicted",
+      "snapshot_hash": "e0e4f1e5f8e75d66c4f557cfe5c376fc8ee8850fcd64dfac864e2af5ebcfc478"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3300101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "3300102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "8dabd47d6b1a098a39ee5553a28b24194c68bd51c51da06c7040b445ea4d5d19",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_original_intent",
+      "snapshot_hash": "93363386b08bb0ce378ab8726a5eda6d53149e65272c5ac0f9c30d6b08b69d4d"
+    },
+    {
+      "at": 200,
+      "captured_at": 200,
+      "core_version": 4,
+      "evidence_context": {
+        "integrity_holds": [],
+        "run_bindings": {
+          "3400101": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "pull_request",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github-actions"
+          ],
+          "3400102": [
+            "Rusty-Mill/rusty_mill",
+            ".github/workflows/ci.yml",
+            "merge_group",
+            "cccccccccccccccccccccccccccccccccccccccc",
+            "dddddddddddddddddddddddddddddddddddddddd",
+            "github-actions"
+          ]
+        }
+      },
+      "expected_would_admit": false,
+      "labeler": "synthetic-fixture-author",
+      "observation_hash": "a6f973265909e0f95fa8da67d6804fb6fe4cafbf3ac24d41c6742e821bbfdfb0",
+      "outcome_seen": false,
+      "policy_hash": "3b5adc1640052516443440088aa7b3c8f52232b05232c6c81ce192576dd0e5df",
+      "rationale": "missing_base_advance",
+      "snapshot_hash": "f7e3b7523520f76a726df17102904ecd2cc15ce830014cf6d6bde2ff1546f454"
+    }
+  ],
+  "version": 3
+}

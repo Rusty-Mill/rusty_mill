@@ -155,12 +155,12 @@ fn a_snapshot_round_trips_through_a_reopen() {
         let mut store = Store::open(&dir).expect("open");
         assert_eq!(store.load(state.goal()).expect("load"), None);
         store.save(&state).expect("save");
-        assert_eq!(store.revision(state.goal()), 1);
+        assert_eq!(store.revision(state.goal()).expect("revision"), 1);
     }
     let store = Store::open(&dir).expect("reopen");
     let loaded = store.load(state.goal()).expect("load").expect("saved");
     assert_eq!(loaded, state);
-    assert_eq!(store.revision(state.goal()), 1);
+    assert_eq!(store.revision(state.goal()).expect("revision"), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -174,7 +174,7 @@ fn saving_again_replaces_the_snapshot_and_bumps_the_revision() {
     state.plan.start(t6, CODEX).expect("start");
     state.ledger = Ledger::from_counts(6, [(t6, 1)]);
     store.save(&state).expect("second save");
-    assert_eq!(store.revision(state.goal()), 2);
+    assert_eq!(store.revision(state.goal()).expect("revision"), 2);
     drop(store);
     let store = Store::open(&dir).expect("reopen");
     let loaded = store.load(state.goal()).expect("load").expect("saved");
@@ -214,7 +214,7 @@ fn failed_replace_can_recover_new_aggregate_with_previous_revision() {
         "the whole aggregate payload is recovered"
     );
     assert_eq!(
-        store.revision(before.goal()),
+        store.revision(before.goal()).expect("revision"),
         1,
         "the replacement log does not advance the existing scannable slot"
     );
@@ -235,7 +235,7 @@ fn failed_initial_insert_can_recover_with_a_synthesized_first_revision() {
     let recovered = store.load(state.goal()).expect("load").expect("record");
     assert_eq!(recovered, state, "the durable insert log is recovered");
     assert_eq!(
-        store.revision(state.goal()),
+        store.revision(state.goal()).expect("revision"),
         1,
         "recovery synthesizes the initial scannable slot despite the save error"
     );
@@ -347,7 +347,7 @@ fn a_plan_and_board_for_different_goals_are_refused() {
         }
         other => panic!("expected GoalMismatch, got {other:?}"),
     }
-    assert_eq!(store.revision(GoalId::from_raw(1)), 0);
+    assert_eq!(store.revision(GoalId::from_raw(1)).expect("revision"), 0);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -949,16 +949,16 @@ mod lens_records {
         assert_eq!(files(&d), before, "nothing made");
     }
 
-    /// The read leaves every file byte for byte as it was, while still
-    /// recovering the rows only the insert log holds: an insert, and a
-    /// replacement that turned a pending row unsure.
+    /// The read returns an insert and a replacement that turned a pending
+    /// row unsure, and leaves every file but the recovery hints byte for
+    /// byte as it was: it writes no record.
     #[test]
-    fn lens_reviews_read_recovers_the_insert_log_and_writes_nothing() {
+    fn lens_reviews_read_sees_every_saved_row_and_writes_no_record() {
         let d = dir("lens_records_read_log");
         Store::open(&d)
             .expect("make")
             .save_lens_review("b1", &ahead("ops", 7))
-            .expect("folded");
+            .expect("first");
         {
             let mut s = Store::open(&d).expect("open");
             s.save_lens_review("b1", &review("sec", 7, false, &[11]))
@@ -966,13 +966,6 @@ mod lens_records {
             s.save_lens_review("b1", &ahead("ops", 7)).expect("replace");
         }
         let before = files(&d);
-        assert!(
-            before
-                .keys()
-                .any(|f| f.starts_with("lens-records") && f.ends_with("inserts")),
-            "the fixture has a pending insert log: {:?}",
-            before.keys()
-        );
         let unsure = Review {
             unsure: true,
             pending: true,
@@ -988,10 +981,16 @@ mod lens_records {
         assert_eq!(s.lens_reviews("b1").expect("load"), [unsure, clean]);
     }
 
-    /// Every file in `d` by name, with its bytes.
+    /// Every file in `d` by name, with its bytes, except the segment
+    /// stores' recovery hints: closing a table may write one, which is
+    /// housekeeping, not a record (plan §3.3).
     pub(super) fn files(d: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         std::fs::read_dir(d)
             .expect("ls")
+            .filter(|e| {
+                let name = e.as_ref().expect("entry").file_name();
+                !name.to_string_lossy().contains(".hint-")
+            })
             .map(|e| {
                 let e = e.expect("entry");
                 let bytes = std::fs::read(e.path()).expect("read");
