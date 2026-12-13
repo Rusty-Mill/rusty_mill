@@ -9257,6 +9257,7 @@ dependencies = [
  "rusty_log",
  "rusty_mcp_server",
  "rusty_oauth",
+ "rusty_request",
  "rusty_stream",
  "rusty_tokio",
  "serde",

@@ -50,17 +50,17 @@ struct Jwks {
     keys: Vec<Jwk>,
 }
 
-/// Total per-request timeout for the JWKS `reqwest::Client` -- covers
+/// Total per-request timeout for the JWKS `rusty_request::Client` -- covers
 /// connecting, sending, and reading the full response. A JWKS document
 /// is a small, static-ish JSON payload served by whatever OIDC provider
 /// is configured, so this can be far tighter than a provider adapter's
 /// multi-minute completion timeout; it only needs to bound "the JWKS
 /// endpoint hangs forever," not accommodate a legitimately slow response.
 const JWKS_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-/// Separate, tighter timeout for the connect phase specifically -- a
-/// misconfigured or unreachable `jwks_url` should fail fast rather than
-/// waiting out the full request timeout just to establish a connection.
-const JWKS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound on the JWKS response body, matching `rusty_mcp_middleware`'s
+/// JWKS fetch: a real document is a few KiB, and this stops a hostile
+/// endpoint making the verifier buffer without bound.
+const MAX_JWKS_BODY_LEN: u64 = 1024 * 1024;
 
 enum Mode {
     /// No network call ever needed -- the key is fixed at startup.
@@ -88,7 +88,7 @@ pub struct JwtVerifier {
     issuer: Option<String>,
     audience: Option<String>,
     client_claim: Option<String>,
-    http: reqwest::Client,
+    http: rusty_request::Client,
 }
 
 impl JwtVerifier {
@@ -120,11 +120,13 @@ impl JwtVerifier {
             issuer: cfg.issuer.clone(),
             audience: cfg.audience.clone(),
             client_claim: cfg.client_claim.clone(),
-            http: reqwest::Client::builder()
+            // No connection pool: fetches are minutes apart, and a pooled
+            // connection the issuer has since closed would fail the fetch.
+            http: rusty_request::Client::builder()
                 .timeout(JWKS_HTTP_TIMEOUT)
-                .connect_timeout(JWKS_CONNECT_TIMEOUT)
-                .build()
-                .expect("reqwest client should build with a timeout configured"),
+                .no_pool()
+                .max_response_body_len(MAX_JWKS_BODY_LEN)
+                .build(),
         })
     }
 
@@ -228,8 +230,8 @@ impl JwtVerifier {
     }
 
     async fn fetch_jwks(&self, url: &str) -> Option<HashMap<String, DecodingKey>> {
-        let resp = self.http.get(url).send().await.ok()?;
-        let jwks: Jwks = resp.json().await.ok()?;
+        let resp = self.http.get(url).ok()?.send().await.ok()?;
+        let jwks: Jwks = serde_json::from_str(&resp.text().ok()?).ok()?;
         Some(
             jwks.keys
                 .into_iter()
@@ -261,6 +263,23 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// `rusty_request` needs a `rusty_tokio` runtime; `main` installs the
+    /// fallback once at startup, so tests under `#[tokio::test]` do too.
+    fn install_fallback() {
+        rusty_tokio::runtime::install_fallback().expect("fallback runtime");
+    }
+
+    fn jwks_body(kid: &str) -> Value {
+        json!({"keys": [{"kty": "RSA", "kid": kid, "n": "AQAB", "e": "AQAB"}]})
+    }
+
+    fn jwks_config(url: String) -> JwtConfig {
+        JwtConfig {
+            jwks_url: Some(url),
+            ..hs256_config()
+        }
+    }
 
     fn hs256_config() -> JwtConfig {
         JwtConfig {
@@ -469,6 +488,7 @@ mod tests {
 
     #[tokio::test]
     async fn verify_fails_closed_when_the_reachable_jwks_has_no_matching_kid() {
+        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -501,6 +521,7 @@ mod tests {
 
     #[tokio::test]
     async fn jwks_key_negative_caches_an_unknown_kid_instead_of_refetching_every_time() {
+        install_fallback();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/jwks.json"))
@@ -536,6 +557,48 @@ mod tests {
         // second request ever arrives.
         assert!(verifier.verify(&token).await.is_none());
         assert!(verifier.verify(&token).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn jwks_key_fetches_and_picks_up_a_rotated_key() {
+        install_fallback();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(jwks_body("old")))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let cfg = jwks_config(format!("{}/jwks.json", server.uri()));
+        let verifier = JwtVerifier::new(&cfg, None).unwrap();
+
+        assert!(verifier.jwks_key("old").await.is_some());
+
+        // The issuer rotates: a fresh cache lacking `new` forces a refetch.
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(jwks_body("new")))
+            .mount(&server)
+            .await;
+        assert!(verifier.jwks_key("new").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn jwks_key_fails_closed_on_a_non_json_body() {
+        install_fallback();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jwks.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let cfg = jwks_config(format!("{}/jwks.json", server.uri()));
+        assert!(JwtVerifier::new(&cfg, None)
+            .unwrap()
+            .jwks_key("k")
+            .await
+            .is_none());
     }
 
     #[tokio::test]
