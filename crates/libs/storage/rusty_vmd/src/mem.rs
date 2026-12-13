@@ -114,19 +114,20 @@ impl ReportStore for MemStore {
         Ok(())
     }
 
-    fn report(&self, path: &ReportPath) -> Option<Report> {
-        self.reports.get(path).cloned()
+    fn report(&self, path: &ReportPath) -> Result<Option<Report>, Error> {
+        Ok(self.reports.get(path).cloned())
     }
 
-    fn reports(&self) -> Vec<ReportPath> {
-        self.reports.keys().cloned().collect()
+    fn reports(&self) -> Result<Vec<ReportPath>, Error> {
+        Ok(self.reports.keys().cloned().collect())
     }
 
-    fn snapshot(&self, key: &str) -> Option<Snapshot> {
-        self.snaps.get(key).cloned()
+    fn snapshot(&self, key: &str) -> Result<Option<Snapshot>, Error> {
+        Ok(self.snaps.get(key).cloned())
     }
 
-    fn put_snapshot(&mut self, key: &str, snap: Snapshot) {
+    fn put_snapshot(&mut self, key: &str, snap: Snapshot) -> Result<(), Error> {
         self.snaps.insert(key.to_owned(), snap);
+        Ok(())
     }
 }
