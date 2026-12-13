@@ -1524,8 +1524,11 @@ impl Events {
             // covered has had its `Entry::Agent`, if any (D97).
             if let Message::Done { req, .. } = &message
                 && let Some(ids) = relists.remove(req)
+                && self.model.settle_listed(&ids)
+                && !out(Out::Session(self.session()))
             {
-                self.model.settle_listed(&ids);
+                // The strip's tiles drop their agent flag.
+                return Stop::Closed;
             }
             let change = match &message {
                 Message::Event { event, .. } => self.model.apply(event),

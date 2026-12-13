@@ -204,12 +204,13 @@ impl Model {
 
     /// A List sent while `ids` were the blocks is read to the end: those
     /// of them still here are settled. A block made after it was sent is
-    /// not (its own List is yet to come).
-    pub fn settle_listed(&mut self, ids: &[BlockId]) {
-        self.blocks
-            .iter_mut()
-            .filter(|(id, _)| ids.contains(id))
-            .for_each(|(_, b)| b.settled = true);
+    /// not (its own List is yet to come). Whether any block changed.
+    pub fn settle_listed(&mut self, ids: &[BlockId]) -> bool {
+        let mut changed = false;
+        for (_, b) in self.blocks.iter_mut().filter(|(id, _)| ids.contains(id)) {
+            changed |= !std::mem::replace(&mut b.settled, true);
+        }
+        changed
     }
 
     /// The same session from a fresh List's `entries`, after a reconnect
@@ -1543,10 +1544,11 @@ mod tests {
         assert!(m.blocks.get(&live).is_some_and(|b| !b.settled));
         // The answer to a List sent before it was made leaves it unsettled;
         // one sent after settles it.
-        m.settle_listed(&b);
+        assert!(!m.settle_listed(&b), "nothing left to settle");
         assert!(m.blocks.get(&live).is_some_and(|b| !b.settled));
-        m.settle_listed(&m.block_ids());
+        assert!(m.settle_listed(&m.block_ids()), "the live block settled");
         assert!(m.blocks.get(&live).is_some_and(|b| b.settled));
+        assert!(!m.settle_listed(&m.block_ids()), "settled once");
         // A relist settles every block again.
         let again = m.relisted(&list(s, &w, &b, w[0]));
         assert!(again.blocks.values().all(|b| b.settled));
