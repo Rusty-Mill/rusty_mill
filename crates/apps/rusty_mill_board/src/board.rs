@@ -150,7 +150,7 @@ pub struct Board<S> {
     /// Each document's home (#1782).
     homes: Box<dyn HomeStore>,
     /// Current versions of documents; `None` when no source is configured.
-    versions: Option<Arc<dyn crate::refs::Versions>>,
+    versions: Mutex<Option<Arc<dyn crate::refs::Versions>>>,
     /// Agents registered on shared connectors.
     agents: Mutex<crate::agents::Registry>,
     /// Held by every writer of a parent link or of dependencies (`add_card`, `plan`), by the
@@ -262,7 +262,7 @@ impl<S: Store> Board<S> {
             log: None,
             milestones: Box::new(MemMilestones::default()),
             homes: Box::new(MemHomes::default()),
-            versions: None,
+            versions: Mutex::new(None),
             agents: Mutex::default(),
             links: Mutex::new(()),
             merged_open: Mutex::default(),
@@ -493,9 +493,22 @@ impl<S: Store> Board<S> {
 
     /// Look document versions up in `versions`.
     #[must_use]
-    pub fn with_versions(mut self, versions: Arc<dyn crate::refs::Versions>) -> Self {
-        self.versions = Some(versions);
+    pub fn with_versions(self, versions: Arc<dyn crate::refs::Versions>) -> Self {
+        self.set_versions(Some(versions));
         self
+    }
+
+    /// Replace the version source, or remove it with `None`. The GitHub sync does this when its
+    /// settings start, change or clear, so a rotated or removed token is never used again.
+    pub fn set_versions(&self, versions: Option<Arc<dyn crate::refs::Versions>>) {
+        *self.versions.lock().unwrap_or_else(PoisonError::into_inner) = versions;
+    }
+
+    fn versions(&self) -> Option<Arc<dyn crate::refs::Versions>> {
+        self.versions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Name a document's home, or replace what the same project and title had. Needs `Project`.
@@ -539,7 +552,7 @@ impl<S: Store> Board<S> {
             self.homes.homes()?,
             query,
             visible,
-            self.versions.as_deref(),
+            self.versions().as_deref(),
         ))
     }
 
@@ -1743,7 +1756,8 @@ impl<S: Store> Board<S> {
         let by_id: HashMap<Uuid, &Card> = snap.iter().map(|c| (c.id, c)).collect();
         let seen = |id| by_id.get(&id).map(|c| (*c).clone());
         let started = (self.clock)();
-        let mut cov = Coverage::new(&watch, self.log.is_some(), self.versions.is_some());
+        let mut cov = Coverage::new(&watch, self.log.is_some(), self.versions().is_some());
+        let versions = self.versions();
         let mut logs: HashMap<String, serde_json::Value> = HashMap::new();
         let mut all = Vec::new();
         let mut skipped = 0_usize;
@@ -1775,7 +1789,7 @@ impl<S: Store> Board<S> {
             let look = crate::refs::Lookup {
                 card: Some(&seen),
                 logs: &card_logs,
-                versions: self.versions.as_deref(),
+                versions: versions.as_deref(),
             };
             let refs = crate::refs::view(card, &look);
             cov.note(&refs);

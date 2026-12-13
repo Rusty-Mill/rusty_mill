@@ -179,6 +179,14 @@ fn query_value(s: &str) -> String {
     })
 }
 
+/// A repo path for a URL path: each segment encoded, the `/` between them kept.
+fn path_value(path: &str) -> String {
+    path.split('/')
+        .map(query_value)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 #[derive(Deserialize)]
 struct RawCommit {
     sha: String,
@@ -197,6 +205,21 @@ impl Versions for GithubVersions {
             self.0.api,
             query_value(path)
         );
+        // History still holds the commit that deleted or renamed a path, so the path must exist
+        // on the default branch now: no `ref`, the same branch the history is read from.
+        let at = format!(
+            "{}/repos/{owner}/{name}/contents/{}",
+            self.0.api,
+            path_value(path)
+        );
+        match send(&self.0.http, &self.0.token, "GET", &at, None)? {
+            (200, _) => {}
+            (404, _) => return Ok(None),
+            (status, text) => {
+                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
+                return Err(format!("GET {} -> {status}: {snippet}", url_path(&at)));
+            }
+        }
         let (status, text) = send(&self.0.http, &self.0.token, "GET", &url, None)?;
         match status {
             200 => Ok(serde_json::from_str::<Vec<RawCommit>>(&text)
@@ -655,8 +678,11 @@ mod tests {
     #[test]
     fn versions_read_the_last_commit_on_the_path_and_tell_none_from_failed() {
         let (base, server) = serve(&[
+            (200, r#"{"type":"file"}"#),
             (200, r#"[{"sha":"c0ffee"}]"#),
+            (200, r#"{"type":"file"}"#),
             (200, "[]"),
+            // Deleted or renamed: its history still has a commit, but no document is there now.
             (404, r#"{"message":"Not Found"}"#),
             (403, r#"{"message":"API rate limit exceeded"}"#),
         ]);
@@ -664,7 +690,11 @@ mod tests {
         let file = |p: &str| Ref::parse(&format!("file:o/r/{p}")).expect("ref");
         assert_eq!(v.current(&file("docs/a&b.md")), Ok(Some("c0ffee".into())));
         assert_eq!(v.current(&file("new.md")), Ok(None), "no commit touches it");
-        assert_eq!(v.current(&file("gone.md")), Ok(None));
+        assert_eq!(
+            v.current(&file("gone.md")),
+            Ok(None),
+            "deleted: no history call"
+        );
         let e = v.current(&file("x.md")).expect_err("403");
         assert!(e.contains("403") && e.contains("rate limit"), "{e}");
         let doc = Ref::parse("doc:abc").expect("ref");
@@ -678,11 +708,12 @@ mod tests {
             .is_err()
         );
         let seen = server.join().expect("server");
+        assert_eq!(seen[0], "GET /repos/o/r/contents/docs/a%26b.md HTTP/1.1");
         assert_eq!(
-            seen[0],
+            seen[1],
             "GET /repos/o/r/commits?path=docs%2Fa%26b.md&per_page=1 HTTP/1.1"
         );
-        assert_eq!(seen.len(), 4);
+        assert_eq!(seen.len(), 6);
     }
 
     #[test]
