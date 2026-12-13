@@ -1506,6 +1506,9 @@ jobs:
         run: |
           node crates/apps/rusty_mux/crates/web/tests/keys_focus.mjs
           node crates/apps/rusty_mux/crates/web/tests/reconnect.mjs
+      # C15 W5: the page in Chromium against a real `--wss` server beside a native client.
+      - name: Browser against a real server (convergence)
+        run: cargo test -p rusty_mux_server --test web_browser --locked -- --ignored
 
   rusty-config-no-std-check:
     concurrency:
