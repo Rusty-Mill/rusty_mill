@@ -86,6 +86,18 @@ pub(crate) struct Shown {
     pub detail: Option<Vec<String>>,
 }
 
+/// What is known of the board's event log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Log {
+    /// Not looked at yet.
+    #[default]
+    Unchecked,
+    /// Looked at and holding no events.
+    Empty,
+    /// Seen up to this cursor.
+    At(String),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Tab {
     projects: Vec<String>,
@@ -106,8 +118,8 @@ pub(crate) struct Tab {
     /// The cursors the read in progress has followed.
     seen: Vec<String>,
     failed: Option<String>,
-    /// Where the board's event log was last seen; `None` until the first check.
-    cursor: Option<String>,
+    /// Where the board's event log was last seen.
+    log: Log,
     /// The board moved on since the snapshot: read it again until that works.
     stale: bool,
     /// The card open in the detail view, if any.
@@ -273,7 +285,10 @@ impl Tab {
         }
         self.step = Some(Step::Events);
         Some(Read::Events {
-            after: self.cursor.clone(),
+            after: match &self.log {
+                Log::At(c) => Some(c.clone()),
+                Log::Unchecked | Log::Empty => None,
+            },
         })
     }
 
@@ -285,15 +300,23 @@ impl Tab {
             Ok(c) => c,
             Err(e) => return self.fail(e.to_string()),
         };
-        let known = self.cursor.is_some();
-        if c.cursor.is_some() {
-            self.cursor = c.cursor.clone();
-        }
-        self.step = None;
-        self.failed = None;
+        let first_entry = c.cursor.is_some() && self.log == Log::Empty;
+        let log = match (c.cursor.clone(), &self.log) {
+            (Some(n), _) => Log::At(n),
+            (None, Log::At(_)) if !c.resync => self.log.clone(),
+            (None, _) => Log::Empty,
+        };
         // The first check has no log position older than the snapshot, so
         // changes made since that read would go unseen: read once more.
-        self.stale = !known || c.stale();
+        // A tail of an empty log has no position to lose: only an entry counts.
+        self.stale = match self.log {
+            Log::Unchecked => true,
+            Log::Empty => first_entry,
+            Log::At(_) => c.stale(),
+        };
+        self.log = log;
+        self.step = None;
+        self.failed = None;
         if self.stale {
             return self.start();
         }
@@ -926,6 +949,50 @@ mod tests {
         assert_eq!(t.reply(Ok(moved)), Some(Read::Projects), "a new event");
         assert!(t.busy());
         assert_eq!(t.shown().lines.len(), 2, "what was shown stays meanwhile");
+    }
+
+    #[test]
+    fn an_empty_log_is_polled_quietly_until_its_first_event() {
+        let mut t = loaded();
+        t.poll();
+        let empty = r#"{"events":[],"cursor":null,"resync":false}"#;
+        assert_eq!(
+            t.reply(Ok(empty)),
+            Some(Read::Projects),
+            "the baseline read"
+        );
+        reread(&mut t);
+        assert_eq!(t.poll(), Some(Read::Events { after: None }));
+        assert_eq!(t.reply(Ok(empty)), None, "still empty: quiet");
+        t.poll();
+        assert_eq!(t.reply(Ok(empty)), None, "and again");
+        t.poll();
+        let first = r#"{"events":[],"cursor":"1","resync":false}"#;
+        assert_eq!(t.reply(Ok(first)), Some(Read::Projects), "the first event");
+        reread(&mut t);
+        let next = Read::Events {
+            after: Some("1".into()),
+        };
+        assert_eq!(t.poll(), Some(next));
+    }
+
+    #[test]
+    fn a_gone_cursor_on_an_empty_log_rereads_once() {
+        let mut t = loaded();
+        t.poll();
+        t.reply(Ok(r#"{"events":[],"cursor":"7","resync":false}"#));
+        reread(&mut t);
+        t.poll();
+        let gone = r#"{"events":[],"cursor":null,"resync":true}"#;
+        assert_eq!(t.reply(Ok(gone)), Some(Read::Projects), "one resync");
+        reread(&mut t);
+        assert_eq!(t.poll(), Some(Read::Events { after: None }), "now it tails");
+        let quiet = r#"{"events":[],"cursor":null,"resync":false}"#;
+        assert_eq!(
+            t.reply(Ok(quiet)),
+            None,
+            "a quiet empty reply rereads nothing"
+        );
     }
 
     #[test]
