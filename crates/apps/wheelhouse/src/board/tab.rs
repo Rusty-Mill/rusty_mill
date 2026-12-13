@@ -185,15 +185,25 @@ impl Tab {
     /// again, a new project closes it; the rest do nothing.
     fn key_in_detail(&mut self, key: Key) -> Option<Read> {
         match key {
-            Key::Left | Key::Enter => self.open = None,
+            Key::Left | Key::Enter => self.close_detail(),
             Key::Refresh => return self.start(),
             Key::Cycle => {
-                self.open = None;
+                self.close_detail();
                 return self.cycle();
             }
             Key::Up | Key::Down | Key::Right => {}
         }
         None
+    }
+
+    /// Go back to the list. A reread of the card still out is dropped, so its
+    /// reply cannot open the card again.
+    fn close_detail(&mut self) {
+        self.open = None;
+        if matches!(self.step, Some(Step::Detail)) {
+            self.step = None;
+            self.asking = None;
+        }
     }
 
     /// Read the picked card's detail. `None` with no card or a read out.
@@ -1101,6 +1111,27 @@ mod tests {
             Some(Read::Projects),
             "and the next poll tries all again"
         );
+    }
+
+    #[test]
+    fn going_back_drops_a_reread_of_the_card_still_out() {
+        let mut t = loaded();
+        t.key(Key::Enter);
+        t.reply(Ok(CARD));
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        t.reply(Ok(NEEDS_A));
+        t.reply(Ok(NEEDS_B));
+        assert!(matches!(t.reply(Ok(STONES)), Some(Read::Card { .. })));
+        t.key(Key::Left);
+        assert!(!t.busy(), "the reread is dropped");
+        assert_eq!(t.reply(Ok(CARD)), None, "its late reply changes nothing");
+        assert_eq!(t.shown().detail, None, "still on the list");
+        t.key(Key::Down);
+        assert!(t.key(Key::Cycle).is_some(), "and nothing blocks the list");
     }
 
     #[test]
