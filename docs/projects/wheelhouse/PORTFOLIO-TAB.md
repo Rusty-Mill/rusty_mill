@@ -197,7 +197,7 @@ a recommendation stays in PI or the board. The paused city view is out of scope.
 | 2 | CLI adapter: fixed argv, timeout, size cap; parse failures surface as `Failed`. Fixture outputs copied from PI's `contracts/v2/examples`. | After 1 |
 | 3 | Draw pass and tab registration through the #1705 seam; `[portfolio]` config. Merged: #2312 (host), #2314 (multi-tab hosting), #2316 (registration). Pixel-drawn (Nano, 2026-12-07). | After #1705 merges |
 | 3b | Refresh key: `TabKey::Refresh` on plain R (D1089, D1059). PR #2344. | After 3 |
-| 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail. Merged: #2319 (findings grouped by kind), #2325 (`TabKey::Enter`), #2322 (select, Enter opens detail). No dormancy chip for now: `badge()` stays `None` (Q1007, open, non-blocking; the expert recommends none, since a chip means "what waits" and dormancy is observed inactivity, not abandonment). | After 3 |
+| 4 | Activity and dormancy list (needs `sync_config` and `derived`), per-project detail. Merged: #2319 (findings grouped by kind), #2325 (`TabKey::Enter`), #2322 (select, Enter opens detail). No dormancy chip: `badge()` stays `None` (D1091, answers Q1007). | | After 3 |
 | 5 | Further PI views one reader at a time (resume, evidence, what-if, knowledge, proposals). A bundle adapter (B) only if PI approves a standalone JSON contract. | Slice 0 check per reader; PI approves its side |
 
 One card, one PR; docs and code never share a PR.
