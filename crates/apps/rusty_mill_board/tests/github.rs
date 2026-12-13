@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use rusty_mill_board::api::Shared;
 use rusty_mill_board::board::{Board, Roles};
-use rusty_mill_board::github::{GithubConfig, GithubForge};
+use rusty_mill_board::github::{GithubConfig, GithubForge, GithubMerged};
+use rusty_mill_board::mergewatch::MergedPulls;
 use rusty_mill_board::projects::Projects;
 use rusty_mill_board::store::{MemStore, Store};
 use rusty_mill_board::sync::{Forge, SyncError, reconcile};
@@ -317,4 +318,16 @@ fn turning_the_mirror_off_waits_for_a_run_that_is_mirroring() {
     let lines = settled(&log, 3);
     assert_eq!(issue_writes(&lines), 0, "{lines:?}");
     assert_eq!(lines.len(), 3, "{lines:?}");
+}
+
+#[test]
+fn a_page_of_pull_requests_over_a_mebibyte_is_read() {
+    let body = "x".repeat(2 * 1024 * 1024);
+    let page = format!(
+        r#"[{{"html_url":"https://github.com/o/r/pull/1","body":"{body}","merged_at":"2026-10-13T14:48:34Z","updated_at":"2026-10-13T14:48:34Z","author_association":"OWNER","base":{{"ref":"main","repo":{{"default_branch":"main"}}}}}}]"#
+    );
+    let (base, _) = mock(vec![(200, page)]);
+    let pulls = GithubMerged::new(&base, "s3cret").expect("adapter");
+    let got = pulls.recent_merged("o/r").expect("read");
+    assert_eq!(got.prs.len(), 1);
 }
