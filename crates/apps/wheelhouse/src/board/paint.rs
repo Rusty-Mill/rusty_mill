@@ -17,6 +17,8 @@ const SMALL_PX: f32 = 12.0;
 const ROW_H: f32 = 48.0;
 const HEAD_H: f32 = 40.0;
 const COLS_H: f32 = 32.0;
+const PANEL_ROW_H: f32 = 22.0;
+const BAR_W: f32 = 120.0;
 
 /// The view's size in px for a window `view` px wide and high at `s`.
 pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
@@ -25,9 +27,23 @@ pub(super) fn size(view: (f32, f32), s: f32) -> (usize, usize) {
     (w.round() as usize, h.round() as usize)
 }
 
-/// How many card rows fit a view of height `h` px at `s`.
-pub(super) fn visible(h: usize, s: f32) -> usize {
-    (((h as f32) - (HEAD_H + COLS_H + 2.0 * MARGIN) * s) / (ROW_H * s))
+/// The height in px (at scale 1) the Needs Nano and progress panels take above
+/// the columns: a heading and rows each, none when empty.
+pub(super) fn extra(what: &Shown) -> f32 {
+    let panel = |rows: usize| {
+        if rows == 0 {
+            0.0
+        } else {
+            (rows as f32 + 1.0) * PANEL_ROW_H + 6.0
+        }
+    };
+    panel(what.needs.len()) + panel(what.stones.len())
+}
+
+/// How many card rows fit a view of height `h` px at `s`, with `extra`
+/// px (at scale 1) of panels above.
+pub(super) fn visible(h: usize, s: f32, extra: f32) -> usize {
+    (((h as f32) - (HEAD_H + COLS_H + 2.0 * MARGIN + extra) * s) / (ROW_H * s))
         .floor()
         .max(1.0) as usize
 }
@@ -89,13 +105,10 @@ pub(super) fn paint(
         mid + font.centre_drop(spx),
         tone,
     );
-    paint_columns(
-        &mut out,
-        what,
-        (x, inner, (c, s)),
-        font,
-        mid + HEAD_H * s / 2.0,
-    );
+    let mut y = mid + HEAD_H * s / 2.0;
+    y = paint_needs(&mut out, what, (x, y, inner, (c, s)), font);
+    y = paint_stones(&mut out, what, (x, y, inner, (c, s)), font);
+    paint_columns(&mut out, what, (x, inner, (c, s)), font, y);
     paint_cards(&mut out, what, skip, (c, s), font, (w, h));
     out
 }
@@ -149,6 +162,117 @@ fn paint_columns(
     }
 }
 
+/// A panel heading, in the accent so it is found first.
+fn panel_head(
+    out: &mut Pixmap,
+    text: &str,
+    (x, y, (c, s)): (f32, f32, (&Chrome, f32)),
+    font: &mut UiText,
+) {
+    let px = SMALL_PX * s;
+    let base = y + PANEL_ROW_H * s / 2.0 + font.centre_drop(px);
+    out.text(font, text, Weight::Medium, px, x, base, c.accent);
+}
+
+/// Cards waiting on Nano, as the board's tags say: the heading with the
+/// count, then up to [`PANEL_ROWS`] one-line rows.
+fn paint_needs(
+    out: &mut Pixmap,
+    what: &Shown,
+    (x, y, inner, (c, s)): (f32, f32, f32, (&Chrome, f32)),
+    font: &mut UiText,
+) -> f32 {
+    if what.needs.is_empty() {
+        return y;
+    }
+    let head = format!("Needs Nano ({})", what.needs_total);
+    panel_head(out, &head, (x, y, (c, s)), font);
+    let px = SMALL_PX * s;
+    for (i, l) in what.needs.iter().enumerate() {
+        let ry = y + (i as f32 + 1.0) * PANEL_ROW_H * s;
+        let base = ry + PANEL_ROW_H * s / 2.0 + font.centre_drop(px);
+        let text = font.fit(&l.title, Weight::Regular, px, inner - 12.0 * s);
+        out.text(font, &text, Weight::Regular, px, x + 12.0 * s, base, c.text);
+    }
+    if what.needs_total > what.needs.len() {
+        let more = format!("+{} more", what.needs_total - what.needs.len());
+        let width = font.width(&more, Weight::Regular, px);
+        let base = y + PANEL_ROW_H * s / 2.0 + font.centre_drop(px);
+        out.text(
+            font,
+            &more,
+            Weight::Regular,
+            px,
+            x + inner - width,
+            base,
+            c.muted,
+        );
+    }
+    y + ((what.needs.len() as f32 + 1.0) * PANEL_ROW_H + 6.0) * s
+}
+
+/// Each open milestone as `done/total` words and a bar; blocked cards are
+/// said in words too.
+fn paint_stones(
+    out: &mut Pixmap,
+    what: &Shown,
+    (x, y, inner, (c, s)): (f32, f32, f32, (&Chrome, f32)),
+    font: &mut UiText,
+) -> f32 {
+    if what.stones.is_empty() {
+        return y;
+    }
+    panel_head(out, "Progress", (x, y, (c, s)), font);
+    let px = SMALL_PX * s;
+    for (i, m) in what.stones.iter().enumerate() {
+        let ry = y + (i as f32 + 1.0) * PANEL_ROW_H * s;
+        let base = ry + PANEL_ROW_H * s / 2.0 + font.centre_drop(px);
+        let mut tally = format!("{}/{} done", m.done, m.total);
+        if m.blocked > 0 {
+            tally = format!("{tally}, {} blocked", m.blocked);
+        }
+        let tw = font.width(&tally, Weight::Regular, px);
+        let bar_x = x + inner - tw - (BAR_W + 12.0) * s;
+        let room = (bar_x - x - 24.0 * s).max(1.0);
+        let title = font.fit(&m.title, Weight::Regular, px, room);
+        out.text(
+            font,
+            &title,
+            Weight::Regular,
+            px,
+            x + 12.0 * s,
+            base,
+            c.text,
+        );
+        let track = Rect {
+            x: bar_x,
+            y: ry + PANEL_ROW_H * s / 2.0 - 3.0 * s,
+            w: BAR_W * s,
+            h: 6.0 * s,
+        };
+        out.fill(track, 3.0 * s, c.line);
+        let frac = if m.total == 0 {
+            0.0
+        } else {
+            (m.done as f32 / m.total as f32).clamp(0.0, 1.0)
+        };
+        if frac > 0.0 {
+            let w = (track.w * frac).max(1.0);
+            out.fill(Rect { w, ..track }, 3.0 * s, c.accent);
+        }
+        out.text(
+            font,
+            &tally,
+            Weight::Regular,
+            px,
+            x + inner - tw,
+            base,
+            c.muted,
+        );
+    }
+    y + ((what.stones.len() as f32 + 1.0) * PANEL_ROW_H + 6.0) * s
+}
+
 fn paint_cards(
     out: &mut Pixmap,
     what: &Shown,
@@ -158,7 +282,7 @@ fn paint_cards(
     (w, h): (usize, usize),
 ) {
     let (x, inner) = (MARGIN * s, w as f32 - 2.0 * MARGIN * s);
-    let top = (MARGIN + HEAD_H + COLS_H) * s + 8.0 * s;
+    let top = (MARGIN + HEAD_H + COLS_H + extra(what)) * s + 8.0 * s;
     let (npx, spx) = (NAME_PX * s, SMALL_PX * s);
     if what.lines.is_empty() {
         let word = if what.heads.is_empty() {
@@ -176,7 +300,13 @@ fn paint_cards(
             c.muted,
         );
     }
-    for (i, line) in what.lines.iter().skip(skip).take(visible(h, s)).enumerate() {
+    for (i, line) in what
+        .lines
+        .iter()
+        .skip(skip)
+        .take(visible(h, s, extra(what)))
+        .enumerate()
+    {
         let y = top + i as f32 * ROW_H * s;
         if line.picked {
             let bar = Rect {
@@ -219,8 +349,9 @@ mod tests {
     #[test]
     fn size_never_collapses_and_visible_is_at_least_one() {
         assert_eq!(size((0.0, 0.0), 1.0), (1, 1));
-        assert_eq!(visible(1, 1.0), 1);
-        assert!(visible(600, 1.0) > 5);
+        assert_eq!(visible(1, 1.0, 0.0), 1);
+        assert!(visible(600, 1.0, 0.0) > 5);
+        assert!(visible(600, 1.0, 150.0) < visible(600, 1.0, 0.0));
     }
 
     #[test]
