@@ -424,7 +424,7 @@ mod tests {
         t.reply(Ok(PROJECTS));
         t.reply(Ok(layout));
         assert!(t.reply(Ok(PAGE1)).is_some());
-        assert_eq!(t.reply(Err("boom".into())), None);
+        assert_eq!(t.reply(Err("boom")), None);
         let s = t.shown();
         assert!(matches!(s.status, Status::Failed(_)));
         let labels = |s: &Shown| {
