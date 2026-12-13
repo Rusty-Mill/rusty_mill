@@ -121,6 +121,9 @@ fn path_of(s: &str) -> Result<ReportPath, Error> {
 impl ReportStore for SqliteReports {
     fn put_report(&mut self, report: Report) -> Result<(), Error> {
         let path = report.path.as_str();
+        // Refuse what could not be read back (e.g. args at the JSON nesting limit).
+        let def = encode(&report.def);
+        decode(&def).map_err(|_| Error::Io(format!("{path}: definition cannot be stored")))?;
         let tx = (self.conn.as_raw_mut())
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io)?;
@@ -132,8 +135,7 @@ impl ReportStore for SqliteReports {
         }
         let sql = "INSERT INTO report (path, def) VALUES (?1, ?2)
                    ON CONFLICT (path) DO UPDATE SET def = excluded.def";
-        tx.execute(sql, params![path, encode(&report.def)])
-            .map_err(io)?;
+        tx.execute(sql, params![path, def]).map_err(io)?;
         tx.commit().map_err(io)
     }
 
@@ -183,6 +185,7 @@ impl ReportStore for SqliteReports {
 
     fn put_snapshot(&mut self, key: &str, snap: Snapshot) -> Result<(), Error> {
         let rows = Value::Array(snap.rows).to_json_string();
+        Value::parse(&rows).map_err(|_| Error::Io(format!("{key}: rows cannot be stored")))?;
         let sql = "INSERT INTO snapshot (key, at, rows) VALUES (?1, ?2, ?3)
                    ON CONFLICT (key) DO UPDATE SET at = excluded.at, rows = excluded.rows";
         (self.conn.as_raw())

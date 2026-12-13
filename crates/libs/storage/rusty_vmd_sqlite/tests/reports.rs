@@ -222,3 +222,26 @@ fn works_behind_the_vmd_surface_and_across_a_restart() {
     let paths: Vec<_> = v.list().unwrap().into_iter().map(|e| e.path).collect();
     assert_eq!(paths, ["reports/a.md"], "docs were in a separate memory db");
 }
+
+fn nested(depth: usize) -> Value {
+    Value::parse(&format!("{}1{}", "[".repeat(depth), "]".repeat(depth))).unwrap()
+}
+
+#[test]
+fn what_cannot_be_read_back_is_refused_and_the_old_value_kept() {
+    let mut s = SqliteReports::open_in_memory().unwrap();
+    let good = report("reports/a.md");
+    s.put_report(good.clone()).unwrap();
+    let mut deep = good.clone();
+    deep.def.queries.get_mut("cards").unwrap().args = nested(126);
+    assert!(matches!(s.put_report(deep), Err(Error::Io(_))));
+    assert_eq!(s.report(&good.path).unwrap(), Some(good));
+
+    s.put_snapshot("k", snap(1, &["old"])).unwrap();
+    let deep = Snapshot {
+        at: 2,
+        rows: vec![nested(128)],
+    };
+    assert!(matches!(s.put_snapshot("k", deep), Err(Error::Io(_))));
+    assert_eq!(s.snapshot("k").unwrap(), Some(snap(1, &["old"])));
+}
