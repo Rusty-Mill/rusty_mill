@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::api::Shared;
 use crate::github::{GithubConfig, GithubForge};
 use crate::mergewatch::watch;
-use crate::sync::reconcile;
+use crate::sync::{Draft, Forge, Issue, SyncError, reconcile};
 
 /// Shortest interval between runs, in seconds.
 pub const MIN_SECS: u64 = 5;
@@ -29,6 +29,8 @@ pub struct Syncer {
     /// Held while a run is in progress, so a replaced thread's last run and the new thread's
     /// first never overlap.
     run: Arc<Mutex<()>>,
+    /// Held while issues are being mirrored, so turning the mirror off can wait for it.
+    mirroring: Arc<Mutex<()>>,
 }
 
 impl Syncer {
@@ -38,12 +40,15 @@ impl Syncer {
             board,
             running: Mutex::new(None),
             run: Arc::new(Mutex::new(())),
+            mirroring: Arc::new(Mutex::new(())),
         }
     }
 
     /// Start syncing with `config` every `every`, replacing any running sync. With `auto_close`
     /// the merge watch also closes cards a merged PR named (`Closes card #N`); without, it
-    /// only lists them.
+    /// only lists them. With `issue_sync` off the merge watch is all that runs: no issue is
+    /// read, made or changed, and on return no replaced run is still mirroring or will start to.
+    /// A request a replaced run already has in flight is waited for.
     ///
     /// # Errors
     /// If the HTTP client or the thread cannot start (an existing sync keeps running).
@@ -53,6 +58,7 @@ impl Syncer {
         repo: &str,
         every: Duration,
         auto_close: bool,
+        issue_sync: bool,
     ) -> Result<(), String> {
         if auto_close && !self.board.keeps_merge_record() {
             rusty_log::warn!(
@@ -60,12 +66,15 @@ impl Syncer {
             );
         }
         let pulls = config.merged()?;
-        let forge = GithubForge::new(config).map_err(|e| e.to_string())?;
+        let forge = issue_sync
+            .then(|| GithubForge::new(config).map_err(|e| e.to_string()))
+            .transpose()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let (flag, board, run) = (
+        let (flag, board, run, mirroring) = (
             Arc::clone(&stop),
             Arc::clone(&self.board),
             Arc::clone(&self.run),
+            Arc::clone(&self.mirroring),
         );
         std::thread::Builder::new()
             .name("github-sync".into())
@@ -81,15 +90,10 @@ impl Syncer {
                                     rusty_log::warn!(error = %e, "merge watch failed; will retry");
                                 }
                             }
-                            match reconcile(&board, &forge) {
-                                Ok(r)
-                                    if r.is_quiet()
-                                        && r.drift.is_empty()
-                                        && r.missing.is_empty() => {}
-                                Ok(r) => rusty_log::info!(?r, "github sync"),
-                                Err(e) => {
-                                    rusty_log::warn!(error = %e, "github sync failed; will retry")
-                                }
+                            if let Some(forge) = &forge {
+                                let _mirroring =
+                                    mirroring.lock().unwrap_or_else(PoisonError::into_inner);
+                                mirror(&board, forge, &flag);
                             }
                         }
                     }
@@ -103,17 +107,36 @@ impl Syncer {
                 }
             })
             .map_err(|e| format!("cannot start sync thread: {e}"))?;
-        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(old) = running.replace(Running {
-            stop,
-            repo: repo.to_owned(),
-        }) {
+        let old = self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Running {
+                stop,
+                repo: repo.to_owned(),
+            });
+        if let Some(old) = old {
             old.stop.store(true, Ordering::SeqCst);
+        }
+        // Not when the new run mirrors: it would be waited for too.
+        if !issue_sync {
+            self.drain_mirror();
         }
         Ok(())
     }
 
-    /// Stop syncing (a run in progress finishes first).
+    /// Wait until no stopped run is mirroring. One that has not started yet sees its stop flag
+    /// under the same lock and does nothing.
+    fn drain_mirror(&self) {
+        drop(
+            self.mirroring
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
+
+    /// Stop syncing. No issue is mirrored after this returns; a merge watch in progress
+    /// finishes on its own.
     pub fn stop(&self) {
         if let Some(old) = self
             .running
@@ -123,6 +146,7 @@ impl Syncer {
         {
             old.stop.store(true, Ordering::SeqCst);
         }
+        self.drain_mirror();
     }
 
     /// The repository being synced, if a sync is running.
@@ -132,6 +156,51 @@ impl Syncer {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .map(|r| r.repo.clone())
+    }
+}
+
+/// A forge that refuses every new request once its run is stopped, which ends a run in
+/// progress at its next request.
+struct UntilStopped<'a> {
+    forge: &'a GithubForge,
+    stop: &'a AtomicBool,
+}
+
+impl UntilStopped<'_> {
+    fn running(&self) -> Result<&GithubForge, SyncError> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(SyncError::Forge("the sync was stopped".into()));
+        }
+        Ok(self.forge)
+    }
+}
+
+impl Forge for UntilStopped<'_> {
+    fn list_issues(&self) -> Result<Vec<Issue>, SyncError> {
+        self.running()?.list_issues()
+    }
+
+    fn create_issue(&self, draft: &Draft) -> Result<Issue, SyncError> {
+        self.running()?.create_issue(draft)
+    }
+
+    fn update_issue(&self, number: u64, draft: &Draft) -> Result<Issue, SyncError> {
+        self.running()?.update_issue(number, draft)
+    }
+}
+
+/// One run of the issue mirror, unless already stopped.
+fn mirror(board: &Shared, forge: &GithubForge, stop: &AtomicBool) {
+    if stop.load(Ordering::SeqCst) {
+        return;
+    }
+    match reconcile(board, &UntilStopped { forge, stop }) {
+        Ok(r) if r.is_quiet() && r.drift.is_empty() && r.missing.is_empty() => {}
+        Ok(r) => rusty_log::info!(?r, "github sync"),
+        Err(e) if stop.load(Ordering::SeqCst) => {
+            rusty_log::info!(error = %e, "github sync cut short");
+        }
+        Err(e) => rusty_log::warn!(error = %e, "github sync failed; will retry"),
     }
 }
 
