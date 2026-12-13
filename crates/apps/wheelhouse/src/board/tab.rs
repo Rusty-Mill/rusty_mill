@@ -40,6 +40,8 @@ enum Step {
     /// Cards with `NEEDS_TAGS[n]`.
     Needs(usize),
     Milestones,
+    /// The change check.
+    Events,
 }
 
 /// One line of the card list.
@@ -100,6 +102,8 @@ pub(crate) struct Tab {
     /// The cursors the read in progress has followed.
     seen: Vec<String>,
     failed: Option<String>,
+    /// Where the board's event log was last seen; `None` until the first check.
+    cursor: Option<String>,
 }
 
 impl Tab {
@@ -198,7 +202,40 @@ impl Tab {
             Step::Cards => self.got_cards(body),
             Step::Needs(n) => self.got_needs(n, body),
             Step::Milestones => self.got_milestones(body),
+            Step::Events => self.got_events(body),
         }
+    }
+
+    /// Ask what changed since the last check. `None` while a read is out or
+    /// before anything was read. The first check only notes where the log is.
+    pub(crate) fn poll(&mut self) -> Option<Read> {
+        if self.busy() || self.is_empty() {
+            return None;
+        }
+        self.step = Some(Step::Events);
+        Some(Read::Events {
+            after: self.cursor.clone(),
+        })
+    }
+
+    /// New events (or a lost cursor) mean the snapshot is stale: read it all
+    /// again, keeping what is shown until that ends. A failed check keeps
+    /// the data and says why.
+    fn got_events(&mut self, body: &str) -> Option<Read> {
+        let c = match view::changes(body) {
+            Ok(c) => c,
+            Err(e) => return self.fail(e.to_string()),
+        };
+        let known = self.cursor.is_some();
+        if c.cursor.is_some() {
+            self.cursor = c.cursor.clone();
+        }
+        self.step = None;
+        self.failed = None;
+        if known && c.stale() {
+            return self.start();
+        }
+        None
     }
 
     fn fail(&mut self, why: String) -> Option<Read> {
@@ -675,6 +712,55 @@ mod tests {
         let s = t.shown();
         assert_eq!(s.heads.iter().map(|h| h.count).collect::<Vec<_>>(), [1, 0]);
         assert_eq!(s.lines[0].title, "#7  Seven");
+    }
+
+    #[test]
+    fn nothing_is_polled_before_the_first_read_ends_or_while_one_is_out() {
+        let mut t = Tab::default();
+        assert_eq!(t.poll(), None);
+        t.start();
+        assert_eq!(t.poll(), None, "a read is out");
+    }
+
+    #[test]
+    fn a_poll_rereads_only_when_the_log_moved() {
+        let mut t = loaded();
+        assert_eq!(t.poll(), Some(Read::Events { after: None }));
+        let quiet = r#"{"events":[],"cursor":"7","resync":false}"#;
+        assert_eq!(
+            t.reply(Ok(quiet)),
+            None,
+            "the first check only notes the log"
+        );
+        assert_eq!(
+            t.poll(),
+            Some(Read::Events {
+                after: Some("7".into())
+            })
+        );
+        assert_eq!(t.reply(Ok(quiet)), None, "nothing new");
+        t.poll();
+        let moved = r#"{"events":[{"id":8}],"cursor":"8","resync":false}"#;
+        assert_eq!(t.reply(Ok(moved)), Some(Read::Projects), "a new event");
+        assert!(t.busy());
+        assert_eq!(t.shown().lines.len(), 2, "what was shown stays meanwhile");
+    }
+
+    #[test]
+    fn a_lost_cursor_rereads_and_a_failed_poll_keeps_the_data() {
+        let mut t = loaded();
+        t.poll();
+        t.reply(Ok(r#"{"events":[],"cursor":"7","resync":false}"#));
+        t.poll();
+        let lost = r#"{"events":[],"cursor":"9","resync":true}"#;
+        assert_eq!(t.reply(Ok(lost)), Some(Read::Projects));
+        t.cancel();
+        t.poll();
+        assert_eq!(t.reply(Err("down")), None);
+        let s = t.shown();
+        assert!(matches!(s.status, Status::Failed(_)));
+        assert_eq!(s.lines.len(), 2);
+        assert!(t.poll().is_some(), "the next check tries again");
     }
 
     #[test]

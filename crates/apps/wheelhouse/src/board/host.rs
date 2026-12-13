@@ -4,12 +4,16 @@
 //! and the closed [`Read`] enum could not ask it to.
 
 use std::any::Any;
+use std::time::{Duration, Instant};
 
 use super::Read;
 use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
 use crate::lel::{Board, NO_BOARD, Reply};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
+
+/// How often a shown tab asks the board what changed.
+const POLL: Duration = Duration::from_secs(20);
 
 /// What a painting was made for: colours, DPI scale, window size, scroll and content.
 type Look = (Chrome, f32, usize, usize, usize, Shown);
@@ -25,6 +29,8 @@ pub struct BoardHost {
     skip: usize,
     scale: f32,
     painted: Option<(Look, Pixmap)>,
+    /// When the next change check is due; only while the tab is shown.
+    due: Option<Instant>,
 }
 
 impl BoardHost {
@@ -41,6 +47,7 @@ impl BoardHost {
             skip: 0,
             scale: 1.0,
             painted: None,
+            due: None,
         })
     }
 
@@ -80,6 +87,21 @@ impl ExternalTab for BoardHost {
         "mill board"
     }
 
+    /// While shown, check the board's event log every [`POLL`]; hidden, never.
+    fn tick(&mut self, now: Instant, poster: &Poster) -> Option<Instant> {
+        let due = self.due?;
+        if now < due {
+            return Some(due);
+        }
+        let next = now + POLL;
+        self.due = Some(next);
+        if self.out.is_none() {
+            let read = self.tab.poll();
+            self.send(read, poster);
+        }
+        Some(next)
+    }
+
     fn is_open(&self) -> bool {
         self.open
     }
@@ -91,6 +113,7 @@ impl ExternalTab for BoardHost {
         }
         self.open = true;
         self.painted = None;
+        self.due = Some(Instant::now() + POLL);
         let read = self.tab.start();
         self.send(read, poster);
     }
@@ -99,6 +122,7 @@ impl ExternalTab for BoardHost {
     /// is made while it is hidden.
     fn close(&mut self) {
         self.open = false;
+        self.due = None;
         self.out = None;
         self.painted = None;
         self.tab.cancel();
