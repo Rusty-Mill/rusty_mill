@@ -1797,6 +1797,43 @@ impl<S: Store> Board<S> {
         })
     }
 
+    /// Posts one stale note (see [`crate::stale`]) on each open card `keep` selects that is
+    /// idle in work or blocked and not already carrying an unanswered one; returns how many.
+    /// The note is built from the card's own fields only, and the check is repeated inside the
+    /// commit, so two overlapping runs post once. Needs `Triage`, and only on cards `by` may
+    /// work in. It writes nothing else and never moves or closes a card.
+    ///
+    /// # Errors
+    /// A missing `Triage`, or a store failure.
+    pub fn comment_stale(
+        &self,
+        by: &Actor,
+        keep: impl Fn(&Card) -> bool,
+    ) -> Result<usize, BoardError> {
+        if !by.caps.contains(&Capability::Triage) {
+            return Err(BoardError::Forbidden(Capability::Triage));
+        }
+        let flow = self.workflow();
+        let mut posted = 0;
+        for card in self
+            .cards()?
+            .into_iter()
+            .filter(|c| keep(c) && by.may_work_in(&c.project))
+        {
+            let said = std::cell::Cell::new(false);
+            self.apply(card.id, by, EventKind::Commented, |c, now| {
+                said.set(false);
+                let Some(text) = crate::stale::note(c, flow.kind(&c.column), now) else {
+                    return Ok(c.clone());
+                };
+                said.set(true);
+                c.comment_with_state(by, &text, None, now)
+            })?;
+            posted += usize::from(said.get());
+        }
+        Ok(posted)
+    }
+
     /// One card.
     ///
     /// # Errors
