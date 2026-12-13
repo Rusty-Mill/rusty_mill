@@ -192,7 +192,42 @@ struct RawCommit {
     sha: String,
 }
 
+impl GithubVersions {
+    /// The body of a GET: `Some` on 200, `None` on 404, an error on anything else.
+    fn get(&self, url: &str) -> Result<Option<String>, String> {
+        match send(&self.0.http, &self.0.token, "GET", url, None)? {
+            (200, text) => Ok(Some(text)),
+            (404, _) => Ok(None),
+            (status, text) => {
+                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
+                Err(format!("GET {} -> {status}: {snippet}", url_path(url)))
+            }
+        }
+    }
+
+    /// The first commit of a commit list.
+    fn first_sha(&self, url: &str) -> Result<Option<String>, String> {
+        let Some(text) = self.get(url)? else {
+            return Ok(None);
+        };
+        let commits: Vec<RawCommit> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        Ok(commits.into_iter().next().map(|c| c.sha))
+    }
+}
+
+/// Whether a `contents` answer describes one file (a directory is an array; a symlink or
+/// submodule has another `type`).
+fn is_file(text: &str) -> Result<bool, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    Ok(v.get("type").and_then(|t| t.as_str()) == Some("file"))
+}
+
 impl Versions for GithubVersions {
+    /// Three bounded reads, all at one commit of the default branch, so a push between them
+    /// cannot mix two states: that commit (the snapshot), the path's `contents` there (it must
+    /// be a file, since history still holds the commit that deleted or renamed a path), and the
+    /// last commit touching the path as of the snapshot. `Ok(None)` is absence; a failed read
+    /// is an error.
     fn current(&self, r: &Ref) -> Result<Option<String>, String> {
         let Ref::File { repo, path, .. } = r else {
             return Ok(None);
@@ -200,40 +235,24 @@ impl Versions for GithubVersions {
         let Some((owner, name)) = repo.split_once('/').filter(|(o, n)| plain(o) && plain(n)) else {
             return Err(format!("{repo}: not a repository"));
         };
-        let url = format!(
-            "{}/repos/{owner}/{name}/commits?path={}&per_page=1",
-            self.0.api,
-            query_value(path)
-        );
-        // History still holds the commit that deleted or renamed a path, so the path must exist
-        // on the default branch now: no `ref`, the same branch the history is read from.
-        let at = format!(
-            "{}/repos/{owner}/{name}/contents/{}",
-            self.0.api,
+        let base = format!("{}/repos/{owner}/{name}", self.0.api);
+        let Some(snapshot) = self.first_sha(&format!("{base}/commits?per_page=1"))? else {
+            return Ok(None);
+        };
+        let Some(entry) = self.get(&format!(
+            "{base}/contents/{}?ref={snapshot}",
             path_value(path)
-        );
-        match send(&self.0.http, &self.0.token, "GET", &at, None)? {
-            (200, _) => {}
-            (404, _) => return Ok(None),
-            (status, text) => {
-                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
-                return Err(format!("GET {} -> {status}: {snippet}", url_path(&at)));
-            }
+        ))?
+        else {
+            return Ok(None);
+        };
+        if !is_file(&entry)? {
+            return Ok(None);
         }
-        let (status, text) = send(&self.0.http, &self.0.token, "GET", &url, None)?;
-        match status {
-            200 => Ok(serde_json::from_str::<Vec<RawCommit>>(&text)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .next()
-                .map(|c| c.sha)),
-            // Not found, or the token cannot read it: the same as no version.
-            404 => Ok(None),
-            _ => {
-                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
-                Err(format!("GET {} -> {status}: {snippet}", url_path(&url)))
-            }
-        }
+        self.first_sha(&format!(
+            "{base}/commits?sha={snapshot}&path={}&per_page=1",
+            query_value(path)
+        ))
     }
 }
 
@@ -675,45 +694,79 @@ mod tests {
         assert!(!shown.contains("hunter2"));
     }
 
-    #[test]
-    fn versions_read_the_last_commit_on_the_path_and_tell_none_from_failed() {
-        let (base, server) = serve(&[
-            (200, r#"{"type":"file"}"#),
-            (200, r#"[{"sha":"c0ffee"}]"#),
-            (200, r#"{"type":"file"}"#),
-            (200, "[]"),
-            // Deleted or renamed: its history still has a commit, but no document is there now.
-            (404, r#"{"message":"Not Found"}"#),
-            (403, r#"{"message":"API rate limit exceeded"}"#),
-        ]);
+    const HEAD: &str = r#"[{"sha":"5aa9"}]"#;
+    const FILE: &str = r#"{"type":"file","name":"d.md"}"#;
+    const DENIED: &str = r#"{"message":"API rate limit exceeded"}"#;
+
+    /// `current()` of `file:o/r/docs/a&b.md` against canned replies, with the request lines seen.
+    fn lookup(replies: &[(u16, &str)]) -> (Result<Option<String>, String>, Vec<String>) {
+        let (base, server) = serve(replies);
         let v = GithubVersions::new(&base, "hunter2").expect("client");
-        let file = |p: &str| Ref::parse(&format!("file:o/r/{p}")).expect("ref");
-        assert_eq!(v.current(&file("docs/a&b.md")), Ok(Some("c0ffee".into())));
-        assert_eq!(v.current(&file("new.md")), Ok(None), "no commit touches it");
+        let r = Ref::parse("file:o/r/docs/a&b.md").expect("ref");
+        let got = v.current(&r);
+        (got, server.join().expect("server"))
+    }
+
+    #[test]
+    fn all_three_reads_are_bound_to_one_snapshot_of_the_default_branch() {
+        let (got, seen) = lookup(&[(200, HEAD), (200, FILE), (200, r#"[{"sha":"c0ffee"}]"#)]);
+        assert_eq!(got, Ok(Some("c0ffee".into())));
+        // A push after the first read cannot change what the next two see: both name the
+        // commit the first returned, not the moving branch.
         assert_eq!(
-            v.current(&file("gone.md")),
-            Ok(None),
-            "deleted: no history call"
+            seen,
+            [
+                "GET /repos/o/r/commits?per_page=1 HTTP/1.1",
+                "GET /repos/o/r/contents/docs/a%26b.md?ref=5aa9 HTTP/1.1",
+                "GET /repos/o/r/commits?sha=5aa9&path=docs%2Fa%26b.md&per_page=1 HTTP/1.1",
+            ]
         );
-        let e = v.current(&file("x.md")).expect_err("403");
-        assert!(e.contains("403") && e.contains("rate limit"), "{e}");
+    }
+
+    #[test]
+    fn a_removed_renamed_or_non_file_path_has_no_version() {
+        // Deleted or renamed: history holds a commit, but nothing is there at the snapshot.
+        let (got, seen) = lookup(&[(200, HEAD), (404, r#"{"message":"Not Found"}"#)]);
+        assert_eq!((got, seen.len()), (Ok(None), 2), "no history read");
+        // A directory answers with an array, a symlink or submodule with another type.
+        for body in [
+            r#"[{"type":"file"}]"#,
+            r#"{"type":"dir"}"#,
+            r#"{"type":"symlink"}"#,
+        ] {
+            let (got, seen) = lookup(&[(200, HEAD), (200, body)]);
+            assert_eq!((got, seen.len()), (Ok(None), 2), "{body}");
+        }
+        // A file nothing touched at the snapshot, and a repository with no commits.
+        assert_eq!(lookup(&[(200, HEAD), (200, FILE), (200, "[]")]).0, Ok(None));
+        assert_eq!(lookup(&[(200, "[]")]).0, Ok(None));
+    }
+
+    #[test]
+    fn a_failed_read_is_an_error_not_absence() {
+        for (replies, last) in [
+            (vec![(403, DENIED)], 1),
+            (vec![(200, HEAD), (403, DENIED)], 2),
+            (vec![(200, HEAD), (200, FILE), (500, DENIED)], 3),
+            (vec![(200, HEAD), (200, "not json")], 2),
+        ] {
+            let (got, seen) = lookup(&replies);
+            assert!(got.is_err(), "{replies:?}: {got:?}");
+            assert_eq!(seen.len(), last, "stops at the failure: {replies:?}");
+        }
+    }
+
+    #[test]
+    fn only_files_are_looked_up_and_only_in_a_plain_repository() {
+        let v = GithubVersions::new("http://127.0.0.1:9", "hunter2").expect("client");
         let doc = Ref::parse("doc:abc").expect("ref");
         assert_eq!(v.current(&doc), Ok(None), "no source for a Doc: no call");
-        assert!(
-            v.current(&Ref::File {
-                repo: "../x".into(),
-                path: "p".into(),
-                pin: crate::refs::Pin::Latest
-            })
-            .is_err()
-        );
-        let seen = server.join().expect("server");
-        assert_eq!(seen[0], "GET /repos/o/r/contents/docs/a%26b.md HTTP/1.1");
-        assert_eq!(
-            seen[1],
-            "GET /repos/o/r/commits?path=docs%2Fa%26b.md&per_page=1 HTTP/1.1"
-        );
-        assert_eq!(seen.len(), 6);
+        let bad = Ref::File {
+            repo: "../x".into(),
+            path: "p".into(),
+            pin: crate::refs::Pin::Latest,
+        };
+        assert!(v.current(&bad).is_err());
     }
 
     #[test]
