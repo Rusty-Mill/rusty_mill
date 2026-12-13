@@ -3,18 +3,25 @@
 use rusty_vmd::{copy_documents, DocPath, DocStore, Error, MemStore};
 use rusty_vmd_files::FileStore;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// A unique temp directory removed on drop.
 struct Dir(PathBuf);
 impl Dir {
+    /// Creates the directory itself, so drop only removes what this run made.
     fn new() -> Self {
         static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("vmd_transfer_{}_{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        loop {
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("vmd_transfer_{}_{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
     }
 }
 impl Drop for Dir {
@@ -80,7 +87,7 @@ fn a_file_that_is_not_utf8_fails_the_import_with_nothing_written() {
 }
 
 #[test]
-fn export_never_overwrites_an_edited_file() {
+fn export_does_not_overwrite_an_edited_file() {
     let dir = Dir::new();
     fs::write(dir.0.join("b.md"), "edited by hand").unwrap();
     let mut from = MemStore::new();
@@ -96,4 +103,22 @@ fn export_never_overwrites_an_edited_file() {
         fs::read_to_string(dir.0.join("b.md")).unwrap(),
         "edited by hand"
     );
+}
+
+#[test]
+fn names_differing_in_case_follow_the_platform() {
+    let dir = Dir::new();
+    let mut from = MemStore::new();
+    from.write(&p("Memo.md"), "same", None, 1).unwrap();
+    from.write(&p("memo.md"), "same", None, 1).unwrap();
+    let mut files = FileStore::new(&dir.0).unwrap();
+
+    let result = copy_documents(&from, &mut files, 2);
+
+    if cfg!(any(windows, target_os = "macos")) {
+        assert!(matches!(result, Err(Error::PathAlias { .. })), "{result:?}");
+        assert!(files.list("").unwrap().is_empty());
+    } else {
+        assert_eq!(result.unwrap().copied.len(), 2);
+    }
 }

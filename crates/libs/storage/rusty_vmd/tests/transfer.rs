@@ -1,4 +1,6 @@
-use rusty_vmd::{copy_documents, DocPath, DocStore, Error, MemStore};
+use rusty_vmd::{
+    copy_documents, DocPath, DocStore, Document, Error, MemStore, PathAliases, Rev, RevId, Ts,
+};
 
 fn p(s: &str) -> DocPath {
     DocPath::parse(s).unwrap()
@@ -64,4 +66,109 @@ fn a_file_directory_clash_stops_everything_before_any_write() {
 
     assert!(matches!(err, Error::PathConflict { ref path, .. } if path == "x/y.md"));
     assert_eq!(to.list("").unwrap(), [p("x")]);
+}
+
+/// A disposable case-insensitive destination: a lookup finds any spelling.
+/// `declared` is whether its alias rule admits that.
+struct Folding {
+    store: MemStore,
+    declared: bool,
+}
+
+impl Folding {
+    fn new(docs: &[(&str, &str)]) -> Self {
+        Self {
+            store: store(docs),
+            declared: true,
+        }
+    }
+
+    fn resolve(&self, path: &DocPath) -> Result<DocPath, Error> {
+        let same = |e: &DocPath| e.as_str().eq_ignore_ascii_case(path.as_str());
+        let found = self.store.list("")?.into_iter().find(same);
+        Ok(found.unwrap_or_else(|| path.clone()))
+    }
+}
+
+impl PathAliases for Folding {
+    fn alias_key(&self, path: &str) -> String {
+        if self.declared {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_owned()
+        }
+    }
+}
+
+impl DocStore for Folding {
+    fn list(&self, prefix: &str) -> Result<Vec<DocPath>, Error> {
+        self.store.list(prefix)
+    }
+    fn read(&self, path: &DocPath, ts: Option<Ts>) -> Result<Document, Error> {
+        let mut doc = self.store.read(&self.resolve(path)?, ts)?;
+        doc.path = path.clone();
+        Ok(doc)
+    }
+    fn write(
+        &mut self,
+        path: &DocPath,
+        body: &str,
+        base: Option<RevId>,
+        now: Ts,
+    ) -> Result<Rev, Error> {
+        let path = self.resolve(path)?;
+        self.store.write(&path, body, base, now)
+    }
+    fn history(&self, path: &DocPath) -> Result<Vec<Rev>, Error> {
+        self.store.history(&self.resolve(path)?)
+    }
+}
+
+fn assert_alias(from: &MemStore, to: &mut Folding) {
+    let before = to.list("").unwrap();
+    let err = copy_documents(from, to, 2).unwrap_err();
+    assert!(matches!(err, Error::PathAlias { .. }), "{err}");
+    assert_eq!(to.list("").unwrap(), before);
+}
+
+#[test]
+fn aliased_source_names_are_refused_before_any_write() {
+    let from = store(&[("Memo.md", "same"), ("a.md", "a"), ("memo.md", "same")]);
+    assert_alias(&from, &mut Folding::new(&[]));
+}
+
+#[test]
+fn a_same_body_retry_does_not_count_one_entry_twice() {
+    let from = store(&[("Memo.md", "same"), ("memo.md", "same")]);
+    assert_alias(&from, &mut Folding::new(&[("memo.md", "same")]));
+}
+
+#[test]
+fn an_entry_under_another_name_is_not_unchanged() {
+    let from = store(&[("Memo.md", "same")]);
+    assert_alias(&from, &mut Folding::new(&[("memo.md", "same")]));
+
+    let mut silent = Folding::new(&[("memo.md", "same")]);
+    silent.declared = false;
+    assert_alias(&from, &mut silent);
+}
+
+#[test]
+fn aliased_directories_and_file_directory_pairs_are_refused() {
+    let from = store(&[("Notes/a.md", "a"), ("notes/b.md", "b")]);
+    assert_alias(&from, &mut Folding::new(&[]));
+
+    let from = store(&[("X", "file"), ("x/y.md", "y")]);
+    let mut to = Folding::new(&[]);
+    let err = copy_documents(&from, &mut to, 2).unwrap_err();
+    assert!(matches!(err, Error::PathConflict { .. }), "{err}");
+    assert!(to.list("").unwrap().is_empty());
+}
+
+#[test]
+fn a_destination_that_tells_names_apart_keeps_both() {
+    let from = store(&[("Memo.md", "same"), ("memo.md", "same")]);
+    let mut to = MemStore::new();
+    let done = copy_documents(&from, &mut to, 2).unwrap();
+    assert_eq!(done.copied, [p("Memo.md"), p("memo.md")]);
 }

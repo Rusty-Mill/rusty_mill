@@ -15,7 +15,7 @@
 //! [`MemStore`] is the reference adapter and the test double. SQLite and
 //! file-tree adapters are separate.
 //! [`copy_documents`] moves documents between adapters, which with a file tree
-//! is export to and import from plain markdown files.
+//! is export to and import from plain markdown files, offline.
 
 mod error;
 mod mem;
@@ -29,7 +29,7 @@ pub use error::Error;
 pub use mem::MemStore;
 pub use path::{conflicts, DocPath, ReportPath, REPORTS_PREFIX};
 pub use store::{DocStore, Document, ReportStore, Rev, RevId};
-pub use transfer::{copy_documents, Transfer};
+pub use transfer::{copy_documents, PathAliases, Transfer};
 pub use view::{render, Query, Report, Snapshot, Source, ViewDef};
 pub use vmd::{Described, Entry, QueryState, Vmd};
 

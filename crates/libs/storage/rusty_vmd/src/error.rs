@@ -16,6 +16,9 @@ pub enum Error {
     /// The path would be both a file and a directory: it is a proper ancestor or
     /// descendant (by whole segments) of an existing path.
     PathConflict { path: String, with: String },
+    /// A transfer destination would resolve `path` to an entry with another
+    /// name (`with`, when known), such as a different case.
+    PathAlias { path: String, with: Option<String> },
     /// This adapter cannot do that (for example `read_at` on a store with no history).
     Unsupported(&'static str),
     /// A write's base revision is not the current head.
@@ -47,6 +50,10 @@ impl fmt::Display for Error {
                     f,
                     "{path} conflicts with {with}: a path cannot be both file and directory"
                 )
+            }
+            Error::PathAlias { path, with } => {
+                let other = with.as_deref().unwrap_or("an entry under another name");
+                write!(f, "{path}: the destination treats it as {other}")
             }
             Error::Unsupported(what) => write!(f, "unsupported: {what}"),
             Error::Conflict { path, base, head } => {
