@@ -66,7 +66,7 @@ pub(crate) struct Tab {
     /// Cards of a read in progress; replaces `cards` when it ends.
     fresh: Vec<Card>,
     /// Columns of a read in progress; swapped in with `fresh`, never alone.
-    fresh_cols: Vec<Column>,
+    fresh_cols: Option<Vec<Column>>,
     col: usize,
     row: usize,
     step: Option<Step>,
@@ -90,7 +90,7 @@ impl Tab {
     pub(crate) fn cancel(&mut self) {
         self.step = None;
         self.fresh.clear();
-        self.fresh_cols.clear();
+        self.fresh_cols = None;
     }
 
     /// Start reading everything again, keeping what is shown until it ends.
@@ -168,7 +168,7 @@ impl Tab {
     fn fail(&mut self, why: String) -> Option<Read> {
         self.step = None;
         self.fresh.clear();
-        self.fresh_cols.clear();
+        self.fresh_cols = None;
         self.failed = Some(why);
         None
     }
@@ -196,7 +196,7 @@ impl Tab {
 
     fn got_columns(&mut self, body: &str) -> Option<Read> {
         match view::columns(body) {
-            Ok(c) => self.fresh_cols = c,
+            Ok(c) => self.fresh_cols = Some(c),
             Err(e) => return self.fail(e.to_string()),
         }
         self.fresh.clear();
@@ -218,7 +218,10 @@ impl Tab {
             return Some(self.page(Some(next)));
         }
         self.cards = std::mem::take(&mut self.fresh);
-        self.columns = std::mem::take(&mut self.fresh_cols);
+        // A cards-only read (cycling projects) keeps the published layout.
+        if let Some(c) = self.fresh_cols.take() {
+            self.columns = c;
+        }
         self.step = None;
         self.col = self.col.min(self.columns.len().saturating_sub(1));
         self.row = self.row.min(self.in_column().saturating_sub(1));
@@ -444,6 +447,17 @@ mod tests {
         let s = t.shown();
         assert_eq!(labels(&s), [("Later".to_string(), 1)]);
         assert_eq!(s.lines[0].title, "#9  Nine");
+    }
+
+    #[test]
+    fn cycling_projects_keeps_the_published_columns() {
+        let mut t = loaded();
+        t.key(Key::Cycle);
+        let page = r#"{"cards":[{"number":7,"title":"Seven","project":"wheelhouse","column":"ready","tags":[]}]}"#;
+        assert_eq!(t.reply(Ok(page)), None);
+        let s = t.shown();
+        assert_eq!(s.heads.iter().map(|h| h.count).collect::<Vec<_>>(), [1, 0]);
+        assert_eq!(s.lines[0].title, "#7  Seven");
     }
 
     #[test]
