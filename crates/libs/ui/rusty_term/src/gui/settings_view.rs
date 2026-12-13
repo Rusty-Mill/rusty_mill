@@ -1314,7 +1314,12 @@ mod tests {
         let mut font = UiText::embedded().expect("embedded font");
         let mut st = settings();
         st.cat = 2;
-        let p = paint(&st, (&c, 1.0), (&mut font, &mut Solid(6)), (900, 900));
+        let p = paint(
+            &st,
+            (&c, 1.0),
+            (&mut font, &mut Solid(6), &mut Solid(6)),
+            (900, 900),
+        );
         let &(r, row) = p.sliders.first().expect("a slider");
         let mid = p.slider_frac(row, r.x + r.w / 2.0).expect("on the page");
         assert!((mid - 0.5).abs() < 0.01);
