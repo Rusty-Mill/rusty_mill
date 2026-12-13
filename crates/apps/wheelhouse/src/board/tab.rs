@@ -9,6 +9,10 @@
 use super::Read;
 use super::view::{self, Card, Column};
 
+/// The most card pages one read follows (100 cards each): a board that never
+/// stops paging fails the read instead of growing without end.
+const MAX_PAGES: usize = 50;
+
 /// What the tab says about its reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Status {
@@ -64,6 +68,8 @@ pub(crate) struct Tab {
     col: usize,
     row: usize,
     step: Option<Step>,
+    /// The cursors the read in progress has followed.
+    seen: Vec<String>,
     failed: Option<String>,
 }
 
@@ -91,6 +97,7 @@ impl Tab {
             return None;
         }
         self.failed = None;
+        self.seen.clear();
         self.step = Some(Step::Projects);
         Some(Read::Projects)
     }
@@ -126,6 +133,7 @@ impl Tab {
         self.col = 0;
         self.row = 0;
         self.failed = None;
+        self.seen.clear();
         self.step = Some(Step::Cards);
         Some(self.page(None))
     }
@@ -167,11 +175,16 @@ impl Tab {
             Ok(_) => return self.fail("the board shows no projects to this credential".into()),
             Err(e) => return self.fail(e.to_string()),
         };
-        // Keep the project the user is on across a refresh.
+        // Keep the project the user is on across a refresh. If it is gone,
+        // its cards go too, so they are never shown under another name.
         let on = self.projects.get(self.project).cloned();
-        self.project = on
-            .and_then(|p| names.iter().position(|n| *n == p))
-            .unwrap_or(0);
+        let kept = on.and_then(|p| names.iter().position(|n| *n == p));
+        if kept.is_none() {
+            self.cards.clear();
+            self.col = 0;
+            self.row = 0;
+        }
+        self.project = kept.unwrap_or(0);
         self.projects = names;
         self.step = Some(Step::Columns);
         Some(Read::Columns)
@@ -194,6 +207,10 @@ impl Tab {
         };
         self.fresh.extend(page.cards);
         if let Some(next) = page.next {
+            if self.seen.contains(&next) || self.seen.len() >= MAX_PAGES {
+                return self.fail("the board's card pages did not end".into());
+            }
+            self.seen.push(next.clone());
             return Some(self.page(Some(next)));
         }
         self.cards = std::mem::take(&mut self.fresh);
@@ -401,6 +418,59 @@ mod tests {
         t.key(Key::Refresh);
         t.reply(Ok(PROJECTS));
         assert_eq!(t.shown().project, "wheelhouse");
+    }
+
+    #[test]
+    fn a_repeated_cursor_fails_the_read_and_keeps_the_old_cards() {
+        let mut t = loaded();
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        assert!(t.reply(Ok(PAGE1)).is_some());
+        assert_eq!(t.reply(Ok(PAGE1)), None, "the same cursor again");
+        let s = t.shown();
+        assert!(matches!(s.status, Status::Failed(_)));
+        assert_eq!(s.lines.len(), 2, "the last complete snapshot stays");
+        assert_eq!(
+            t.key(Key::Refresh),
+            Some(Read::Projects),
+            "and Refresh works again"
+        );
+    }
+
+    #[test]
+    fn endless_fresh_cursors_stop_at_the_page_budget() {
+        let mut t = Tab::default();
+        t.start();
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        let mut pages = 0;
+        loop {
+            let body = format!(r#"{{"cards":[],"next_cursor":"c{pages}"}}"#);
+            pages += 1;
+            if t.reply(Ok(&body)).is_none() {
+                break;
+            }
+            assert!(pages < 1000, "never stopped");
+        }
+        assert!(matches!(t.shown().status, Status::Failed(_)));
+        assert!(pages <= MAX_PAGES + 1);
+    }
+
+    #[test]
+    fn a_project_that_disappears_takes_its_cards_with_it() {
+        let mut t = loaded();
+        assert_eq!(t.shown().project, "mill_board");
+        t.key(Key::Refresh);
+        t.reply(Ok(r#"{"projects":{"wheelhouse":{}}}"#));
+        let s = t.shown();
+        assert_eq!(s.project, "wheelhouse");
+        assert!(
+            s.lines.is_empty(),
+            "the old project's cards are not shown under it"
+        );
+        t.reply(Err("HTTP 502"));
+        assert!(t.shown().lines.is_empty());
     }
 
     #[test]
