@@ -16,6 +16,22 @@ redistributes it. Without it, `mount_ro` returns `MountError::DriverMissing`.
 `mount_ro(backend, "X:")` mounts on a free drive letter, or on a directory path that does
 not exist yet. Dropping the returned `Mount` unmounts.
 
+## Mount a virtualized markdown store
+
+The `mount_vmd` example serves a SQLite document store (`rusty_vmd_sqlite`), and optionally a
+report database under `reports/`, through `rusty_fuse_vmd`, until Enter is pressed:
+
+```
+cargo run -p rusty_fuse_winfsp --example mount_vmd -- documents.db X: --reports reports.db
+```
+
+The database files must exist. Nothing can be written through the mount. The store adapter
+still opens its files read-write.
+
+Symlinks, names Windows cannot spell, and names Windows would read as another name (a trailing
+dot or space, a bare device name such as `NUL` or `CON`) are not listed; `Mount::skipped` says
+which.
+
 Names are case-sensitive, unlike NTFS: the owner's decision (2026-12-13).
 
 Differences from NTFS and from the port are listed in

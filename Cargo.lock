@@ -10407,11 +10407,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusty_fuse_vmd"
+version = "0.1.0"
+dependencies = [
+ "rusty_fuse",
+ "rusty_fuse_conformance",
+ "rusty_json",
+ "rusty_vmd",
+ "rusty_vmd_files",
+ "rusty_vmd_sqlite",
+ "tempfile",
+]
+
+[[package]]
 name = "rusty_fuse_winfsp"
 version = "0.1.0"
 dependencies = [
  "rusty_fuse",
  "rusty_fuse_conformance",
+ "rusty_fuse_vmd",
+ "rusty_vmd",
+ "rusty_vmd_sqlite",
  "rusty_win32",
 ]
 
