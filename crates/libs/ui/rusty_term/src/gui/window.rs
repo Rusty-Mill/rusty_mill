@@ -942,6 +942,8 @@ struct WindowState<'a> {
     clipboard: Option<arboard::Clipboard>,
     /// Current pointer position in physical pixels, used for hit-testing.
     mouse_pos: (f64, f64),
+    /// The settings slider row being dragged, while the button is down.
+    slider_drag: Option<usize>,
     /// Fractional remainder of the last `MouseWheel` delta-to-lines
     /// conversion. High-resolution wheels and slow trackpad flicks emit many
     /// events with less than one line's worth of delta each; rounding each
@@ -4237,6 +4239,7 @@ impl WindowState<'_> {
                 Some(Hit::Slider { row, frac }) => {
                     s.select(row);
                     apply.extend(s.pick_opacity(frac));
+                    self.slider_drag = Some(row);
                 }
                 Some(Hit::Segment { row, index }) => {
                     s.select(row);
@@ -4255,6 +4258,34 @@ impl WindowState<'_> {
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// Follow the pointer along the slider being dragged, even off its
+    /// track (the value clamps). `false` when no drag is on.
+    fn settings_drag(&mut self, x: f64) -> bool {
+        let Some(row) = self.slider_drag else {
+            return false;
+        };
+        let frac = self
+            .settings_page
+            .as_ref()
+            .and_then(|p| p.slider_frac(row, x as f32));
+        let live = matches!(self.overlay, Some(Overlay::Settings(_)));
+        let (Some(frac), true) = (frac, live) else {
+            self.slider_drag = None;
+            return false;
+        };
+        let mut changed = None;
+        if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            changed = s.pick_opacity(frac);
+        }
+        if let Some(field) = changed {
+            self.apply_setting(field);
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        true
     }
 
     /// Highlight the card under the pointer.
@@ -7649,6 +7680,13 @@ impl WindowState<'_> {
                 );
                 self.float_drag = held.float_drag;
                 self.mouse_button_down = held.button;
+                // The release of a slider drag can land in another window too.
+                if slider_drag_lost(self.slider_drag, focused) {
+                    self.slider_drag = None;
+                    if self.mouse_button_down == Some(MouseButtonKind::Left) {
+                        self.mouse_button_down = None;
+                    }
+                }
                 if let Some(p) = self.pane_mut()
                     && p.grid.lock().focus_reporting
                 {
@@ -8005,6 +8043,9 @@ impl WindowState<'_> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse_pos = (position.x, position.y);
+                if self.settings_drag(position.x) {
+                    return;
+                }
                 // A float held follows the pointer and nothing else does: no
                 // hover, selection or mouse report for the drag (D91).
                 if self.drag_float_to(position.x, position.y) {
@@ -8169,6 +8210,9 @@ impl WindowState<'_> {
                     }
                     ElementState::Released => {
                         if kind == MouseButtonKind::Left {
+                            // The release pairs with the press like any other
+                            // click's: the drag ends, the rest runs as before.
+                            self.slider_drag = None;
                             if self.end_float_drag() {
                                 self.mouse_button_down = None;
                                 return;
@@ -8434,6 +8478,7 @@ impl<'a> App<'a> {
             theme: self.config.theme,
             clipboard: arboard::Clipboard::new().ok(),
             mouse_pos: (0.0, 0.0),
+            slider_drag: None,
             scroll_accum: 0.0,
             drag: SelectionDrag::default(),
             hover: None,
@@ -9095,6 +9140,12 @@ struct Held {
     button: Option<MouseButtonKind>,
 }
 
+/// Whether losing focus ends a slider drag in progress: its release can
+/// land in another window, so the drag (and the button it held) is dropped.
+fn slider_drag_lost(drag: Option<usize>, focused: bool) -> bool {
+    drag.is_some() && !focused
+}
+
 /// A float held when focus goes is let go where it was, and its button with
 /// it: the release that would end them may land in another window, and
 /// neither may follow the pointer back (the float into the next press, the
@@ -9658,6 +9709,15 @@ mod tests {
         };
         // Back from Alt-Tab: no float follows, no button is down, so hover
         // focus is open again and a program sees no phantom drag.
+        assert!(
+            super::slider_drag_lost(Some(3), false),
+            "focus lost mid-drag"
+        );
+        assert!(!super::slider_drag_lost(Some(3), true), "focus gained");
+        assert!(
+            !super::slider_drag_lost(None, false),
+            "no drag, nothing lost"
+        );
         let after = held_after_focus(held(true), false);
         assert_eq!(after.float_drag, None);
         assert_eq!(after.button, None);
