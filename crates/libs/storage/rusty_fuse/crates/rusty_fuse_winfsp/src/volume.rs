@@ -79,6 +79,32 @@ fn representable(name: &[u16]) -> bool {
         .all(|&u| u >= 0x20 && !u8::try_from(u).is_ok_and(|byte| RESERVED.contains(&byte)))
 }
 
+/// Names Win32 takes for a device when they are used on their own.
+const DEVICES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+
+/// Whether Win32 would open something else for this name: it drops a trailing dot or
+/// space (so `a.` opens `a`), and it reads a bare device name as the device.
+fn names_something_else(name: &[u16]) -> bool {
+    let trimmed =
+        matches!(name.last(), Some(&last) if last == u16::from(b'.') || last == u16::from(b' '));
+    if trimmed {
+        return true;
+    }
+    let upper = String::from_utf16_lossy(name).to_ascii_uppercase();
+    if DEVICES.contains(&upper.as_str()) {
+        return true;
+    }
+    let port = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    port.is_some_and(|n| {
+        matches!(
+            n,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        )
+    })
+}
+
 /// A resolved node. When `counted`, it holds one lookup reference to give back.
 struct Found {
     id: NodeId,
@@ -355,8 +381,10 @@ impl Volume {
             }
         }
         for (bytes, kind) in sink.0 {
-            // Names Windows cannot spell and symlinks are left out and recorded.
-            let spelled = wtf8::decode(&bytes).filter(|n| representable(n));
+            // Names Windows cannot spell, or would read as another name, and symlinks
+            // are left out and recorded.
+            let spelled =
+                wtf8::decode(&bytes).filter(|n| representable(n) && !names_something_else(n));
             let Some(name) = spelled.filter(|_| kind != NodeKind::Symlink) else {
                 self.skip(Skipped {
                     directory: node.found.id,

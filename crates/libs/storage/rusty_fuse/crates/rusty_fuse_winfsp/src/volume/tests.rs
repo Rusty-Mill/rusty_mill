@@ -177,6 +177,32 @@ fn symlinks_and_names_windows_cannot_spell_are_left_out() {
     );
 }
 
+#[test]
+fn names_win32_would_read_as_another_name_are_left_out() {
+    let (fs, volume) = fixture();
+    let out = [
+        "a.", "b ", "only...", "NUL", "nul", "Con", "AUX", "PRN", "CONIN$", "conout$", "COM1",
+        "lpt9", "COM¹",
+    ];
+    let kept = [
+        ".hid", "...x", " lead", "nul.txt", "aux.md", "COM0", "COM10", "console", "LPT",
+    ];
+    for file in out.iter().chain(&kept) {
+        fs.add_file(NodeId::ROOT, name(file), Vec::new())
+            .expect("add file");
+    }
+    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    let mut expected: Vec<String> = kept.iter().map(|n| (*n).to_owned()).collect();
+    expected.extend(["dir".to_owned(), "hello.txt".to_owned()]);
+    expected.sort_by_key(|n| n.encode_utf16().collect::<Vec<_>>());
+    assert_eq!(list(&volume, root, usize::MAX), expected);
+    let mut skipped: Vec<_> = volume.skipped().into_iter().map(|s| s.name).collect();
+    skipped.sort();
+    let mut left_out: Vec<_> = out.iter().map(|n| n.as_bytes().to_vec()).collect();
+    left_out.sort();
+    assert_eq!(skipped, left_out);
+}
+
 /// Counts references so leaks and double forgets show.
 struct Counting {
     inner: MemFs,
