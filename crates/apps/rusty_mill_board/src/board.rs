@@ -1801,7 +1801,8 @@ impl<S: Store> Board<S> {
     /// idle in work or blocked and not already carrying an unanswered one; returns how many.
     /// The note is built from the card's own fields only, and the check is repeated inside the
     /// commit, so two overlapping runs post once. Needs `Triage`, and only on cards `by` may
-    /// work in. It writes nothing else and never moves or closes a card.
+    /// work in. It holds the workflow through classification and commit, so a column's kind
+    /// cannot change between the two. It writes nothing else and never moves or closes a card.
     ///
     /// # Errors
     /// A missing `Triage`, or a store failure.
@@ -1813,15 +1814,15 @@ impl<S: Store> Board<S> {
         if !by.caps.contains(&Capability::Triage) {
             return Err(BoardError::Forbidden(Capability::Triage));
         }
-        let flow = self.workflow();
+        let flow = self.flow();
         let mut posted = 0;
         for card in self
-            .cards()?
+            .cards_in(&flow)?
             .into_iter()
             .filter(|c| keep(c) && by.may_work_in(&c.project))
         {
             let said = std::cell::Cell::new(false);
-            self.apply(card.id, by, EventKind::Commented, |c, now| {
+            self.apply_in(&flow, card.id, by, EventKind::Commented, |c, now| {
                 said.set(false);
                 let Some(text) = crate::stale::note(c, flow.kind(&c.column), now) else {
                     return Ok(c.clone());
