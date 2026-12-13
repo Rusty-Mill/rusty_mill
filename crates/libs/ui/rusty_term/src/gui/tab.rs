@@ -21,6 +21,14 @@ pub enum TabKey {
     /// Enter: open, or go back. Never an approval: a tab that has nothing to
     /// open ignores it.
     Enter,
+    /// Left: the previous column.
+    Left,
+    /// Right: the next column.
+    Right,
+    /// R: read again.
+    Refresh,
+    /// P: cycle to the next choice, such as a project.
+    Cycle,
     /// Button `n` of [`TabConfirm::buttons`] was pressed; `0` is Cancel
     /// (also Esc or a click off the panel).
     Pick(usize),

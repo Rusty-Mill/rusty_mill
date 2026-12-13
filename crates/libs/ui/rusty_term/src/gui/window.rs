@@ -9581,8 +9581,12 @@ fn tab_key_for(key: &Key, plain: bool, repeat: bool) -> Option<TabKey> {
     match key {
         Key::Named(NamedKey::ArrowUp) => Some(TabKey::Up),
         Key::Named(NamedKey::ArrowDown) => Some(TabKey::Down),
+        Key::Named(NamedKey::ArrowLeft) => Some(TabKey::Left),
+        Key::Named(NamedKey::ArrowRight) => Some(TabKey::Right),
         Key::Named(NamedKey::Enter) if plain && !repeat => Some(TabKey::Enter),
         Key::Character(c) if plain && c.eq_ignore_ascii_case("a") => Some(TabKey::Approve),
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("r") => Some(TabKey::Refresh),
+        Key::Character(c) if plain && c.eq_ignore_ascii_case("p") => Some(TabKey::Cycle),
         _ => None,
     }
 }
@@ -9629,6 +9633,13 @@ mod tests {
         let up = Key::Named(NamedKey::ArrowUp);
         assert_eq!(tab_key_for(&up, true, true), Some(TabKey::Up));
         assert_eq!(tab_key_for(&a, true, false), Some(TabKey::Approve));
+        let named = |k| tab_key_for(&Key::Named(k), true, false);
+        assert_eq!(named(NamedKey::ArrowLeft), Some(TabKey::Left));
+        assert_eq!(named(NamedKey::ArrowRight), Some(TabKey::Right));
+        let ch = |c: &str, plain| tab_key_for(&Key::Character(c.into()), plain, false);
+        assert_eq!(ch("r", true), Some(TabKey::Refresh));
+        assert_eq!(ch("P", true), Some(TabKey::Cycle));
+        assert_eq!(ch("r", false), None);
         assert_ne!(tab_key_for(&enter, true, false), Some(TabKey::Approve));
         assert_eq!(tab_key_for(&Key::Character("A".into()), false, false), None);
         assert_eq!(
