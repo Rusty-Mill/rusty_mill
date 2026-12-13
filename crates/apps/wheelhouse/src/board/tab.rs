@@ -104,6 +104,8 @@ pub(crate) struct Tab {
     failed: Option<String>,
     /// Where the board's event log was last seen; `None` until the first check.
     cursor: Option<String>,
+    /// The board moved on since the snapshot: read it again until that works.
+    stale: bool,
 }
 
 impl Tab {
@@ -212,6 +214,9 @@ impl Tab {
         if self.busy() || self.is_empty() {
             return None;
         }
+        if self.stale {
+            return self.start();
+        }
         self.step = Some(Step::Events);
         Some(Read::Events {
             after: self.cursor.clone(),
@@ -232,7 +237,10 @@ impl Tab {
         }
         self.step = None;
         self.failed = None;
-        if known && c.stale() {
+        // The first check has no log position older than the snapshot, so
+        // changes made since that read would go unseen: read once more.
+        self.stale = !known || c.stale();
+        if self.stale {
             return self.start();
         }
         None
@@ -341,6 +349,7 @@ impl Tab {
         };
         self.stones = stones.into_iter().filter(|m| !m.closed).collect();
         self.cards = std::mem::take(&mut self.fresh);
+        self.stale = false;
         // A cards-only read (cycling projects) keeps the published layout.
         if let Some(c) = self.fresh_cols.take() {
             self.columns = c;
@@ -790,6 +799,15 @@ mod tests {
         assert_eq!(t.poll(), None, "a read is out");
     }
 
+    /// Finish the read that `start` began (its first read, `Projects`, is out).
+    fn reread(t: &mut Tab) {
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(PAGE1));
+        t.reply(Ok(PAGE2));
+        tail(t);
+    }
+
     #[test]
     fn a_poll_rereads_only_when_the_log_moved() {
         let mut t = loaded();
@@ -797,15 +815,14 @@ mod tests {
         let quiet = r#"{"events":[],"cursor":"7","resync":false}"#;
         assert_eq!(
             t.reply(Ok(quiet)),
-            None,
-            "the first check only notes the log"
+            Some(Read::Projects),
+            "the first check read the log after the snapshot: read once more"
         );
-        assert_eq!(
-            t.poll(),
-            Some(Read::Events {
-                after: Some("7".into())
-            })
-        );
+        reread(&mut t);
+        let next = Read::Events {
+            after: Some("7".into()),
+        };
+        assert_eq!(t.poll(), Some(next));
         assert_eq!(t.reply(Ok(quiet)), None, "nothing new");
         t.poll();
         let moved = r#"{"events":[{"id":8}],"cursor":"8","resync":false}"#;
@@ -815,14 +832,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_is_retried_by_the_next_quiet_poll() {
+        let mut t = loaded();
+        t.poll();
+        t.reply(Ok(r#"{"events":[],"cursor":"7","resync":false}"#));
+        reread(&mut t);
+        t.poll();
+        let moved = r#"{"events":[{"id":8}],"cursor":"8","resync":false}"#;
+        assert_eq!(t.reply(Ok(moved)), Some(Read::Projects));
+        assert_eq!(t.reply(Err("down")), None, "the refresh fails");
+        assert_eq!(t.poll(), Some(Read::Projects), "the event is not forgotten");
+        reread(&mut t);
+        assert!(matches!(t.poll(), Some(Read::Events { .. })), "caught up");
+    }
+
+    #[test]
     fn a_lost_cursor_rereads_and_a_failed_poll_keeps_the_data() {
         let mut t = loaded();
         t.poll();
         t.reply(Ok(r#"{"events":[],"cursor":"7","resync":false}"#));
+        reread(&mut t);
         t.poll();
         let lost = r#"{"events":[],"cursor":"9","resync":true}"#;
         assert_eq!(t.reply(Ok(lost)), Some(Read::Projects));
-        t.cancel();
+        reread(&mut t);
         t.poll();
         assert_eq!(t.reply(Err("down")), None);
         let s = t.shown();

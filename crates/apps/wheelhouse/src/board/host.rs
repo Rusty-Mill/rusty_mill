@@ -31,6 +31,8 @@ pub struct BoardHost {
     painted: Option<(Look, Pixmap)>,
     /// When the next change check is due; only while the tab is shown.
     due: Option<Instant>,
+    /// A settings page or menu hides the tab: nothing is read for it.
+    covered: bool,
 }
 
 impl BoardHost {
@@ -48,6 +50,7 @@ impl BoardHost {
             scale: 1.0,
             painted: None,
             due: None,
+            covered: false,
         })
     }
 
@@ -87,6 +90,10 @@ impl ExternalTab for BoardHost {
         "mill board"
     }
 
+    fn covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
     /// While shown, check the board's event log every [`POLL`]; hidden, never.
     fn tick(&mut self, now: Instant, poster: &Poster) -> Option<Instant> {
         let due = self.due?;
@@ -95,7 +102,7 @@ impl ExternalTab for BoardHost {
         }
         let next = now + POLL;
         self.due = Some(next);
-        if self.out.is_none() {
+        if self.out.is_none() && !self.covered {
             let read = self.tab.poll();
             self.send(read, poster);
         }
