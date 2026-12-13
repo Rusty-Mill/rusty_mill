@@ -35,7 +35,7 @@
 //!   leftovers from a crash) are never listed.
 
 use rusty_confined_fs::Kind;
-use rusty_vmd::{DocPath, DocStore, Document, Error, Rev, RevId, Ts, REPORTS_PREFIX};
+use rusty_vmd::{DocPath, DocStore, Document, Error, PathAliases, Rev, RevId, Ts, REPORTS_PREFIX};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -198,6 +198,28 @@ impl FileStore {
             }
         }
         Ok(())
+    }
+}
+
+/// On Windows and macOS names differing only in case (and, on Windows, in
+/// trailing dots or spaces) are one entry. This goes by the platform, not the
+/// volume: a case-sensitive directory there is refused such a pair anyway, and a
+/// case-insensitive mount elsewhere is not detected. Unicode normalization and
+/// Windows short names are not covered.
+impl PathAliases for FileStore {
+    fn alias_key(&self, path: &str) -> String {
+        if !cfg!(any(windows, target_os = "macos")) {
+            return path.to_owned();
+        }
+        let segments = path.split('/').map(|s| {
+            let s = if cfg!(windows) {
+                s.trim_end_matches(['.', ' '])
+            } else {
+                s
+            };
+            s.to_uppercase()
+        });
+        segments.collect::<Vec<_>>().join("/")
     }
 }
 
