@@ -6,7 +6,7 @@
 use std::any::Any;
 
 use super::Read;
-use super::paint::{INSET, STRIP_H, paint, scroll, size, visible};
+use super::paint::{INSET, STRIP_H, extra, paint, scroll, size, visible};
 use super::tab::{Key, Shown, Tab};
 use crate::lel::{Board, NO_BOARD, Reply};
 use rusty_term::gui::{Chrome, ExternalTab, Pixmap, Poster, TabKey, UiText};
@@ -138,7 +138,7 @@ impl ExternalTab for BoardHost {
         let what = self.tab.shown();
         let (w, h) = size(view, scale);
         let picked = what.lines.iter().position(|l| l.picked).unwrap_or(0);
-        self.skip = scroll(self.skip, picked, visible(h, scale));
+        self.skip = scroll(self.skip, picked, visible(h, scale, extra(&what)));
         let look = (chrome, scale, w, h, self.skip, what);
         if matches!(&self.painted, Some((l, _)) if *l == look) {
             return;

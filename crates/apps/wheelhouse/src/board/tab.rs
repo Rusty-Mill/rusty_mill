@@ -7,7 +7,7 @@
 //! tries again. Read-only: no key changes the board.
 
 use super::Read;
-use super::view::{self, Card, Column};
+use super::view::{self, Card, Column, Milestone};
 
 /// The most card pages one read follows (100 cards each): a board that never
 /// stops paging fails the read instead of growing without end.
@@ -24,12 +24,22 @@ pub(crate) enum Status {
     Failed(String),
 }
 
+/// The board's own tags for work that waits on Nano. The tab computes no
+/// rule of its own: it shows the cards that carry them.
+const NEEDS_TAGS: [&str; 2] = ["needs-nano", "gate:owner"];
+
+/// The most rows each extra panel (Needs Nano, progress) shows.
+pub(crate) const PANEL_ROWS: usize = 3;
+
 /// What the read in flight is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Projects,
     Columns,
     Cards,
+    /// Cards with `NEEDS_TAGS[n]`.
+    Needs(usize),
+    Milestones,
 }
 
 /// One line of the card list.
@@ -48,10 +58,23 @@ pub(crate) struct Head {
     pub picked: bool,
 }
 
+/// One open milestone's progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stone {
+    pub title: String,
+    pub done: u64,
+    pub total: u64,
+    pub blocked: u64,
+}
+
 /// What the painter draws.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub project: String,
+    /// Cards waiting on Nano, as the board tags them, and how many in all.
+    pub needs: Vec<Line>,
+    pub needs_total: usize,
+    pub stones: Vec<Stone>,
     pub heads: Vec<Head>,
     pub lines: Vec<Line>,
     pub status: Status,
@@ -63,8 +86,12 @@ pub(crate) struct Tab {
     project: usize,
     columns: Vec<Column>,
     cards: Vec<Card>,
-    /// Cards of a read in progress; replaces `cards` when it ends.
+    needs: Vec<Card>,
+    stones: Vec<Milestone>,
+    /// What a read in progress has so far. It replaces the above only when
+    /// the whole read ends, so a failure keeps one consistent snapshot.
     fresh: Vec<Card>,
+    fresh_needs: Vec<Card>,
     col: usize,
     row: usize,
     step: Option<Step>,
@@ -87,7 +114,12 @@ impl Tab {
     /// Drop the read out (the tab was hidden); what was read stays.
     pub(crate) fn cancel(&mut self) {
         self.step = None;
+        self.drop_fresh();
+    }
+
+    fn drop_fresh(&mut self) {
         self.fresh.clear();
+        self.fresh_needs.clear();
     }
 
     /// Start reading everything again, keeping what is shown until it ends.
@@ -129,20 +161,22 @@ impl Tab {
         }
         self.project = (self.project + 1) % self.projects.len();
         self.cards.clear();
-        self.fresh.clear();
+        self.needs.clear();
+        self.stones.clear();
+        self.drop_fresh();
         self.col = 0;
         self.row = 0;
         self.failed = None;
         self.seen.clear();
         self.step = Some(Step::Cards);
-        Some(self.page(None))
+        Some(self.page(None, None))
     }
 
-    fn page(&self, cursor: Option<String>) -> Read {
+    fn page(&self, tag: Option<&str>, cursor: Option<String>) -> Read {
         Read::Cards {
             project: self.projects[self.project].clone(),
             column: None,
-            tag: None,
+            tag: tag.map(str::to_owned),
             cursor,
         }
     }
@@ -159,12 +193,14 @@ impl Tab {
             Step::Projects => self.got_projects(body),
             Step::Columns => self.got_columns(body),
             Step::Cards => self.got_cards(body),
+            Step::Needs(n) => self.got_needs(n, body),
+            Step::Milestones => self.got_milestones(body),
         }
     }
 
     fn fail(&mut self, why: String) -> Option<Read> {
         self.step = None;
-        self.fresh.clear();
+        self.drop_fresh();
         self.failed = Some(why);
         None
     }
@@ -181,6 +217,8 @@ impl Tab {
         let kept = on.and_then(|p| names.iter().position(|n| *n == p));
         if kept.is_none() {
             self.cards.clear();
+            self.needs.clear();
+            self.stones.clear();
             self.col = 0;
             self.row = 0;
         }
@@ -197,7 +235,24 @@ impl Tab {
         }
         self.fresh.clear();
         self.step = Some(Step::Cards);
-        Some(self.page(None))
+        Some(self.page(None, None))
+    }
+
+    /// The next page of the read out, or `None` when it has no more. A
+    /// cursor seen before, or past the page budget, fails the read.
+    fn follow(
+        &mut self,
+        next: Option<String>,
+        tag: Option<&str>,
+    ) -> Result<Option<Read>, Option<Read>> {
+        let Some(next) = next else {
+            return Ok(None);
+        };
+        if self.seen.contains(&next) || self.seen.len() >= MAX_PAGES {
+            return Err(self.fail("the board's card pages did not end".into()));
+        }
+        self.seen.push(next.clone());
+        Ok(Some(self.page(tag, Some(next))))
     }
 
     fn got_cards(&mut self, body: &str) -> Option<Read> {
@@ -206,18 +261,73 @@ impl Tab {
             Err(e) => return self.fail(e.to_string()),
         };
         self.fresh.extend(page.cards);
-        if let Some(next) = page.next {
-            if self.seen.contains(&next) || self.seen.len() >= MAX_PAGES {
-                return self.fail("the board's card pages did not end".into());
-            }
-            self.seen.push(next.clone());
-            return Some(self.page(Some(next)));
+        match self.follow(page.next, None) {
+            Ok(Some(read)) => return Some(read),
+            Err(stop) => return stop,
+            Ok(None) => {}
         }
+        self.seen.clear();
+        self.step = Some(Step::Needs(0));
+        Some(self.page(Some(NEEDS_TAGS[0]), None))
+    }
+
+    fn got_needs(&mut self, n: usize, body: &str) -> Option<Read> {
+        let page = match view::cards(body) {
+            Ok(p) => p,
+            Err(e) => return self.fail(e.to_string()),
+        };
+        self.fresh_needs.extend(page.cards);
+        match self.follow(page.next, Some(NEEDS_TAGS[n])) {
+            Ok(Some(read)) => return Some(read),
+            Err(stop) => return stop,
+            Ok(None) => {}
+        }
+        self.seen.clear();
+        if let Some(tag) = NEEDS_TAGS.get(n + 1) {
+            self.step = Some(Step::Needs(n + 1));
+            return Some(self.page(Some(tag), None));
+        }
+        self.step = Some(Step::Milestones);
+        Some(Read::Milestones {
+            project: self.projects[self.project].clone(),
+        })
+    }
+
+    /// The last reply: the whole read is in, so it replaces what was shown.
+    fn got_milestones(&mut self, body: &str) -> Option<Read> {
+        let stones = match view::milestones(body) {
+            Ok(m) => m,
+            Err(e) => return self.fail(e.to_string()),
+        };
+        self.stones = stones.into_iter().filter(|m| !m.closed).collect();
         self.cards = std::mem::take(&mut self.fresh);
+        let found = std::mem::take(&mut self.fresh_needs);
+        self.needs = self.waiting(found);
         self.step = None;
         self.col = self.col.min(self.columns.len().saturating_sub(1));
         self.row = self.row.min(self.in_column().saturating_sub(1));
         None
+    }
+
+    /// Cards carrying either tag once each, leaving out the ones in a done
+    /// column: those no longer wait on anyone.
+    fn waiting(&self, found: Vec<Card>) -> Vec<Card> {
+        let done: Vec<&str> = self
+            .columns
+            .iter()
+            .filter(|c| c.kind == "done")
+            .map(|c| c.id.as_str())
+            .collect();
+        let mut out: Vec<Card> = Vec::new();
+        for c in found {
+            let dup = out
+                .iter()
+                .any(|o| o.number.is_some() && o.number == c.number && o.title == c.title);
+            if !dup && !done.contains(&c.column.as_str()) {
+                out.push(c);
+            }
+        }
+        out
     }
 
     fn column_cards(&self, i: usize) -> impl Iterator<Item = &Card> {
@@ -253,8 +363,27 @@ impl Tab {
             (None, true) => Status::Loading,
             (None, false) => Status::Ready,
         };
+        let stones = self
+            .stones
+            .iter()
+            .take(PANEL_ROWS)
+            .map(|m| Stone {
+                title: m.title.clone(),
+                done: m.done,
+                total: m.total,
+                blocked: m.blocked,
+            })
+            .collect();
         Shown {
             project: self.projects.get(self.project).cloned().unwrap_or_default(),
+            needs: self
+                .needs
+                .iter()
+                .take(PANEL_ROWS)
+                .map(|c| line(c, false))
+                .collect(),
+            needs_total: self.needs.len(),
+            stones,
             heads,
             lines,
             status,
@@ -309,6 +438,28 @@ mod tests {
     const PAGE2: &str = r#"{"cards":[
         {"number":3,"title":"Three","project":"mill_board","column":"done","tags":[]}]}"#;
 
+    const NEEDS_A: &str = r#"{"cards":[
+        {"number":2,"title":"Two","project":"mill_board","column":"ready","tags":["needs-nano"]},
+        {"number":3,"title":"Three","project":"mill_board","column":"done","tags":["needs-nano"]}]}"#;
+    const NEEDS_B: &str = r#"{"cards":[
+        {"number":2,"title":"Two","project":"mill_board","column":"ready","tags":["gate:owner"]},
+        {"number":1,"title":"One","project":"mill_board","column":"ready","tags":["gate:owner"]}]}"#;
+    const STONES: &str = r#"{"milestones":[
+        {"title":"M1","done_ms":null,"progress":{"total":4,"done":1,"blocked":1,"ready_to_close":false}},
+        {"title":"Old","done_ms":9,"progress":{"total":2,"done":2,"blocked":0,"ready_to_close":false}}]}"#;
+
+    /// Replies to the reads after the cards: the two needs tags, then milestones.
+    fn tail(t: &mut Tab) {
+        assert!(
+            matches!(t.reply(Ok(NEEDS_A)), Some(Read::Cards { tag: Some(g), .. }) if g == "gate:owner")
+        );
+        assert!(matches!(
+            t.reply(Ok(NEEDS_B)),
+            Some(Read::Milestones { .. })
+        ));
+        assert_eq!(t.reply(Ok(STONES)), None);
+    }
+
     /// A tab that finished its first read: project `mill_board`, 2 ready, 1 done.
     fn loaded() -> Tab {
         let mut t = Tab::default();
@@ -320,7 +471,10 @@ mod tests {
         ));
         let next = t.reply(Ok(PAGE1));
         assert!(matches!(&next, Some(Read::Cards { cursor: Some(c), .. }) if c == "c2"));
-        assert_eq!(t.reply(Ok(PAGE2)), None);
+        assert!(
+            matches!(t.reply(Ok(PAGE2)), Some(Read::Cards { tag: Some(n), .. }) if n == "needs-nano")
+        );
+        tail(&mut t);
         t
     }
 
@@ -333,6 +487,66 @@ mod tests {
         assert_eq!(s.heads.iter().map(|h| h.count).collect::<Vec<_>>(), [2, 1]);
         assert_eq!(s.lines[0].title, "#1  One");
         assert_eq!(s.lines[0].detail, "claimed by a#1  ·  x");
+    }
+
+    #[test]
+    fn needs_nano_lists_each_tagged_card_once_and_not_the_done_ones() {
+        let s = loaded().shown();
+        let titles: Vec<_> = s.needs.iter().map(|l| l.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["#2  Two", "#1  One"],
+            "once each; #3 is in a done column"
+        );
+        assert_eq!(s.needs_total, 2);
+    }
+
+    #[test]
+    fn progress_shows_open_milestones_only() {
+        let s = loaded().shown();
+        assert_eq!(s.stones.len(), 1);
+        assert_eq!(
+            (
+                s.stones[0].title.as_str(),
+                s.stones[0].done,
+                s.stones[0].total,
+                s.stones[0].blocked
+            ),
+            ("M1", 1, 4, 1)
+        );
+    }
+
+    #[test]
+    fn a_failure_in_the_last_read_keeps_the_whole_old_snapshot() {
+        let mut t = loaded();
+        t.key(Key::Refresh);
+        t.reply(Ok(PROJECTS));
+        t.reply(Ok(COLUMNS));
+        t.reply(Ok(r#"{"cards":[]}"#));
+        t.reply(Ok(r#"{"cards":[]}"#));
+        t.reply(Ok(r#"{"cards":[]}"#));
+        assert_eq!(t.reply(Err("HTTP 500")), None);
+        let s = t.shown();
+        assert!(matches!(s.status, Status::Failed(_)));
+        assert_eq!((s.lines.len(), s.needs.len(), s.stones.len()), (2, 2, 1));
+    }
+
+    #[test]
+    fn panels_show_at_most_three_rows_but_count_all() {
+        let mut t = loaded();
+        t.needs = (1..=5)
+            .map(|n| Card {
+                number: Some(n),
+                title: format!("c{n}"),
+                project: "p".into(),
+                column: "ready".into(),
+                claim: None,
+                tags: vec![],
+                state: String::new(),
+            })
+            .collect();
+        let s = t.shown();
+        assert_eq!((s.needs.len(), s.needs_total), (PANEL_ROWS, 5));
     }
 
     #[test]
@@ -405,7 +619,10 @@ mod tests {
             t.shown().lines.is_empty(),
             "the other project's cards are dropped"
         );
-        assert_eq!(t.reply(Ok(r#"{"cards":[]}"#)), None);
+        for _ in 0..3 {
+            t.reply(Ok(r#"{"cards":[]}"#));
+        }
+        assert_eq!(t.reply(Ok(r#"{"milestones":[]}"#)), None);
         assert_eq!(t.shown().project, "wheelhouse");
         assert!(t.key(Key::Cycle).is_some());
     }
@@ -415,6 +632,9 @@ mod tests {
         let mut t = loaded();
         t.key(Key::Cycle);
         t.reply(Ok(r#"{"cards":[]}"#));
+        t.reply(Ok(r#"{"cards":[]}"#));
+        t.reply(Ok(r#"{"cards":[]}"#));
+        t.reply(Ok(r#"{"milestones":[]}"#));
         t.key(Key::Refresh);
         t.reply(Ok(PROJECTS));
         assert_eq!(t.shown().project, "wheelhouse");
