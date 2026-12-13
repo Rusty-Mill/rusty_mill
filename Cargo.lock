@@ -10411,6 +10411,7 @@ name = "rusty_fuse_winfsp"
 version = "0.1.0"
 dependencies = [
  "rusty_fuse",
+ "rusty_fuse_conformance",
  "rusty_win32",
 ]
 

@@ -1,0 +1,273 @@
+//! `Volume` against `memfs`, with no mount, on every OS.
+
+use rusty_fuse::Ttl;
+use rusty_fuse_conformance::{big_contents, MemFs, HELLO};
+
+use super::*;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+fn fixture() -> (Arc<MemFs>, Volume) {
+    let fs = Arc::new(MemFs::with_fixture().expect("fixture loads"));
+    (fs.clone(), Volume::new(fs))
+}
+
+fn name(text: &str) -> Name<'_> {
+    Name::try_from(text).expect("valid test name")
+}
+
+/// Lists an open directory in pages of `page` entries, resuming by marker as WinFsp does.
+fn list(volume: &Volume, context: u64, page: usize) -> Vec<String> {
+    let mut names: Vec<Vec<u16>> = Vec::new();
+    loop {
+        let marker = names.last().cloned();
+        let mut taken = 0;
+        let done = volume
+            .read_directory(context, marker.as_deref(), &mut |entry| {
+                if taken == page {
+                    return false;
+                }
+                taken += 1;
+                names.push(entry.name().to_vec());
+                true
+            })
+            .expect("read_directory");
+        if done {
+            return names.iter().map(|n| String::from_utf16_lossy(n)).collect();
+        }
+    }
+}
+
+#[test]
+fn stat_reports_kind_size_and_id() {
+    let (_, volume) = fixture();
+    let root = volume.stat(&wide("\\")).expect("root");
+    assert_eq!(root.file_attributes, ATTRIBUTE_DIRECTORY);
+    assert_eq!(root.index_number, 1);
+    let big = volume.stat(&wide("\\dir\\big.bin")).expect("big.bin");
+    assert_eq!(big.file_attributes, ATTRIBUTE_ARCHIVE);
+    assert_eq!(big.file_size, big_contents().len() as u64);
+    assert_eq!(big.allocation_size % ALLOCATION_UNIT, 0);
+    assert!(big.allocation_size >= big.file_size);
+}
+
+#[test]
+fn a_missing_last_step_and_a_missing_parent_are_told_apart() {
+    let (_, volume) = fixture();
+    let status = |path: &str| volume.stat(&wide(path)).map(|_| ());
+    assert_eq!(status("\\missing"), Err(ntstatus(Errno::NoEnt)));
+    assert_eq!(status("\\missing\\x"), Err(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(status("\\hello.txt\\x"), Err(STATUS_OBJECT_PATH_NOT_FOUND));
+    assert_eq!(status("\\HELLO.TXT"), Err(ntstatus(Errno::NoEnt)));
+    let long = format!("\\{}", "a".repeat(rusty_fuse::NAME_MAX + 1));
+    assert_eq!(status(&long), Err(ntstatus(Errno::NameTooLong)));
+    assert_eq!(status("\\."), Err(STATUS_OBJECT_NAME_INVALID));
+}
+
+#[test]
+fn reads_report_end_of_file() {
+    let (_, volume) = fixture();
+    let (context, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    let mut buf = [0; 64];
+    assert_eq!(volume.read(context, 0, &mut buf), Ok(HELLO.len()));
+    assert_eq!(&buf[..HELLO.len()], HELLO);
+    assert_eq!(volume.read(context, 7, &mut buf[..5]), Ok(5));
+    assert_eq!(&buf[..5], &HELLO[7..12]);
+    let end = HELLO.len() as u64;
+    assert_eq!(volume.read(context, end, &mut buf), Err(STATUS_END_OF_FILE));
+    assert_eq!(volume.read(context, end, &mut []), Ok(0));
+}
+
+#[test]
+fn a_closed_or_unknown_context_is_a_bad_handle() {
+    let (_, volume) = fixture();
+    let (context, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    assert!(volume.info(context).is_ok());
+    volume.close(context);
+    volume.close(context);
+    assert_eq!(volume.info(context), Err(ntstatus(Errno::BadHandle)));
+    assert_eq!(
+        volume.read(context, 0, &mut [0; 4]),
+        Err(ntstatus(Errno::BadHandle))
+    );
+}
+
+#[test]
+fn close_all_drops_every_open() {
+    let (_, volume) = fixture();
+    let (file, _) = volume.open(&wide("\\hello.txt"), 0).expect("open file");
+    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    volume.close_all();
+    assert_eq!(volume.info(file), Err(ntstatus(Errno::BadHandle)));
+    assert_eq!(volume.info(dir), Err(ntstatus(Errno::BadHandle)));
+}
+
+#[test]
+fn listings_are_sorted_resumable_and_dotted_below_the_root() {
+    let (_, volume) = fixture();
+    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    assert_eq!(list(&volume, root, usize::MAX), ["dir", "hello.txt"]);
+    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let expected = [".", "..", "a.txt", "big.bin", "empty"];
+    for page in [1, 2, usize::MAX] {
+        assert_eq!(list(&volume, dir, page), expected, "page size {page}");
+    }
+}
+
+#[test]
+fn dot_entries_sort_before_names_that_start_below_them() {
+    let (fs, volume) = fixture();
+    let dir = fs.lookup(NodeId::ROOT, name("dir")).expect("dir").id;
+    fs.add_file(dir, name("!bang"), Vec::new()).expect("add");
+    let (context, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    let expected = [".", "..", "!bang", "a.txt", "big.bin", "empty"];
+    assert_eq!(list(&volume, context, 1), expected);
+}
+
+#[test]
+fn a_restarted_listing_sees_changes_and_a_resumed_one_does_not() {
+    let (fs, volume) = fixture();
+    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    assert_eq!(list(&volume, root, usize::MAX).len(), 2);
+    fs.add_file(NodeId::ROOT, name("z"), Vec::new())
+        .expect("add");
+    let mut after = Vec::new();
+    volume
+        .read_directory(root, Some(&wide("hello.txt")), &mut |e| {
+            after.push(e.name().to_vec());
+            true
+        })
+        .expect("resume");
+    assert!(after.is_empty(), "the snapshot is unchanged");
+    assert_eq!(list(&volume, root, usize::MAX), ["dir", "hello.txt", "z"]);
+}
+
+#[test]
+fn listing_a_file_is_not_a_directory() {
+    let (_, volume) = fixture();
+    let (file, _) = volume.open(&wide("\\hello.txt"), 0).expect("open");
+    let result = volume.read_directory(file, None, &mut |_| true);
+    assert_eq!(result, Err(ntstatus(Errno::NotDir)));
+}
+
+#[test]
+fn symlinks_and_names_windows_cannot_spell_are_left_out() {
+    let (fs, volume) = fixture();
+    fs.add_symlink(NodeId::ROOT, name("link"), b"hello.txt".to_vec())
+        .expect("add link");
+    fs.add_file(NodeId::ROOT, name("a:b"), Vec::new())
+        .expect("add colon");
+    fs.add_file(NodeId::ROOT, name("q?"), Vec::new())
+        .expect("add question mark");
+    let raw = Name::new(&[0xFF]).expect("port name");
+    fs.add_file(NodeId::ROOT, raw, Vec::new())
+        .expect("add non-WTF-8");
+    assert!(volume.skipped().is_empty());
+    let (root, _) = volume.open(&wide("\\"), 0).expect("open root");
+    assert_eq!(list(&volume, root, usize::MAX), ["dir", "hello.txt"]);
+    list(&volume, root, usize::MAX);
+    let skipped: Vec<_> = volume.skipped().into_iter().map(|s| s.name).collect();
+    let expected: [&[u8]; 4] = [b"a:b", b"link", b"q?", &[0xFF]];
+    assert_eq!(skipped, expected, "each left-out entry is recorded once");
+    assert_eq!(
+        volume.stat(&wide("\\link")).map(|_| ()),
+        Err(ntstatus(Errno::NoEnt))
+    );
+}
+
+/// Counts references so leaks and double forgets show.
+struct Counting {
+    inner: MemFs,
+    held: std::sync::atomic::AtomicI64,
+    open: std::sync::atomic::AtomicI64,
+}
+
+impl Filesystem for Counting {
+    fn lookup(&self, parent: NodeId, name: Name<'_>) -> Result<rusty_fuse::Entry, Errno> {
+        let entry = self.inner.lookup(parent, name)?;
+        self.held.fetch_add(1, Ordering::SeqCst);
+        Ok(rusty_fuse::Entry {
+            ttl: Ttl::ZERO,
+            ..entry
+        })
+    }
+
+    fn getattr(&self, id: NodeId) -> Result<Attr, Errno> {
+        self.inner.getattr(id)
+    }
+
+    fn readdir(
+        &self,
+        dir: NodeId,
+        cookie: Cookie,
+        verifier: Verifier,
+        sink: &mut dyn DirSink,
+    ) -> Result<Verifier, Errno> {
+        self.inner.readdir(dir, cookie, verifier, sink)
+    }
+
+    fn open(&self, _id: NodeId, _flags: OpenFlags) -> Result<Handle, Errno> {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        Ok(Handle(9))
+    }
+
+    fn read(&self, id: NodeId, fh: Handle, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+        self.inner.read(id, fh, offset, buf)
+    }
+
+    fn release(&self, _id: NodeId, fh: Handle) {
+        assert_eq!(fh, Handle(9));
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn forget(&self, _id: NodeId, nlookup: u64) {
+        let n = i64::try_from(nlookup).expect("small count");
+        self.held.fetch_sub(n, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn every_lookup_and_open_is_given_back() {
+    let fs = Arc::new(Counting {
+        inner: MemFs::with_fixture().expect("fixture loads"),
+        held: 0.into(),
+        open: 0.into(),
+    });
+    let volume = Volume::new(fs.clone());
+    for path in ["\\", "\\dir\\a.txt", "\\dir\\nope", "\\hello.txt\\x\\y"] {
+        let _ = volume.stat(&wide(path));
+    }
+    let (dir, _) = volume.open(&wide("\\dir"), 0).expect("open dir");
+    list(&volume, dir, 1);
+    let (file, _) = volume.open(&wide("\\dir\\a.txt"), 0).expect("open file");
+    let (_left_open, _) = volume.open(&wide("\\hello.txt"), 0).expect("open other");
+    volume.close(dir);
+    volume.close(file);
+    volume.close_all();
+    assert_eq!(fs.held.load(Ordering::SeqCst), 0, "lookup references");
+    assert_eq!(fs.open.load(Ordering::SeqCst), 0, "open handles");
+}
+
+#[test]
+fn filetime_counts_from_1601_and_clamps() {
+    use std::time::Duration;
+    assert_eq!(filetime(UNIX_EPOCH), EPOCH_TICKS);
+    assert_eq!(
+        filetime(UNIX_EPOCH + Duration::from_secs(1)),
+        EPOCH_TICKS + 10_000_000
+    );
+    let ancient = UNIX_EPOCH.checked_sub(Duration::from_secs(20_000_000_000));
+    if let Some(ancient) = ancient {
+        assert_eq!(filetime(ancient), 0);
+    }
+}
+
+#[test]
+fn an_open_that_would_delete_on_close_is_read_only() {
+    let (_, volume) = fixture();
+    let opened = volume.open(&wide("\\hello.txt"), FILE_DELETE_ON_CLOSE);
+    assert_eq!(opened.map(|_| ()), Err(ntstatus(Errno::ReadOnly)));
+    assert!(volume.open(&wide("\\hello.txt"), 0).is_ok());
+}

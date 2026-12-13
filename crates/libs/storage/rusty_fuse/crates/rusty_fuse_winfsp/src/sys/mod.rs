@@ -1,9 +1,14 @@
-//! Windows-only: loads the WinFsp DLL from its install directory. All `unsafe`
-//! in this crate lives here.
+//! Windows-only: loads the WinFsp DLL from its install directory and serves a mount
+//! through it. All `unsafe` in this crate lives under this module.
 
 #![allow(unsafe_code)]
 
-use rusty_win32::dynlib::{free_library, load_library_ex};
+mod ffi;
+mod host;
+
+pub use host::{mount_ro, Mount};
+
+use rusty_win32::dynlib::{free_library, get_proc_address, load_library_ex};
 use rusty_win32::handle::RawHandle;
 use rusty_win32::registry::{
     close_key, open_key, query_value, RegistryValue, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -57,6 +62,15 @@ impl Driver {
         load_library_ex(&path, LOAD_FLAGS)
             .map(|module| Self { module })
             .map_err(|e| missing(e.code()))
+    }
+
+    /// The address of an export of the loaded DLL.
+    fn export(&self, symbol: &'static str) -> Result<*mut core::ffi::c_void, MountError> {
+        // SAFETY: `module` is loaded for as long as `self` lives.
+        match unsafe { get_proc_address(self.module, symbol) } {
+            Ok(Some(address)) => Ok(address),
+            _ => Err(MountError::MissingExport { symbol }),
+        }
     }
 }
 
