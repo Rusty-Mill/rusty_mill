@@ -741,27 +741,6 @@ fn run(cli: Cli) -> Result<(), String> {
     if let (Some(bin), Some(root)) = (&cli.bbp_bin, &cli.bbp_root) {
         board = board.with_escalations(Arc::new(BbpCli::new(bin.clone(), root.clone())));
     }
-    let log = open_log(&cli)?;
-    if let Some(log) = &log {
-        board = board.with_log(Arc::clone(log));
-    }
-    let board: Arc<Shared> = Arc::new(board);
-    if let Some(log) = log {
-        start_log_refresh(
-            &board,
-            log,
-            Duration::from_secs(cli.log_refresh_secs.max(5)),
-        );
-    }
-    start_anchoring(&board, &cli)?;
-    // Cards made before numbering, or directly in rusty_tick, get their numbers now. A store
-    // that is not up yet is not fatal: the next new card numbers them.
-    match board.number_cards() {
-        Ok(0) => {}
-        Ok(n) => rusty_log::info!(cards = n, "numbered cards"),
-        Err(e) => rusty_log::warn!(error = %e, "could not number cards"),
-    }
-
     // The GitHub sync starts from its file, else from the flags.
     let github = match files
         .github
@@ -786,6 +765,31 @@ fn run(cli: Cli) -> Result<(), String> {
             None => None,
         },
     };
+    if let Some(file) = &github {
+        // Pinned documents: a repo file's version comes from the same GitHub token.
+        board = board.with_versions(Arc::new(file.config()?.versions()?));
+    }
+    let log = open_log(&cli)?;
+    if let Some(log) = &log {
+        board = board.with_log(Arc::clone(log));
+    }
+    let board: Arc<Shared> = Arc::new(board);
+    if let Some(log) = log {
+        start_log_refresh(
+            &board,
+            log,
+            Duration::from_secs(cli.log_refresh_secs.max(5)),
+        );
+    }
+    start_anchoring(&board, &cli)?;
+    // Cards made before numbering, or directly in rusty_tick, get their numbers now. A store
+    // that is not up yet is not fatal: the next new card numbers them.
+    match board.number_cards() {
+        Ok(0) => {}
+        Ok(n) => rusty_log::info!(cards = n, "numbered cards"),
+        Err(e) => rusty_log::warn!(error = %e, "could not number cards"),
+    }
+
     let syncer = Syncer::new(board.clone());
     if let Some(file) = &github {
         let config = file.config()?;

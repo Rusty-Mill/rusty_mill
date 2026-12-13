@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::backfill::{Lookup, Merged, plain};
 use crate::http::Http;
 use crate::mergewatch::{MergedPr, MergedPulls, Recent};
+use crate::refs::{Ref, Versions};
 use crate::repos::{Observed, Owner, RepoSource, SourceError};
 use crate::sync::{Draft, Forge, Issue, SyncError};
 
@@ -138,6 +139,78 @@ impl GithubMerged {
             token,
             http: Http::with_max_body(Duration::from_secs(30), MAX_BODY)?,
         })
+    }
+}
+
+/// The version source for pinned documents (card #1783): a repo file's version is the last commit
+/// that touched its path on the default branch (`GET /repos/O/N/commits?path=P&per_page=1`, no
+/// `sha`, so never the branch head). Artifacts and Docs have no source here: `Ok(None)`.
+pub struct GithubVersions(GithubMerged);
+
+impl GithubVersions {
+    /// `api` is the REST base, e.g. `https://api.github.com`.
+    ///
+    /// # Errors
+    /// If the API base is not http(s), the token is empty, or the client cannot start.
+    pub fn new(api: &str, token: &str) -> Result<Self, String> {
+        GithubMerged::new(api, token).map(Self)
+    }
+}
+
+impl GithubConfig {
+    /// The pinned-document version source, with this config's API base and token.
+    ///
+    /// # Errors
+    /// If the HTTP client cannot start.
+    pub fn versions(&self) -> Result<GithubVersions, String> {
+        GithubVersions::new(&self.api, &self.token)
+    }
+}
+
+/// Percent-encode a query value: everything but unreserved characters.
+fn query_value(s: &str) -> String {
+    s.bytes().fold(String::new(), |mut out, b| {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+        out
+    })
+}
+
+#[derive(Deserialize)]
+struct RawCommit {
+    sha: String,
+}
+
+impl Versions for GithubVersions {
+    fn current(&self, r: &Ref) -> Result<Option<String>, String> {
+        let Ref::File { repo, path, .. } = r else {
+            return Ok(None);
+        };
+        let Some((owner, name)) = repo.split_once('/').filter(|(o, n)| plain(o) && plain(n)) else {
+            return Err(format!("{repo}: not a repository"));
+        };
+        let url = format!(
+            "{}/repos/{owner}/{name}/commits?path={}&per_page=1",
+            self.0.api,
+            query_value(path)
+        );
+        let (status, text) = send(&self.0.http, &self.0.token, "GET", &url, None)?;
+        match status {
+            200 => Ok(serde_json::from_str::<Vec<RawCommit>>(&text)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .next()
+                .map(|c| c.sha)),
+            // Not found, or the token cannot read it: the same as no version.
+            404 => Ok(None),
+            _ => {
+                let snippet: String = text.chars().take(BODY_SNIPPET).collect();
+                Err(format!("GET {} -> {status}: {snippet}", url_path(&url)))
+            }
+        }
     }
 }
 
@@ -577,6 +650,44 @@ mod tests {
             GithubConfig::new("https://x", "a/b", "hunter2").expect("config")
         );
         assert!(!shown.contains("hunter2"));
+    }
+
+    #[test]
+    fn versions_read_the_last_commit_on_the_path_and_tell_none_from_failed() {
+        let (base, server) = serve(&[
+            (200, r#"[{"sha":"c0ffee"}]"#),
+            (200, "[]"),
+            (404, r#"{"message":"Not Found"}"#),
+            (403, r#"{"message":"API rate limit exceeded"}"#),
+        ]);
+        let v = GithubVersions::new(&base, "hunter2").expect("client");
+        let file = |p: &str| Ref::parse(&format!("file:o/r/{p}")).expect("ref");
+        assert_eq!(v.current(&file("docs/a&b.md")), Ok(Some("c0ffee".into())));
+        assert_eq!(v.current(&file("new.md")), Ok(None), "no commit touches it");
+        assert_eq!(v.current(&file("gone.md")), Ok(None));
+        let e = v.current(&file("x.md")).expect_err("403");
+        assert!(e.contains("403") && e.contains("rate limit"), "{e}");
+        let doc = Ref::parse("doc:abc").expect("ref");
+        assert_eq!(v.current(&doc), Ok(None), "no source for a Doc: no call");
+        assert!(
+            v.current(&Ref::File {
+                repo: "../x".into(),
+                path: "p".into(),
+                pin: crate::refs::Pin::Latest
+            })
+            .is_err()
+        );
+        let seen = server.join().expect("server");
+        assert_eq!(
+            seen[0],
+            "GET /repos/o/r/commits?path=docs%2Fa%26b.md&per_page=1 HTTP/1.1"
+        );
+        assert_eq!(seen.len(), 4);
+    }
+
+    #[test]
+    fn query_values_are_percent_encoded() {
+        assert_eq!(query_value("a/b c&d.md"), "a%2Fb%20c%26d.md");
     }
 
     #[test]
